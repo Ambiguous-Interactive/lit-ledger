@@ -29,7 +29,7 @@
 # has no functional impact.
 # =============================================================================
 
-FROM mcr.microsoft.com/devcontainers/go:1-1.24-bookworm
+FROM mcr.microsoft.com/devcontainers/go:2-1.26-bookworm
 
 # Remove the broken Yarn apt repository that ships inside the base image via
 # the Oryx SDK manager.  The missing GPG key causes every downstream
