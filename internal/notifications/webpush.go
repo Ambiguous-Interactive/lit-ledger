@@ -1,0 +1,182 @@
+package notifications
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sync"
+
+	webpush "github.com/SherClockHolmes/webpush-go"
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+const (
+	vapidPublicKeyConfig  = "vapid_public_key"
+	vapidPrivateKeyConfig = "vapid_private_key"
+	vapidSubject          = "mailto:admin@lit-ledger.local"
+)
+
+// WebPushService manages VAPID keys and sends Web Push notifications.
+type WebPushService struct {
+	subRepo    *db.PushSubscriptionRepository
+	configRepo *db.ConfigRepository
+	vapidMu    sync.Mutex
+}
+
+// NewWebPushService creates a new WebPushService.
+func NewWebPushService(subRepo *db.PushSubscriptionRepository, configRepo *db.ConfigRepository) *WebPushService {
+	return &WebPushService{
+		subRepo:    subRepo,
+		configRepo: configRepo,
+	}
+}
+
+// VAPIDKeys holds the VAPID key pair.
+type VAPIDKeys struct {
+	PublicKey  string
+	PrivateKey string
+}
+
+// EnsureVAPIDKeys retrieves or generates the VAPID key pair. If keys are
+// already stored in app_config they are returned directly; otherwise a new
+// P-256 key pair is generated and persisted.
+func (s *WebPushService) EnsureVAPIDKeys(ctx context.Context) (*VAPIDKeys, error) {
+	s.vapidMu.Lock()
+	defer s.vapidMu.Unlock()
+
+	pub, err := s.configRepo.Get(ctx, vapidPublicKeyConfig)
+	if err == nil {
+		priv, privErr := s.configRepo.Get(ctx, vapidPrivateKeyConfig)
+		if privErr == nil {
+			return &VAPIDKeys{PublicKey: pub.Value, PrivateKey: priv.Value}, nil
+		}
+		if !errors.Is(privErr, db.ErrNotFound) {
+			return nil, fmt.Errorf("fetching VAPID private key: %w", privErr)
+		}
+	} else if !errors.Is(err, db.ErrNotFound) {
+		return nil, fmt.Errorf("fetching VAPID public key: %w", err)
+	}
+
+	privB64, pubB64, err := webpush.GenerateVAPIDKeys()
+	if err != nil {
+		return nil, fmt.Errorf("generating VAPID key: %w", err)
+	}
+
+	if err := s.configRepo.Set(ctx, vapidPublicKeyConfig, pubB64); err != nil {
+		return nil, fmt.Errorf("storing VAPID public key: %w", err)
+	}
+	if err := s.configRepo.Set(ctx, vapidPrivateKeyConfig, privB64); err != nil {
+		return nil, fmt.Errorf("storing VAPID private key: %w", err)
+	}
+
+	return &VAPIDKeys{PublicKey: pubB64, PrivateKey: privB64}, nil
+}
+
+// GetVAPIDPublicKey returns the public VAPID key for use by the frontend.
+func (s *WebPushService) GetVAPIDPublicKey(ctx context.Context) (string, error) {
+	keys, err := s.EnsureVAPIDKeys(ctx)
+	if err != nil {
+		return "", err
+	}
+	return keys.PublicKey, nil
+}
+
+// Subscribe stores a new push subscription. If a subscription with the same
+// endpoint already exists it is replaced.
+func (s *WebPushService) Subscribe(ctx context.Context, sub *models.PushSubscription) (int64, error) {
+	// Delete existing subscription for same endpoint (re-subscribe).
+	_ = s.subRepo.DeleteByEndpoint(ctx, sub.Endpoint)
+	return s.subRepo.Create(ctx, sub)
+}
+
+// Unsubscribe removes a push subscription by endpoint.
+func (s *WebPushService) Unsubscribe(ctx context.Context, endpoint string) error {
+	return s.subRepo.DeleteByEndpoint(ctx, endpoint)
+}
+
+// ListSubscriptions returns all push subscriptions.
+func (s *WebPushService) ListSubscriptions(ctx context.Context) ([]models.PushSubscription, error) {
+	return s.subRepo.List(ctx)
+}
+
+// PushPayload is the JSON payload sent in a web push notification.
+type PushPayload struct {
+	Title    string `json:"title"`
+	Body     string `json:"body,omitempty"`
+	Icon     string `json:"icon,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Category string `json:"category,omitempty"`
+}
+
+// SendNotification sends a web push notification to all subscribers.
+func (s *WebPushService) SendNotification(ctx context.Context, payload *PushPayload) error {
+	keys, err := s.EnsureVAPIDKeys(ctx)
+	if err != nil {
+		return fmt.Errorf("getting VAPID keys: %w", err)
+	}
+
+	subs, err := s.subRepo.List(ctx)
+	if err != nil {
+		return fmt.Errorf("listing subscriptions: %w", err)
+	}
+
+	if len(subs) == 0 {
+		return nil
+	}
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshaling push payload: %w", err)
+	}
+
+	var sendErrors []error
+	for _, sub := range subs {
+		wpSub := &webpush.Subscription{
+			Endpoint: sub.Endpoint,
+			Keys: webpush.Keys{
+				P256dh: sub.KeyP256dh,
+				Auth:   sub.KeyAuth,
+			},
+		}
+
+		resp, err := webpush.SendNotification(data, wpSub, &webpush.Options{
+			Subscriber:      vapidSubject,
+			VAPIDPublicKey:  keys.PublicKey,
+			VAPIDPrivateKey: keys.PrivateKey,
+			TTL:             86400,
+			Urgency:         webpush.UrgencyNormal,
+		})
+		if err != nil {
+			sendErrors = append(sendErrors, fmt.Errorf("sending to %s: %w", sub.Endpoint, err))
+			continue
+		}
+
+		// If endpoint returns 404 or 410 (Gone), the subscription is stale.
+		if resp.StatusCode == 404 || resp.StatusCode == 410 {
+			log.Printf("removing stale push subscription: %s (status %d)", sub.Endpoint, resp.StatusCode)
+			_ = s.subRepo.DeleteByEndpoint(ctx, sub.Endpoint)
+		}
+		if err := resp.Body.Close(); err != nil {
+			sendErrors = append(sendErrors, fmt.Errorf("closing response for %s: %w", sub.Endpoint, err))
+			continue
+		}
+	}
+
+	if len(sendErrors) > 0 {
+		return fmt.Errorf("failed to send to %d/%d subscribers", len(sendErrors), len(subs))
+	}
+	return nil
+}
+
+// SendNotificationFromModel converts a Notification model to a PushPayload and sends it.
+func (s *WebPushService) SendNotificationFromModel(ctx context.Context, n *models.Notification) error {
+	payload := &PushPayload{
+		Title:    n.Title,
+		Body:     n.Body,
+		Category: n.Category,
+	}
+	return s.SendNotification(ctx, payload)
+}

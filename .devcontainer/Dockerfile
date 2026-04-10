@@ -1,0 +1,40 @@
+# =============================================================================
+# Lit Ledger — Dev Container Dockerfile
+# =============================================================================
+# WHY THIS FILE EXISTS (do not remove without understanding the issue):
+#
+# The base image mcr.microsoft.com/devcontainers/go:1-1.24-bookworm ships with
+# the Oryx SDK manager, which registers a Yarn apt repository at:
+#   /etc/apt/sources.list.d/yarn.list
+#
+# The Yarn repository's GPG signing key (fingerprint 62D54FD4003F6525) is no
+# longer trusted by apt in Debian Bookworm.  When devcontainer features
+# (specifically ghcr.io/devcontainers/features/python:1) run `apt-get update`
+# during installation they hit:
+#
+#   GPG error: https://dl.yarnpkg.com/debian stable InRelease:
+#   The following signatures couldn't be verified because the public key is
+#   not available: NO_PUBKEY 62D54FD4003F6525
+#   E: The repository 'https://dl.yarnpkg.com/debian stable InRelease' is not
+#      signed.
+#
+# apt-get exits with code 100, aborting the entire container build.
+#
+# FIX: Remove the Yarn apt source list before the features layer runs, then
+# clean the apt lists cache so every subsequent `apt-get update` starts from
+# a known-good state.
+#
+# Node.js (which includes Yarn/npm) is installed by a devcontainer feature
+# (ghcr.io/devcontainers/features/node:1) so removing the Yarn apt source
+# has no functional impact.
+# =============================================================================
+
+FROM mcr.microsoft.com/devcontainers/go:1-1.24-bookworm
+
+# Remove the broken Yarn apt repository that ships inside the base image via
+# the Oryx SDK manager.  The missing GPG key causes every downstream
+# `apt-get update` to fail with exit code 100.
+# Also clear the stale apt cache so subsequent `apt-get update` calls fetch
+# fresh, clean indices without any residual Yarn repository state.
+RUN rm -f /etc/apt/sources.list.d/yarn.list \
+    && rm -rf /var/lib/apt/lists/*

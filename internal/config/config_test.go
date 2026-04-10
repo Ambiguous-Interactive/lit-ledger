@@ -1,0 +1,770 @@
+package config
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+type fakeWritableProbe struct {
+	name     string
+	closeErr error
+}
+
+func (p *fakeWritableProbe) Name() string {
+	return p.name
+}
+
+func (p *fakeWritableProbe) Close() error {
+	return p.closeErr
+}
+
+func assertOwnerOnlyDirMode(t *testing.T, dir string) {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("Stat(%q) returned error: %v", dir, err)
+	}
+
+	perm := info.Mode().Perm()
+	if perm&0o077 != 0 {
+		t.Fatalf("directory %q mode = %04o, want owner-only permissions", dir, perm)
+	}
+}
+
+func TestLoadDefaults(t *testing.T) {
+	// Use a temp dir for DATA_DIR to avoid side effects on the real filesystem.
+	t.Setenv("DATA_DIR", t.TempDir())
+	// Clear all config env vars to test defaults.
+	t.Setenv("PORT", "")
+	t.Setenv("DB_PATH", "")
+	t.Setenv("DB_READERS", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned unexpected error: %v", err)
+	}
+
+	if cfg.Port != 8080 {
+		t.Errorf("Port = %d, want 8080", cfg.Port)
+	}
+	if cfg.DBPath != "data/lit-ledger.db" {
+		t.Errorf("DBPath = %q, want %q", cfg.DBPath, "data/lit-ledger.db")
+	}
+	if cfg.DBReaders != 4 {
+		t.Errorf("DBReaders = %d, want 4", cfg.DBReaders)
+	}
+	if cfg.TrustProxyHeaders {
+		t.Errorf("TrustProxyHeaders = %v, want false", cfg.TrustProxyHeaders)
+	}
+	if len(cfg.TrustedProxyCIDRs) != 0 {
+		t.Errorf("TrustedProxyCIDRs length = %d, want 0", len(cfg.TrustedProxyCIDRs))
+	}
+	if cfg.UnsafeAdminEndpoints {
+		t.Errorf("UnsafeAdminEndpoints = %v, want false", cfg.UnsafeAdminEndpoints)
+	}
+	if cfg.AdminToken != "" {
+		t.Errorf("AdminToken = %q, want empty", cfg.AdminToken)
+	}
+}
+
+func TestLoadCustomEnvVars(t *testing.T) {
+	tests := []struct {
+		name     string
+		envVars  map[string]string
+		wantPort int
+		wantDB   string
+		wantRead int
+		wantData string
+	}{
+		{
+			name: "custom PORT",
+			envVars: map[string]string{
+				"PORT": "3000",
+			},
+			wantPort: 3000,
+			wantDB:   "data/lit-ledger.db",
+			wantRead: 4,
+		},
+		{
+			name: "custom DB_PATH",
+			envVars: map[string]string{
+				"DB_PATH": "/tmp/custom.db",
+			},
+			wantPort: 8080,
+			wantDB:   "/tmp/custom.db",
+			wantRead: 4,
+		},
+		{
+			name: "custom DB_READERS",
+			envVars: map[string]string{
+				"DB_READERS": "8",
+			},
+			wantPort: 8080,
+			wantDB:   "data/lit-ledger.db",
+			wantRead: 8,
+		},
+		{
+			name: "custom DATA_DIR",
+			envVars: map[string]string{
+				"DATA_DIR": "", // set dynamically in test body
+			},
+			wantPort: 8080,
+			wantDB:   "data/lit-ledger.db",
+			wantRead: 4,
+		},
+		{
+			name: "all custom",
+			envVars: map[string]string{
+				"PORT":       "9090",
+				"DB_PATH":    "", // set dynamically in test body
+				"DB_READERS": "2",
+			},
+			wantPort: 9090,
+			wantDB:   "",
+			wantRead: 2,
+		},
+		{
+			name: "boundary PORT 1",
+			envVars: map[string]string{
+				"PORT": "1",
+			},
+			wantPort: 1,
+			wantDB:   "data/lit-ledger.db",
+			wantRead: 4,
+		},
+		{
+			name: "boundary PORT 65535",
+			envVars: map[string]string{
+				"PORT": "65535",
+			},
+			wantPort: 65535,
+			wantDB:   "data/lit-ledger.db",
+			wantRead: 4,
+		},
+		{
+			name: "DB_READERS minimum 1",
+			envVars: map[string]string{
+				"DB_READERS": "1",
+			},
+			wantPort: 8080,
+			wantDB:   "data/lit-ledger.db",
+			wantRead: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("DATA_DIR", dir)
+			t.Setenv("PORT", "")
+			t.Setenv("DB_PATH", "")
+			t.Setenv("DB_READERS", "")
+
+			if tt.name == "custom DATA_DIR" {
+				customDir := filepath.Join(dir, "custom-data")
+				t.Setenv("DATA_DIR", customDir)
+				tt.wantData = customDir
+			}
+			if tt.name == "all custom" {
+				customDBPath := filepath.Join(dir, "custom-db", "test.db")
+				t.Setenv("DB_PATH", customDBPath)
+				tt.wantDB = customDBPath
+			}
+
+			for k, v := range tt.envVars {
+				if k == "DATA_DIR" {
+					continue // already handled above
+				}
+				if k == "DB_PATH" && tt.name == "all custom" {
+					continue // already handled above
+				}
+				t.Setenv(k, v)
+			}
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() returned unexpected error: %v", err)
+			}
+
+			if cfg.Port != tt.wantPort {
+				t.Errorf("Port = %d, want %d", cfg.Port, tt.wantPort)
+			}
+			if cfg.DBPath != tt.wantDB {
+				t.Errorf("DBPath = %q, want %q", cfg.DBPath, tt.wantDB)
+			}
+			if cfg.DBReaders != tt.wantRead {
+				t.Errorf("DBReaders = %d, want %d", cfg.DBReaders, tt.wantRead)
+			}
+			if tt.wantData != "" && cfg.DataDir != tt.wantData {
+				t.Errorf("DataDir = %q, want %q", cfg.DataDir, tt.wantData)
+			}
+		})
+	}
+}
+
+func TestLoadInvalidPort(t *testing.T) {
+	tests := []struct {
+		name string
+		port string
+	}{
+		{name: "non-numeric", port: "abc"},
+		{name: "float", port: "80.5"},
+		{name: "empty string with space", port: " "},
+		{name: "zero", port: "0"},
+		{name: "negative", port: "-1"},
+		{name: "too large", port: "65536"},
+		{name: "way too large", port: "99999"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			t.Setenv("PORT", tt.port)
+			t.Setenv("DB_PATH", "")
+			t.Setenv("DB_READERS", "")
+
+			_, err := Load()
+			if err == nil {
+				t.Errorf("Load() with PORT=%q should return error", tt.port)
+			}
+		})
+	}
+}
+
+func TestLoadInvalidDBReaders(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "non-numeric", value: "abc"},
+		{name: "zero", value: "0"},
+		{name: "negative", value: "-1"},
+		{name: "float", value: "2.5"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			t.Setenv("PORT", "")
+			t.Setenv("DB_PATH", "")
+			t.Setenv("DB_READERS", tt.value)
+
+			_, err := Load()
+			if err == nil {
+				t.Errorf("Load() with DB_READERS=%q should return error", tt.value)
+			}
+		})
+	}
+}
+
+func TestLoadTrustProxyHeadersParsing(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{name: "true", value: "true", want: true},
+		{name: "false", value: "false", want: false},
+		{name: "uppercase true", value: "TRUE", want: true},
+		{name: "invalid", value: "definitely-not-bool", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			t.Setenv("PORT", "")
+			t.Setenv("DB_PATH", "")
+			t.Setenv("DB_READERS", "")
+			t.Setenv("TRUST_PROXY_HEADERS", tc.value)
+
+			cfg, err := Load()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Load() with TRUST_PROXY_HEADERS=%q expected error", tc.value)
+				}
+				if !strings.Contains(err.Error(), "TRUST_PROXY_HEADERS") {
+					t.Fatalf("Load() error = %q, want TRUST_PROXY_HEADERS diagnostic", err.Error())
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Load() returned unexpected error: %v", err)
+			}
+			if cfg.TrustProxyHeaders != tc.want {
+				t.Fatalf("TrustProxyHeaders = %v, want %v", cfg.TrustProxyHeaders, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadTrustedProxyCIDRsParsing(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    []string
+		wantErr bool
+	}{
+		{name: "single cidr", value: "127.0.0.1/32", want: []string{"127.0.0.1/32"}},
+		{name: "multiple cidrs", value: "127.0.0.1/32, ::1/128", want: []string{"127.0.0.1/32", "::1/128"}},
+		{name: "normalizes host bits", value: "10.0.0.5/24", want: []string{"10.0.0.0/24"}},
+		{name: "invalid cidr", value: "definitely-not-cidr", wantErr: true},
+		{name: "whitespace only", value: "   ", wantErr: false},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			t.Setenv("PORT", "")
+			t.Setenv("DB_PATH", "")
+			t.Setenv("DB_READERS", "")
+			t.Setenv("TRUST_PROXY_HEADERS", "")
+			t.Setenv("TRUSTED_PROXY_CIDRS", tc.value)
+
+			cfg, err := Load()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Load() with TRUSTED_PROXY_CIDRS=%q expected error", tc.value)
+				}
+				if !strings.Contains(err.Error(), "TRUSTED_PROXY_CIDRS") {
+					t.Fatalf("Load() error = %q, want TRUSTED_PROXY_CIDRS diagnostic", err.Error())
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Load() returned unexpected error: %v", err)
+			}
+
+			if len(tc.want) == 0 {
+				if len(cfg.TrustedProxyCIDRs) != 0 {
+					t.Fatalf("TrustedProxyCIDRs length = %d, want 0", len(cfg.TrustedProxyCIDRs))
+				}
+				return
+			}
+
+			if len(cfg.TrustedProxyCIDRs) != len(tc.want) {
+				t.Fatalf("TrustedProxyCIDRs length = %d, want %d", len(cfg.TrustedProxyCIDRs), len(tc.want))
+			}
+
+			for i, wantCIDR := range tc.want {
+				if got := cfg.TrustedProxyCIDRs[i].String(); got != wantCIDR {
+					t.Fatalf("TrustedProxyCIDRs[%d] = %q, want %q", i, got, wantCIDR)
+				}
+			}
+		})
+	}
+}
+
+func TestParseCIDRList(t *testing.T) {
+	t.Parallel()
+
+	prefixes, err := parseCIDRList("127.0.0.1/32,::1/128")
+	if err != nil {
+		t.Fatalf("parseCIDRList returned unexpected error: %v", err)
+	}
+	if len(prefixes) != 2 {
+		t.Fatalf("parseCIDRList length = %d, want 2", len(prefixes))
+	}
+	if prefixes[0] != netip.MustParsePrefix("127.0.0.1/32") {
+		t.Fatalf("parseCIDRList first prefix = %q, want %q", prefixes[0], "127.0.0.1/32")
+	}
+	if prefixes[1] != netip.MustParsePrefix("::1/128") {
+		t.Fatalf("parseCIDRList second prefix = %q, want %q", prefixes[1], "::1/128")
+	}
+
+	if _, err := parseCIDRList("not-a-cidr"); err == nil {
+		t.Fatal("parseCIDRList with invalid CIDR expected error")
+	}
+	if _, err := parseCIDRList(" , "); err == nil {
+		t.Fatal("parseCIDRList with empty values expected error")
+	}
+}
+
+func TestLoadUnsafeAdminEndpointParsing(t *testing.T) {
+	tests := []struct {
+		name      string
+		envValue  string
+		token     string
+		wantFlag  bool
+		wantToken string
+		wantErr   bool
+	}{
+		{name: "defaults", envValue: "", token: "", wantFlag: false, wantToken: ""},
+		{name: "enabled", envValue: "true", token: "secret-token", wantFlag: true, wantToken: "secret-token"},
+		{name: "disabled", envValue: "false", token: "", wantFlag: false, wantToken: ""},
+		{name: "trim token", envValue: "true", token: "  spaced-token  ", wantFlag: true, wantToken: "spaced-token"},
+		{name: "whitespace-only token treated as empty", envValue: "true", token: "   ", wantFlag: true, wantToken: ""},
+		{name: "invalid", envValue: "not-bool", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			t.Setenv("PORT", "")
+			t.Setenv("DB_PATH", "")
+			t.Setenv("DB_READERS", "")
+			t.Setenv("TRUST_PROXY_HEADERS", "")
+
+			t.Setenv("ENABLE_UNSAFE_ADMIN_ENDPOINTS", tc.envValue)
+			t.Setenv("ADMIN_TOKEN", tc.token)
+
+			cfg, err := Load()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("Load() with ENABLE_UNSAFE_ADMIN_ENDPOINTS=%q expected error", tc.envValue)
+				}
+				if !strings.Contains(err.Error(), "ENABLE_UNSAFE_ADMIN_ENDPOINTS") {
+					t.Fatalf("Load() error = %q, want ENABLE_UNSAFE_ADMIN_ENDPOINTS diagnostic", err.Error())
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("Load() returned unexpected error: %v", err)
+			}
+			if cfg.UnsafeAdminEndpoints != tc.wantFlag {
+				t.Fatalf("UnsafeAdminEndpoints = %v, want %v", cfg.UnsafeAdminEndpoints, tc.wantFlag)
+			}
+			if cfg.AdminToken != tc.wantToken {
+				t.Fatalf("AdminToken = %q, want %q", cfg.AdminToken, tc.wantToken)
+			}
+		})
+	}
+}
+
+func TestLoadDataDirCreation(t *testing.T) {
+	base := t.TempDir()
+	nested := filepath.Join(base, "a", "b", "c")
+
+	t.Setenv("DATA_DIR", nested)
+	t.Setenv("PORT", "")
+	t.Setenv("DB_PATH", "")
+	t.Setenv("DB_READERS", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned unexpected error: %v", err)
+	}
+
+	if cfg.DataDir != nested {
+		t.Errorf("DataDir = %q, want %q", cfg.DataDir, nested)
+	}
+
+	info, err := os.Stat(nested)
+	if err != nil {
+		t.Fatalf("Stat(%q) returned error: %v", nested, err)
+	}
+	if !info.IsDir() {
+		t.Errorf("%q is not a directory", nested)
+	}
+	assertOwnerOnlyDirMode(t, nested)
+}
+
+func TestLoadInvalidOllamaURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "missing scheme", value: "localhost:11434"},
+		{name: "unsupported scheme", value: "ftp://localhost:11434"},
+		{name: "invalid URL", value: "://bad"},
+		{name: "missing host", value: "http://"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := t.TempDir()
+			t.Setenv("DATA_DIR", filepath.Join(base, "data"))
+			t.Setenv("DB_PATH", filepath.Join(base, "db", "lit-ledger.db"))
+			t.Setenv("OLLAMA_URL", tt.value)
+
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("Load() with OLLAMA_URL=%q expected error", tt.value)
+			}
+			if !strings.Contains(err.Error(), "OLLAMA_URL") {
+				t.Fatalf("Load() error = %q, want OLLAMA_URL diagnostic", err.Error())
+			}
+		})
+	}
+}
+
+func TestLoadSNSEnabledRequiresRegion(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("DATA_DIR", filepath.Join(base, "data"))
+	t.Setenv("DB_PATH", filepath.Join(base, "db", "lit-ledger.db"))
+	t.Setenv("SNS_ENABLED", "true")
+	t.Setenv("SNS_REGION", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() with SNS_ENABLED=true and empty SNS_REGION expected error")
+	}
+	if !strings.Contains(err.Error(), "SNS_REGION") {
+		t.Fatalf("Load() error = %q, want SNS_REGION diagnostic", err.Error())
+	}
+}
+
+func TestLoadSNSDisabledDoesNotRequireRegion(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("DATA_DIR", filepath.Join(base, "data"))
+	t.Setenv("DB_PATH", filepath.Join(base, "db", "lit-ledger.db"))
+	t.Setenv("SNS_ENABLED", "false")
+	t.Setenv("SNS_REGION", "")
+
+	if _, err := Load(); err != nil {
+		t.Fatalf("Load() returned unexpected error when SNS is disabled: %v", err)
+	}
+}
+
+func TestLoadCreatesDBPathParentDirectoryWhenDivergedFromDataDir(t *testing.T) {
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "runtime-data")
+	dbPath := filepath.Join(base, "external", "db", "lit-ledger.db")
+
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("DB_PATH", dbPath)
+	t.Setenv("PORT", "")
+	t.Setenv("DB_READERS", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned unexpected error: %v", err)
+	}
+
+	if cfg.DataDir != dataDir {
+		t.Fatalf("DataDir = %q, want %q", cfg.DataDir, dataDir)
+	}
+	if cfg.DBPath != dbPath {
+		t.Fatalf("DBPath = %q, want %q", cfg.DBPath, dbPath)
+	}
+
+	if _, err := os.Stat(dataDir); err != nil {
+		t.Fatalf("expected DATA_DIR to exist, got error: %v", err)
+	}
+	assertOwnerOnlyDirMode(t, dataDir)
+
+	dbDir := filepath.Dir(dbPath)
+	info, err := os.Stat(dbDir)
+	if err != nil {
+		t.Fatalf("expected DB_PATH parent directory %q to exist: %v", dbDir, err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("DB_PATH parent %q is not a directory", dbDir)
+	}
+	assertOwnerOnlyDirMode(t, dbDir)
+}
+
+func TestLoadReturnsDiagnosticErrorWhenDBPathParentCannotBeCreated(t *testing.T) {
+	base := t.TempDir()
+	blocker := filepath.Join(base, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("creating blocker file: %v", err)
+	}
+
+	t.Setenv("DATA_DIR", filepath.Join(base, "data"))
+	t.Setenv("DB_PATH", filepath.Join(blocker, "nested", "lit-ledger.db"))
+	t.Setenv("PORT", "")
+	t.Setenv("DB_READERS", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() expected error when DB_PATH parent cannot be created")
+	}
+
+	if !strings.Contains(err.Error(), "creating database directory") {
+		t.Fatalf("Load() error = %q, want diagnostic about database directory creation", err.Error())
+	}
+}
+
+func TestLoadReturnsDiagnosticErrorWhenDataDirIsNotWritable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission-based writability checks are unreliable as root")
+	}
+
+	base := t.TempDir()
+	readonlyDir := filepath.Join(base, "readonly-data")
+	if err := os.Mkdir(readonlyDir, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q): %v", readonlyDir, err)
+	}
+	if err := os.Chmod(readonlyDir, 0o555); err != nil {
+		t.Fatalf("Chmod(%q): %v", readonlyDir, err)
+	}
+
+	t.Setenv("DATA_DIR", readonlyDir)
+	t.Setenv("DB_PATH", filepath.Join(base, "db", "lit-ledger.db"))
+	t.Setenv("PORT", "")
+	t.Setenv("DB_READERS", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() expected error when DATA_DIR is not writable")
+	}
+	if !strings.Contains(err.Error(), "DATA_DIR") || !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("Load() error = %q, want DATA_DIR writability diagnostic", err.Error())
+	}
+}
+
+func TestLoadReturnsDiagnosticErrorWhenDataDirIsAFile(t *testing.T) {
+	base := t.TempDir()
+	dataFile := filepath.Join(base, "data-file")
+	if err := os.WriteFile(dataFile, []byte("not a directory"), 0o644); err != nil {
+		t.Fatalf("WriteFile(%q) returned error: %v", dataFile, err)
+	}
+
+	t.Setenv("DATA_DIR", dataFile)
+	t.Setenv("DB_PATH", filepath.Join(base, "db", "lit-ledger.db"))
+	t.Setenv("PORT", "")
+	t.Setenv("DB_READERS", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() expected error when DATA_DIR points to a file")
+	}
+	if !strings.Contains(err.Error(), "creating data directory") || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("Load() error = %q, want data directory creation diagnostic", err.Error())
+	}
+}
+
+func TestLoadReturnsDiagnosticErrorWhenDBPathParentIsNotWritable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission-based writability checks are unreliable as root")
+	}
+
+	base := t.TempDir()
+	readonlyDBDir := filepath.Join(base, "readonly-db")
+	if err := os.Mkdir(readonlyDBDir, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q): %v", readonlyDBDir, err)
+	}
+	if err := os.Chmod(readonlyDBDir, 0o555); err != nil {
+		t.Fatalf("Chmod(%q): %v", readonlyDBDir, err)
+	}
+
+	t.Setenv("DATA_DIR", filepath.Join(base, "data"))
+	t.Setenv("DB_PATH", filepath.Join(readonlyDBDir, "lit-ledger.db"))
+	t.Setenv("PORT", "")
+	t.Setenv("DB_READERS", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() expected error when DB_PATH parent directory is not writable")
+	}
+	if !strings.Contains(err.Error(), "DB_PATH") || !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("Load() error = %q, want DB_PATH writability diagnostic", err.Error())
+	}
+}
+
+func TestEnsureWritableDirStillRemovesProbeWhenCloseFails(t *testing.T) {
+	originalCreateTemp := createTempWritableProbe
+	originalRemove := removeWritableProbeFile
+	t.Cleanup(func() {
+		createTempWritableProbe = originalCreateTemp
+		removeWritableProbeFile = originalRemove
+	})
+
+	closeErr := errors.New("close failed")
+	probe := &fakeWritableProbe{name: "/tmp/write-probe", closeErr: closeErr}
+
+	createTempWritableProbe = func(string, string) (writableProbe, error) {
+		return probe, nil
+	}
+
+	removed := false
+	removeWritableProbeFile = func(path string) error {
+		if path != probe.name {
+			t.Fatalf("remove called with path %q, want %q", path, probe.name)
+		}
+		removed = true
+		return nil
+	}
+
+	err := ensureWritableDir("unused", "DATA_DIR", "/tmp/data")
+	if err == nil {
+		t.Fatal("ensureWritableDir() expected error when close fails")
+	}
+	if !removed {
+		t.Fatal("ensureWritableDir() did not attempt to remove probe when close failed")
+	}
+	if !errors.Is(err, closeErr) {
+		t.Fatalf("ensureWritableDir() error = %v, want wrapped close error %v", err, closeErr)
+	}
+	if !strings.Contains(err.Error(), "closing write probe") {
+		t.Fatalf("ensureWritableDir() error = %q, want closing write probe diagnostic", err.Error())
+	}
+}
+
+func TestEnsureWritableDirReturnsDirectoryDiagnosticWhenPathIsNotDirectory(t *testing.T) {
+	originalCreateTemp := createTempWritableProbe
+	originalRemove := removeWritableProbeFile
+	t.Cleanup(func() {
+		createTempWritableProbe = originalCreateTemp
+		removeWritableProbeFile = originalRemove
+	})
+
+	createTempWritableProbe = func(string, string) (writableProbe, error) {
+		return nil, errors.New("not a directory")
+	}
+
+	err := ensureWritableDir("unused", "DATA_DIR", "/tmp/data-file")
+	if err == nil {
+		t.Fatal("ensureWritableDir() expected error when path is not a directory")
+	}
+	if !strings.Contains(err.Error(), "must reference a writable directory") {
+		t.Fatalf("ensureWritableDir() error = %q, want directory-specific diagnostic", err.Error())
+	}
+}
+
+func TestEnsureWritableDirReturnsJoinedCleanupDiagnostics(t *testing.T) {
+	originalCreateTemp := createTempWritableProbe
+	originalRemove := removeWritableProbeFile
+	t.Cleanup(func() {
+		createTempWritableProbe = originalCreateTemp
+		removeWritableProbeFile = originalRemove
+	})
+
+	closeErr := errors.New("close failed")
+	removeErr := errors.New("remove failed")
+	probe := &fakeWritableProbe{name: "/tmp/write-probe", closeErr: closeErr}
+
+	createTempWritableProbe = func(string, string) (writableProbe, error) {
+		return probe, nil
+	}
+	removeWritableProbeFile = func(string) error {
+		return removeErr
+	}
+
+	err := ensureWritableDir("unused", "DB_PATH", "/tmp/db/lit-ledger.db")
+	if err == nil {
+		t.Fatal("ensureWritableDir() expected error when close/remove cleanup fails")
+	}
+	if !errors.Is(err, closeErr) {
+		t.Fatalf("ensureWritableDir() error = %v, want wrapped close error %v", err, closeErr)
+	}
+	if !errors.Is(err, removeErr) {
+		t.Fatalf("ensureWritableDir() error = %v, want wrapped remove error %v", err, removeErr)
+	}
+	if !strings.Contains(err.Error(), "closing write probe") {
+		t.Fatalf("ensureWritableDir() error = %q, want closing diagnostic", err.Error())
+	}
+	if !strings.Contains(err.Error(), "removing write probe") {
+		t.Fatalf("ensureWritableDir() error = %q, want removing diagnostic", err.Error())
+	}
+	if !strings.Contains(err.Error(), probe.name) {
+		t.Fatalf("ensureWritableDir() error = %q, want probe path diagnostic", err.Error())
+	}
+}

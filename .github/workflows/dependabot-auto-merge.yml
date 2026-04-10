@@ -1,0 +1,103 @@
+name: Dependabot Auto-Merge
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+concurrency:
+  group: dependabot-automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  enable-auto-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.draft == false &&
+      contains(join(github.event.pull_request.labels.*.name, ','), 'automerge') &&
+      !contains(join(github.event.pull_request.labels.*.name, ','), 'automerge-blocked')
+
+    steps:
+      - name: Fetch Dependabot metadata
+        id: dependabot-metadata
+        uses: dependabot/fetch-metadata@v2
+
+      - name: Log gate context
+        run: |
+          echo "PR: #${{ github.event.pull_request.number }}"
+          echo "Author: ${{ github.event.pull_request.user.login }}"
+          echo "Head ref: ${{ github.event.pull_request.head.ref }}"
+          echo "Base ref: ${{ github.event.pull_request.base.ref }}"
+          echo "Dependency group: ${{ steps.dependabot-metadata.outputs.dependency-group }}"
+          echo "Update type: ${{ steps.dependabot-metadata.outputs.update-type }}"
+          echo "Labels: ${{ join(github.event.pull_request.labels.*.name, ', ') }}"
+
+      - name: Validate Dependabot branch naming
+        run: |
+          set -euo pipefail
+          case "${{ github.event.pull_request.head.ref }}" in
+            dependabot/*) ;;
+            *)
+              echo "Unexpected head ref for Dependabot PR. Skipping." >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Add blocked label for semver-major updates
+        if: ${{ steps.dependabot-metadata.outputs.update-type == 'version-update:semver-major' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          gh pr edit "$PR_URL" --add-label automerge-blocked || true
+          echo "Semver-major update detected; skipping auto-merge."
+
+      - name: Check required status checks
+        if: ${{ steps.dependabot-metadata.outputs.update-type != 'version-update:semver-major' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          checks_json="$(gh pr checks "$PR_URL" --required --json bucket,name)"
+          required_count="$(printf '%s' "$checks_json" | jq 'length')"
+          failing_count="$(printf '%s' "$checks_json" | jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length')"
+
+          if [ "$required_count" -eq 0 ]; then
+            echo "No required checks found on this PR. Verify branch protection settings." >&2
+            exit 1
+          fi
+
+          if [ "$failing_count" -ne 0 ]; then
+            echo "Required checks are failing; not enabling auto-merge." >&2
+            exit 1
+          fi
+
+      - name: Enable auto-merge for Dependabot PR
+        if: ${{ steps.dependabot-metadata.outputs.update-type != 'version-update:semver-major' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if gh pr merge --auto --merge "$PR_URL"; then
+              echo "Auto-merge enabled for $PR_URL"
+              exit 0
+            fi
+            echo "Attempt $attempt to enable auto-merge failed." >&2
+          done
+          echo "Failed to enable auto-merge after 3 attempts." >&2
+          exit 1

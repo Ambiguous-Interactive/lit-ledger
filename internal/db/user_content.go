@@ -1,0 +1,885 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+// unixTimeToNullInt64 converts a nullable UnixTime pointer to sql.NullInt64 for storage.
+func unixTimeToNullInt64(t *models.UnixTime) sql.NullInt64 {
+	if t == nil || t.Time.IsZero() {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: t.Time.UnixMilli(), Valid: true}
+}
+
+// ---------------------------------------------------------------------------
+// UserRatingRepository
+// ---------------------------------------------------------------------------
+
+// UserRatingRepository provides database operations for user book ratings.
+type UserRatingRepository struct {
+	db *DB
+}
+
+// NewUserRatingRepository returns a UserRatingRepository backed by the given DB.
+func NewUserRatingRepository(db *DB) *UserRatingRepository {
+	return &UserRatingRepository{db: db}
+}
+
+// Create inserts a new user rating and returns its ID.
+func (r *UserRatingRepository) Create(ctx context.Context, rating *models.UserRating) (int64, error) {
+	rating.CreatedAt = models.Now()
+	rating.UpdatedAt = models.Now()
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO user_ratings (book_id, rating, created_at, updated_at)
+		VALUES (?, ?, ?, ?)`,
+		rating.BookID,
+		rating.Rating,
+		rating.CreatedAt,
+		rating.UpdatedAt,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("inserting user rating: %w", err)
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("getting last insert id: %w", err)
+	}
+	rating.ID = id
+	return id, nil
+}
+
+// GetByBookID retrieves a single user rating by book ID.
+func (r *UserRatingRepository) GetByBookID(ctx context.Context, bookID int64) (*models.UserRating, error) {
+	var rating models.UserRating
+
+	err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT id, book_id, rating, created_at, updated_at
+		FROM user_ratings WHERE book_id = ?`, bookID).Scan(
+		&rating.ID, &rating.BookID, &rating.Rating, &rating.CreatedAt, &rating.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning user rating: %w", err)
+	}
+	return &rating, nil
+}
+
+// Update modifies an existing user rating by book ID.
+func (r *UserRatingRepository) Update(ctx context.Context, rating *models.UserRating) error {
+	rating.UpdatedAt = models.Now()
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE user_ratings SET rating = ?, updated_at = ? WHERE book_id = ?`,
+		rating.Rating,
+		rating.UpdatedAt,
+		rating.BookID,
+	)
+	if err != nil {
+		return fmt.Errorf("updating user rating: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("user rating for book %d: %w", rating.BookID, ErrNotFound)
+	}
+	return nil
+}
+
+// Upsert inserts or updates a user rating for a book, preserving created_at on updates.
+func (r *UserRatingRepository) Upsert(ctx context.Context, rating *models.UserRating) error {
+	now := models.Now()
+	rating.CreatedAt = now
+	rating.UpdatedAt = now
+
+	_, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO user_ratings (book_id, rating, created_at, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(book_id) DO UPDATE SET
+			rating = excluded.rating,
+			updated_at = excluded.updated_at`,
+		rating.BookID,
+		rating.Rating,
+		rating.CreatedAt,
+		rating.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upserting user rating: %w", err)
+	}
+	return nil
+}
+
+// Delete removes a user rating by book ID.
+func (r *UserRatingRepository) Delete(ctx context.Context, bookID int64) error {
+	result, err := r.db.Writer().ExecContext(ctx,
+		"DELETE FROM user_ratings WHERE book_id = ?", bookID)
+	if err != nil {
+		return fmt.Errorf("deleting user rating: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("user rating for book %d: %w", bookID, ErrNotFound)
+	}
+	return nil
+}
+
+// List retrieves user ratings with pagination, newest first.
+func (r *UserRatingRepository) List(ctx context.Context, limit, offset int) ([]models.UserRating, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM user_ratings`).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting user ratings for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, book_id, rating, created_at, updated_at
+		FROM user_ratings
+		ORDER BY created_at DESC
+		LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing user ratings (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var ratings []models.UserRating
+	for rows.Next() {
+		var rating models.UserRating
+
+		if err := rows.Scan(
+			&rating.ID, &rating.BookID, &rating.Rating, &rating.CreatedAt, &rating.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning user rating row: %w", err)
+		}
+
+		ratings = append(ratings, rating)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating user rating rows: %w", err)
+	}
+	return ratings, total, nil
+}
+
+// ---------------------------------------------------------------------------
+// UserReviewRepository
+// ---------------------------------------------------------------------------
+
+// UserReviewRepository provides database operations for user book reviews.
+type UserReviewRepository struct {
+	db *DB
+}
+
+// NewUserReviewRepository returns a UserReviewRepository backed by the given DB.
+func NewUserReviewRepository(db *DB) *UserReviewRepository {
+	return &UserReviewRepository{db: db}
+}
+
+// Create inserts a new user review and returns its ID.
+func (r *UserReviewRepository) Create(ctx context.Context, review *models.UserReview) (int64, error) {
+	review.CreatedAt = models.Now()
+	review.UpdatedAt = models.Now()
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO user_reviews (book_id, review_text, contains_spoilers, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)`,
+		review.BookID,
+		review.ReviewText,
+		boolToInt(review.ContainsSpoilers),
+		review.CreatedAt,
+		review.UpdatedAt,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("inserting user review: %w", err)
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("getting last insert id: %w", err)
+	}
+	review.ID = id
+	return id, nil
+}
+
+// GetByBookID retrieves a single user review by book ID.
+func (r *UserReviewRepository) GetByBookID(ctx context.Context, bookID int64) (*models.UserReview, error) {
+	var review models.UserReview
+	var containsSpoilersInt int64
+
+	err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT id, book_id, review_text, contains_spoilers, created_at, updated_at
+		FROM user_reviews WHERE book_id = ?`, bookID).Scan(
+		&review.ID, &review.BookID, &review.ReviewText, &containsSpoilersInt,
+		&review.CreatedAt, &review.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning user review: %w", err)
+	}
+
+	review.ContainsSpoilers = containsSpoilersInt != 0
+	return &review, nil
+}
+
+// Update modifies an existing user review by book ID.
+func (r *UserReviewRepository) Update(ctx context.Context, review *models.UserReview) error {
+	review.UpdatedAt = models.Now()
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE user_reviews SET review_text = ?, contains_spoilers = ?, updated_at = ? WHERE book_id = ?`,
+		review.ReviewText,
+		boolToInt(review.ContainsSpoilers),
+		review.UpdatedAt,
+		review.BookID,
+	)
+	if err != nil {
+		return fmt.Errorf("updating user review: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("user review for book %d: %w", review.BookID, ErrNotFound)
+	}
+	return nil
+}
+
+// Delete removes a user review by book ID.
+func (r *UserReviewRepository) Delete(ctx context.Context, bookID int64) error {
+	result, err := r.db.Writer().ExecContext(ctx,
+		"DELETE FROM user_reviews WHERE book_id = ?", bookID)
+	if err != nil {
+		return fmt.Errorf("deleting user review: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("user review for book %d: %w", bookID, ErrNotFound)
+	}
+	return nil
+}
+
+// List retrieves user reviews with pagination, newest first.
+func (r *UserReviewRepository) List(ctx context.Context, limit, offset int) ([]models.UserReview, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM user_reviews`).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting user reviews for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, book_id, review_text, contains_spoilers, created_at, updated_at
+		FROM user_reviews
+		ORDER BY created_at DESC
+		LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing user reviews (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var reviews []models.UserReview
+	for rows.Next() {
+		var review models.UserReview
+		var containsSpoilersInt int64
+
+		if err := rows.Scan(
+			&review.ID, &review.BookID, &review.ReviewText, &containsSpoilersInt,
+			&review.CreatedAt, &review.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning user review row: %w", err)
+		}
+
+		review.ContainsSpoilers = containsSpoilersInt != 0
+		reviews = append(reviews, review)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating user review rows: %w", err)
+	}
+	return reviews, total, nil
+}
+
+// ---------------------------------------------------------------------------
+// ReadingStatusRepository
+// ---------------------------------------------------------------------------
+
+// ReadingStatusRepository provides database operations for reading statuses.
+type ReadingStatusRepository struct {
+	db *DB
+}
+
+// NewReadingStatusRepository returns a ReadingStatusRepository backed by the given DB.
+func NewReadingStatusRepository(db *DB) *ReadingStatusRepository {
+	return &ReadingStatusRepository{db: db}
+}
+
+// Upsert inserts or updates a reading status for a book. It auto-sets started_at
+// when status is "reading" and finished_at when status is "read" or "abandoned".
+// On conflict, existing started_at/finished_at values are preserved when the new ones are NULL.
+func (r *ReadingStatusRepository) Upsert(ctx context.Context, status *models.ReadingStatus) error {
+	status.UpdatedAt = models.Now()
+
+	if status.Status == "reading" && status.StartedAt == nil {
+		now := models.Now()
+		status.StartedAt = &now
+	}
+	if (status.Status == "read" || status.Status == "abandoned") && status.FinishedAt == nil {
+		now := models.Now()
+		status.FinishedAt = &now
+	}
+
+	_, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO reading_status (book_id, status, started_at, finished_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(book_id) DO UPDATE SET
+			status = excluded.status,
+			started_at = COALESCE(excluded.started_at, reading_status.started_at),
+			finished_at = COALESCE(excluded.finished_at, reading_status.finished_at),
+			updated_at = excluded.updated_at`,
+		status.BookID,
+		status.Status,
+		unixTimeToNullInt64(status.StartedAt),
+		unixTimeToNullInt64(status.FinishedAt),
+		status.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upserting reading status: %w", err)
+	}
+	return nil
+}
+
+// GetByBookID retrieves a single reading status by book ID.
+func (r *ReadingStatusRepository) GetByBookID(ctx context.Context, bookID int64) (*models.ReadingStatus, error) {
+	var status models.ReadingStatus
+	var startedAt, finishedAt sql.NullInt64
+
+	err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT id, book_id, status, started_at, finished_at, updated_at
+		FROM reading_status WHERE book_id = ?`, bookID).Scan(
+		&status.ID, &status.BookID, &status.Status, &startedAt, &finishedAt, &status.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning reading status: %w", err)
+	}
+
+	if startedAt.Valid {
+		t := models.FromUnixMilli(startedAt.Int64)
+		status.StartedAt = &t
+	}
+	if finishedAt.Valid {
+		t := models.FromUnixMilli(finishedAt.Int64)
+		status.FinishedAt = &t
+	}
+	return &status, nil
+}
+
+// Delete removes a reading status by book ID.
+func (r *ReadingStatusRepository) Delete(ctx context.Context, bookID int64) error {
+	result, err := r.db.Writer().ExecContext(ctx,
+		"DELETE FROM reading_status WHERE book_id = ?", bookID)
+	if err != nil {
+		return fmt.Errorf("deleting reading status: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("reading status for book %d: %w", bookID, ErrNotFound)
+	}
+	return nil
+}
+
+// ListByStatus retrieves reading statuses filtered by status with pagination.
+func (r *ReadingStatusRepository) ListByStatus(ctx context.Context, status string, limit, offset int) ([]models.ReadingStatus, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM reading_status WHERE status = ?`, status,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting reading statuses by status for list (status=%q limit=%d offset=%d): %w", status, limit, offset, err)
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, book_id, status, started_at, finished_at, updated_at
+		FROM reading_status
+		WHERE status = ?
+		ORDER BY updated_at DESC
+		LIMIT ? OFFSET ?`, status, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing reading statuses by status (status=%q limit=%d offset=%d): %w", status, limit, offset, err)
+	}
+	defer rows.Close()
+
+	var statuses []models.ReadingStatus
+	for rows.Next() {
+		var s models.ReadingStatus
+		var startedAt, finishedAt sql.NullInt64
+
+		if err := rows.Scan(
+			&s.ID, &s.BookID, &s.Status, &startedAt, &finishedAt, &s.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning reading status row: %w", err)
+		}
+
+		if startedAt.Valid {
+			t := models.FromUnixMilli(startedAt.Int64)
+			s.StartedAt = &t
+		}
+		if finishedAt.Valid {
+			t := models.FromUnixMilli(finishedAt.Int64)
+			s.FinishedAt = &t
+		}
+		statuses = append(statuses, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating reading status rows: %w", err)
+	}
+	return statuses, total, nil
+}
+
+// List retrieves all reading statuses with pagination, newest updated_at first.
+func (r *ReadingStatusRepository) List(ctx context.Context, limit, offset int) ([]models.ReadingStatus, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM reading_status`).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting reading statuses for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, book_id, status, started_at, finished_at, updated_at
+		FROM reading_status
+		ORDER BY updated_at DESC
+		LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing reading statuses (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var statuses []models.ReadingStatus
+	for rows.Next() {
+		var s models.ReadingStatus
+		var startedAt, finishedAt sql.NullInt64
+
+		if err := rows.Scan(
+			&s.ID, &s.BookID, &s.Status, &startedAt, &finishedAt, &s.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning reading status row: %w", err)
+		}
+
+		if startedAt.Valid {
+			t := models.FromUnixMilli(startedAt.Int64)
+			s.StartedAt = &t
+		}
+		if finishedAt.Valid {
+			t := models.FromUnixMilli(finishedAt.Int64)
+			s.FinishedAt = &t
+		}
+		statuses = append(statuses, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating reading status rows: %w", err)
+	}
+	return statuses, total, nil
+}
+
+// CountByStatus returns a map of status to count for all reading statuses.
+func (r *ReadingStatusRepository) CountByStatus(ctx context.Context) (map[string]int, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT status, COUNT(*) FROM reading_status GROUP BY status`)
+	if err != nil {
+		return nil, fmt.Errorf("counting reading statuses: %w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			return nil, fmt.Errorf("scanning reading status count row: %w", err)
+		}
+		counts[status] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating reading status count rows: %w", err)
+	}
+	return counts, nil
+}
+
+// ---------------------------------------------------------------------------
+// PersonalRecommendationRepository
+// ---------------------------------------------------------------------------
+
+// PersonalRecommendationRepository provides database operations for personal recommendations.
+type PersonalRecommendationRepository struct {
+	db *DB
+}
+
+// NewPersonalRecommendationRepository returns a PersonalRecommendationRepository backed by the given DB.
+func NewPersonalRecommendationRepository(db *DB) *PersonalRecommendationRepository {
+	return &PersonalRecommendationRepository{db: db}
+}
+
+// Create inserts a new personal recommendation and returns its ID.
+func (r *PersonalRecommendationRepository) Create(ctx context.Context, rec *models.PersonalRecommendation) (int64, error) {
+	rec.CreatedAt = models.Now()
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO personal_recommendations (book_id, contact_id, note, created_at)
+		VALUES (?, ?, ?, ?)`,
+		rec.BookID,
+		rec.ContactID,
+		nullString(rec.Note),
+		rec.CreatedAt,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("inserting personal recommendation: %w", err)
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("getting last insert id: %w", err)
+	}
+	rec.ID = id
+	return id, nil
+}
+
+// GetByID retrieves a single personal recommendation by ID.
+func (r *PersonalRecommendationRepository) GetByID(ctx context.Context, id int64) (*models.PersonalRecommendation, error) {
+	var rec models.PersonalRecommendation
+	var note sql.NullString
+
+	err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT id, book_id, contact_id, note, created_at
+		FROM personal_recommendations WHERE id = ?`, id).Scan(
+		&rec.ID, &rec.BookID, &rec.ContactID, &note, &rec.CreatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning personal recommendation: %w", err)
+	}
+
+	rec.Note = note.String
+	return &rec, nil
+}
+
+// ListByBookID returns all personal recommendations for a book.
+func (r *PersonalRecommendationRepository) ListByBookID(ctx context.Context, bookID int64) ([]models.PersonalRecommendation, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, book_id, contact_id, note, created_at
+		FROM personal_recommendations WHERE book_id = ?
+		ORDER BY created_at DESC`, bookID)
+	if err != nil {
+		return nil, fmt.Errorf("listing personal recommendations by book: %w", err)
+	}
+	defer rows.Close()
+
+	var recs []models.PersonalRecommendation
+	for rows.Next() {
+		var rec models.PersonalRecommendation
+		var note sql.NullString
+
+		if err := rows.Scan(
+			&rec.ID, &rec.BookID, &rec.ContactID, &note, &rec.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning personal recommendation row: %w", err)
+		}
+
+		rec.Note = note.String
+		recs = append(recs, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating personal recommendation rows: %w", err)
+	}
+	return recs, nil
+}
+
+// ListByContactID returns all personal recommendations for a contact.
+func (r *PersonalRecommendationRepository) ListByContactID(ctx context.Context, contactID int64) ([]models.PersonalRecommendation, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, book_id, contact_id, note, created_at
+		FROM personal_recommendations WHERE contact_id = ?
+		ORDER BY created_at DESC`, contactID)
+	if err != nil {
+		return nil, fmt.Errorf("listing personal recommendations by contact: %w", err)
+	}
+	defer rows.Close()
+
+	var recs []models.PersonalRecommendation
+	for rows.Next() {
+		var rec models.PersonalRecommendation
+		var note sql.NullString
+
+		if err := rows.Scan(
+			&rec.ID, &rec.BookID, &rec.ContactID, &note, &rec.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning personal recommendation row: %w", err)
+		}
+
+		rec.Note = note.String
+		recs = append(recs, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating personal recommendation rows: %w", err)
+	}
+	return recs, nil
+}
+
+// Delete removes a personal recommendation by ID.
+func (r *PersonalRecommendationRepository) Delete(ctx context.Context, id int64) error {
+	result, err := r.db.Writer().ExecContext(ctx,
+		"DELETE FROM personal_recommendations WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("deleting personal recommendation: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("personal recommendation %d: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// RecommendationCacheRepository
+// ---------------------------------------------------------------------------
+
+// RecommendationCacheRepository provides database operations for recommendation cache entries.
+type RecommendationCacheRepository struct {
+	db *DB
+}
+
+// NewRecommendationCacheRepository returns a RecommendationCacheRepository backed by the given DB.
+func NewRecommendationCacheRepository(db *DB) *RecommendationCacheRepository {
+	return &RecommendationCacheRepository{db: db}
+}
+
+// Upsert inserts or updates a recommendation cache entry, keyed by (book_id, recommended_title, source).
+func (r *RecommendationCacheRepository) Upsert(ctx context.Context, entry *models.RecommendationCacheEntry) error {
+	entry.FetchedAt = models.Now()
+
+	_, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO recommendation_cache (book_id, recommended_title, recommended_author, source, score, reason, fetched_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(book_id, recommended_title, source) DO UPDATE SET
+			recommended_author = excluded.recommended_author,
+			score = excluded.score,
+			reason = excluded.reason,
+			fetched_at = excluded.fetched_at`,
+		entry.BookID,
+		entry.RecommendedTitle,
+		nullString(entry.RecommendedAuthor),
+		entry.Source,
+		entry.Score,
+		nullString(entry.Reason),
+		entry.FetchedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upserting recommendation cache entry: %w", err)
+	}
+	return nil
+}
+
+// ListByBookID returns cached recommendations for a book with pagination.
+func (r *RecommendationCacheRepository) ListByBookID(ctx context.Context, bookID int64, limit, offset int) ([]models.RecommendationCacheEntry, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM recommendation_cache WHERE book_id = ?`, bookID,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting recommendation cache entries by book for list (book_id=%d limit=%d offset=%d): %w", bookID, limit, offset, err)
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, book_id, recommended_title, recommended_author, source, score, reason, fetched_at
+		FROM recommendation_cache WHERE book_id = ?
+		ORDER BY score DESC
+		LIMIT ? OFFSET ?`, bookID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing recommendation cache by book (book_id=%d limit=%d offset=%d): %w", bookID, limit, offset, err)
+	}
+	defer rows.Close()
+
+	var entries []models.RecommendationCacheEntry
+	for rows.Next() {
+		var entry models.RecommendationCacheEntry
+		var recommendedAuthor, reason sql.NullString
+
+		if err := rows.Scan(
+			&entry.ID, &entry.BookID, &entry.RecommendedTitle, &recommendedAuthor,
+			&entry.Source, &entry.Score, &reason, &entry.FetchedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning recommendation cache row: %w", err)
+		}
+
+		entry.RecommendedAuthor = recommendedAuthor.String
+		entry.Reason = reason.String
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating recommendation cache rows: %w", err)
+	}
+	return entries, total, nil
+}
+
+// ListBySource returns cached recommendations filtered by source with pagination.
+func (r *RecommendationCacheRepository) ListBySource(ctx context.Context, source string, limit, offset int) ([]models.RecommendationCacheEntry, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM recommendation_cache WHERE source = ?`, source,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting recommendation cache entries by source for list (source=%q limit=%d offset=%d): %w", source, limit, offset, err)
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, book_id, recommended_title, recommended_author, source, score, reason, fetched_at
+		FROM recommendation_cache
+		WHERE source = ?
+		ORDER BY fetched_at DESC
+		LIMIT ? OFFSET ?`, source, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing recommendation cache by source (source=%q limit=%d offset=%d): %w", source, limit, offset, err)
+	}
+	defer rows.Close()
+
+	var entries []models.RecommendationCacheEntry
+	for rows.Next() {
+		var entry models.RecommendationCacheEntry
+		var recommendedAuthor, reason sql.NullString
+
+		if err := rows.Scan(
+			&entry.ID, &entry.BookID, &entry.RecommendedTitle, &recommendedAuthor,
+			&entry.Source, &entry.Score, &reason, &entry.FetchedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning recommendation cache row: %w", err)
+		}
+
+		entry.RecommendedAuthor = recommendedAuthor.String
+		entry.Reason = reason.String
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating recommendation cache rows: %w", err)
+	}
+	return entries, total, nil
+}
+
+// DeleteByBookID removes all cached recommendations for a book.
+func (r *RecommendationCacheRepository) DeleteByBookID(ctx context.Context, bookID int64) error {
+	_, err := r.db.Writer().ExecContext(ctx,
+		"DELETE FROM recommendation_cache WHERE book_id = ?", bookID)
+	if err != nil {
+		return fmt.Errorf("deleting recommendation cache for book %d: %w", bookID, err)
+	}
+	return nil
+}
+
+// DeleteBySource removes all cached recommendations from a specific source.
+func (r *RecommendationCacheRepository) DeleteBySource(ctx context.Context, source string) error {
+	_, err := r.db.Writer().ExecContext(ctx,
+		"DELETE FROM recommendation_cache WHERE source = ?", source)
+	if err != nil {
+		return fmt.Errorf("deleting recommendation cache for source %q: %w", source, err)
+	}
+	return nil
+}
+
+// DeleteOlderThan removes all cached recommendations fetched before the given timestamp
+// and returns the number of deleted rows.
+func (r *RecommendationCacheRepository) DeleteOlderThan(ctx context.Context, before models.UnixTime) (int64, error) {
+	result, err := r.db.Writer().ExecContext(ctx,
+		`DELETE FROM recommendation_cache WHERE fetched_at < ?`, before)
+	if err != nil {
+		return 0, fmt.Errorf("deleting old recommendation cache entries: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("getting rows affected: %w", err)
+	}
+	return affected, nil
+}

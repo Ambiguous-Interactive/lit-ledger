@@ -30,3 +30,27 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Node.js
+node_modules/
+
+# Build output
+bin/
+/server
+
+# Local runtime database artifacts
+/data/*.db
+/data/*.db-shm
+/data/*.db-wal
+
+# PowerShell artifacts
+StartupProfileData-NonInteractive
+
+pre-commit.txt
+pre-push.txt
+pr-description.md
+
+logs_*.zip
+dev.txt
+.tmp/
+.cache/

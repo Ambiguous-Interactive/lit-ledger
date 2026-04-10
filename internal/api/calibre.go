@@ -1,0 +1,172 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/labstack/echo/v4"
+	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services"
+)
+
+type createLibraryRequest struct {
+	Name        string `json:"name"`
+	LibraryPath string `json:"libraryPath"`
+}
+
+type updateLibraryRequest struct {
+	Name        string `json:"name"`
+	LibraryPath string `json:"libraryPath"`
+	IsActive    *bool  `json:"isActive,omitempty"`
+}
+
+// CalibreHandler handles Calibre integration API endpoints.
+type CalibreHandler struct {
+	svc *services.CalibreSyncService
+}
+
+// NewCalibreHandler returns a CalibreHandler backed by the given service.
+func NewCalibreHandler(svc *services.CalibreSyncService) *CalibreHandler {
+	requireNonNilDependency("NewCalibreHandler", "CalibreSyncService", svc)
+	return &CalibreHandler{svc: svc}
+}
+
+// ListLibraries returns all configured Calibre libraries.
+func (h *CalibreHandler) ListLibraries(c echo.Context) error {
+	libs, err := h.svc.ListLibraries(c.Request().Context())
+	if err != nil {
+		return handleError(c, err)
+	}
+	if libs == nil {
+		libs = []models.CalibreLibrary{}
+	}
+	return c.JSON(http.StatusOK, ListResponse[models.CalibreLibrary]{
+		Data: libs,
+		Meta: ListMetadata{
+			Total:  len(libs),
+			Limit:  len(libs),
+			Offset: 0,
+		},
+	})
+}
+
+// CreateLibrary adds a new Calibre library and returns it.
+func (h *CalibreHandler) CreateLibrary(c echo.Context) error {
+	var req createLibraryRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
+	}
+
+	lib, err := h.svc.AddLibrary(c.Request().Context(), req.Name, req.LibraryPath)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	return c.JSON(http.StatusCreated, ItemResponse[models.CalibreLibrary]{Data: *lib})
+}
+
+// GetLibrary returns a single Calibre library by ID.
+func (h *CalibreHandler) GetLibrary(c echo.Context) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	lib, err := h.svc.GetLibrary(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	return c.JSON(http.StatusOK, ItemResponse[models.CalibreLibrary]{Data: *lib})
+}
+
+// UpdateLibrary modifies an existing Calibre library and returns the updated version.
+func (h *CalibreHandler) UpdateLibrary(c echo.Context) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	var req updateLibraryRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
+	}
+
+	lib, err := h.svc.GetLibrary(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	lib.Name = req.Name
+	lib.LibraryPath = req.LibraryPath
+	if req.IsActive != nil {
+		lib.IsActive = *req.IsActive
+	}
+
+	if err := h.svc.UpdateLibrary(c.Request().Context(), lib); err != nil {
+		return handleError(c, err)
+	}
+
+	updated, err := h.svc.GetLibrary(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	return c.JSON(http.StatusOK, ItemResponse[models.CalibreLibrary]{Data: *updated})
+}
+
+// DeleteLibrary removes a Calibre library by ID.
+func (h *CalibreHandler) DeleteLibrary(c echo.Context) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	if err := h.svc.DeleteLibrary(c.Request().Context(), id); err != nil {
+		return handleError(c, err)
+	}
+
+	return c.NoContent(http.StatusNoContent)
+}
+
+// TriggerSync starts a sync operation for the specified Calibre library in the
+// background and returns the initial sync log with status "running" immediately.
+func (h *CalibreHandler) TriggerSync(c echo.Context) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	syncLog, err := h.svc.SyncAsync(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	return c.JSON(http.StatusAccepted, ItemResponse[models.CalibreSyncLog]{Data: *syncLog})
+}
+
+// GetSyncHistory returns paginated sync history for a Calibre library.
+func (h *CalibreHandler) GetSyncHistory(c echo.Context) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	limit, offset := parsePagination(c)
+
+	logs, total, err := h.svc.GetSyncHistory(c.Request().Context(), id, limit, offset)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if logs == nil {
+		logs = []models.CalibreSyncLog{}
+	}
+
+	return c.JSON(http.StatusOK, ListResponse[models.CalibreSyncLog]{
+		Data: logs,
+		Meta: ListMetadata{
+			Total:  total,
+			Limit:  limit,
+			Offset: offset,
+		},
+	})
+}

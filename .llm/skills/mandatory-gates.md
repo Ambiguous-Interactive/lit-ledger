@@ -1,0 +1,133 @@
+# Skill: Mandatory Gates
+
+<!-- trigger: gates, checks, pre-commit, pre-push, pre-merge, post-deploy, quality | Mandatory quality gates for pre-commit, pre-push, pre-merge, and post-deploy | Core -->
+
+**Trigger**: Before committing, pushing, or merging code. These gates
+are non-negotiable quality checks that must pass.
+
+---
+
+## When to Use
+
+- Before every commit, push, or merge
+- When setting up CI/CD pipelines
+- When reviewing whether a change is ready to land
+
+## When NOT to Use
+
+- WIP commits on feature branches (pre-commit gates still apply)
+- Documentation-only changes (skip test gates, keep format gates)
+
+**Prerequisites**: These gates require `go.mod` to exist. Until the Go project is initialized (`go mod init`), gates referencing `go` commands are documentation of the intended pipeline.
+
+---
+
+## Gate Tiers
+
+### Tier 1: Pre-Commit (Every Commit)
+
+These run fast (<30s) and catch obvious issues:
+
+- [ ] `bash scripts/check-go-format.sh` passes (all tracked Go files formatted)
+- [ ] `bash scripts/check-go-imports.sh` passes (tracked Go imports organized)
+- [ ] `go vet ./...` passes (static analysis)
+- [ ] `go build ./...` succeeds (code compiles)
+- [ ] No `TODO(hack)`, `FIXME`, or `XXX` in staged diff
+- [ ] No secrets in staged diff (`.env`, API keys, passwords)
+- [ ] Skill file lint: `pwsh -NoProfile -File scripts/lint-skill-sizes.ps1`
+
+```bash
+# Run all pre-commit checks
+bash scripts/check-go-format.sh && bash scripts/check-go-imports.sh && go vet ./... && go build ./...
+```
+
+### Tier 2: Pre-Push (Every Push)
+
+These run the full validation suite:
+
+- [ ] All Tier 1 checks pass
+- [ ] `go test -race -count=1 ./...` passes (full tests with race detector)
+- [ ] `staticcheck ./...` passes (advanced static analysis)
+- [ ] `golangci-lint run` passes (if configured)
+- [ ] No new `TODO`/`FIXME` without linked issue number
+- [ ] All new exported symbols have doc comments
+- [ ] Test coverage does not decrease for changed packages
+
+```bash
+# Run all pre-push checks
+go test -race -count=1 ./... && staticcheck ./...
+```
+
+### Tier 3: Pre-Merge (Every PR)
+
+These are the final quality bar:
+
+- [ ] All Tier 1 and Tier 2 checks pass
+- [ ] Code review complete (multi-specialist per
+  [review-code-changes](./review-code-changes.md))
+- [ ] No unresolved review comments
+- [ ] No `TODO`/`FIXME` in the diff (fix or file an issue)
+- [ ] Test coverage meets threshold (>=80% for new code) — verify output >= 80 for new packages:
+
+  ```bash
+  go test -coverprofile=cover.out ./... && go tool cover -func=cover.out | grep total | awk '{print $3}' | sed 's/%//'
+  ```
+
+- [ ] All CI checks green
+- [ ] Commit history is clean (no "fix typo" chains)
+- [ ] CHANGELOG updated for user-facing changes
+- [ ] Architecture Decision Record filed for significant changes
+- [ ] Scan for secrets: `grep -rn 'PRIVATE\|SECRET\|PASSWORD\|API_KEY\|token.*=.*[A-Za-z0-9]' --include='*.go' .`
+
+### Tier 4: Post-Deploy (After Release)
+
+- [ ] Health check endpoint returns 200
+- [ ] Smoke tests pass against deployed environment
+- [ ] Error rate baseline not exceeded
+- [ ] Database migrations completed successfully
+- [ ] Rollback plan verified (migration down path works)
+
+---
+
+## Go-Specific Gates
+
+| Gate | Command | When |
+| --- | --- | --- |
+| Format | `bash scripts/check-go-format.sh` | Pre-commit |
+| Imports | `bash scripts/check-go-imports.sh` | Pre-commit |
+| Vet | `go vet ./...` | Pre-commit |
+| Build | `go build ./...` | Pre-commit |
+| Test | `go test -race -count=1 ./...` | Pre-push |
+| Staticcheck | `staticcheck ./...` | Pre-push |
+| Lint | `golangci-lint run` | Pre-push |
+| Coverage | `go test -coverprofile=cover.out ./...` | Pre-merge |
+
+## SQLite-Specific Gates
+
+- [ ] Migration up/down both succeed on a fresh database
+- [ ] Migration is idempotent (running twice does not error)
+- [ ] `PRAGMA integrity_check` passes after migration
+- [ ] Backup verification: can restore from backup after migration
+- [ ] No `ALTER TABLE` that drops data without explicit backup step
+- [ ] Foreign key constraints validated: `PRAGMA foreign_key_check`
+
+---
+
+## Gate Override Policy
+
+Gates can only be skipped when:
+
+1. The user explicitly requests it with a documented reason
+2. The skip is temporary and tracked (linked issue)
+3. CI still enforces the gate even if local is skipped
+
+Never skip: race detector, `go vet`, format checks, secret scanning.
+
+---
+
+## Related Skills
+
+- [validate-before-commit](./validate-before-commit.md)
+- [review-code-changes](./review-code-changes.md)
+- [formatting](./formatting.md)
+- [go-testing-patterns](./go-testing-patterns.md)

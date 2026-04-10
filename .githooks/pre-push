@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# =============================================================================
+# Pre-push hook for lit-ledger
+# Runs validation checks before pushing to remote.
+# =============================================================================
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+readonly REPO_ROOT
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+step_pass() { echo -e "${GREEN}✓${NC} $1"; }
+step_fail() { echo -e "${RED}✗${NC} $1"; }
+step_info() { echo -e "${BLUE}→${NC} $1"; }
+
+exit_code=0
+
+echo "============================================================"
+echo "Pre-push validation"
+echo "============================================================"
+
+# -------------------------------------------------------------------------
+# 0: Dev startup reliability dependency preflight
+# -------------------------------------------------------------------------
+step_info "Preflighting dev startup reliability dependencies..."
+if command -v make &>/dev/null; then
+    if (cd "$REPO_ROOT" && make check-dev-reliability-deps 2>&1); then
+        step_pass "Dev startup reliability dependencies ready"
+    else
+        step_fail "Dev startup reliability dependency preflight failed"
+        echo ""
+        echo "Run 'make check-dev-reliability-deps' to see install guidance, then retry push."
+        exit 1
+    fi
+else
+    step_fail "make not found, cannot preflight dev startup reliability dependencies"
+    exit 1
+fi
+
+# -------------------------------------------------------------------------
+# 1: Go tests (delegated to Makefile to keep flags consistent with CI)
+# -------------------------------------------------------------------------
+step_info "Running Go tests via make test-backend..."
+if command -v make &>/dev/null; then
+    if (cd "$REPO_ROOT" && make test-backend 2>&1); then
+        step_pass "Go tests passed"
+    else
+        step_fail "Go tests failed"
+        echo ""
+        echo "Run 'make test-backend' to reproduce locally."
+        exit_code=1
+    fi
+else
+    step_fail "make not found, cannot run backend tests"
+    exit 1
+fi
+
+# -------------------------------------------------------------------------
+# 2: LLM instructions validation
+# -------------------------------------------------------------------------
+step_info "Validating LLM instructions..."
+if command -v pwsh &>/dev/null; then
+    if pwsh -NoProfile -File "$REPO_ROOT/scripts/lint-llm-instructions.ps1" 2>&1; then
+        step_pass "LLM instructions valid"
+    else
+        step_fail "LLM instructions validation failed"
+        exit_code=1
+    fi
+else
+    step_info "pwsh not found; skipping duplicate LLM validation because dependency preflight already enforces pwsh"
+fi
+
+# -------------------------------------------------------------------------
+# 3: Skill file sizes
+# -------------------------------------------------------------------------
+step_info "Checking skill file sizes..."
+if command -v pwsh &>/dev/null; then
+    if pwsh -NoProfile -File "$REPO_ROOT/scripts/lint-skill-sizes.ps1" 2>&1; then
+        step_pass "Skill files within size limits"
+    else
+        step_fail "Skill files exceed size limits"
+        exit_code=1
+    fi
+else
+    step_info "pwsh not found; skipping duplicate skill-size validation because dependency preflight already enforces pwsh"
+fi
+
+# -------------------------------------------------------------------------
+# 4: Dev startup reliability checks
+# -------------------------------------------------------------------------
+# Intentionally always run at pre-push as a final safety gate, even if
+# pre-commit skipped it for unrelated staged changes.
+step_info "Running dev startup reliability checks..."
+if command -v make &>/dev/null; then
+    if (cd "$REPO_ROOT" && make dev-reliability 2>&1); then
+        step_pass "Dev startup reliability checks passed"
+    else
+        step_fail "Dev startup reliability checks failed"
+        exit_code=1
+    fi
+else
+    step_fail "make not found, cannot run dev startup reliability checks"
+    exit_code=1
+fi
+
+# -------------------------------------------------------------------------
+# Summary
+# -------------------------------------------------------------------------
+echo ""
+echo "============================================================"
+if [[ $exit_code -eq 0 ]]; then
+    step_pass "All pre-push checks passed!"
+else
+    step_fail "Some pre-push checks failed — push blocked"
+fi
+echo "============================================================"
+
+exit $exit_code

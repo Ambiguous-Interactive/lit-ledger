@@ -1,0 +1,233 @@
+package calibre
+
+import (
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+// MapBook converts a CalibreBook into a domain Book. CreatedAt and UpdatedAt
+// are set to the current time because they represent when the record was
+// imported into lit-ledger, not Calibre's own timestamps.
+func MapBook(cb *CalibreBook) *models.Book {
+	if cb == nil {
+		return nil
+	}
+
+	now := models.Now()
+
+	var coverPath string
+	if cb.HasCover && cb.Path != "" {
+		if cleanPath, ok := normalizeRelativeCalibrePath(cb.Path); ok {
+			coverPath = filepath.Join(cleanPath, "cover.jpg")
+		}
+	}
+
+	var pubDate string
+	if !cb.PubDate.IsZero() {
+		pubDate = cb.PubDate.Format("2006-01-02")
+	}
+
+	return &models.Book{
+		Title:           cb.Title,
+		Description:     cb.Description,
+		PublicationDate: pubDate,
+		CoverImagePath:  coverPath,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+}
+
+// MapAuthor converts a CalibreAuthor into a domain Author.
+func MapAuthor(ca *CalibreAuthor) *models.Author {
+	if ca == nil {
+		return nil
+	}
+	return &models.Author{
+		Name:     ca.Name,
+		SortName: ca.Sort,
+	}
+}
+
+// MapIdentifiers maps Calibre identifiers (including a standalone ISBN from the
+// book table) into a deduplicated slice of domain Identifiers. The isbn
+// parameter is the value from CalibreBook.ISBN; calibreIDs are the rows from
+// Calibre's identifiers table. ISBN values are canonicalized before
+// deduplication so hyphen/case variants collapse to one identifier.
+func MapIdentifiers(bookID int64, isbn string, calibreIDs []CalibreIdentifier) []models.Identifier {
+	type key struct {
+		Type  string
+		Value string
+	}
+	seen := make(map[key]struct{})
+	var result []models.Identifier
+
+	add := func(idType, idValue string) {
+		if idType == "" || idValue == "" {
+			return
+		}
+		k := key{Type: idType, Value: idValue}
+		if _, exists := seen[k]; exists {
+			return
+		}
+		seen[k] = struct{}{}
+		result = append(result, models.Identifier{
+			BookID: bookID,
+			Type:   idType,
+			Value:  idValue,
+		})
+	}
+
+	if normalizedISBN := strings.TrimSpace(isbn); normalizedISBN != "" {
+		idType := "custom"
+		if IsValidISBN(normalizedISBN) {
+			idType = classifyISBN(normalizedISBN)
+		}
+		add(idType, normalizeIdentifierValue(idType, normalizedISBN))
+	}
+
+	for i := range calibreIDs {
+		ci := &calibreIDs[i]
+		value := strings.TrimSpace(ci.Value)
+		if value == "" {
+			continue
+		}
+		idType := mapIdentifierType(ci.Type, value)
+		add(idType, normalizeIdentifierValue(idType, value))
+	}
+
+	return result
+}
+
+func normalizeIdentifierValue(idType, value string) string {
+	normalized := strings.TrimSpace(value)
+	switch idType {
+	case "isbn10", "isbn13":
+		normalized = strings.ToUpper(strings.ReplaceAll(normalized, "-", ""))
+	}
+	return normalized
+}
+
+// MapCalibreFormat returns a normalized, lowercase format string for the given
+// CalibreFormat (e.g. "epub", "pdf", "mobi").
+func MapCalibreFormat(cf *CalibreFormat) string {
+	if cf == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(cf.Format))
+}
+
+// NormalizePubDate parses various ISO date formats produced by Calibre and
+// returns a "YYYY-MM-DD" string. If the input cannot be parsed, it returns an
+// empty string. Calibre stores dates like "2023-01-15T00:00:00+00:00" or
+// "2023-01-15".
+func NormalizePubDate(isoDate string) string {
+	isoDate = strings.TrimSpace(isoDate)
+	if isoDate == "" {
+		return ""
+	}
+
+	for _, layout := range calibreTimeFormats {
+		if t, err := time.Parse(layout, isoDate); err == nil {
+			return t.Format("2006-01-02")
+		}
+	}
+
+	return ""
+}
+
+// IsValidISBN performs basic ISBN validation: after stripping hyphens the value
+// must be exactly 10 or 13 digits (ISBN-10 may end with 'X').
+func IsValidISBN(s string) bool {
+	stripped := strings.ReplaceAll(s, "-", "")
+	if stripped == "" {
+		return false
+	}
+
+	switch len(stripped) {
+	case 10:
+		for i := 0; i < 9; i++ {
+			if stripped[i] < '0' || stripped[i] > '9' {
+				return false
+			}
+		}
+		last := stripped[9]
+		return (last >= '0' && last <= '9') || last == 'X' || last == 'x'
+	case 13:
+		for i := 0; i < 13; i++ {
+			if stripped[i] < '0' || stripped[i] > '9' {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// classifyISBN returns "isbn13" or "isbn10" based on the digit count of the
+// value after stripping hyphens. This helper does not validate ISBNs; callers
+// should validate with IsValidISBN before calling. Non-10-length inputs are
+// classified as "isbn13".
+func classifyISBN(isbn string) string {
+	stripped := strings.ReplaceAll(isbn, "-", "")
+	if len(stripped) == 10 {
+		return "isbn10"
+	}
+	return "isbn13"
+}
+
+// mapIdentifierType converts a Calibre identifier type string into the
+// corresponding lit-ledger identifier type.
+func mapIdentifierType(calibreType, value string) string {
+	switch strings.ToLower(strings.TrimSpace(calibreType)) {
+	case "isbn":
+		if !IsValidISBN(value) {
+			return "custom"
+		}
+		return classifyISBN(value)
+	case "google":
+		return "google"
+	case "amazon":
+		return "asin"
+	default:
+		return "custom"
+	}
+}
+
+func normalizeRelativeCalibrePath(path string) (string, bool) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "", false
+	}
+
+	// Normalize separators before safety checks so Windows-style inputs are
+	// evaluated consistently on non-Windows hosts.
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	for _, part := range strings.Split(normalized, "/") {
+		if part == ".." {
+			return "", false
+		}
+	}
+	cleanPath := filepath.Clean(normalized)
+	if cleanPath == "" || cleanPath == "." {
+		return "", false
+	}
+	if filepath.IsAbs(cleanPath) {
+		return "", false
+	}
+	if len(cleanPath) >= 2 && isASCIILetter(cleanPath[0]) && cleanPath[1] == ':' {
+		return "", false
+	}
+	if cleanPath == ".." || strings.HasPrefix(cleanPath, "../") {
+		return "", false
+	}
+
+	return filepath.Clean(strings.ReplaceAll(cleanPath, "/", string(filepath.Separator))), true
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}

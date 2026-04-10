@@ -1,0 +1,45 @@
+name: LLM Instructions Lint
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".llm/**"
+      - "scripts/lint-llm-instructions.ps1"
+      - "scripts/generate-skills-index.ps1"
+      - "scripts/lint-skill-sizes.ps1"
+  pull_request:
+    paths:
+      - ".llm/**"
+      - "scripts/lint-llm-instructions.ps1"
+      - "scripts/generate-skills-index.ps1"
+      - "scripts/lint-skill-sizes.ps1"
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  lint-llm:
+    name: Validate LLM Instructions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate LLM instructions
+        run: pwsh -NoProfile -File scripts/lint-llm-instructions.ps1 -VerboseOutput
+
+      - name: Check skill file sizes
+        run: pwsh -NoProfile -File scripts/lint-skill-sizes.ps1 -VerboseOutput

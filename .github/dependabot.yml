@@ -1,0 +1,169 @@
+version: 2
+updates:
+  # Root Go module dependencies
+  # One weekly bundled PR for all Go updates.
+  - package-ecosystem: "gomod"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "02:00"
+      timezone: "UTC"
+    rebase-strategy: "auto"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+      - "area-backend"
+      - "automerge"
+    commit-message:
+      prefix: "chore(gomod)"
+      include: "scope"
+    groups:
+      gomod-backend-all-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
+
+  # Root JavaScript/tooling dependencies
+  # One weekly bundled PR for all root npm updates.
+  - package-ecosystem: "npm"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "tuesday"
+      time: "02:00"
+      timezone: "UTC"
+    rebase-strategy: "auto"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+      - "area-tooling"
+      - "automerge"
+    commit-message:
+      prefix: "chore(npm)"
+      include: "scope"
+    groups:
+      npm-root-all-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
+
+  # Frontend npm dependencies in web/
+  # One weekly bundled PR for all web npm updates.
+  - package-ecosystem: "npm"
+    directory: "/web"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "02:00"
+      timezone: "UTC"
+    rebase-strategy: "auto"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+      - "area-web"
+      - "automerge"
+    commit-message:
+      prefix: "chore(npm-web)"
+      include: "scope"
+    groups:
+      npm-web-all-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
+
+  # GitHub Actions used in workflow files
+  # One weekly bundled PR for all workflow action updates.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "thursday"
+      time: "02:00"
+      timezone: "UTC"
+    rebase-strategy: "auto"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+      - "area-ci"
+      - "automerge"
+    commit-message:
+      prefix: "chore(ci)"
+      include: "scope"
+    groups:
+      github-actions-all-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
+
+  # Docker image tags in the devcontainer Dockerfile
+  # One weekly bundled PR for devcontainer Docker base image updates.
+  - package-ecosystem: "docker"
+    directory: "/.devcontainer"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+      time: "02:00"
+      timezone: "UTC"
+    rebase-strategy: "auto"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+      - "area-devcontainer"
+      - "automerge"
+    commit-message:
+      prefix: "chore(devcontainer)"
+      include: "scope"
+    groups:
+      docker-devcontainer-all-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
+
+  # Dev container Features in devcontainer.json
+  # One weekly bundled PR for devcontainer feature updates.
+  - package-ecosystem: "devcontainers"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "saturday"
+      time: "02:00"
+      timezone: "UTC"
+    rebase-strategy: "auto"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+      - "area-devcontainer"
+      - "automerge"
+    commit-message:
+      prefix: "chore(devcontainer-features)"
+      include: "scope"
+    groups:
+      devcontainer-features-all-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"

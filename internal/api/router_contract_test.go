@@ -1,0 +1,274 @@
+package api
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestImportRoutesAreRegistered(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+
+	routerPath := filepath.Join(filepath.Dir(thisFile), "router.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, routerPath, nil, 0)
+	if err != nil {
+		t.Fatalf("ParseFile(%q): %v", routerPath, err)
+	}
+	typeInfo := buildTypeInfo(fset, file)
+
+	registerRoutes := findFunctionByName(file, "RegisterRoutes")
+	if registerRoutes == nil || registerRoutes.Body == nil {
+		t.Fatal("RegisterRoutes function must exist")
+	}
+
+	registered := map[string]bool{}
+	wantedRoutes := map[string]bool{
+		"/api/import/csv":          false,
+		"/api/import/librarything": false,
+		"/api/import/json":         false,
+	}
+	groupPrefixes := map[string]string{}
+	rootReceivers := collectRootReceiverNames(registerRoutes)
+
+	ast.Inspect(registerRoutes.Body, func(node ast.Node) bool {
+		if _, ok := node.(*ast.FuncLit); ok {
+			// Skip nested handlers/closures so only top-level route wiring is analyzed.
+			return false
+		}
+
+		recordGroupPrefixAssignments(node, groupPrefixes, rootReceivers, typeInfo)
+
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel == nil || sel.Sel.Name != "POST" || len(call.Args) == 0 {
+			return true
+		}
+
+		prefix, ok := routeReceiverPrefix(sel.X, groupPrefixes, rootReceivers, typeInfo)
+		if !ok {
+			return true
+		}
+
+		route, ok := stringExprValue(call.Args[0], typeInfo)
+		if !ok {
+			return true
+		}
+
+		fullRoute := joinRoutePath(prefix, route)
+		if _, wanted := wantedRoutes[route]; wanted {
+			registered[route] = true
+		}
+		if _, wanted := wantedRoutes[fullRoute]; wanted {
+			registered[fullRoute] = true
+		}
+
+		return true
+	})
+
+	for route := range wantedRoutes {
+		if !registered[route] {
+			t.Fatalf("route %q must be registered in RegisterRoutes", route)
+		}
+	}
+}
+
+func buildTypeInfo(fset *token.FileSet, file *ast.File) *types.Info {
+	if fset == nil || file == nil {
+		return nil
+	}
+
+	info := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+	}
+
+	cfg := &types.Config{
+		Importer: importer.Default(),
+		Error:    func(error) {},
+	}
+
+	_, _ = cfg.Check(file.Name.Name, fset, []*ast.File{file}, info)
+	return info
+}
+
+func findFunctionByName(file *ast.File, name string) *ast.FuncDecl {
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if ok && fn.Name != nil && fn.Name.Name == name {
+			return fn
+		}
+	}
+	return nil
+}
+
+func collectRootReceiverNames(fn *ast.FuncDecl) map[string]bool {
+	roots := map[string]bool{}
+	if fn == nil || fn.Type == nil || fn.Type.Params == nil {
+		return roots
+	}
+
+	for _, param := range fn.Type.Params.List {
+		if param == nil || !isEchoType(param.Type) {
+			continue
+		}
+		for _, name := range param.Names {
+			if name != nil {
+				roots[name.Name] = true
+			}
+		}
+	}
+
+	return roots
+}
+
+func isEchoType(expr ast.Expr) bool {
+	expr = unwrapParenExpr(expr)
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = unwrapParenExpr(star.X)
+	}
+
+	switch n := expr.(type) {
+	case *ast.Ident:
+		return n.Name == "Echo"
+	case *ast.SelectorExpr:
+		return n.Sel != nil && n.Sel.Name == "Echo"
+	default:
+		return false
+	}
+}
+
+func recordGroupPrefixAssignments(node ast.Node, groupPrefixes map[string]string, rootReceivers map[string]bool, typeInfo *types.Info) {
+	switch n := node.(type) {
+	case *ast.AssignStmt:
+		for i, lhs := range n.Lhs {
+			ident, ok := lhs.(*ast.Ident)
+			if !ok || i >= len(n.Rhs) {
+				continue
+			}
+			if prefix, ok := groupPrefixFromExpr(n.Rhs[i], groupPrefixes, rootReceivers, typeInfo); ok {
+				groupPrefixes[ident.Name] = prefix
+			}
+		}
+	case *ast.ValueSpec:
+		for i, name := range n.Names {
+			if name == nil || i >= len(n.Values) {
+				continue
+			}
+			if prefix, ok := groupPrefixFromExpr(n.Values[i], groupPrefixes, rootReceivers, typeInfo); ok {
+				groupPrefixes[name.Name] = prefix
+			}
+		}
+	}
+}
+
+func routeReceiverPrefix(expr ast.Expr, groupPrefixes map[string]string, rootReceivers map[string]bool, typeInfo *types.Info) (string, bool) {
+	expr = unwrapParenExpr(expr)
+
+	switch n := expr.(type) {
+	case *ast.Ident:
+		if rootReceivers[n.Name] {
+			return "", true
+		}
+		prefix, ok := groupPrefixes[n.Name]
+		return prefix, ok
+	case *ast.CallExpr:
+		return groupPrefixFromExpr(n, groupPrefixes, rootReceivers, typeInfo)
+	default:
+		return "", false
+	}
+}
+
+func groupPrefixFromExpr(expr ast.Expr, groupPrefixes map[string]string, rootReceivers map[string]bool, typeInfo *types.Info) (string, bool) {
+	call, ok := unwrapParenExpr(expr).(*ast.CallExpr)
+	if !ok {
+		return "", false
+	}
+
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel == nil || sel.Sel.Name != "Group" || len(call.Args) == 0 {
+		return "", false
+	}
+
+	basePrefix, ok := routeReceiverPrefix(sel.X, groupPrefixes, rootReceivers, typeInfo)
+	if !ok {
+		return "", false
+	}
+
+	segment, ok := stringExprValue(call.Args[0], typeInfo)
+	if !ok {
+		return "", false
+	}
+
+	return joinRoutePath(basePrefix, segment), true
+}
+
+func joinRoutePath(prefix, route string) string {
+	prefix = normalizeRoutePath(prefix)
+	route = normalizeRoutePath(route)
+
+	if prefix == "" {
+		return route
+	}
+	if route == "" {
+		return prefix
+	}
+
+	prefix = strings.TrimSuffix(prefix, "/")
+	return prefix + route
+}
+
+func normalizeRoutePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if strings.HasPrefix(path, "/") {
+		return path
+	}
+	return "/" + path
+}
+
+func stringExprValue(expr ast.Expr, typeInfo *types.Info) (string, bool) {
+	if typeInfo != nil {
+		expr = unwrapParenExpr(expr)
+		if tv, ok := typeInfo.Types[expr]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+			return constant.StringVal(tv.Value), true
+		}
+	}
+
+	lit, ok := unwrapParenExpr(expr).(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	value, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return "", false
+	}
+	return value, true
+}
+
+func unwrapParenExpr(expr ast.Expr) ast.Expr {
+	for {
+		paren, ok := expr.(*ast.ParenExpr)
+		if !ok {
+			return expr
+		}
+		expr = paren.X
+	}
+}

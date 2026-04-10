@@ -1,0 +1,582 @@
+import { useState, useCallback } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  RefreshCw,
+  Plus,
+  Trash2,
+  Play,
+  Square,
+  Copy,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  FolderOpen,
+  Webhook,
+  Rss,
+  History,
+} from "lucide-react";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from "@/components/ui/table";
+import {
+  getSyncConfigs,
+  createSyncConfig,
+  deleteSyncConfig,
+  startSyncWatcher,
+  stopSyncWatcher,
+  getSyncEvents,
+} from "@/lib/api";
+import { formatDate } from "@/lib/format";
+import type { EbookSyncConfig, CreateSyncConfigRequest } from "@/lib/types";
+
+function generateSecret(): string {
+  const array = new Uint8Array(32);
+  crypto.getRandomValues(array);
+  return Array.from(array, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function statusBadgeVariant(
+  status: string,
+): "default" | "secondary" | "destructive" | "outline" {
+  switch (status) {
+    case "completed":
+      return "default";
+    case "processing":
+      return "secondary";
+    case "failed":
+      return "destructive";
+    default:
+      return "outline";
+  }
+}
+
+function statusColor(status: string): string {
+  switch (status) {
+    case "completed":
+      return "bg-green-600 text-white hover:bg-green-600/80";
+    case "processing":
+      return "bg-yellow-500 text-white hover:bg-yellow-500/80";
+    case "failed":
+      return "bg-red-600 text-white hover:bg-red-600/80";
+    default:
+      return "";
+  }
+}
+
+// ---- Create Config Dialog ----
+
+function CreateConfigSection() {
+  const queryClient = useQueryClient();
+  const [showForm, setShowForm] = useState(false);
+  const [name, setName] = useState("");
+  const [method, setMethod] = useState("folder_watch");
+  const [folderPath, setFolderPath] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
+
+  const mutation = useMutation({
+    mutationFn: (data: CreateSyncConfigRequest) => createSyncConfig(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
+      setShowForm(false);
+      setName("");
+      setMethod("folder_watch");
+      setFolderPath("");
+      setWebhookSecret("");
+    },
+  });
+
+  const handleSubmit = useCallback(() => {
+    const data: CreateSyncConfigRequest = {
+      name,
+      method,
+    };
+    if (method === "folder_watch") {
+      data.folderPath = folderPath;
+    }
+    if (method === "webhook") {
+      data.webhookSecret = webhookSecret || generateSecret();
+    }
+    mutation.mutate(data);
+  }, [name, method, folderPath, webhookSecret, mutation]);
+
+  if (!showForm) {
+    return (
+      <Button onClick={() => setShowForm(true)}>
+        <Plus className="mr-2 h-4 w-4" />
+        Add Sync Config
+      </Button>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>New Sync Configuration</CardTitle>
+        <CardDescription>Set up a new ebook sync source.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="space-y-2">
+          <label className="text-sm font-medium">Name</label>
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="My ebook folder"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <label className="text-sm font-medium">Method</label>
+          <Select value={method} onChange={(e) => setMethod(e.target.value)}>
+            <option value="folder_watch">Folder Watch</option>
+            <option value="webhook">Webhook</option>
+          </Select>
+        </div>
+
+        {method === "folder_watch" && (
+          <div className="space-y-2">
+            <label className="text-sm font-medium">Folder Path</label>
+            <Input
+              value={folderPath}
+              onChange={(e) => setFolderPath(e.target.value)}
+              placeholder="/path/to/ebooks"
+            />
+          </div>
+        )}
+
+        {method === "webhook" && (
+          <div className="space-y-2">
+            <label className="text-sm font-medium">Webhook Secret</label>
+            <div className="flex gap-2">
+              <Input
+                value={webhookSecret}
+                onChange={(e) => setWebhookSecret(e.target.value)}
+                placeholder="Auto-generated if empty"
+                className="flex-1"
+              />
+              <Button
+                variant="outline"
+                onClick={() => setWebhookSecret(generateSecret())}
+              >
+                Generate
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {mutation.isError && (
+          <div className="flex items-start gap-2 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{(mutation.error as Error).message}</span>
+          </div>
+        )}
+
+        <div className="flex gap-2">
+          <Button onClick={handleSubmit} disabled={!name || mutation.isPending}>
+            {mutation.isPending ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Creating...
+              </>
+            ) : (
+              "Create"
+            )}
+          </Button>
+          <Button variant="outline" onClick={() => setShowForm(false)}>
+            Cancel
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ---- Config Card ----
+
+function ConfigCard({ config }: { config: EbookSyncConfig }) {
+  const queryClient = useQueryClient();
+  const [copied, setCopied] = useState<string | null>(null);
+
+  const deleteMut = useMutation({
+    mutationFn: () => deleteSyncConfig(config.id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
+    },
+  });
+
+  const startMut = useMutation({
+    mutationFn: () => startSyncWatcher(config.id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
+    },
+  });
+
+  const stopMut = useMutation({
+    mutationFn: () => stopSyncWatcher(config.id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
+    },
+  });
+
+  const copyToClipboard = useCallback((text: string, label: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(label);
+      setTimeout(() => setCopied(null), 2000);
+    });
+  }, []);
+
+  const webhookUrl = `${window.location.origin}/api/webhooks/ebook-ready`;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            {config.method === "folder_watch" ? (
+              <FolderOpen className="h-5 w-5 text-primary" />
+            ) : (
+              <Webhook className="h-5 w-5 text-primary" />
+            )}
+            <CardTitle className="text-base">{config.name}</CardTitle>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant={config.isActive ? "default" : "secondary"}>
+              {config.isActive ? "Active" : "Inactive"}
+            </Badge>
+            <Badge variant="outline">{config.method.replace("_", " ")}</Badge>
+            {config.method === "folder_watch" && config.isRunning && (
+              <Badge variant="default" className="bg-green-600">
+                Running
+              </Badge>
+            )}
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {config.method === "folder_watch" && config.folderPath && (
+          <div className="text-sm">
+            <span className="font-medium">Folder:</span>{" "}
+            <code className="rounded bg-muted px-1.5 py-0.5 text-xs">
+              {config.folderPath}
+            </code>
+          </div>
+        )}
+
+        <div className="text-sm">
+          <span className="font-medium">Patterns:</span>{" "}
+          <code className="rounded bg-muted px-1.5 py-0.5 text-xs">
+            {config.filePatterns}
+          </code>
+        </div>
+
+        {config.method === "webhook" && (
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium">Webhook URL:</span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                onClick={() => copyToClipboard(webhookUrl, "url")}
+              >
+                {copied === "url" ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-green-600" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            </div>
+            <code className="block rounded bg-muted px-2 py-1 text-xs break-all">
+              {webhookUrl}
+            </code>
+
+            {(config.webhookSecretConfigured || config.webhookSecret) && (
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium">Secret:</span>
+                <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                  Configured (write-only)
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="text-xs text-muted-foreground">
+          Created {formatDate(config.createdAt)}
+        </div>
+
+        <div className="flex gap-2 pt-2">
+          {config.method === "folder_watch" && !config.isRunning && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => startMut.mutate()}
+              disabled={startMut.isPending}
+            >
+              <Play className="mr-1 h-3 w-3" />
+              Start
+            </Button>
+          )}
+          {config.method === "folder_watch" && config.isRunning && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => stopMut.mutate()}
+              disabled={stopMut.isPending}
+            >
+              <Square className="mr-1 h-3 w-3" />
+              Stop
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              if (
+                window.confirm(
+                  "Are you sure you want to delete this sync configuration?",
+                )
+              ) {
+                deleteMut.mutate();
+              }
+            }}
+            disabled={deleteMut.isPending}
+            className="text-destructive hover:text-destructive"
+          >
+            <Trash2 className="mr-1 h-3 w-3" />
+            Delete
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ---- Feed URL Section ----
+
+function FeedSection() {
+  const [copied, setCopied] = useState(false);
+  const feedUrl = `${window.location.origin}/api/feeds/recent.xml`;
+
+  const copyToClipboard = useCallback(() => {
+    navigator.clipboard.writeText(feedUrl).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }, [feedUrl]);
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <Rss className="h-5 w-5 text-primary" />
+          <CardTitle>Atom Feed</CardTitle>
+        </div>
+        <CardDescription>
+          Subscribe to recently added books via an Atom feed reader.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <div className="flex items-center gap-2">
+          <code className="flex-1 rounded bg-muted px-2 py-1 text-xs break-all">
+            {feedUrl}
+          </code>
+          <Button variant="outline" size="icon" onClick={copyToClipboard}>
+            {copied ? (
+              <CheckCircle2 className="h-4 w-4 text-green-600" />
+            ) : (
+              <Copy className="h-4 w-4" />
+            )}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ---- Sync Events Section ----
+
+const EVENTS_PER_PAGE = 10;
+
+function SyncEventsSection() {
+  const [page, setPage] = useState(0);
+
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ["syncEvents", page],
+    queryFn: () =>
+      getSyncEvents({ limit: EVENTS_PER_PAGE, offset: page * EVENTS_PER_PAGE }),
+  });
+
+  const events = data?.data ?? [];
+  const total = data?.meta?.total ?? 0;
+  const totalPages = Math.ceil(total / EVENTS_PER_PAGE);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <History className="h-5 w-5 text-primary" />
+        <h2 className="text-lg font-semibold">Sync Events</h2>
+      </div>
+
+      <Card>
+        <CardContent className="p-0">
+          {isLoading ? (
+            <div className="flex items-center justify-center py-12">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
+          ) : isError ? (
+            <div className="flex items-center gap-2 p-6 text-sm text-destructive">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>
+                Failed to load sync events: {(error as Error).message}
+              </span>
+            </div>
+          ) : events.length === 0 ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              No sync events yet.
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Date</TableHead>
+                  <TableHead>Source</TableHead>
+                  <TableHead>File</TableHead>
+                  <TableHead>Format</TableHead>
+                  <TableHead>Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {events.map((evt) => (
+                  <TableRow key={evt.id}>
+                    <TableCell className="whitespace-nowrap">
+                      {formatDate(evt.createdAt)}
+                    </TableCell>
+                    <TableCell className="capitalize">
+                      {evt.source.replace("_", " ")}
+                    </TableCell>
+                    <TableCell
+                      className="max-w-[200px] truncate"
+                      title={evt.fileName}
+                    >
+                      {evt.fileName}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline">{evt.format}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={statusBadgeVariant(evt.status)}
+                        className={statusColor(evt.status)}
+                      >
+                        {evt.status}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            disabled={page === 0}
+          >
+            Previous
+          </Button>
+          <span className="text-sm text-muted-foreground">
+            Page {page + 1} of {totalPages}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            disabled={page >= totalPages - 1}
+          >
+            Next
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- Main Page ----
+
+function EbookSync() {
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ["syncConfigs"],
+    queryFn: getSyncConfigs,
+  });
+
+  const configs = data?.data ?? [];
+
+  return (
+    <div className="space-y-8">
+      <div className="flex items-center gap-3">
+        <RefreshCw className="h-6 w-6 text-primary" />
+        <h1 className="text-2xl font-bold">Ebook Sync</h1>
+      </div>
+
+      {/* Sync Configurations */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold">Sync Configurations</h2>
+          <CreateConfigSection />
+        </div>
+
+        {isLoading ? (
+          <div className="flex items-center justify-center py-12">
+            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        ) : isError ? (
+          <div className="flex items-center gap-2 text-sm text-destructive">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>Failed to load configs: {(error as Error).message}</span>
+          </div>
+        ) : configs.length === 0 ? (
+          <Card>
+            <CardContent className="py-12 text-center text-sm text-muted-foreground">
+              No sync configurations yet. Create one to get started.
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {configs.map((cfg) => (
+              <ConfigCard key={cfg.id} config={cfg} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Feed URL */}
+      <FeedSection />
+
+      {/* Sync Events */}
+      <SyncEventsSection />
+    </div>
+  );
+}
+
+export default EbookSync;

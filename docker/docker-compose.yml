@@ -1,0 +1,30 @@
+services:
+  lit-ledger:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8080:8080"
+    volumes:
+      # The host ./data directory must be writable by the container's appuser.
+      - ./data:/app/data
+    environment:
+      DB_PATH: /app/data/lit-ledger.db
+      DATA_DIR: /app/data
+      OLLAMA_URL: http://ollama:11434
+    restart: unless-stopped
+
+  ollama:
+    # Pin to a specific Ollama release for reproducible local/dev environments.
+    # Bump this version deliberately after verifying compatibility.
+    image: ollama/ollama:0.1.48
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+    profiles:
+      - llm
+
+volumes:
+  ollama-data:

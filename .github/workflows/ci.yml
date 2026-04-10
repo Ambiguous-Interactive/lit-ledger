@@ -1,0 +1,206 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+    branches: [main]
+  merge_group:
+    branches: [main]
+    types: [checks_requested]
+
+concurrency:
+  group: ci-${{ github.workflow_ref }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' }}
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  lint-backend:
+    name: Lint Backend
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Install staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.6.1
+
+      - name: Check formatting
+        run: bash scripts/check-go-format.sh
+
+      - name: Check goimports
+        run: |
+          go install golang.org/x/tools/cmd/goimports@v0.33.0
+          bash scripts/check-go-imports.sh
+
+      - name: Run go vet
+        run: go vet -tags fts5 $(go list ./... | grep -v node_modules)
+
+      - name: Run staticcheck
+        run: |
+          set -o pipefail
+          if staticcheck -tags fts5 $(go list ./... | grep -v node_modules) 2>&1 | tee staticcheck-report.txt; then
+            if [[ ! -s staticcheck-report.txt ]]; then
+              echo "staticcheck passed with no findings" > staticcheck-report.txt
+            fi
+          else
+            if [[ ! -s staticcheck-report.txt ]]; then
+              echo "staticcheck failed without diagnostic output" > staticcheck-report.txt
+            fi
+            exit 1
+          fi
+
+      - name: Upload staticcheck report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-staticcheck-report
+          path: staticcheck-report.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+  test-backend:
+    name: Test Backend
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    needs: lint-backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Run tests
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -tags fts5 -coverprofile=coverage.out $(go list ./... | grep -v node_modules)
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: coverage.out
+          retention-days: 14
+
+  lint-frontend:
+    name: Lint Frontend
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: cd web && npm ci
+
+      - name: Lint
+        run: cd web && npm run lint -- --format json --output-file eslint-report.json
+
+      - name: Upload ESLint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-eslint-report
+          path: web/eslint-report.json
+          retention-days: 14
+          if-no-files-found: warn
+
+  test-frontend:
+    name: Test Frontend
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    needs: lint-frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: cd web && npm ci
+
+      - name: Run tests
+        run: cd web && npm run test
+
+  dev-script-reliability:
+    name: Dev Script Reliability
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Run dev reliability checks
+        run: make dev-reliability
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    needs: [test-backend, test-frontend, dev-script-reliability]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build frontend
+        run: cd web && npm ci && npm run build
+
+      - name: Build backend
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          mkdir -p bin
+          if [ ! -d bin ]; then
+            echo "::error::failed to create bin directory"
+            exit 1
+          fi
+          go build -tags fts5 -o bin/lit-ledger ./cmd/server
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lit-ledger-linux-amd64
+          path: bin/lit-ledger
+          retention-days: 14
