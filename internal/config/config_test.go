@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -39,6 +40,60 @@ func assertOwnerOnlyDirMode(t *testing.T, dir string) {
 	if perm&0o077 != 0 {
 		t.Fatalf("directory %q mode = %04o, want owner-only permissions", dir, perm)
 	}
+}
+
+func assertErrorContainsFragments(t *testing.T, err error, context string, fragments ...string) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatalf("%s expected a non-nil error", context)
+	}
+
+	msg := err.Error()
+	normalizedMsg := strings.ReplaceAll(msg, "\\", "/")
+	for _, fragment := range fragments {
+		normalizedFragment := strings.ReplaceAll(fragment, "\\", "/")
+		if strings.Contains(msg, fragment) || strings.Contains(normalizedMsg, normalizedFragment) {
+			continue
+		}
+
+		t.Fatalf(
+			"%s error = %q, want fragment %q (GOOS=%s, normalized_error=%q)",
+			context,
+			msg,
+			fragment,
+			runtime.GOOS,
+			normalizedMsg,
+		)
+	}
+}
+
+func assertErrorMentionsPathComponent(t *testing.T, err error, path string) {
+	t.Helper()
+
+	if err == nil {
+		t.Fatal("assertErrorMentionsPathComponent expected a non-nil error")
+	}
+
+	component := filepath.Base(filepath.Clean(path))
+	if component == "." || component == "" {
+		t.Fatalf("assertErrorMentionsPathComponent received invalid path %q", path)
+	}
+
+	msg := err.Error()
+	pattern := regexp.MustCompile(`(?i)(^|[/\\"])` + regexp.QuoteMeta(component) + `($|[/\\"])`)
+	if pattern.MatchString(msg) {
+		return
+	}
+
+	t.Fatalf(
+		"error = %q, want mention of path component %q from %q (GOOS=%s, normalized_error=%q)",
+		msg,
+		component,
+		path,
+		runtime.GOOS,
+		strings.ReplaceAll(msg, "\\", "/"),
+	)
 }
 
 func TestLoadDefaults(t *testing.T) {
@@ -570,103 +625,170 @@ func TestLoadCreatesDBPathParentDirectoryWhenDivergedFromDataDir(t *testing.T) {
 	assertOwnerOnlyDirMode(t, dbDir)
 }
 
-func TestLoadReturnsDiagnosticErrorWhenDBPathParentCannotBeCreated(t *testing.T) {
+func TestLoadReturnsDirectoryDiagnosticErrorsForInvalidConfiguredPaths(t *testing.T) {
+	tests := []struct {
+		name          string
+		setup         func(t *testing.T, base string) (dataDir string, dbPath string)
+		wantFragments []string
+	}{
+		{
+			name: "db path parent cannot be created",
+			setup: func(t *testing.T, base string) (string, string) {
+				t.Helper()
+
+				blocker := filepath.Join(base, "blocker")
+				if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+					t.Fatalf("creating blocker file: %v", err)
+				}
+
+				return filepath.Join(base, "data"), filepath.Join(blocker, "nested", "lit-ledger.db")
+			},
+			wantFragments: []string{"DB_PATH", "must reference a writable directory"},
+		},
+		{
+			name: "data dir points to a file",
+			setup: func(t *testing.T, base string) (string, string) {
+				t.Helper()
+
+				dataFile := filepath.Join(base, "data-file")
+				if err := os.WriteFile(dataFile, []byte("not a directory"), 0o644); err != nil {
+					t.Fatalf("WriteFile(%q) returned error: %v", dataFile, err)
+				}
+
+				return dataFile, filepath.Join(base, "db", "lit-ledger.db")
+			},
+			wantFragments: []string{"DATA_DIR", "must reference a writable directory"},
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			dataDir, dbPath := tc.setup(t, base)
+
+			t.Setenv("DATA_DIR", dataDir)
+			t.Setenv("DB_PATH", dbPath)
+			t.Setenv("PORT", "")
+			t.Setenv("DB_READERS", "")
+
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("Load() expected error for case %q", tc.name)
+			}
+
+			assertErrorContainsFragments(t, err, "Load()", tc.wantFragments...)
+		})
+	}
+}
+
+func TestEnsureDirectorySettingPathRejectsNonDirectoryAncestor(t *testing.T) {
 	base := t.TempDir()
 	blocker := filepath.Join(base, "blocker")
 	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
 		t.Fatalf("creating blocker file: %v", err)
 	}
 
-	t.Setenv("DATA_DIR", filepath.Join(base, "data"))
-	t.Setenv("DB_PATH", filepath.Join(blocker, "nested", "lit-ledger.db"))
-	t.Setenv("PORT", "")
-	t.Setenv("DB_READERS", "")
-
-	_, err := Load()
+	checkedPath := filepath.Join(blocker, "nested")
+	err := ensureDirectorySettingPath(checkedPath, "DB_PATH", filepath.Join(checkedPath, "lit-ledger.db"))
 	if err == nil {
-		t.Fatal("Load() expected error when DB_PATH parent cannot be created")
+		t.Fatal("ensureDirectorySettingPath() expected non-directory ancestor error")
 	}
 
-	if !strings.Contains(err.Error(), "creating database directory") {
-		t.Fatalf("Load() error = %q, want diagnostic about database directory creation", err.Error())
+	assertErrorContainsFragments(
+		t,
+		err,
+		"ensureDirectorySettingPath()",
+		"DB_PATH",
+		"must reference a writable directory",
+	)
+	assertErrorMentionsPathComponent(t, err, blocker)
+}
+
+func TestLoadReturnsDiagnosticErrorWhenDirectoryIsNotWritable(t *testing.T) {
+	tests := []struct {
+		name          string
+		setupPaths    func(t *testing.T, base string) (dataDir string, dbPath string)
+		wantFragments []string
+	}{
+		{
+			name: "data dir is not writable",
+			setupPaths: func(t *testing.T, base string) (string, string) {
+				t.Helper()
+
+				readonlyDir := filepath.Join(base, "readonly-data")
+				if err := os.Mkdir(readonlyDir, 0o755); err != nil {
+					t.Fatalf("Mkdir(%q): %v", readonlyDir, err)
+				}
+				requireReadonlyDirSemantics(t, readonlyDir)
+
+				return readonlyDir, filepath.Join(base, "db", "lit-ledger.db")
+			},
+			wantFragments: []string{"DATA_DIR", "not writable"},
+		},
+		{
+			name: "db path parent is not writable",
+			setupPaths: func(t *testing.T, base string) (string, string) {
+				t.Helper()
+
+				readonlyDBDir := filepath.Join(base, "readonly-db")
+				if err := os.Mkdir(readonlyDBDir, 0o755); err != nil {
+					t.Fatalf("Mkdir(%q): %v", readonlyDBDir, err)
+				}
+				requireReadonlyDirSemantics(t, readonlyDBDir)
+
+				return filepath.Join(base, "data"), filepath.Join(readonlyDBDir, "lit-ledger.db")
+			},
+			wantFragments: []string{"DB_PATH", "not writable"},
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+
+			dataDir, dbPath := tc.setupPaths(t, base)
+			t.Setenv("DATA_DIR", dataDir)
+			t.Setenv("DB_PATH", dbPath)
+			t.Setenv("PORT", "")
+			t.Setenv("DB_READERS", "")
+
+			_, err := Load()
+			if err == nil {
+				t.Fatalf("Load() expected error for case %q", tc.name)
+			}
+
+			assertErrorContainsFragments(t, err, "Load()", tc.wantFragments...)
+		})
 	}
 }
 
-func TestLoadReturnsDiagnosticErrorWhenDataDirIsNotWritable(t *testing.T) {
+func requireReadonlyDirSemantics(t *testing.T, dir string) {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod-based writability checks are not reliable on Windows; skipping permission-specific test")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("permission-based writability checks are unreliable as root")
 	}
 
-	base := t.TempDir()
-	readonlyDir := filepath.Join(base, "readonly-data")
-	if err := os.Mkdir(readonlyDir, 0o755); err != nil {
-		t.Fatalf("Mkdir(%q): %v", readonlyDir, err)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatalf("Chmod(%q): %v", dir, err)
 	}
-	if err := os.Chmod(readonlyDir, 0o555); err != nil {
-		t.Fatalf("Chmod(%q): %v", readonlyDir, err)
-	}
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o755)
+	})
 
-	t.Setenv("DATA_DIR", readonlyDir)
-	t.Setenv("DB_PATH", filepath.Join(base, "db", "lit-ledger.db"))
-	t.Setenv("PORT", "")
-	t.Setenv("DB_READERS", "")
-
-	_, err := Load()
+	probePath := filepath.Join(dir, ".lit-ledger-readonly-probe")
+	probe, err := os.OpenFile(probePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err == nil {
-		t.Fatal("Load() expected error when DATA_DIR is not writable")
+		_ = probe.Close()
+		_ = os.Remove(probePath)
+		t.Skipf("filesystem allows writes after chmod 0555 for %q; skipping permission-specific test", dir)
 	}
-	if !strings.Contains(err.Error(), "DATA_DIR") || !strings.Contains(err.Error(), "not writable") {
-		t.Fatalf("Load() error = %q, want DATA_DIR writability diagnostic", err.Error())
-	}
-}
-
-func TestLoadReturnsDiagnosticErrorWhenDataDirIsAFile(t *testing.T) {
-	base := t.TempDir()
-	dataFile := filepath.Join(base, "data-file")
-	if err := os.WriteFile(dataFile, []byte("not a directory"), 0o644); err != nil {
-		t.Fatalf("WriteFile(%q) returned error: %v", dataFile, err)
-	}
-
-	t.Setenv("DATA_DIR", dataFile)
-	t.Setenv("DB_PATH", filepath.Join(base, "db", "lit-ledger.db"))
-	t.Setenv("PORT", "")
-	t.Setenv("DB_READERS", "")
-
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() expected error when DATA_DIR points to a file")
-	}
-	if !strings.Contains(err.Error(), "creating data directory") || !strings.Contains(err.Error(), "not a directory") {
-		t.Fatalf("Load() error = %q, want data directory creation diagnostic", err.Error())
-	}
-}
-
-func TestLoadReturnsDiagnosticErrorWhenDBPathParentIsNotWritable(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("permission-based writability checks are unreliable as root")
-	}
-
-	base := t.TempDir()
-	readonlyDBDir := filepath.Join(base, "readonly-db")
-	if err := os.Mkdir(readonlyDBDir, 0o755); err != nil {
-		t.Fatalf("Mkdir(%q): %v", readonlyDBDir, err)
-	}
-	if err := os.Chmod(readonlyDBDir, 0o555); err != nil {
-		t.Fatalf("Chmod(%q): %v", readonlyDBDir, err)
-	}
-
-	t.Setenv("DATA_DIR", filepath.Join(base, "data"))
-	t.Setenv("DB_PATH", filepath.Join(readonlyDBDir, "lit-ledger.db"))
-	t.Setenv("PORT", "")
-	t.Setenv("DB_READERS", "")
-
-	_, err := Load()
-	if err == nil {
-		t.Fatal("Load() expected error when DB_PATH parent directory is not writable")
-	}
-	if !strings.Contains(err.Error(), "DB_PATH") || !strings.Contains(err.Error(), "not writable") {
-		t.Fatalf("Load() error = %q, want DB_PATH writability diagnostic", err.Error())
-	}
+	t.Logf("readonly probe for %q failed as expected: %v", dir, err)
 }
 
 func TestEnsureWritableDirStillRemovesProbeWhenCloseFails(t *testing.T) {

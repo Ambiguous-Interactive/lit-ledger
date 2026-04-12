@@ -206,6 +206,10 @@ func normalizeRelativeCalibrePath(path string) (string, bool) {
 	// Normalize separators before safety checks so Windows-style inputs are
 	// evaluated consistently on non-Windows hosts.
 	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	// Reject rooted paths using slash separators on all platforms.
+	if strings.HasPrefix(normalized, "/") {
+		return "", false
+	}
 	for _, part := range strings.Split(normalized, "/") {
 		if part == ".." {
 			return "", false

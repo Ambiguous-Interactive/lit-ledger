@@ -28,12 +28,17 @@ Every skill MUST have this structure:
 
 ```markdown
 # Skill: [Title Case Name]
+
 <!-- trigger: keyword1, keyword2 | Short description | Category -->
-**Trigger**: When to invoke this skill (one sentence).
----
+
+## **Trigger**: When to invoke this skill (one sentence).
+
 ## When to Use
+
 ## When NOT to Use (recommended)
+
 ## [Main Content Sections]
+
 ## Related Skills
 ```
 
@@ -61,9 +66,9 @@ Every skill MUST have this structure:
 
 1. Create `.llm/skills/<kebab-case-name>.md`
 2. Add the standard structure with trigger comment
-3. Run `pwsh -NoProfile -File scripts/generate-skills-index.ps1`
+3. Run `make generate-skills-index`
 4. Commit the regenerated `.llm/skills-index.md`
-5. Run `pwsh -NoProfile -File scripts/lint-llm-instructions.ps1`
+5. Run `make lint-llm-instructions`
 
 ## Splitting a Large Skill
 
@@ -78,8 +83,8 @@ Every skill MUST have this structure:
 Always run:
 
 ```bash
-pwsh -NoProfile -File scripts/lint-skill-sizes.ps1
-pwsh -NoProfile -File scripts/lint-llm-instructions.ps1
+make lint-skill-sizes
+make lint-llm-instructions
 ```
 
 ---

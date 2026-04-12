@@ -43,8 +43,9 @@ func TestMapBook(t *testing.T) {
 		if result.PublicationDate != "2015-10-26" {
 			t.Errorf("result.PublicationDate = %q, want %q", result.PublicationDate, "2015-10-26")
 		}
-		if result.CoverImagePath != "Alan A.A. Donovan/The Go Programming Language (1)/cover.jpg" {
-			t.Errorf("result.CoverImagePath = %q, want path ending in cover.jpg", result.CoverImagePath)
+		wantCoverPath := filepath.Join("Alan A.A. Donovan", "The Go Programming Language (1)", "cover.jpg")
+		if result.CoverImagePath != wantCoverPath {
+			t.Errorf("result.CoverImagePath = %q, want %q", result.CoverImagePath, wantCoverPath)
 		}
 		if result.CreatedAt.Time.IsZero() {
 			t.Error("result.CreatedAt is zero, want non-zero")
@@ -768,6 +769,12 @@ func TestNormalizeRelativeCalibrePath(t *testing.T) {
 		{
 			name:   "reject windows drive relative path",
 			input:  "C:library/book",
+			want:   "",
+			wantOK: false,
+		},
+		{
+			name:   "reject rooted windows path without drive",
+			input:  `\\library\\book`,
 			want:   "",
 			wantOK: false,
 		},

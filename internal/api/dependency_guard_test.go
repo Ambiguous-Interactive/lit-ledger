@@ -2,9 +2,7 @@ package api
 
 import (
 	"go/ast"
-	"go/parser"
 	"go/token"
-	"io/fs"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -52,17 +50,9 @@ func TestNewHandlerConstructorsGuardPointerDependencies(t *testing.T) {
 	}
 
 	dir := filepath.Dir(thisFile)
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, dir, func(info fs.FileInfo) bool {
-		return !strings.HasSuffix(info.Name(), "_test.go")
-	}, 0)
-	if err != nil {
-		t.Fatalf("ParseDir(%q): %v", dir, err)
-	}
-
-	if len(pkgs) == 0 {
-		t.Fatalf("no non-test packages found in %q", dir)
-	}
+	_, pkgs := parsePackagesByFileName(t, dir, func(name string) bool {
+		return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
+	})
 
 	pkgNames := make([]string, 0, len(pkgs))
 	for pkgName := range pkgs {
@@ -71,19 +61,19 @@ func TestNewHandlerConstructorsGuardPointerDependencies(t *testing.T) {
 	sort.Strings(pkgNames)
 
 	for _, pkgName := range pkgNames {
-		pkg := pkgs[pkgName]
-		if pkg == nil {
+		files := pkgs[pkgName]
+		if files == nil {
 			continue
 		}
 
-		fileNames := make([]string, 0, len(pkg.Files))
-		for fileName := range pkg.Files {
+		fileNames := make([]string, 0, len(files))
+		for fileName := range files {
 			fileNames = append(fileNames, fileName)
 		}
 		sort.Strings(fileNames)
 
 		for _, fileName := range fileNames {
-			file := pkg.Files[fileName]
+			file := files[fileName]
 			for _, decl := range file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
 				if !ok || fn.Recv != nil || fn.Name == nil || fn.Type == nil || fn.Type.Params == nil || fn.Body == nil {

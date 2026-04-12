@@ -3,10 +3,10 @@ package api
 import (
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/labstack/echo/v4"
-	"github.com/mattn/go-sqlite3"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -88,44 +88,81 @@ func handleError(c echo.Context, err error) error {
 }
 
 func isForeignKeyError(err error) bool {
-	if hasSQLiteConstraint(err, sqlite3.ErrConstraintForeignKey) {
-		return true
-	}
-	return err != nil && strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
+	return hasSQLiteConstraintMessage(err, "FOREIGN KEY constraint failed")
 }
 
 func isUniqueConstraintError(err error) bool {
-	if hasSQLiteConstraint(err, sqlite3.ErrConstraintUnique) {
-		return true
-	}
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+	return hasSQLiteConstraintMessage(err, "UNIQUE constraint failed")
 }
 
 func isConstraintError(err error) bool {
-	if hasSQLiteCode(err, sqlite3.ErrConstraint) {
-		return true
+	return hasSQLiteConstraintMessage(err, "constraint failed")
+}
+
+func hasSQLiteConstraintMessage(err error, needle string) bool {
+	if err == nil || needle == "" {
+		return false
 	}
+
+	stack := []error{err}
+	seenComparable := map[error]struct{}{}
+	seenByContent := map[string]struct{}{}
+
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if current == nil {
+			continue
+		}
+
+		if !markErrorSeen(current, seenComparable, seenByContent) {
+			continue
+		}
+
+		if strings.Contains(current.Error(), needle) {
+			return true
+		}
+
+		if multi, ok := current.(interface{ Unwrap() []error }); ok {
+			stack = append(stack, multi.Unwrap()...)
+		}
+
+		if single := errors.Unwrap(current); single != nil {
+			stack = append(stack, single)
+		}
+	}
+
+	return false
+}
+
+func markErrorSeen(err error, seenComparable map[error]struct{}, seenByContent map[string]struct{}) bool {
 	if err == nil {
 		return false
 	}
 
-	msg := err.Error()
-	return strings.Contains(msg, "CHECK constraint failed") ||
-		strings.Contains(msg, "NOT NULL constraint failed")
-}
+	errType := reflect.TypeOf(err)
+	if errType != nil && errType.Comparable() {
+		if _, ok := seenComparable[err]; ok {
+			return false
+		}
+		seenComparable[err] = struct{}{}
+		return true
+	}
 
-func hasSQLiteConstraint(err error, extendedCode sqlite3.ErrNoExtended) bool {
-	var sqliteErr sqlite3.Error
-	if !errors.As(err, &sqliteErr) {
+	id := errorTypeAndMessageKey(err)
+	if _, ok := seenByContent[id]; ok {
 		return false
 	}
-	return sqliteErr.ExtendedCode == extendedCode
+	seenByContent[id] = struct{}{}
+	return true
 }
 
-func hasSQLiteCode(err error, code sqlite3.ErrNo) bool {
-	var sqliteErr sqlite3.Error
-	if !errors.As(err, &sqliteErr) {
-		return false
+func errorTypeAndMessageKey(err error) string {
+	errType := reflect.TypeOf(err)
+	typeName := "<nil>"
+	if errType != nil {
+		typeName = errType.String()
 	}
-	return sqliteErr.Code == code
+
+	return typeName + ":" + err.Error()
 }

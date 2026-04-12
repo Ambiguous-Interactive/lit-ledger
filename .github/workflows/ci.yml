@@ -21,8 +21,8 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  lint-backend:
-    name: Lint Backend
+  lint-workflows:
+    name: Lint Workflows
     runs-on: ubuntu-latest
     if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
     steps:
@@ -32,26 +32,114 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
+
+      - name: Install actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          gopath="$(go env GOPATH)"
+          if [[ -z "$gopath" ]]; then
+            gopath="${HOME}/go"
+          fi
+          printf '%s\n' "$gopath/bin" >> "$GITHUB_PATH"
+
+      - name: Install yamllint
+        run: python3 -m pip install --user yamllint
+
+      - name: Diagnostics (workflow lint toolchain)
+        run: |
+          echo "PATH=$PATH"
+          command -v bash
+          command -v actionlint
+          command -v yamllint
+
+      - name: Run workflow lint checks
+        run: /usr/bin/bash scripts/check-workflows.sh
+
+  changelog-gate:
+    name: Changelog Gate
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Enforce changelog policy
+        run: bash scripts/check-changelog.sh
+
+  lint-backend:
+    name: Lint Backend
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    needs: [lint-workflows, changelog-gate]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
 
       - name: Install staticcheck
-        run: go install honnef.co/go/tools/cmd/staticcheck@v0.6.1
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+
+      - name: Install golangci-lint
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
 
       - name: Check formatting
         run: bash scripts/check-go-format.sh
 
       - name: Check goimports
         run: |
-          go install golang.org/x/tools/cmd/goimports@v0.33.0
+          go install golang.org/x/tools/cmd/goimports@v0.44.0
           bash scripts/check-go-imports.sh
 
       - name: Run go vet
-        run: go vet -tags fts5 $(go list ./... | grep -v node_modules)
+        run: |
+          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
+            echo "::error::Failed to list backend Go packages for go vet"
+            exit 1
+          fi
+
+          backend_packages=()
+          while IFS= read -r pkg; do
+            pkg="${pkg%$'\r'}"
+            [[ -z "$pkg" ]] && continue
+            backend_packages+=("$pkg")
+          done <<< "$backend_packages_raw"
+
+          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
+            echo "::error::No backend Go packages found to vet"
+            exit 1
+          fi
+
+          echo "go vet diagnostics: package_count=${#backend_packages[@]}"
+          go vet -tags fts5 "${backend_packages[@]}"
 
       - name: Run staticcheck
         run: |
+          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
+            echo "::error::Failed to list backend Go packages for staticcheck"
+            exit 1
+          fi
+          backend_packages=()
+          while IFS= read -r pkg; do
+            pkg="${pkg%$'\r'}"
+            [[ -z "$pkg" ]] && continue
+            backend_packages+=("$pkg")
+          done <<< "$backend_packages_raw"
+
+          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
+            echo "::error::No backend Go packages found for staticcheck"
+            exit 1
+          fi
+
+          echo "staticcheck diagnostics: package_count=${#backend_packages[@]}"
           set -o pipefail
-          if staticcheck -tags fts5 $(go list ./... | grep -v node_modules) 2>&1 | tee staticcheck-report.txt; then
+          if staticcheck -tags fts5 "${backend_packages[@]}" 2>&1 | tee staticcheck-report.txt; then
             if [[ ! -s staticcheck-report.txt ]]; then
               echo "staticcheck passed with no findings" > staticcheck-report.txt
             fi
@@ -61,6 +149,39 @@ jobs:
             fi
             exit 1
           fi
+
+      - name: Run golangci-lint
+        run: |
+          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
+            echo "::error::Failed to list backend Go packages for golangci-lint"
+            exit 1
+          fi
+
+          backend_packages=()
+          while IFS= read -r pkg; do
+            pkg="${pkg%$'\r'}"
+            [[ -z "$pkg" ]] && continue
+            backend_packages+=("$pkg")
+          done <<< "$backend_packages_raw"
+
+          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
+            echo "::error::No backend Go packages found for golangci-lint"
+            exit 1
+          fi
+
+          module_path="$(go list -m -f '{{.Path}}')"
+          backend_targets=()
+          for pkg in "${backend_packages[@]}"; do
+            if [[ "$pkg" == "$module_path" ]]; then
+              backend_targets+=(".")
+            else
+              pkg_suffix="${pkg#"$module_path"/}"
+              backend_targets+=("./$pkg_suffix")
+            fi
+          done
+
+          echo "golangci-lint diagnostics: package_count=${#backend_targets[@]}"
+          golangci-lint run --timeout=5m "${backend_targets[@]}"
 
       - name: Upload staticcheck report
         if: always()
@@ -72,10 +193,14 @@ jobs:
           if-no-files-found: warn
 
   test-backend:
-    name: Test Backend
-    runs-on: ubuntu-latest
+    name: Test Backend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
     needs: lint-backend
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -83,18 +208,54 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
 
       - name: Run tests
-        env:
-          CGO_ENABLED: "1"
-        run: go test -race -tags fts5 -coverprofile=coverage.out $(go list ./... | grep -v node_modules)
+        shell: bash
+        run: |
+          echo "shell diagnostics: bash_version=${BASH_VERSION:-unknown}"
+
+          race_flag=()
+          race_status="disabled"
+          cgo_enabled="0"
+
+          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
+            race_flag=(-race)
+            race_status="enabled"
+            cgo_enabled="1"
+          fi
+
+          export CGO_ENABLED="$cgo_enabled"
+          echo "Backend test diagnostics: matrix.os=${{ matrix.os }} race=${race_status} CGO_ENABLED=${CGO_ENABLED}"
+          go env GOOS GOARCH CGO_ENABLED
+
+          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
+            echo "::error::Failed to list backend Go packages for tests"
+            exit 1
+          fi
+
+          backend_packages=()
+          while IFS= read -r pkg; do
+            pkg="${pkg%$'\r'}"
+            [[ -z "$pkg" ]] && continue
+            backend_packages+=("$pkg")
+          done <<< "$backend_packages_raw"
+
+          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
+            echo "No backend Go packages found to test"
+            exit 1
+          fi
+          echo "Testing ${#backend_packages[@]} backend packages"
+          echo "Backend packages under test (count=${#backend_packages[@]}):"
+          printf '%s\n' "${backend_packages[@]}"
+
+          go test "${race_flag[@]}" -tags fts5 -coverprofile=coverage-${{ matrix.os }}.out "${backend_packages[@]}"
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7
         with:
-          name: backend-coverage
-          path: coverage.out
+          name: backend-coverage-${{ matrix.os }}
+          path: coverage-${{ matrix.os }}.out
           retention-days: 14
 
   lint-frontend:
@@ -128,10 +289,14 @@ jobs:
           if-no-files-found: warn
 
   test-frontend:
-    name: Test Frontend
-    runs-on: ubuntu-latest
+    name: Test Frontend (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
     needs: lint-frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -160,14 +325,36 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
 
+      - name: Validate PowerShell runtime
+        run: bash scripts/run-pwsh.sh --check
+
       - name: Run dev reliability checks
         run: make dev-reliability
 
   build:
-    name: Build
+    name: Build Artifacts
     runs-on: ubuntu-latest
     if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
     needs: [test-backend, test-frontend, dev-script-reliability]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            goos: linux
+            goarch: amd64
+          - target: linux-arm64
+            goos: linux
+            goarch: arm64
+          - target: darwin-amd64
+            goos: darwin
+            goarch: amd64
+          - target: darwin-arm64
+            goos: darwin
+            goarch: arm64
+          - target: windows-amd64
+            goos: windows
+            goarch: amd64
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -175,7 +362,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.24"
+          go-version-file: go.mod
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -187,20 +374,41 @@ jobs:
       - name: Build frontend
         run: cd web && npm ci && npm run build
 
-      - name: Build backend
-        env:
-          CGO_ENABLED: "1"
+      - name: Diagnostics (build matrix target)
         run: |
+          echo "target=${{ matrix.target }}"
+          echo "goos=${{ matrix.goos }}"
+          echo "goarch=${{ matrix.goarch }}"
+
+      - name: Build backend
+        id: build-backend
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
           mkdir -p bin
           if [ ! -d bin ]; then
             echo "::error::failed to create bin directory"
             exit 1
           fi
-          go build -tags fts5 -o bin/lit-ledger ./cmd/server
+          binary_name="lit-ledger-${GOOS}-${GOARCH}"
+          out="bin/${binary_name}"
+          if [ "${GOOS}" = "windows" ]; then
+            out="${out}.exe"
+          fi
+          echo "building ${out}"
+          go build -tags fts5 -o "${out}" ./cmd/server
+          if [ ! -f "${out}" ]; then
+            echo "::error::expected build output missing: ${out}"
+            exit 1
+          fi
+          echo "artifact_path=${out}" >> "${GITHUB_OUTPUT}"
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v7
         with:
-          name: lit-ledger-linux-amd64
-          path: bin/lit-ledger
+          name: lit-ledger-${{ matrix.target }}
+          path: ${{ steps.build-backend.outputs.artifact_path }}
           retention-days: 14

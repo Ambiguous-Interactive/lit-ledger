@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	_ "github.com/mattn/go-sqlite3"
+	dbpkg "github.com/wallstop/lit-ledger/internal/db"
 )
 
 // createTestFiles creates a set of test files in the given directory.
@@ -29,7 +29,7 @@ func createTestFiles(t *testing.T, dir string, files map[string]string) {
 func createTestMetadataDB(t *testing.T, dir string) {
 	t.Helper()
 	dbPath := filepath.Join(dir, "metadata.db")
-	db, err := sql.Open("sqlite3", dbPath)
+	db, err := sql.Open(dbpkg.DriverName(), dbPath)
 	if err != nil {
 		t.Fatalf("opening test metadata db: %v", err)
 	}
@@ -348,7 +348,7 @@ func TestMegaLibraryEngine_MetadataDBBackup(t *testing.T) {
 	}
 
 	// Verify the data is actually there.
-	db, err := sql.Open("sqlite3", destMetadataDB)
+	db, err := sql.Open(dbpkg.DriverName(), destMetadataDB)
 	if err != nil {
 		t.Fatalf("opening backed up metadata.db: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestMegaLibraryEngine_RestoreWithDB(t *testing.T) {
 
 	// Verify the restored metadata.db is valid.
 	restoredDB := filepath.Join(restoreDir, "metadata.db")
-	db, err := sql.Open("sqlite3", restoredDB)
+	db, err := sql.Open(dbpkg.DriverName(), restoredDB)
 	if err != nil {
 		t.Fatalf("opening restored metadata.db: %v", err)
 	}

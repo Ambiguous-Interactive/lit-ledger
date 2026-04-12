@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -109,7 +108,7 @@ func createTestCalibreDB(t *testing.T, dir string) string {
 	t.Helper()
 
 	dbPath := filepath.Join(dir, "metadata.db")
-	cdb, err := sql.Open("sqlite3", dbPath)
+	cdb, err := sql.Open(db.DriverName(), dbPath)
 	if err != nil {
 		t.Fatalf("opening test calibre db: %v", err)
 	}
@@ -127,7 +126,7 @@ func createTestCalibreDBWithBooks(t *testing.T, dir string) string {
 	t.Helper()
 
 	dbPath := filepath.Join(dir, "metadata.db")
-	cdb, err := sql.Open("sqlite3", dbPath)
+	cdb, err := sql.Open(db.DriverName(), dbPath)
 	if err != nil {
 		t.Fatalf("opening test calibre db: %v", err)
 	}

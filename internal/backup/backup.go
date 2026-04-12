@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	dbpkg "github.com/wallstop/lit-ledger/internal/db"
 )
 
 // backupPattern matches valid backup filenames produced by this engine.
@@ -417,8 +419,8 @@ func sanitizeArchiveEntryName(name string) (string, bool) {
 
 // checkIntegrity opens a SQLite database and runs PRAGMA integrity_check.
 func checkIntegrity(ctx context.Context, dbPath string) error {
-	dsn := dbPath + "?_query_only=true&_busy_timeout=5000"
-	db, err := sql.Open("sqlite3", dsn)
+	dsn := dbPath + "?_pragma=query_only(ON)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open(dbpkg.DriverName(), dsn)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)
 	}

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	_ "github.com/mattn/go-sqlite3"
+	dbpkg "github.com/wallstop/lit-ledger/internal/db"
 )
 
 // newTestDB creates a temporary SQLite database with some test data.
@@ -21,7 +21,7 @@ func newTestDB(t *testing.T, dir string) (*sql.DB, string) {
 	t.Helper()
 
 	dbPath := filepath.Join(dir, "test.db")
-	db, err := sql.Open("sqlite3", dbPath)
+	db, err := sql.Open(dbpkg.DriverName(), dbPath)
 	if err != nil {
 		t.Fatalf("opening test db: %v", err)
 	}
@@ -312,7 +312,7 @@ func TestRestoreBackup(t *testing.T) {
 	}
 
 	// Reopen and verify the data was restored.
-	restoredDB, err := sql.Open("sqlite3", dbPath)
+	restoredDB, err := sql.Open(dbpkg.DriverName(), dbPath)
 	if err != nil {
 		t.Fatalf("reopening database: %v", err)
 	}

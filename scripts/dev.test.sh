@@ -19,7 +19,8 @@ with_env_reset() {
   HEALTH_TIMEOUT_SEC=""
 }
 
-# shellcheck disable=SC2317
+# Invoked dynamically via trap cleanup_test EXIT INT TERM.
+# shellcheck disable=SC2317,SC2329
 cleanup_test() {
   if [ -n "$CLEANUP_PID" ] && kill -0 "$CLEANUP_PID" 2>/dev/null; then
     kill "$CLEANUP_PID" 2>/dev/null || true

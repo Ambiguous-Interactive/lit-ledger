@@ -8,38 +8,38 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sync"
+	"strings"
 
-	"github.com/mattn/go-sqlite3"
+	// Centralize SQLite driver registration in internal/db.
+	_ "modernc.org/sqlite"
 )
 
-const driverName = "sqlite3_alex"
+const driverName = "sqlite"
 const ownerOnlyDirPerm = 0o700
 
-var registerOnce sync.Once
+// DriverName returns the SQLite driver name used in this repository.
+func DriverName() string {
+	return driverName
+}
 
-func registerDriver() {
-	registerOnce.Do(func() {
-		sql.Register(driverName, &sqlite3.SQLiteDriver{
-			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
-				pragmas := []string{
-					"PRAGMA journal_mode = WAL",
-					"PRAGMA synchronous = NORMAL",
-					"PRAGMA busy_timeout = 5000",
-					"PRAGMA cache_size = -32768",
-					"PRAGMA foreign_keys = ON",
-					"PRAGMA temp_store = MEMORY",
-					"PRAGMA mmap_size = 268435456",
-				}
-				for _, p := range pragmas {
-					if _, err := conn.Exec(p, nil); err != nil {
-						return fmt.Errorf("executing %q: %w", p, err)
-					}
-				}
-				return nil
-			},
-		})
-	})
+func buildDSN(dbPath string, queryOnly bool) string {
+	params := []string{
+		"_pragma=journal_mode(WAL)",
+		"_pragma=synchronous(NORMAL)",
+		"_pragma=busy_timeout(5000)",
+		"_pragma=cache_size(-32768)",
+		"_pragma=foreign_keys(ON)",
+		"_pragma=temp_store(MEMORY)",
+		"_pragma=mmap_size(268435456)",
+	}
+	if queryOnly {
+		params = append(params, "_pragma=query_only(ON)")
+	} else {
+		// Keep write transactions in IMMEDIATE mode to reduce lock-upgrade races.
+		params = append(params, "_txlock=immediate")
+	}
+
+	return dbPath + "?" + strings.Join(params, "&")
 }
 
 // DB holds separate SQLite connection pools for reading and writing.
@@ -51,21 +51,25 @@ type DB struct {
 // NewDB opens a SQLite database at dbPath with a single-connection writer pool
 // and a reader pool sized to the given number of readers.
 func NewDB(dbPath string, readers int) (*DB, error) {
-	registerDriver()
-
 	// Ensure database paths are usable even when callers bypass config.Load().
 	if err := os.MkdirAll(filepath.Dir(dbPath), ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating database parent directory for %q with mode %04o: %w", dbPath, ownerOnlyDirPerm, err)
 	}
 
-	writeDSN := dbPath + "?_txlock=immediate"
+	writeDSN := buildDSN(dbPath, false)
 	writer, err := sql.Open(driverName, writeDSN)
 	if err != nil {
 		return nil, fmt.Errorf("opening writer db: %w", err)
 	}
 	writer.SetMaxOpenConns(1)
+	writer.SetMaxIdleConns(1)
 
-	readDSN := dbPath + "?_query_only=true"
+	if err := writer.Ping(); err != nil {
+		closeErr := writer.Close()
+		return nil, fmt.Errorf("pinging writer db: %w", errors.Join(err, closeErr))
+	}
+
+	readDSN := buildDSN(dbPath, true)
 	reader, err := sql.Open(driverName, readDSN)
 	if err != nil {
 		closeErr := writer.Close()
@@ -73,6 +77,11 @@ func NewDB(dbPath string, readers int) (*DB, error) {
 	}
 	reader.SetMaxOpenConns(readers)
 	reader.SetMaxIdleConns(readers)
+
+	if err := reader.Ping(); err != nil {
+		closeErr := errors.Join(writer.Close(), reader.Close())
+		return nil, fmt.Errorf("pinging reader db: %w", errors.Join(err, closeErr))
+	}
 
 	return &DB{writer: writer, reader: reader}, nil
 }

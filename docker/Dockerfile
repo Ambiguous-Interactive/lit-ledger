@@ -8,9 +8,7 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build Go backend with embedded frontend
-FROM golang:1.24-alpine AS backend-builder
-
-RUN apk add --no-cache gcc musl-dev sqlite-dev
+FROM golang:1.26-alpine AS backend-builder
 
 WORKDIR /app
 COPY go.mod go.sum ./
@@ -18,13 +16,13 @@ RUN go mod download
 COPY . .
 COPY --from=frontend-builder /app/web/dist ./web/dist
 
-ENV CGO_ENABLED=1
+ENV CGO_ENABLED=0
 RUN go build -tags fts5 -ldflags="-s -w" -o /app/bin/lit-ledger ./cmd/server
 
 # Stage 3: Minimal runtime image
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates sqlite-libs
+RUN apk add --no-cache ca-certificates
 
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 

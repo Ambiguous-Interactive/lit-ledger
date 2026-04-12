@@ -40,7 +40,7 @@ scripts/                   # Build, lint, and automation scripts
 
 Invoke these skills for specific tasks.
 
-**Regenerate with**: `pwsh -NoProfile -File scripts/generate-skills-index.ps1`
+**Regenerate with**: `make generate-skills-index`
 
 See [skills-index.md](./skills-index.md) for the generated index.
 
@@ -79,35 +79,60 @@ tiered (pre-commit, pre-push, pre-merge, post-deploy) and
 non-negotiable. See [mandatory-gates](./skills/mandatory-gates.md) for
 the full gate definitions and commands.
 
-Before running commit/push workflows for reliability-sensitive changes,
-run this preflight first:
+Before running commit/push workflows for user-visible or reliability-sensitive
+changes, run early preflights first:
+
+```bash
+npm run preflight:all-early
+```
+
+Preferred staging automation:
+
+```bash
+npm run stage:safe -- <paths>
+```
+
+`stage:safe` runs `preflight:all-early` before invoking `git add`.
+
+Before running full reliability checks, run this dependency preflight first:
 
 ```bash
 make check-dev-reliability-deps
 ```
 
-Reliability-sensitive paths include `scripts/dev.sh`, `scripts/dev.ps1`,
-`scripts/dev.test.sh`, `scripts/dev.ps1.test.ps1`, `web/vite.config.ts`,
+Reliability-sensitive paths include any shell script under `scripts/*.sh`,
+plus `scripts/dev.ps1`, `scripts/dev.ps1.test.ps1`, `web/vite.config.ts`,
 `.githooks/pre-commit`, `.githooks/pre-push`, `Makefile`, `package.json`,
 and `.github/workflows/ci.yml`. If the preflight fails, stop and fix the
 environment before continuing.
 
+For agent-authored guardrail changes (`.llm/`, `.githooks/`, `Makefile`,
+and reliability/lint scripts), run this before completion:
+
+```bash
+make check-agent-workflow-preflights
+make agent-workflow-checks
+```
+
+`make check-agent-workflow-preflights` is the fast shift-left preflight for
+guardrail work; it runs the five dependency checks used by hook automation:
+dev reliability, LLM lint, workflow lint, backend test, and backend lint.
+
 Quick reference:
 
-- **Pre-commit**: `gofmt`, `goimports`, `go vet`, `go build`
+- **Pre-commit**: early staged changelog gate, then `gofmt`, `goimports`, `go vet`, `go build`
   - Also runs staged frontend ESLint for `web/src/**/*.ts(x)` via `npx --no-install eslint`
-- **Pre-push**: `make test-backend` (currently `go test -race -tags fts5 $(go list ./... | grep -v node_modules)`), plus LLM/skill lint checks and `make dev-reliability`
+- **Pre-push**: `make check-backend-test-deps`, `make check-backend-lint-deps`, `make test-backend-after-preflight` (runs `go test -race -tags fts5 $(go list ./... | grep -v node_modules)`), `make lint-backend-after-preflight`, plus LLM/skill lint checks and scoped `make dev-reliability` for reliability-sensitive changes
 - **Pre-merge**: full review, coverage threshold, clean diff
-- **Dev-script reliability gate** (required when touching
-  `scripts/dev.sh`, `scripts/dev.ps1`, `scripts/dev.ps1.test.ps1`,
-  `scripts/dev.test.sh`, `web/vite.config.ts`, `.githooks/pre-commit`,
-  `.githooks/pre-push`, `Makefile`, `package.json`, or
-  `.github/workflows/ci.yml`): `make dev-reliability`
-  - Includes `shellcheck` for dev scripts/hooks,
-    `bash scripts/dev.test.sh`, PowerShell parse check for
-    `scripts/dev.ps1`, and PowerShell behavior test
-    `scripts/dev.ps1.test.ps1` (via `make test-dev-ps1`)
-  - Fast preflight before commit/push: `npm run preflight:dev-reliability`
+- **Dev-script reliability gate**: for reliability-sensitive paths, run `make dev-reliability`.
+  - Includes `shellcheck`, `bash scripts/dev.test.sh`, PowerShell parse checks for `scripts/dev.ps1` and `scripts/dev.ps1.test.ps1`, plus `make test-dev-ps1`.
+  - Fast preflight: `npm run preflight:dev-reliability`
+  - Hook orchestration uses `make dev-reliability-after-preflight` after Step 0 so dependency checks are not duplicated in the same hook run.
+- **LLM lint preflight**: run `make check-llm-lint-deps` (or `npm run preflight:llm-lint`).
+- **Workflow lint gate**:
+  - Pre-commit and pre-push both run a workflow dependency preflight before linting workflow files.
+  - Manual preflight: `make check-workflow-lint-deps` (or `npm run preflight:workflow-lint`).
+  - Lint execution: `make lint-workflows`.
 - CI workflows force JavaScript actions onto Node 24 via
   `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24=true` to avoid Node 20 runtime
   deprecation breakage.
@@ -146,8 +171,8 @@ Significant changes go through a multi-stage review:
 
 1. Use `gofmt` / `goimports` for all formatting — no exceptions
 2. Error handling: check errors by default; for APIs that guarantee nil
-  error by contract (for example `hash.Hash.Write`/`hmac.Write`), discard
-  explicitly and keep failure reasons tied to real failure branches
+   error by contract (for example `hash.Hash.Write`/`hmac.Write`), discard
+   explicitly and keep failure reasons tied to real failure branches
 3. Use `fmt.Errorf("context: %w", err)` for error wrapping
 4. Exported names get doc comments (`// FuncName does X.`)
 5. Prefer early returns over deep nesting
@@ -159,10 +184,10 @@ Significant changes go through a multi-stage review:
 11. Goroutines that invoke external callbacks/providers must recover panics and log diagnostics so one panic cannot crash the process
 12. List endpoints must return `ListResponse[T]` (with `meta`) instead of ad-hoc `map{"data": ...}` envelopes
 13. Temp-file writability probes must always attempt cleanup even when
-  `Close()` fails, and should surface joined close/remove diagnostics
+    `Close()` fails, and should surface joined close/remove diagnostics
 14. Endpoints that use bounded in-memory over-fetch pagination must enforce
-  `offset + limit <= windowSize` with a structured validation error instead
-  of silently clamping or returning misleading pagination metadata
+    `offset + limit <= windowSize` with a structured validation error instead
+    of silently clamping or returning misleading pagination metadata
 
 ### Python Code Rules
 
@@ -177,23 +202,41 @@ Significant changes go through a multi-stage review:
 - All exported Go symbols require doc comments
 - Markdown code blocks require language specifiers
 
+### Changelog Rules
+
+- After every work item, classify whether behavior changed relative to the latest released tag.
+- If any user-visible behavior changed, add or update an entry under `CHANGELOG.md` `## [Unreleased]`.
+- User-visible includes API behavior, UI behavior, schema/migration behavior, runtime configuration semantics, and release/deployment behavior observed by operators.
+- Internal-only changes (tests-only, docs typos, .llm policy updates without runtime impact) usually do not require changelog entries.
+- Mandatory shift-left preflight before staging: run `npm run preflight:all-early` before first `git add` for any potentially user-visible or reliability-sensitive work.
+- Preferred staging command: `npm run stage:safe -- <paths>` so preflight is enforced before staging.
+- The `npm run preflight:changelog` working-tree check must pass before staging potentially user-visible changes.
+- Mandatory completion gate: run `make changelog-check`.
+- If auto range detection is ambiguous, override explicitly: `CHANGELOG_DIFF_RANGE="<base>...HEAD" make changelog-check`.
+- Authoritative gate checklist: `.llm/skills/mandatory-gates.md` (keep related skills in sync).
+- Policy reference: `.llm/changelog-policy.md`.
+
 ### Formatting & Validation (Run After Each Change)
 
 Run formatters/linters **immediately after each file change**:
 
 - **Reliability preflight** (required before commit/push when touching
   reliability-sensitive paths): `make check-dev-reliability-deps`
+- **Changelog preflight** (required before commit/push when behavior is
+  potentially user-visible): `npm run preflight:changelog`
 - **Go**:
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`
   and
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`
 - **Python**: `black <file>` and `ruff check --fix <file>`
 - **Markdown/JSON/YAML**: `npx prettier --write -- <file>`
-- **Shell**: `shellcheck <file>`
-- **Skill files**: `pwsh -NoProfile -File scripts/lint-skill-sizes.ps1`
+- **Shell**:
+  - `make lint-dev-scripts` for changes under `scripts/` or `.githooks/` (uses shared `scripts/lint-shell-files.sh` with source-aware `shellcheck -x` semantics)
+  - `shellcheck -x <file>` for one-off local checks
+- **Skill/context files**: `make lint-skill-sizes`
   (300-line limit)
 - **LLM instructions**:
-  `pwsh -NoProfile -File scripts/lint-llm-instructions.ps1`
+  `make lint-llm-instructions`
 
 See [formatting](./skills/formatting.md) and
 [validate-before-commit](./skills/validate-before-commit.md) for details.
@@ -205,11 +248,12 @@ See [formatting](./skills/formatting.md) and
 Use `Makefile` and `package.json` scripts as the source of truth.
 
 - Setup/reliability: `npm run hooks:install`, `npm run preflight:dev-reliability`, `make dev-reliability`
-- Validation: `go test ./...`, `pwsh -NoProfile -File scripts/lint-llm-instructions.ps1`, `pwsh -NoProfile -File scripts/lint-skill-sizes.ps1`
+- Guardrail preflights: `npm run preflight:all-early`, `npm run stage:safe -- <paths>`, `npm run check:guardrails`
+- Validation: `go test ./...`, `make lint-llm-instructions`, `make lint-skill-sizes`
 - Formatting quick refs:
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`,
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`,
-  `npx prettier --write -- <file>`, `shellcheck <file>`
+  `npx prettier --write -- <file>`, `shellcheck -x <file>`
 
 ## Naming Conventions
 
@@ -244,48 +288,12 @@ For any large change, run
 [agentic-retrospective-loop](./skills/agentic-retrospective-loop.md)
 before marking work complete.
 
-### Large Work Trigger (Any Condition)
+Large work includes broad or high-risk scope (multi-file/cross-package,
+security/data-integrity/performance-sensitive changes, and explicit
+adversarial-review requests).
 
-- 4+ files changed
-- 150+ non-whitespace lines changed
-- Cross-package or cross-language change
-- Touches `.llm/`, `.github/workflows/`, `scripts/`, or `package.json`
-- Touches security, auth, data integrity, or performance-critical paths
-- User explicitly asks for deep review / adversarial review
+The skill is the source of truth for:
 
-### Required Sub-Agent Sequence
-
-Use sub-agents in strict order:
-
-1. Implementation-review sub-agent (initial pass only)
-2. Adversarial-review sub-agent
-3. Remediation sub-agent
-4. Adversarial-recheck sub-agent
-
-Rounds repeat steps 2-4 as needed after the initial step-1 pass.
-
-### Loop, Consensus, and Escalation
-
-- Max 3 remediation rounds
-- `Actionable` findings: concrete, bounded, testable fix required
-- `Informational` findings: no immediate code/instruction change required
-- Loop only on `Actionable` findings
-- After the first clean adversarial recheck, run one additional
-  adversarial validation pass (no remediation unless new actionable
-  findings appear)
-- Consensus requires 2 consecutive adversarial rechecks (Step 4) with
-  0 actionable findings
-- If actionable findings remain after round 3, escalate to user with
-  blockers, attempted fixes, and options
-
-### Self-Improvement Requirement
-
-After consensus or escalation, extract and apply learnings:
-
-- Recurring/core issue: update or add `.llm/skills/*.md` guidance
-- Stable repo-level fact: document in the PR description or commit
-  message with citations and reason
-- One-off trivia: include in final summary (or session memory when used)
-
-Recursion guard: run this retrospective once per task completion scope;
-do not re-trigger it from its own `.llm/` updates inside the same task.
+- Required sub-agent sequence and looping rules
+- Consensus and escalation criteria
+- Self-improvement requirements and recursion guard

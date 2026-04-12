@@ -4,6 +4,14 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Get-CurrentPwshPath {
+    if ($IsWindows) {
+        return Join-Path $PSHOME 'pwsh.exe'
+    }
+
+    return Join-Path $PSHOME 'pwsh'
+}
+
 function Find-FreePort([int]$StartPort) {
     $port = $StartPort
     for ($i = 0; $i -lt 100; $i++) {
@@ -37,7 +45,7 @@ function Test-DevPs1FailsFastWithoutSetsidOnUnix {
     $fakeGoPath = Join-Path $tempRoot 'go'
     $stdoutPath = Join-Path $tempRoot 'stdout.log'
     $stderrPath = Join-Path $tempRoot 'stderr.log'
-    $pwshPath = (Get-Command pwsh -ErrorAction Stop).Source
+    $pwshPath = Get-CurrentPwshPath
 
     $originalPath = $env:PATH
     $originalFdTarget = $env:ALEX_DEV_FD_SOFT_TARGET
@@ -112,6 +120,7 @@ function Test-DevPs1BackendOnlyWithFakeGo {
     $stderrPath = Join-Path $tempRoot 'dev.stderr.log'
     $backendRootPidFile = Join-Path $tempRoot 'backend-root.pid'
     $workerPidFile = Join-Path $tempRoot 'worker.pid'
+    $pwshPath = Get-CurrentPwshPath
 
     $originalPath = $env:PATH
     $originalFdTarget = $env:ALEX_DEV_FD_SOFT_TARGET
@@ -171,16 +180,16 @@ wait
         Set-Content -Path $fakeGoPath -Value $fakeGoScript -NoNewline -Encoding utf8NoBOM
         chmod +x -- $fakeGoPath
 
-    $launcherScript = @'
+        $launcherScript = @'
 #!/usr/bin/env bash
 set -euo pipefail
 
-pwsh -NoProfile -File "$1" --BackendOnly -ApiStartPort "$2" >"$3" 2>"$4" &
+'{0}' -NoProfile -File "$1" --BackendOnly -ApiStartPort "$2" >"$3" 2>"$4" &
 echo "$!" >"$5"
 wait "$!"
-'@
-    Set-Content -Path $launcherPath -Value $launcherScript -NoNewline -Encoding utf8NoBOM
-    chmod +x -- $launcherPath
+'@ -f $pwshPath
+        Set-Content -Path $launcherPath -Value $launcherScript -NoNewline -Encoding utf8NoBOM
+        chmod +x -- $launcherPath
 
         $port = Find-FreePort -StartPort 19080
 

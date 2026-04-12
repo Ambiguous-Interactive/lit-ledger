@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-mb_pattern='[0-9]+\s*MB\b'
+mb_pattern='[0-9]+[[:space:]]*MB\b'
 body_limit_pattern='BodyLimit\("[0-9]+M"\)'
 
 if command -v rg >/dev/null 2>&1; then

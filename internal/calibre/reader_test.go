@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	_ "github.com/mattn/go-sqlite3"
+	dbpkg "github.com/wallstop/lit-ledger/internal/db"
 )
 
 const calibreSchema = `
@@ -90,7 +90,7 @@ func createTestCalibreDB(t *testing.T, dir string) string {
 	t.Helper()
 
 	dbPath := filepath.Join(dir, "metadata.db")
-	db, err := sql.Open("sqlite3", dbPath)
+	db, err := sql.Open(dbpkg.DriverName(), dbPath)
 	if err != nil {
 		t.Fatalf("opening test calibre db: %v", err)
 	}

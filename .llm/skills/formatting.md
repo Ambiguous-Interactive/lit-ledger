@@ -19,16 +19,16 @@
 
 ## Quick Reference
 
-| File Type       | Formatter     | Command                              |
-| --------------- | ------------- | ------------------------------------ |
-| `.go`           | gofmt         | `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' \| xargs -0 gofmt -w` |
-| `.go`           | goimports     | `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' \| xargs -0 goimports -w` |
-| `.py`           | black         | `black <file>`                       |
-| `.py`           | ruff          | `ruff check --fix <file>`            |
-| `.md`           | prettier      | `npx prettier --write -- <file>`     |
-| `.json`         | prettier      | `npx prettier --write -- <file>`     |
-| `.yaml`/`.yml`  | prettier      | `npx prettier --write -- <file>`     |
-| `.sh`           | shellcheck    | `shellcheck <file>` (lint only)      |
+| File Type      | Formatter  | Command                                                                                                    |
+| -------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `.go`          | gofmt      | `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' \| xargs -0 gofmt -w`     |
+| `.go`          | goimports  | `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' \| xargs -0 goimports -w` |
+| `.py`          | black      | `black <file>`                                                                                             |
+| `.py`          | ruff       | `ruff check --fix <file>`                                                                                  |
+| `.md`          | prettier   | `npx prettier --write -- <file>`                                                                           |
+| `.json`        | prettier   | `npx prettier --write -- <file>`                                                                           |
+| `.yaml`/`.yml` | prettier   | `npx prettier --write -- <file>`                                                                           |
+| `.sh`          | shellcheck | `shellcheck -x <file>` (lint only, source-aware)                                                           |
 
 ## Order of Operations
 

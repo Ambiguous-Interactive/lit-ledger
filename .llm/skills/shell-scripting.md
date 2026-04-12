@@ -49,7 +49,7 @@ main "$@"
 6. **Use `local`** for function variables
 7. **Use `--` separator** before file arguments in git/CLI tools
 8. **Handle signals** for cleanup: `trap cleanup EXIT`
-9. **Use `shellcheck`** to lint: `shellcheck script.sh`
+9. **Use source-aware `shellcheck`** to lint: `shellcheck -x script.sh`
 10. **Never use `((var++))` with `set -e`** — use `var=$((var + 1))`
 
 ## Portable Patterns

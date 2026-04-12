@@ -32,7 +32,11 @@ compose_data_dir="$(awk '/^[[:space:]]+DATA_DIR:[[:space:]]+/ {print $2; exit}' 
 compose_db_path="$(awk '/^[[:space:]]+DB_PATH:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
 compose_mount_target="$(sed -nE 's|^[[:space:]]*-[[:space:]]*\./data:([^[:space:]]+).*|\1|p' "$COMPOSE_FILE" | head -n1)"
 
-mapfile -t compose_images < <(awk '/^[[:space:]]+image:[[:space:]]+/ {print $2}' "$COMPOSE_FILE")
+compose_images=()
+while IFS= read -r image; do
+  [[ -z "$image" ]] && continue
+  compose_images+=("$image")
+done <<< "$(awk '/^[[:space:]]+image:[[:space:]]+/ {print $2}' "$COMPOSE_FILE")"
 
 if [[ ${#compose_images[@]} -eq 0 ]]; then
   echo "FAIL: no image entries found in $COMPOSE_FILE"

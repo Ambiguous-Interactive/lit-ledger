@@ -18,21 +18,12 @@ line_number() {
   grep -nE "$pattern" "$file" | head -n1 | cut -d: -f1 || true
 }
 
-release_mkdir_line="$(line_number 'mkdir -p dist' "$RELEASE_WORKFLOW")"
-release_build_line="$(line_number 'go build .* -o dist/lit-ledger-linux-amd64 ./cmd/server' "$RELEASE_WORKFLOW")"
-
-if [[ -z "$release_build_line" ]]; then
-  fail "could not find release backend go build command in $RELEASE_WORKFLOW"
-fi
-if [[ -z "$release_mkdir_line" ]]; then
-  fail "release workflow missing 'mkdir -p dist' before build"
-fi
-if (( release_mkdir_line > release_build_line )); then
-  fail "release workflow creates dist after build command"
+if ! grep -q 'goreleaser/goreleaser-action' "$RELEASE_WORKFLOW"; then
+  fail "release workflow must build artifacts through goreleaser"
 fi
 
 ci_mkdir_line="$(line_number 'mkdir -p bin' "$CI_WORKFLOW")"
-ci_build_line="$(line_number 'go build .* -o bin/lit-ledger ./cmd/server' "$CI_WORKFLOW")"
+ci_build_line="$(line_number 'go build .* -o "\$\{out\}" ./cmd/server' "$CI_WORKFLOW")"
 
 if [[ -z "$ci_build_line" ]]; then
   fail "could not find CI backend go build command in $CI_WORKFLOW"
@@ -60,4 +51,4 @@ if ! grep -Eq '^[[:space:]]*go build -tags fts5 -o bin/lit-ledger ./cmd/server$'
   fail "Makefile build-backend recipe missing expected go build command"
 fi
 
-echo "PASS: build outputs create required directories before writing artifacts"
+echo "PASS: build artifact workflows use expected directory creation and GoReleaser contracts"

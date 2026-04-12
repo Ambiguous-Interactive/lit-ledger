@@ -54,3 +54,4 @@ logs_*.zip
 dev.txt
 .tmp/
 .cache/
+ModuleAnalysisCache-*

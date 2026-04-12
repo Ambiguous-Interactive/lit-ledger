@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+readonly REPO_ROOT
+CHANGELOG_FILE="$REPO_ROOT/CHANGELOG.md"
+readonly CHANGELOG_FILE
+
+MODE="auto"
+RELEASE_TAG=""
+RANGE_OVERRIDE=""
+
+emit_effective_changelog() {
+    if [[ "$MODE" == "staged" ]]; then
+        git show ':CHANGELOG.md' 2>/dev/null
+        return $?
+    fi
+
+    cat "$CHANGELOG_FILE"
+}
+
+collect_changed_files_from_git() {
+    local description="$1"
+    shift
+    local output_file=""
+    output_file="$(mktemp)"
+
+    if ! "$@" >"$output_file"; then
+        rm -f "$output_file"
+        echo "failed to collect changed files for ${description}" >&2
+        return 1
+    fi
+
+    while IFS= read -r -d '' f; do
+        changed_files+=("$f")
+    done <"$output_file"
+
+    rm -f "$output_file"
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --staged)
+            MODE="staged"
+            shift
+            ;;
+        --working-tree)
+            MODE="working-tree"
+            shift
+            ;;
+        --release-tag)
+            if [[ $# -lt 2 ]]; then
+                echo "--release-tag requires a tag value" >&2
+                exit 1
+            fi
+            RELEASE_TAG="$2"
+            shift 2
+            ;;
+        --range)
+            if [[ $# -lt 2 ]]; then
+                echo "--range requires a git diff range value" >&2
+                exit 1
+            fi
+            RANGE_OVERRIDE="$2"
+            shift 2
+            ;;
+        *)
+            echo "unknown argument: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [[ "$MODE" != "staged" && ! -f "$CHANGELOG_FILE" ]]; then
+    echo "missing CHANGELOG.md" >&2
+    exit 1
+fi
+
+if ! changelog_content="$(emit_effective_changelog)"; then
+    if [[ "$MODE" == "staged" ]]; then
+        echo "missing staged CHANGELOG.md in index" >&2
+    else
+        echo "unable to read CHANGELOG.md" >&2
+    fi
+    exit 1
+fi
+
+if ! grep -q '^## \[Unreleased\]' <<< "$changelog_content"; then
+    echo "CHANGELOG.md must contain an [Unreleased] section" >&2
+    exit 1
+fi
+
+changelog_has_release_section() {
+    local tag="$1"
+    awk -v header="## [${tag}]" 'index($0, header) == 1 { found=1; exit } END { exit(found ? 0 : 1) }' <<< "$changelog_content"
+}
+
+resolve_auto_range() {
+    local upstream_ref=""
+    local origin_head_ref=""
+
+    if [[ -n "${CHANGELOG_DIFF_RANGE:-}" ]]; then
+        printf '%s\n' "$CHANGELOG_DIFF_RANGE"
+        return 0
+    fi
+
+    if [[ -n "${GITHUB_BASE_REF:-}" ]]; then
+        git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF" >/dev/null 2>&1 || true
+        if git rev-parse --verify "origin/$GITHUB_BASE_REF" >/dev/null 2>&1; then
+            printf '%s\n' "origin/$GITHUB_BASE_REF...HEAD"
+            return 0
+        fi
+    fi
+
+    if upstream_ref="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null)" &&
+        git rev-parse --verify "$upstream_ref" >/dev/null 2>&1; then
+        printf '%s\n' "$upstream_ref...HEAD"
+        return 0
+    fi
+
+    if origin_head_ref="$(git symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null)" &&
+        git rev-parse --verify "$origin_head_ref" >/dev/null 2>&1; then
+        printf '%s\n' "$origin_head_ref...HEAD"
+        return 0
+    fi
+
+    if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+        printf '%s\n' "HEAD~1...HEAD"
+        return 0
+    fi
+
+    printf '\n'
+}
+
+if [[ -n "$RELEASE_TAG" ]]; then
+    if ! changelog_has_release_section "$RELEASE_TAG"; then
+        echo "CHANGELOG.md must contain a section for $RELEASE_TAG before release" >&2
+        exit 1
+    fi
+fi
+
+changed_files=()
+
+if [[ "$MODE" == "staged" ]]; then
+    if ! collect_changed_files_from_git "staged diff" git diff --cached --name-only -z --diff-filter=ACMRD; then
+        exit 1
+    fi
+elif [[ "$MODE" == "working-tree" ]]; then
+    if ! collect_changed_files_from_git "working tree diff" git diff --name-only -z --diff-filter=ACMRD HEAD; then
+        exit 1
+    fi
+
+    if ! collect_changed_files_from_git "untracked files" git ls-files --others --exclude-standard -z; then
+        exit 1
+    fi
+else
+    range="$RANGE_OVERRIDE"
+    if [[ -z "$range" ]]; then
+        range="$(resolve_auto_range)"
+    fi
+
+    if [[ -z "$range" ]]; then
+        echo "unable to determine changelog diff range; set CHANGELOG_DIFF_RANGE or pass --range" >&2
+        exit 1
+    fi
+
+    echo "changelog gate comparing range: $range"
+    if ! collect_changed_files_from_git "range '$range'" git diff --name-only -z --diff-filter=ACMRD "$range"; then
+        echo "invalid changelog diff range: $range" >&2
+        exit 1
+    fi
+fi
+
+if [[ ${#changed_files[@]} -eq 0 ]]; then
+    echo "no changed files detected for changelog gate"
+    exit 0
+fi
+
+is_user_visible_file() {
+    local file="$1"
+
+    case "$file" in
+        *_test.go|*.test.sh|*.test.ps1|web/src/*.test.*)
+            return 1
+            ;;
+        .goreleaser.yml|docker/*|docker-compose.yml|.github/workflows/release.yml)
+            return 0
+            ;;
+        *.md|docs/*|progress/*|.llm/*|scripts/*|.githooks/*|.github/*)
+            return 1
+            ;;
+        internal/*|cmd/server/*|web/src/*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+has_user_visible=false
+changelog_changed=false
+user_visible_files=()
+
+for f in "${changed_files[@]}"; do
+    if [[ "$f" == "CHANGELOG.md" ]]; then
+        changelog_changed=true
+    fi
+    if is_user_visible_file "$f"; then
+        has_user_visible=true
+        user_visible_files+=("$f")
+    fi
+done
+
+if ! $has_user_visible; then
+    echo "no user-visible file changes detected; changelog gate passed"
+    exit 0
+fi
+
+if ! $changelog_changed; then
+    echo "user-visible changes detected, but CHANGELOG.md is not updated" >&2
+    echo "user-visible files requiring changelog coverage:" >&2
+    for f in "${user_visible_files[@]}"; do
+        echo "  - $f" >&2
+    done
+    exit 1
+fi
+
+unreleased_block=$(awk '
+    /^## \[Unreleased\]/ { in_block=1; next }
+    /^## \[/ && in_block { exit }
+    in_block { print }
+' <<< "$changelog_content")
+
+if ! grep -Eq '^- ' <<< "$unreleased_block"; then
+    echo "CHANGELOG.md [Unreleased] section must include at least one bullet entry for user-visible changes" >&2
+    exit 1
+fi
+
+if [[ "$MODE" == "working-tree" ]]; then
+    echo "changelog gate passed (working-tree preflight): detected ${#user_visible_files[@]} user-visible file(s), CHANGELOG.md updated"
+else
+    echo "changelog gate passed"
+fi

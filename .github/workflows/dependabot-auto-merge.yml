@@ -34,19 +34,23 @@ jobs:
         uses: dependabot/fetch-metadata@v3
 
       - name: Log gate context
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           echo "PR: #${{ github.event.pull_request.number }}"
           echo "Author: ${{ github.event.pull_request.user.login }}"
-          echo "Head ref: ${{ github.event.pull_request.head.ref }}"
+          echo "Head ref: $HEAD_REF"
           echo "Base ref: ${{ github.event.pull_request.base.ref }}"
           echo "Dependency group: ${{ steps.dependabot-metadata.outputs.dependency-group }}"
           echo "Update type: ${{ steps.dependabot-metadata.outputs.update-type }}"
           echo "Labels: ${{ join(github.event.pull_request.labels.*.name, ', ') }}"
 
       - name: Validate Dependabot branch naming
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
-          case "${{ github.event.pull_request.head.ref }}" in
+          case "$HEAD_REF" in
             dependabot/*) ;;
             *)
               echo "Unexpected head ref for Dependabot PR. Skipping." >&2

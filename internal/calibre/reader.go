@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3" // SQLite driver registration.
+	dbpkg "github.com/wallstop/lit-ledger/internal/db"
 )
 
 // ErrBookNotFound is returned when a requested Calibre book does not exist.
@@ -83,8 +83,8 @@ type Reader struct {
 
 // NewReader opens a read-only SQLite connection to the Calibre metadata.db at dbPath.
 func NewReader(dbPath string) (*Reader, error) {
-	dsn := dbPath + "?mode=ro&_query_only=true&_busy_timeout=5000&_foreign_keys=ON"
-	db, err := sql.Open("sqlite3", dsn)
+	dsn := dbPath + "?mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	db, err := sql.Open(dbpkg.DriverName(), dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening calibre db: %w", err)
 	}

@@ -38,16 +38,12 @@ echo "============================================================"
 echo "Pre-commit hook: ${#staged_files[@]} file(s) staged"
 echo "============================================================"
 
-# Determine whether dev startup reliability checks are relevant for this commit.
+# Determine which preflight categories apply to this staged change set.
+source "$REPO_ROOT/scripts/hook-change-categories.sh"
 dev_reliability_changed=false
-for f in "${staged_files[@]}"; do
-    case "$f" in
-        scripts/dev.sh|scripts/dev.ps1|scripts/dev.ps1.test.ps1|scripts/dev.test.sh|web/vite.config.ts|.githooks/pre-commit|.githooks/pre-push|Makefile|package.json|.github/workflows/ci.yml)
-            dev_reliability_changed=true
-            break
-            ;;
-    esac
-done
+llm_files_staged=false
+workflow_files_staged=false
+classify_hook_files dev_reliability_changed llm_files_staged workflow_files_staged "${staged_files[@]}"
 
 # -------------------------------------------------------------------------
 # Step 0: Dev startup reliability dependency preflight
@@ -67,6 +63,63 @@ if $dev_reliability_changed; then
         step_fail "make not found, cannot preflight dev startup reliability dependencies"
         exit 1
     fi
+fi
+
+# -------------------------------------------------------------------------
+# Step 0b: LLM lint dependency preflight
+# -------------------------------------------------------------------------
+if $llm_files_staged; then
+    step_info "Step 0b: Preflighting LLM lint dependencies..."
+    if command -v make &>/dev/null; then
+        if (cd "$REPO_ROOT" && make check-llm-lint-deps 2>&1); then
+            step_pass "LLM lint dependencies ready"
+        else
+            step_fail "LLM lint dependency preflight failed"
+            echo ""
+            echo "Run 'make check-llm-lint-deps' for diagnostics, then retry commit."
+            exit 1
+        fi
+    else
+        step_fail "make not found, cannot preflight LLM lint dependencies"
+        exit 1
+    fi
+fi
+
+# -------------------------------------------------------------------------
+# Step 0c: Workflow lint dependency preflight
+# -------------------------------------------------------------------------
+if $workflow_files_staged; then
+    step_info "Step 0c: Preflighting workflow lint dependencies..."
+    if command -v make &>/dev/null; then
+        if (cd "$REPO_ROOT" && make check-workflow-lint-deps 2>&1); then
+            step_pass "Workflow lint dependencies ready"
+        else
+            step_fail "Workflow lint dependency preflight failed"
+            echo ""
+            echo "Run 'make check-workflow-lint-deps' for diagnostics, then retry commit."
+            exit 1
+        fi
+    else
+        step_fail "make not found, cannot preflight workflow lint dependencies"
+        exit 1
+    fi
+fi
+
+# -------------------------------------------------------------------------
+# Step 0d: Changelog gate (staged diff, fail fast)
+# -------------------------------------------------------------------------
+step_info "Step 0d: Enforcing changelog policy for staged changes..."
+if (cd "$REPO_ROOT" && bash scripts/check-changelog.sh --staged 2>&1); then
+    step_pass "Changelog gate passed"
+else
+    step_fail "Changelog gate failed: user-visible changes require a CHANGELOG.md update"
+    echo ""
+    echo "Fix now: update CHANGELOG.md for staged user-visible changes, then stage and retry commit." >&2
+    echo "  git add CHANGELOG.md && git commit" >&2
+    echo "Safer path: use preflight-enforced staging so this fails earlier in the working tree." >&2
+    echo "  npm run stage:safe -- <paths>" >&2
+    echo "Prevention: run 'npm run preflight:all-early' before first 'git add'." >&2
+    exit 1
 fi
 
 # -------------------------------------------------------------------------
@@ -90,7 +143,7 @@ if [[ ${#go_files[@]} -gt 0 ]]; then
 
     if ! command -v goimports &>/dev/null; then
         step_fail "goimports not found"
-        echo "Install with: go install golang.org/x/tools/cmd/goimports@v0.33.0"
+        echo "Install with: go install golang.org/x/tools/cmd/goimports@v0.44.0"
         exit 1
     fi
 
@@ -228,6 +281,39 @@ else
 fi
 
 # -------------------------------------------------------------------------
+# Step 3h: Pointer-format contract guard
+# -------------------------------------------------------------------------
+step_info "Step 3h: Checking runtime pointer-format contract..."
+if (cd "$REPO_ROOT" && bash scripts/error-format-pointer-contract.test.sh 2>&1); then
+    step_pass "Runtime pointer-format contract guard passed"
+else
+    step_fail "Runtime pointer-format contract guard failed"
+    exit_code=1
+fi
+
+# -------------------------------------------------------------------------
+# Step 3i: SQLite driver registration contract guard
+# -------------------------------------------------------------------------
+step_info "Step 3i: Checking sqlite driver registration contract..."
+if (cd "$REPO_ROOT" && bash scripts/sqlite-driver-registration-contract.test.sh 2>&1); then
+    step_pass "SQLite driver registration contract guard passed"
+else
+    step_fail "SQLite driver registration contract guard failed"
+    exit_code=1
+fi
+
+# -------------------------------------------------------------------------
+# Step 3j: Actionlint install contract guard
+# -------------------------------------------------------------------------
+step_info "Step 3j: Checking actionlint install contract..."
+if (cd "$REPO_ROOT" && bash scripts/actionlint-install-contracts.test.sh 2>&1); then
+    step_pass "Actionlint install contract guard passed"
+else
+    step_fail "Actionlint install contract guard failed"
+    exit_code=1
+fi
+
+# -------------------------------------------------------------------------
 # Step 4: go.mod directive validation
 # -------------------------------------------------------------------------
 go_mod_staged=false
@@ -248,6 +334,29 @@ if $go_mod_staged; then
     fi
 else
     step_info "Step 4: go.mod not staged, skipping"
+fi
+
+# -------------------------------------------------------------------------
+# Step 4c: Workflow linting gate (only when workflow files are staged)
+# -------------------------------------------------------------------------
+if $workflow_files_staged; then
+    step_info "Step 4c: Linting workflow YAML and GitHub Actions files..."
+    if (cd "$REPO_ROOT" && make lint-workflows 2>&1); then
+        step_pass "Workflow lint checks passed"
+    else
+        step_fail "Workflow lint checks failed"
+        exit_code=1
+    fi
+
+    step_info "Step 4c2: Verifying workflow contract invariants..."
+    if (cd "$REPO_ROOT" && bash scripts/workflow-contracts.test.sh 2>&1); then
+        step_pass "Workflow contract checks passed"
+    else
+        step_fail "Workflow contract checks failed"
+        exit_code=1
+    fi
+else
+    step_info "Step 4c: No workflow files staged"
 fi
 
 # -------------------------------------------------------------------------
@@ -283,7 +392,7 @@ fi
 # -------------------------------------------------------------------------
 shell_files=()
 for f in "${staged_files[@]}"; do
-    if [[ "$f" == *.sh ]]; then
+    if [[ "$f" == *.sh || "$f" == ".githooks/pre-commit" || "$f" == ".githooks/pre-push" ]]; then
         shell_files+=("$f")
     fi
 done
@@ -291,15 +400,7 @@ done
 if [[ ${#shell_files[@]} -gt 0 ]]; then
     step_info "Step 6: Linting shell scripts..."
     if command -v shellcheck &>/dev/null; then
-        shellcheck_failed=false
-        for f in "${shell_files[@]}"; do
-            if [[ -f "$f" ]]; then
-                if ! shellcheck "$f" 2>&1; then
-                    shellcheck_failed=true
-                fi
-            fi
-        done
-        if $shellcheck_failed; then
+        if ! (cd "$REPO_ROOT" && bash scripts/lint-shell-files.sh "${shell_files[@]}" 2>&1); then
             step_fail "shellcheck found issues"
             exit_code=1
         else
@@ -309,7 +410,7 @@ if [[ ${#shell_files[@]} -gt 0 ]]; then
         step_warn "shellcheck not found, skipping staged shell lint (required for dev-reliability checks)"
     fi
 else
-    step_info "Step 6: No shell scripts staged"
+    step_info "Step 6: No shell scripts or hooks staged"
 fi
 
 # -------------------------------------------------------------------------
@@ -354,53 +455,43 @@ done
 
 if [[ ${#llm_files[@]} -gt 0 ]]; then
     step_info "Step 8: Validating LLM instructions..."
-    if command -v pwsh &>/dev/null; then
-        if ! pwsh -NoProfile -File "$REPO_ROOT/scripts/lint-llm-instructions.ps1" 2>&1; then
-            step_warn "LLM lint failed, attempting auto-fix..."
-            if pwsh -NoProfile -File "$REPO_ROOT/scripts/lint-llm-instructions.ps1" -Fix 2>&1; then
-                if [[ -s "$REPO_ROOT/.llm/skills-index.md" ]] && pwsh -NoProfile -File "$REPO_ROOT/scripts/lint-llm-instructions.ps1" 2>&1; then
-                    git add -- ".llm/skills-index.md"
-                    step_pass "LLM instructions auto-fixed and re-staged"
-                else
-                    step_fail "LLM auto-fix produced invalid output; manual repair required"
-                    exit_code=1
-                fi
+    if ! (cd "$REPO_ROOT" && make lint-llm-instructions 2>&1); then
+        step_warn "LLM lint failed, attempting auto-fix..."
+        if (cd "$REPO_ROOT" && make lint-llm-instructions-fix 2>&1); then
+            if [[ -s "$REPO_ROOT/.llm/skills-index.md" ]] && (cd "$REPO_ROOT" && make lint-llm-instructions 2>&1); then
+                git add -- ".llm/skills-index.md"
+                step_pass "LLM instructions auto-fixed and re-staged"
             else
-                step_fail "LLM instructions validation failed (auto-fix also failed)"
+                step_fail "LLM auto-fix produced invalid output; manual repair required"
                 exit_code=1
             fi
         else
-            step_pass "LLM instructions valid"
+            step_fail "LLM instructions validation failed (auto-fix also failed)"
+            exit_code=1
         fi
     else
-        step_fail "pwsh not found, cannot validate LLM instructions"
-        exit_code=1
+        step_pass "LLM instructions valid"
     fi
 else
     step_info "Step 8: No .llm/ files staged"
 fi
 
 # -------------------------------------------------------------------------
-# Step 9: Skill file size enforcement
+# Step 9: LLM instruction file size enforcement
 # -------------------------------------------------------------------------
 skill_files=()
 for f in "${staged_files[@]}"; do
-    if [[ "$f" == .llm/skills/* || "$f" == .llm/skills-index.md ]]; then
+    if [[ "$f" == .llm/skills/* || "$f" == .llm/skills-index.md || "$f" == .llm/context.md ]]; then
         skill_files+=("$f")
     fi
 done
 
 if [[ ${#skill_files[@]} -gt 0 ]]; then
     step_info "Step 9: Checking skill file sizes..."
-    if command -v pwsh &>/dev/null; then
-        if pwsh -NoProfile -File "$REPO_ROOT/scripts/lint-skill-sizes.ps1" 2>&1; then
-            step_pass "All skill files within size limits"
-        else
-            step_fail "Skill file(s) exceed size limits"
-            exit_code=1
-        fi
+    if (cd "$REPO_ROOT" && make lint-skill-sizes 2>&1); then
+        step_pass "All skill files within size limits"
     else
-        step_fail "pwsh not found, cannot check skill file sizes"
+        step_fail "Skill file(s) exceed size limits"
         exit_code=1
     fi
 else
@@ -411,16 +502,15 @@ fi
 # Step 10: Dev startup reliability checks
 # -------------------------------------------------------------------------
 # Run this expensive gate only when relevant reliability-sensitive files
-# are staged (`scripts/dev.sh`, `scripts/dev.ps1`,
-# `scripts/dev.ps1.test.ps1`, `scripts/dev.test.sh`, `web/vite.config.ts`,
-# `.githooks/pre-commit`, `.githooks/pre-push`, `Makefile`,
-# `package.json`, `.github/workflows/ci.yml`); pre-push runs it
+# are staged (`scripts/*.sh`, `web/vite.config.ts`, `.githooks/pre-commit`,
+# `.githooks/pre-push`, `Makefile`, `package.json`,
+# `.github/workflows/ci.yml`); pre-push runs it
 # unconditionally as the final safety gate.
 
 if $dev_reliability_changed; then
     step_info "Step 10: Running dev startup reliability checks..."
     if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make dev-reliability 2>&1); then
+        if (cd "$REPO_ROOT" && make dev-reliability-after-preflight 2>&1); then
             step_pass "Dev startup reliability checks passed"
         else
             step_fail "Dev startup reliability checks failed"

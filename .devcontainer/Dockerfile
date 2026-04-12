@@ -3,7 +3,7 @@
 # =============================================================================
 # WHY THIS FILE EXISTS (do not remove without understanding the issue):
 #
-# The base image mcr.microsoft.com/devcontainers/go:1-1.24-bookworm ships with
+# The base image mcr.microsoft.com/devcontainers/go:2-1.26-bookworm ships with
 # the Oryx SDK manager, which registers a Yarn apt repository at:
 #   /etc/apt/sources.list.d/yarn.list
 #

@@ -101,8 +101,6 @@ func TestImportCSV(t *testing.T) {
 		svc, database := newTestImportService(t)
 		ctx := context.Background()
 
-		csvData := "Title,Tags,Categories\nTest Book,fiction; drama,novels; classics\n"
-
 		mapping := map[string]string{
 			"Title":      "title",
 			"Tags":       "tags",
@@ -111,7 +109,7 @@ func TestImportCSV(t *testing.T) {
 
 		// Note: tags and categories use comma as separator in the import logic,
 		// so adjust the CSV data accordingly.
-		csvData = "Title,Tags,Categories\nTest Book,\"fiction, drama\",\"novels, classics\"\n"
+		csvData := "Title,Tags,Categories\nTest Book,\"fiction, drama\",\"novels, classics\"\n"
 		reader := strings.NewReader(csvData)
 
 		record, err := svc.ImportCSV(ctx, "tagged.csv", reader, mapping)

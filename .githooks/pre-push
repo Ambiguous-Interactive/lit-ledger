@@ -19,35 +19,58 @@ step_fail() { echo -e "${RED}✗${NC} $1"; }
 step_info() { echo -e "${BLUE}→${NC} $1"; }
 
 exit_code=0
+range=""
+workflow_changed=false
+llm_changed=false
+dev_reliability_changed=false
+changed_files=()
 
 echo "============================================================"
 echo "Pre-push validation"
 echo "============================================================"
 
 # -------------------------------------------------------------------------
-# 0: Dev startup reliability dependency preflight
+# 0d: Backend test dependency preflight (required because Step 1 is always run)
 # -------------------------------------------------------------------------
-step_info "Preflighting dev startup reliability dependencies..."
+step_info "Preflighting backend test dependencies..."
 if command -v make &>/dev/null; then
-    if (cd "$REPO_ROOT" && make check-dev-reliability-deps 2>&1); then
-        step_pass "Dev startup reliability dependencies ready"
+    if (cd "$REPO_ROOT" && make check-backend-test-deps 2>&1); then
+        step_pass "Backend test dependencies ready"
     else
-        step_fail "Dev startup reliability dependency preflight failed"
+        step_fail "Backend test dependency preflight failed"
         echo ""
-        echo "Run 'make check-dev-reliability-deps' to see install guidance, then retry push."
+        echo "Run 'make check-backend-test-deps' to see diagnostics, then retry push."
         exit 1
     fi
 else
-    step_fail "make not found, cannot preflight dev startup reliability dependencies"
+    step_fail "make not found, cannot preflight backend test dependencies"
+    exit 1
+fi
+
+# -------------------------------------------------------------------------
+# 0e: Backend lint dependency preflight (required because Step 1b is always run)
+# -------------------------------------------------------------------------
+step_info "Preflighting backend lint dependencies..."
+if command -v make &>/dev/null; then
+    if (cd "$REPO_ROOT" && make check-backend-lint-deps 2>&1); then
+        step_pass "Backend lint dependencies ready"
+    else
+        step_fail "Backend lint dependency preflight failed"
+        echo ""
+        echo "Run 'make check-backend-lint-deps' to see install guidance, then retry push."
+        exit 1
+    fi
+else
+    step_fail "make not found, cannot preflight backend lint dependencies"
     exit 1
 fi
 
 # -------------------------------------------------------------------------
 # 1: Go tests (delegated to Makefile to keep flags consistent with CI)
 # -------------------------------------------------------------------------
-step_info "Running Go tests via make test-backend..."
+step_info "Running Go tests via make test-backend-after-preflight..."
 if command -v make &>/dev/null; then
-    if (cd "$REPO_ROOT" && make test-backend 2>&1); then
+    if (cd "$REPO_ROOT" && make test-backend-after-preflight 2>&1); then
         step_pass "Go tests passed"
     else
         step_fail "Go tests failed"
@@ -61,51 +84,206 @@ else
 fi
 
 # -------------------------------------------------------------------------
-# 2: LLM instructions validation
+# 1b: Backend lint checks (format/import/vet/golangci-lint)
 # -------------------------------------------------------------------------
-step_info "Validating LLM instructions..."
-if command -v pwsh &>/dev/null; then
-    if pwsh -NoProfile -File "$REPO_ROOT/scripts/lint-llm-instructions.ps1" 2>&1; then
+step_info "Running backend lint checks via make lint-backend-after-preflight..."
+if command -v make &>/dev/null; then
+    if (cd "$REPO_ROOT" && make lint-backend-after-preflight 2>&1); then
+        step_pass "Backend lint checks passed"
+    else
+        step_fail "Backend lint checks failed"
+        echo ""
+        echo "Run 'make lint-backend' to reproduce locally."
+        exit_code=1
+    fi
+else
+    step_fail "make not found, cannot run backend lint checks"
+    exit 1
+fi
+
+# -------------------------------------------------------------------------
+# 2: Changelog gate
+# -------------------------------------------------------------------------
+step_info "Enforcing changelog policy..."
+if (cd "$REPO_ROOT" && bash scripts/check-changelog.sh 2>&1); then
+    step_pass "Changelog gate passed"
+else
+    step_fail "Changelog gate failed"
+    exit_code=1
+fi
+
+# -------------------------------------------------------------------------
+# 2b: Workflow linting (only when workflow files changed)
+# -------------------------------------------------------------------------
+step_info "Checking whether workflow files changed..."
+upstream_ref=""
+if upstream_ref=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null); then
+    range="$upstream_ref...HEAD"
+else
+    if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+        range="HEAD~1..HEAD"
+    else
+        range=""
+    fi
+fi
+
+if [[ -n "${range:-}" ]]; then
+    while IFS= read -r -d '' f; do
+        [[ -n "$f" ]] && changed_files+=("$f")
+    done < <(git diff --name-only -z "$range")
+else
+    step_info "Could not determine push diff range; running all safety gates"
+    workflow_changed=true
+    llm_changed=true
+    dev_reliability_changed=true
+fi
+
+if [[ ${#changed_files[@]} -gt 0 ]]; then
+    source "$REPO_ROOT/scripts/hook-change-categories.sh"
+    classify_hook_files dev_reliability_changed llm_changed workflow_changed "${changed_files[@]}"
+elif [[ -n "${range:-}" ]]; then
+    step_info "No changed files found in push diff; running all safety gates"
+    workflow_changed=true
+    llm_changed=true
+    dev_reliability_changed=true
+fi
+
+# -------------------------------------------------------------------------
+# 0: Dev startup reliability dependency preflight (when needed)
+# -------------------------------------------------------------------------
+if $dev_reliability_changed; then
+    step_info "Preflighting dev startup reliability dependencies..."
+    if command -v make &>/dev/null; then
+        if (cd "$REPO_ROOT" && make check-dev-reliability-deps 2>&1); then
+            step_pass "Dev startup reliability dependencies ready"
+        else
+            step_fail "Dev startup reliability dependency preflight failed"
+            echo ""
+            echo "Run 'make check-dev-reliability-deps' to see install guidance, then retry push."
+            exit 1
+        fi
+    else
+        step_fail "make not found, cannot preflight dev startup reliability dependencies"
+        exit 1
+    fi
+else
+    step_info "Skipping dev startup reliability dependency preflight (no relevant changes)"
+fi
+
+# -------------------------------------------------------------------------
+# 0b: LLM lint dependency preflight (when needed)
+# -------------------------------------------------------------------------
+if $llm_changed; then
+    step_info "Preflighting LLM lint dependencies..."
+    if command -v make &>/dev/null; then
+        if (cd "$REPO_ROOT" && make check-llm-lint-deps 2>&1); then
+            step_pass "LLM lint dependencies ready"
+        else
+            step_fail "LLM lint dependency preflight failed"
+            echo ""
+            echo "Run 'make check-llm-lint-deps' for diagnostics, then retry push."
+            exit 1
+        fi
+    else
+        step_fail "make not found, cannot preflight LLM lint dependencies"
+        exit 1
+    fi
+else
+    step_info "Skipping LLM lint dependency preflight (no relevant changes)"
+fi
+
+# -------------------------------------------------------------------------
+# 0c: Workflow lint dependency preflight (when needed)
+# -------------------------------------------------------------------------
+if $workflow_changed; then
+    step_info "Preflighting workflow lint dependencies..."
+    if command -v make &>/dev/null; then
+        if (cd "$REPO_ROOT" && make check-workflow-lint-deps 2>&1); then
+            step_pass "Workflow lint dependencies ready"
+        else
+            step_fail "Workflow lint dependency preflight failed"
+            echo ""
+            echo "Run 'make check-workflow-lint-deps' for diagnostics, then retry push."
+            exit 1
+        fi
+    else
+        step_fail "make not found, cannot preflight workflow lint dependencies"
+        exit 1
+    fi
+else
+    step_info "Skipping workflow lint dependency preflight (no relevant changes)"
+fi
+
+if $workflow_changed; then
+    step_info "Running workflow lint checks..."
+    if (cd "$REPO_ROOT" && make lint-workflows 2>&1); then
+        step_pass "Workflow lint checks passed"
+    else
+        step_fail "Workflow lint checks failed"
+        exit_code=1
+    fi
+
+    step_info "Verifying workflow contract invariants..."
+    if (cd "$REPO_ROOT" && bash scripts/workflow-contracts.test.sh 2>&1); then
+        step_pass "Workflow contract checks passed"
+    else
+        step_fail "Workflow contract checks failed"
+        exit_code=1
+    fi
+else
+    step_info "No workflow file changes detected"
+fi
+
+# -------------------------------------------------------------------------
+# 3: LLM instructions validation
+# -------------------------------------------------------------------------
+if $llm_changed; then
+    step_info "Validating LLM instructions..."
+    if (cd "$REPO_ROOT" && make lint-llm-instructions 2>&1); then
         step_pass "LLM instructions valid"
     else
         step_fail "LLM instructions validation failed"
         exit_code=1
     fi
 else
-    step_info "pwsh not found; skipping duplicate LLM validation because dependency preflight already enforces pwsh"
+    step_info "No LLM instruction changes detected"
 fi
 
 # -------------------------------------------------------------------------
-# 3: Skill file sizes
+# 4: Skill file sizes
 # -------------------------------------------------------------------------
-step_info "Checking skill file sizes..."
-if command -v pwsh &>/dev/null; then
-    if pwsh -NoProfile -File "$REPO_ROOT/scripts/lint-skill-sizes.ps1" 2>&1; then
+if $llm_changed; then
+    step_info "Checking skill file sizes..."
+    if (cd "$REPO_ROOT" && make lint-skill-sizes 2>&1); then
         step_pass "Skill files within size limits"
     else
         step_fail "Skill files exceed size limits"
         exit_code=1
     fi
 else
-    step_info "pwsh not found; skipping duplicate skill-size validation because dependency preflight already enforces pwsh"
+    step_info "No skill/context instruction changes detected"
 fi
 
 # -------------------------------------------------------------------------
-# 4: Dev startup reliability checks
+# 5: Dev startup reliability checks
 # -------------------------------------------------------------------------
-# Intentionally always run at pre-push as a final safety gate, even if
-# pre-commit skipped it for unrelated staged changes.
-step_info "Running dev startup reliability checks..."
-if command -v make &>/dev/null; then
-    if (cd "$REPO_ROOT" && make dev-reliability 2>&1); then
-        step_pass "Dev startup reliability checks passed"
+# Run this expensive gate only when reliability-sensitive files changed in the
+# push diff range; pre-commit already enforces staged checks for the same paths.
+if $dev_reliability_changed; then
+    step_info "Running dev startup reliability checks..."
+    if command -v make &>/dev/null; then
+        if (cd "$REPO_ROOT" && make dev-reliability-after-preflight 2>&1); then
+            step_pass "Dev startup reliability checks passed"
+        else
+            step_fail "Dev startup reliability checks failed"
+            exit_code=1
+        fi
     else
-        step_fail "Dev startup reliability checks failed"
+        step_fail "make not found, cannot run dev startup reliability checks"
         exit_code=1
     fi
 else
-    step_fail "make not found, cannot run dev startup reliability checks"
-    exit_code=1
+    step_info "No dev startup reliability changes detected"
 fi
 
 # -------------------------------------------------------------------------

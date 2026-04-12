@@ -176,44 +176,61 @@ func TestNewDBPragmasApplied(t *testing.T) {
 	}
 }
 
-func TestNewDBInvalidPath(t *testing.T) {
+func TestNewDBRejectsInvalidPaths(t *testing.T) {
 	t.Parallel()
 
-	// sql.Open succeeds lazily; the error surfaces on first Ping.
-	// Use a path under a non-existent directory so the file cannot be created.
-	dbPath := "/nonexistent/deeply/nested/dir/test.db"
-	database, err := NewDB(dbPath, 2)
-	if err != nil {
-		// Some drivers return errors on Open; that's fine.
-		return
-	}
-	t.Cleanup(func() {
-		if err := database.Close(); err != nil {
-			t.Errorf("Close() returned unexpected error: %v", err)
-		}
-	})
+	tests := []struct {
+		name          string
+		buildPath     func(t *testing.T) string
+		wantFragments []string
+	}{
+		{
+			name: "db path points to existing directory",
+			buildPath: func(t *testing.T) string {
+				t.Helper()
 
-	// The real validation happens when we try to use the connection.
-	if err := database.Writer().Ping(); err == nil {
-		t.Fatal("Writer().Ping() with invalid path should return error")
-	}
-}
+				dbPath := filepath.Join(t.TempDir(), "db-dir")
+				if err := os.Mkdir(dbPath, 0o755); err != nil {
+					t.Fatalf("Mkdir(%q): %v", dbPath, err)
+				}
+				return dbPath
+			},
+			wantFragments: []string{"pinging writer db"},
+		},
+		{
+			name: "db parent path is a file",
+			buildPath: func(t *testing.T) string {
+				t.Helper()
 
-func TestNewDBReturnsDiagnosticWhenParentPathIsInvalid(t *testing.T) {
-	t.Parallel()
+				base := t.TempDir()
+				blocker := filepath.Join(base, "blocker")
+				if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+					t.Fatalf("creating blocker file: %v", err)
+				}
 
-	base := t.TempDir()
-	blocker := filepath.Join(base, "blocker")
-	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
-		t.Fatalf("creating blocker file: %v", err)
+				return filepath.Join(blocker, "nested", "test.db")
+			},
+			wantFragments: []string{"creating database parent directory"},
+		},
 	}
 
-	_, err := NewDB(filepath.Join(blocker, "nested", "test.db"), 1)
-	if err == nil {
-		t.Fatal("NewDB() expected error when parent path cannot be created")
-	}
-	if !strings.Contains(err.Error(), "creating database parent directory") {
-		t.Fatalf("NewDB() error = %q, want parent directory diagnostic", err.Error())
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dbPath := tc.buildPath(t)
+			_, err := NewDB(dbPath, 1)
+			if err == nil {
+				t.Fatalf("NewDB(%q) expected error", dbPath)
+			}
+
+			for _, fragment := range tc.wantFragments {
+				if !strings.Contains(err.Error(), fragment) {
+					t.Fatalf("NewDB(%q) error = %q, want fragment %q", dbPath, err.Error(), fragment)
+				}
+			}
+		})
 	}
 }
 

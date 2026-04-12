@@ -56,9 +56,37 @@ echo ">> Installing Python dev tools..."
 # be on PATH in all container environments, while `python3 -m pip` always
 # resolves to the correct interpreter installed by the Python feature.
 python3 -m pip install --no-cache-dir \
-  ruff==0.15.9 mypy==1.20.0 pytest==9.0.2 \
+  ruff==0.15.9 mypy==1.20.0 pytest==9.0.2 yamllint==1.37.1 \
   || FAILED+=("python dev tools")
 echo "   Python dev tools done."
+
+# ---------------------------------------------------------------------------
+# Workflow lint tools (align local devcontainer with CI checks)
+# ---------------------------------------------------------------------------
+echo ">> Installing actionlint..."
+if command -v actionlint &>/dev/null; then
+  echo "   actionlint already present."
+else
+  if go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12; then
+    gopath="$(go env GOPATH)"
+    if [[ -z "$gopath" ]]; then
+      gopath="${HOME}/go"
+    fi
+    actionlint_bin="$gopath/bin/actionlint"
+    if [[ ! -x "$actionlint_bin" ]]; then
+      echo "   actionlint install FAILED (compiled binary missing at $actionlint_bin)."
+      FAILED+=("actionlint (go install succeeded but binary was not found in GOPATH/bin)")
+    elif sudo install -m 0755 "$actionlint_bin" /usr/local/bin/actionlint; then
+      echo "   actionlint done."
+    else
+      echo "   actionlint install FAILED (could not install binary to /usr/local/bin)."
+      FAILED+=("actionlint (required for workflow-file commits; pre-commit/push preflights enforce this)")
+    fi
+  else
+    echo "   actionlint install FAILED (non-fatal for setup, required for workflow commits)."
+    FAILED+=("actionlint (required for workflow-file commits; pre-commit/push preflights enforce this)")
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # Claude Code CLI

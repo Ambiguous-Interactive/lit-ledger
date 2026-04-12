@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-pattern='os\.Mkdir(All)?\([^,]+,\s*(0o755|0755)\)'
+pattern='os\.Mkdir(All)?\([^,]+,[[:space:]]*(0o755|0755)\)'
 
 if command -v rg >/dev/null 2>&1; then
   matches="$(rg -n --glob '**/*.go' --glob '!**/*_test.go' "$pattern" "$REPO_ROOT/internal" "$REPO_ROOT/cmd" || true)"

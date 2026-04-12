@@ -20,6 +20,12 @@ are non-negotiable quality checks that must pass.
 
 **Prerequisites**: These gates require `go.mod` to exist. Until the Go project is initialized (`go mod init`), gates referencing `go` commands are documentation of the intended pipeline.
 
+> Important: Changelog validation is a two-stage guardrail.
+> Run `npm run preflight:changelog` before staging when changes might be user-visible.
+> Preferred automation: `npm run stage:safe -- <paths>` to enforce preflight before `git add`.
+> Ensure `make changelog-check` passes before handoff/merge.
+> This avoids finding changelog drift only at commit hook time.
+
 ---
 
 ## Gate Tiers
@@ -28,17 +34,21 @@ are non-negotiable quality checks that must pass.
 
 These run fast (<30s) and catch obvious issues:
 
+- [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`)
+- [ ] Prefer `npm run stage:safe -- <paths>` for first staging action so preflight executes before `git add`
+- [ ] `npm run preflight:changelog` passes for potentially user-visible changes (working-tree preflight before staging; non-negotiable in agent workflows)
 - [ ] `bash scripts/check-go-format.sh` passes (all tracked Go files formatted)
 - [ ] `bash scripts/check-go-imports.sh` passes (tracked Go imports organized)
 - [ ] `go vet ./...` passes (static analysis)
 - [ ] `go build ./...` succeeds (code compiles)
+- [ ] `make changelog-check` passes before handoff for user-visible changes
 - [ ] No `TODO(hack)`, `FIXME`, or `XXX` in staged diff
 - [ ] No secrets in staged diff (`.env`, API keys, passwords)
-- [ ] Skill file lint: `pwsh -NoProfile -File scripts/lint-skill-sizes.ps1`
+- [ ] Skill file lint: `make lint-skill-sizes`
 
 ```bash
 # Run all pre-commit checks
-bash scripts/check-go-format.sh && bash scripts/check-go-imports.sh && go vet ./... && go build ./...
+npm run preflight:all-early && bash scripts/check-go-format.sh && bash scripts/check-go-imports.sh && go vet ./... && go build ./...
 ```
 
 ### Tier 2: Pre-Push (Every Push)
@@ -64,7 +74,7 @@ These are the final quality bar:
 
 - [ ] All Tier 1 and Tier 2 checks pass
 - [ ] Code review complete (multi-specialist per
-  [review-code-changes](./review-code-changes.md))
+      [review-code-changes](./review-code-changes.md))
 - [ ] No unresolved review comments
 - [ ] No `TODO`/`FIXME` in the diff (fix or file an issue)
 - [ ] Test coverage meets threshold (>=80% for new code) — verify output >= 80 for new packages:
@@ -75,7 +85,7 @@ These are the final quality bar:
 
 - [ ] All CI checks green
 - [ ] Commit history is clean (no "fix typo" chains)
-- [ ] CHANGELOG updated for user-facing changes
+- [ ] CHANGELOG updated for user-facing changes (validated earlier with `npm run preflight:changelog` + `make changelog-check`)
 - [ ] Architecture Decision Record filed for significant changes
 - [ ] Scan for secrets: `grep -rn 'PRIVATE\|SECRET\|PASSWORD\|API_KEY\|token.*=.*[A-Za-z0-9]' --include='*.go' .`
 
@@ -91,16 +101,16 @@ These are the final quality bar:
 
 ## Go-Specific Gates
 
-| Gate | Command | When |
-| --- | --- | --- |
-| Format | `bash scripts/check-go-format.sh` | Pre-commit |
-| Imports | `bash scripts/check-go-imports.sh` | Pre-commit |
-| Vet | `go vet ./...` | Pre-commit |
-| Build | `go build ./...` | Pre-commit |
-| Test | `go test -race -count=1 ./...` | Pre-push |
-| Staticcheck | `staticcheck ./...` | Pre-push |
-| Lint | `golangci-lint run` | Pre-push |
-| Coverage | `go test -coverprofile=cover.out ./...` | Pre-merge |
+| Gate        | Command                                 | When       |
+| ----------- | --------------------------------------- | ---------- |
+| Format      | `bash scripts/check-go-format.sh`       | Pre-commit |
+| Imports     | `bash scripts/check-go-imports.sh`      | Pre-commit |
+| Vet         | `go vet ./...`                          | Pre-commit |
+| Build       | `go build ./...`                        | Pre-commit |
+| Test        | `go test -race -count=1 ./...`          | Pre-push   |
+| Staticcheck | `staticcheck ./...`                     | Pre-push   |
+| Lint        | `golangci-lint run`                     | Pre-push   |
+| Coverage    | `go test -coverprofile=cover.out ./...` | Pre-merge  |
 
 ## SQLite-Specific Gates
 

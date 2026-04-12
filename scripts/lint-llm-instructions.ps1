@@ -49,6 +49,9 @@ $repoRoot = (Get-Item $PSScriptRoot).Parent.FullName
 $skillsDir = Join-Path -Path $repoRoot -ChildPath '.llm/skills'
 $contextFile = Join-Path -Path $repoRoot -ChildPath '.llm/context.md'
 $skillsIndexFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills-index.md'
+$changelogPolicyFile = Join-Path -Path $repoRoot -ChildPath '.llm/changelog-policy.md'
+$mandatoryGatesFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/mandatory-gates.md'
+$reviewSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/review-code-changes.md'
 $normalizationScript = Join-Path -Path $repoRoot -ChildPath 'scripts/llm-index-normalization.ps1'
 
 if (-not (Test-Path $normalizationScript)) {
@@ -76,6 +79,53 @@ Write-Info "Checking context.md..."
 if (-not (Test-Path $contextFile)) {
     Write-ErrorMsg "context.md not found at: $contextFile"
     exit 1
+}
+
+# =============================================================================
+# 2c. Validate changelog policy references in LLM instructions
+# =============================================================================
+Write-Host ""
+Write-Host "Validating changelog policy references..." -ForegroundColor Blue
+
+if (-not (Test-Path $changelogPolicyFile)) {
+    Write-ErrorMsg "changelog policy file not found at: $changelogPolicyFile"
+    $exitCode = 1
+}
+
+if (-not (Test-Path $mandatoryGatesFile)) {
+    Write-ErrorMsg "mandatory gates skill not found at: $mandatoryGatesFile"
+    $exitCode = 1
+}
+
+if (-not (Test-Path $reviewSkillFile)) {
+    Write-ErrorMsg "review skill not found at: $reviewSkillFile"
+    $exitCode = 1
+}
+
+$contextContent = Get-Content -Path $contextFile -Raw
+if ($contextContent -notmatch 'Changelog Rules' -or $contextContent -notmatch 'make changelog-check') {
+    Write-ErrorMsg "context.md must define changelog rules and reference 'make changelog-check'"
+    $exitCode = 1
+}
+
+if (Test-Path $mandatoryGatesFile) {
+    $mandatoryContent = Get-Content -Path $mandatoryGatesFile -Raw
+    if ($mandatoryContent -notmatch 'make changelog-check') {
+        Write-ErrorMsg "mandatory-gates.md must reference 'make changelog-check'"
+        $exitCode = 1
+    }
+}
+
+if (Test-Path $reviewSkillFile) {
+    $reviewContent = Get-Content -Path $reviewSkillFile -Raw
+    if ($reviewContent -notmatch 'make changelog-check') {
+        Write-ErrorMsg "review-code-changes.md must reference 'make changelog-check'"
+        $exitCode = 1
+    }
+}
+
+if ($exitCode -eq 0) {
+    Write-SuccessMsg "Changelog policy references validated"
 }
 
 function Normalize-Index($indexContent) {
@@ -180,7 +230,7 @@ $tempIndexPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("
 
 try {
     # Generate expected skills index into a temp file to avoid mutating repository state.
-    & pwsh -NoProfile -File $generateScript -OutputPath $tempIndexPath
+    & $generateScript -OutputPath $tempIndexPath
     if ($LASTEXITCODE -ne 0) {
         Write-ErrorMsg "Generator script failed with exit code $LASTEXITCODE"
         exit 1

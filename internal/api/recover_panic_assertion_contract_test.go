@@ -4,11 +4,11 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -414,17 +414,9 @@ func TestRecoverStringAssertionsUseCommaOK(t *testing.T) {
 	}
 
 	dir := filepath.Dir(thisFile)
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, dir, func(info fs.FileInfo) bool {
-		return strings.HasSuffix(info.Name(), "_test.go")
-	}, 0)
-	if err != nil {
-		t.Fatalf("ParseDir(%q): %v", dir, err)
-	}
-
-	if len(pkgs) == 0 {
-		t.Fatalf("no test packages found in %q", dir)
-	}
+	fset, pkgs := parsePackagesByFileName(t, dir, func(name string) bool {
+		return strings.HasSuffix(name, "_test.go")
+	})
 
 	pkgNames := make([]string, 0, len(pkgs))
 	for pkgName := range pkgs {
@@ -433,19 +425,19 @@ func TestRecoverStringAssertionsUseCommaOK(t *testing.T) {
 	sort.Strings(pkgNames)
 
 	for _, pkgName := range pkgNames {
-		pkg := pkgs[pkgName]
-		if pkg == nil {
+		files := pkgs[pkgName]
+		if files == nil {
 			continue
 		}
 
-		fileNames := make([]string, 0, len(pkg.Files))
-		for fileName := range pkg.Files {
+		fileNames := make([]string, 0, len(files))
+		for fileName := range files {
 			fileNames = append(fileNames, fileName)
 		}
 		sort.Strings(fileNames)
 
 		for _, fileName := range fileNames {
-			file := pkg.Files[fileName]
+			file := files[fileName]
 			for _, decl := range file.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
 				if !ok || fn.Body == nil {
@@ -641,24 +633,25 @@ func TestContractTestsAvoidDeprecatedASTObjectAPIs(t *testing.T) {
 			t.Fatalf("ParseFile(%q): %v", path, err)
 		}
 
-		astIdentNames := collectAstIdentNames(file)
+		astImportNames := collectGoAstImportNames(file)
+		astIdentNames := collectAstIdentNames(file, astImportNames)
 
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch n := node.(type) {
 			case *ast.StarExpr:
-				if !isAstObjectType(n) {
+				if !isAstObjectType(n, astImportNames) {
 					return true
 				}
 
 				pos := fset.Position(n.Pos())
-				offenders = append(offenders, filepath.Base(path)+":"+itoa(pos.Line)+": ast.Object")
+				offenders = append(offenders, filepath.Base(path)+":"+strconv.Itoa(pos.Line)+": ast.Object")
 			case *ast.SelectorExpr:
-				if !isDeprecatedAstIdentObjSelector(n, astIdentNames) {
+				if !isDeprecatedAstIdentObjSelector(n, astIdentNames, astImportNames) {
 					return true
 				}
 
 				pos := fset.Position(n.Pos())
-				offenders = append(offenders, filepath.Base(path)+":"+itoa(pos.Line)+": .Obj usage")
+				offenders = append(offenders, filepath.Base(path)+":"+strconv.Itoa(pos.Line)+": .Obj usage")
 			}
 
 			return true
@@ -673,7 +666,33 @@ func TestContractTestsAvoidDeprecatedASTObjectAPIs(t *testing.T) {
 	t.Fatalf("deprecated AST object APIs are disallowed in contract tests; offenders: %s", strings.Join(offenders, ", "))
 }
 
-func collectAstIdentNames(file *ast.File) map[string]struct{} {
+func collectGoAstImportNames(file *ast.File) map[string]struct{} {
+	names := map[string]struct{}{}
+	if file == nil {
+		return names
+	}
+
+	for _, imp := range file.Imports {
+		if imp == nil || imp.Path == nil || imp.Path.Value != "\"go/ast\"" {
+			continue
+		}
+
+		if imp.Name == nil {
+			names["ast"] = struct{}{}
+			continue
+		}
+
+		if imp.Name.Name == "_" || imp.Name.Name == "." {
+			continue
+		}
+
+		names[imp.Name.Name] = struct{}{}
+	}
+
+	return names
+}
+
+func collectAstIdentNames(file *ast.File, astImportNames map[string]struct{}) map[string]struct{} {
 	names := map[string]struct{}{}
 	if file == nil {
 		return names
@@ -683,7 +702,7 @@ func collectAstIdentNames(file *ast.File) map[string]struct{} {
 		switch n := node.(type) {
 		case *ast.AssignStmt:
 			for i, rhs := range n.Rhs {
-				if !isTypeAssertionToAstIdent(rhs) || i >= len(n.Lhs) {
+				if !isTypeAssertionToAstIdent(rhs, astImportNames) || i >= len(n.Lhs) {
 					continue
 				}
 				ident, ok := n.Lhs[i].(*ast.Ident)
@@ -692,7 +711,7 @@ func collectAstIdentNames(file *ast.File) map[string]struct{} {
 				}
 			}
 		case *ast.ValueSpec:
-			if isAstIdentType(n.Type) {
+			if isAstIdentType(n.Type, astImportNames) {
 				for _, name := range n.Names {
 					if name != nil {
 						names[name.Name] = struct{}{}
@@ -700,7 +719,7 @@ func collectAstIdentNames(file *ast.File) map[string]struct{} {
 				}
 			}
 			for i, value := range n.Values {
-				if !isTypeAssertionToAstIdent(value) || i >= len(n.Names) {
+				if !isTypeAssertionToAstIdent(value, astImportNames) || i >= len(n.Names) {
 					continue
 				}
 				if n.Names[i] != nil {
@@ -708,9 +727,9 @@ func collectAstIdentNames(file *ast.File) map[string]struct{} {
 				}
 			}
 		case *ast.FuncDecl:
-			collectAstIdentFieldNames(names, n.Type)
+			collectAstIdentFieldNames(names, n.Type, astImportNames)
 		case *ast.FuncLit:
-			collectAstIdentFieldNames(names, n.Type)
+			collectAstIdentFieldNames(names, n.Type, astImportNames)
 		}
 
 		return true
@@ -719,22 +738,22 @@ func collectAstIdentNames(file *ast.File) map[string]struct{} {
 	return names
 }
 
-func collectAstIdentFieldNames(names map[string]struct{}, fnType *ast.FuncType) {
+func collectAstIdentFieldNames(names map[string]struct{}, fnType *ast.FuncType, astImportNames map[string]struct{}) {
 	if fnType == nil {
 		return
 	}
 
-	collectFieldNamesByType(names, fnType.Params)
-	collectFieldNamesByType(names, fnType.Results)
+	collectFieldNamesByType(names, fnType.Params, astImportNames)
+	collectFieldNamesByType(names, fnType.Results, astImportNames)
 }
 
-func collectFieldNamesByType(names map[string]struct{}, fieldList *ast.FieldList) {
+func collectFieldNamesByType(names map[string]struct{}, fieldList *ast.FieldList, astImportNames map[string]struct{}) {
 	if fieldList == nil {
 		return
 	}
 
 	for _, field := range fieldList.List {
-		if !isAstIdentType(field.Type) {
+		if !isAstIdentType(field.Type, astImportNames) {
 			continue
 		}
 		for _, name := range field.Names {
@@ -745,12 +764,12 @@ func collectFieldNamesByType(names map[string]struct{}, fieldList *ast.FieldList
 	}
 }
 
-func isDeprecatedAstIdentObjSelector(sel *ast.SelectorExpr, astIdentNames map[string]struct{}) bool {
+func isDeprecatedAstIdentObjSelector(sel *ast.SelectorExpr, astIdentNames map[string]struct{}, astImportNames map[string]struct{}) bool {
 	if sel == nil || sel.Sel == nil || sel.Sel.Name != "Obj" {
 		return false
 	}
 
-	if isTypeAssertionToAstIdent(sel.X) {
+	if isTypeAssertionToAstIdent(sel.X, astImportNames) {
 		return true
 	}
 
@@ -763,25 +782,25 @@ func isDeprecatedAstIdentObjSelector(sel *ast.SelectorExpr, astIdentNames map[st
 	return exists
 }
 
-func isTypeAssertionToAstIdent(expr ast.Expr) bool {
+func isTypeAssertionToAstIdent(expr ast.Expr, astImportNames map[string]struct{}) bool {
 	typeAssert, ok := unwrapRecoverParenExpr(expr).(*ast.TypeAssertExpr)
 	if !ok {
 		return false
 	}
 
-	return isAstIdentType(typeAssert.Type)
+	return isAstIdentType(typeAssert.Type, astImportNames)
 }
 
-func isAstObjectType(expr ast.Expr) bool {
+func isAstObjectType(expr ast.Expr, astImportNames map[string]struct{}) bool {
 	star, ok := unwrapRecoverParenExpr(expr).(*ast.StarExpr)
 	if !ok {
 		return false
 	}
 
-	return isAstObjectSelector(star.X)
+	return isAstObjectSelector(star.X, astImportNames)
 }
 
-func isAstIdentType(expr ast.Expr) bool {
+func isAstIdentType(expr ast.Expr, astImportNames map[string]struct{}) bool {
 	star, ok := unwrapRecoverParenExpr(expr).(*ast.StarExpr)
 	if !ok {
 		return false
@@ -793,30 +812,25 @@ func isAstIdentType(expr ast.Expr) bool {
 	}
 
 	pkg, ok := unwrapRecoverParenExpr(sel.X).(*ast.Ident)
-	return ok && pkg.Name == "ast"
+	if !ok {
+		return false
+	}
+
+	_, exists := astImportNames[pkg.Name]
+	return exists
 }
 
-func isAstObjectSelector(expr ast.Expr) bool {
+func isAstObjectSelector(expr ast.Expr, astImportNames map[string]struct{}) bool {
 	sel, ok := unwrapRecoverParenExpr(expr).(*ast.SelectorExpr)
 	if !ok || sel.Sel == nil || sel.Sel.Name != "Object" {
 		return false
 	}
 
 	pkg, ok := unwrapRecoverParenExpr(sel.X).(*ast.Ident)
-	return ok && pkg.Name == "ast"
-}
-
-func itoa(v int) string {
-	if v == 0 {
-		return "0"
+	if !ok {
+		return false
 	}
 
-	buf := [20]byte{}
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + (v % 10))
-		v /= 10
-	}
-	return string(buf[i:])
+	_, exists := astImportNames[pkg.Name]
+	return exists
 }

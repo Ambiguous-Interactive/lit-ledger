@@ -8,12 +8,16 @@ on:
       - "scripts/lint-llm-instructions.ps1"
       - "scripts/generate-skills-index.ps1"
       - "scripts/lint-skill-sizes.ps1"
+      - "scripts/run-pwsh.sh"
+      - "Makefile"
   pull_request:
     paths:
       - ".llm/**"
       - "scripts/lint-llm-instructions.ps1"
       - "scripts/generate-skills-index.ps1"
       - "scripts/lint-skill-sizes.ps1"
+      - "scripts/run-pwsh.sh"
+      - "Makefile"
 
 permissions:
   contents: read
@@ -38,8 +42,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Validate PowerShell runtime
+        run: bash scripts/run-pwsh.sh --check
+
       - name: Validate LLM instructions
-        run: pwsh -NoProfile -File scripts/lint-llm-instructions.ps1 -VerboseOutput
+        run: make lint-llm-instructions
 
       - name: Check skill file sizes
-        run: pwsh -NoProfile -File scripts/lint-skill-sizes.ps1 -VerboseOutput
+        run: make lint-skill-sizes

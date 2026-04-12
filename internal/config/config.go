@@ -165,6 +165,9 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("SNS_REGION is required when SNS_ENABLED is true")
 	}
 
+	if err := ensureDirectorySettingPath(cfg.DataDir, "DATA_DIR", cfg.DataDir); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(cfg.DataDir, ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating data directory %q with mode %04o: %w", cfg.DataDir, ownerOnlyDirPerm, err)
 	}
@@ -176,6 +179,9 @@ func Load() (*Config, error) {
 	// NewDB performs the same check as defense in depth for callers that don't
 	// construct configuration via Load().
 	dbDir := filepath.Dir(cfg.DBPath)
+	if err := ensureDirectorySettingPath(dbDir, "DB_PATH", cfg.DBPath); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dbDir, ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating database directory %q for DB_PATH %q with mode %04o: %w", dbDir, cfg.DBPath, ownerOnlyDirPerm, err)
 	}
@@ -220,6 +226,91 @@ func ensureWritableDir(dir, settingName, settingValue string) error {
 	}
 
 	return nil
+}
+
+func ensureDirectorySettingPath(path, settingName, settingValue string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return nil
+		}
+		return fmt.Errorf(
+			"%s %q must reference a writable directory (checked path %q): path exists but is not a directory",
+			settingName,
+			settingValue,
+			path,
+		)
+	}
+
+	if errors.Is(err, os.ErrNotExist) {
+		if err := ensureNoNonDirectoryPathComponents(path, settingName, settingValue); err != nil {
+			return err
+		}
+		return nil
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "not a directory") {
+		return fmt.Errorf(
+			"%s %q must reference a writable directory (checked path %q): %w",
+			settingName,
+			settingValue,
+			path,
+			err,
+		)
+	}
+
+	return fmt.Errorf(
+		"checking directory path for %s %q (checked path %q): %w",
+		settingName,
+		settingValue,
+		path,
+		err,
+	)
+}
+
+func ensureNoNonDirectoryPathComponents(path, settingName, settingValue string) error {
+	current := filepath.Dir(path)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if info.IsDir() {
+				return nil
+			}
+			return fmt.Errorf(
+				"%s %q must reference a writable directory (checked path %q): path component %q exists but is not a directory",
+				settingName,
+				settingValue,
+				path,
+				current,
+			)
+		}
+
+		if errors.Is(err, os.ErrNotExist) {
+			next := filepath.Dir(current)
+			if next == current {
+				return nil
+			}
+			current = next
+			continue
+		}
+
+		if strings.Contains(strings.ToLower(err.Error()), "not a directory") {
+			return fmt.Errorf(
+				"%s %q must reference a writable directory (checked path %q): %w",
+				settingName,
+				settingValue,
+				path,
+				err,
+			)
+		}
+
+		return fmt.Errorf(
+			"checking directory path for %s %q (checked path %q): %w",
+			settingName,
+			settingValue,
+			current,
+			err,
+		)
+	}
 }
 
 func wrapWritableProbeCleanupError(err error, operation, settingName, settingValue, probePath string) error {

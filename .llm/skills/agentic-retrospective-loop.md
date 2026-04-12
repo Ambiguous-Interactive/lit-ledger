@@ -203,9 +203,9 @@ If useful but not durable:
 When `.llm/` files changed:
 
 ```bash
-pwsh -NoProfile -File scripts/generate-skills-index.ps1
-pwsh -NoProfile -File scripts/lint-skill-sizes.ps1
-pwsh -NoProfile -File scripts/lint-llm-instructions.ps1
+make generate-skills-index
+make lint-skill-sizes
+make lint-llm-instructions
 ```
 
 ---

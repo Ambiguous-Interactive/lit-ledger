@@ -23,7 +23,8 @@
     "ghcr.io/devcontainers/features/node:1": {
       "version": "22"
     },
-    "ghcr.io/devcontainers/features/github-cli:1": {}
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    "ghcr.io/devcontainers/features/powershell:2": {}
   },
   // --------------------------------------------------------------------------
   // Persistent volume mounts — survive container rebuilds
@@ -123,9 +124,7 @@
         "go.useLanguageServer": true,
         "go.lintTool": "golangci-lint",
         "go.lintOnSave": "workspace",
-        "go.testFlags": [
-          "-v"
-        ],
+        "go.testFlags": ["-v"],
         "[go]": {
           "editor.defaultFormatter": "golang.go",
           "editor.formatOnSave": true,

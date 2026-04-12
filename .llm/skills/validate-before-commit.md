@@ -18,14 +18,55 @@
 
 ---
 
+## Critical First Step
+
+Before first `git add` for any potentially user-visible or reliability-sensitive
+work, run:
+
+```bash
+npm run preflight:all-early
+```
+
+Preferred staging automation:
+
+```bash
+npm run stage:safe -- <paths>
+```
+
+This catches changelog and dependency gaps while changes are still in the
+working tree, before hook-time staged checks.
+
+Important: `preflight:changelog` runs against the working tree, while
+pre-commit re-checks staged changes. Stage `CHANGELOG.md` together with
+user-visible files before commit.
+
+---
+
 ## Environment Preflight
+
+Run this early gate stack before commit/push when behavior might be user-visible
+or reliability-sensitive:
+
+```bash
+npm run preflight:all-early
+```
+
+Equivalent manual sequence:
+
+```bash
+npm run preflight:changelog
+make check-dev-reliability-deps
+make check-llm-lint-deps
+make check-workflow-lint-deps
+make check-backend-test-deps
+make check-backend-lint-deps
+```
 
 Run this before commit/push when touching reliability-sensitive files:
 
-- `scripts/dev.sh`
+- `scripts/*.sh`
 - `scripts/dev.ps1`
 - `scripts/dev.ps1.test.ps1`
-- `scripts/dev.test.sh`
 - `web/vite.config.ts`
 - `.githooks/pre-commit`
 - `.githooks/pre-push`
@@ -40,6 +81,45 @@ npm run preflight:dev-reliability
 ```
 
 If preflight fails, stop and fix the environment before continuing.
+
+For potentially user-visible changes, run:
+
+```bash
+npm run preflight:changelog
+make changelog-check
+```
+
+When `.llm/*` files are changed, run:
+
+```bash
+make check-llm-lint-deps
+# Equivalent shortcut:
+npm run preflight:llm-lint
+```
+
+When workflow files are changed (`.github/workflows/*`,
+`.github/dependabot.yml`, `.yamllint`), also run:
+
+```bash
+make check-workflow-lint-deps
+# Equivalent shortcut:
+npm run preflight:workflow-lint
+```
+
+When changing guardrail orchestration files (`.llm/`, `.githooks/`,
+`Makefile`, and lint/dev reliability scripts), run:
+
+```bash
+make check-agent-workflow-preflights
+make agent-workflow-checks
+```
+
+`make check-agent-workflow-preflights` is the fast dependency preflight pass
+for guardrail work.
+
+`make agent-workflow-checks` is intentionally strict and includes workflow
+lint plus `make dev-reliability` to catch reliability regressions before
+hook-time.
 
 ---
 
@@ -71,31 +151,35 @@ npx prettier --write -- <files>
 ### Shell Scripts Changed
 
 ```bash
-shellcheck <files>
+make lint-dev-scripts
+# One-off local checks:
+shellcheck -x <file>
 ```
 
 ### LLM/Skill Files Changed
 
 ```bash
-pwsh -NoProfile -File scripts/lint-skill-sizes.ps1
-pwsh -NoProfile -File scripts/lint-llm-instructions.ps1
+make lint-skill-sizes
+make lint-llm-instructions
 ```
 
 ## Pre-Commit Hook Coverage
 
 The pre-commit hook automatically runs:
 
-1. Go formatting and import organization (`gofmt`, `goimports`)
-2. Go linting (`go vet`)
-3. Prettier formatting (Markdown, JSON, YAML)
-4. Shell script linting (`shellcheck`) when shell files are staged
-5. Staged frontend linting (`npx --no-install eslint`) for `web/src/**/*.ts(x)`
-6. LLM instruction validation
-7. Skill file size enforcement
-8. Dev startup reliability checks (`make dev-reliability`) when related files are staged
+1. Early staged changelog gate (`bash scripts/check-changelog.sh --staged`)
+2. Go formatting and import organization (`gofmt`, `goimports`)
+3. Go linting (`go vet`)
+4. Prettier formatting (Markdown, JSON, YAML)
+5. Shell script linting (`shellcheck -x` via `scripts/lint-shell-files.sh`) when shell files are staged
+6. Staged frontend linting (`npx --no-install eslint`) for `web/src/**/*.ts(x)`
+7. LLM instruction validation
+8. Skill/context file size enforcement
+9. Workflow lint dependency preflight (`make check-workflow-lint-deps`) when workflow files are staged
+10. Dev startup reliability checks (`make dev-reliability-after-preflight`) when related files are staged
 
 If LLM validation fails only because .llm/skills-index.md is stale, the hook
-attempts `lint-llm-instructions.ps1 -Fix`, re-stages the regenerated
+attempts `make lint-llm-instructions-fix`, re-stages the regenerated
 `.llm/skills-index.md`, and continues.
 
 If any remaining check fails, the commit is blocked.
@@ -103,9 +187,14 @@ If any remaining check fails, the commit is blocked.
 If dev reliability files are staged, missing dependencies are surfaced via
 `make check-dev-reliability-deps` with installation guidance.
 
-Pre-push intentionally enforces `make dev-reliability` as a final
-always-on safety gate, even when pre-commit conditionally skips this
-gate for unrelated staged files.
+If workflow files are staged, missing dependencies are surfaced early via
+`make check-workflow-lint-deps` before workflow linting runs.
+
+Pre-push enforces `make dev-reliability-after-preflight` when reliability-sensitive files
+changed in the push diff range.
+
+When preflights already passed in the same hook run, hooks call
+`make dev-reliability-after-preflight` to avoid rerunning dependency checks.
 
 ---
 

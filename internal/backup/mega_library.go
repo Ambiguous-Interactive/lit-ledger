@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	dbpkg "github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
@@ -356,8 +357,8 @@ func vacuumInto(ctx context.Context, srcDBPath, destDBPath string) error {
 	// busy_timeout prevents SQLITE_BUSY if Calibre is writing concurrently.
 	// We intentionally avoid setting _journal_mode here because the source
 	// database belongs to Calibre and we must not mutate its journal mode.
-	dsn := srcDBPath + "?_busy_timeout=10000"
-	db, err := sql.Open("sqlite3", dsn)
+	dsn := srcDBPath + "?_pragma=busy_timeout(10000)"
+	db, err := sql.Open(dbpkg.DriverName(), dsn)
 	if err != nil {
 		return fmt.Errorf("opening source database: %w", err)
 	}

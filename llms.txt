@@ -25,6 +25,13 @@ Full agent instructions, skills, and coding guidelines are in
 
 - Build outputs must create artifact directories before `go build -o` writes
 	files (enforced by [scripts/build-artifacts.test.sh](./scripts/build-artifacts.test.sh)).
+- CI workflow lint steps must not clobber system `PATH` with undefined
+	`${{ env.PATH }}` expansions; workflow lint must invoke
+	`/usr/bin/bash scripts/check-workflows.sh`, and build artifacts must be wired
+	from explicit matrix axes (`goos`/`goarch`) using
+	`steps.build-backend.outputs.artifact_path` (enforced by
+	[scripts/workflow-contracts.test.sh](./scripts/workflow-contracts.test.sh),
+	`make test-scripts`, and `make test-workflow-contracts`).
 - `go.mod` must use `go 1.N` or canonical `go 1.N.0` (non-zero patch versions
 	like `go 1.24.5` are rejected);
 	format is enforced by [scripts/go-mod-version.test.sh](./scripts/go-mod-version.test.sh),
@@ -45,6 +52,56 @@ Full agent instructions, skills, and coding guidelines are in
 	and CI (`go run -tags fts5 ./cmd/server`); enforced by
 	[scripts/makefile.test.sh](./scripts/makefile.test.sh) via
 	`make test-scripts`.
+- Changelog gate release-tag validation must not treat tags as regex patterns:
+	[scripts/check-changelog.sh](./scripts/check-changelog.sh) uses
+	`changelog_has_release_section` (awk fixed-prefix matching), supports
+	`CHANGELOG_DIFF_RANGE`/`--range` overrides, and resolves auto-mode diffs via
+	`GITHUB_BASE_REF` then `@{u}` then `origin/HEAD` before last-commit fallback.
+	Contract-enforced by
+	[scripts/changelog-contracts.test.sh](./scripts/changelog-contracts.test.sh).
+- Changelog user-visible classification must include operator-visible
+	release/deployment artifacts (`.goreleaser.yml`, `docker/*`,
+	`.github/workflows/release.yml`) in addition to runtime API/UI/backend files;
+	guarded in [scripts/check-changelog.sh](./scripts/check-changelog.sh) and
+	[scripts/changelog-contracts.test.sh](./scripts/changelog-contracts.test.sh).
+- Runtime Go SQLite DSNs must use modernc pragma parameters (`_pragma=...`)
+	instead of mattn-style query params (`_query_only=...`, `_busy_timeout=...`,
+	`_foreign_keys=...`); enforced by
+	[scripts/sqlite-dsn-contracts.test.sh](./scripts/sqlite-dsn-contracts.test.sh),
+	`make test-scripts`, and affected runtime call sites.
+- SQLite driver registration is centralized in
+	[internal/db/db.go](./internal/db/db.go); runtime/tests must not blank-import
+	`modernc.org/sqlite` outside that file. Enforced by
+	[scripts/sqlite-driver-registration-contract.test.sh](./scripts/sqlite-driver-registration-contract.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit`.
+- Runtime Go code under `internal/` and `cmd/` must not use `%p` inside
+	`fmt.Sprintf`/`fmt.Errorf` format strings (non-pointer interface values render `%!p(...)`,
+	which is unsafe for identity/de-dup keys); enforced by
+	[scripts/error-format-pointer-contract.test.sh](./scripts/error-format-pointer-contract.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit` via script-gate runs.
+- Actionlint install flows must avoid remote script execution (`curl | bash`) and
+	use pinned `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12`
+	guidance/commands. Enforced by
+	[scripts/actionlint-install-contracts.test.sh](./scripts/actionlint-install-contracts.test.sh),
+	[scripts/workflow-contracts.test.sh](./scripts/workflow-contracts.test.sh),
+	`make test-scripts`, and `.githooks/pre-commit`.
+- Shell/grep contract regexes must use POSIX `[[:space:]]` classes (not `\s`)
+	for BSD/GNU portability in script gates such as
+	[scripts/workflow-contracts.test.sh](./scripts/workflow-contracts.test.sh)
+	and [scripts/release-contracts.test.sh](./scripts/release-contracts.test.sh).
+- Shared shell lint helper must remain compatible with Bash 3.2 by avoiding
+	`mapfile` and using read-loop glob expansion; guarded by
+	[scripts/shell-lint-contracts.test.sh](./scripts/shell-lint-contracts.test.sh).
+- Shared shell lint helper directory inputs must enumerate tracked scripts via
+	`git ls-files` (not working-tree `find` scans), normalize repo-local
+	cwd-relative inputs, and fail fast for directory inputs outside repo root;
+	guarded by [scripts/shell-lint-contracts.test.sh](./scripts/shell-lint-contracts.test.sh)
+	and `make test-scripts`.
+- Hook installation must configure `git stage-safe` with repo-root discovery so
+	the alias works from subdirectories, and must tolerate empty `.githooks/`
+	directories during executable-bit setup; guarded by
+	[scripts/install-hooks-contracts.test.sh](./scripts/install-hooks-contracts.test.sh)
+	and `make test-scripts`.
 - Wizard completion persistence writes `wizard_state` and `wizard_completed`
 	atomically via `ConfigService.SetMany`/`ConfigRepository.SetMany`.
 - Wizard completion invariants are self-healed from persisted drift:
