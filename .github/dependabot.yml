@@ -67,7 +67,7 @@ updates:
       time: "02:00"
       timezone: "UTC"
     rebase-strategy: "auto"
-    open-pull-requests-limit: 1
+    open-pull-requests-limit: 2
     labels:
       - "dependencies"
       - "area-web"
@@ -76,9 +76,24 @@ updates:
       prefix: "chore(npm-web)"
       include: "scope"
     groups:
+      npm-web-eslint-ecosystem:
+        patterns:
+          - "eslint"
+          - "@eslint/*"
+          - "typescript-eslint"
+          - "eslint-plugin-*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
       npm-web-all-updates:
         patterns:
           - "*"
+        exclude-patterns:
+          - "eslint"
+          - "@eslint/*"
+          - "typescript-eslint"
+          - "eslint-plugin-*"
         update-types:
           - "major"
           - "minor"

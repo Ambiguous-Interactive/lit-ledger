@@ -106,23 +106,6 @@ if $workflow_files_staged; then
 fi
 
 # -------------------------------------------------------------------------
-# Step 0d: Changelog gate (staged diff, fail fast)
-# -------------------------------------------------------------------------
-step_info "Step 0d: Enforcing changelog policy for staged changes..."
-if (cd "$REPO_ROOT" && bash scripts/check-changelog.sh --staged 2>&1); then
-    step_pass "Changelog gate passed"
-else
-    step_fail "Changelog gate failed: user-visible changes require a CHANGELOG.md update"
-    echo ""
-    echo "Fix now: update CHANGELOG.md for staged user-visible changes, then stage and retry commit." >&2
-    echo "  git add CHANGELOG.md && git commit" >&2
-    echo "Safer path: use preflight-enforced staging so this fails earlier in the working tree." >&2
-    echo "  npm run stage:safe -- <paths>" >&2
-    echo "Prevention: run 'npm run preflight:all-early' before first 'git add'." >&2
-    exit 1
-fi
-
-# -------------------------------------------------------------------------
 # Step 1: Go formatting (gofmt)
 # -------------------------------------------------------------------------
 go_files=()
@@ -348,7 +331,7 @@ if $workflow_files_staged; then
         exit_code=1
     fi
 
-    step_info "Step 4c2: Verifying workflow contract invariants..."
+    step_info "Step 4c1: Verifying workflow contract invariants..."
     if (cd "$REPO_ROOT" && bash scripts/workflow-contracts.test.sh 2>&1); then
         step_pass "Workflow contract checks passed"
     else

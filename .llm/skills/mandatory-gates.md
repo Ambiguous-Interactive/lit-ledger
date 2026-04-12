@@ -20,12 +20,6 @@ are non-negotiable quality checks that must pass.
 
 **Prerequisites**: These gates require `go.mod` to exist. Until the Go project is initialized (`go mod init`), gates referencing `go` commands are documentation of the intended pipeline.
 
-> Important: Changelog validation is a two-stage guardrail.
-> Run `npm run preflight:changelog` before staging when changes might be user-visible.
-> Preferred automation: `npm run stage:safe -- <paths>` to enforce preflight before `git add`.
-> Ensure `make changelog-check` passes before handoff/merge.
-> This avoids finding changelog drift only at commit hook time.
-
 ---
 
 ## Gate Tiers
@@ -36,12 +30,10 @@ These run fast (<30s) and catch obvious issues:
 
 - [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`)
 - [ ] Prefer `npm run stage:safe -- <paths>` for first staging action so preflight executes before `git add`
-- [ ] `npm run preflight:changelog` passes for potentially user-visible changes (working-tree preflight before staging; non-negotiable in agent workflows)
 - [ ] `bash scripts/check-go-format.sh` passes (all tracked Go files formatted)
 - [ ] `bash scripts/check-go-imports.sh` passes (tracked Go imports organized)
 - [ ] `go vet ./...` passes (static analysis)
 - [ ] `go build ./...` succeeds (code compiles)
-- [ ] `make changelog-check` passes before handoff for user-visible changes
 - [ ] No `TODO(hack)`, `FIXME`, or `XXX` in staged diff
 - [ ] No secrets in staged diff (`.env`, API keys, passwords)
 - [ ] Skill file lint: `make lint-skill-sizes`
@@ -85,7 +77,7 @@ These are the final quality bar:
 
 - [ ] All CI checks green
 - [ ] Commit history is clean (no "fix typo" chains)
-- [ ] CHANGELOG updated for user-facing changes (validated earlier with `npm run preflight:changelog` + `make changelog-check`)
+- [ ] CHANGELOG / README updated for user-facing changes
 - [ ] Architecture Decision Record filed for significant changes
 - [ ] Scan for secrets: `grep -rn 'PRIVATE\|SECRET\|PASSWORD\|API_KEY\|token.*=.*[A-Za-z0-9]' --include='*.go' .`
 

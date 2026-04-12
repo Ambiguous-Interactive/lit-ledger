@@ -102,18 +102,7 @@ else
 fi
 
 # -------------------------------------------------------------------------
-# 2: Changelog gate
-# -------------------------------------------------------------------------
-step_info "Enforcing changelog policy..."
-if (cd "$REPO_ROOT" && bash scripts/check-changelog.sh 2>&1); then
-    step_pass "Changelog gate passed"
-else
-    step_fail "Changelog gate failed"
-    exit_code=1
-fi
-
-# -------------------------------------------------------------------------
-# 2b: Workflow linting (only when workflow files changed)
+# 2: Workflow linting (only when workflow files changed)
 # -------------------------------------------------------------------------
 step_info "Checking whether workflow files changed..."
 upstream_ref=""

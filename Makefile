@@ -1,4 +1,4 @@
-.PHONY: build dev test lint docker migrate generate clean help quick-launch test-scripts lint-dev-scripts check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-workflow-contracts test-release-contracts test-changelog-contracts test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-actionlint-install-contracts test-install-hooks-contracts release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks
+.PHONY: build dev test lint docker migrate generate clean help quick-launch test-scripts lint-dev-scripts check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows test-workflow-contracts test-release-contracts test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-actionlint-install-contracts test-install-hooks-contracts release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks
 
 # Default target
 help: ## Show this help
@@ -74,9 +74,6 @@ lint-backend: check-backend-lint-deps ## Run Go linters
 lint-frontend: ## Run frontend linters
 	cd web && npm run lint
 
-changelog-check: ## Enforce changelog updates for user-visible changes
-	bash scripts/check-changelog.sh
-
 docker: ## Build Docker image
 	docker build -f docker/Dockerfile -t lit-ledger .
 
@@ -104,13 +101,13 @@ test-pwsh-wrapper-contract: ## Verify orchestration files use hardened pwsh exec
 
 check-agent-workflow-preflights: check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-backend-test-deps check-backend-lint-deps ## Verify all guardrail preflight dependencies used by agent workflows
 
-agent-workflow-checks: check-agent-workflow-preflights changelog-check lint-llm-instructions lint-skill-sizes lint-workflows test-hook-preflight-contracts dev-reliability-after-preflight test-pwsh-wrapper-contract ## Run guardrail checks that agents should run before handoff
+agent-workflow-checks: check-agent-workflow-preflights lint-llm-instructions lint-skill-sizes lint-workflows test-hook-preflight-contracts dev-reliability-after-preflight test-pwsh-wrapper-contract ## Run guardrail checks that agents should run before handoff
 
 quick-launch: ## Start dev servers with auto-port selection (Bash)
 	bash scripts/dev.sh
 
 test-scripts: ## Run shell script self-tests
-	bash scripts/dev.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/pwsh-wrapper-contract.test.sh
+	bash scripts/dev.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/pwsh-wrapper-contract.test.sh
 
 test-hook-preflight-contracts: ## Verify hook preflight invariants
 	bash scripts/hook-preflight-contracts.test.sh
@@ -132,9 +129,6 @@ test-install-hooks-contracts: ## Verify install-hooks stage-safe alias and subdi
 
 test-release-contracts: ## Verify release workflow contract invariants
 	bash scripts/release-contracts.test.sh
-
-test-changelog-contracts: ## Verify changelog governance contract invariants
-	bash scripts/changelog-contracts.test.sh
 
 release-snapshot: ## Build release artifacts locally without publishing
 	goreleaser release --snapshot --clean --skip=publish

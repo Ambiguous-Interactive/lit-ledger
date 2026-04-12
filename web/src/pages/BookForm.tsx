@@ -69,7 +69,6 @@ function BookForm() {
     if (bookQuery.data?.data && !hasInitialized.current) {
       hasInitialized.current = true
       const book = bookQuery.data.data
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- synchronizing fetched data to form state on initial load only
       setForm({
         title: book.title,
         subtitle: book.subtitle ?? '',

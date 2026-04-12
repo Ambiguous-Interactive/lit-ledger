@@ -33,12 +33,8 @@ Preferred staging automation:
 npm run stage:safe -- <paths>
 ```
 
-This catches changelog and dependency gaps while changes are still in the
+This catches dependency gaps while changes are still in the
 working tree, before hook-time staged checks.
-
-Important: `preflight:changelog` runs against the working tree, while
-pre-commit re-checks staged changes. Stage `CHANGELOG.md` together with
-user-visible files before commit.
 
 ---
 
@@ -54,7 +50,6 @@ npm run preflight:all-early
 Equivalent manual sequence:
 
 ```bash
-npm run preflight:changelog
 make check-dev-reliability-deps
 make check-llm-lint-deps
 make check-workflow-lint-deps
@@ -81,13 +76,6 @@ npm run preflight:dev-reliability
 ```
 
 If preflight fails, stop and fix the environment before continuing.
-
-For potentially user-visible changes, run:
-
-```bash
-npm run preflight:changelog
-make changelog-check
-```
 
 When `.llm/*` files are changed, run:
 
@@ -167,8 +155,7 @@ make lint-llm-instructions
 
 The pre-commit hook automatically runs:
 
-1. Early staged changelog gate (`bash scripts/check-changelog.sh --staged`)
-2. Go formatting and import organization (`gofmt`, `goimports`)
+1. Go formatting and import organization (`gofmt`, `goimports`)
 3. Go linting (`go vet`)
 4. Prettier formatting (Markdown, JSON, YAML)
 5. Shell script linting (`shellcheck -x` via `scripts/lint-shell-files.sh`) when shell files are staged

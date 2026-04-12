@@ -120,7 +120,7 @@ dev reliability, LLM lint, workflow lint, backend test, and backend lint.
 
 Quick reference:
 
-- **Pre-commit**: early staged changelog gate, then `gofmt`, `goimports`, `go vet`, `go build`
+- **Pre-commit**: `gofmt`, `goimports`, `go vet`, `go build`
   - Also runs staged frontend ESLint for `web/src/**/*.ts(x)` via `npx --no-install eslint`
 - **Pre-push**: `make check-backend-test-deps`, `make check-backend-lint-deps`, `make test-backend-after-preflight` (runs `go test -race -tags fts5 $(go list ./... | grep -v node_modules)`), `make lint-backend-after-preflight`, plus LLM/skill lint checks and scoped `make dev-reliability` for reliability-sensitive changes
 - **Pre-merge**: full review, coverage threshold, clean diff
@@ -210,11 +210,7 @@ Significant changes go through a multi-stage review:
 - Internal-only changes (tests-only, docs typos, .llm policy updates without runtime impact) usually do not require changelog entries.
 - Mandatory shift-left preflight before staging: run `npm run preflight:all-early` before first `git add` for any potentially user-visible or reliability-sensitive work.
 - Preferred staging command: `npm run stage:safe -- <paths>` so preflight is enforced before staging.
-- The `npm run preflight:changelog` working-tree check must pass before staging potentially user-visible changes.
-- Mandatory completion gate: run `make changelog-check`.
-- If auto range detection is ambiguous, override explicitly: `CHANGELOG_DIFF_RANGE="<base>...HEAD" make changelog-check`.
 - Authoritative gate checklist: `.llm/skills/mandatory-gates.md` (keep related skills in sync).
-- Policy reference: `.llm/changelog-policy.md`.
 
 ### Formatting & Validation (Run After Each Change)
 
@@ -222,8 +218,6 @@ Run formatters/linters **immediately after each file change**:
 
 - **Reliability preflight** (required before commit/push when touching
   reliability-sensitive paths): `make check-dev-reliability-deps`
-- **Changelog preflight** (required before commit/push when behavior is
-  potentially user-visible): `npm run preflight:changelog`
 - **Go**:
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`
   and

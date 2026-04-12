@@ -49,7 +49,7 @@ $repoRoot = (Get-Item $PSScriptRoot).Parent.FullName
 $skillsDir = Join-Path -Path $repoRoot -ChildPath '.llm/skills'
 $contextFile = Join-Path -Path $repoRoot -ChildPath '.llm/context.md'
 $skillsIndexFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills-index.md'
-$changelogPolicyFile = Join-Path -Path $repoRoot -ChildPath '.llm/changelog-policy.md'
+$agentsFile = Join-Path -Path $repoRoot -ChildPath 'AGENTS.md'
 $mandatoryGatesFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/mandatory-gates.md'
 $reviewSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/review-code-changes.md'
 $normalizationScript = Join-Path -Path $repoRoot -ChildPath 'scripts/llm-index-normalization.ps1'
@@ -82,13 +82,13 @@ if (-not (Test-Path $contextFile)) {
 }
 
 # =============================================================================
-# 2c. Validate changelog policy references in LLM instructions
+# 2c. Validate guardrail command references in LLM instructions
 # =============================================================================
 Write-Host ""
-Write-Host "Validating changelog policy references..." -ForegroundColor Blue
+Write-Host "Validating guardrail command references..." -ForegroundColor Blue
 
-if (-not (Test-Path $changelogPolicyFile)) {
-    Write-ErrorMsg "changelog policy file not found at: $changelogPolicyFile"
+if (-not (Test-Path $agentsFile)) {
+    Write-ErrorMsg "AGENTS.md not found at: $agentsFile"
     $exitCode = 1
 }
 
@@ -103,29 +103,41 @@ if (-not (Test-Path $reviewSkillFile)) {
 }
 
 $contextContent = Get-Content -Path $contextFile -Raw
-if ($contextContent -notmatch 'Changelog Rules' -or $contextContent -notmatch 'make changelog-check') {
-    Write-ErrorMsg "context.md must define changelog rules and reference 'make changelog-check'"
+if ($contextContent -notmatch 'npm run stage:safe -- <paths>' -or $contextContent -notmatch 'npm run preflight:all-early') {
+    Write-ErrorMsg "context.md must document stage-safe + preflight:all-early guardrails"
     $exitCode = 1
 }
 
 if (Test-Path $mandatoryGatesFile) {
     $mandatoryContent = Get-Content -Path $mandatoryGatesFile -Raw
-    if ($mandatoryContent -notmatch 'make changelog-check') {
-        Write-ErrorMsg "mandatory-gates.md must reference 'make changelog-check'"
+    if ($mandatoryContent -notmatch 'npm run stage:safe -- <paths>' -or $mandatoryContent -notmatch 'npm run preflight:all-early') {
+        Write-ErrorMsg "mandatory-gates.md must reference stage-safe + preflight:all-early"
         $exitCode = 1
     }
 }
 
 if (Test-Path $reviewSkillFile) {
     $reviewContent = Get-Content -Path $reviewSkillFile -Raw
-    if ($reviewContent -notmatch 'make changelog-check') {
-        Write-ErrorMsg "review-code-changes.md must reference 'make changelog-check'"
+    if ($reviewContent -notmatch 'CHANGELOG / README updated if user-facing behavior changed') {
+        Write-ErrorMsg "review-code-changes.md must keep user-facing changelog/release checklist guidance"
+        $exitCode = 1
+    }
+}
+
+if (Test-Path $agentsFile) {
+    $agentsContent = Get-Content -Path $agentsFile -Raw
+    if ($agentsContent -notmatch 'npm run stage:safe -- <paths>' -or $agentsContent -notmatch 'npm run preflight:all-early') {
+        Write-ErrorMsg "AGENTS.md must reference stage-safe + preflight:all-early"
+        $exitCode = 1
+    }
+    if ($agentsContent -match 'preflight:changelog|make changelog-check') {
+        Write-ErrorMsg "AGENTS.md contains removed changelog-gate commands ('preflight:changelog' or 'make changelog-check')"
         $exitCode = 1
     }
 }
 
 if ($exitCode -eq 0) {
-    Write-SuccessMsg "Changelog policy references validated"
+    Write-SuccessMsg "Guardrail command references validated"
 }
 
 function Normalize-Index($indexContent) {

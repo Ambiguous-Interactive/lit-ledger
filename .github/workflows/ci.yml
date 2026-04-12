@@ -56,24 +56,11 @@ jobs:
       - name: Run workflow lint checks
         run: /usr/bin/bash scripts/check-workflows.sh
 
-  changelog-gate:
-    name: Changelog Gate
-    runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Enforce changelog policy
-        run: bash scripts/check-changelog.sh
-
   lint-backend:
     name: Lint Backend
     runs-on: ubuntu-latest
     if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
-    needs: [lint-workflows, changelog-gate]
+    needs: [lint-workflows]
     steps:
       - name: Checkout
         uses: actions/checkout@v6

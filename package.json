@@ -24,9 +24,8 @@
     "test:dev-scripts": "make test-scripts",
     "check:agent-workflow": "make agent-workflow-checks",
     "check:guardrails": "npm run check:agent-workflow",
-    "preflight:changelog": "bash scripts/check-changelog.sh --working-tree",
     "preflight:dev-reliability": "make check-dev-reliability-deps",
-    "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow",
+    "preflight:all-early": "npm run preflight:agent-workflow",
     "stage:safe": "bash scripts/stage-safe.sh",
     "check:dev-reliability": "make dev-reliability",
     "validate:prepush": "make lint-llm-instructions && make lint-skill-sizes"

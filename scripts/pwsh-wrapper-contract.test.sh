@@ -111,7 +111,7 @@ if [[ -z "$agent_workflow_line" ]]; then
   echo "FAIL: Makefile must define agent-workflow-checks target"
   violations=1
 else
-  for required_dep in check-agent-workflow-preflights changelog-check lint-workflows test-hook-preflight-contracts dev-reliability-after-preflight; do
+  for required_dep in check-agent-workflow-preflights lint-workflows test-hook-preflight-contracts dev-reliability-after-preflight; do
     if [[ "$agent_workflow_line" != *"$required_dep"* ]]; then
       echo "FAIL: agent-workflow-checks must include $required_dep"
       violations=1

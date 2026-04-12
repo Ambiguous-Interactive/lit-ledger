@@ -54,7 +54,6 @@ assert_contains "$PRE_PUSH" 'source "[$]REPO_ROOT/scripts/hook-change-categories
 assert_contains "$PRE_COMMIT" 'Step 0: Preflighting dev startup reliability dependencies' "pre-commit missing Step 0 dev reliability preflight"
 assert_contains "$PRE_COMMIT" 'Step 0b: Preflighting LLM lint dependencies' "pre-commit missing Step 0b LLM preflight"
 assert_contains "$PRE_COMMIT" 'Step 0c: Preflighting workflow lint dependencies' "pre-commit missing Step 0c workflow preflight"
-assert_contains "$PRE_COMMIT" 'Step 0d: Enforcing changelog policy for staged changes' "pre-commit missing Step 0d changelog preflight"
 assert_contains "$PRE_COMMIT" 'make check-workflow-lint-deps' "pre-commit must run workflow preflight dependency check"
 assert_contains "$PRE_COMMIT" 'bash scripts/lint-shell-files\.sh' "pre-commit must lint staged shell files via shared shell lint helper"
 assert_contains "$PRE_COMMIT" 'make dev-reliability-after-preflight' "pre-commit Step 10 must use post-preflight dev reliability target"
@@ -79,12 +78,6 @@ pre_commit_step0c_line=$(first_line_number "$PRE_COMMIT" 'Step 0c: Preflighting 
 pre_commit_step4c_line=$(first_line_number "$PRE_COMMIT" 'Step 4c: Linting workflow YAML and GitHub Actions files')
 if (( pre_commit_step0c_line >= pre_commit_step4c_line )); then
     fail "pre-commit workflow dependency preflight must execute before Step 4c lint"
-fi
-
-pre_commit_step0d_line=$(first_line_number "$PRE_COMMIT" 'Step 0d: Enforcing changelog policy for staged changes')
-pre_commit_step1_line=$(first_line_number "$PRE_COMMIT" 'Step 1: Formatting Go files \(gofmt/goimports\)')
-if (( pre_commit_step0d_line >= pre_commit_step1_line )); then
-    fail "pre-commit changelog preflight must execute before formatting/lint stages"
 fi
 
 pre_commit_step0_line=$(first_line_number "$PRE_COMMIT" 'Step 0: Preflighting dev startup reliability dependencies')

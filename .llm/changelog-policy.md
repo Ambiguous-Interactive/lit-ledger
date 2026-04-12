@@ -26,10 +26,9 @@ After every work item:
 
 1. Classify whether behavior changed relative to the latest released tag.
 2. If behavior changed, add or update an `[Unreleased]` entry in `CHANGELOG.md`.
-3. Run `npm run preflight:changelog` early (before staging/commit) to catch mismatches fast.
+3. Run `npm run preflight:all-early` before first staging action (or before first `git add` when not using `npm run stage:safe -- <paths>`).
    - Preferred first staging action: `npm run stage:safe -- <paths>`.
-4. Run `make changelog-check`.
-5. Do not merge or push if the gate fails.
+4. Validate relevant docs and release notes before merge.
 
 ## Release Rule
 
