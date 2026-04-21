@@ -34,7 +34,7 @@
     "validate:prepush": "make lint-llm-instructions && make lint-skill-sizes"
   },
   "devDependencies": {
-    "prettier": "^3.2.0"
+    "prettier": "^3.8.2"
   },
   "license": "MIT"
 }

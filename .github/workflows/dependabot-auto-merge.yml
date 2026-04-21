@@ -5,8 +5,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
+  checks: read
   contents: write
   pull-requests: write
+  statuses: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -68,26 +70,104 @@ jobs:
           gh pr edit "$PR_URL" --add-label automerge-blocked || true
           echo "Semver-major update detected; skipping auto-merge."
 
-      - name: Check required status checks
+      - name: Evaluate overall check state
         if: ${{ steps.dependabot-metadata.outputs.update-type != 'version-update:semver-major' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CURRENT_JOB_NAME: ${{ github.job }}
+          CURRENT_WORKFLOW_NAME: ${{ github.workflow }}
         run: |
           set -euo pipefail
-          checks_json="$(gh pr checks "$PR_URL" --required --json bucket,name)"
-          required_count="$(printf '%s' "$checks_json" | jq 'length')"
-          failing_count="$(printf '%s' "$checks_json" | jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length')"
+          check_timeout_seconds=540
+          zero_check_grace_seconds=60
+          # Keep a 1-minute buffer under the 10-minute job timeout so retries/logging can finish cleanly.
+          deadline="$(( $(date +%s) + check_timeout_seconds ))"
+          zero_check_grace_deadline="$(( $(date +%s) + zero_check_grace_seconds ))"
+          current_context_prefix="$CURRENT_WORKFLOW_NAME / $CURRENT_JOB_NAME"
+          while true; do
+            now="$(date +%s)"
+            if [ "$now" -ge "$deadline" ]; then
+              echo "Timed out waiting for checks to complete." >&2
+              exit 1
+            fi
 
-          if [ "$required_count" -eq 0 ]; then
-            echo "No required checks found on this PR. Verify branch protection settings." >&2
-            exit 1
-          fi
+            check_runs_json="$(gh api "/repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100&filter=latest")"
+            statuses_json="$(gh api "/repos/$REPO/commits/$HEAD_SHA/status")"
 
-          if [ "$failing_count" -ne 0 ]; then
-            echo "Required checks are failing; not enabling auto-merge." >&2
-            exit 1
-          fi
+            read -r check_total check_pending check_failing <<< "$(
+              printf '%s' "$check_runs_json" |
+              jq -r --arg head "$HEAD_SHA" --arg current_job "$CURRENT_JOB_NAME" '
+              (.check_runs // [])
+              | map(
+                  select(
+                    (.head_sha // "") == $head and
+                    (.name // "") != $current_job
+                  )
+                )
+              | {
+                  total: length,
+                  pending: map(select((.status // "") != "completed")) | length,
+                  failing: map(
+                    select(
+                      (.conclusion // "") as $c |
+                      ["failure","timed_out","cancelled","action_required","startup_failure","stale"] |
+                      index($c) != null
+                    )
+                  ) | length
+                }
+              | [.total, .pending, .failing]
+              | @tsv
+            '
+            )"
+
+            read -r status_total status_pending status_failing <<< "$(
+              printf '%s' "$statuses_json" |
+              jq -r --arg head "$HEAD_SHA" --arg current_context_prefix "$current_context_prefix" '
+              (.statuses // [])
+              | map(select((.sha // "") == $head))
+              | map(select(((.context // "") | startswith($current_context_prefix)) | not))
+              | sort_by((.context // ""), (.updated_at // ""), (.id // 0))
+              | group_by(.context // "")
+              | map(last)
+              | {
+                  total: length,
+                  pending: map(select((.state // "") == "pending")) | length,
+                  failing: map(select((.state // "") as $s | ["error","failure"] | index($s) != null)) | length
+                }
+              | [.total, .pending, .failing]
+              | @tsv
+            '
+            )"
+
+            total_checks="$((check_total + status_total))"
+            pending_checks="$((check_pending + status_pending))"
+            failing_checks="$((check_failing + status_failing))"
+            echo "Check gate diagnostics: total=$total_checks pending=$pending_checks failing=$failing_checks"
+
+            if [ "$total_checks" -eq 0 ]; then
+              if [ "$now" -ge "$zero_check_grace_deadline" ]; then
+                echo "No checks were reported for this commit after ${zero_check_grace_seconds}s; refusing to enable auto-merge." >&2
+                exit 1
+              fi
+              echo "Waiting for checks to appear (grace window ${zero_check_grace_seconds}s)..."
+              sleep 15
+              continue
+            fi
+
+            if [ "$failing_checks" -ne 0 ]; then
+              echo "One or more checks failed; not enabling auto-merge." >&2
+              exit 1
+            fi
+
+            if [ "$total_checks" -gt 0 ] && [ "$pending_checks" -eq 0 ]; then
+              echo "All checks completed successfully."
+              break
+            fi
+
+            sleep 15
+          done
 
       - name: Enable auto-merge for Dependabot PR
         if: ${{ steps.dependabot-metadata.outputs.update-type != 'version-update:semver-major' }}
@@ -97,7 +177,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            if gh pr merge --auto --merge "$PR_URL"; then
+            if gh pr merge --auto --squash "$PR_URL"; then
               echo "Auto-merge enabled for $PR_URL"
               exit 0
             fi

@@ -2,22 +2,34 @@
 set -euo pipefail
 
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
+readonly DEPENDABOT_WORKFLOW=".github/workflows/dependabot-auto-merge.yml"
 
 fail() {
     echo "FAIL: $1" >&2
     exit 1
 }
 
-assert_pattern() {
+assert_pattern_in_file() {
     local pattern="$1"
     local description="$2"
-    if ! grep -Eq "$pattern" "$CI_WORKFLOW"; then
+    local file="$3"
+    if ! grep -Eq "$pattern" "$file"; then
         fail "$description"
     fi
 }
 
+assert_pattern() {
+    local pattern="$1"
+    local description="$2"
+    assert_pattern_in_file "$pattern" "$description" "$CI_WORKFLOW"
+}
+
 if [[ ! -f "$CI_WORKFLOW" ]]; then
     fail "missing $CI_WORKFLOW"
+fi
+
+if [[ ! -f "$DEPENDABOT_WORKFLOW" ]]; then
+    fail "missing $DEPENDABOT_WORKFLOW"
 fi
 
 # Data-driven contract checks for workflow invariants.
@@ -82,6 +94,41 @@ fi
 
 if grep -Eq '^[[:space:]]*PATH:[[:space:]]*\$\{\{[[:space:]]*env\.PATH[[:space:]]*\}\}:' "$CI_WORKFLOW"; then
     fail "workflow must not prepend undefined env.PATH when setting PATH"
+fi
+
+while IFS='|' read -r pattern description; do
+    assert_pattern_in_file "$pattern" "$description" "$DEPENDABOT_WORKFLOW"
+done <<'EOF'
+^[[:space:]]*checks:[[:space:]]*read[[:space:]]*$|dependabot workflow must grant checks: read permission
+^[[:space:]]*statuses:[[:space:]]*read[[:space:]]*$|dependabot workflow must grant statuses: read permission
+^[[:space:]]*-[[:space:]]*name:[[:space:]]+Evaluate overall check state[[:space:]]*$|dependabot workflow check gate step name must match overall check evaluation behavior
+gh api "/repos/\$REPO/commits/\$HEAD_SHA/check-runs\?per_page=100&filter=latest"|dependabot workflow must query latest check-runs via REST API
+gh api "/repos/\$REPO/commits/\$HEAD_SHA/status"|dependabot workflow must query commit statuses via REST API
+CURRENT_JOB_NAME|dependabot workflow must exclude its own running check from CI gating
+CURRENT_WORKFLOW_NAME|dependabot workflow must scope status filtering to the current workflow
+group_by\(\.context // ""\)|dependabot workflow must deduplicate status contexts to latest result
+sort_by\(\(\.context // ""\), \(\.updated_at // ""\), \(\.id // 0\)\)|dependabot workflow must sort statuses by context before group_by deduplication
+check_timeout_seconds=540|dependabot workflow must document bounded CI wait timeout
+deadline="\$\(\( \$\(date \+%s\) \+ check_timeout_seconds \)\)"|dependabot workflow must compute CI timeout from declared constant
+zero_check_grace_seconds=60|dependabot workflow must define a grace window before zero-check fast-fail
+zero_check_grace_deadline="\$\(\( \$\(date \+%s\) \+ zero_check_grace_seconds \)\)"|dependabot workflow must compute zero-check grace deadline
+No checks were reported for this commit after \$\{zero_check_grace_seconds\}s; refusing to enable auto-merge|dependabot workflow must emit explicit zero-check failure diagnostics
+Waiting for checks to appear \(grace window \$\{zero_check_grace_seconds\}s\)\.\.\.|dependabot workflow must log zero-check grace polling diagnostics
+Timed out waiting for checks to complete|dependabot workflow must fail when CI wait loop times out
+sleep 15|dependabot workflow must poll while waiting for CI completion
+gh pr merge --auto --squash|dependabot workflow must enable squash auto-merge
+EOF
+
+if grep -Eq 'gh pr checks' "$DEPENDABOT_WORKFLOW"; then
+    fail "dependabot workflow must avoid gh pr checks GraphQL query path"
+fi
+
+if grep -Eq 'gh api graphql' "$DEPENDABOT_WORKFLOW"; then
+    fail "dependabot workflow must not use GraphQL API checks"
+fi
+
+if grep -Eq 'gh pr merge --auto --merge' "$DEPENDABOT_WORKFLOW"; then
+    fail "dependabot workflow must not use merge commit mode for auto-merge"
 fi
 
 echo "workflow contracts passed"
