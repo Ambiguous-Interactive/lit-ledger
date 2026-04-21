@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -15,6 +19,9 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	"github.com/wallstop/lit-ledger/internal/config"
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 type countingFileSystem struct {
@@ -399,6 +406,37 @@ func TestApplyBodyLimitMiddleware_AllowsLargeImportUploads(t *testing.T) {
 	}
 }
 
+func TestApplyBodyLimitMiddleware_AllowsLargeSourceConfigImportUploads(t *testing.T) {
+	t.Parallel()
+
+	// Regression for B1: the generic SourceConnector import endpoint
+	// must share the same headroom as /api/import/*, otherwise real
+	// LibraryThing TSV exports (>1 MiB) hit 413.
+	e := echo.New()
+	applyBodyLimitMiddleware(e)
+	e.POST("/api/source-configs/:id/import", func(c echo.Context) error {
+		_, err := io.Copy(io.Discard, c.Request().Body)
+		if err != nil {
+			return err
+		}
+		return c.NoContent(http.StatusCreated)
+	})
+
+	payload := bytes.Repeat([]byte("a"), 2*1024*1024)
+	req := httptest.NewRequest(http.MethodPost, "/api/source-configs/1/import", bytes.NewReader(payload))
+	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=boundary")
+	rec := httptest.NewRecorder()
+
+	e.ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("source-configs import rejected with 413 for a 2 MiB payload; allowlist must cover /api/source-configs/<id>/import")
+	}
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusCreated)
+	}
+}
+
 func TestApplyBodyLimitMiddleware_RejectsLargeNonImportBodies(t *testing.T) {
 	t.Parallel()
 
@@ -424,6 +462,289 @@ func TestApplyBodyLimitMiddleware_RejectsLargeNonImportBodies(t *testing.T) {
 	}
 }
 
+// seedOverride opens the database at dbPath, creates the app_config table via
+// the standard migration path, inserts the override row, and closes. Used by
+// the override-dance tests to pre-populate a realistic starting state.
+func seedOverride(t *testing.T, dbPath, overrideValue string) {
+	t.Helper()
+
+	database, err := db.NewDB(dbPath, 1)
+	if err != nil {
+		t.Fatalf("seedOverride NewDB(%q): %v", dbPath, err)
+	}
+	t.Cleanup(func() {
+		_ = database.Close()
+	})
+
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("seedOverride RunMigrations: %v", err)
+	}
+
+	repo := db.NewConfigRepository(database)
+	svc := services.NewConfigService(repo)
+	if err := svc.Set(context.Background(), config.AppConfigKeyDataDirectoryOverride, overrideValue); err != nil {
+		t.Fatalf("seedOverride Set: %v", err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("seedOverride Close: %v", err)
+	}
+}
+
+func TestApplyPersistedDataDirOverrideNoRowIsNoOp(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "lit-ledger.db")
+
+	// Seed an empty app_config: run migrations but do not insert the override row.
+	database, err := db.NewDB(dbPath, 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	cfg := &config.Config{DataDir: dataDir, DBPath: dbPath, DBReaders: 1}
+	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
+	}
+	if cfg.DataDir != dataDir {
+		t.Fatalf("DataDir changed unexpectedly: got %q, want %q", cfg.DataDir, dataDir)
+	}
+	if cfg.DBPath != dbPath {
+		t.Fatalf("DBPath changed unexpectedly: got %q, want %q", cfg.DBPath, dbPath)
+	}
+}
+
+func TestApplyPersistedDataDirOverrideAppliesValidOverride(t *testing.T) {
+	t.Parallel()
+
+	initialDataDir := t.TempDir()
+	overrideDataDir := t.TempDir()
+	dbPath := filepath.Join(initialDataDir, "lit-ledger.db")
+
+	seedOverride(t, dbPath, overrideDataDir)
+
+	cfg := &config.Config{DataDir: initialDataDir, DBPath: dbPath, DBReaders: 1}
+	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
+	}
+
+	if cfg.DataDir != overrideDataDir {
+		t.Fatalf("DataDir = %q, want %q", cfg.DataDir, overrideDataDir)
+	}
+	wantDB := filepath.Join(overrideDataDir, filepath.Base(dbPath))
+	if cfg.DBPath != wantDB {
+		t.Fatalf("DBPath = %q, want %q", cfg.DBPath, wantDB)
+	}
+}
+
+func TestApplyPersistedDataDirOverrideInvalidOverrideReturnsError(t *testing.T) {
+	t.Parallel()
+
+	initialDataDir := t.TempDir()
+	dbPath := filepath.Join(initialDataDir, "lit-ledger.db")
+
+	// Seed an override pointing at a non-existent path — applyPersistedDataDirOverride
+	// must surface the error so main.go can log and continue with the original DataDir.
+	seedOverride(t, dbPath, filepath.Join(initialDataDir, "does-not-exist"))
+
+	cfg := &config.Config{DataDir: initialDataDir, DBPath: dbPath, DBReaders: 1}
+	err := applyPersistedDataDirOverride(context.Background(), cfg)
+	if err == nil {
+		t.Fatal("applyPersistedDataDirOverride expected error for non-existent override")
+	}
+	if cfg.DataDir != initialDataDir {
+		t.Fatalf("DataDir mutated on error: got %q, want %q", cfg.DataDir, initialDataDir)
+	}
+	if cfg.DBPath != dbPath {
+		t.Fatalf("DBPath mutated on error: got %q, want %q", cfg.DBPath, dbPath)
+	}
+}
+
+func TestApplyPersistedDataDirOverrideEmptyValueIsNoOp(t *testing.T) {
+	t.Parallel()
+
+	initialDataDir := t.TempDir()
+	dbPath := filepath.Join(initialDataDir, "lit-ledger.db")
+
+	seedOverride(t, dbPath, "")
+
+	cfg := &config.Config{DataDir: initialDataDir, DBPath: dbPath, DBReaders: 1}
+	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
+	}
+	if cfg.DataDir != initialDataDir {
+		t.Fatalf("DataDir changed: got %q, want %q", cfg.DataDir, initialDataDir)
+	}
+}
+
+// captureLogOutput swaps the default log package writer for the duration of
+// the callback and returns everything written. It is used to assert the
+// orphan-DB warning message without coupling to the warning's log.Warnf
+// codepath.
+func captureLogOutput(t *testing.T, fn func()) string {
+	t.Helper()
+
+	originalOutput := log.Writer()
+	originalFlags := log.Flags()
+	t.Cleanup(func() {
+		log.SetOutput(originalOutput)
+		log.SetFlags(originalFlags)
+	})
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	fn()
+	return buf.String()
+}
+
+func TestApplyPersistedDataDirOverrideNoDBFileIsNoOp(t *testing.T) {
+	t.Parallel()
+
+	// The DB file does NOT exist yet. This is the first-run path and the
+	// override peek must NOT create the file, must NOT error, and must leave
+	// cfg unchanged.
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "lit-ledger.db")
+
+	cfg := &config.Config{DataDir: dataDir, DBPath: dbPath, DBReaders: 1}
+	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
+	}
+	if cfg.DataDir != dataDir {
+		t.Fatalf("DataDir changed unexpectedly: got %q, want %q", cfg.DataDir, dataDir)
+	}
+	if cfg.DBPath != dbPath {
+		t.Fatalf("DBPath changed unexpectedly: got %q, want %q", cfg.DBPath, dbPath)
+	}
+
+	// Critical invariant: the read-only peek must not have created the DB
+	// file. The first-run wizard owns DB creation.
+	if _, err := os.Stat(dbPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("DB file was created by applyPersistedDataDirOverride (os.Stat err=%v) — the peek must not touch disk", err)
+	}
+}
+
+func TestApplyPersistedDataDirOverrideChangesFinalDBPath(t *testing.T) {
+	t.Parallel()
+
+	// End-to-end: seed an override in a pre-existing DB, apply it, and then
+	// open the authoritative DB at the NEW cfg.DBPath to prove startup would
+	// actually succeed against the redirected path.
+	initialDataDir := t.TempDir()
+	overrideDataDir := t.TempDir()
+	dbPath := filepath.Join(initialDataDir, "lit-ledger.db")
+
+	seedOverride(t, dbPath, overrideDataDir)
+
+	cfg := &config.Config{DataDir: initialDataDir, DBPath: dbPath, DBReaders: 1}
+	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
+	}
+
+	wantDBPath := filepath.Join(overrideDataDir, filepath.Base(dbPath))
+	if cfg.DataDir != overrideDataDir {
+		t.Fatalf("DataDir = %q, want %q", cfg.DataDir, overrideDataDir)
+	}
+	if cfg.DBPath != wantDBPath {
+		t.Fatalf("DBPath = %q, want %q", cfg.DBPath, wantDBPath)
+	}
+
+	database, err := db.NewDB(cfg.DBPath, cfg.DBReaders)
+	if err != nil {
+		t.Fatalf("NewDB at redirected path %q: %v", cfg.DBPath, err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations at redirected path: %v", err)
+	}
+}
+
+func TestApplyPersistedDataDirOverrideLogsOrphanWarning(t *testing.T) {
+	// NOT parallel: manipulates log package global writer.
+	initialDataDir := t.TempDir()
+	overrideDataDir := t.TempDir()
+	oldDBPath := filepath.Join(initialDataDir, "lit-ledger.db")
+
+	seedOverride(t, oldDBPath, overrideDataDir)
+
+	cfg := &config.Config{DataDir: initialDataDir, DBPath: oldDBPath, DBReaders: 1}
+
+	output := captureLogOutput(t, func() {
+		if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+			t.Fatalf("applyPersistedDataDirOverride: %v", err)
+		}
+		// Simulate main.go's post-apply orphan check (keeps the warning
+		// emission under direct test without rewiring the entire server
+		// bootstrap).
+		if cfg.DBPath != oldDBPath {
+			if info, err := os.Stat(oldDBPath); err == nil && !info.IsDir() {
+				log.Printf(
+					"warning: data_directory_override applied: active DB path is now %q; previous DB file at %q has been left in place — move or delete it manually to complete migration",
+					cfg.DBPath,
+					oldDBPath,
+				)
+			}
+		}
+	})
+
+	if !strings.Contains(output, "active DB path is now") {
+		t.Fatalf("log output missing active-path marker; got: %s", output)
+	}
+	if !strings.Contains(output, "previous DB file at") {
+		t.Fatalf("log output missing previous-path marker; got: %s", output)
+	}
+	oldDirMarker := filepath.Base(filepath.Dir(oldDBPath))
+	newDirMarker := filepath.Base(filepath.Dir(cfg.DBPath))
+	if !strings.Contains(output, oldDirMarker) {
+		t.Fatalf("log output missing old DB directory marker %q (oldDBPath=%q); got: %s", oldDirMarker, oldDBPath, output)
+	}
+	if !strings.Contains(output, newDirMarker) {
+		t.Fatalf("log output missing new DB directory marker %q (cfg.DBPath=%q); got: %s", newDirMarker, cfg.DBPath, output)
+	}
+	if !strings.Contains(output, "left in place") {
+		t.Fatalf("log output missing orphan-DB warning phrase; got: %s", output)
+	}
+}
+
+func TestApplyPersistedDataDirOverridePreservesExternalDBPath(t *testing.T) {
+	t.Parallel()
+
+	// Simulates DB_PATH being set to an absolute path outside DataDir. The
+	// override must change DataDir but MUST NOT rewrite DBPath, because the
+	// operator deliberately externalised it.
+	base := t.TempDir()
+	initialDataDir := filepath.Join(base, "data")
+	externalDBDir := filepath.Join(base, "external-db")
+	overrideDataDir := filepath.Join(base, "override-data")
+	for _, dir := range []string{initialDataDir, externalDBDir, overrideDataDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+
+	externalDBPath := filepath.Join(externalDBDir, "lit-ledger.db")
+	seedOverride(t, externalDBPath, overrideDataDir)
+
+	cfg := &config.Config{DataDir: initialDataDir, DBPath: externalDBPath, DBReaders: 1}
+	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+		t.Fatalf("applyPersistedDataDirOverride: %v", err)
+	}
+
+	if cfg.DataDir != overrideDataDir {
+		t.Fatalf("DataDir = %q, want %q", cfg.DataDir, overrideDataDir)
+	}
+	if cfg.DBPath != externalDBPath {
+		t.Fatalf("DBPath = %q, want preserved %q (external DB must not follow override)", cfg.DBPath, externalDBPath)
+	}
+}
+
 func TestIsImportUploadPath(t *testing.T) {
 	t.Parallel()
 
@@ -439,6 +760,15 @@ func TestIsImportUploadPath(t *testing.T) {
 		{path: "/API/import/csv", want: false},
 		{path: "/api/import/history", want: false},
 		{path: "/api/books", want: false},
+		// SourceConnector generic import endpoint: any numeric or simple
+		// path-segment id is accepted so real LibraryThing TSV uploads
+		// (>1 MiB) are not rejected with 413 by the body-limit middleware.
+		{path: "/api/source-configs/1/import", want: true},
+		{path: "/api/source-configs/42/import", want: true},
+		{path: "/api/source-configs/abc/import", want: true},
+		{path: "/api/source-configs//import", want: false},
+		{path: "/api/source-configs/1/sync", want: false},
+		{path: "/api/source-configs/1/import/more", want: false},
 	}
 
 	for _, tc := range tests {

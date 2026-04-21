@@ -1,0 +1,327 @@
+import { describe, it, expect } from "vitest";
+import { http, HttpResponse } from "msw";
+import {
+  renderWithProviders,
+  screen,
+  waitFor,
+} from "@/test/test-utils";
+import { server } from "@/test/msw-server";
+import BookDetail from "@/pages/BookDetail";
+
+function bookResponse(overrides: Record<string, unknown>) {
+  return {
+    data: {
+      id: 1,
+      title: "Sample Book",
+      source: "calibre",
+      createdAt: "2024-01-01T00:00:00Z",
+      updatedAt: "2024-01-01T00:00:00Z",
+      ...overrides,
+    },
+  };
+}
+
+describe("BookDetail", () => {
+  it("renders without crashing at /books/:id", () => {
+    const { container } = renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    expect(container.firstChild).toBeTruthy();
+  });
+
+  it("shows loading affordance before data resolves", () => {
+    // Before the query resolves BookDetail renders a skeleton wrapper.
+    const { container } = renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    // There must be some DOM — the page must not throw synchronously.
+    expect(container.querySelectorAll("*").length).toBeGreaterThan(0);
+  });
+
+  it("renders the cover via /api/books/:id/cover when coverImageUrl is set (never the raw URL)", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({ coverImageUrl: "https://example.com/cover.jpg" }),
+        ),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    const img = await screen.findByAltText("Sample Book");
+    // BookDetail must route every cover through the hardened backend
+    // endpoint so SSRF / scheme validation is enforced. The raw
+    // source-supplied URL must NEVER reach the <img src>.
+    expect(img).toHaveAttribute("src", "/api/books/1/cover");
+    expect(img).toHaveAttribute("loading", "lazy");
+  });
+
+  it("renders the cover via /api/books/:id/cover when only coverImagePath is set", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({ coverImagePath: "Author/Book/cover.jpg" }),
+        ),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    const img = await screen.findByAltText("Sample Book");
+    expect(img).toHaveAttribute("src", "/api/books/1/cover");
+  });
+
+  it("shows the placeholder when neither cover source is set", async () => {
+    server.use(
+      http.get("/api/books/:id", () => HttpResponse.json(bookResponse({}))),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("cover-placeholder")).toBeInTheDocument();
+    });
+  });
+
+  it("falls back to placeholder on cover image load error", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({ coverImageUrl: "https://example.com/missing.jpg" }),
+        ),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    const img = (await screen.findByAltText("Sample Book")) as HTMLImageElement;
+    // Simulate the browser's error event on the <img>.
+    img.dispatchEvent(new Event("error"));
+    await waitFor(() => {
+      expect(screen.getByTestId("cover-placeholder")).toBeInTheDocument();
+    });
+  });
+
+  it("renders formats when present", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({
+            formats: [
+              {
+                id: 10,
+                bookId: 1,
+                format: "epub",
+                sizeBytes: 2048,
+                createdAt: "2024-01-01T00:00:00Z",
+              },
+              {
+                id: 11,
+                bookId: 1,
+                format: "pdf",
+                sizeBytes: 4096,
+                createdAt: "2024-01-01T00:00:00Z",
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    // Badges render with uppercase CSS but the DOM text is lowercase.
+    await screen.findByText("epub");
+    expect(screen.getByText("pdf")).toBeInTheDocument();
+    const links = screen.getAllByRole("link", { name: /Download/i });
+    // Two format rows → two download links.
+    expect(links.length).toBeGreaterThanOrEqual(2);
+    const hrefs = links.map((a) => a.getAttribute("href"));
+    expect(hrefs).toContain("/api/books/1/formats/epub/download");
+    expect(hrefs).toContain("/api/books/1/formats/pdf/download");
+  });
+
+  it("shows 'No editions yet' when the formats list is empty", async () => {
+    server.use(
+      http.get("/api/books/:id", () => HttpResponse.json(bookResponse({}))),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/No editions yet/i)).toBeInTheDocument();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // PR-4 Workstream 4c — cross-source "Available as" strip.
+  // -------------------------------------------------------------------------
+
+  it("renders the Available-as strip with both digital and physical editions", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({
+            editions: [
+              {
+                id: 10,
+                bookId: 1,
+                sourceId: "calibre",
+                isPhysical: false,
+                format: "epub",
+              },
+              {
+                id: 11,
+                bookId: 1,
+                sourceId: "librarything",
+                isPhysical: true,
+                format: "paperback",
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    await screen.findByTestId("available-as-strip");
+    expect(screen.getByTestId("edition-row-10")).toBeInTheDocument();
+    expect(screen.getByTestId("edition-row-11")).toBeInTheDocument();
+    // M-3: calibre / librarything sources carry unambiguous media
+    // type via SourceBadge, so the physical/digital pill is hidden
+    // to avoid three signals for two bits of information.
+    expect(
+      screen.queryByTestId("edition-media-digital"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("edition-media-physical"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders a single edition row when only one is present", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({
+            editions: [
+              {
+                id: 20,
+                bookId: 1,
+                sourceId: "librarything",
+                isPhysical: true,
+                format: "paperback",
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    await screen.findByTestId("available-as-strip");
+    expect(screen.getByTestId("edition-row-20")).toBeInTheDocument();
+    expect(screen.queryByTestId("edition-media-digital")).not.toBeInTheDocument();
+  });
+
+  // L-2: a single-edition LT row must not render redundant labels:
+  // the SourceBadge already conveys "physical" for librarything and the
+  // 'paperback' format badge is the only other needed signal. The
+  // media-type pill must be suppressed.
+  it("suppresses the redundant media-type pill for a single LT edition", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({
+            editions: [
+              {
+                id: 30,
+                bookId: 1,
+                sourceId: "librarything",
+                isPhysical: true,
+                format: "paperback",
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    await screen.findByTestId("available-as-strip");
+    const row = screen.getByTestId("edition-row-30");
+    expect(row).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("edition-media-physical"),
+    ).not.toBeInTheDocument();
+    // No Download button on a physical edition.
+    expect(row.querySelector('a[download]')).toBeNull();
+  });
+
+  // M-4: an edition whose format is 'other' must not render a Download
+  // button because no matching book_formats row exists — the link would
+  // 404 at /api/books/:id/formats/other/download.
+  it("hides the Download button for format='other' digital editions", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({
+            editions: [
+              {
+                id: 40,
+                bookId: 1,
+                sourceId: "calibre",
+                isPhysical: false,
+                format: "other",
+              },
+            ],
+            // Also carries no book_formats — the rendering path for
+            // book.formats is a separate card ("Editions & Copies")
+            // and must not show a download here.
+            formats: [],
+          }),
+        ),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    await screen.findByTestId("available-as-strip");
+    const row = screen.getByTestId("edition-row-40");
+    expect(row.querySelector('a[download]')).toBeNull();
+    // And format==='other' must hide the format badge itself (M-3).
+    expect(row.textContent).not.toMatch(/other/i);
+  });
+
+  it("hides the Available-as strip when editions is empty or missing", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(bookResponse({ editions: [] })),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    // Wait for content to render, then assert absence.
+    await waitFor(() => {
+      expect(screen.getByText(/No editions yet/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("available-as-strip")).not.toBeInTheDocument();
+  });
+});

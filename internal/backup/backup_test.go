@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	dbpkg "github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // newTestDB creates a temporary SQLite database with some test data.
@@ -145,9 +146,7 @@ func TestDeleteBackup(t *testing.T) {
 
 	// Verify file is gone.
 	archivePath := filepath.Join(backupDir, filename)
-	if _, err := os.Stat(archivePath); !os.IsNotExist(err) {
-		t.Errorf("backup file still exists after delete")
-	}
+	testutil.AssertPathDoesNotExist(t, archivePath, "backup file still exists after DeleteBackup")
 }
 
 func TestVerifyBackup(t *testing.T) {
@@ -423,4 +422,71 @@ func writeTarGzArchive(path string, entries []tarEntry) error {
 	}
 
 	return nil
+}
+
+// TestCheckIntegrityRoutesThroughBuildFileURI verifies checkIntegrity
+// routes its DSN construction through dbpkg.BuildFileURI instead of
+// `dbPath + "?..."` concatenation. A path containing a space would
+// produce a malformed DSN under the old concatenation-based code.
+func TestCheckIntegrityRoutesThroughBuildFileURI(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	spacedDir := filepath.Join(dir, "with spaces")
+	if err := os.MkdirAll(spacedDir, 0o755); err != nil {
+		t.Fatalf("mkdir spaced dir: %v", err)
+	}
+	dbPath := filepath.Join(spacedDir, "integrity.db")
+
+	// Build a trivial valid SQLite database at the spaced path.
+	db, err := sql.Open(dbpkg.DriverName(), dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY)`); err != nil {
+		db.Close()
+		t.Fatalf("create table: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	if err := checkIntegrity(context.Background(), dbPath); err != nil {
+		t.Fatalf("checkIntegrity(spaced path): %v", err)
+	}
+}
+
+// TestCheckIntegrityAcceptsFileURI is a regression guard for the
+// resolveLocalDBPath refactor: a `file:` URI pointing at a real SQLite
+// database must pass checkIntegrity. Before the refactor os.Stat ran on
+// the raw URI and failed even though the DSN would have opened fine.
+func TestCheckIntegrityAcceptsFileURI(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	_, dbPath := newTestDB(t, dir)
+
+	uri := testutil.LocalFileURI(dbPath)
+	if err := checkIntegrity(context.Background(), uri); err != nil {
+		t.Fatalf("checkIntegrity(%q) err = %v", uri, err)
+	}
+}
+
+// TestCheckIntegrityRejectsMissingPath exercises the os.Stat guard
+// added alongside the BuildFileURI refactor: a missing file must
+// produce a clear ENOENT-wrapping error before modernc.org/sqlite
+// silently creates an empty 0-byte file at the path.
+func TestCheckIntegrityRejectsMissingPath(t *testing.T) {
+	t.Parallel()
+
+	missing := filepath.Join(t.TempDir(), "no-such-db.sqlite")
+	err := checkIntegrity(context.Background(), missing)
+	if err == nil {
+		t.Fatal("checkIntegrity(missing path) returned nil err; want ENOENT error")
+	}
+	if !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("checkIntegrity(missing) err = %q, want substring 'does not exist'", err)
+	}
+	// And the file must not have been created as a side effect.
+	testutil.AssertPathDoesNotExist(t, missing, "checkIntegrity must not create the target file on ENOENT")
 }

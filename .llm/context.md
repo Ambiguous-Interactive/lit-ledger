@@ -46,6 +46,14 @@ See [skills-index.md](./skills-index.md) for the generated index.
 
 ---
 
+## File Size Limits
+
+All `.llm/skills/*.md` and `.llm/context.md` files have a **300-line hard limit**
+enforced by pre-commit hooks. Target ≤200 lines; split at 280. Run `make lint-skill-sizes`
+to check. See [manage-skills](./skills/manage-skills.md) for splitting guidance.
+
+---
+
 ## Principles
 
 ### Complete the Work
@@ -86,13 +94,13 @@ changes, run early preflights first:
 npm run preflight:all-early
 ```
 
-Preferred staging automation:
+Required first staging action for agents:
 
 ```bash
 npm run stage:safe -- <paths>
 ```
 
-`stage:safe` runs `preflight:all-early` before invoking `git add`.
+`stage:safe` runs `preflight:all-early` (including `preflight:agent-contracts` for diff-scoped guardrail contracts and `preflight:shell-lint` for staged, unstaged, and untracked shell/hook files) before invoking `git add`.
 
 Before running full reliability checks, run this dependency preflight first:
 
@@ -100,7 +108,7 @@ Before running full reliability checks, run this dependency preflight first:
 make check-dev-reliability-deps
 ```
 
-Reliability-sensitive paths include any shell script under `scripts/*.sh`,
+Reliability-sensitive paths include any shell script under `scripts/*.sh` or `.devcontainer/*.sh`,
 plus `scripts/dev.ps1`, `scripts/dev.ps1.test.ps1`, `web/vite.config.ts`,
 `.githooks/pre-commit`, `.githooks/pre-push`, `Makefile`, `package.json`,
 and `.github/workflows/ci.yml`. If the preflight fails, stop and fix the
@@ -114,28 +122,15 @@ make check-agent-workflow-preflights
 make agent-workflow-checks
 ```
 
-`make check-agent-workflow-preflights` is the fast shift-left preflight for
-guardrail work; it runs the five dependency checks used by hook automation:
-dev reliability, LLM lint, workflow lint, backend test, and backend lint.
+`check-agent-workflow-preflights` = fast shift-left preflight (deps + `preflight-shell-lint` for staged/unstaged/untracked shell files + diff-scoped contract tests); `agent-workflow-checks` = full pre-handoff gate (guardrails + backend lint/test). Quick reference:
 
-Quick reference:
-
-- **Pre-commit**: `gofmt`, `goimports`, `go vet`, `go build`
-  - Also runs staged frontend ESLint for `web/src/**/*.ts(x)` via `npx --no-install eslint`
-- **Pre-push**: `make check-backend-test-deps`, `make check-backend-lint-deps`, `make test-backend-after-preflight` (runs `go test -race -tags fts5 $(go list ./... | grep -v node_modules)`), `make lint-backend-after-preflight`, plus LLM/skill lint checks and scoped `make dev-reliability` for reliability-sensitive changes
+- **Pre-commit**: staged Go formatting/lint/build, repository guardrails, staged frontend ESLint (changelog enforcement is shift-left via `preflight:changelog` / `stage:safe`, not in-hook)
+- **Pre-push**: fast diff-scoped gate for backend/workflow/LLM/dev-sensitive changes plus frontend guardrails and `check:agent-workflow` reminders (no in-hook changelog gate)
 - **Pre-merge**: full review, coverage threshold, clean diff
-- **Dev-script reliability gate**: for reliability-sensitive paths, run `make dev-reliability`.
-  - Includes `shellcheck`, `bash scripts/dev.test.sh`, PowerShell parse checks for `scripts/dev.ps1` and `scripts/dev.ps1.test.ps1`, plus `make test-dev-ps1`.
-  - Fast preflight: `npm run preflight:dev-reliability`
-  - Hook orchestration uses `make dev-reliability-after-preflight` after Step 0 so dependency checks are not duplicated in the same hook run.
-- **LLM lint preflight**: run `make check-llm-lint-deps` (or `npm run preflight:llm-lint`).
-- **Workflow lint gate**:
-  - Pre-commit and pre-push both run a workflow dependency preflight before linting workflow files.
-  - Manual preflight: `make check-workflow-lint-deps` (or `npm run preflight:workflow-lint`).
-  - Lint execution: `make lint-workflows`.
-- CI workflows force JavaScript actions onto Node 24 via
-  `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24=true` to avoid Node 20 runtime
-  deprecation breakage.
+- **Dev-script reliability**: `make dev-reliability` (shellcheck, dev.test.sh, PowerShell parse checks); fast preflight: `npm run preflight:dev-reliability`; hooks use `make dev-reliability-after-preflight` to avoid duplicate dep checks
+- **LLM lint**: `make check-llm-lint-deps` (or `npm run preflight:llm-lint`)
+- **Workflow lint**: preflight `make check-workflow-lint-deps` (or `npm run preflight:workflow-lint`), execution `make lint-workflows`
+- CI workflows force JS actions onto Node 24 via `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24=true`
 
 ---
 
@@ -151,17 +146,11 @@ See [comprehensive-testing](./skills/comprehensive-testing.md) and
 
 ## Review Workflow
 
-Significant changes go through a multi-stage review:
+Significant changes go through multi-stage review:
 
-1. **Multi-specialist review**: correctness, security, testing,
-   performance, maintainability, API contracts
-   (see [review-code-changes](./skills/review-code-changes.md))
-2. **Adversarial review**: red team attacks happy paths, exploits trust
-   assumptions, breaks edge cases
-   (see [red-team-review](./skills/red-team-review.md))
-3. **Zero-knowledge handoff**: fresh-eyes review with zero prior context
-   to verify clarity and correctness
-   (see [zero-knowledge-handoff](./skills/zero-knowledge-handoff.md))
+1. **Multi-specialist** ([review-code-changes](./skills/review-code-changes.md)): correctness, security, testing, performance, maintainability, API contracts
+2. **Adversarial** ([red-team-review](./skills/red-team-review.md)): red team attacks happy paths, exploits trust assumptions
+3. **Zero-knowledge handoff** ([zero-knowledge-handoff](./skills/zero-knowledge-handoff.md)): fresh-eyes review for clarity and correctness
 
 ---
 
@@ -188,6 +177,38 @@ Significant changes go through a multi-stage review:
 14. Endpoints that use bounded in-memory over-fetch pagination must enforce
     `offset + limit <= windowSize` with a structured validation error instead
     of silently clamping or returning misleading pagination metadata
+15. Validation error messages must not leak server internals (paths, SQL state, hostnames). Put operator diagnostics in `services.ValidationError.Detail` (logged, not serialized). HTTP handlers needing caller-echo in messages wrap with `api.clientSafeMessage(...)`. Service-layer `ValidationError.Message` must be string literals. Contract tests enforce both: `internal/api/validation_error_detail_contract_test.go`, `internal/services/validation_error_message_contract_test.go`.
+16. Formatted runtime logs must not use raw `%s` or non-constant format strings for dynamic values; prefer `%q` (or explicit sanitization) for string fields. Contract tests enforce this in `internal/api/log_format_contract_test.go`.
+17. Source-level contract tests that inspect Go code must use `go/parser` + AST/token positions rather than lexical brace scanning, to remain robust against string-literal and formatting edge cases.
+18. Any helper that calls `sql.Open` with a DSN constructed by `dbpkg.BuildFileURI` MUST first validate the input via `dbpkg.StatLocalDBPath` (or the unexported `statLocalDBPath` within `internal/db`) to guard against modernc.org/sqlite silently creating a 0-byte file. Enforced by `internal/db/stat_before_open_contract_test.go`.
+19. Source-level contract tests that match calls to package-scoped APIs
+    (e.g. `fmt.Sprintf`, `http.StatusForbidden`) must resolve import
+    local names via `testutil.ImportLocalNames` (honor the dotImported
+    flag in addition to the names map) rather than string-matching
+    `ident.Name == "pkg"`. Aliased and dot-imported shapes (`f "fmt"`,
+    `. "fmt"`) otherwise silently bypass the contract. A local function
+    whose name shadows a dot-imported symbol (e.g. `. "fmt"` + local
+    `Sprintf`) will still be flagged; that is an accepted
+    false-positive class because the shape is ill-advised. Enforced by
+    per-contract unit tests covering aliased/dot import regressions.
+20. List endpoints that do not paginate (return the full result set with
+    Meta.Offset=0) MUST reject caller-supplied `offset`/`limit` query
+    params via `rejectOffsetParam` / `rejectLimitParam` /
+    `rejectPaginationParams`, and MUST construct metadata via
+    `unpagedListMetadata`. Author the reject guard at function entry,
+    before any business logic, so control flow cannot bypass it. The
+    contract test is lexical (token-pos preceded-by), not control-flow
+    aware: a guard in a dead branch passes by design — runtime behavior
+    is covered by the handler integration tests in
+    `pagination_reject_integration_test.go`. Enforced by
+    `internal/api/pagination_contract_test.go`.
+21. Lexical path containment (is `child` under `root`?) MUST use
+    `internal/pathutil.HasPathPrefix`, not `filepath.Rel` + `"."`/`".."`
+    inspection. `filepath.Rel` errors on mixed abs/rel pairs and code
+    that treats that error as "not contained" silently returns wrong
+    answers. `HasPathPrefix` Abs-normalizes and case-folds on NTFS/APFS.
+22. PATH-style values MUST use `filepath.SplitList`, not `strings.Split` (Windows quoted-path escapes).
+23. Source-level contract tests MUST walk via `testutil.WalkGoSourceFiles` (canonical skip list + dotfile dirs; non-Go scans pass `Extensions`). Rules 22+23 enforced by `internal/testutil/walker_and_splitlist_contract_test.go`.
 
 ### Python Code Rules
 
@@ -208,32 +229,27 @@ Significant changes go through a multi-stage review:
 - If any user-visible behavior changed, add or update an entry under `CHANGELOG.md` `## [Unreleased]`.
 - User-visible includes API behavior, UI behavior, schema/migration behavior, runtime configuration semantics, and release/deployment behavior observed by operators.
 - Internal-only changes (tests-only, docs typos, .llm policy updates without runtime impact) usually do not require changelog entries.
-- Mandatory shift-left preflight before staging: run `npm run preflight:all-early` before first `git add` for any potentially user-visible or reliability-sensitive work.
-- Preferred staging command: `npm run stage:safe -- <paths>` so preflight is enforced before staging.
+- Mandatory shift-left preflight before staging: run `npm run preflight:all-early` (includes `make check-runtime-contracts-early`) before first `git add` for any potentially user-visible or reliability-sensitive work.
+- Required first staging action for agents: `npm run stage:safe -- <paths>` so preflight is enforced before staging.
+- The `npm run preflight:changelog` working-tree check must pass before staging potentially user-visible changes.
+- Mandatory completion gate: run `make changelog-check`.
+- If auto range detection is ambiguous, override explicitly: `CHANGELOG_DIFF_RANGE="<base>...HEAD" make changelog-check`.
 - Authoritative gate checklist: `.llm/skills/mandatory-gates.md` (keep related skills in sync).
+- Policy reference: `.llm/changelog-policy.md`.
 
 ### Formatting & Validation (Run After Each Change)
 
 Run formatters/linters **immediately after each file change**:
 
-- **Reliability preflight** (required before commit/push when touching
-  reliability-sensitive paths): `make check-dev-reliability-deps`
-- **Go**:
-  `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`
-  and
-  `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`
+- **Preflights**: `make check-dev-reliability-deps` (reliability-sensitive paths), `npm run preflight:changelog` (user-visible behavior)
+- **Go**: see gofmt/goimports commands in [Build & Development Commands](#build--development-commands)
 - **Python**: `black <file>` and `ruff check --fix <file>`
 - **Markdown/JSON/YAML**: `npx prettier --write -- <file>`
-- **Shell**:
-  - `make lint-dev-scripts` for changes under `scripts/` or `.githooks/` (uses shared `scripts/lint-shell-files.sh` with source-aware `shellcheck -x` semantics)
-  - `shellcheck -x <file>` for one-off local checks
-- **Skill/context files**: `make lint-skill-sizes`
-  (300-line limit)
-- **LLM instructions**:
-  `make lint-llm-instructions`
+- **Shell**: `make lint-dev-scripts` for `scripts/`, `.devcontainer/`, or `.githooks/` changes; pair `SC2317`+`SC2329` in one disable directive for trap-invoked cleanup; `npm run preflight:shell-lint` before first `git add`; `shellcheck -x <file>` for one-off checks
+- **Skill/context files**: `make lint-skill-sizes` (300-line limit)
+- **LLM instructions**: `make lint-llm-instructions`
 
-See [formatting](./skills/formatting.md) and
-[validate-before-commit](./skills/validate-before-commit.md) for details.
+See [formatting](./skills/formatting.md) and [validate-before-commit](./skills/validate-before-commit.md).
 
 ---
 
@@ -242,7 +258,7 @@ See [formatting](./skills/formatting.md) and
 Use `Makefile` and `package.json` scripts as the source of truth.
 
 - Setup/reliability: `npm run hooks:install`, `npm run preflight:dev-reliability`, `make dev-reliability`
-- Guardrail preflights: `npm run preflight:all-early`, `npm run stage:safe -- <paths>`, `npm run check:guardrails`
+- Guardrail preflights: `npm run preflight:all-early` (includes `npm run preflight:agent-contracts`), `npm run stage:safe -- <paths>`, `npm run check:guardrails` (`make agent-workflow-checks`, including backend lint/test)
 - Validation: `go test ./...`, `make lint-llm-instructions`, `make lint-skill-sizes`
 - Formatting quick refs:
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`,
@@ -278,16 +294,4 @@ Use `Makefile` and `package.json` scripts as the source of truth.
 
 ## Mandatory Post-Large-Work Retrospective
 
-For any large change, run
-[agentic-retrospective-loop](./skills/agentic-retrospective-loop.md)
-before marking work complete.
-
-Large work includes broad or high-risk scope (multi-file/cross-package,
-security/data-integrity/performance-sensitive changes, and explicit
-adversarial-review requests).
-
-The skill is the source of truth for:
-
-- Required sub-agent sequence and looping rules
-- Consensus and escalation criteria
-- Self-improvement requirements and recursion guard
+For any large change (multi-file/cross-package, security/data-integrity/performance-sensitive, or explicit adversarial-review requests), run [agentic-retrospective-loop](./skills/agentic-retrospective-loop.md) before marking work complete. The skill defines sub-agent sequence, consensus/escalation criteria, and recursion guards.

@@ -4,21 +4,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-pattern='\blog\.(Print|Printf|Println|Fatal|Fatalf|Panic|Panicf)\('
+cd "$REPO_ROOT"
+mkdir -p "$REPO_ROOT/.cache/go-build"
+export GOCACHE="${GOCACHE:-$REPO_ROOT/.cache/go-build}"
 
-if command -v rg >/dev/null 2>&1; then
-  matches="$(rg -n --glob '**/*.go' --glob '!**/*_test.go' "$pattern" "$REPO_ROOT/internal/api" || true)"
-elif command -v grep >/dev/null 2>&1; then
-  matches="$({ grep -REn --include='*.go' "$pattern" "$REPO_ROOT/internal/api" || true; } | grep -Ev '_test\.go:' || true)"
-else
-  echo "FAIL: neither rg nor grep is available; cannot enforce API logger usage guard"
-  exit 1
-fi
+# Keep tags aligned with the project's backend test/lint entrypoints.
+# internal/api compiles with SQLite FTS5-enabled code paths in this repo.
+go test -tags fts5 ./internal/api -run '^TestRuntimeAPIDisallowsStdlibLogImport$' -count=1
 
-if [[ -n "$matches" ]]; then
-  echo "FAIL: stdlib log.* usage found in runtime API code; use Echo logger (c.Logger() or injected echo.Logger)"
-  echo "$matches"
-  exit 1
-fi
-
-echo "PASS: runtime API code avoids stdlib log.* calls"
+echo "PASS: runtime API code avoids stdlib log package usage"

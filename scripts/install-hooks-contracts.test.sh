@@ -77,9 +77,15 @@ chmod +x "$tmpdir/bin/npm"
 
     git init --initial-branch=main >/dev/null 2>&1
 
-    if ! PATH="$tmpdir/bin:$PATH" bash scripts/install-hooks.sh >/dev/null 2>&1; then
+    install_log="$(mktemp)"
+    if ! PATH="$tmpdir/bin:$PATH" bash scripts/install-hooks.sh >"$install_log" 2>&1; then
+        echo "--- install-hooks output ---" >&2
+        sed 's/^/    /' "$install_log" >&2
+        echo "--- end ---" >&2
+        rm -f "$install_log"
         fail "install-hooks must succeed when dependency preflight passes"
     fi
+    rm -f "$install_log"
 
     alias_value="$(git config alias.stage-safe || true)"
     if [[ "$alias_value" != *'git rev-parse --show-toplevel'* ]]; then
@@ -94,9 +100,15 @@ EOF
 
     (
         cd subdir
-        if ! PATH="$tmpdir/bin:$PATH" git stage-safe -- internal/example.go >/dev/null 2>&1; then
+        stage_safe_log="$(mktemp)"
+        if ! PATH="$tmpdir/bin:$PATH" git stage-safe -- internal/example.go >"$stage_safe_log" 2>&1; then
+            echo "--- git stage-safe output (subdir single-path) ---" >&2
+            sed 's/^/    /' "$stage_safe_log" >&2
+            echo "--- end ---" >&2
+            rm -f "$stage_safe_log"
             fail "git stage-safe alias must work when invoked from repository subdirectories"
         fi
+        rm -f "$stage_safe_log"
     )
 
     if ! git diff --cached --name-only | grep -qx 'internal/example.go'; then
@@ -113,9 +125,15 @@ EOF
 
     (
         cd subdir
-        if ! PATH="$tmpdir/bin:$PATH" git stage-safe -- internal/example.go internal/another.go >/dev/null 2>&1; then
+        stage_safe_log="$(mktemp)"
+        if ! PATH="$tmpdir/bin:$PATH" git stage-safe -- internal/example.go internal/another.go >"$stage_safe_log" 2>&1; then
+            echo "--- git stage-safe output (subdir multi-path) ---" >&2
+            sed 's/^/    /' "$stage_safe_log" >&2
+            echo "--- end ---" >&2
+            rm -f "$stage_safe_log"
             fail "git stage-safe alias must forward all provided paths"
         fi
+        rm -f "$stage_safe_log"
     )
 
     staged_paths="$(git diff --cached --name-only | sort)"
@@ -127,9 +145,15 @@ EOF
     git reset --quiet HEAD -- internal/example.go internal/another.go
     rm -f .githooks/pre-commit .githooks/pre-push
 
-    if ! PATH="$tmpdir/bin:$PATH" bash scripts/install-hooks.sh >/dev/null 2>&1; then
+    install_log2="$(mktemp)"
+    if ! PATH="$tmpdir/bin:$PATH" bash scripts/install-hooks.sh >"$install_log2" 2>&1; then
+        echo "--- install-hooks output (no hooks fixture) ---" >&2
+        sed 's/^/    /' "$install_log2" >&2
+        echo "--- end ---" >&2
+        rm -f "$install_log2"
         fail "install-hooks must succeed even when no hook files are present"
     fi
+    rm -f "$install_log2"
 )
 
 echo "install hooks contracts passed"

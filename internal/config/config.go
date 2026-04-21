@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/wallstop/lit-ledger/internal/pathutil"
 )
 
 type writableProbe interface {
@@ -24,6 +26,14 @@ var createTempWritableProbe = func(dir, pattern string) (writableProbe, error) {
 var removeWritableProbeFile = os.Remove
 
 const ownerOnlyDirPerm = 0o700
+
+// AppConfigKeyCalibreEnabled is the app_config key gating Calibre integration.
+const AppConfigKeyCalibreEnabled = "calibre_enabled"
+
+// AppConfigKeyDataDirectoryOverride is the app_config key that, when set to a
+// valid absolute, writable directory, overrides the effective DataDir on the
+// next application startup. See ApplyDataDirOverride for the full semantics.
+const AppConfigKeyDataDirectoryOverride = "data_directory_override"
 
 // Config holds application-wide configuration values.
 type Config struct {
@@ -45,6 +55,30 @@ type Config struct {
 	SNSTopicARN           string
 	SNSPlatformARNAndroid string
 	SNSPlatformARNiOS     string
+
+	// FSBrowseRoots is an allowlist of absolute directory roots the filesystem
+	// browser API is permitted to descend into, in addition to the process
+	// $HOME, DATA_DIR, and platform-specific common roots (/mnt and /media on
+	// Linux, /Volumes on macOS). Parsed from FS_BROWSE_ROOTS via
+	// filepath.SplitList, which uses ':' on Unix and ';' on Windows and
+	// honors Windows-style quoting. Empty or whitespace-only fragments are
+	// dropped. Paths that do not exist, are not directories, or cannot be
+	// canonicalized at service construction time are pruned silently —
+	// operators see the effective set via GET /api/fs/roots.
+	FSBrowseRoots []string
+
+	// LibraryThingRestBase overrides the LibraryThing REST endpoint used
+	// by the source connector's Test probe. Empty means use the
+	// production default (https://www.librarything.com/services/rest/1.1).
+	// Populated by LIBRARYTHING_REST_BASE so integration tests can point
+	// the client at an httptest.Server.
+	LibraryThingRestBase string
+	// LibraryThingRssBase overrides the LibraryThing RSS base URL
+	// consumed by the connector's Sync path. Empty means use the
+	// production default (https://www.librarything.com). Populated by
+	// LIBRARYTHING_RSS_BASE so integration tests can redirect feed
+	// fetches to a stubbed server.
+	LibraryThingRssBase string
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -163,6 +197,17 @@ func Load() (*Config, error) {
 
 	if cfg.SNSEnabled && cfg.SNSRegion == "" {
 		return nil, fmt.Errorf("SNS_REGION is required when SNS_ENABLED is true")
+	}
+
+	if v := os.Getenv("FS_BROWSE_ROOTS"); v != "" {
+		cfg.FSBrowseRoots = parseFSBrowseRoots(v)
+	}
+
+	if v := os.Getenv("LIBRARYTHING_REST_BASE"); v != "" {
+		cfg.LibraryThingRestBase = v
+	}
+	if v := os.Getenv("LIBRARYTHING_RSS_BASE"); v != "" {
+		cfg.LibraryThingRssBase = v
 	}
 
 	if err := ensureDirectorySettingPath(cfg.DataDir, "DATA_DIR", cfg.DataDir); err != nil {
@@ -327,6 +372,28 @@ func wrapWritableProbeCleanupError(err error, operation, settingName, settingVal
 	)
 }
 
+// parseFSBrowseRoots parses a FS_BROWSE_ROOTS env value into a slice of root
+// paths. Splitting is delegated to filepath.SplitList, which uses ':' on Unix
+// and ';' on Windows and understands Windows quoted-path escapes that a raw
+// strings.Split on filepath.ListSeparator would mis-split. Empty/whitespace-
+// only entries are dropped. Paths are returned verbatim (no Clean/Stat) so
+// callers can decide how to canonicalize and prune.
+func parseFSBrowseRoots(value string) []string {
+	parts := filepath.SplitList(value)
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func parseCIDRList(value string) ([]netip.Prefix, error) {
 	parts := strings.Split(value, ",")
 	prefixes := make([]netip.Prefix, 0, len(parts))
@@ -349,4 +416,122 @@ func parseCIDRList(value string) ([]netip.Prefix, error) {
 	}
 
 	return prefixes, nil
+}
+
+// ValidateWritableDirectory checks that the given path is an absolute path
+// that already exists, is a directory, and is writable. It is exported so
+// HTTP handlers that persist directory-valued configuration can share the
+// same validation logic used by Config.Load() and ApplyDataDirOverride.
+//
+// settingName is embedded in error messages for operator-friendly diagnostics
+// (for example "data_directory_override").
+//
+// The canonical checks live in ensureDirectorySettingPath (exists-and-is-a-
+// directory) and ensureWritableDir (probe-write). Keep this function thin so
+// call sites share identical error message wording.
+func ValidateWritableDirectory(path, settingName string) error {
+	if path == "" {
+		return fmt.Errorf("%s must not be empty", settingName)
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%s %q must be an absolute path", settingName, path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s %q does not exist", settingName, path)
+		}
+		return fmt.Errorf("checking %s %q: %w", settingName, path, err)
+	}
+
+	if err := ensureDirectorySettingPath(path, settingName, path); err != nil {
+		return err
+	}
+	return ensureWritableDir(path, settingName, path)
+}
+
+// ApplyDataDirOverride applies a runtime override to cfg.DataDir sourced from
+// persisted application configuration (app_config).
+//
+// The override must be a non-empty, absolute filesystem path that already
+// exists, is a directory, and is writable; validation reuses the same helpers
+// (ensureDirectorySettingPath / ensureWritableDir) that Config.Load() uses for
+// DATA_DIR. An empty override is rejected so callers can distinguish "unset"
+// (skip calling this function entirely) from "configured but invalid".
+//
+// DBPath preservation rules:
+//   - If cfg.DBPath is RELATIVE, it is rewritten to
+//     filepath.Join(override, filepath.Base(cfg.DBPath)) so the DB follows the
+//     new data directory.
+//   - If cfg.DBPath is ABSOLUTE and lives under the PREVIOUS cfg.DataDir, it is
+//     rewritten in the same way (the DB was implicitly anchored to DataDir).
+//   - If cfg.DBPath is ABSOLUTE and lives OUTSIDE the previous cfg.DataDir (for
+//     example because DB_PATH was set explicitly by the operator to an
+//     unrelated location), it is left untouched. This avoids clobbering a
+//     deliberately externalised DB_PATH.
+//
+// On success cfg.DataDir is set to override and cfg.DBPath is updated per the
+// rules above. On error cfg is left unmodified.
+func ApplyDataDirOverride(cfg *Config, override string) error {
+	if cfg == nil {
+		return errors.New("ApplyDataDirOverride: cfg must not be nil")
+	}
+	if override == "" {
+		return fmt.Errorf("%s value must not be empty", AppConfigKeyDataDirectoryOverride)
+	}
+	if !filepath.IsAbs(override) {
+		return fmt.Errorf(
+			"%s %q must be an absolute path",
+			AppConfigKeyDataDirectoryOverride,
+			override,
+		)
+	}
+
+	if err := ValidateWritableDirectory(override, AppConfigKeyDataDirectoryOverride); err != nil {
+		return err
+	}
+
+	cleanOverride := filepath.Clean(override)
+	previousDataDir := cfg.DataDir
+	newDBPath := cfg.DBPath
+	if !filepath.IsAbs(cfg.DBPath) {
+		newDBPath = filepath.Join(cleanOverride, filepath.Base(cfg.DBPath))
+	} else if previousDataDir != "" {
+		under, err := dbPathIsUnderDir(cfg.DBPath, previousDataDir)
+		if err != nil {
+			return fmt.Errorf("%s: %w", AppConfigKeyDataDirectoryOverride, err)
+		}
+		if under {
+			newDBPath = filepath.Join(cleanOverride, filepath.Base(cfg.DBPath))
+		}
+	}
+
+	cfg.DataDir = cleanOverride
+	cfg.DBPath = newDBPath
+	return nil
+}
+
+// dbPathIsUnderDir reports whether dbPath is lexically contained within dir.
+// Used by ApplyDataDirOverride to decide whether DBPath was implicitly anchored
+// to the previous DataDir (and should follow the override) or deliberately
+// externalised (and should be preserved).
+//
+// Both inputs are normalised to absolute form before comparison so a
+// mixed absolute/relative pair (e.g. DataDir="data", DBPath=/abs/data/lit-ledger.db)
+// is resolved consistently against the current working directory instead
+// of silently returning false via filepath.Rel's cross-root error.
+// Equal paths return false — matching the previous filepath.Rel-based
+// implementation where Rel(dir, dir) == "." was treated as not under.
+func dbPathIsUnderDir(dbPath, dir string) (bool, error) {
+	absDB, err := filepath.Abs(dbPath)
+	if err != nil {
+		return false, fmt.Errorf("resolving absolute db path %q: %w", dbPath, err)
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false, fmt.Errorf("resolving absolute dir %q: %w", dir, err)
+	}
+	if pathutil.NormalizeKey(absDB) == pathutil.NormalizeKey(absDir) {
+		return false, nil
+	}
+	return pathutil.HasPathPrefix(absDB, absDir), nil
 }

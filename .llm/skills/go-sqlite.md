@@ -10,11 +10,12 @@
 
 - Setting up a new SQLite database connection in Go
 - Configuring PRAGMAs, connection pools, or transactions
-- Writing queries, migrations, or schema definitions
-- Reviewing SQLite-related code for correctness or performance
+- Choosing a SQLite driver for Go
+- Reviewing connection setup or driver registration
 
 ## When NOT to Use
 
+- Schema design, timestamps, indexing, backups → see [go-sqlite-operations](./go-sqlite-operations.md)
 - PostgreSQL, MySQL, or other non-SQLite databases
 - Pure SQL without Go interaction
 
@@ -161,119 +162,29 @@ For `ncruces/go-sqlite3`, IMMEDIATE is the default — no extra config needed.
 
 ---
 
-## STRICT Tables
+## Driver Registration Contract (Critical)
 
-Always use `CREATE TABLE ... STRICT` (SQLite 3.37+):
+**Only `internal/db/db.go` may import `modernc.org/sqlite`** — any import
+form (blank, named, or default) triggers driver registration via `init()`.
+Enforced by pre-commit Step 3i and `TestSQLiteDriverRegistrationCentralized`.
 
-```sql
-CREATE TABLE books (
-    id    INTEGER PRIMARY KEY,
-    title TEXT    NOT NULL,
-    isbn  TEXT    NOT NULL UNIQUE
-) STRICT;
-```
-
-SQLite is weakly typed by default. `STRICT` enforces column types at insert/update.
+Tests should import `internal/db` and call `db.NewDB()` (or use test helpers
+like `setupTestServer()`). Never import the SQLite driver directly.
 
 ---
 
-## Timestamps
+## lit-ledger Invariants
 
-SQLite has no native TIMESTAMP type.
-
-| Strategy            | Storage   | Pros                              | Cons                      |
-| ------------------- | --------- | --------------------------------- | ------------------------- |
-| `INTEGER` (Unix ms) | 8 bytes   | Fast sort/compare; index-friendly | Not human-readable in CLI |
-| `TEXT` (RFC 3339)   | ~25 bytes | Readable                          | Slower comparisons        |
-
-**Prefer INTEGER (Unix milliseconds)**. Implement `database/sql` `Scanner`/`Valuer`:
-
-```go
-type UnixTime struct{ time.Time }
-
-func (t *UnixTime) Scan(v any) error {
-	if v == nil {
-		t.Time = time.Time{}
-		return nil
-	}
-	if ms, ok := v.(int64); ok {
-		t.Time = time.UnixMilli(ms)
-		return nil
-	}
-	return fmt.Errorf("unsupported scan type for UnixTime: %T", v)
-}
-
-func (t UnixTime) Value() (driver.Value, error) {
-	return t.Time.UnixMilli(), nil
-}
-```
-
----
-
-## Indexing Rules
-
-- Index every column in `WHERE`, `JOIN`, `ORDER BY`
-- Use `EXPLAIN QUERY PLAN` to verify index usage
-- Avoid `SELECT *` on large tables — list columns explicitly
-- `COUNT(*)` is slow (no index stats); use trigger-maintained counters for hot paths
-
----
-
-## Security
-
-- **Always** use parameterized queries — never string concatenation
-- `_query_only=true` in read DSN enforces read-only at the SQLite level
-- Consider SQLCipher for encryption at rest
-- Validate untrusted input before it reaches any query
-
-```go
-// CORRECT
-rows, err := db.readDB.QueryContext(ctx, "SELECT title FROM books WHERE id = ?", id)
-if err != nil {
-	return fmt.Errorf("querying book: %w", err)
-}
-defer rows.Close()
-
-// WRONG — SQL injection risk
-rows, err := db.readDB.QueryContext(ctx, "SELECT title FROM books WHERE id = "+id)
-```
-
----
-
-## Backups & Operations
-
-- Use [Litestream](https://litestream.io/) for streaming WAL replication to S3
-- **Never** use SQLite on networked filesystems (NFS, CIFS)
-- Run `VACUUM` after bulk imports (requires up to 2× DB disk space) and `ANALYZE` for stats
-- Run `PRAGMA wal_checkpoint(PASSIVE)` periodically from a dedicated goroutine
-
----
-
-## Sharding & Testing
-
-- **Sharding**: Split write-heavy tables into separate `.db` files when WAL contention becomes a bottleneck
-- **Testing**: Always `go test -race ./...`; test SQLITE_BUSY with concurrent writers; use `:memory:` or `t.TempDir()`
-
----
-
-## Anti-Patterns
-
-| Anti-Pattern                | Why It's Bad                               | Fix                                 |
-| --------------------------- | ------------------------------------------ | ----------------------------------- |
-| `shared_cache` mode         | Legacy, discouraged, causes locking issues | Remove; use separate connections    |
-| Multiple processes writing  | Corruption risk, locking nightmares        | Single-process writer               |
-| DEFERRED write transactions | SQLITE_BUSY ignores busy_timeout           | `_txlock=immediate`                 |
-| `COUNT(*) OVER()` for paginated totals | Returns wrong `total` when `OFFSET` yields no rows | Use separate `SELECT COUNT(*)` query (same filters, no limit/offset) |
-| Ignoring SQLITE_BUSY        | Data loss / silent failures                | Retry with backoff or use IMMEDIATE |
-| Timestamps as TEXT          | Slow comparisons, larger storage           | `INTEGER` Unix ms                   |
-| Missing `foreign_keys = ON` | Constraints silently unenforced            | Set per-connection PRAGMA           |
-| Default cache_size (~2 MB)  | Excessive I/O on server workloads          | `cache_size = -32768` (32 MB)       |
-| `SELECT *` on large tables  | Wasted bandwidth, defeats covering index   | List columns explicitly             |
+- Production `sql.Open` MUST route through `db.BuildFileURI` (normalizes spaces / `?` / `#` / Windows drives / pre-formed `file:` URIs).
+- Read-only / VACUUM opens MUST `os.Stat` first — `modernc.org/sqlite` silently creates a 0-byte file even in `mode=ro`. Use `db.OpenReadOnly`.
+- Migrations that change a partial UNIQUE index expression: one transaction, DROP old → dedup via `ROW_NUMBER()` → UPDATE backfill → CREATE new. See `022_editions_canonical_format.sql`.
+- Never write literal `''` in Go doc comments — `gofmt` rewrites it to `"`; put SQL in an indented code block.
 
 ---
 
 ## Related Skills
 
+- [go-sqlite-operations](./go-sqlite-operations.md) — schema, types, indexing, backups, anti-patterns
 - [go-error-handling](./go-error-handling.md) — wrapping database errors
 - [go-concurrency](./go-concurrency.md) — goroutine-safe database access
 - [go-testing-patterns](./go-testing-patterns.md) — database test isolation

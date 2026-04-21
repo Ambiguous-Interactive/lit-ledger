@@ -20,6 +20,16 @@ are non-negotiable quality checks that must pass.
 
 **Prerequisites**: These gates require `go.mod` to exist. Until the Go project is initialized (`go mod init`), gates referencing `go` commands are documentation of the intended pipeline.
 
+> Important: Changelog validation is a two-stage guardrail.
+> Run `npm run preflight:all-early` before first `git add` when changes might be user-visible or reliability-sensitive.
+> Required first staging action for agents: `npm run stage:safe -- <paths>` to enforce preflight before staging.
+> If using plain `git add`, do not stage until preflight passes in the current working tree.
+> Ensure `make changelog-check` passes before handoff/merge.
+> This avoids finding changelog drift only at commit hook time.
+>
+> For agent-authored guardrail changes, run `make check-agent-workflow-preflights`
+> and `make agent-workflow-checks` before handoff.
+
 ---
 
 ## Gate Tiers
@@ -28,12 +38,14 @@ are non-negotiable quality checks that must pass.
 
 These run fast (<30s) and catch obvious issues:
 
-- [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`)
-- [ ] Prefer `npm run stage:safe -- <paths>` for first staging action so preflight executes before `git add`
+- [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`; includes `make check-runtime-contracts-early`, `preflight:agent-contracts`, and `preflight:shell-lint` for staged, unstaged, and untracked shell/hook files)
+- [ ] First staging action in agent workflows is `npm run stage:safe -- <paths>`; if plain `git add` is used, `npm run preflight:all-early` must pass first
+- [ ] `npm run preflight:changelog` passes for potentially user-visible changes (working-tree preflight before staging; non-negotiable in agent workflows)
 - [ ] `bash scripts/check-go-format.sh` passes (all tracked Go files formatted)
 - [ ] `bash scripts/check-go-imports.sh` passes (tracked Go imports organized)
 - [ ] `go vet ./...` passes (static analysis)
 - [ ] `go build ./...` succeeds (code compiles)
+- [ ] `make changelog-check` passes before handoff for user-visible changes
 - [ ] No `TODO(hack)`, `FIXME`, or `XXX` in staged diff
 - [ ] No secrets in staged diff (`.env`, API keys, passwords)
 - [ ] Skill file lint: `make lint-skill-sizes`
@@ -48,6 +60,7 @@ npm run preflight:all-early && bash scripts/check-go-format.sh && bash scripts/c
 These run the full validation suite:
 
 - [ ] All Tier 1 checks pass
+- [ ] `npm run check:agent-workflow` passes for backend-sensitive changes
 - [ ] `go test -race -count=1 ./...` passes (full tests with race detector)
 - [ ] `staticcheck ./...` passes (advanced static analysis)
 - [ ] `golangci-lint run` passes (if configured)
@@ -57,7 +70,7 @@ These run the full validation suite:
 
 ```bash
 # Run all pre-push checks
-go test -race -count=1 ./... && staticcheck ./...
+npm run check:agent-workflow && go test -race -count=1 ./... && staticcheck ./...
 ```
 
 ### Tier 3: Pre-Merge (Every PR)
@@ -77,7 +90,7 @@ These are the final quality bar:
 
 - [ ] All CI checks green
 - [ ] Commit history is clean (no "fix typo" chains)
-- [ ] CHANGELOG / README updated for user-facing changes
+- [ ] CHANGELOG updated for user-facing changes (validated earlier with `npm run preflight:changelog` + `make changelog-check`)
 - [ ] Architecture Decision Record filed for significant changes
 - [ ] Scan for secrets: `grep -rn 'PRIVATE\|SECRET\|PASSWORD\|API_KEY\|token.*=.*[A-Za-z0-9]' --include='*.go' .`
 

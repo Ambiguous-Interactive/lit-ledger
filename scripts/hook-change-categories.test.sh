@@ -54,6 +54,9 @@ assert_flags "$dev" "$llm" "$workflow" true false false "dev reliability script"
 classify_hook_files dev llm workflow "scripts/check-workflows.sh"
 assert_flags "$dev" "$llm" "$workflow" true false false "any shell script is reliability-sensitive"
 
+classify_hook_files dev llm workflow ".devcontainer/on-create.sh"
+assert_flags "$dev" "$llm" "$workflow" true false false "devcontainer shell script is reliability-sensitive"
+
 classify_hook_files dev llm workflow "README.md"
 assert_flags "$dev" "$llm" "$workflow" false false false "unrelated file"
 

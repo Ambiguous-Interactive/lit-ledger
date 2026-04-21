@@ -32,6 +32,9 @@ func NewCalibreHandler(svc *services.CalibreSyncService) *CalibreHandler {
 
 // ListLibraries returns all configured Calibre libraries.
 func (h *CalibreHandler) ListLibraries(c echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 	libs, err := h.svc.ListLibraries(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -41,11 +44,7 @@ func (h *CalibreHandler) ListLibraries(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, ListResponse[models.CalibreLibrary]{
 		Data: libs,
-		Meta: ListMetadata{
-			Total:  len(libs),
-			Limit:  len(libs),
-			Offset: 0,
-		},
+		Meta: unpagedListMetadata(len(libs)),
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +137,7 @@ func (w *FolderWatcher) loop() {
 				continue
 			}
 
-			log.Printf("folder watcher: detected new file %s", filepath.Base(event.Name))
+			log.Printf("folder watcher: detected new file %q", filepath.Base(event.Name))
 
 			if !seen[event.Name] {
 				seen[event.Name] = true
@@ -152,7 +153,7 @@ func (w *FolderWatcher) loop() {
 
 		case <-debounceCh:
 			for _, filePath := range pendingFiles {
-				log.Printf("folder watcher: debounce elapsed, processing %s", filepath.Base(filePath))
+				log.Printf("folder watcher: debounce elapsed, processing %q", filepath.Base(filePath))
 				w.dispatchCallback(filePath)
 			}
 			pendingFiles = nil
@@ -181,13 +182,14 @@ func (w *FolderWatcher) invokeCallbackSafely(filePath string) {
 	defer w.callbackWg.Done()
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("folder watcher: callback panic recovered for %s: %v\n%s", filepath.Base(filePath), r, debug.Stack())
+			stack := debug.Stack()
+			log.Print("folder watcher: callback panic recovered for ", strconv.Quote(filepath.Base(filePath)), ": ", r, "\n", string(stack))
 			return
 		}
 
 		duration := time.Since(start)
 		if duration > 5*time.Second {
-			log.Printf("folder watcher: callback for %s completed in %s", filepath.Base(filePath), duration)
+			log.Printf("folder watcher: callback for %q completed in %v", filepath.Base(filePath), duration)
 		}
 	}()
 

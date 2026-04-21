@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 tmp_files="$(mktemp)"
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly via trap below.
 cleanup() {
   rm -f "$tmp_files"
 }

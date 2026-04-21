@@ -41,11 +41,6 @@ if ! grep -q 'make lint-llm-instructions' .githooks/pre-commit; then
   violations=1
 fi
 
-if ! grep -q 'make lint-llm-instructions' .githooks/pre-push; then
-  echo "FAIL: pre-push must invoke make lint-llm-instructions"
-  violations=1
-fi
-
 if ! grep -q 'make lint-skill-sizes' .githooks/pre-commit; then
   echo "FAIL: pre-commit must invoke make lint-skill-sizes"
   violations=1
@@ -56,28 +51,33 @@ if ! grep -q '\.llm/context\.md' .githooks/pre-commit; then
   violations=1
 fi
 
-if ! grep -q 'make lint-skill-sizes' .githooks/pre-push; then
-  echo "FAIL: pre-push must invoke make lint-skill-sizes"
-  violations=1
-fi
-
 if ! grep -q 'make check-llm-lint-deps' .githooks/pre-commit; then
   echo "FAIL: pre-commit must preflight LLM lint dependencies"
   violations=1
 fi
 
-if ! grep -q 'make check-llm-lint-deps' .githooks/pre-push; then
-  echo "FAIL: pre-push must preflight LLM lint dependencies"
-  violations=1
-fi
-
-if ! grep -q 'make check-workflow-lint-deps' .githooks/pre-push; then
-  echo "FAIL: pre-push must preflight workflow lint dependencies"
-  violations=1
-fi
-
 if ! grep -q 'make check-workflow-lint-deps' .githooks/pre-commit; then
   echo "FAIL: pre-commit must preflight workflow lint dependencies"
+  violations=1
+fi
+
+if ! grep -q 'npm run check:agent-workflow' .githooks/pre-push; then
+  echo "FAIL: pre-push must provide agent-workflow remediation guidance"
+  violations=1
+fi
+
+if grep -q 'make lint-llm-instructions' .githooks/pre-push; then
+  echo "FAIL: pre-push must not run make lint-llm-instructions directly"
+  violations=1
+fi
+
+if grep -q 'make lint-skill-sizes' .githooks/pre-push; then
+  echo "FAIL: pre-push must not run make lint-skill-sizes directly"
+  violations=1
+fi
+
+if grep -q 'make check-workflow-lint-deps' .githooks/pre-push; then
+  echo "FAIL: pre-push must not run make check-workflow-lint-deps directly"
   violations=1
 fi
 
@@ -111,7 +111,7 @@ if [[ -z "$agent_workflow_line" ]]; then
   echo "FAIL: Makefile must define agent-workflow-checks target"
   violations=1
 else
-  for required_dep in check-agent-workflow-preflights lint-workflows test-hook-preflight-contracts dev-reliability-after-preflight; do
+  for required_dep in check-agent-workflow-preflights changelog-check lint-workflows test-hook-preflight-contracts lint-backend-after-preflight test-backend-after-preflight dev-reliability-after-preflight; do
     if [[ "$agent_workflow_line" != *"$required_dep"* ]]; then
       echo "FAIL: agent-workflow-checks must include $required_dep"
       violations=1

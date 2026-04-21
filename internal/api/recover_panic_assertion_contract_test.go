@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 type recoverBindingScope struct {
@@ -666,29 +668,13 @@ func TestContractTestsAvoidDeprecatedASTObjectAPIs(t *testing.T) {
 	t.Fatalf("deprecated AST object APIs are disallowed in contract tests; offenders: %s", strings.Join(offenders, ", "))
 }
 
+// collectGoAstImportNames returns the local identifiers bound to the
+// go/ast import in file. It delegates to testutil.ImportLocalNames so
+// the dot-import shape is handled consistently with other contract
+// tests; callers that need the dotImported flag should call the
+// shared helper directly.
 func collectGoAstImportNames(file *ast.File) map[string]struct{} {
-	names := map[string]struct{}{}
-	if file == nil {
-		return names
-	}
-
-	for _, imp := range file.Imports {
-		if imp == nil || imp.Path == nil || imp.Path.Value != "\"go/ast\"" {
-			continue
-		}
-
-		if imp.Name == nil {
-			names["ast"] = struct{}{}
-			continue
-		}
-
-		if imp.Name.Name == "_" || imp.Name.Name == "." {
-			continue
-		}
-
-		names[imp.Name.Name] = struct{}{}
-	}
-
+	names, _, _ := testutil.ImportLocalNames(file, "go/ast")
 	return names
 }
 

@@ -156,7 +156,7 @@ func (s *WebPushService) SendNotification(ctx context.Context, payload *PushPayl
 
 		// If endpoint returns 404 or 410 (Gone), the subscription is stale.
 		if resp.StatusCode == 404 || resp.StatusCode == 410 {
-			log.Printf("removing stale push subscription: %s (status %d)", sub.Endpoint, resp.StatusCode)
+			log.Printf("removing stale push subscription: %q (status %d)", sub.Endpoint, resp.StatusCode)
 			_ = s.subRepo.DeleteByEndpoint(ctx, sub.Endpoint)
 		}
 		if err := resp.Body.Close(); err != nil {

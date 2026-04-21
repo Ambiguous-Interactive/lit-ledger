@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/pathutil"
 )
 
 type fakeWritableProbe struct {
@@ -851,6 +853,167 @@ func TestEnsureWritableDirReturnsDirectoryDiagnosticWhenPathIsNotDirectory(t *te
 	}
 }
 
+func TestApplyDataDirOverrideValidOverrideUpdatesDataDirAndRelativeDBPath(t *testing.T) {
+	t.Parallel()
+
+	previousDataDir := t.TempDir()
+	override := t.TempDir()
+
+	cfg := &Config{
+		DataDir: previousDataDir,
+		DBPath:  "lit-ledger.db", // relative, should follow the override
+	}
+
+	if err := ApplyDataDirOverride(cfg, override); err != nil {
+		t.Fatalf("ApplyDataDirOverride returned unexpected error: %v", err)
+	}
+
+	if cfg.DataDir != override {
+		t.Fatalf("DataDir = %q, want %q", cfg.DataDir, override)
+	}
+	wantDB := filepath.Join(override, "lit-ledger.db")
+	if cfg.DBPath != wantDB {
+		t.Fatalf("DBPath = %q, want %q", cfg.DBPath, wantDB)
+	}
+}
+
+func TestApplyDataDirOverrideRewritesAbsoluteDBPathUnderPreviousDataDir(t *testing.T) {
+	t.Parallel()
+
+	previousDataDir := t.TempDir()
+	override := t.TempDir()
+
+	previousDB := filepath.Join(previousDataDir, "lit-ledger.db")
+	cfg := &Config{
+		DataDir: previousDataDir,
+		DBPath:  previousDB,
+	}
+
+	if err := ApplyDataDirOverride(cfg, override); err != nil {
+		t.Fatalf("ApplyDataDirOverride returned unexpected error: %v", err)
+	}
+
+	wantDB := filepath.Join(override, "lit-ledger.db")
+	if cfg.DBPath != wantDB {
+		t.Fatalf("DBPath = %q, want %q (absolute DB under previous DataDir should follow override)", cfg.DBPath, wantDB)
+	}
+	if cfg.DataDir != override {
+		t.Fatalf("DataDir = %q, want %q", cfg.DataDir, override)
+	}
+}
+
+func TestApplyDataDirOverridePreservesAbsoluteDBPathOutsidePreviousDataDir(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	previousDataDir := filepath.Join(base, "prev-data")
+	override := filepath.Join(base, "override-data")
+	externalDBDir := filepath.Join(base, "external-db")
+
+	for _, dir := range []string{previousDataDir, override, externalDBDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll(%q): %v", dir, err)
+		}
+	}
+
+	externalDB := filepath.Join(externalDBDir, "lit-ledger.db")
+	cfg := &Config{
+		DataDir: previousDataDir,
+		DBPath:  externalDB,
+	}
+
+	if err := ApplyDataDirOverride(cfg, override); err != nil {
+		t.Fatalf("ApplyDataDirOverride returned unexpected error: %v", err)
+	}
+
+	if cfg.DBPath != externalDB {
+		t.Fatalf("DBPath = %q, want preserved %q", cfg.DBPath, externalDB)
+	}
+	if cfg.DataDir != override {
+		t.Fatalf("DataDir = %q, want %q", cfg.DataDir, override)
+	}
+}
+
+func TestApplyDataDirOverrideRejectsInvalidInputs(t *testing.T) {
+	t.Parallel()
+
+	validDir := t.TempDir()
+	filePath := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(filePath, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	tests := []struct {
+		name     string
+		override string
+	}{
+		{name: "empty", override: ""},
+		{name: "relative", override: "relative/path"},
+		{name: "non-existent", override: filepath.Join(validDir, "does-not-exist", "nested")},
+		{name: "not a directory", override: filePath},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			originalDB := filepath.Join(validDir, "lit-ledger.db")
+			cfg := &Config{
+				DataDir: validDir,
+				DBPath:  originalDB,
+			}
+
+			err := ApplyDataDirOverride(cfg, tc.override)
+			if err == nil {
+				t.Fatalf("ApplyDataDirOverride(%q) expected error", tc.override)
+			}
+
+			if cfg.DataDir != validDir {
+				t.Fatalf("DataDir mutated on error: got %q, want %q", cfg.DataDir, validDir)
+			}
+			if cfg.DBPath != originalDB {
+				t.Fatalf("DBPath mutated on error: got %q, want %q", cfg.DBPath, originalDB)
+			}
+		})
+	}
+}
+
+func TestApplyDataDirOverrideRejectsNonWritableDirectory(t *testing.T) {
+	t.Parallel()
+
+	readonly := filepath.Join(t.TempDir(), "readonly")
+	if err := os.Mkdir(readonly, 0o755); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	requireReadonlyDirSemantics(t, readonly)
+
+	previousDataDir := t.TempDir()
+	originalDB := filepath.Join(previousDataDir, "lit-ledger.db")
+	cfg := &Config{
+		DataDir: previousDataDir,
+		DBPath:  originalDB,
+	}
+
+	err := ApplyDataDirOverride(cfg, readonly)
+	if err == nil {
+		t.Fatalf("ApplyDataDirOverride expected error for non-writable directory")
+	}
+	if cfg.DataDir != previousDataDir {
+		t.Fatalf("DataDir mutated on error: got %q, want %q", cfg.DataDir, previousDataDir)
+	}
+	if cfg.DBPath != originalDB {
+		t.Fatalf("DBPath mutated on error: got %q, want %q", cfg.DBPath, originalDB)
+	}
+}
+
+func TestApplyDataDirOverrideNilConfigReturnsError(t *testing.T) {
+	t.Parallel()
+
+	if err := ApplyDataDirOverride(nil, "/tmp"); err == nil {
+		t.Fatal("ApplyDataDirOverride(nil, ...) expected error")
+	}
+}
+
 func TestEnsureWritableDirReturnsJoinedCleanupDiagnostics(t *testing.T) {
 	originalCreateTemp := createTempWritableProbe
 	originalRemove := removeWritableProbeFile
@@ -889,4 +1052,436 @@ func TestEnsureWritableDirReturnsJoinedCleanupDiagnostics(t *testing.T) {
 	if !strings.Contains(err.Error(), probe.name) {
 		t.Fatalf("ensureWritableDir() error = %q, want probe path diagnostic", err.Error())
 	}
+}
+
+func TestLoadFSBrowseRootsParsing(t *testing.T) {
+	sep := string(filepath.ListSeparator)
+
+	tests := []struct {
+		name  string
+		value string
+		want  []string
+	}{
+		{
+			name:  "single root",
+			value: "/mnt/books",
+			want:  []string{"/mnt/books"},
+		},
+		{
+			name:  "multiple roots separated by list separator",
+			value: "/mnt/books" + sep + "/srv/library" + sep + "/opt/archive",
+			want:  []string{"/mnt/books", "/srv/library", "/opt/archive"},
+		},
+		{
+			name:  "empty fragments are dropped",
+			value: sep + "/mnt/books" + sep + sep + "/srv/library" + sep,
+			want:  []string{"/mnt/books", "/srv/library"},
+		},
+		{
+			name:  "whitespace is trimmed",
+			value: "  /mnt/books  " + sep + "\t/srv/library\n",
+			want:  []string{"/mnt/books", "/srv/library"},
+		},
+		{
+			name:  "only whitespace yields nil",
+			value: "   " + sep + "\t",
+			want:  nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			t.Setenv("PORT", "")
+			t.Setenv("DB_PATH", "")
+			t.Setenv("DB_READERS", "")
+			t.Setenv("FS_BROWSE_ROOTS", tc.value)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load() returned unexpected error: %v", err)
+			}
+
+			if len(cfg.FSBrowseRoots) != len(tc.want) {
+				t.Fatalf("FSBrowseRoots = %v, want %v", cfg.FSBrowseRoots, tc.want)
+			}
+			for i, got := range cfg.FSBrowseRoots {
+				if got != tc.want[i] {
+					t.Fatalf("FSBrowseRoots[%d] = %q, want %q", i, got, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+func TestLoadFSBrowseRootsDefaultEmpty(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	t.Setenv("PORT", "")
+	t.Setenv("DB_PATH", "")
+	t.Setenv("DB_READERS", "")
+	t.Setenv("FS_BROWSE_ROOTS", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() returned unexpected error: %v", err)
+	}
+	if cfg.FSBrowseRoots != nil {
+		t.Fatalf("FSBrowseRoots = %v, want nil when env unset", cfg.FSBrowseRoots)
+	}
+}
+
+func TestValidateWritableDirectorySymlinkToValidDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	t.Parallel()
+
+	targetDir := t.TempDir()
+	linkPath := filepath.Join(t.TempDir(), "link-to-dir")
+	if err := os.Symlink(targetDir, linkPath); err != nil {
+		t.Fatalf("Symlink(%q, %q): %v", targetDir, linkPath, err)
+	}
+
+	if err := ValidateWritableDirectory(linkPath, "data_directory_override"); err != nil {
+		t.Fatalf("ValidateWritableDirectory(symlink -> valid dir) returned unexpected error: %v", err)
+	}
+}
+
+func TestValidateWritableDirectorySymlinkToFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	t.Parallel()
+
+	target := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile(%q): %v", target, err)
+	}
+	linkPath := filepath.Join(t.TempDir(), "link-to-file")
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Fatalf("Symlink(%q, %q): %v", target, linkPath, err)
+	}
+
+	err := ValidateWritableDirectory(linkPath, "data_directory_override")
+	if err == nil {
+		t.Fatal("ValidateWritableDirectory(symlink -> file) expected error")
+	}
+	if !strings.Contains(err.Error(), "must reference a writable directory") {
+		t.Fatalf("error = %q, want directory-specific diagnostic", err.Error())
+	}
+}
+
+func TestApplyDataDirOverrideAcceptsSymlinkToValidDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+	t.Parallel()
+
+	targetDir := t.TempDir()
+	linkPath := filepath.Join(t.TempDir(), "link-to-valid-dir")
+	if err := os.Symlink(targetDir, linkPath); err != nil {
+		t.Fatalf("Symlink(%q, %q): %v", targetDir, linkPath, err)
+	}
+
+	previousDataDir := t.TempDir()
+	cfg := &Config{
+		DataDir: previousDataDir,
+		DBPath:  filepath.Join(previousDataDir, "lit-ledger.db"),
+	}
+
+	if err := ApplyDataDirOverride(cfg, linkPath); err != nil {
+		t.Fatalf("ApplyDataDirOverride(symlink -> valid dir): %v", err)
+	}
+	// The symlink path is preserved as-is (via filepath.Clean), NOT resolved
+	// to the target. This matches operator intent: they may deliberately use
+	// a symlink to control where data lands.
+	if cfg.DataDir != filepath.Clean(linkPath) {
+		t.Fatalf("DataDir = %q, want %q (symlink path, uncleaned of link)", cfg.DataDir, filepath.Clean(linkPath))
+	}
+}
+
+func TestApplyDataDirOverrideCleansTrailingSeparator(t *testing.T) {
+	t.Parallel()
+
+	override := t.TempDir()
+	// Deliberately append a trailing separator; Clean should strip it.
+	overrideWithSep := override + string(filepath.Separator)
+	previousDataDir := t.TempDir()
+	cfg := &Config{
+		DataDir: previousDataDir,
+		DBPath:  "lit-ledger.db",
+	}
+
+	if err := ApplyDataDirOverride(cfg, overrideWithSep); err != nil {
+		t.Fatalf("ApplyDataDirOverride(%q): %v", overrideWithSep, err)
+	}
+	if cfg.DataDir != override {
+		t.Fatalf("DataDir = %q, want canonicalised %q", cfg.DataDir, override)
+	}
+}
+
+// TestApplyDataDirOverrideFollowsAbsoluteDBWhenPreviousDataDirRelative
+// covers the mixed absolute/relative matrix for DBPath/DataDir. The
+// previous filepath.Rel-based implementation returned an error (and
+// thus silently "not under") when one input was absolute and the other
+// relative, which skipped the rewrite even when the absolute DB
+// genuinely lived under the relative DataDir resolved against CWD.
+func TestApplyDataDirOverrideFollowsAbsoluteDBWhenPreviousDataDirRelative(t *testing.T) {
+	// Subtests below use t.Chdir, so this outer test must not run in
+	// parallel with other CWD-sensitive tests. Individual subtests also
+	// do not call t.Parallel.
+
+	type want int
+	const (
+		wantRewrite want = iota
+		wantPreserve
+	)
+
+	tests := []struct {
+		name string
+		// setup returns (previousDataDir, dbPath, override, expectedDBPath).
+		setup func(t *testing.T) (prev, db, override, expectedDB string)
+		want  want
+	}{
+		{
+			name: "both absolute, DB under dir",
+			setup: func(t *testing.T) (string, string, string, string) {
+				prev := t.TempDir()
+				override := t.TempDir()
+				db := filepath.Join(prev, "lit-ledger.db")
+				expected := filepath.Join(override, "lit-ledger.db")
+				return prev, db, override, expected
+			},
+			want: wantRewrite,
+		},
+		{
+			name: "both absolute, DB outside dir",
+			setup: func(t *testing.T) (string, string, string, string) {
+				base := t.TempDir()
+				prev := filepath.Join(base, "prev")
+				externalDir := filepath.Join(base, "external")
+				for _, d := range []string{prev, externalDir} {
+					if err := os.MkdirAll(d, 0o755); err != nil {
+						t.Fatalf("MkdirAll(%q): %v", d, err)
+					}
+				}
+				override := t.TempDir()
+				db := filepath.Join(externalDir, "lit-ledger.db")
+				return prev, db, override, db
+			},
+			want: wantPreserve,
+		},
+		{
+			name: "previousDataDir relative, DBPath absolute under CWD/data (bug fix)",
+			setup: func(t *testing.T) (string, string, string, string) {
+				cwd := t.TempDir()
+				t.Chdir(cwd)
+				canonCwd, err := os.Getwd()
+				if err != nil {
+					t.Fatalf("Getwd: %v", err)
+				}
+				if err := os.Mkdir(filepath.Join(canonCwd, "data"), 0o755); err != nil {
+					t.Fatalf("Mkdir(data): %v", err)
+				}
+				db := filepath.Join(canonCwd, "data", "lit-ledger.db")
+				override := t.TempDir()
+				expected := filepath.Join(override, "lit-ledger.db")
+				return "data", db, override, expected
+			},
+			want: wantRewrite,
+		},
+		{
+			name: "previousDataDir relative, DBPath absolute OUTSIDE CWD/data",
+			setup: func(t *testing.T) (string, string, string, string) {
+				cwd := t.TempDir()
+				t.Chdir(cwd)
+				canonCwd, err := os.Getwd()
+				if err != nil {
+					t.Fatalf("Getwd: %v", err)
+				}
+				if err := os.Mkdir(filepath.Join(canonCwd, "data"), 0o755); err != nil {
+					t.Fatalf("Mkdir(data): %v", err)
+				}
+				externalDir := t.TempDir()
+				db := filepath.Join(externalDir, "lit-ledger.db")
+				override := t.TempDir()
+				return "data", db, override, db
+			},
+			want: wantPreserve,
+		},
+		{
+			name: "equal paths (DBPath == DataDir) preserved (not under)",
+			setup: func(t *testing.T) (string, string, string, string) {
+				prev := t.TempDir()
+				override := t.TempDir()
+				return prev, prev, override, prev
+			},
+			want: wantPreserve,
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			prev, db, override, expected := tc.setup(t)
+
+			cfg := &Config{
+				DataDir: prev,
+				DBPath:  db,
+			}
+
+			if err := ApplyDataDirOverride(cfg, override); err != nil {
+				t.Fatalf("ApplyDataDirOverride returned unexpected error: %v", err)
+			}
+
+			if cfg.DataDir != override {
+				t.Fatalf("DataDir = %q, want %q", cfg.DataDir, override)
+			}
+			if cfg.DBPath != expected {
+				t.Fatalf("DBPath = %q, want %q (case: %s)", cfg.DBPath, expected, tc.name)
+			}
+		})
+	}
+}
+
+// TestDBPathIsUnderDir exercises the helper directly across the mixed
+// absolute/relative matrix so a regression of the helper's containment
+// logic is detectable without routing through ApplyDataDirOverride.
+func TestDBPathIsUnderDir(t *testing.T) {
+	// Subtests call t.Chdir, so the outer test is serial.
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) (dbPath, dir string)
+		want  bool
+	}{
+		{
+			name: "both absolute, under",
+			setup: func(t *testing.T) (string, string) {
+				dir := t.TempDir()
+				return filepath.Join(dir, "lit-ledger.db"), dir
+			},
+			want: true,
+		},
+		{
+			name: "both absolute, outside",
+			setup: func(t *testing.T) (string, string) {
+				base := t.TempDir()
+				dir := filepath.Join(base, "dir")
+				other := filepath.Join(base, "other")
+				for _, d := range []string{dir, other} {
+					if err := os.MkdirAll(d, 0o755); err != nil {
+						t.Fatalf("MkdirAll(%q): %v", d, err)
+					}
+				}
+				return filepath.Join(other, "lit-ledger.db"), dir
+			},
+			want: false,
+		},
+		{
+			name: "equal paths (not under)",
+			setup: func(t *testing.T) (string, string) {
+				dir := t.TempDir()
+				return dir, dir
+			},
+			want: false,
+		},
+		{
+			name: "absolute db under relative dir resolved against CWD",
+			setup: func(t *testing.T) (string, string) {
+				cwd := t.TempDir()
+				t.Chdir(cwd)
+				canonCwd, err := os.Getwd()
+				if err != nil {
+					t.Fatalf("Getwd: %v", err)
+				}
+				if err := os.Mkdir(filepath.Join(canonCwd, "data"), 0o755); err != nil {
+					t.Fatalf("Mkdir(data): %v", err)
+				}
+				return filepath.Join(canonCwd, "data", "lit-ledger.db"), "data"
+			},
+			want: true,
+		},
+		{
+			name: "absolute db outside relative dir resolved against CWD",
+			setup: func(t *testing.T) (string, string) {
+				cwd := t.TempDir()
+				t.Chdir(cwd)
+				canonCwd, err := os.Getwd()
+				if err != nil {
+					t.Fatalf("Getwd: %v", err)
+				}
+				if err := os.Mkdir(filepath.Join(canonCwd, "data"), 0o755); err != nil {
+					t.Fatalf("Mkdir(data): %v", err)
+				}
+				other := t.TempDir()
+				return filepath.Join(other, "lit-ledger.db"), "data"
+			},
+			want: false,
+		},
+		{
+			name: "relative db under absolute dir resolved against CWD",
+			setup: func(t *testing.T) (string, string) {
+				cwd := t.TempDir()
+				t.Chdir(cwd)
+				canonCwd, err := os.Getwd()
+				if err != nil {
+					t.Fatalf("Getwd: %v", err)
+				}
+				if err := os.Mkdir(filepath.Join(canonCwd, "data"), 0o755); err != nil {
+					t.Fatalf("Mkdir(data): %v", err)
+				}
+				return filepath.Join("data", "lit-ledger.db"), canonCwd
+			},
+			want: true,
+		},
+		{
+			name: "root dir contains nested db",
+			setup: func(t *testing.T) (string, string) {
+				return "/foo/db.db", "/"
+			},
+			want: true,
+		},
+		{
+			name: "root dir equals db (equal paths rule)",
+			setup: func(t *testing.T) (string, string) {
+				return "/", "/"
+			},
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			dbPath, dir := tc.setup(t)
+			got, err := dbPathIsUnderDir(dbPath, dir)
+			if err != nil {
+				t.Fatalf("dbPathIsUnderDir(%q, %q): unexpected error: %v", dbPath, dir, err)
+			}
+			if got != tc.want {
+				t.Fatalf("dbPathIsUnderDir(%q, %q) = %v, want %v", dbPath, dir, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("case-insensitive filesystem key folding", func(t *testing.T) {
+		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+			t.Skipf("case-folding only applies on windows/darwin; GOOS=%s", runtime.GOOS)
+		}
+		// Exercise NormalizeKey directly rather than relying on the
+		// on-disk filesystem honouring case-insensitivity, which is not
+		// guaranteed in containerised CI environments.
+		upper := pathutil.NormalizeKey(filepath.Join(string(filepath.Separator), "Data", "Lit-Ledger.DB"))
+		lower := pathutil.NormalizeKey(filepath.Join(string(filepath.Separator), "data", "lit-ledger.db"))
+		if upper != lower {
+			t.Fatalf("NormalizeKey should fold case on %s: upper=%q lower=%q", runtime.GOOS, upper, lower)
+		}
+		if !pathutil.HasPathPrefix(
+			filepath.Join(string(filepath.Separator), "Data", "lit-ledger.db"),
+			filepath.Join(string(filepath.Separator), "data"),
+		) {
+			t.Fatalf("HasPathPrefix should treat mixed-case as matching on %s", runtime.GOOS)
+		}
+	})
 }

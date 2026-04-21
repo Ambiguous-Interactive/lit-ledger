@@ -21,6 +21,27 @@
 
 ---
 
+## Enablement (opt-in toggle)
+
+Calibre integration is **OFF by default**. The toggle is persisted in
+`app_config` under the `calibre_enabled` key and governs all Calibre UI and
+behavior:
+
+- The setup wizard has an explicit "Enable Calibre integration" toggle.
+  Operators who don't use Calibre see **zero Calibre inputs** and can skip the
+  step without leaving stale state.
+- The Settings page exposes a matching master toggle. Disabling it hides
+  existing libraries in the UI but **does NOT delete** `calibre_libraries`
+  rows; flipping the toggle back on restores them intact.
+- Programmatic checks should read `GET /api/config/calibre_enabled` and
+  treat missing, empty, or non-`"true"` values as **false**. Do not assume
+  the key exists — first-boot installs have no row until the wizard writes one.
+- Backend features that touch Calibre (sync, watcher, import) should short-circuit
+  when `calibre_enabled` is false to avoid spurious errors when `metadata.db`
+  is absent.
+
+---
+
 ## Architecture Overview
 
 The Calibre integration follows a strict **read via SQLite / write via CLI** split:
@@ -42,13 +63,13 @@ Calibre metadata.db
 
 ### Key packages
 
-| Package                | Responsibility                              |
-| ---------------------- | ------------------------------------------- |
-| `internal/calibre`     | Reader, Writer, Mapper, Watcher             |
-| `internal/services`    | `CalibreSyncService` (orchestrates sync)    |
-| `internal/db`          | `CalibreRepository` (lit-ledger tables)   |
-| `internal/api`         | `CalibreHandler` (REST endpoints)           |
-| `internal/models`      | Domain types for Calibre tables             |
+| Package             | Responsibility                           |
+| ------------------- | ---------------------------------------- |
+| `internal/calibre`  | Reader, Writer, Mapper, Watcher          |
+| `internal/services` | `CalibreSyncService` (orchestrates sync) |
+| `internal/db`       | `CalibreRepository` (lit-ledger tables)  |
+| `internal/api`      | `CalibreHandler` (REST endpoints)        |
+| `internal/models`   | Domain types for Calibre tables          |
 
 ---
 
@@ -61,6 +82,7 @@ dsn := dbPath + "?mode=ro&_query_only=true&_busy_timeout=5000&_foreign_keys=ON"
 ```
 
 Key conventions:
+
 - Pool limited to 4 connections (read-only, low concurrency needed)
 - All timestamp parsing uses `parseTimeField` with multiple fallback layouts
 - `scanBook` expects a fixed column set -- update it when adding new fields
@@ -86,6 +108,7 @@ err = w.SetMetadata(ctx, id, "title", "New Title")
 ```
 
 Safety rules enforced by Writer:
+
 - Field names are validated against a whitelist (`validFields` map)
 - File paths are validated to exist before invoking CLI commands
 - Library path is validated as an existing directory
@@ -99,11 +122,13 @@ Valid metadata fields: `title`, `authors`, `tags`, `series`, `series_index`,
 ## Mapper: Calibre to Domain Conversion
 
 `calibre.MapBook` converts `CalibreBook` to `models.Book`. Key behaviors:
+
 - `CreatedAt` / `UpdatedAt` are set to **now** (import time), not Calibre timestamps
 - Cover path is derived from `CalibreBook.Path` + `"cover.jpg"` (with path traversal guard)
 - Publication date is normalized to `"YYYY-MM-DD"` format
 
 `calibre.MapIdentifiers` deduplicates identifiers and classifies ISBNs:
+
 - Standalone ISBN from the books table is included
 - Calibre `amazon` type maps to `asin`
 - Calibre `google` type maps to `google`
@@ -115,11 +140,11 @@ Valid metadata fields: `title`, `authors`, `tags`, `series`, `series_index`,
 
 ### Database tables (migration 004)
 
-| Table                    | Purpose                                           |
-| ------------------------ | ------------------------------------------------- |
-| `calibre_libraries`      | Registered Calibre library paths and sync state   |
-| `calibre_sync_log`       | Per-sync run stats (added/updated/skipped/errors) |
-| `calibre_book_mappings`  | Links `(library_id, calibre_book_id)` to `book_id`|
+| Table                   | Purpose                                            |
+| ----------------------- | -------------------------------------------------- |
+| `calibre_libraries`     | Registered Calibre library paths and sync state    |
+| `calibre_sync_log`      | Per-sync run stats (added/updated/skipped/errors)  |
+| `calibre_book_mappings` | Links `(library_id, calibre_book_id)` to `book_id` |
 
 All tables use `STRICT` mode. Timestamps are `INTEGER` (Unix milliseconds).
 
@@ -163,14 +188,14 @@ All tables use `STRICT` mode. Timestamps are `INTEGER` (Unix milliseconds).
 
 All routes are under `/api/calibre/libraries`:
 
-| Method | Path                              | Handler         |
-| ------ | --------------------------------- | --------------- |
-| GET    | `/api/calibre/libraries`          | ListLibraries   |
-| POST   | `/api/calibre/libraries`          | CreateLibrary   |
-| GET    | `/api/calibre/libraries/:id`      | GetLibrary      |
-| PUT    | `/api/calibre/libraries/:id`      | UpdateLibrary   |
-| DELETE | `/api/calibre/libraries/:id`      | DeleteLibrary   |
-| POST   | `/api/calibre/libraries/:id/sync` | TriggerSync     |
+| Method | Path                                      | Handler        |
+| ------ | ----------------------------------------- | -------------- |
+| GET    | `/api/calibre/libraries`                  | ListLibraries  |
+| POST   | `/api/calibre/libraries`                  | CreateLibrary  |
+| GET    | `/api/calibre/libraries/:id`              | GetLibrary     |
+| PUT    | `/api/calibre/libraries/:id`              | UpdateLibrary  |
+| DELETE | `/api/calibre/libraries/:id`              | DeleteLibrary  |
+| POST   | `/api/calibre/libraries/:id/sync`         | TriggerSync    |
 | GET    | `/api/calibre/libraries/:id/sync/history` | GetSyncHistory |
 
 `CreateLibrary` validates that the path exists, is a directory, and contains `metadata.db`.
@@ -179,13 +204,13 @@ All routes are under `/api/calibre/libraries`:
 
 ## Common Pitfalls
 
-| Pitfall                             | Why                                              |
-| ----------------------------------- | ------------------------------------------------ |
-| Writing to `metadata.db` directly   | Corrupts Calibre's internal state                |
-| Forgetting `sql.Null*` types        | Calibre columns are heavily nullable             |
-| Hardcoding timestamp formats        | Calibre produces multiple ISO variants           |
-| Not checking `calibre_book_mappings`| Leads to duplicate imports on re-sync            |
-| Skipping `validateLibraryPath`      | Path must exist, be a directory, have metadata.db|
+| Pitfall                              | Why                                               |
+| ------------------------------------ | ------------------------------------------------- |
+| Writing to `metadata.db` directly    | Corrupts Calibre's internal state                 |
+| Forgetting `sql.Null*` types         | Calibre columns are heavily nullable              |
+| Hardcoding timestamp formats         | Calibre produces multiple ISO variants            |
+| Not checking `calibre_book_mappings` | Leads to duplicate imports on re-sync             |
+| Skipping `validateLibraryPath`       | Path must exist, be a directory, have metadata.db |
 
 ---
 
@@ -195,3 +220,7 @@ All routes are under `/api/calibre/libraries`:
 - [go-error-handling](./go-error-handling.md) -- wrapping errors from Calibre operations
 - [go-concurrency](./go-concurrency.md) -- sync mutex patterns used in CalibreSyncService
 - [go-testing-patterns](./go-testing-patterns.md) -- testing Calibre reader with temp databases
+- [media-source-coverage](./media-source-coverage.md) -- Calibre-synced books must surface via the sources registry, badges, filters, and Dashboard stats; this skill pins that invariant
+- [source-connector-contract](./source-connector-contract.md) -- invariant 9a:
+  the Calibre sync path writes editions exclusively via
+  `EditionsRepository.UpsertByBookSourceFormat` (migration 021 dedup contract)

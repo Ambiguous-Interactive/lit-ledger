@@ -246,6 +246,7 @@ print_clickable_url() {
   printf '\e]8;;%s\e\\%s\e]8;;\e\\\n' "$url" "$url"
 }
 
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly via trap in main.
 cleanup() {
   local pid
   for pid in "${CHILD_PIDS[@]}"; do

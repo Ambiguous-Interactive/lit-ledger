@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
 )
 
 // newTestDB creates a fresh SQLite database with all migrations applied for testing.
@@ -787,5 +790,1144 @@ func TestImportHistoryTracking(t *testing.T) {
 	_, total, _ = svc.ListImportHistory(ctx, 10, 0)
 	if total != 0 {
 		t.Errorf("import history total after delete = %d, want 0", total)
+	}
+}
+
+// TestImport_StampsCorrectSource verifies that books ingested through each
+// import surface carry the expected `source` value — the invariant the
+// Library filter, Dashboard counts, and BookCard badge depend on.
+func TestImport_StampsCorrectSource(t *testing.T) {
+	t.Parallel()
+
+	t.Run("csv stamps source=csv", func(t *testing.T) {
+		t.Parallel()
+		svc, database := newTestImportService(t)
+		ctx := context.Background()
+
+		csvData := "Title,Author\nBook A,Author A\n"
+		mapping := map[string]string{"Title": "title", "Author": "author"}
+		if _, err := svc.ImportCSV(ctx, "a.csv", strings.NewReader(csvData), mapping); err != nil {
+			t.Fatalf("ImportCSV: %v", err)
+		}
+
+		assertSingleBookSource(t, database, "csv")
+	})
+
+	t.Run("librarything stamps source=librarything", func(t *testing.T) {
+		t.Parallel()
+		svc, database := newTestImportService(t)
+		ctx := context.Background()
+
+		// Two rows so we can assert CountBySource reflects exactly how many
+		// books the importer processed (protects the Dashboard stat strip).
+		tsv := "Title\tAuthor\tSummary\nBook B\tAuthor B\tSummary B\nBook C\tAuthor C\tSummary C\n"
+		record, err := svc.ImportLibraryThingTSV(ctx, "lt.tsv", strings.NewReader(tsv))
+		if err != nil {
+			t.Fatalf("ImportLibraryThingTSV: %v", err)
+		}
+		if record.RecordCount != 2 {
+			t.Fatalf("record.RecordCount = %d, want 2", record.RecordCount)
+		}
+
+		bookRepo := db.NewBookRepository(database)
+		books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(books) != 2 {
+			t.Fatalf("len(books) = %d, want 2", len(books))
+		}
+		for _, b := range books {
+			if b.Source != "librarything" {
+				t.Errorf("book %q Source = %q, want %q", b.Title, b.Source, "librarything")
+			}
+		}
+
+		counts, err := bookRepo.CountBySource(ctx)
+		if err != nil {
+			t.Fatalf("CountBySource: %v", err)
+		}
+		if got := counts["librarything"]; got != record.RecordCount {
+			t.Errorf("counts[librarything] = %d, want %d", got, record.RecordCount)
+		}
+		// Negative assertion: nothing should have leaked into 'manual'.
+		if got := counts["manual"]; got != 0 {
+			t.Errorf("counts[manual] = %d, want 0", got)
+		}
+	})
+
+	t.Run("json stamps source=json", func(t *testing.T) {
+		t.Parallel()
+		svc, database := newTestImportService(t)
+		ctx := context.Background()
+
+		payload := exportData{
+			Books: []exportBook{{Book: models.Book{Title: "Book C"}}},
+		}
+		buf, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, err := svc.ImportJSON(ctx, "c.json", bytes.NewReader(buf)); err != nil {
+			t.Fatalf("ImportJSON: %v", err)
+		}
+
+		assertSingleBookSource(t, database, "json")
+	})
+}
+
+// TestImport_StampsCorrectMediaType asserts PR-3's ingest-time media_type
+// derivation lands the right value on each persisted book. CSV/JSON
+// paths fall through to MediaTypeUnknown (no format and no physical
+// source); LibraryThing stamps MediaTypePhysical per the DeriveMediaType
+// physical-source table.
+func TestImport_StampsCorrectMediaType(t *testing.T) {
+	t.Parallel()
+
+	t.Run("librarything TSV stamps physical", func(t *testing.T) {
+		t.Parallel()
+		svc, database := newTestImportService(t)
+		ctx := context.Background()
+
+		tsv := "Title\tAuthor\tSummary\nBook A\tAuthor A\tSummary A\n"
+		if _, err := svc.ImportLibraryThingTSV(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+			t.Fatalf("ImportLibraryThingTSV: %v", err)
+		}
+		bookRepo := db.NewBookRepository(database)
+		books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(books) != 1 {
+			t.Fatalf("len(books) = %d, want 1", len(books))
+		}
+		if got := books[0].MediaType; got != "physical" {
+			t.Errorf("MediaType = %q, want %q", got, "physical")
+		}
+	})
+
+	t.Run("csv import defaults to unknown", func(t *testing.T) {
+		t.Parallel()
+		svc, database := newTestImportService(t)
+		ctx := context.Background()
+
+		csvData := "Title,Author\nBook A,Author A\n"
+		mapping := map[string]string{"Title": "title", "Author": "author"}
+		if _, err := svc.ImportCSV(ctx, "a.csv", strings.NewReader(csvData), mapping); err != nil {
+			t.Fatalf("ImportCSV: %v", err)
+		}
+		bookRepo := db.NewBookRepository(database)
+		books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		if len(books) != 1 {
+			t.Fatalf("len(books) = %d, want 1", len(books))
+		}
+		if got := books[0].MediaType; got != "unknown" {
+			t.Errorf("MediaType = %q, want %q", got, "unknown")
+		}
+	})
+}
+
+// assertSingleBookSource requires exactly one book row and asserts its source.
+func assertSingleBookSource(t *testing.T, database *db.DB, wantSource string) {
+	t.Helper()
+	bookRepo := db.NewBookRepository(database)
+	books, _, err := bookRepo.List(context.Background(), 10, 0, db.BookFilter{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(books) != 1 {
+		t.Fatalf("len(books) = %d, want 1", len(books))
+	}
+	if books[0].Source != wantSource {
+		t.Errorf("book.Source = %q, want %q", books[0].Source, wantSource)
+	}
+}
+
+// TestImportLibraryThing_AuthorFallbackColumns verifies the LT author parser
+// accepts "Author", "Primary author", and "Authors" fallback columns when the
+// structured "Author (First, Last)" / "Author (Last, First)" pair is empty,
+// deduplicates across columns, and links a synthetic "Unknown Author" when no
+// column supplies a name. Every row in this table MUST produce a book with at
+// least one author edge — that invariant protects the Total Authors count and
+// author-based library discovery.
+func TestImportLibraryThing_AuthorFallbackColumns(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		headers     string
+		row         string
+		wantAuthors []string // expected author names, in order
+	}{
+		{
+			name:        "all structured columns empty falls back to Unknown Author",
+			headers:     "Title\tAuthor (First, Last)\tAuthor (Last, First)",
+			row:         "Book A\t\t",
+			wantAuthors: []string{"Unknown Author"},
+		},
+		{
+			name:        "plain Author column populated",
+			headers:     "Title\tAuthor",
+			row:         "Book B\tJane Doe",
+			wantAuthors: []string{"Jane Doe"},
+		},
+		{
+			name:        "Primary author column normalized from Last, First",
+			headers:     "Title\tPrimary author",
+			row:         "Book C\tSmith, John",
+			wantAuthors: []string{"John Smith"},
+		},
+		{
+			name:        "dedupe across columns",
+			headers:     "Title\tAuthor (First, Last)\tAuthor\tPrimary author",
+			row:         "Book D\tJane Doe\tJane Doe\tDoe, Jane",
+			wantAuthors: []string{"Jane Doe"},
+		},
+		{
+			name:        "plural Authors split on semicolon",
+			headers:     "Title\tAuthors",
+			row:         "Book E\tJane Doe;John Smith;Alice Roe",
+			wantAuthors: []string{"Jane Doe", "John Smith", "Alice Roe"},
+		},
+		{
+			name:        "plural Authors trimmed whitespace",
+			headers:     "Title\tAuthors",
+			row:         "Book F\tJane Doe ; John Smith ",
+			wantAuthors: []string{"Jane Doe", "John Smith"},
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, database := newTestImportService(t)
+			ctx := context.Background()
+
+			tsv := tc.headers + "\n" + tc.row + "\n"
+			if _, err := svc.ImportLibraryThingTSV(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+				t.Fatalf("ImportLibraryThingTSV: %v", err)
+			}
+
+			bookRepo := db.NewBookRepository(database)
+			books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(books) != 1 {
+				t.Fatalf("len(books) = %d, want 1", len(books))
+			}
+
+			authorLinks, err := bookRepo.GetBookAuthors(ctx, books[0].ID)
+			if err != nil {
+				t.Fatalf("GetBookAuthors: %v", err)
+			}
+			// Positive assertion: every book must have at least one author.
+			if len(authorLinks) == 0 {
+				t.Fatalf("book %q has zero author links; synthetic 'Unknown Author' fallback should have fired", books[0].Title)
+			}
+			if len(authorLinks) != len(tc.wantAuthors) {
+				t.Fatalf("len(authorLinks) = %d, want %d", len(authorLinks), len(tc.wantAuthors))
+			}
+
+			authorRepo := db.NewAuthorRepository(database)
+			gotNames := make([]string, 0, len(authorLinks))
+			for _, link := range authorLinks {
+				a, err := authorRepo.GetByID(ctx, link.AuthorID)
+				if err != nil {
+					t.Fatalf("GetByID(%d): %v", link.AuthorID, err)
+				}
+				gotNames = append(gotNames, a.Name)
+			}
+
+			// Order-independent comparison (author link order depends on
+			// role/author_id, not input order). Use a multiset match.
+			wantCounts := make(map[string]int, len(tc.wantAuthors))
+			for _, n := range tc.wantAuthors {
+				wantCounts[n]++
+			}
+			gotCounts := make(map[string]int, len(gotNames))
+			for _, n := range gotNames {
+				gotCounts[n]++
+			}
+			for n, c := range wantCounts {
+				if gotCounts[n] != c {
+					t.Errorf("author %q count = %d, want %d (got %v)", n, gotCounts[n], c, gotNames)
+				}
+			}
+			// Negative assertion: no extra authors we did not expect.
+			for n := range gotCounts {
+				if _, ok := wantCounts[n]; !ok {
+					t.Errorf("unexpected author %q in linked set %v", n, gotNames)
+				}
+			}
+		})
+	}
+}
+
+// TestCollectLibraryThingAuthorNames_Unit exercises the column parser in
+// isolation so we can cover edge cases without spinning up a DB per row.
+func TestCollectLibraryThingAuthorNames_Unit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		fields map[string]string
+		want   []string
+	}{
+		{
+			name:   "empty input returns nil",
+			fields: map[string]string{},
+			want:   nil,
+		},
+		{
+			name: "dedupes First Last vs Last, First vs Author",
+			fields: map[string]string{
+				"Author (First, Last)": "Jane Doe",
+				"Author":               "Jane Doe",
+				"Primary author":       "Doe, Jane",
+			},
+			want: []string{"Jane Doe"},
+		},
+		{
+			name: "structured column preferred over plain",
+			fields: map[string]string{
+				"Author (First, Last)": "Jane Doe",
+				"Author":               "J. Doe",
+			},
+			want: []string{"Jane Doe", "J. Doe"},
+		},
+		{
+			name: "Authors plural split on semicolon with trim",
+			fields: map[string]string{
+				"Authors": " Jane Doe ; John Smith ;Alice Roe",
+			},
+			want: []string{"Jane Doe", "John Smith", "Alice Roe"},
+		},
+		{
+			name: "Authors plural Last-First single entry is not split on comma",
+			fields: map[string]string{
+				"Authors": "Smith, John",
+			},
+			want: []string{"John Smith"},
+		},
+		{
+			name: "Authors plural single First-Last name",
+			fields: map[string]string{
+				"Authors": "Jane Doe",
+			},
+			want: []string{"Jane Doe"},
+		},
+		{
+			name: "Authors plural semicolon separated First-Last pair",
+			fields: map[string]string{
+				"Authors": "Jane Doe;John Smith",
+			},
+			want: []string{"Jane Doe", "John Smith"},
+		},
+		{
+			name: "Authors plural semicolon separated Last-First pair each normalized",
+			fields: map[string]string{
+				"Authors": "Smith, John; Doe, Jane",
+			},
+			want: []string{"John Smith", "Jane Doe"},
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			getField := func(k string) string {
+				return strings.TrimSpace(tc.fields[k])
+			}
+			got := collectLibraryThingAuthorNames(getField)
+			if len(got) != len(tc.want) {
+				t.Fatalf("len(got) = %d (%v), want %d (%v)", len(got), got, len(tc.want), tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Errorf("got[%d] = %q, want %q (full got=%v)", i, got[i], tc.want[i], got)
+				}
+			}
+		})
+	}
+}
+
+// --- B4 dedupe regression tests -----------------------------------------
+
+// countBooks is a small helper around BookRepository.List used by the
+// dedupe tests so each assertion reads naturally.
+func countBooks(t *testing.T, database *db.DB) int {
+	t.Helper()
+	_, total, err := db.NewBookRepository(database).List(context.Background(), 100, 0, db.BookFilter{})
+	if err != nil {
+		t.Fatalf("List books: %v", err)
+	}
+	return total
+}
+
+// TestImportLibraryThing_DedupesByISBN locks in B4: re-importing a TSV
+// whose rows carry an ISBN MUST NOT duplicate books.
+func TestImportLibraryThing_DedupesByISBN(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	tsv := "Book Id\tTitle\tAuthor\tISBNs\n" +
+		"1\tThe Great Gatsby\tF. Scott Fitzgerald\t[9780743273565]\n"
+
+	res1, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv))
+	if err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	if res1.History.RecordCount != 1 || res1.Skipped != 0 {
+		t.Fatalf("first import counts: recordCount=%d skipped=%d, want 1/0", res1.History.RecordCount, res1.Skipped)
+	}
+	if n := countBooks(t, database); n != 1 {
+		t.Fatalf("after first import, books = %d, want 1", n)
+	}
+
+	res2, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv))
+	if err != nil {
+		t.Fatalf("second import: %v", err)
+	}
+	if res2.History.RecordCount != 0 || res2.Skipped != 1 {
+		t.Errorf("second import counts: recordCount=%d skipped=%d, want 0/1", res2.History.RecordCount, res2.Skipped)
+	}
+	if n := countBooks(t, database); n != 1 {
+		t.Errorf("after second import, books = %d, want 1 (duplicate created!)", n)
+	}
+}
+
+// TestImportLibraryThing_DedupesByTitleAndAuthor covers the fallback
+// path for B4 when the row has no ISBN: normalized title + primary
+// author name must match.
+func TestImportLibraryThing_DedupesByTitleAndAuthor(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	tsv := "Book Id\tTitle\tAuthor\n" +
+		"1\tSome Title\tJane Doe\n"
+
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	if n := countBooks(t, database); n != 1 {
+		t.Fatalf("after first import, books = %d, want 1", n)
+	}
+
+	// Re-import: different whitespace / case must still collapse.
+	reTsv := "Book Id\tTitle\tAuthor\n" +
+		"1\tsome  title\tJANE DOE\n"
+	res, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(reTsv))
+	if err != nil {
+		t.Fatalf("re-import: %v", err)
+	}
+	if res.Skipped != 1 {
+		t.Errorf("Skipped = %d, want 1", res.Skipped)
+	}
+	if n := countBooks(t, database); n != 1 {
+		t.Errorf("after re-import, books = %d, want 1", n)
+	}
+}
+
+// TestImportLibraryThing_DedupesNewBookAdded re-imports with one new
+// row and asserts the count goes up by exactly 1.
+func TestImportLibraryThing_DedupesNewBookAdded(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	tsv1 := "Book Id\tTitle\tAuthor\tISBNs\n" +
+		"1\tA\tAuthor One\t[9780000000001]\n" +
+		"2\tB\tAuthor Two\t[9780000000002]\n"
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt1.tsv", strings.NewReader(tsv1)); err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	if n := countBooks(t, database); n != 2 {
+		t.Fatalf("after first import, books = %d, want 2", n)
+	}
+
+	// Re-import with one novel row added at the end.
+	tsv2 := "Book Id\tTitle\tAuthor\tISBNs\n" +
+		"1\tA\tAuthor One\t[9780000000001]\n" +
+		"2\tB\tAuthor Two\t[9780000000002]\n" +
+		"3\tC\tAuthor Three\t[9780000000003]\n"
+	res, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt2.tsv", strings.NewReader(tsv2))
+	if err != nil {
+		t.Fatalf("second import: %v", err)
+	}
+	if res.History.RecordCount != 1 || res.Skipped != 2 {
+		t.Errorf("second import counts: recordCount=%d skipped=%d, want 1/2", res.History.RecordCount, res.Skipped)
+	}
+	if n := countBooks(t, database); n != 3 {
+		t.Errorf("after second import, books = %d, want 3", n)
+	}
+}
+
+// TestImportLibraryThing_DedupesISBNFormattingVariants verifies
+// normalization collapses "978-0-306-40615-7" and "9780306406157" to
+// the same book (B4's fourth case).
+func TestImportLibraryThing_DedupesISBNFormattingVariants(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	tsv := "Book Id\tTitle\tAuthor\tISBNs\n" +
+		"1\tIntro to Abstract Algebra\tSomeone\t[978-0-306-40615-7]\n" +
+		"2\tIntro to Abstract Algebra (dup)\tSomeone Else\t[9780306406157]\n"
+
+	res, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv))
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if res.History.RecordCount != 1 || res.Skipped != 1 {
+		t.Errorf("counts: recordCount=%d skipped=%d, want 1/1", res.History.RecordCount, res.Skipped)
+	}
+	if n := countBooks(t, database); n != 1 {
+		t.Errorf("books = %d, want 1 (ISBN formatting variants must collapse)", n)
+	}
+}
+
+// TestLibraryThingTagParser_RejectsNumericWorkIds is the focused unit test
+// for the tag-leak fix in Wave-3 Slice-C. LibraryThing's "BCID" / "Work ID"
+// columns are 6+ digit integers that previously leaked into the tag list
+// on some export profiles (symptom: a `1586826` tag appearing on an
+// imported book). The collector must:
+//
+//   - consume ONLY the Tags / Private Tags columns;
+//   - drop any 6+-digit numeric-only token even if one somehow appears in
+//     Tags (belt-and-braces for future export schema drift);
+//   - keep short numeric tokens like "1984" (a legitimate year tag);
+//   - drop empty / whitespace-only entries.
+func TestLibraryThingTagParser_RejectsNumericWorkIds(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		fields map[string]string
+		want   []string
+	}{
+		{
+			name: "BCID / Work ID columns never feed tags",
+			fields: map[string]string{
+				"Tags":    "fiction, classic",
+				"BCID":    "1586826",
+				"Work ID": "1586826",
+			},
+			want: []string{"fiction", "classic"},
+		},
+		{
+			name: "numeric 6+ digit tag dropped even from Tags column",
+			fields: map[string]string{
+				"Tags": "fiction, 1586826, classic",
+			},
+			want: []string{"fiction", "classic"},
+		},
+		{
+			name: "short numeric tag like year is preserved",
+			fields: map[string]string{
+				"Tags": "1984, classic",
+			},
+			want: []string{"1984", "classic"},
+		},
+		{
+			name: "empty / whitespace-only tags dropped",
+			fields: map[string]string{
+				"Tags": "fiction, , , classic,  ",
+			},
+			want: []string{"fiction", "classic"},
+		},
+		{
+			name: "private tags merged and deduped",
+			fields: map[string]string{
+				"Tags":         "fiction, classic",
+				"Private Tags": "classic, personal-favorite",
+			},
+			want: []string{"fiction", "classic", "personal-favorite"},
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			getField := func(name string) string { return tc.fields[name] }
+			got := collectLibraryThingTagNames(getField)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+			for i, w := range tc.want {
+				if got[i] != w {
+					t.Errorf("index %d: got %q, want %q (full got=%v)", i, got[i], w, got)
+				}
+			}
+		})
+	}
+}
+
+// TestLibraryThingTSVFieldCoverage is the golden-file-style test for Wave-3
+// Slice-C. It imports a representative TSV fixture (one row, every field
+// populated) and asserts every persisted field on the resulting book and
+// its relationships. The fixture intentionally contains:
+//
+//   - a 6+-digit BCID / Work ID (to exercise the numeric-tag-rejection
+//     guard — the imported tag list must NOT contain `1586826`);
+//   - a "Dimensions" cell with "6.9 x 4.1 x 0.5 inches" (to exercise the
+//     wrong-field-routing fix — the imported Description must NOT equal
+//     the dimensions string);
+//   - "Summary" / "Review" as separate cells so the short-blurb vs
+//     long-description routing can be asserted independently.
+//
+// Each assertion is a sub-test so failures point directly at the broken
+// field rather than dumping a single giant struct diff.
+func TestLibraryThingTSVFieldCoverage(t *testing.T) {
+	t.Parallel()
+
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	fixturePath := filepath.Join("testdata", "librarything_sample.tsv")
+	fixture, err := readFixture(fixturePath)
+	if err != nil {
+		t.Fatalf("reading fixture %s: %v", fixturePath, err)
+	}
+
+	rec, err := svc.ImportLibraryThingTSV(ctx, filepath.Base(fixturePath), bytes.NewReader(fixture))
+	if err != nil {
+		t.Fatalf("ImportLibraryThingTSV: %v", err)
+	}
+	if rec.RecordCount != 1 {
+		t.Fatalf("RecordCount = %d, want 1", rec.RecordCount)
+	}
+
+	bookRepo := db.NewBookRepository(database)
+	books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+	if err != nil {
+		t.Fatalf("bookRepo.List: %v", err)
+	}
+	if len(books) != 1 {
+		t.Fatalf("got %d books, want 1", len(books))
+	}
+	book := books[0]
+
+	t.Run("Title", func(t *testing.T) {
+		if book.Title != "The Magician's Nephew" {
+			t.Errorf("Title = %q, want %q", book.Title, "The Magician's Nephew")
+		}
+	})
+	t.Run("Summary routed from LT Summary column", func(t *testing.T) {
+		if book.Summary != "A short editorial blurb for the book." {
+			t.Errorf("Summary = %q, want short blurb", book.Summary)
+		}
+	})
+	t.Run("Description routed from LT Review column", func(t *testing.T) {
+		if !strings.Contains(book.Description, "long-form user review") {
+			t.Errorf("Description = %q, want long-form review text", book.Description)
+		}
+	})
+	t.Run("Description does NOT equal Dimensions (wrong-field-bug regression)", func(t *testing.T) {
+		if book.Description == "6.9 x 4.1 x 0.5 inches" {
+			t.Errorf("Description equals Dimensions column; wrong-field-bug regressed")
+		}
+		if strings.Contains(book.Description, "6.9 x 4.1 x 0.5 inches") {
+			t.Errorf("Description contains Dimensions content; wrong-field-bug regressed: %q", book.Description)
+		}
+	})
+	t.Run("Language", func(t *testing.T) {
+		if book.Language != "eng" {
+			t.Errorf("Language = %q, want %q", book.Language, "eng")
+		}
+	})
+	t.Run("PublicationDate parsed", func(t *testing.T) {
+		if book.PublicationDate != "1955-05-02" {
+			t.Errorf("PublicationDate = %q, want %q", book.PublicationDate, "1955-05-02")
+		}
+	})
+	t.Run("CoverImageURL", func(t *testing.T) {
+		if book.CoverImageURL != "https://example.com/covers/nephew.jpg" {
+			t.Errorf("CoverImageURL = %q, want https://example.com/covers/nephew.jpg", book.CoverImageURL)
+		}
+	})
+	t.Run("PageCount", func(t *testing.T) {
+		if book.PageCount != 221 {
+			t.Errorf("PageCount = %d, want 221", book.PageCount)
+		}
+	})
+	t.Run("Rating", func(t *testing.T) {
+		if book.Rating == nil || *book.Rating != 4.5 {
+			var got any = book.Rating
+			if book.Rating != nil {
+				got = *book.Rating
+			}
+			t.Errorf("Rating = %v, want 4.5", got)
+		}
+	})
+	t.Run("Publisher FK populated", func(t *testing.T) {
+		if book.PublisherID == nil {
+			t.Fatal("PublisherID is nil, want populated")
+		}
+		pub, err := bookRepo.GetPublisherByID(ctx, *book.PublisherID)
+		if err != nil {
+			t.Fatalf("GetPublisherByID: %v", err)
+		}
+		if pub.Name != "HarperCollins" {
+			t.Errorf("publisher name = %q, want HarperCollins", pub.Name)
+		}
+	})
+	t.Run("Series FK populated with position", func(t *testing.T) {
+		if book.SeriesID == nil {
+			t.Fatal("SeriesID is nil, want populated")
+		}
+		s, err := bookRepo.GetSeriesByID(ctx, *book.SeriesID)
+		if err != nil {
+			t.Fatalf("GetSeriesByID: %v", err)
+		}
+		if s.Name != "Chronicles of Narnia" {
+			t.Errorf("series name = %q, want %q", s.Name, "Chronicles of Narnia")
+		}
+		if book.SeriesPosition == nil || *book.SeriesPosition != 6.0 {
+			var got any = book.SeriesPosition
+			if book.SeriesPosition != nil {
+				got = *book.SeriesPosition
+			}
+			t.Errorf("SeriesPosition = %v, want 6.0", got)
+		}
+	})
+	t.Run("Authors linked with role=author", func(t *testing.T) {
+		bas, err := bookRepo.GetBookAuthors(ctx, book.ID)
+		if err != nil {
+			t.Fatalf("GetBookAuthors: %v", err)
+		}
+		if len(bas) != 1 {
+			t.Fatalf("got %d author links, want 1", len(bas))
+		}
+		if bas[0].Role != "author" {
+			t.Errorf("role = %q, want %q", bas[0].Role, "author")
+		}
+		authorRepo := db.NewAuthorRepository(database)
+		a, err := authorRepo.GetByID(ctx, bas[0].AuthorID)
+		if err != nil {
+			t.Fatalf("authorRepo.GetByID: %v", err)
+		}
+		if a.Name != "C. S. Lewis" {
+			t.Errorf("author name = %q, want %q", a.Name, "C. S. Lewis")
+		}
+	})
+	t.Run("ISBN persisted", func(t *testing.T) {
+		metadataRepo := db.NewMetadataRepository(database)
+		idents, err := metadataRepo.GetIdentifiersByBookID(ctx, book.ID)
+		if err != nil {
+			t.Fatalf("GetIdentifiersByBookID: %v", err)
+		}
+		found := false
+		for _, i := range idents {
+			if i.Type == "isbn13" && i.Value == "9780064405058" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("ISBN 9780064405058 missing; got %+v", idents)
+		}
+	})
+	t.Run("Tags do NOT contain 1586826 (tag-leak-bug regression)", func(t *testing.T) {
+		tagIDs, err := bookRepo.GetBookTags(ctx, book.ID)
+		if err != nil {
+			t.Fatalf("GetBookTags: %v", err)
+		}
+		tagRepo := db.NewTagRepository(database)
+		var gotNames []string
+		for _, id := range tagIDs {
+			tg, err := tagRepo.GetByID(ctx, id)
+			if err != nil {
+				t.Fatalf("tagRepo.GetByID(%d): %v", id, err)
+			}
+			gotNames = append(gotNames, tg.Name)
+			if tg.Name == "1586826" {
+				t.Errorf("tag %q leaked from BCID/Work ID column", tg.Name)
+			}
+		}
+		// Also sanity-check the legitimate tags landed (fantasy, classic, personal-favorite)
+		wantTags := map[string]bool{"fantasy": false, "classic": false, "personal-favorite": false}
+		for _, n := range gotNames {
+			if _, ok := wantTags[n]; ok {
+				wantTags[n] = true
+			}
+		}
+		for n, saw := range wantTags {
+			if !saw {
+				t.Errorf("expected tag %q missing; got %v", n, gotNames)
+			}
+		}
+	})
+}
+
+// readFixture reads a file under internal/services/testdata with the
+// supplied relative path. Small wrapper around os.ReadFile so the fixture
+// path lives next to the assertions, not inline.
+func readFixture(path string) ([]byte, error) {
+	return os.ReadFile(path)
+}
+
+// TestParseLibraryThingRating locks in the Wave-3 hardening of the rating
+// parser: strconv.ParseFloat happily accepts "NaN" / "+Inf" / "-Inf" /
+// "+3" / "3e0" / "3." / ".5", none of which should be persisted as a
+// rating. The guard tightens the accepted format to bare decimals and
+// explicitly filters non-finite values.
+func TestParseLibraryThingRating(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+		want *float64
+	}{
+		{"empty", "", nil},
+		{"whitespace only", "   ", nil},
+		{"NaN literal is rejected", "NaN", nil},
+		{"+Inf literal is rejected", "+Inf", nil},
+		{"-Inf literal is rejected", "-Inf", nil},
+		{"leading plus sign is rejected", "+3", nil},
+		{"scientific notation is rejected", "3e0", nil},
+		{"trailing dot is rejected", "3.", nil},
+		{"leading dot is rejected", ".5", nil},
+		{"non-numeric is rejected", "abc", nil},
+		{"negative is out of range", "-1", nil},
+		{"above five is out of range", "6", nil},
+		{"zero is accepted", "0", float64Ptr(0)},
+		{"decimal rating is accepted", "4.5", float64Ptr(4.5)},
+		{"integer rating is accepted", "4", float64Ptr(4)},
+		{"upper bound accepted", "5", float64Ptr(5)},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := parseLibraryThingRating(tc.in)
+			switch {
+			case tc.want == nil && got == nil:
+				// pass
+			case tc.want == nil && got != nil:
+				t.Fatalf("parseLibraryThingRating(%q) = %v, want nil", tc.in, *got)
+			case tc.want != nil && got == nil:
+				t.Fatalf("parseLibraryThingRating(%q) = nil, want %v", tc.in, *tc.want)
+			case *tc.want != *got:
+				t.Fatalf("parseLibraryThingRating(%q) = %v, want %v", tc.in, *got, *tc.want)
+			}
+		})
+	}
+}
+
+// TestParseLibraryThingSeries exercises every Series-cell shape the Wave-3
+// importer now supports: paren-wrapped with #, paren-wrapped bare,
+// comma-separated, bare-hash, "Book N" / "Volume N" / "Vol. N" labels
+// (case-insensitive), and the no-position bare-name fallback.
+func TestParseLibraryThingSeries(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		in      string
+		wantNm  string
+		wantPos *float64
+	}{
+		{"paren with hash", "Foundation (#2)", "Foundation", float64Ptr(2)},
+		{"paren bare number", "Foundation (2)", "Foundation", float64Ptr(2)},
+		{"bare hash", "Foundation #2", "Foundation", float64Ptr(2)},
+		{"comma separator", "Foundation, 2", "Foundation", float64Ptr(2)},
+		{"Book label", "Foundation Book 2", "Foundation", float64Ptr(2)},
+		{"Volume label", "Foundation Volume 2", "Foundation", float64Ptr(2)},
+		{"Vol. label", "Foundation Vol. 2", "Foundation", float64Ptr(2)},
+		{"Vol label no period", "Foundation Vol 2", "Foundation", float64Ptr(2)},
+		{"no position", "Foundation", "Foundation", nil},
+		{"chronicles paren-hash", "Chronicles of Narnia (#6)", "Chronicles of Narnia", float64Ptr(6)},
+		{"decimal position", "Foundation #1.5", "Foundation", float64Ptr(1.5)},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotNm, gotPos := parseLibraryThingSeries(tc.in)
+			if gotNm != tc.wantNm {
+				t.Errorf("name = %q, want %q", gotNm, tc.wantNm)
+			}
+			switch {
+			case tc.wantPos == nil && gotPos == nil:
+				// pass
+			case tc.wantPos == nil && gotPos != nil:
+				t.Errorf("position = %v, want nil", *gotPos)
+			case tc.wantPos != nil && gotPos == nil:
+				t.Errorf("position = nil, want %v", *tc.wantPos)
+			case *tc.wantPos != *gotPos:
+				t.Errorf("position = %v, want %v", *gotPos, *tc.wantPos)
+			}
+		})
+	}
+}
+
+// TestParseLibraryThingISBNs covers the n2 dedupe fix: the same ISBN
+// expressed with and without dashes must collapse to one value.
+func TestParseLibraryThingISBNs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dedupes equivalent ISBNs across dash/no-dash", func(t *testing.T) {
+		t.Parallel()
+		got := parseLibraryThingISBNs("[9780134190440, 978-0-13-419044-0]")
+		if len(got) != 1 {
+			t.Fatalf("got %d ISBNs, want 1 (after dedupe): %v", len(got), got)
+		}
+		if got[0] != "9780134190440" {
+			t.Errorf("got %q, want %q", got[0], "9780134190440")
+		}
+	})
+
+	t.Run("preserves distinct ISBNs", func(t *testing.T) {
+		t.Parallel()
+		got := parseLibraryThingISBNs("[9780306406157, 0451524934]")
+		if len(got) != 2 {
+			t.Fatalf("got %d ISBNs, want 2: %v", len(got), got)
+		}
+	})
+
+	t.Run("drops invalid lengths", func(t *testing.T) {
+		t.Parallel()
+		got := parseLibraryThingISBNs("123, 9780306406157")
+		if len(got) != 1 || got[0] != "9780306406157" {
+			t.Errorf("got %v, want [9780306406157]", got)
+		}
+	})
+
+	t.Run("empty field", func(t *testing.T) {
+		t.Parallel()
+		if got := parseLibraryThingISBNs(""); got != nil {
+			t.Errorf("got %v, want nil", got)
+		}
+	})
+}
+
+// float64Ptr returns &v; test-scoped helper so the cases tables stay
+// readable.
+func float64Ptr(v float64) *float64 { return &v }
+
+// TestLibraryThingTSVFieldCoverage_IgnoresPublisherNameInPublicationColumn
+// is the M2 regression test: a LibraryThing row whose "Publication" cell
+// holds a publisher name (the common real-world case) and whose
+// "Publication date" / "Date" columns are empty MUST land with
+// PublicationDate empty — not with "HarperCollins" persisted as a date.
+func TestLibraryThingTSVFieldCoverage_IgnoresPublisherNameInPublicationColumn(t *testing.T) {
+	t.Parallel()
+
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	// Build a fixture in-memory so the main golden fixture (which does have
+	// a parseable "Publication date") stays untouched. Only the columns
+	// required by the importer are populated; the rest are blank.
+	tsv := strings.Join([]string{
+		// Header row.
+		strings.Join([]string{
+			"Title", "Author", "ISBNs", "Publication", "Publication date", "Date",
+		}, "\t"),
+		// Data row: Publication holds publisher name; date columns empty.
+		strings.Join([]string{
+			"Book Without A Date",
+			"Some Author",
+			"[9780306406157]",
+			"HarperCollins",
+			"",
+			"",
+		}, "\t"),
+	}, "\n") + "\n"
+
+	rec, err := svc.ImportLibraryThingTSV(ctx, "no-date.tsv", bytes.NewReader([]byte(tsv)))
+	if err != nil {
+		t.Fatalf("ImportLibraryThingTSV: %v", err)
+	}
+	if rec.RecordCount != 1 {
+		t.Fatalf("RecordCount = %d, want 1", rec.RecordCount)
+	}
+
+	bookRepo := db.NewBookRepository(database)
+	books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+	if err != nil {
+		t.Fatalf("bookRepo.List: %v", err)
+	}
+	if len(books) != 1 {
+		t.Fatalf("got %d books, want 1", len(books))
+	}
+	book := books[0]
+	if book.PublicationDate != "" {
+		t.Errorf("PublicationDate = %q, want empty (publisher-name-as-date must not poison the column)", book.PublicationDate)
+	}
+}
+
+// TestImportLibraryThingRSSItems exercises the RSS-based ingest path the
+// LibraryThing SourceConnector invokes on Sync. It seeds three items
+// (one with ISBN, one with title+author only, one duplicate of the first
+// by ISBN after re-run) and asserts the shared dedupe / persist
+// semantics match the TSV surface.
+func TestImportLibraryThingRSSItems(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	items := []ltapi.RSSItem{
+		{Title: "Foundation", Author: "Asimov, Isaac", ISBN: "9780553293357", Description: "Foundation trilogy opener.", PubDate: "2022-01-01"},
+		{Title: "Dune", Author: "Frank Herbert"},
+		{Title: ""}, // malformed — should be recorded as an error
+	}
+	res, err := svc.ImportLibraryThingRSSItems(ctx, items)
+	if err != nil {
+		t.Fatalf("ImportLibraryThingRSSItems: %v", err)
+	}
+	if res.History == nil {
+		t.Fatal("History is nil")
+	}
+	if res.History.RecordCount != 2 {
+		t.Errorf("RecordCount = %d, want 2 (2 valid rows)", res.History.RecordCount)
+	}
+	if n := countBooks(t, database); n != 2 {
+		t.Errorf("books in DB = %d, want 2", n)
+	}
+	if res.History.Errors == "" {
+		t.Error("expected errors JSON for the malformed empty-title item")
+	}
+
+	bookRepo := db.NewBookRepository(database)
+	books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+	if err != nil {
+		t.Fatalf("bookRepo.List: %v", err)
+	}
+	sawFoundation := false
+	for _, b := range books {
+		if b.Source != "librarything" {
+			t.Errorf("book %q source = %q, want librarything", b.Title, b.Source)
+		}
+		if b.Title == "Foundation" {
+			sawFoundation = true
+			if b.PublicationDate == "" {
+				t.Error("Foundation PublicationDate empty; expected parsed 2022-01-01")
+			}
+			if b.Description == "" {
+				t.Error("Foundation description should carry RSS description")
+			}
+		}
+	}
+	if !sawFoundation {
+		t.Error("Foundation not persisted")
+	}
+
+	// Second invocation must skip the ISBN-matched and title+author-matched
+	// rows rather than duplicate them.
+	res2, err := svc.ImportLibraryThingRSSItems(ctx, items)
+	if err != nil {
+		t.Fatalf("second ImportLibraryThingRSSItems: %v", err)
+	}
+	if res2.Skipped != 2 {
+		t.Errorf("second Skipped = %d, want 2", res2.Skipped)
+	}
+	if res2.History.RecordCount != 0 {
+		t.Errorf("second RecordCount = %d, want 0", res2.History.RecordCount)
+	}
+	if n := countBooks(t, database); n != 2 {
+		t.Errorf("books in DB after re-run = %d, want 2 (dedupe failed)", n)
+	}
+}
+
+// TestImportLibraryThingRSSItems_CancelMidBatch locks in the observable
+// invariant that ImportLibraryThingRSSItems does NOT commit every item
+// when the context is cancelled mid-batch. It does so deterministically
+// by wrapping the context in cancelOnNthErr, which self-cancels on the
+// (afterN+1)th Err() call — avoiding the wall-clock flakiness of a
+// sleep-then-cancel goroutine (Windows-CI timer resolution is ~15 ms and
+// goroutine scheduling sometimes let cancel() land after the 50-item
+// batch had already completed).
+//
+// What this test proves, honestly:
+//
+//   - committed > 0: the import loop DID run at least one item before
+//     cancellation landed — so the history-insert path and the loop's
+//     first iteration both executed as expected.
+//   - committed < len(items): cancellation stopped further progress
+//     before every item was committed.
+//
+// What this test does NOT prove: that the per-iteration `ctx.Err()` guard
+// at the top of the loop is the mechanism breaking the loop early. Once
+// the context is cancelled, the modernc SQLite driver also returns
+// context.Canceled from subsequent DB operations, so the loop would
+// terminate via per-item error accumulation even if the guard were
+// deleted. Distinguishing "guard fired" from "driver refused the write"
+// would require production-code hooks (an attempted-vs-committed counter
+// on the service) which we intentionally do not add. This test therefore
+// locks in the observable contract — "a cancelled context does not
+// commit every item" — without over-claiming about the code path.
+func TestImportLibraryThingRSSItems_CancelMidBatch(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestImportService(t)
+
+	// Use a batch large enough that by the time cancellation lands, the
+	// loop still has items remaining. We then observe that NOT every item
+	// was processed AND that at least one item was.
+	items := make([]ltapi.RSSItem, 50)
+	for i := range items {
+		items[i] = ltapi.RSSItem{Title: fmt.Sprintf("Book-%02d", i), Author: "A"}
+	}
+
+	// afterN budget: the history-row Create and each per-item Create drive
+	// multiple ctx.Err() calls through the modernc SQLite driver
+	// (begin/exec/commit all check ctx). Empirically (measured locally),
+	// afterN=40 lands cancellation after ~19-20 items committed out of 50
+	// — comfortably away from both boundaries (committed > 0 and
+	// committed < 50) with only ±1 variance across runs, so neither
+	// assertion flakes.
+	const afterN int64 = 40
+	ctx, cancel := newCancelOnNthErr(context.Background(), afterN)
+	defer cancel()
+
+	res, err := svc.ImportLibraryThingRSSItems(ctx, items)
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ImportLibraryThingRSSItems: unexpected error %v", err)
+	}
+	if res == nil && err == nil {
+		t.Fatal("ImportLibraryThingRSSItems returned (nil, nil); a non-nil result is expected when err is nil")
+	}
+
+	committed := countBooks(t, database)
+	if committed == 0 {
+		t.Fatalf("committed=0/%d, ErrCalls=%d: cancellation landed before any item was persisted; raise afterN",
+			len(items), ctx.ErrCalls())
+	}
+	if committed >= len(items) {
+		t.Fatalf("committed=%d/%d, ErrCalls=%d: cancellation did not stop the loop before every item was persisted",
+			committed, len(items), ctx.ErrCalls())
+	}
+}
+
+// TestImportLibraryThingRSSItems_EmptyInput verifies the no-op path still
+// records an ImportHistory row with count=0 so operators can see the
+// sync fired and returned nothing new.
+func TestImportLibraryThingRSSItems_EmptyInput(t *testing.T) {
+	t.Parallel()
+	svc, _ := newTestImportService(t)
+	res, err := svc.ImportLibraryThingRSSItems(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ImportLibraryThingRSSItems: %v", err)
+	}
+	if res == nil || res.History == nil {
+		t.Fatal("expected non-nil history")
+	}
+	if res.History.RecordCount != 0 {
+		t.Errorf("RecordCount = %d, want 0", res.History.RecordCount)
+	}
+	if res.History.Source != "librarything" {
+		t.Errorf("Source = %q, want librarything", res.History.Source)
 	}
 }

@@ -15,9 +15,13 @@ type Tag struct {
 	Color string `json:"color,omitempty"`
 }
 
-// Series represents a named sequence of related books.
+// Series represents a named sequence of related books. SortName is the
+// canonical sort form (e.g. "Foundation, The" for "The Foundation") added
+// in migration 018 so UpsertSeries can carry a curated ordering key; it is
+// optional on older rows.
 type Series struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
+	SortName    string `json:"sortName,omitempty"`
 	Description string `json:"description,omitempty"`
 }

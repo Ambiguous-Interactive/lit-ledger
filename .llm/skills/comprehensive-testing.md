@@ -181,15 +181,15 @@ Include extreme inputs in every table:
 
 Tests must be deterministic. These patterns prevent flaky tests:
 
-| Anti-Pattern | Fix |
-| --- | --- |
-| `time.Sleep(100ms)` | Use channels, sync.WaitGroup, or polling |
-| `time.Now()` in assertions | Inject a clock interface |
+| Anti-Pattern                | Fix                                          |
+| --------------------------- | -------------------------------------------- |
+| `time.Sleep(100ms)`         | Use channels, sync.WaitGroup, or polling     |
+| `time.Now()` in assertions  | Inject a clock interface                     |
 | Random ordering assumptions | Sort before comparing or use `ElementsMatch` |
-| Shared test database | Use `t.TempDir()` or `:memory:` per test |
-| Port conflicts | Use `net.Listen(":0")` for random port |
-| Env var dependencies | Set and restore in `t.Setenv()` (Go 1.17+) |
-| `os.Exit` in tested code | Restructure to return errors instead |
+| Shared test database        | Use `t.TempDir()` or `:memory:` per test     |
+| Port conflicts              | Use `net.Listen(":0")` for random port       |
+| Env var dependencies        | Set and restore in `t.Setenv()` (Go 1.17+)   |
+| `os.Exit` in tested code    | Restructure to return errors instead         |
 
 ---
 
@@ -201,3 +201,4 @@ See [go-testing-patterns](./go-testing-patterns.md) for the canonical test struc
 - [create-test](./create-test.md)
 - [go-concurrency](./go-concurrency.md)
 - [go-sqlite](./go-sqlite.md)
+- [go-sqlite-operations](./go-sqlite-operations.md)

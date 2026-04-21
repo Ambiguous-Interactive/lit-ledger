@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -260,6 +261,84 @@ func TestImportHistoryRepositoryCRUD(t *testing.T) {
 		}
 		if got.Errors != "" {
 			t.Errorf("got.Errors = %q, want empty", got.Errors)
+		}
+	})
+
+	t.Run("record_count zero persists as explicit zero", func(t *testing.T) {
+		t.Parallel()
+
+		record := &models.ImportHistory{
+			Source:      "csv",
+			Filename:    "empty.csv",
+			RecordCount: 0,
+			ImportedAt:  models.Now(),
+			Status:      "completed",
+		}
+
+		id, err := repo.Create(ctx, record)
+		if err != nil {
+			t.Fatalf("Create() returned unexpected error: %v", err)
+		}
+
+		var raw sql.NullInt64
+		if err := database.Reader().QueryRowContext(ctx,
+			`SELECT record_count FROM import_history WHERE id = ?`,
+			id,
+		).Scan(&raw); err != nil {
+			t.Fatalf("raw record_count query failed: %v", err)
+		}
+		if !raw.Valid {
+			t.Fatal("record_count stored as NULL, want explicit 0")
+		}
+		if raw.Int64 != 0 {
+			t.Errorf("record_count raw value = %d, want 0", raw.Int64)
+		}
+	})
+
+	t.Run("legacy null record_count scans as zero", func(t *testing.T) {
+		t.Parallel()
+
+		result, err := database.Writer().ExecContext(ctx,
+			`INSERT INTO import_history (source, filename, record_count, imported_at, status, errors)
+			 VALUES (?, ?, NULL, ?, ?, ?)`,
+			"csv",
+			"legacy.csv",
+			models.Now(),
+			"completed",
+			"",
+		)
+		if err != nil {
+			t.Fatalf("legacy insert failed: %v", err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			t.Fatalf("LastInsertId failed: %v", err)
+		}
+
+		got, err := repo.GetByID(ctx, id)
+		if err != nil {
+			t.Fatalf("GetByID() returned unexpected error: %v", err)
+		}
+		if got.RecordCount != 0 {
+			t.Errorf("GetByID().RecordCount = %d, want 0 for legacy NULL", got.RecordCount)
+		}
+
+		rows, _, err := repo.List(ctx, 100, 0)
+		if err != nil {
+			t.Fatalf("List() returned unexpected error: %v", err)
+		}
+		seen := false
+		for i := range rows {
+			if rows[i].ID == id {
+				seen = true
+				if rows[i].RecordCount != 0 {
+					t.Errorf("List().RecordCount = %d, want 0 for legacy NULL", rows[i].RecordCount)
+				}
+				break
+			}
+		}
+		if !seen {
+			t.Fatalf("List() missing legacy row id=%d", id)
 		}
 	})
 

@@ -70,12 +70,15 @@ func (r *ConfigRepository) SetMany(ctx context.Context, entries map[string]strin
 	}
 	defer tx.Rollback()
 
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)`)
+	if err != nil {
+		return fmt.Errorf("preparing app_config upsert: %w", err)
+	}
+	defer stmt.Close()
+
 	for _, key := range keys {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)`,
-			key,
-			entries[key],
-		); err != nil {
+		if _, err := stmt.ExecContext(ctx, key, entries[key]); err != nil {
 			return fmt.Errorf("upserting config key %q: %w", key, err)
 		}
 	}

@@ -50,8 +50,12 @@ pre-commit.txt
 pre-push.txt
 pr-description.md
 
+# Defense-in-depth against stray lint-script logs at repo root.
+lint.log
+
 logs_*.zip
 dev.txt
 .tmp/
 .cache/
 ModuleAnalysisCache-*
+.claude/

@@ -21,4 +21,19 @@ npm run preflight:all-early
 echo "Preflight passed. Staging requested paths/args..."
 git add "$@"
 
+# Keep staged changelog state aligned with user-visible staged changes.
+if [[ -x "$REPO_ROOT/scripts/check-changelog.sh" ]]; then
+    if ! bash "$REPO_ROOT/scripts/check-changelog.sh" --staged >/dev/null 2>&1; then
+        if git diff --name-only -- CHANGELOG.md | grep -q '^CHANGELOG\.md$'; then
+            echo "Detected unstaged CHANGELOG.md update; staging it automatically..."
+            git add CHANGELOG.md
+        fi
+
+        if ! bash "$REPO_ROOT/scripts/check-changelog.sh" --staged; then
+            echo "stage:safe aborted: staged files must satisfy changelog gate" >&2
+            exit 1
+        fi
+    fi
+fi
+
 echo "stage:safe completed"

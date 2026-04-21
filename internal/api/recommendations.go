@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/recommendations"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
@@ -27,11 +30,84 @@ func (h *RecommendationHandler) Status(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[models.LLMStatus]{Data: status})
 }
 
-// GetRecommendations returns stored recommendations for a book.
+// ListProviders returns metadata for every registered recommendation
+// provider. Used by the frontend to render the engine switcher (tabs)
+// above the Recommendations list.
+func (h *RecommendationHandler) ListProviders(c echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
+	providers := h.svc.Providers(c.Request().Context())
+	return c.JSON(http.StatusOK, ListResponse[recommendations.ProviderInfo]{
+		Data: providers,
+		Meta: unpagedListMetadata(len(providers)),
+	})
+}
+
+// GetRecommendations returns stored recommendations for a book. When the
+// request carries an ?engine=<id> query parameter the handler routes
+// through the Provider registry instead, dispatching live to the named
+// engine (or fanning out to every provider when engine=all). Without the
+// parameter the legacy stored-recommendations path is preserved
+// byte-for-byte.
 func (h *RecommendationHandler) GetRecommendations(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
+	}
+
+	// Engine dispatch fans out to live provider calls (LLM / external HTTP),
+	// so validate `limit` strictly — silent-default on bad input would
+	// amplify client mistakes into expensive provider traffic. This is
+	// deliberately stricter than parsePagination's lenient semantics.
+	if engine := c.QueryParam("engine"); engine != "" {
+		if err := rejectOffsetParam(c); err != nil {
+			return handleError(c, err)
+		}
+		limit := DefaultLimit
+		if raw := c.QueryParam("limit"); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed <= 0 {
+				return handleError(c, &services.ValidationError{
+					Field: "limit",
+					// `raw` is caller-supplied input; echoing it back to
+					// name the rejected value is safe.
+					Message: clientSafeMessage(fmt.Sprintf("must be a positive integer, got %q", raw)),
+				})
+			}
+			limit = parsed
+		}
+		if limit > MaxLimit {
+			limit = MaxLimit
+		}
+		results, err := h.svc.Suggest(c.Request().Context(), engine, recommendations.SuggestRequest{BookID: id, Limit: limit})
+		if err != nil {
+			return handleError(c, err)
+		}
+		if len(results) > limit {
+			c.Logger().Warnf(
+				"recommendation provider over-returned results: engine=%q limit=%d returned=%d (clamping at API boundary)",
+				engine,
+				limit,
+				len(results),
+			)
+		}
+		// Defence-in-depth: the engine already clamps to req.Limit, but the
+		// handler re-enforces the bound via clampSlice so a future code
+		// path that bypasses the engine (or a regression removing the
+		// engine-level clamp) cannot silently violate the meta.limit
+		// contract. clampSlice is unit-tested in isolation so this layer's
+		// correctness does not depend on the engine doing its job.
+		// Meta.Total tracks the slice the client actually received — there
+		// is no "overall total" for live suggestions.
+		results = clampSlice(results, limit)
+		if results == nil {
+			results = []recommendations.Result{}
+		}
+		return c.JSON(http.StatusOK, ListResponse[recommendations.Result]{
+			Data: results,
+			Meta: ListMetadata{Total: len(results), Limit: limit, Offset: 0},
+		})
 	}
 
 	includeDismissed := c.QueryParam("include_dismissed") == "true"
@@ -131,11 +207,16 @@ func (h *RecommendationHandler) DismissRecommendation(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-// ListRecent returns recent recommendations across all books.
+// ListRecent returns recent persisted recommendations, filtered by
+// engine when the ?engine=<id> query parameter is supplied. Passing
+// "all" or omitting the parameter returns cross-engine results. Engine
+// ids match the `source` column stamped at persistence time (e.g.
+// "llm", "tastedive", "awards").
 func (h *RecommendationHandler) ListRecent(c echo.Context) error {
 	limit, offset := parsePagination(c)
+	engine := c.QueryParam("engine")
 
-	recs, total, err := h.svc.ListRecentRecommendations(c.Request().Context(), limit, offset)
+	recs, total, err := h.svc.ListRecentRecommendations(c.Request().Context(), limit, offset, engine)
 	if err != nil {
 		return handleError(c, err)
 	}

@@ -67,14 +67,16 @@ func (h *WizardHandler) UpdateStep(c echo.Context) error {
 
 	if !state.IsValidStep(step) {
 		return handleError(c, &services.ValidationError{
-			Field:   "step",
-			Message: fmt.Sprintf("invalid wizard step %q", stepParam),
+			Field: "step",
+			// stepParam is caller-supplied path segment input; echoing it
+			// back names the rejected value.
+			Message: clientSafeMessage(fmt.Sprintf("invalid wizard step %q", stepParam)),
 		})
 	}
 
 	if state.Completed && step != config.StepComplete {
 		c.Logger().Warnf(
-			"wizard update rejected after completion: requested_step=%s current_step=%s",
+			"wizard update rejected after completion: requested_step=%q current_step=%q",
 			step,
 			state.CurrentStep,
 		)
@@ -86,8 +88,10 @@ func (h *WizardHandler) UpdateStep(c echo.Context) error {
 
 	if !state.CanNavigateTo(step) {
 		return handleError(c, &services.ValidationError{
-			Field:   "step",
-			Message: fmt.Sprintf("cannot navigate to step %q from current step %q", stepParam, state.CurrentStep),
+			Field: "step",
+			// stepParam is caller input; state.CurrentStep is a validated
+			// server-authored enum value. Both are safe to echo back.
+			Message: clientSafeMessage(fmt.Sprintf("cannot navigate to step %q from current step %q", stepParam, state.CurrentStep)),
 		})
 	}
 
@@ -107,15 +111,28 @@ func (h *WizardHandler) UpdateStep(c echo.Context) error {
 		state.StepData[k] = v
 	}
 
+	// For the calibre step we batch the calibre_enabled row with the wizard
+	// state write so a crash between them cannot desynchronise persisted
+	// state. extractedCalibreEnabled is nil when the payload does not carry a
+	// calibre.enabled flag (no-op).
+	var extractedCalibreEnabled *string
+	if step == config.StepCalibre {
+		val, err := extractCalibreEnabledFromStepData(req.StepData)
+		if err != nil {
+			return handleError(c, err)
+		}
+		extractedCalibreEnabled = val
+	}
+
 	state.CurrentStep = step
 
 	if step == config.StepComplete {
 		state.Completed = true
 		state.CurrentStep = config.StepComplete
-		if err := h.saveCompletedState(ctx, state); err != nil {
+		if err := h.saveCompletedState(ctx, state, extractedCalibreEnabled); err != nil {
 			return handleError(c, err)
 		}
-	} else if err := h.saveState(ctx, state); err != nil {
+	} else if err := h.saveState(ctx, state, extractedCalibreEnabled); err != nil {
 		return handleError(c, err)
 	}
 
@@ -136,7 +153,7 @@ func (h *WizardHandler) loadState(ctx context.Context) (*config.WizardState, boo
 			}
 			repaired = repaired || repairedFlag
 			if reconcileWizardCompletionState(state, completionFlag) {
-				if saveErr := h.saveCompletedState(ctx, state); saveErr != nil {
+				if saveErr := h.saveCompletedState(ctx, state, nil); saveErr != nil {
 					return nil, false, fmt.Errorf("repairing wizard completion invariant: %w", saveErr)
 				}
 				repaired = true
@@ -159,7 +176,7 @@ func (h *WizardHandler) loadState(ctx context.Context) (*config.WizardState, boo
 	repaired = repaired || repairedFlag
 
 	if reconcileWizardCompletionState(&state, completionFlag) {
-		if saveErr := h.saveCompletedState(ctx, &state); saveErr != nil {
+		if saveErr := h.saveCompletedState(ctx, &state, nil); saveErr != nil {
 			return nil, false, fmt.Errorf("repairing wizard completion invariant: %w", saveErr)
 		}
 		repaired = true
@@ -216,29 +233,92 @@ func ensureWizardStepDataInitialized(state *config.WizardState) bool {
 	return true
 }
 
-// saveState persists the wizard state as JSON to app_config.
-func (h *WizardHandler) saveState(ctx context.Context, state *config.WizardState) error {
+// extractCalibreEnabledFromStepData inspects stepData["calibre"]["enabled"]
+// and returns the string form ("true"/"false") to be persisted under
+// config.AppConfigKeyCalibreEnabled, or nil when the flag is absent or the
+// enclosing "calibre" object is absent / the wrong shape. Non-bool, non-string
+// values (null, numbers, arrays, objects) are treated as "no flag present"
+// rather than validation errors: wizard steps legitimately carry unrelated
+// sub-objects, and rejecting a step purely because some neighbouring JSON is
+// exotic would break clients that submit extra fields.
+//
+// Returning an error is reserved for a STRING value that cannot be parsed as
+// a boolean, which is an actionable mistake callers should see.
+func extractCalibreEnabledFromStepData(stepData map[string]any) (*string, error) {
+	raw, ok := stepData["calibre"]
+	if !ok {
+		return nil, nil
+	}
+	calibreMap, ok := raw.(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	enabledRaw, ok := calibreMap["enabled"]
+	if !ok {
+		return nil, nil
+	}
+
+	switch v := enabledRaw.(type) {
+	case bool:
+		s := strconv.FormatBool(v)
+		return &s, nil
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(v))
+		if lower != "true" && lower != "false" {
+			return nil, &services.ValidationError{
+				Field: "stepData.calibre.enabled",
+				// v is caller-supplied JSON string input; echo via %q to
+				// name the rejected value.
+				Message: clientSafeMessage(fmt.Sprintf("must be \"true\" or \"false\", got %q", v)),
+			}
+		}
+		return &lower, nil
+	default:
+		// Null, numbers, arrays, objects — treat as "no flag present".
+		return nil, nil
+	}
+}
+
+// saveState persists the wizard state as JSON to app_config. If
+// calibreEnabled is non-nil, both writes happen in a single transaction so a
+// crash between them cannot desynchronise persisted state.
+func (h *WizardHandler) saveState(ctx context.Context, state *config.WizardState, calibreEnabled *string) error {
 	data, err := json.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("marshalling wizard state: %w", err)
 	}
-	if err := h.configSvc.Set(ctx, wizardStateKey, string(data)); err != nil {
+	if calibreEnabled == nil {
+		if err := h.configSvc.Set(ctx, wizardStateKey, string(data)); err != nil {
+			return fmt.Errorf("saving wizard state: %w", err)
+		}
+		return nil
+	}
+	if err := h.configSvc.SetMany(ctx, map[string]string{
+		wizardStateKey:                    string(data),
+		config.AppConfigKeyCalibreEnabled: *calibreEnabled,
+	}); err != nil {
 		return fmt.Errorf("saving wizard state: %w", err)
 	}
 	return nil
 }
 
-// saveCompletedState atomically persists both wizard state and completion flag.
-func (h *WizardHandler) saveCompletedState(ctx context.Context, state *config.WizardState) error {
+// saveCompletedState atomically persists wizard state, the completion flag,
+// and optionally the calibre_enabled flag in a single transaction.
+func (h *WizardHandler) saveCompletedState(ctx context.Context, state *config.WizardState, calibreEnabled *string) error {
 	data, err := json.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("marshalling completed wizard state: %w", err)
 	}
 
-	if err := h.configSvc.SetMany(ctx, map[string]string{
+	entries := map[string]string{
 		wizardStateKey:     string(data),
 		wizardCompletedKey: "true",
-	}); err != nil {
+	}
+	if calibreEnabled != nil {
+		entries[config.AppConfigKeyCalibreEnabled] = *calibreEnabled
+	}
+
+	if err := h.configSvc.SetMany(ctx, entries); err != nil {
 		return fmt.Errorf("saving completed wizard state: %w", err)
 	}
 

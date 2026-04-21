@@ -12,6 +12,60 @@ import (
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
+// TestClampSlice isolates the ListMetadata invariant helper so the
+// handler-level clamp in GetRecommendations is proven correct
+// independently of whether the engine also clamps. This is the test the
+// defence-in-depth layer relies on: if someone removes
+// `Engine.clampResults`, this test still guarantees the handler catches
+// an over-returning service.
+func TestClampSlice(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		in    []int
+		limit int
+		want  []int
+	}{
+		{name: "nil input unbounded", in: nil, limit: 0, want: nil},
+		{name: "nil input with positive limit", in: nil, limit: 5, want: nil},
+		{name: "empty input", in: []int{}, limit: 3, want: []int{}},
+		{name: "under limit is pass-through", in: []int{1, 2}, limit: 5, want: []int{1, 2}},
+		{name: "at limit is pass-through", in: []int{1, 2, 3}, limit: 3, want: []int{1, 2, 3}},
+		{name: "over limit truncates", in: []int{1, 2, 3, 4, 5}, limit: 2, want: []int{1, 2}},
+		{name: "zero limit is unbounded", in: []int{1, 2, 3}, limit: 0, want: []int{1, 2, 3}},
+		{name: "negative limit is unbounded", in: []int{1, 2, 3}, limit: -1, want: []int{1, 2, 3}},
+		{name: "limit one keeps first element", in: []int{9, 8, 7}, limit: 1, want: []int{9}},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := clampSlice(tc.in, tc.limit)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("clampSlice(%v, %d) = %v, want %v", tc.in, tc.limit, got, tc.want)
+			}
+			if tc.limit > 0 && len(got) > tc.limit {
+				t.Fatalf("clampSlice violated len<=limit: got len=%d, limit=%d", len(got), tc.limit)
+			}
+		})
+	}
+}
+
+// TestClampSlice_DoesNotCopyWhenUnderLimit confirms the hot path's
+// no-copy behavior: a slice that already satisfies the bound is returned
+// verbatim. Avoiding the copy matters for the /api/recommendations
+// hot path which flows this helper per-request on responses that can
+// hold hundreds of entries.
+func TestClampSlice_DoesNotCopyWhenUnderLimit(t *testing.T) {
+	t.Parallel()
+	in := []int{1, 2, 3}
+	got := clampSlice(in, 10)
+	if &got[0] != &in[0] {
+		t.Fatalf("clampSlice copied the slice when it already fit: want same backing array")
+	}
+}
+
 func TestPaginateSlice(t *testing.T) {
 	t.Parallel()
 

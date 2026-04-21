@@ -310,6 +310,9 @@ func (h *UserContentHandler) ListBookRecommendations(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 
 	recs, err := h.svc.ListRecommendationsForBook(c.Request().Context(), bookID)
 	if err != nil {
@@ -321,7 +324,7 @@ func (h *UserContentHandler) ListBookRecommendations(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, ListResponse[models.PersonalRecommendation]{
 		Data: recs,
-		Meta: ListMetadata{Total: len(recs), Limit: len(recs), Offset: 0},
+		Meta: unpagedListMetadata(len(recs)),
 	})
 }
 
@@ -329,6 +332,9 @@ func (h *UserContentHandler) ListBookRecommendations(c echo.Context) error {
 func (h *UserContentHandler) ListContactRecommendations(c echo.Context) error {
 	contactID, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
 
@@ -342,7 +348,7 @@ func (h *UserContentHandler) ListContactRecommendations(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, ListResponse[models.PersonalRecommendation]{
 		Data: recs,
-		Meta: ListMetadata{Total: len(recs), Limit: len(recs), Offset: 0},
+		Meta: unpagedListMetadata(len(recs)),
 	})
 }
 

@@ -37,25 +37,25 @@
 
 ### Book and Related Entities
 
-| Table | Purpose | Key Columns |
-| --- | --- | --- |
-| `books` | Central catalog entry (a "work") | title, subtitle, description, language |
-| `authors` | People who contribute to books | name, sort_name, external_ids (JSON) |
-| `publishers` | Publishing entities | name (UNIQUE) |
-| `series` | Named sequences of related books | name, description |
-| `categories` | Hierarchical classification | name, parent_id (self-ref), slug (UNIQUE) |
-| `tags` | User-defined labels | name (UNIQUE), color |
-| `contacts` | People for lending | name, email, phone |
+| Table        | Purpose                          | Key Columns                               |
+| ------------ | -------------------------------- | ----------------------------------------- |
+| `books`      | Central catalog entry (a "work") | title, subtitle, description, language    |
+| `authors`    | People who contribute to books   | name, sort_name, external_ids (JSON)      |
+| `publishers` | Publishing entities              | name (UNIQUE)                             |
+| `series`     | Named sequences of related books | name, description                         |
+| `categories` | Hierarchical classification      | name, parent_id (self-ref), slug (UNIQUE) |
+| `tags`       | User-defined labels              | name (UNIQUE), color                      |
+| `contacts`   | People for lending               | name, email, phone                        |
 
 ### Join Tables (Many-to-Many)
 
-| Table | Links | Extra Columns |
-| --- | --- | --- |
-| `book_authors` | books <-> authors | `role` CHECK (author/editor/illustrator/translator) |
-| `book_publishers` | books <-> publishers | -- |
-| `book_categories` | books <-> categories | -- |
-| `book_tags` | books <-> tags | -- |
-| `book_series` | books <-> series | `position` (REAL, for ordering) |
+| Table             | Links                | Extra Columns                                       |
+| ----------------- | -------------------- | --------------------------------------------------- |
+| `book_authors`    | books <-> authors    | `role` CHECK (author/editor/illustrator/translator) |
+| `book_publishers` | books <-> publishers | --                                                  |
+| `book_categories` | books <-> categories | --                                                  |
+| `book_tags`       | books <-> tags       | --                                                  |
+| `book_series`     | books <-> series     | `position` (REAL, for ordering)                     |
 
 PK for join tables is the composite of both FKs (plus `role` for book_authors).
 
@@ -83,6 +83,26 @@ Book (work)
 - `editions.isbn` is optional (edition-level ISBN, separate from the identifiers table)
 - `book_instances.is_active` soft-deletes copies
 - `digital_files.calibre_id` links to Calibre for sync
+- PR-4 (migration 021) added `editions.source_id`, `editions.external_id`,
+  `editions.created_at`, and a partial UNIQUE index on
+  `(book_id, source_id, COALESCE(format,''))` so the same work arriving
+  from two sources folds onto one Book row with two Editions. Migration
+  022 tightened the canonicalization expression to
+  `COALESCE(NULLIF(TRIM(format), ''), 'other')` so NULL / empty /
+  whitespace-only format values all collapse onto the `'other'`
+  sentinel — the same canonical key
+  `EditionsRepository.UpsertByBookSourceFormat` writes at runtime. The
+  canonicalization contract is: empty, whitespace-only, and NULL
+  `format` inputs all resolve to the string `'other'` on both write
+  and index lookup.
+- The dedupe path keys on `books.work_key` (nullable, indexed). The key
+  prefers a normalized ISBN-13 (ISBN-10 lifted via 978 prefix), else a
+  NFKD-decomposed + punctuation-stripped + whitespace-collapsed
+  `title|author` pair. See `internal/services/workkey.go`.
+- Ingest-time derivation: `services.DeriveMediaTypeFromEditions(editions)`
+  is the authoritative classifier once editions exist; the older
+  `DeriveMediaType(formats, source)` is used only on the initial Create
+  path before the first edition row lands.
 
 ### Lending
 
@@ -96,12 +116,12 @@ loans: book_instance_id -> contact_id
 
 ### Metadata and Configuration
 
-| Table | Purpose |
-| --- | --- |
-| `custom_metadata` | User-defined key/value pairs per book (typed: text/number/date/boolean) |
-| `metadata_sources` | Tracks where enriched metadata came from (openlibrary, google, etc.) |
-| `app_config` | Key/value application settings |
-| `import_history` | Records of data import operations |
+| Table              | Purpose                                                                 |
+| ------------------ | ----------------------------------------------------------------------- |
+| `custom_metadata`  | User-defined key/value pairs per book (typed: text/number/date/boolean) |
+| `metadata_sources` | Tracks where enriched metadata came from (openlibrary, google, etc.)    |
+| `app_config`       | Key/value application settings                                          |
+| `import_history`   | Records of data import operations                                       |
 
 ---
 
@@ -140,45 +160,45 @@ Eight system-seeded top-level categories: Book, Comic, Graphic Novel, Zine, Mang
 
 ### 004: Calibre Integration
 
-| Table | Purpose |
-| --- | --- |
-| `calibre_libraries` | Configured Calibre library paths |
-| `calibre_sync_log` | Per-sync run stats (added/updated/skipped) |
+| Table                   | Purpose                                      |
+| ----------------------- | -------------------------------------------- |
+| `calibre_libraries`     | Configured Calibre library paths             |
+| `calibre_sync_log`      | Per-sync run stats (added/updated/skipped)   |
 | `calibre_book_mappings` | Maps calibre_book_id <-> book_id per library |
 
 ### 005: LLM Embeddings
 
-| Table | Purpose |
-| --- | --- |
+| Table             | Purpose                                                     |
+| ----------------- | ----------------------------------------------------------- |
 | `book_embeddings` | Vector embeddings stored as BLOB, keyed by (book_id, model) |
-| `recommendations` | LLM-generated book recommendations with confidence scores |
+| `recommendations` | LLM-generated book recommendations with confidence scores   |
 
 ### 006: Ebook Sync
 
-| Table | Purpose |
-| --- | --- |
-| `ebook_sync_configs` | Folder-watch or webhook ingestion configs |
-| `ebook_sync_events` | Individual file ingestion events with status tracking |
+| Table                | Purpose                                               |
+| -------------------- | ----------------------------------------------------- |
+| `ebook_sync_configs` | Folder-watch or webhook ingestion configs             |
+| `ebook_sync_events`  | Individual file ingestion events with status tracking |
 
 ### 007: Mega Library Backup
 
-| Table | Purpose |
-| --- | --- |
-| `mega_backup_history` | Full library backup runs with file/byte counts |
-| `mega_backup_manifest` | Per-file manifest entries with SHA-256 hashes |
+| Table                  | Purpose                                        |
+| ---------------------- | ---------------------------------------------- |
+| `mega_backup_history`  | Full library backup runs with file/byte counts |
+| `mega_backup_manifest` | Per-file manifest entries with SHA-256 hashes  |
 
 ### 008-011: Notifications and Push
 
-| Table | Purpose |
-| --- | --- |
-| `notifications` | In-app notifications (type, category, read status) |
-| `user_ratings` | 1-5 star ratings per book (UNIQUE book_id) |
-| `user_reviews` | Written reviews with spoiler flag |
-| `reading_status` | want_to_read / reading / read / abandoned |
-| `personal_recommendations` | User-to-contact book recommendations |
-| `recommendation_cache` | Cached external recommendation results |
-| `push_subscriptions` | Web Push (VAPID) browser subscriptions |
-| `device_registrations` | Mobile push via AWS SNS (android/ios) |
+| Table                      | Purpose                                            |
+| -------------------------- | -------------------------------------------------- |
+| `notifications`            | In-app notifications (type, category, read status) |
+| `user_ratings`             | 1-5 star ratings per book (UNIQUE book_id)         |
+| `user_reviews`             | Written reviews with spoiler flag                  |
+| `reading_status`           | want_to_read / reading / read / abandoned          |
+| `personal_recommendations` | User-to-contact book recommendations               |
+| `recommendation_cache`     | Cached external recommendation results             |
+| `push_subscriptions`       | Web Push (VAPID) browser subscriptions             |
+| `device_registrations`     | Mobile push via AWS SNS (android/ios)              |
 
 ---
 
@@ -203,5 +223,9 @@ func NewBookRepository(db *DB) *BookRepository
 ## Related Skills
 
 - [go-sqlite](./go-sqlite.md) -- driver, PRAGMAs, connection pooling
+- [go-sqlite-operations](./go-sqlite-operations.md) -- schema, types, indexing, backups
 - [go-error-handling](./go-error-handling.md) -- wrapping database errors
 - [go-testing-patterns](./go-testing-patterns.md) -- database test isolation
+- [source-connector-contract](./source-connector-contract.md) -- invariant 9a:
+  edition writes go through `EditionsRepository.UpsertByBookSourceFormat`;
+  raw `INSERT/UPDATE editions` is forbidden (migration 021 dedup contract)

@@ -71,7 +71,7 @@ func (h *WebhookHandler) HandleEbookReady(c echo.Context) error {
 	expectedMAC, reason, ok := parseHMACSignatureHeader(signature)
 	if !ok {
 		c.Logger().Warnf(
-			"webhook signature rejected before config lookup: reason=%s signature_header_length=%d",
+			"webhook signature rejected before config lookup: reason=%q signature_header_length=%d",
 			reason,
 			len(signature),
 		)
@@ -159,7 +159,7 @@ func (h *WebhookHandler) HandleEbookReady(c echo.Context) error {
 
 	if ok, reason := verifyHMACDecoded(body, expectedMAC, cfg.WebhookSecret); !ok {
 		c.Logger().Warnf(
-			"webhook signature verification failed: config_id=%d reason=%s signature_header_length=%d",
+			"webhook signature verification failed: config_id=%d reason=%q signature_header_length=%d",
 			configID,
 			reason,
 			len(signature),

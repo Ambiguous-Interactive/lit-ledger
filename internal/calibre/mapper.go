@@ -11,6 +11,38 @@ import (
 // MapBook converts a CalibreBook into a domain Book. CreatedAt and UpdatedAt
 // are set to the current time because they represent when the record was
 // imported into lit-ledger, not Calibre's own timestamps.
+//
+// Field-coverage contract (enforced by TestMapBookFieldCoverage): every
+// field on models.Book is either populated here from the CalibreBook input
+// OR explicitly documented as "Calibre does not surface this" below. Adding
+// a new field to models.Book therefore forces a deliberate decision about
+// how Calibre ingest should populate it.
+//
+// Fields NOT populated here (and why):
+//   - Subtitle:       Calibre has no subtitle column. Always empty for Calibre.
+//   - Summary:        Calibre's `comments` table stores a single long-form
+//     description; it has no short-summary counterpart. We
+//     route `comments.text` into Description and leave
+//     Summary empty rather than duplicate the long blob.
+//   - PageCount:      Calibre stores page counts only in user-configured
+//     custom columns (`custom_column_N`), not in the core
+//     schema. Surfacing those is deferred to a Wave-N
+//     follow-up when custom-column introspection lands.
+//   - PublisherID,
+//     SeriesID,
+//     SeriesPosition: these are foreign-key integer ids in lit-ledger's DB
+//     and cannot be resolved at mapping time (the mapper is
+//     pure, holds no repo). The sync service resolves the
+//     publisher/series *names* carried on CalibreBook via
+//     UpsertPublisher / UpsertSeries inside the import
+//     transaction, then writes those ids back onto the
+//     freshly-created Book row.
+//   - ID,
+//     CreatedAt,
+//     UpdatedAt,
+//     Source:         lit-ledger-internal bookkeeping. ID is assigned by the
+//     INSERT, timestamps are stamped to "now" (import time),
+//     Source is hard-coded to "calibre".
 func MapBook(cb *CalibreBook) *models.Book {
 	if cb == nil {
 		return nil
@@ -33,10 +65,17 @@ func MapBook(cb *CalibreBook) *models.Book {
 	return &models.Book{
 		Title:           cb.Title,
 		Description:     cb.Description,
+		Language:        cb.Language,
 		PublicationDate: pubDate,
 		CoverImagePath:  coverPath,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		Rating:          cb.Rating,
+		// CoverImageURL is deliberately empty for Calibre: Calibre stores
+		// the cover as a local file (cover.jpg under the book directory),
+		// which is what CoverImagePath points at. Populating CoverImageURL
+		// would be misleading — there is no remote URL to resolve.
+		Source:    "calibre",
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 }
 
@@ -51,12 +90,12 @@ func MapAuthor(ca *CalibreAuthor) *models.Author {
 	}
 }
 
-// MapIdentifiers maps Calibre identifiers (including a standalone ISBN from the
-// book table) into a deduplicated slice of domain Identifiers. The isbn
-// parameter is the value from CalibreBook.ISBN; calibreIDs are the rows from
-// Calibre's identifiers table. ISBN values are canonicalized before
-// deduplication so hyphen/case variants collapse to one identifier.
-func MapIdentifiers(bookID int64, isbn string, calibreIDs []CalibreIdentifier) []models.Identifier {
+// MapIdentifiers maps Calibre identifier rows into a deduplicated slice of
+// domain Identifiers. All ISBNs and LCCNs come from the Calibre `identifiers`
+// table (Calibre's real schema has no `books.isbn` or `books.lccn` columns).
+// ISBN values are canonicalized before deduplication so hyphen/case variants
+// collapse to one identifier.
+func MapIdentifiers(bookID int64, calibreIDs []CalibreIdentifier) []models.Identifier {
 	type key struct {
 		Type  string
 		Value string
@@ -78,14 +117,6 @@ func MapIdentifiers(bookID int64, isbn string, calibreIDs []CalibreIdentifier) [
 			Type:   idType,
 			Value:  idValue,
 		})
-	}
-
-	if normalizedISBN := strings.TrimSpace(isbn); normalizedISBN != "" {
-		idType := "custom"
-		if IsValidISBN(normalizedISBN) {
-			idType = classifyISBN(normalizedISBN)
-		}
-		add(idType, normalizeIdentifierValue(idType, normalizedISBN))
 	}
 
 	for i := range calibreIDs {
@@ -188,6 +219,8 @@ func mapIdentifierType(calibreType, value string) string {
 			return "custom"
 		}
 		return classifyISBN(value)
+	case "lccn":
+		return "lccn"
 	case "google":
 		return "google"
 	case "amazon":
@@ -195,6 +228,17 @@ func mapIdentifierType(calibreType, value string) string {
 	default:
 		return "custom"
 	}
+}
+
+// SafeRelativeLibraryPath normalizes a Calibre-produced relative path (e.g.
+// an entry from the books.path column) into a filesystem-safe relative path
+// suitable for joining under a trusted library root. It rejects absolute
+// paths, paths containing `..` segments, and Windows drive prefixes. It
+// returns (cleaned, true) on success or ("", false) on rejection. Callers
+// building on-disk paths to format files should use this helper rather than
+// blindly concatenating the raw Calibre path.
+func SafeRelativeLibraryPath(path string) (string, bool) {
+	return normalizeRelativeCalibrePath(path)
 }
 
 func normalizeRelativeCalibrePath(path string) (string, bool) {

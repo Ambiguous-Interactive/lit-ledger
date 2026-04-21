@@ -1,87 +1,137 @@
-import { useState, useEffect, Fragment } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Badge } from '@/components/ui/badge'
-import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
-import { HardDrive, Play, ShieldCheck, Trash2, Loader2, AlertCircle, RotateCcw, Save, Settings, ChevronLeft, ChevronRight, CheckCircle2, XCircle, FolderSync } from 'lucide-react'
+import { useState, useEffect, Fragment } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  getMegaBackupStatus,
-  getMegaBackupConfig,
-  saveMegaBackupConfig,
-  runMegaBackup,
-  getMegaBackupHistory,
-  deleteMegaBackupHistory,
-  verifyMegaBackup,
-  restoreMegaBackup,
-} from '@/lib/api'
-import { formatDate } from '@/lib/format'
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { PathInputWithBrowser } from "@/components/filesystem";
+import { Badge } from "@/components/ui/badge";
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import {
+  HardDrive,
+  Play,
+  ShieldCheck,
+  Trash2,
+  Loader2,
+  AlertCircle,
+  RotateCcw,
+  Save,
+  Settings,
+  ChevronLeft,
+  ChevronRight,
+  CheckCircle2,
+  XCircle,
+  FolderSync,
+} from "lucide-react";
+import {
+  getCalibreBackupStatus,
+  getCalibreBackupConfig,
+  saveCalibreBackupConfig,
+  runCalibreBackup,
+  getCalibreBackupHistory,
+  deleteCalibreBackupHistory,
+  verifyCalibreBackup,
+  restoreCalibreBackup,
+} from "@/lib/api";
+import { formatDate } from "@/lib/format";
 import type {
   MegaBackupConfig,
   MegaBackupRecord,
   MegaBackupVerifyResult,
   MegaBackupRestoreResult,
-} from '@/lib/types'
+} from "@/lib/types";
 
-const HISTORY_PER_PAGE = 10
+const HISTORY_PER_PAGE = 10;
 
 const DAYS_OF_WEEK = [
-  { value: 'sunday', label: 'Sunday' },
-  { value: 'monday', label: 'Monday' },
-  { value: 'tuesday', label: 'Tuesday' },
-  { value: 'wednesday', label: 'Wednesday' },
-  { value: 'thursday', label: 'Thursday' },
-  { value: 'friday', label: 'Friday' },
-  { value: 'saturday', label: 'Saturday' },
-]
+  { value: "sunday", label: "Sunday" },
+  { value: "monday", label: "Monday" },
+  { value: "tuesday", label: "Tuesday" },
+  { value: "wednesday", label: "Wednesday" },
+  { value: "thursday", label: "Thursday" },
+  { value: "friday", label: "Friday" },
+  { value: "saturday", label: "Saturday" },
+];
 
 function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function formatDuration(ms: number): string {
-  if (ms < 1000) return `${ms}ms`
-  const seconds = Math.floor(ms / 1000)
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  const remainingSeconds = seconds % 60
-  if (minutes < 60) return `${minutes}m ${remainingSeconds}s`
-  const hours = Math.floor(minutes / 60)
-  const remainingMinutes = minutes % 60
-  return `${hours}h ${remainingMinutes}m`
+  if (ms < 1000) return `${ms}ms`;
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  if (minutes < 60) return `${minutes}m ${remainingSeconds}s`;
+  const hours = Math.floor(minutes / 60);
+  const remainingMinutes = minutes % 60;
+  return `${hours}h ${remainingMinutes}m`;
 }
 
-function statusBadgeVariant(status: string): 'default' | 'secondary' | 'destructive' | 'outline' {
+function statusBadgeVariant(
+  status: string,
+): "default" | "secondary" | "destructive" | "outline" {
   switch (status) {
-    case 'completed': return 'default'
-    case 'running': return 'secondary'
-    case 'failed': return 'destructive'
-    case 'pending': return 'outline'
-    default: return 'outline'
+    case "completed":
+      return "default";
+    case "running":
+      return "secondary";
+    case "failed":
+      return "destructive";
+    case "pending":
+      return "outline";
+    default:
+      return "outline";
   }
 }
 
-function verificationBadgeVariant(status: string): 'default' | 'secondary' | 'destructive' | 'outline' {
+function verificationBadgeVariant(
+  status: string,
+): "default" | "secondary" | "destructive" | "outline" {
   switch (status) {
-    case 'passed': return 'default'
-    case 'running': return 'secondary'
-    case 'failed': return 'destructive'
-    default: return 'outline'
+    case "passed":
+      return "default";
+    case "running":
+      return "secondary";
+    case "failed":
+      return "destructive";
+    default:
+      return "outline";
   }
 }
 
 const defaultConfig: MegaBackupConfig = {
   enabled: false,
-  sourcePath: '',
-  destinationPath: '',
-  frequency: 'manual',
-  time: '02:00',
-  dayOfWeek: 'sunday',
+  sourcePath: "",
+  destinationPath: "",
+  frequency: "manual",
+  time: "02:00",
+  dayOfWeek: "sunday",
   verifyAfterBackup: true,
   verifyFileHashes: false,
   hashSamplePercentage: 10,
@@ -91,151 +141,175 @@ const defaultConfig: MegaBackupConfig = {
   notifyOnSuccess: false,
   notifyOnFailure: true,
   maxBandwidthMbps: 0,
-}
+};
 
-function MegaLibraryBackup() {
-  const queryClient = useQueryClient()
+function CalibreLibraryBackup() {
+  const queryClient = useQueryClient();
 
   // Local config form state
-  const [configDraft, setConfigDraft] = useState<MegaBackupConfig | null>(null)
+  const [configDraft, setConfigDraft] = useState<MegaBackupConfig | null>(null);
 
   // History pagination
-  const [historyPage, setHistoryPage] = useState(0)
+  const [historyPage, setHistoryPage] = useState(0);
 
   // Dialog state
-  const [deleteTarget, setDeleteTarget] = useState<MegaBackupRecord | null>(null)
-  const [verifyingId, setVerifyingId] = useState<number | null>(null)
-  const [verifyResult, setVerifyResult] = useState<MegaBackupVerifyResult | null>(null)
-  const [restoreTarget, setRestoreTarget] = useState<MegaBackupRecord | null>(null)
-  const [restoreTargetPath, setRestoreTargetPath] = useState('')
-  const [restoreDryRun, setRestoreDryRun] = useState(true)
-  const [restoreDb, setRestoreDb] = useState(true)
-  const [restorePathPattern, setRestorePathPattern] = useState('')
-  const [restoreResult, setRestoreResult] = useState<MegaBackupRestoreResult | null>(null)
-  const [expandedRow, setExpandedRow] = useState<number | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<MegaBackupRecord | null>(
+    null,
+  );
+  const [verifyingId, setVerifyingId] = useState<number | null>(null);
+  const [verifyResult, setVerifyResult] =
+    useState<MegaBackupVerifyResult | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<MegaBackupRecord | null>(
+    null,
+  );
+  const [restoreTargetPath, setRestoreTargetPath] = useState("");
+  const [restoreDryRun, setRestoreDryRun] = useState(true);
+  const [restoreDb, setRestoreDb] = useState(true);
+  const [restorePathPattern, setRestorePathPattern] = useState("");
+  const [restoreResult, setRestoreResult] =
+    useState<MegaBackupRestoreResult | null>(null);
+  const [expandedRow, setExpandedRow] = useState<number | null>(null);
 
   // Queries
   const statusQuery = useQuery({
-    queryKey: ['mega-backup-status'],
-    queryFn: getMegaBackupStatus,
-  })
+    queryKey: ["calibre-backup-status"],
+    queryFn: getCalibreBackupStatus,
+  });
 
   const configQuery = useQuery({
-    queryKey: ['mega-backup-config'],
-    queryFn: getMegaBackupConfig,
-  })
+    queryKey: ["calibre-backup-config"],
+    queryFn: getCalibreBackupConfig,
+  });
 
   const historyQuery = useQuery({
-    queryKey: ['mega-backup-history', historyPage],
-    queryFn: () => getMegaBackupHistory({ limit: HISTORY_PER_PAGE, offset: historyPage * HISTORY_PER_PAGE }),
-  })
+    queryKey: ["calibre-backup-history", historyPage],
+    queryFn: () =>
+      getCalibreBackupHistory({
+        limit: HISTORY_PER_PAGE,
+        offset: historyPage * HISTORY_PER_PAGE,
+      }),
+  });
 
   // Poll while a backup is running
-  const hasRunningBackup = historyQuery.data?.data?.some((b) => b.status === 'running' || b.status === 'pending') ?? false
+  const hasRunningBackup =
+    historyQuery.data?.data?.some(
+      (b) => b.status === "running" || b.status === "pending",
+    ) ?? false;
 
   useEffect(() => {
-    if (!hasRunningBackup) return
+    if (!hasRunningBackup) return;
     const interval = setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-history'] })
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-status'] })
-    }, 2000)
-    return () => clearInterval(interval)
-  }, [hasRunningBackup, queryClient])
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [hasRunningBackup, queryClient]);
 
   // Mutations
   const saveConfigMutation = useMutation({
-    mutationFn: (config: MegaBackupConfig) => saveMegaBackupConfig(config),
+    mutationFn: (config: MegaBackupConfig) => saveCalibreBackupConfig(config),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-config'] })
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-status'] })
-      setConfigDraft(null)
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-config"] });
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      setConfigDraft(null);
     },
-  })
+  });
 
   const runBackupMutation = useMutation({
-    mutationFn: runMegaBackup,
+    mutationFn: runCalibreBackup,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-history'] })
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-status'] })
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
     },
-  })
+  });
 
   const deleteHistoryMutation = useMutation({
-    mutationFn: (id: number) => deleteMegaBackupHistory(id),
+    mutationFn: (id: number) => deleteCalibreBackupHistory(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-history'] })
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-status'] })
-      setDeleteTarget(null)
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      setDeleteTarget(null);
     },
-  })
+  });
 
   const verifyMutation = useMutation({
-    mutationFn: (id: number) => verifyMegaBackup(id),
+    mutationFn: (id: number) => verifyCalibreBackup(id),
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['mega-backup-history'] })
-      setVerifyingId(null)
-      setVerifyResult(data.data)
+      queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      setVerifyingId(null);
+      setVerifyResult(data.data);
     },
     onError: () => {
-      setVerifyingId(null)
+      setVerifyingId(null);
     },
-  })
+  });
 
   const restoreMutation = useMutation({
-    mutationFn: restoreMegaBackup,
+    mutationFn: restoreCalibreBackup,
     onSuccess: (data) => {
-      setRestoreResult(data.data)
+      setRestoreResult(data.data);
     },
-  })
+  });
 
   // Derived data
-  const status = statusQuery.data?.data
-  const history = historyQuery.data?.data ?? []
-  const historyMeta = historyQuery.data?.meta
-  const totalHistoryPages = historyMeta ? Math.ceil(historyMeta.total / HISTORY_PER_PAGE) : 0
-  const loadedConfig = configQuery.data?.data
-  const configForm = configDraft ?? loadedConfig ?? defaultConfig
-  const configDirty = configDraft !== null
+  const status = statusQuery.data?.data;
+  const history = historyQuery.data?.data ?? [];
+  const historyMeta = historyQuery.data?.meta;
+  const totalHistoryPages = historyMeta
+    ? Math.ceil(historyMeta.total / HISTORY_PER_PAGE)
+    : 0;
+  const loadedConfig = configQuery.data?.data;
+  const configForm = configDraft ?? loadedConfig ?? defaultConfig;
+  const configDirty = configDraft !== null;
 
   // Config form helpers
-  const updateConfig = <K extends keyof MegaBackupConfig>(key: K, value: MegaBackupConfig[K]) => {
-    setConfigDraft((prev) => ({ ...(prev ?? loadedConfig ?? defaultConfig), [key]: value }))
-  }
+  const updateConfig = <K extends keyof MegaBackupConfig>(
+    key: K,
+    value: MegaBackupConfig[K],
+  ) => {
+    setConfigDraft((prev) => ({
+      ...(prev ?? loadedConfig ?? defaultConfig),
+      [key]: value,
+    }));
+  };
 
   const handleSaveConfig = () => {
-    saveConfigMutation.mutate(configForm)
-  }
+    saveConfigMutation.mutate(configForm);
+  };
 
   const handleRestore = () => {
-    if (!restoreTarget) return
+    if (!restoreTarget) return;
     restoreMutation.mutate({
       backupId: restoreTarget.id,
       targetPath: restoreTargetPath,
       dryRun: restoreDryRun,
       restoreDb: restoreDb,
       pathPattern: restorePathPattern || undefined,
-    })
-  }
+    });
+  };
 
   const openRestoreDialog = (record: MegaBackupRecord) => {
-    setRestoreTarget(record)
-    setRestoreTargetPath(record.sourcePath)
-    setRestoreDryRun(true)
-    setRestoreDb(true)
-    setRestorePathPattern('')
-    setRestoreResult(null)
-  }
+    setRestoreTarget(record);
+    setRestoreTargetPath(record.sourcePath);
+    setRestoreDryRun(true);
+    setRestoreDb(true);
+    setRestorePathPattern("");
+    setRestoreResult(null);
+  };
 
   const closeRestoreDialog = () => {
-    setRestoreTarget(null)
-    setRestoreResult(null)
-  }
+    setRestoreTarget(null);
+    setRestoreResult(null);
+  };
 
-  const isConfigured = status?.config?.sourcePath && status?.config?.destinationPath
+  const isConfigured =
+    status?.config?.sourcePath && status?.config?.destinationPath;
 
   return (
     <div className="space-y-6">
-      <h1 className="text-3xl font-bold text-foreground">Mega Library Backup</h1>
+      <h1 className="text-3xl font-bold text-foreground">
+        Calibre Library Backup
+      </h1>
 
       {/* Section 1: Status Card */}
       <Card>
@@ -248,20 +322,26 @@ function MegaLibraryBackup() {
               </CardTitle>
               <CardDescription className="mt-1.5">
                 {isConfigured
-                  ? 'Full library backup with verified restore capabilities.'
-                  : 'Configure your mega backup to protect your entire library.'}
+                  ? "Full Calibre library directory backup with verified restore capabilities."
+                  : "Configure your Calibre library backup to protect your entire ebook directory."}
               </CardDescription>
             </div>
             <Button
               onClick={() => runBackupMutation.mutate()}
-              disabled={runBackupMutation.isPending || hasRunningBackup || !isConfigured}
+              disabled={
+                runBackupMutation.isPending || hasRunningBackup || !isConfigured
+              }
             >
               {runBackupMutation.isPending || hasRunningBackup ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Play className="h-4 w-4" />
               )}
-              {runBackupMutation.isPending ? 'Starting...' : hasRunningBackup ? 'Backup Running...' : 'Run Backup Now'}
+              {runBackupMutation.isPending
+                ? "Starting..."
+                : hasRunningBackup
+                  ? "Backup Running..."
+                  : "Run Backup Now"}
             </Button>
           </div>
         </CardHeader>
@@ -269,7 +349,8 @@ function MegaLibraryBackup() {
           {runBackupMutation.isError && (
             <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
               <AlertCircle className="h-4 w-4 flex-shrink-0" />
-              Failed to start backup: {runBackupMutation.error?.message ?? 'Unknown error'}
+              Failed to start backup:{" "}
+              {runBackupMutation.error?.message ?? "Unknown error"}
             </div>
           )}
 
@@ -282,19 +363,24 @@ function MegaLibraryBackup() {
             <div className="flex flex-col items-center justify-center py-8 text-center">
               <FolderSync className="h-12 w-12 text-muted-foreground mb-4" />
               <p className="text-muted-foreground mb-2">
-                Mega backup is not configured yet.
+                Calibre library backup is not configured yet.
               </p>
               <p className="text-sm text-muted-foreground">
-                Set your source and destination paths in the configuration below to get started.
+                Set your source and destination paths in the configuration below
+                to get started.
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-1">
-                <p className="text-sm font-medium text-muted-foreground">Status</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Status
+                </p>
                 <div className="flex items-center gap-2">
-                  <Badge variant={status?.config?.enabled ? 'default' : 'secondary'}>
-                    {status?.config?.enabled ? 'Enabled' : 'Disabled'}
+                  <Badge
+                    variant={status?.config?.enabled ? "default" : "secondary"}
+                  >
+                    {status?.config?.enabled ? "Enabled" : "Disabled"}
                   </Badge>
                   <span className="text-sm text-muted-foreground capitalize">
                     {status?.config?.frequency}
@@ -302,22 +388,36 @@ function MegaLibraryBackup() {
                 </div>
               </div>
               <div className="space-y-1">
-                <p className="text-sm font-medium text-muted-foreground">Source</p>
-                <p className="text-sm font-mono truncate" title={status?.config?.sourcePath}>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Source
+                </p>
+                <p
+                  className="text-sm font-mono truncate"
+                  title={status?.config?.sourcePath}
+                >
                   {status?.config?.sourcePath}
                 </p>
               </div>
               <div className="space-y-1">
-                <p className="text-sm font-medium text-muted-foreground">Destination</p>
-                <p className="text-sm font-mono truncate" title={status?.config?.destinationPath}>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Destination
+                </p>
+                <p
+                  className="text-sm font-mono truncate"
+                  title={status?.config?.destinationPath}
+                >
                   {status?.config?.destinationPath}
                 </p>
               </div>
               <div className="space-y-1">
-                <p className="text-sm font-medium text-muted-foreground">Last Backup</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Last Backup
+                </p>
                 {status?.lastBackup ? (
                   <div className="flex items-center gap-2">
-                    <Badge variant={statusBadgeVariant(status.lastBackup.status)}>
+                    <Badge
+                      variant={statusBadgeVariant(status.lastBackup.status)}
+                    >
                       {status.lastBackup.status}
                     </Badge>
                     <span className="text-sm text-muted-foreground">
@@ -360,30 +460,40 @@ function MegaLibraryBackup() {
               {/* Paths */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <label htmlFor="mega-source-path" className="text-sm font-medium text-foreground">
+                  <label
+                    htmlFor="mega-source-path"
+                    className="text-sm font-medium text-foreground"
+                  >
                     Source Path
                   </label>
-                  <Input
+                  <PathInputWithBrowser
                     id="mega-source-path"
-                    placeholder="/path/to/library"
                     value={configForm.sourcePath}
-                    onChange={(e) => updateConfig('sourcePath', e.target.value)}
-                    className="font-mono"
+                    onChange={(next) => updateConfig("sourcePath", next)}
+                    purposeHint="readable_dir"
+                    browseTitle="Choose source directory"
                   />
-                  <p className="text-xs text-muted-foreground">The root directory of your library files.</p>
+                  <p className="text-xs text-muted-foreground">
+                    The root directory of your library files.
+                  </p>
                 </div>
                 <div className="space-y-2">
-                  <label htmlFor="mega-dest-path" className="text-sm font-medium text-foreground">
+                  <label
+                    htmlFor="mega-dest-path"
+                    className="text-sm font-medium text-foreground"
+                  >
                     Destination Path
                   </label>
-                  <Input
+                  <PathInputWithBrowser
                     id="mega-dest-path"
-                    placeholder="/path/to/backup/destination"
                     value={configForm.destinationPath}
-                    onChange={(e) => updateConfig('destinationPath', e.target.value)}
-                    className="font-mono"
+                    onChange={(next) => updateConfig("destinationPath", next)}
+                    purposeHint="writable_dir"
+                    browseTitle="Choose backup destination"
                   />
-                  <p className="text-xs text-muted-foreground">Where backup files will be stored.</p>
+                  <p className="text-xs text-muted-foreground">
+                    Where backup files will be stored.
+                  </p>
                 </div>
               </div>
 
@@ -393,10 +503,13 @@ function MegaLibraryBackup() {
                   id="mega-enabled"
                   type="checkbox"
                   checked={configForm.enabled}
-                  onChange={(e) => updateConfig('enabled', e.target.checked)}
+                  onChange={(e) => updateConfig("enabled", e.target.checked)}
                   className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                 />
-                <label htmlFor="mega-enabled" className="text-sm font-medium text-foreground">
+                <label
+                  htmlFor="mega-enabled"
+                  className="text-sm font-medium text-foreground"
+                >
                   Enable scheduled backups
                 </label>
               </div>
@@ -404,13 +517,16 @@ function MegaLibraryBackup() {
               {/* Schedule */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2">
-                  <label htmlFor="mega-frequency" className="text-sm font-medium text-foreground">
+                  <label
+                    htmlFor="mega-frequency"
+                    className="text-sm font-medium text-foreground"
+                  >
                     Frequency
                   </label>
                   <select
                     id="mega-frequency"
                     value={configForm.frequency}
-                    onChange={(e) => updateConfig('frequency', e.target.value)}
+                    onChange={(e) => updateConfig("frequency", e.target.value)}
                     className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
                     <option value="manual">Manual</option>
@@ -419,32 +535,43 @@ function MegaLibraryBackup() {
                     <option value="weekly">Weekly</option>
                   </select>
                 </div>
-                {(configForm.frequency === 'daily' || configForm.frequency === 'weekly') && (
+                {(configForm.frequency === "daily" ||
+                  configForm.frequency === "weekly") && (
                   <div className="space-y-2">
-                    <label htmlFor="mega-time" className="text-sm font-medium text-foreground">
+                    <label
+                      htmlFor="mega-time"
+                      className="text-sm font-medium text-foreground"
+                    >
                       Time
                     </label>
                     <Input
                       id="mega-time"
                       type="time"
                       value={configForm.time}
-                      onChange={(e) => updateConfig('time', e.target.value)}
+                      onChange={(e) => updateConfig("time", e.target.value)}
                     />
                   </div>
                 )}
-                {configForm.frequency === 'weekly' && (
+                {configForm.frequency === "weekly" && (
                   <div className="space-y-2">
-                    <label htmlFor="mega-day-of-week" className="text-sm font-medium text-foreground">
+                    <label
+                      htmlFor="mega-day-of-week"
+                      className="text-sm font-medium text-foreground"
+                    >
                       Day of Week
                     </label>
                     <select
                       id="mega-day-of-week"
                       value={configForm.dayOfWeek}
-                      onChange={(e) => updateConfig('dayOfWeek', e.target.value)}
+                      onChange={(e) =>
+                        updateConfig("dayOfWeek", e.target.value)
+                      }
                       className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                     >
                       {DAYS_OF_WEEK.map((day) => (
-                        <option key={day.value} value={day.value}>{day.label}</option>
+                        <option key={day.value} value={day.value}>
+                          {day.label}
+                        </option>
                       ))}
                     </select>
                   </div>
@@ -453,16 +580,23 @@ function MegaLibraryBackup() {
 
               {/* Verification Settings */}
               <div className="space-y-3">
-                <p className="text-sm font-medium text-foreground">Verification</p>
+                <p className="text-sm font-medium text-foreground">
+                  Verification
+                </p>
                 <div className="flex items-center gap-3">
                   <input
                     id="mega-verify-after"
                     type="checkbox"
                     checked={configForm.verifyAfterBackup}
-                    onChange={(e) => updateConfig('verifyAfterBackup', e.target.checked)}
+                    onChange={(e) =>
+                      updateConfig("verifyAfterBackup", e.target.checked)
+                    }
                     className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                   />
-                  <label htmlFor="mega-verify-after" className="text-sm text-foreground">
+                  <label
+                    htmlFor="mega-verify-after"
+                    className="text-sm text-foreground"
+                  >
                     Verify backup after completion
                   </label>
                 </div>
@@ -471,16 +605,24 @@ function MegaLibraryBackup() {
                     id="mega-verify-hashes"
                     type="checkbox"
                     checked={configForm.verifyFileHashes}
-                    onChange={(e) => updateConfig('verifyFileHashes', e.target.checked)}
+                    onChange={(e) =>
+                      updateConfig("verifyFileHashes", e.target.checked)
+                    }
                     className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                   />
-                  <label htmlFor="mega-verify-hashes" className="text-sm text-foreground">
+                  <label
+                    htmlFor="mega-verify-hashes"
+                    className="text-sm text-foreground"
+                  >
                     Verify file hashes (checksums)
                   </label>
                 </div>
                 {configForm.verifyFileHashes && (
                   <div className="ml-7 space-y-2">
-                    <label htmlFor="mega-hash-pct" className="text-sm text-foreground">
+                    <label
+                      htmlFor="mega-hash-pct"
+                      className="text-sm text-foreground"
+                    >
                       Hash sample percentage: {configForm.hashSamplePercentage}%
                     </label>
                     <input
@@ -489,11 +631,17 @@ function MegaLibraryBackup() {
                       min={1}
                       max={100}
                       value={configForm.hashSamplePercentage}
-                      onChange={(e) => updateConfig('hashSamplePercentage', Number(e.target.value))}
+                      onChange={(e) =>
+                        updateConfig(
+                          "hashSamplePercentage",
+                          Number(e.target.value),
+                        )
+                      }
                       className="w-full max-w-xs accent-primary"
                     />
                     <p className="text-xs text-muted-foreground">
-                      Percentage of files to verify via hash comparison. Higher values are slower but more thorough.
+                      Percentage of files to verify via hash comparison. Higher
+                      values are slower but more thorough.
                     </p>
                   </div>
                 )}
@@ -502,7 +650,10 @@ function MegaLibraryBackup() {
               {/* Retention */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <label htmlFor="mega-retention-count" className="text-sm font-medium text-foreground">
+                  <label
+                    htmlFor="mega-retention-count"
+                    className="text-sm font-medium text-foreground"
+                  >
                     Retention Count
                   </label>
                   <Input
@@ -510,12 +661,19 @@ function MegaLibraryBackup() {
                     type="number"
                     min={1}
                     value={configForm.retentionCount}
-                    onChange={(e) => updateConfig('retentionCount', Number(e.target.value))}
+                    onChange={(e) =>
+                      updateConfig("retentionCount", Number(e.target.value))
+                    }
                   />
-                  <p className="text-xs text-muted-foreground">Maximum number of backup snapshots to keep.</p>
+                  <p className="text-xs text-muted-foreground">
+                    Maximum number of backup snapshots to keep.
+                  </p>
                 </div>
                 <div className="space-y-2">
-                  <label htmlFor="mega-retention-days" className="text-sm font-medium text-foreground">
+                  <label
+                    htmlFor="mega-retention-days"
+                    className="text-sm font-medium text-foreground"
+                  >
                     Retention Days
                   </label>
                   <Input
@@ -523,9 +681,13 @@ function MegaLibraryBackup() {
                     type="number"
                     min={1}
                     value={configForm.retentionDays}
-                    onChange={(e) => updateConfig('retentionDays', Number(e.target.value))}
+                    onChange={(e) =>
+                      updateConfig("retentionDays", Number(e.target.value))
+                    }
                   />
-                  <p className="text-xs text-muted-foreground">Delete backups older than this many days.</p>
+                  <p className="text-xs text-muted-foreground">
+                    Delete backups older than this many days.
+                  </p>
                 </div>
               </div>
 
@@ -537,10 +699,15 @@ function MegaLibraryBackup() {
                     id="mega-compression"
                     type="checkbox"
                     checked={configForm.compression}
-                    onChange={(e) => updateConfig('compression', e.target.checked)}
+                    onChange={(e) =>
+                      updateConfig("compression", e.target.checked)
+                    }
                     className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                   />
-                  <label htmlFor="mega-compression" className="text-sm text-foreground">
+                  <label
+                    htmlFor="mega-compression"
+                    className="text-sm text-foreground"
+                  >
                     Enable compression
                   </label>
                 </div>
@@ -549,10 +716,15 @@ function MegaLibraryBackup() {
                     id="mega-notify-success"
                     type="checkbox"
                     checked={configForm.notifyOnSuccess}
-                    onChange={(e) => updateConfig('notifyOnSuccess', e.target.checked)}
+                    onChange={(e) =>
+                      updateConfig("notifyOnSuccess", e.target.checked)
+                    }
                     className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                   />
-                  <label htmlFor="mega-notify-success" className="text-sm text-foreground">
+                  <label
+                    htmlFor="mega-notify-success"
+                    className="text-sm text-foreground"
+                  >
                     Notify on successful backup
                   </label>
                 </div>
@@ -561,15 +733,23 @@ function MegaLibraryBackup() {
                     id="mega-notify-failure"
                     type="checkbox"
                     checked={configForm.notifyOnFailure}
-                    onChange={(e) => updateConfig('notifyOnFailure', e.target.checked)}
+                    onChange={(e) =>
+                      updateConfig("notifyOnFailure", e.target.checked)
+                    }
                     className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                   />
-                  <label htmlFor="mega-notify-failure" className="text-sm text-foreground">
+                  <label
+                    htmlFor="mega-notify-failure"
+                    className="text-sm text-foreground"
+                  >
                     Notify on failed backup
                   </label>
                 </div>
                 <div className="space-y-2 max-w-xs">
-                  <label htmlFor="mega-bandwidth" className="text-sm font-medium text-foreground">
+                  <label
+                    htmlFor="mega-bandwidth"
+                    className="text-sm font-medium text-foreground"
+                  >
                     Max Bandwidth (Mbps)
                   </label>
                   <Input
@@ -577,9 +757,13 @@ function MegaLibraryBackup() {
                     type="number"
                     min={0}
                     value={configForm.maxBandwidthMbps}
-                    onChange={(e) => updateConfig('maxBandwidthMbps', Number(e.target.value))}
+                    onChange={(e) =>
+                      updateConfig("maxBandwidthMbps", Number(e.target.value))
+                    }
                   />
-                  <p className="text-xs text-muted-foreground">0 = unlimited bandwidth.</p>
+                  <p className="text-xs text-muted-foreground">
+                    0 = unlimited bandwidth.
+                  </p>
                 </div>
               </div>
 
@@ -594,7 +778,9 @@ function MegaLibraryBackup() {
                   ) : (
                     <Save className="h-4 w-4" />
                   )}
-                  {saveConfigMutation.isPending ? 'Saving...' : 'Save Configuration'}
+                  {saveConfigMutation.isPending
+                    ? "Saving..."
+                    : "Save Configuration"}
                 </Button>
                 {saveConfigMutation.isSuccess && !configDirty && (
                   <span className="text-sm text-muted-foreground flex items-center gap-1">
@@ -607,7 +793,8 @@ function MegaLibraryBackup() {
               {saveConfigMutation.isError && (
                 <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                  Failed to save configuration: {saveConfigMutation.error?.message ?? 'Unknown error'}
+                  Failed to save configuration:{" "}
+                  {saveConfigMutation.error?.message ?? "Unknown error"}
                 </div>
               )}
             </div>
@@ -630,7 +817,8 @@ function MegaLibraryBackup() {
           {verifyMutation.isError && (
             <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
               <AlertCircle className="h-4 w-4 flex-shrink-0" />
-              Verification failed: {verifyMutation.error?.message ?? 'Unknown error'}
+              Verification failed:{" "}
+              {verifyMutation.error?.message ?? "Unknown error"}
             </div>
           )}
 
@@ -641,7 +829,8 @@ function MegaLibraryBackup() {
             </div>
           ) : history.length === 0 ? (
             <p className="py-8 text-center text-muted-foreground">
-              No backup history yet. Run your first mega backup to get started.
+              No backup history yet. Run your first Calibre library backup to
+              get started.
             </p>
           ) : (
             <>
@@ -662,53 +851,82 @@ function MegaLibraryBackup() {
                     <Fragment key={record.id}>
                       <TableRow
                         className="cursor-pointer"
-                        onClick={() => setExpandedRow(expandedRow === record.id ? null : record.id)}
+                        onClick={() =>
+                          setExpandedRow(
+                            expandedRow === record.id ? null : record.id,
+                          )
+                        }
                       >
                         <TableCell>
                           <Badge variant={statusBadgeVariant(record.status)}>
-                            {(record.status === 'running' || record.status === 'pending') && (
+                            {(record.status === "running" ||
+                              record.status === "pending") && (
                               <Loader2 className="h-3 w-3 animate-spin mr-1" />
                             )}
                             {record.status}
                           </Badge>
                           {record.verificationStatus && (
-                            <Badge variant={verificationBadgeVariant(record.verificationStatus)} className="ml-1">
-                              {record.verificationStatus === 'passed' ? (
+                            <Badge
+                              variant={verificationBadgeVariant(
+                                record.verificationStatus,
+                              )}
+                              className="ml-1"
+                            >
+                              {record.verificationStatus === "passed" ? (
                                 <CheckCircle2 className="h-3 w-3 mr-1" />
-                              ) : record.verificationStatus === 'failed' ? (
+                              ) : record.verificationStatus === "failed" ? (
                                 <XCircle className="h-3 w-3 mr-1" />
                               ) : null}
                               {record.verificationStatus}
                             </Badge>
                           )}
                         </TableCell>
-                        <TableCell className="text-muted-foreground">{record.backupType}</TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {record.backupType}
+                        </TableCell>
                         <TableCell>
-                          <span className="text-foreground">{record.filesCopied}</span>
+                          <span className="text-foreground">
+                            {record.filesCopied}
+                          </span>
                           {record.filesSkipped > 0 && (
                             <span className="text-muted-foreground text-xs ml-1">
                               ({record.filesSkipped} skipped)
                             </span>
                           )}
                         </TableCell>
-                        <TableCell>{formatFileSize(record.bytesCopied)}</TableCell>
+                        <TableCell>
+                          {formatFileSize(record.bytesCopied)}
+                        </TableCell>
                         <TableCell className="text-muted-foreground">
-                          {record.durationMs > 0 ? formatDuration(record.durationMs) : '--'}
+                          {record.durationMs > 0
+                            ? formatDuration(record.durationMs)
+                            : "--"}
                         </TableCell>
                         <TableCell className="text-muted-foreground">
                           {formatDate(record.startedAt)}
                         </TableCell>
                         <TableCell>
-                          <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-                            {record.status === 'completed' && (
+                          {/*
+                            Container exists only to stop the row's click
+                            event from bubbling when the user presses one
+                            of the inner action buttons — it is not itself
+                            interactive, the real buttons are children. See
+                            .llm/skills/ui-cursor-affordance.md.
+                          */}
+                          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events */}
+                          <div
+                            className="flex items-center justify-end gap-1"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {record.status === "completed" && (
                               <>
                                 <Button
                                   variant="ghost"
                                   size="sm"
                                   disabled={verifyingId === record.id}
                                   onClick={() => {
-                                    setVerifyingId(record.id)
-                                    verifyMutation.mutate(record.id)
+                                    setVerifyingId(record.id);
+                                    verifyMutation.mutate(record.id);
                                   }}
                                   title="Verify backup integrity"
                                 >
@@ -745,32 +963,52 @@ function MegaLibraryBackup() {
                             <div className="py-3 px-2 space-y-2 text-sm">
                               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <div>
-                                  <span className="font-medium text-muted-foreground">Source:</span>{' '}
-                                  <span className="font-mono text-xs">{record.sourcePath}</span>
+                                  <span className="font-medium text-muted-foreground">
+                                    Source:
+                                  </span>{" "}
+                                  <span className="font-mono text-xs">
+                                    {record.sourcePath}
+                                  </span>
                                 </div>
                                 <div>
-                                  <span className="font-medium text-muted-foreground">Destination:</span>{' '}
-                                  <span className="font-mono text-xs">{record.destinationPath}</span>
+                                  <span className="font-medium text-muted-foreground">
+                                    Destination:
+                                  </span>{" "}
+                                  <span className="font-mono text-xs">
+                                    {record.destinationPath}
+                                  </span>
                                 </div>
                                 <div>
-                                  <span className="font-medium text-muted-foreground">Total Files:</span>{' '}
+                                  <span className="font-medium text-muted-foreground">
+                                    Total Files:
+                                  </span>{" "}
                                   {record.totalFiles}
                                 </div>
                                 <div>
-                                  <span className="font-medium text-muted-foreground">Total Size:</span>{' '}
+                                  <span className="font-medium text-muted-foreground">
+                                    Total Size:
+                                  </span>{" "}
                                   {formatFileSize(record.totalSize)}
                                 </div>
                                 <div>
-                                  <span className="font-medium text-muted-foreground">Metadata DB:</span>{' '}
+                                  <span className="font-medium text-muted-foreground">
+                                    Metadata DB:
+                                  </span>{" "}
                                   {record.metadataDbBackedUp ? (
-                                    <span className="text-green-600">Backed up</span>
+                                    <span className="text-green-600">
+                                      Backed up
+                                    </span>
                                   ) : (
-                                    <span className="text-muted-foreground">Not included</span>
+                                    <span className="text-muted-foreground">
+                                      Not included
+                                    </span>
                                   )}
                                 </div>
                                 {record.completedAt && (
                                   <div>
-                                    <span className="font-medium text-muted-foreground">Completed:</span>{' '}
+                                    <span className="font-medium text-muted-foreground">
+                                      Completed:
+                                    </span>{" "}
                                     {formatDate(record.completedAt)}
                                   </div>
                                 )}
@@ -783,7 +1021,10 @@ function MegaLibraryBackup() {
                               )}
                               {record.verificationDetails && (
                                 <div className="rounded-md border border-border bg-muted/50 p-2 text-xs text-muted-foreground">
-                                  <span className="font-medium">Verification Details:</span> {record.verificationDetails}
+                                  <span className="font-medium">
+                                    Verification Details:
+                                  </span>{" "}
+                                  {record.verificationDetails}
                                 </div>
                               )}
                             </div>
@@ -798,7 +1039,12 @@ function MegaLibraryBackup() {
               {totalHistoryPages > 1 && (
                 <div className="mt-4 flex items-center justify-between">
                   <p className="text-sm text-muted-foreground">
-                    Showing {historyPage * HISTORY_PER_PAGE + 1}--{Math.min((historyPage + 1) * HISTORY_PER_PAGE, historyMeta?.total ?? 0)} of {historyMeta?.total ?? 0} backups
+                    Showing {historyPage * HISTORY_PER_PAGE + 1}--
+                    {Math.min(
+                      (historyPage + 1) * HISTORY_PER_PAGE,
+                      historyMeta?.total ?? 0,
+                    )}{" "}
+                    of {historyMeta?.total ?? 0} backups
                   </p>
                   <div className="flex items-center gap-2">
                     <Button
@@ -828,7 +1074,12 @@ function MegaLibraryBackup() {
       </Card>
 
       {/* Verify Result Dialog */}
-      <Dialog open={verifyResult !== null} onOpenChange={(open) => { if (!open) setVerifyResult(null) }}>
+      <Dialog
+        open={verifyResult !== null}
+        onOpenChange={(open) => {
+          if (!open) setVerifyResult(null);
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -844,7 +1095,7 @@ function MegaLibraryBackup() {
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium">Overall Status:</span>
                 <Badge variant={verificationBadgeVariant(verifyResult.status)}>
-                  {verifyResult.status === 'passed' ? (
+                  {verifyResult.status === "passed" ? (
                     <CheckCircle2 className="h-3 w-3 mr-1" />
                   ) : (
                     <XCircle className="h-3 w-3 mr-1" />
@@ -879,7 +1130,8 @@ function MegaLibraryBackup() {
                 </div>
                 <div className="flex items-center gap-2">
                   {verifyResult.hashChecksRun > 0 ? (
-                    verifyResult.hashChecksPassed === verifyResult.hashChecksRun ? (
+                    verifyResult.hashChecksPassed ===
+                    verifyResult.hashChecksRun ? (
                       <CheckCircle2 className="h-4 w-4 text-green-600" />
                     ) : (
                       <XCircle className="h-4 w-4 text-destructive" />
@@ -887,7 +1139,8 @@ function MegaLibraryBackup() {
                   ) : (
                     <span className="h-4 w-4 text-muted-foreground">--</span>
                   )}
-                  Hash Checks: {verifyResult.hashChecksPassed}/{verifyResult.hashChecksRun}
+                  Hash Checks: {verifyResult.hashChecksPassed}/
+                  {verifyResult.hashChecksRun}
                 </div>
               </div>
               {verifyResult.details && (
@@ -904,7 +1157,12 @@ function MegaLibraryBackup() {
       </Dialog>
 
       {/* Restore Dialog */}
-      <Dialog open={restoreTarget !== null} onOpenChange={(open) => { if (!open) closeRestoreDialog() }}>
+      <Dialog
+        open={restoreTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) closeRestoreDialog();
+        }}
+      >
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -912,24 +1170,29 @@ function MegaLibraryBackup() {
               Restore from Backup
             </DialogTitle>
             <DialogDescription>
-              Restore library files from backup #{restoreTarget?.id}. Use dry run to preview changes before committing.
+              Restore library files from backup #{restoreTarget?.id}. Use dry
+              run to preview changes before committing.
             </DialogDescription>
           </DialogHeader>
           {!restoreResult ? (
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <label htmlFor="restore-target-path" className="text-sm font-medium text-foreground">
+                <label
+                  htmlFor="restore-target-path"
+                  className="text-sm font-medium text-foreground"
+                >
                   Target Path
                 </label>
-                <Input
+                <PathInputWithBrowser
                   id="restore-target-path"
-                  placeholder="/path/to/restore/target"
                   value={restoreTargetPath}
-                  onChange={(e) => setRestoreTargetPath(e.target.value)}
-                  className="font-mono"
+                  onChange={setRestoreTargetPath}
+                  purposeHint="writable_dir"
+                  browseTitle="Choose restore target"
                 />
                 <p className="text-xs text-muted-foreground">
-                  Where files will be restored to. Defaults to the original source path.
+                  Where files will be restored to. Defaults to the original
+                  source path.
                 </p>
               </div>
               <div className="space-y-3">
@@ -941,7 +1204,10 @@ function MegaLibraryBackup() {
                     onChange={(e) => setRestoreDryRun(e.target.checked)}
                     className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                   />
-                  <label htmlFor="restore-dry-run" className="text-sm text-foreground">
+                  <label
+                    htmlFor="restore-dry-run"
+                    className="text-sm text-foreground"
+                  >
                     Dry run (preview only, no files will be modified)
                   </label>
                 </div>
@@ -953,13 +1219,19 @@ function MegaLibraryBackup() {
                     onChange={(e) => setRestoreDb(e.target.checked)}
                     className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
                   />
-                  <label htmlFor="restore-db" className="text-sm text-foreground">
+                  <label
+                    htmlFor="restore-db"
+                    className="text-sm text-foreground"
+                  >
                     Restore metadata database
                   </label>
                 </div>
               </div>
               <div className="space-y-2">
-                <label htmlFor="restore-path-pattern" className="text-sm font-medium text-foreground">
+                <label
+                  htmlFor="restore-path-pattern"
+                  className="text-sm font-medium text-foreground"
+                >
                   Path Pattern Filter (optional)
                 </label>
                 <Input
@@ -970,41 +1242,51 @@ function MegaLibraryBackup() {
                   className="font-mono"
                 />
                 <p className="text-xs text-muted-foreground">
-                  Only restore files matching this pattern. Leave empty to restore all files.
+                  Only restore files matching this pattern. Leave empty to
+                  restore all files.
                 </p>
               </div>
 
               {restoreMutation.isError && (
                 <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                  Restore failed: {restoreMutation.error?.message ?? 'Unknown error'}
+                  Restore failed:{" "}
+                  {restoreMutation.error?.message ?? "Unknown error"}
                 </div>
               )}
             </div>
           ) : (
             <div className="space-y-4 py-4">
               <div className="flex items-center gap-2">
-                <Badge variant={restoreResult.dryRun ? 'secondary' : 'default'}>
-                  {restoreResult.dryRun ? 'Dry Run' : 'Completed'}
+                <Badge variant={restoreResult.dryRun ? "secondary" : "default"}>
+                  {restoreResult.dryRun ? "Dry Run" : "Completed"}
                 </Badge>
               </div>
               <div className="grid grid-cols-2 gap-3 text-sm">
                 <div>
-                  <span className="font-medium text-muted-foreground">Files Restored:</span>{' '}
+                  <span className="font-medium text-muted-foreground">
+                    Files Restored:
+                  </span>{" "}
                   {restoreResult.filesRestored}
                 </div>
                 <div>
-                  <span className="font-medium text-muted-foreground">Bytes Restored:</span>{' '}
+                  <span className="font-medium text-muted-foreground">
+                    Bytes Restored:
+                  </span>{" "}
                   {formatFileSize(restoreResult.bytesRestored)}
                 </div>
                 <div>
-                  <span className="font-medium text-muted-foreground">Database Restored:</span>{' '}
-                  {restoreResult.dbRestored ? 'Yes' : 'No'}
+                  <span className="font-medium text-muted-foreground">
+                    Database Restored:
+                  </span>{" "}
+                  {restoreResult.dbRestored ? "Yes" : "No"}
                 </div>
               </div>
               {restoreResult.errors && restoreResult.errors.length > 0 && (
                 <div className="space-y-1">
-                  <p className="text-sm font-medium text-destructive">Errors:</p>
+                  <p className="text-sm font-medium text-destructive">
+                    Errors:
+                  </p>
                   <div className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive space-y-1">
                     {restoreResult.errors.map((err, i) => (
                       <div key={i} className="flex items-start gap-1">
@@ -1017,7 +1299,8 @@ function MegaLibraryBackup() {
               )}
               {restoreResult.dryRun && (
                 <p className="text-sm text-muted-foreground">
-                  This was a dry run. No files were actually modified. Uncheck "Dry run" and run again to perform the actual restore.
+                  This was a dry run. No files were actually modified. Uncheck
+                  "Dry run" and run again to perform the actual restore.
                 </p>
               )}
             </div>
@@ -1028,22 +1311,24 @@ function MegaLibraryBackup() {
               onClick={closeRestoreDialog}
               disabled={restoreMutation.isPending}
             >
-              {restoreResult ? 'Close' : 'Cancel'}
+              {restoreResult ? "Close" : "Cancel"}
             </Button>
             {!restoreResult && (
               <Button
                 onClick={handleRestore}
-                disabled={restoreMutation.isPending || !restoreTargetPath.trim()}
+                disabled={
+                  restoreMutation.isPending || !restoreTargetPath.trim()
+                }
               >
                 {restoreMutation.isPending ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
-                    {restoreDryRun ? 'Running Preview...' : 'Restoring...'}
+                    {restoreDryRun ? "Running Preview..." : "Restoring..."}
                   </>
                 ) : (
                   <>
                     <RotateCcw className="h-4 w-4" />
-                    {restoreDryRun ? 'Preview Restore' : 'Restore Now'}
+                    {restoreDryRun ? "Preview Restore" : "Restore Now"}
                   </>
                 )}
               </Button>
@@ -1051,8 +1336,8 @@ function MegaLibraryBackup() {
             {restoreResult?.dryRun && (
               <Button
                 onClick={() => {
-                  setRestoreResult(null)
-                  setRestoreDryRun(false)
+                  setRestoreResult(null);
+                  setRestoreDryRun(false);
                 }}
               >
                 Run Actual Restore
@@ -1063,12 +1348,19 @@ function MegaLibraryBackup() {
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}>
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete Backup Record</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete this backup record (#{deleteTarget?.id})? This action cannot be undone and the backup files will be removed.
+              Are you sure you want to delete this backup record (#
+              {deleteTarget?.id})? This action cannot be undone and the backup
+              files will be removed.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1082,7 +1374,7 @@ function MegaLibraryBackup() {
             <Button
               variant="destructive"
               onClick={() => {
-                if (deleteTarget) deleteHistoryMutation.mutate(deleteTarget.id)
+                if (deleteTarget) deleteHistoryMutation.mutate(deleteTarget.id);
               }}
               disabled={deleteHistoryMutation.isPending}
             >
@@ -1092,14 +1384,14 @@ function MegaLibraryBackup() {
                   Deleting...
                 </>
               ) : (
-                'Delete'
+                "Delete"
               )}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
-  )
+  );
 }
 
-export default MegaLibraryBackup
+export default CalibreLibraryBackup;

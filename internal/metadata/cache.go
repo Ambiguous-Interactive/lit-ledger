@@ -61,7 +61,8 @@ func (c *Cache) StartCleanup(interval time.Duration) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("metadata cache cleanup panic recovered: %v\n%s", r, debug.Stack())
+				stack := debug.Stack()
+				log.Print("metadata cache cleanup panic recovered: ", r, "\n", string(stack))
 			}
 		}()
 

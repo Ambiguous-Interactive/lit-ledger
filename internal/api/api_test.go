@@ -17,6 +17,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 // ---------------------------------------------------------------------------
@@ -41,7 +42,7 @@ func setupTestServer(t *testing.T) (*echo.Echo, *db.DB) {
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),
 	}
-	api.RegisterRoutes(e, database, cfg)
+	api.RegisterRoutes(e, database, cfg, nil)
 	return e, database
 }
 
@@ -243,6 +244,359 @@ func TestBooksValidation(t *testing.T) {
 				t.Error("expected non-empty error message")
 			}
 		})
+	}
+}
+
+// TestBookDetailIncludesEnrichmentFields covers the Wave-2 API contract:
+// GET /api/books/{id} must surface the new summary / rating / coverImageUrl
+// scalar fields and resolve publisher_id / series_id into nested objects.
+// Payload is seeded via the repo (rather than the Create endpoint) because
+// the Create DTO is intentionally unchanged in Wave 2 — the enrichment write
+// path belongs to the Wave-3 importer.
+func TestBookDetailIncludesEnrichmentFields(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+
+	repo := db.NewBookRepository(database)
+	ctx := context.Background()
+
+	pubID, err := repo.UpsertPublisher(ctx, nil, "Bantam")
+	if err != nil {
+		t.Fatalf("UpsertPublisher: %v", err)
+	}
+	seriesID, err := repo.UpsertSeries(ctx, nil, "Foundation", "Foundation")
+	if err != nil {
+		t.Fatalf("UpsertSeries: %v", err)
+	}
+
+	// Use direct SQL for the book insert so we don't need to import the
+	// models package here — the repo Create path already has dedicated
+	// coverage in internal/db/books_test.go.
+	pos := 3.0
+	res, err := database.Writer().ExecContext(ctx, `INSERT INTO books
+		(title, summary, rating, cover_image_url, publisher_id, series_id, series_position, source, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
+		"Second Foundation", "Short blurb", 4.5, "https://example.test/cover.jpg",
+		pubID, seriesID, pos, time.Now().UnixMilli(), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("inserting book: %v", err)
+	}
+	bookID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatalf("last insert id: %v", err)
+	}
+
+	rec := doRequest(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d", bookID), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetByID: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Data struct {
+			ID             int64    `json:"id"`
+			Title          string   `json:"title"`
+			Summary        string   `json:"summary"`
+			Rating         *float64 `json:"rating"`
+			CoverImageURL  string   `json:"coverImageUrl"`
+			PublisherID    *int64   `json:"publisherId"`
+			SeriesID       *int64   `json:"seriesId"`
+			SeriesPosition *float64 `json:"seriesPosition"`
+			Publisher      *struct {
+				ID   int64  `json:"id"`
+				Name string `json:"name"`
+			} `json:"publisher"`
+			Series *struct {
+				ID       int64    `json:"id"`
+				Name     string   `json:"name"`
+				Position *float64 `json:"position"`
+			} `json:"series"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &resp)
+
+	if resp.Data.ID != bookID {
+		t.Fatalf("id = %d, want %d", resp.Data.ID, bookID)
+	}
+	if resp.Data.Summary != "Short blurb" {
+		t.Errorf("summary = %q, want %q", resp.Data.Summary, "Short blurb")
+	}
+	if resp.Data.Rating == nil || *resp.Data.Rating != 4.5 {
+		t.Errorf("rating = %v, want 4.5", resp.Data.Rating)
+	}
+	if resp.Data.CoverImageURL != "https://example.test/cover.jpg" {
+		t.Errorf("coverImageUrl = %q", resp.Data.CoverImageURL)
+	}
+	if resp.Data.PublisherID == nil || *resp.Data.PublisherID != pubID {
+		t.Errorf("publisherId = %v, want %d", resp.Data.PublisherID, pubID)
+	}
+	if resp.Data.SeriesID == nil || *resp.Data.SeriesID != seriesID {
+		t.Errorf("seriesId = %v, want %d", resp.Data.SeriesID, seriesID)
+	}
+	if resp.Data.SeriesPosition == nil || *resp.Data.SeriesPosition != pos {
+		t.Errorf("seriesPosition = %v, want %v", resp.Data.SeriesPosition, pos)
+	}
+	if resp.Data.Publisher == nil {
+		t.Fatal("publisher = nil, want resolved object")
+	}
+	if resp.Data.Publisher.Name != "Bantam" {
+		t.Errorf("publisher.name = %q, want %q", resp.Data.Publisher.Name, "Bantam")
+	}
+	if resp.Data.Series == nil {
+		t.Fatal("series = nil, want resolved object")
+	}
+	if resp.Data.Series.Name != "Foundation" {
+		t.Errorf("series.name = %q, want %q", resp.Data.Series.Name, "Foundation")
+	}
+	if resp.Data.Series.Position == nil || *resp.Data.Series.Position != pos {
+		t.Errorf("series.position = %v, want %v", resp.Data.Series.Position, pos)
+	}
+}
+
+// TestBookDetailOmitsMissingEnrichment asserts the DTO correctly omits the
+// nested publisher / series objects (and the scalar omitempty fields) when
+// the book has no enrichment metadata. This is the baseline that existing
+// clients depend on — any zero-value leakage into the JSON would break the
+// "optional field" contract in the TS type.
+func TestBookDetailOmitsMissingEnrichment(t *testing.T) {
+	t.Parallel()
+	e, _ := setupTestServer(t)
+
+	rec := doRequest(t, e, http.MethodPost, "/api/books", `{"title":"Bare"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("Create: expected 201, got %d", rec.Code)
+	}
+	var createResp struct {
+		Data struct {
+			ID int64 `json:"id"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &createResp)
+
+	rec = doRequest(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d", createResp.Data.ID), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetByID: expected 200, got %d", rec.Code)
+	}
+
+	// Parse into a raw map so we can assert absent keys rather than zero values.
+	var raw map[string]any
+	parseJSON(t, rec.Body, &raw)
+	data, ok := raw["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("data not a map: %T", raw["data"])
+	}
+	for _, key := range []string{
+		// Nested resolved objects:
+		"publisher", "series",
+		// New enrichment scalars (migration 018):
+		"summary", "rating", "coverImageUrl", "publisherId", "seriesId", "seriesPosition",
+		// Pre-existing omitempty scalars — pin these too so a future
+		// refactor that, say, flips CoverImagePath from `omitempty` to
+		// always-present trips this test loudly instead of silently
+		// changing the wire format.
+		"subtitle", "description", "pageCount", "language", "publicationDate", "coverImagePath",
+	} {
+		if _, present := data[key]; present {
+			t.Errorf("key %q should be omitted for bare book, got %v", key, data[key])
+		}
+	}
+}
+
+// TestBookListAndDetailIncludeHasCover asserts the derived `hasCover`
+// boolean flows through both the list and detail responses. The flag is a
+// pure in-memory derivation over CoverImagePath / CoverImageURL — the
+// library-grid UI uses it to decide whether to request
+// /api/books/{id}/cover or render the placeholder directly, so mis-deriving
+// it causes either wasted 404 round-trips or missing covers.
+func TestBookListAndDetailIncludeHasCover(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+	ctx := context.Background()
+
+	// Book A: only a remote cover URL.
+	resA, err := database.Writer().ExecContext(ctx, `INSERT INTO books
+		(title, cover_image_url, source, created_at, updated_at)
+		VALUES (?, ?, 'manual', ?, ?)`,
+		"With URL", "https://example.test/cover.jpg",
+		time.Now().UnixMilli(), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("insert A: %v", err)
+	}
+	idA, _ := resA.LastInsertId()
+
+	// Book B: only a local cover path.
+	resB, err := database.Writer().ExecContext(ctx, `INSERT INTO books
+		(title, cover_image_path, source, created_at, updated_at)
+		VALUES (?, ?, 'manual', ?, ?)`,
+		"With Path", "covers/b.jpg",
+		time.Now().UnixMilli(), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("insert B: %v", err)
+	}
+	idB, _ := resB.LastInsertId()
+
+	// Book C: no cover signals at all.
+	resC, err := database.Writer().ExecContext(ctx, `INSERT INTO books
+		(title, source, created_at, updated_at)
+		VALUES (?, 'manual', ?, ?)`,
+		"Bare", time.Now().UnixMilli(), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("insert C: %v", err)
+	}
+	idC, _ := resC.LastInsertId()
+
+	// Book D (M18 regression): cover_image_path is whitespace-only — a
+	// common result of naive `COALESCE(trim(path), '')` paths in source
+	// connectors. `bookHasCover` must TRIM before considering a path
+	// present so the UI does not request /api/books/:id/cover for a
+	// book that will inevitably 404.
+	resD, err := database.Writer().ExecContext(ctx, `INSERT INTO books
+		(title, cover_image_path, source, created_at, updated_at)
+		VALUES (?, ?, 'manual', ?, ?)`,
+		"Whitespace Path", "   ",
+		time.Now().UnixMilli(), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("insert D: %v", err)
+	}
+	idD, _ := resD.LastInsertId()
+
+	// List: expect hasCover present on every row with the correct value.
+	rec := doRequest(t, e, http.MethodGet, "/api/books", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("List: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Data []struct {
+			ID       int64 `json:"id"`
+			HasCover bool  `json:"hasCover"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &listResp)
+	got := make(map[int64]bool, len(listResp.Data))
+	for _, row := range listResp.Data {
+		got[row.ID] = row.HasCover
+	}
+	if v, ok := got[idA]; !ok || !v {
+		t.Errorf("list hasCover for URL-only book = %v (present=%v), want true", v, ok)
+	}
+	if v, ok := got[idB]; !ok || !v {
+		t.Errorf("list hasCover for path-only book = %v (present=%v), want true", v, ok)
+	}
+	if v, ok := got[idC]; !ok || v {
+		t.Errorf("list hasCover for bare book = %v (present=%v), want false", v, ok)
+	}
+	if v, ok := got[idD]; !ok || v {
+		t.Errorf("list hasCover for whitespace-only path = %v (present=%v), want false", v, ok)
+	}
+
+	// Detail: each book's /api/books/{id} response must also carry hasCover
+	// as a top-level key (omitempty is NOT set — false must serialize).
+	for _, tc := range []struct {
+		id   int64
+		want bool
+	}{{idA, true}, {idB, true}, {idC, false}, {idD, false}} {
+		rec = doRequest(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d", tc.id), "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GetByID %d: expected 200, got %d", tc.id, rec.Code)
+		}
+		var raw map[string]any
+		parseJSON(t, rec.Body, &raw)
+		data, _ := raw["data"].(map[string]any)
+		v, present := data["hasCover"]
+		if !present {
+			t.Errorf("detail for %d missing hasCover key", tc.id)
+			continue
+		}
+		if b, _ := v.(bool); b != tc.want {
+			t.Errorf("detail hasCover for %d = %v, want %v", tc.id, b, tc.want)
+		}
+	}
+}
+
+// TestUpdateBookPreservesEnrichmentFields pins the M1 contract of
+// PUT /api/books/{id}: a PUT body that only sets `title` must leave every
+// enrichment column (summary, rating, cover_image_url, publisher_id,
+// series_id, series_position) untouched. Before the merge-based Update
+// handler, the handler wrote every column from the request unconditionally,
+// which silently NULLed out any enrichment field the client did not re-send.
+func TestUpdateBookPreservesEnrichmentFields(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+
+	repo := db.NewBookRepository(database)
+	ctx := context.Background()
+
+	pubID, err := repo.UpsertPublisher(ctx, nil, "Tor Books")
+	if err != nil {
+		t.Fatalf("UpsertPublisher: %v", err)
+	}
+	seriesID, err := repo.UpsertSeries(ctx, nil, "Wheel of Time", "Wheel of Time")
+	if err != nil {
+		t.Fatalf("UpsertSeries: %v", err)
+	}
+
+	position := 5.0
+	rating := 4.9
+	original := &models.Book{
+		Title:          "The Fires of Heaven",
+		Summary:        "Rand rides into the Waste",
+		Rating:         &rating,
+		CoverImageURL:  "https://example.test/covers/wot5.jpg",
+		CoverImagePath: "/covers/wot5.jpg",
+		PublisherID:    &pubID,
+		SeriesID:       &seriesID,
+		SeriesPosition: &position,
+	}
+	if _, err := repo.Create(ctx, original); err != nil {
+		t.Fatalf("repo.Create: %v", err)
+	}
+
+	rec := doRequest(t, e, http.MethodPut, fmt.Sprintf("/api/books/%d", original.ID), `{"title":"The Fires of Heaven (Revised)"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doRequest(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d", original.ID), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET after PUT: expected 200, got %d", rec.Code)
+	}
+
+	var resp struct {
+		Data struct {
+			Title          string   `json:"title"`
+			Summary        string   `json:"summary"`
+			Rating         *float64 `json:"rating"`
+			CoverImageURL  string   `json:"coverImageUrl"`
+			CoverImagePath string   `json:"coverImagePath"`
+			PublisherID    *int64   `json:"publisherId"`
+			SeriesID       *int64   `json:"seriesId"`
+			SeriesPosition *float64 `json:"seriesPosition"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &resp)
+
+	if resp.Data.Title != "The Fires of Heaven (Revised)" {
+		t.Errorf("title = %q, want revised title", resp.Data.Title)
+	}
+	if resp.Data.Summary != "Rand rides into the Waste" {
+		t.Errorf("summary after PUT: got %q, want preserved value", resp.Data.Summary)
+	}
+	if resp.Data.Rating == nil || *resp.Data.Rating != 4.9 {
+		t.Errorf("rating after PUT: got %v, want 4.9", resp.Data.Rating)
+	}
+	if resp.Data.CoverImageURL != "https://example.test/covers/wot5.jpg" {
+		t.Errorf("coverImageUrl after PUT: got %q, want preserved value", resp.Data.CoverImageURL)
+	}
+	if resp.Data.CoverImagePath != "/covers/wot5.jpg" {
+		t.Errorf("coverImagePath after PUT: got %q, want preserved value", resp.Data.CoverImagePath)
+	}
+	if resp.Data.PublisherID == nil || *resp.Data.PublisherID != pubID {
+		t.Errorf("publisherId after PUT: got %v, want %d", resp.Data.PublisherID, pubID)
+	}
+	if resp.Data.SeriesID == nil || *resp.Data.SeriesID != seriesID {
+		t.Errorf("seriesId after PUT: got %v, want %d", resp.Data.SeriesID, seriesID)
+	}
+	if resp.Data.SeriesPosition == nil || *resp.Data.SeriesPosition != position {
+		t.Errorf("seriesPosition after PUT: got %v, want %v", resp.Data.SeriesPosition, position)
 	}
 }
 

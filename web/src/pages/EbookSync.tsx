@@ -25,6 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { PathInputWithBrowser } from "@/components/filesystem";
 import { Select } from "@/components/ui/select";
 import {
   Table,
@@ -150,11 +151,15 @@ function CreateConfigSection() {
 
         {method === "folder_watch" && (
           <div className="space-y-2">
-            <label className="text-sm font-medium">Folder Path</label>
-            <Input
+            <label className="text-sm font-medium" htmlFor="ebook-sync-folder">
+              Folder Path
+            </label>
+            <PathInputWithBrowser
+              id="ebook-sync-folder"
               value={folderPath}
-              onChange={(e) => setFolderPath(e.target.value)}
-              placeholder="/path/to/ebooks"
+              onChange={setFolderPath}
+              purposeHint="writable_dir"
+              browseTitle="Choose ebook folder"
             />
           </div>
         )}

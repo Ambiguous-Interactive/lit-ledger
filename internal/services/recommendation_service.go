@@ -3,35 +3,51 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
-	"sort"
 	"strings"
 	"sync"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/llm"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/recommendations"
 )
 
 // ErrEmbeddingInProgress indicates an embed-all operation is already running.
 var ErrEmbeddingInProgress = fmt.Errorf("embedding operation already in progress")
 
-// RecommendationService provides book recommendations using LLM and embeddings.
+// RecommendationService orchestrates book recommendations across a set of
+// registered providers. The built-in LLMProvider is registered eagerly into
+// the shared recommendations.Engine; future providers (TasteDive,
+// Goodreads, OpenLibrary) can call RegisterProvider to plug in.
+//
+// All of the legacy public methods (ListRecommendations, Status, EmbedBook,
+// …) are preserved as pass-throughs so existing callers and tests keep
+// working.
+//
+// Critically, the Engine is owned externally (constructed once in the
+// router) and SHARED with the legacy /api/books/:id/discover handler.
+// Registering a provider here makes it visible to that handler too, which
+// is the whole point of the unification.
 type RecommendationService struct {
-	recRepo    *db.RecommendationRepository
-	embRepo    *db.EmbeddingRepository
-	bookRepo   *db.BookRepository
-	authorRepo *db.AuthorRepository
-	tagRepo    *db.TagRepository
-	llmClient  *llm.Client
-	embedMu    sync.Mutex
-	embedding  bool
+	recRepo   *db.RecommendationRepository
+	engine    *recommendations.Engine
+	llm       *recommendations.LLMProvider
+	embedMu   sync.Mutex
+	embedding bool
 }
 
-// NewRecommendationService creates a new RecommendationService.
+// NewRecommendationService constructs the service. The engine argument is
+// the shared *recommendations.Engine owned by the router; the built-in
+// LLMProvider is registered into that engine eagerly so every consumer
+// (both the /api/recommendations/* and /api/books/:id/discover endpoints)
+// sees the same provider set.
+//
+// If the engine already has an LLM provider registered the call is a
+// no-op — this makes the constructor safe to invoke twice in tests.
 func NewRecommendationService(
+	engine *recommendations.Engine,
 	recRepo *db.RecommendationRepository,
 	embRepo *db.EmbeddingRepository,
 	bookRepo *db.BookRepository,
@@ -39,125 +55,56 @@ func NewRecommendationService(
 	tagRepo *db.TagRepository,
 	llmClient *llm.Client,
 ) *RecommendationService {
+	llmProvider := recommendations.NewLLMProvider(embRepo, bookRepo, authorRepo, tagRepo, llmClient)
+	if _, already := engine.GetProvider(recommendations.LLMProviderID); !already {
+		// Registration only fails on duplicate IDs / nil providers; we
+		// guarded duplicates above, so an error here is a programming
+		// bug — fail loudly.
+		if err := engine.RegisterProvider(llmProvider); err != nil {
+			panic(fmt.Errorf("registering builtin llm provider: %w", err))
+		}
+	}
 	return &RecommendationService{
-		recRepo:    recRepo,
-		embRepo:    embRepo,
-		bookRepo:   bookRepo,
-		authorRepo: authorRepo,
-		tagRepo:    tagRepo,
-		llmClient:  llmClient,
+		recRepo: recRepo,
+		engine:  engine,
+		llm:     llmProvider,
 	}
 }
 
-// similarBook holds a book ID and its similarity score during ranking.
-type similarBook struct {
-	BookID     int64
-	Similarity float64
+// RegisterProvider adds a custom provider to the shared engine. Mostly
+// useful in tests (to inject a fake) and for future wiring that plugs in
+// TasteDive / Goodreads / OpenLibrary.
+func (s *RecommendationService) RegisterProvider(p recommendations.Provider) error {
+	return s.engine.RegisterProvider(p)
 }
+
+// Providers returns the metadata for every registered provider, sorted by
+// ID. Availability is probed via the engine's TTL-cached wrapper so the UI
+// can grey out engines that are not ready without firing a health check on
+// every request.
+func (s *RecommendationService) Providers(ctx context.Context) []recommendations.ProviderInfo {
+	return s.engine.Providers(ctx)
+}
+
+// Suggest dispatches req to the named provider via the shared engine.
+func (s *RecommendationService) Suggest(ctx context.Context, engineID string, req recommendations.SuggestRequest) ([]recommendations.Result, error) {
+	return s.engine.Suggest(ctx, engineID, req)
+}
+
+// ---------------------------------------------------------------------------
+// Legacy pass-through methods. These preserve the service's pre-refactor
+// surface so every existing caller (HTTP handlers, tests, schedulers) keeps
+// working. Each one now delegates to the built-in LLMProvider.
+// ---------------------------------------------------------------------------
 
 // Status returns the current LLM connection status.
 func (s *RecommendationService) Status(ctx context.Context) models.LLMStatus {
-	status := models.LLMStatus{
-		URL:         s.llmClient.BaseURL(),
-		ActiveModel: s.llmClient.Model(),
-		EmbedModel:  s.llmClient.EmbedModel(),
-	}
-
-	modelList, err := s.llmClient.ListModels(ctx)
-	if err != nil {
-		status.Error = err.Error()
-		return status
-	}
-	status.Available = true
-	status.Models = modelList
-	return status
-}
-
-// resolveAuthorNames returns the display names for the authors of a book.
-func (s *RecommendationService) resolveAuthorNames(ctx context.Context, bookID int64) ([]string, error) {
-	bookAuthors, err := s.bookRepo.GetBookAuthors(ctx, bookID)
-	if err != nil {
-		return nil, fmt.Errorf("getting book authors for book %d: %w", bookID, err)
-	}
-
-	names := make([]string, 0, len(bookAuthors))
-	for _, ba := range bookAuthors {
-		author, err := s.authorRepo.GetByID(ctx, ba.AuthorID)
-		if err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				continue
-			}
-			return nil, fmt.Errorf("getting author %d: %w", ba.AuthorID, err)
-		}
-		names = append(names, author.Name)
-	}
-	return names, nil
-}
-
-// resolveTagNames returns the display names for the tags of a book.
-func (s *RecommendationService) resolveTagNames(ctx context.Context, bookID int64) ([]string, error) {
-	tagIDs, err := s.bookRepo.GetBookTags(ctx, bookID)
-	if err != nil {
-		return nil, fmt.Errorf("getting book tags for book %d: %w", bookID, err)
-	}
-
-	names := make([]string, 0, len(tagIDs))
-	for _, tagID := range tagIDs {
-		tag, err := s.tagRepo.GetByID(ctx, tagID)
-		if err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				continue
-			}
-			return nil, fmt.Errorf("getting tag %d: %w", tagID, err)
-		}
-		names = append(names, tag.Name)
-	}
-	return names, nil
+	return s.llm.Status(ctx)
 }
 
 // EmbedBook computes and stores the embedding for a single book.
 func (s *RecommendationService) EmbedBook(ctx context.Context, bookID int64) error {
-	book, err := s.bookRepo.GetByID(ctx, bookID)
-	if err != nil {
-		return fmt.Errorf("getting book %d: %w", bookID, err)
-	}
-
-	authorNames, err := s.resolveAuthorNames(ctx, bookID)
-	if err != nil {
-		return fmt.Errorf("resolving authors for book %d: %w", bookID, err)
-	}
-
-	tagNames, err := s.resolveTagNames(ctx, bookID)
-	if err != nil {
-		return fmt.Errorf("resolving tags for book %d: %w", bookID, err)
-	}
-
-	text := llm.BuildBookText(*book, authorNames, tagNames)
-
-	vector, err := s.llmClient.Embed(ctx, text)
-	if err != nil {
-		return fmt.Errorf("embedding book %d: %w", bookID, err)
-	}
-
-	encoded, err := llm.EncodeEmbedding(vector)
-	if err != nil {
-		return fmt.Errorf("encoding embedding for book %d: %w", bookID, err)
-	}
-
-	now := models.Now()
-	emb := &models.BookEmbedding{
-		BookID:    bookID,
-		Model:     s.llmClient.EmbedModel(),
-		Embedding: encoded,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-
-	if _, err := s.embRepo.Upsert(ctx, emb); err != nil {
-		return fmt.Errorf("storing embedding for book %d: %w", bookID, err)
-	}
-
-	return nil
+	return s.llm.EmbedBook(ctx, bookID)
 }
 
 // EmbedAllBooks computes embeddings for all books that don't have one yet.
@@ -176,17 +123,19 @@ func (s *RecommendationService) EmbedAllBooks(ctx context.Context) (int, error) 
 		s.embedMu.Unlock()
 	}()
 
-	model := s.llmClient.EmbedModel()
+	model := s.llm.EmbedModelName()
 	embedded := 0
 	const pageSize = 100
 	offset := 0
+	bookRepo := s.llmBookRepo()
+	embRepo := s.llmEmbRepo()
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return embedded, err
 		}
 
-		books, total, err := s.bookRepo.List(ctx, pageSize, offset, db.BookFilter{})
+		books, total, err := bookRepo.List(ctx, pageSize, offset, db.BookFilter{})
 		if err != nil {
 			return embedded, fmt.Errorf("listing books at offset %d: %w", offset, err)
 		}
@@ -195,10 +144,10 @@ func (s *RecommendationService) EmbedAllBooks(ctx context.Context) (int, error) 
 			if err := ctx.Err(); err != nil {
 				return embedded, err
 			}
-			if _, err := s.embRepo.GetByBookID(ctx, book.ID, model); err == nil {
+			if _, err := embRepo.GetByBookID(ctx, book.ID, model); err == nil {
 				continue
 			}
-			if err := s.EmbedBook(ctx, book.ID); err != nil {
+			if err := s.llm.EmbedBook(ctx, book.ID); err != nil {
 				log.Printf("warning: failed to embed book %d: %v", book.ID, err)
 				continue
 			}
@@ -214,102 +163,44 @@ func (s *RecommendationService) EmbedAllBooks(ctx context.Context) (int, error) 
 	return embedded, nil
 }
 
+// llmBookRepo exposes the underlying book repository via the LLM provider.
+// We keep this indirection because the LLM provider owns the dependency now;
+// the accessor prevents a second field on the service.
+func (s *RecommendationService) llmBookRepo() *db.BookRepository {
+	return s.llm.BookRepo()
+}
+
+// llmEmbRepo exposes the underlying embedding repository via the LLM provider.
+func (s *RecommendationService) llmEmbRepo() *db.EmbeddingRepository {
+	return s.llm.EmbRepo()
+}
+
 // EmbedModelName returns the configured embedding model name.
 func (s *RecommendationService) EmbedModelName() string {
-	return s.llmClient.EmbedModel()
+	return s.llm.EmbedModelName()
 }
 
-// FindSimilarBooks returns books most similar to the given book based on embeddings.
+// FindSimilarBooks returns books most similar to the given book based on
+// embeddings. Preserved as the legacy entrypoint; the Provider-aware path
+// is Suggest(ctx, "llm", …).
 func (s *RecommendationService) FindSimilarBooks(ctx context.Context, bookID int64, limit int) ([]models.Recommendation, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-
-	model := s.llmClient.EmbedModel()
-
-	// Get the target book's embedding
-	targetEmb, err := s.embRepo.GetByBookID(ctx, bookID, model)
-	if err != nil {
-		return nil, fmt.Errorf("getting embedding for book %d: %w", bookID, err)
-	}
-
-	targetVector, err := llm.DecodeEmbedding(targetEmb.Embedding)
-	if err != nil {
-		return nil, fmt.Errorf("decoding embedding for book %d: %w", bookID, err)
-	}
-
-	// Get all embeddings and compute similarities
-	allEmbs, err := s.embRepo.ListAll(ctx, model)
-	if err != nil {
-		return nil, fmt.Errorf("listing all embeddings: %w", err)
-	}
-
-	var similarities []similarBook
-	for _, emb := range allEmbs {
-		if emb.BookID == bookID {
-			continue
-		}
-
-		vector, err := llm.DecodeEmbedding(emb.Embedding)
-		if err != nil {
-			continue
-		}
-
-		sim := llm.CosineSimilarity(targetVector, vector)
-		similarities = append(similarities, similarBook{
-			BookID:     emb.BookID,
-			Similarity: sim,
-		})
-	}
-
-	// Sort by similarity descending
-	sort.Slice(similarities, func(i, j int) bool {
-		return similarities[i].Similarity > similarities[j].Similarity
-	})
-
-	// Take top N
-	if len(similarities) > limit {
-		similarities = similarities[:limit]
-	}
-
-	// Convert to recommendations
-	now := models.Now()
-	var recs []models.Recommendation
-	for _, sim := range similarities {
-		book, err := s.bookRepo.GetByID(ctx, sim.BookID)
-		if err != nil {
-			continue
-		}
-
-		authorNames, _ := s.resolveAuthorNames(ctx, sim.BookID)
-
-		recs = append(recs, models.Recommendation{
-			BookID:      bookID,
-			Title:       book.Title,
-			Author:      strings.Join(authorNames, ", "),
-			Reason:      fmt.Sprintf("Similar to books in your library (%.0f%% match)", sim.Similarity*100),
-			Confidence:  sim.Similarity,
-			Source:      "embedding",
-			GeneratedAt: now,
-		})
-	}
-
-	return recs, nil
+	return s.llm.FindSimilarBooks(ctx, bookID, limit)
 }
 
-// GenerateRecommendations uses the LLM to generate book recommendations based on a book.
+// GenerateRecommendations uses the LLM to generate book recommendations
+// based on a book.
 func (s *RecommendationService) GenerateRecommendations(ctx context.Context, bookID int64) ([]models.Recommendation, error) {
-	book, err := s.bookRepo.GetByID(ctx, bookID)
+	book, err := s.llmBookRepo().GetByID(ctx, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("getting book %d: %w", bookID, err)
 	}
 
-	authorNames, _ := s.resolveAuthorNames(ctx, bookID)
-	tagNames, _ := s.resolveTagNames(ctx, bookID)
+	authorNames, _ := s.llm.ResolveAuthorNames(ctx, bookID)
+	tagNames, _ := s.llm.ResolveTagNames(ctx, bookID)
 
 	prompt := buildRecommendationPrompt(book.Title, strings.Join(authorNames, ", "), book.Description, tagNames)
 
-	response, err := s.llmClient.Generate(ctx, prompt)
+	response, err := s.llm.Client().Generate(ctx, prompt)
 	if err != nil {
 		return nil, fmt.Errorf("generating recommendations for book %d: %w", bookID, err)
 	}
@@ -344,9 +235,16 @@ func (s *RecommendationService) ListRecommendations(ctx context.Context, bookID 
 	return s.recRepo.ListByBookID(ctx, bookID, includeDismissed)
 }
 
-// ListRecentRecommendations returns recent recommendations across all books.
-func (s *RecommendationService) ListRecentRecommendations(ctx context.Context, limit, offset int) ([]models.Recommendation, int, error) {
-	return s.recRepo.ListRecent(ctx, limit, offset)
+// ListRecentRecommendations returns recent recommendations across all
+// books. engine filters the result to rows persisted by that provider
+// id; the sentinel values "" or AllProvidersID ("all") return every
+// engine's contributions.
+func (s *RecommendationService) ListRecentRecommendations(ctx context.Context, limit, offset int, engine string) ([]models.Recommendation, int, error) {
+	filter := strings.TrimSpace(engine)
+	if filter == recommendations.AllProvidersID {
+		filter = ""
+	}
+	return s.recRepo.ListRecent(ctx, limit, offset, filter)
 }
 
 // DismissRecommendation marks a recommendation as dismissed.
@@ -356,21 +254,21 @@ func (s *RecommendationService) DismissRecommendation(ctx context.Context, id in
 
 // GetEmbeddingStats returns statistics about stored embeddings.
 func (s *RecommendationService) GetEmbeddingStats(ctx context.Context) (int, error) {
-	return s.embRepo.CountByModel(ctx, s.llmClient.EmbedModel())
+	return s.llm.EmbeddingStats(ctx)
 }
 
 // EnhanceBook uses the LLM to suggest metadata for a book.
 func (s *RecommendationService) EnhanceBook(ctx context.Context, bookID int64) (*models.EnhancementResult, error) {
-	book, err := s.bookRepo.GetByID(ctx, bookID)
+	book, err := s.llmBookRepo().GetByID(ctx, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("getting book %d: %w", bookID, err)
 	}
 
-	authorNames, _ := s.resolveAuthorNames(ctx, bookID)
+	authorNames, _ := s.llm.ResolveAuthorNames(ctx, bookID)
 
 	prompt := buildEnhancementPrompt(book.Title, strings.Join(authorNames, ", "), book.Description)
 
-	response, err := s.llmClient.Generate(ctx, prompt)
+	response, err := s.llm.Client().Generate(ctx, prompt)
 	if err != nil {
 		return nil, fmt.Errorf("enhancing book %d: %w", bookID, err)
 	}

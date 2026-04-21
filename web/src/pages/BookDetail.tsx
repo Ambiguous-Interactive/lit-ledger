@@ -1,23 +1,46 @@
-import { useState } from 'react'
-import { useParams, Link, useNavigate } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, BookOpen, Pencil, Trash2, Users, FolderTree, Tag } from 'lucide-react'
-
-import { getBook, deleteBook, getBookRelationships, getAuthors, getCategories, getTags } from '@/lib/api'
-import EnrichmentPanel from '@/components/EnrichmentPanel'
-import { cn } from '@/lib/utils'
-import { coverColor, formatDate, formatRelativeTime } from '@/lib/format'
-
-import { Button, buttonVariants } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
+import { useState } from "react";
+import { useParams, Link, useNavigate } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Separator } from '@/components/ui/separator'
+  ArrowLeft,
+  Download,
+  Pencil,
+  Trash2,
+  Users,
+  FolderTree,
+  Tag,
+} from "lucide-react";
+
+import {
+  getBook,
+  deleteBook,
+  getBookRelationships,
+  getAuthors,
+  getCategories,
+  getTags,
+} from "@/lib/api";
+import type { BookFormat, Edition } from "@/lib/types";
+import BookCover from "@/components/BookCover";
+import EnrichmentPanel from "@/components/EnrichmentPanel";
+import SafeHtml from "@/components/SafeHtml";
+import { formatDate, formatRelativeTime } from "@/lib/format";
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import SourceBadge from "@/components/SourceBadge";
+import MediaTypeBadge from "@/components/MediaTypeBadge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Separator } from "@/components/ui/separator";
 import {
   Dialog,
   DialogContent,
@@ -25,7 +48,7 @@ import {
   DialogTitle,
   DialogDescription,
   DialogFooter,
-} from '@/components/ui/dialog'
+} from "@/components/ui/dialog";
 
 function BookDetailSkeleton() {
   return (
@@ -49,93 +72,105 @@ function BookDetailSkeleton() {
         </Card>
       </div>
     </div>
-  )
+  );
 }
 
 function BookDetail() {
-  const { id } = useParams<{ id: string }>()
-  const bookId = Number(id)
-  const navigate = useNavigate()
-  const queryClient = useQueryClient()
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  const { id } = useParams<{ id: string }>();
+  const bookId = Number(id);
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   const bookQuery = useQuery({
-    queryKey: ['books', bookId],
+    queryKey: ["books", bookId],
     queryFn: () => getBook(bookId),
     enabled: !isNaN(bookId),
-  })
+  });
 
   const deleteMutation = useMutation({
     mutationFn: () => deleteBook(bookId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['books'] })
-      navigate('/library')
+      queryClient.invalidateQueries({ queryKey: ["books"] });
+      navigate("/library");
     },
-  })
+  });
 
   const relationshipsQuery = useQuery({
-    queryKey: ['books', bookId, 'relationships'],
+    queryKey: ["books", bookId, "relationships"],
     queryFn: () => getBookRelationships(bookId),
     enabled: !isNaN(bookId),
-  })
+  });
 
   const authorsQuery = useQuery({
-    queryKey: ['authors'],
+    queryKey: ["authors"],
     queryFn: () => getAuthors({ limit: 1000 }),
-    enabled: !isNaN(bookId) && (relationshipsQuery.data?.authors?.length ?? 0) > 0,
-  })
+    enabled:
+      !isNaN(bookId) && (relationshipsQuery.data?.authors?.length ?? 0) > 0,
+  });
 
   const categoriesQuery = useQuery({
-    queryKey: ['categories'],
+    queryKey: ["categories"],
     queryFn: () => getCategories(),
-    enabled: !isNaN(bookId) && (relationshipsQuery.data?.categoryIds?.length ?? 0) > 0,
-  })
+    enabled:
+      !isNaN(bookId) && (relationshipsQuery.data?.categoryIds?.length ?? 0) > 0,
+  });
 
   const tagsQuery = useQuery({
-    queryKey: ['tags'],
+    queryKey: ["tags"],
     queryFn: () => getTags(),
-    enabled: !isNaN(bookId) && (relationshipsQuery.data?.tagIds?.length ?? 0) > 0,
-  })
+    enabled:
+      !isNaN(bookId) && (relationshipsQuery.data?.tagIds?.length ?? 0) > 0,
+  });
 
   if (isNaN(bookId)) {
     return (
       <div className="space-y-4">
-        <Link to="/library" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+        <Link
+          to="/library"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
+        >
           <ArrowLeft className="h-4 w-4" />
           Back to Library
         </Link>
         <p className="text-sm text-muted-foreground">Book not found.</p>
       </div>
-    )
+    );
   }
 
   if (bookQuery.isLoading) {
-    return <BookDetailSkeleton />
+    return <BookDetailSkeleton />;
   }
 
   if (bookQuery.isError) {
     return (
       <div className="space-y-4">
-        <Link to="/library" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+        <Link
+          to="/library"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
+        >
           <ArrowLeft className="h-4 w-4" />
           Back to Library
         </Link>
         <p className="text-sm text-destructive">Failed to load book details.</p>
       </div>
-    )
+    );
   }
 
-  const book = bookQuery.data?.data
+  const book = bookQuery.data?.data;
   if (!book) {
     return (
       <div className="space-y-4">
-        <Link to="/library" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+        <Link
+          to="/library"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
+        >
           <ArrowLeft className="h-4 w-4" />
           Back to Library
         </Link>
         <p className="text-sm text-muted-foreground">Book not found.</p>
       </div>
-    )
+    );
   }
 
   return (
@@ -143,16 +178,21 @@ function BookDetail() {
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
-          <Link to="/library" className={buttonVariants({ variant: 'ghost', size: 'icon' })}>
+          <Link
+            to="/library"
+            className={buttonVariants({ variant: "ghost", size: "icon" })}
+          >
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <h1 className="text-3xl font-bold text-foreground">{book.title}</h1>
+          {book.source && <SourceBadge source={book.source} />}
+          {book.mediaType && <MediaTypeBadge mediaType={book.mediaType} />}
         </div>
 
         <div className="flex items-center gap-2">
           <Link
             to={`/books/${book.id}/edit`}
-            className={buttonVariants({ variant: 'outline' })}
+            className={buttonVariants({ variant: "outline" })}
           >
             <Pencil className="h-4 w-4" />
             Edit
@@ -169,15 +209,16 @@ function BookDetail() {
 
       {/* Main content */}
       <div className="grid gap-6 lg:grid-cols-[280px_1fr]">
-        {/* Cover placeholder */}
-        <div
-          className={cn(
-            'flex h-72 items-center justify-center rounded-lg',
-            coverColor(book.id),
-          )}
-        >
-          <BookOpen className="h-16 w-16 text-white/70" />
-        </div>
+        {/* Cover routes uniformly through /api/books/{id}/cover — the
+            backend owns scheme validation, traversal defence, and the
+            symlink-escape guard. Rendering book.coverImageUrl directly
+            from a source-supplied field would re-open SSRF. See
+            BookCover.tsx and the book-cover handler in internal/api. */}
+        <BookCover
+          book={book}
+          alt={book.subtitle ? `${book.title}: ${book.subtitle}` : book.title}
+          size="detail"
+        />
 
         {/* Metadata card */}
         <Card>
@@ -187,52 +228,69 @@ function BookDetail() {
           <CardContent className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <p className="text-sm font-medium text-muted-foreground">Title</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Title
+                </p>
                 <p className="text-sm">{book.title}</p>
               </div>
               {book.subtitle && (
                 <div>
-                  <p className="text-sm font-medium text-muted-foreground">Subtitle</p>
+                  <p className="text-sm font-medium text-muted-foreground">
+                    Subtitle
+                  </p>
                   <p className="text-sm">{book.subtitle}</p>
                 </div>
               )}
               {book.language && (
                 <div>
-                  <p className="text-sm font-medium text-muted-foreground">Language</p>
+                  <p className="text-sm font-medium text-muted-foreground">
+                    Language
+                  </p>
                   <Badge variant="secondary">{book.language}</Badge>
                 </div>
               )}
               {book.pageCount != null && (
                 <div>
-                  <p className="text-sm font-medium text-muted-foreground">Page Count</p>
+                  <p className="text-sm font-medium text-muted-foreground">
+                    Page Count
+                  </p>
                   <p className="text-sm">{book.pageCount}</p>
                 </div>
               )}
               {book.publicationDate && (
                 <div>
-                  <p className="text-sm font-medium text-muted-foreground">Publication Date</p>
+                  <p className="text-sm font-medium text-muted-foreground">
+                    Publication Date
+                  </p>
                   <p className="text-sm">{formatDate(book.publicationDate)}</p>
                 </div>
               )}
               <div>
-                <p className="text-sm font-medium text-muted-foreground">Added</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Added
+                </p>
                 <p className="text-sm">{formatRelativeTime(book.createdAt)}</p>
               </div>
               <div>
-                <p className="text-sm font-medium text-muted-foreground">Updated</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Updated
+                </p>
                 <p className="text-sm">{formatRelativeTime(book.updatedAt)}</p>
               </div>
             </div>
 
-            {book.description && (
-              <>
-                <Separator />
-                <div>
-                  <p className="text-sm font-medium text-muted-foreground">Description</p>
-                  <p className="mt-1 whitespace-pre-wrap text-sm">{book.description}</p>
-                </div>
-              </>
-            )}
+            <Separator />
+            <div>
+              <p className="text-sm font-medium text-muted-foreground">
+                Description
+              </p>
+              <div className="mt-1 text-sm">
+                <SafeHtml
+                  html={book.description || ""}
+                  fallback="No description available"
+                />
+              </div>
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -248,23 +306,27 @@ function BookDetail() {
             <div>
               <div className="flex items-center gap-2 mb-2">
                 <Users className="h-4 w-4 text-muted-foreground" />
-                <p className="text-sm font-medium text-muted-foreground">Authors</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Authors
+                </p>
               </div>
               {relationshipsQuery.data.authors.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
                   {relationshipsQuery.data.authors.map((ba) => {
                     const author = (authorsQuery.data?.data ?? []).find(
                       (a) => a.id === ba.authorId,
-                    )
+                    );
                     return (
                       <Badge key={ba.authorId} variant="secondary">
                         {author?.name ?? `Author #${ba.authorId}`}
                       </Badge>
-                    )
+                    );
                   })}
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground">No authors linked.</p>
+                <p className="text-sm text-muted-foreground">
+                  No authors linked.
+                </p>
               )}
             </div>
 
@@ -272,23 +334,27 @@ function BookDetail() {
             <div>
               <div className="flex items-center gap-2 mb-2">
                 <FolderTree className="h-4 w-4 text-muted-foreground" />
-                <p className="text-sm font-medium text-muted-foreground">Categories</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Categories
+                </p>
               </div>
               {relationshipsQuery.data.categoryIds.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
                   {relationshipsQuery.data.categoryIds.map((catId) => {
                     const category = (categoriesQuery.data?.data ?? []).find(
                       (c) => c.id === catId,
-                    )
+                    );
                     return (
                       <Badge key={catId} variant="secondary">
                         {category?.name ?? `Category #${catId}`}
                       </Badge>
-                    )
+                    );
                   })}
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground">No categories linked.</p>
+                <p className="text-sm text-muted-foreground">
+                  No categories linked.
+                </p>
               )}
             </div>
 
@@ -296,14 +362,16 @@ function BookDetail() {
             <div>
               <div className="flex items-center gap-2 mb-2">
                 <Tag className="h-4 w-4 text-muted-foreground" />
-                <p className="text-sm font-medium text-muted-foreground">Tags</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Tags
+                </p>
               </div>
               {relationshipsQuery.data.tagIds.length > 0 ? (
                 <div className="flex flex-wrap gap-2">
                   {relationshipsQuery.data.tagIds.map((tagId) => {
                     const tag = (tagsQuery.data?.data ?? []).find(
                       (t) => t.id === tagId,
-                    )
+                    );
                     return (
                       <Badge key={tagId} variant="secondary" className="gap-1">
                         {tag?.color && (
@@ -314,7 +382,7 @@ function BookDetail() {
                         )}
                         {tag?.name ?? `Tag #${tagId}`}
                       </Badge>
-                    )
+                    );
                   })}
                 </div>
               ) : (
@@ -328,13 +396,135 @@ function BookDetail() {
       {/* Metadata Enrichment */}
       <EnrichmentPanel bookId={bookId} book={book} />
 
-      {/* Editions & Copies */}
+      {/* Available as — PR-4 cross-source edition strip. Renders one row
+          per (source, format) pair, combining digital + physical editions
+          on a single card. Hidden entirely when the book has no editions
+          (pre-migration-021 rows that have not been re-synced).
+
+          Redundancy rules (M-3): three signals carry two bits of
+          information (source, physical/digital). We compress them:
+            - format badge is hidden when format==='other' (carries no
+              user-facing content).
+            - physical/digital pill is hidden when the SourceBadge
+              already conveys it — calibre is always digital, the
+              current LibraryThing ingest is always physical. Future
+              "ambiguous" sources (manual, csv) still show the pill
+              because their media type really is row-dependent.
+
+          Download rules (M-4): the /formats/:format/download endpoint
+          only has a row for formats that come from book_formats. The
+          'other' catch-all edition has no matching row and would 404.
+          Restrict the Download button to the known-downloadable whitelist. */}
+      {book.editions && book.editions.length > 0 && (
+        <Card data-testid="available-as-strip">
+          <CardHeader>
+            <CardTitle>Available as</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ul className="divide-y divide-border">
+              {book.editions.map((ed: Edition) => {
+                const unambiguousSources = new Set(["calibre", "librarything"]);
+                const sourceImpliesMediaType = ed.sourceId
+                  ? unambiguousSources.has(ed.sourceId)
+                  : false;
+                const showFormatBadge = !!ed.format && ed.format !== "other";
+                const showMediaPill = !sourceImpliesMediaType;
+                const downloadable = new Set([
+                  "epub",
+                  "pdf",
+                  "mobi",
+                  "azw3",
+                  "cbz",
+                  "cbr",
+                  "djvu",
+                ]);
+                const canDownload =
+                  !ed.isPhysical && !!ed.format && downloadable.has(ed.format);
+                return (
+                  <li
+                    key={ed.id}
+                    className="flex items-center justify-between gap-4 py-2"
+                    data-testid={`edition-row-${ed.id}`}
+                  >
+                    <div className="flex items-center gap-3">
+                      {showFormatBadge && (
+                        <Badge variant="secondary" className="uppercase">
+                          {ed.format}
+                        </Badge>
+                      )}
+                      {ed.sourceId && <SourceBadge source={ed.sourceId} />}
+                      {showMediaPill && (
+                        <Badge
+                          variant={ed.isPhysical ? "outline" : "default"}
+                          data-testid={`edition-media-${ed.isPhysical ? "physical" : "digital"}`}
+                        >
+                          {ed.isPhysical ? "physical" : "digital"}
+                        </Badge>
+                      )}
+                    </div>
+                    {canDownload && (
+                      <a
+                        href={`/api/books/${book.id}/formats/${ed.format}/download`}
+                        className={buttonVariants({
+                          variant: "outline",
+                          size: "sm",
+                        })}
+                        download
+                      >
+                        <Download className="h-4 w-4" />
+                        Download
+                      </a>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Editions & Copies — rendered from book.formats (Wave 4 Slice E).
+          Empty list preserves the legacy "No editions yet" affordance so
+          users of installs without Calibre formats see the same copy. */}
       <Card>
         <CardHeader>
           <CardTitle>Editions & Copies</CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-muted-foreground">No editions yet.</p>
+          {book.formats && book.formats.length > 0 ? (
+            <ul className="divide-y divide-border">
+              {book.formats.map((fmt: BookFormat) => (
+                <li
+                  key={fmt.id}
+                  className="flex items-center justify-between gap-4 py-2"
+                >
+                  <div className="flex items-center gap-3">
+                    <Badge variant="secondary" className="uppercase">
+                      {fmt.format}
+                    </Badge>
+                    {fmt.sizeBytes ? (
+                      <span className="text-sm text-muted-foreground">
+                        {formatBytes(fmt.sizeBytes)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <a
+                    href={`/api/books/${book.id}/formats/${fmt.format}/download`}
+                    className={buttonVariants({
+                      variant: "outline",
+                      size: "sm",
+                    })}
+                    download
+                  >
+                    <Download className="h-4 w-4" />
+                    Download
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">No editions yet.</p>
+          )}
         </CardContent>
       </Card>
 
@@ -354,7 +544,8 @@ function BookDetail() {
           <DialogHeader>
             <DialogTitle>Delete Book</DialogTitle>
             <DialogDescription>
-              Are you sure you want to delete &ldquo;{book.title}&rdquo;? This action cannot be undone.
+              Are you sure you want to delete &ldquo;{book.title}&rdquo;? This
+              action cannot be undone.
             </DialogDescription>
           </DialogHeader>
           {deleteMutation.isError && (
@@ -375,13 +566,13 @@ function BookDetail() {
               onClick={() => deleteMutation.mutate()}
               disabled={deleteMutation.isPending}
             >
-              {deleteMutation.isPending ? 'Deleting...' : 'Delete'}
+              {deleteMutation.isPending ? "Deleting..." : "Delete"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
-  )
+  );
 }
 
-export default BookDetail
+export default BookDetail;

@@ -49,9 +49,12 @@ $repoRoot = (Get-Item $PSScriptRoot).Parent.FullName
 $skillsDir = Join-Path -Path $repoRoot -ChildPath '.llm/skills'
 $contextFile = Join-Path -Path $repoRoot -ChildPath '.llm/context.md'
 $skillsIndexFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills-index.md'
+$changelogPolicyFile = Join-Path -Path $repoRoot -ChildPath '.llm/changelog-policy.md'
 $agentsFile = Join-Path -Path $repoRoot -ChildPath 'AGENTS.md'
+$copilotInstructionsFile = Join-Path -Path $repoRoot -ChildPath '.github/copilot-instructions.md'
 $mandatoryGatesFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/mandatory-gates.md'
 $reviewSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/review-code-changes.md'
+$validateSkillFile = Join-Path -Path $repoRoot -ChildPath '.llm/skills/validate-before-commit.md'
 $normalizationScript = Join-Path -Path $repoRoot -ChildPath 'scripts/llm-index-normalization.ps1'
 
 if (-not (Test-Path $normalizationScript)) {
@@ -82,13 +85,23 @@ if (-not (Test-Path $contextFile)) {
 }
 
 # =============================================================================
-# 2c. Validate guardrail command references in LLM instructions
+# 2c. Validate changelog + guardrail command references in LLM instructions
 # =============================================================================
 Write-Host ""
-Write-Host "Validating guardrail command references..." -ForegroundColor Blue
+Write-Host "Validating changelog and guardrail command references..." -ForegroundColor Blue
+
+if (-not (Test-Path $changelogPolicyFile)) {
+    Write-ErrorMsg "changelog policy file not found at: $changelogPolicyFile"
+    $exitCode = 1
+}
 
 if (-not (Test-Path $agentsFile)) {
     Write-ErrorMsg "AGENTS.md not found at: $agentsFile"
+    $exitCode = 1
+}
+
+if (-not (Test-Path $copilotInstructionsFile)) {
+    Write-ErrorMsg "copilot instructions file not found at: $copilotInstructionsFile"
     $exitCode = 1
 }
 
@@ -102,42 +115,83 @@ if (-not (Test-Path $reviewSkillFile)) {
     $exitCode = 1
 }
 
+if (-not (Test-Path $validateSkillFile)) {
+    Write-ErrorMsg "validate-before-commit skill not found at: $validateSkillFile"
+    $exitCode = 1
+}
+
 $contextContent = Get-Content -Path $contextFile -Raw
-if ($contextContent -notmatch 'npm run stage:safe -- <paths>' -or $contextContent -notmatch 'npm run preflight:all-early') {
-    Write-ErrorMsg "context.md must document stage-safe + preflight:all-early guardrails"
+if (
+    $contextContent -notmatch 'Changelog Rules' -or
+    $contextContent -notmatch 'npm run stage:safe -- <paths>' -or
+    $contextContent -notmatch 'npm run preflight:all-early' -or
+    $contextContent -notmatch 'npm run preflight:changelog' -or
+    $contextContent -notmatch 'make changelog-check' -or
+    $contextContent -notmatch 'Required first staging action for agents'
+) {
+    Write-ErrorMsg "context.md must define changelog rules and required shift-left commands"
     $exitCode = 1
 }
 
 if (Test-Path $mandatoryGatesFile) {
     $mandatoryContent = Get-Content -Path $mandatoryGatesFile -Raw
-    if ($mandatoryContent -notmatch 'npm run stage:safe -- <paths>' -or $mandatoryContent -notmatch 'npm run preflight:all-early') {
-        Write-ErrorMsg "mandatory-gates.md must reference stage-safe + preflight:all-early"
+    if (
+        $mandatoryContent -notmatch 'npm run stage:safe -- <paths>' -or
+        $mandatoryContent -notmatch 'npm run preflight:all-early' -or
+        $mandatoryContent -notmatch 'npm run preflight:changelog' -or
+        $mandatoryContent -notmatch 'make changelog-check' -or
+        $mandatoryContent -notmatch 'Required first staging action for agents'
+    ) {
+        Write-ErrorMsg "mandatory-gates.md must keep required changelog and stage-safe gate references"
+        $exitCode = 1
+    }
+
+    if ($mandatoryContent -match 'Prefer `npm run stage:safe -- <paths>` for first staging action') {
+        Write-ErrorMsg "mandatory-gates.md must not frame stage-safe as optional before first staging action"
         $exitCode = 1
     }
 }
 
 if (Test-Path $reviewSkillFile) {
     $reviewContent = Get-Content -Path $reviewSkillFile -Raw
-    if ($reviewContent -notmatch 'CHANGELOG / README updated if user-facing behavior changed') {
-        Write-ErrorMsg "review-code-changes.md must keep user-facing changelog/release checklist guidance"
+    if (
+        $reviewContent -notmatch 'CHANGELOG / README updated if user-facing behavior changed' -or
+        $reviewContent -notmatch 'make changelog-check'
+    ) {
+        Write-ErrorMsg "review-code-changes.md must keep changelog completion checklist guidance"
         $exitCode = 1
     }
 }
 
-if (Test-Path $agentsFile) {
-    $agentsContent = Get-Content -Path $agentsFile -Raw
-    if ($agentsContent -notmatch 'npm run stage:safe -- <paths>' -or $agentsContent -notmatch 'npm run preflight:all-early') {
-        Write-ErrorMsg "AGENTS.md must reference stage-safe + preflight:all-early"
+if (Test-Path $validateSkillFile) {
+    $validateContent = Get-Content -Path $validateSkillFile -Raw
+    if (
+        $validateContent -notmatch 'Required first staging action for agents' -or
+        $validateContent -notmatch 'npm run stage:safe -- <paths>' -or
+        $validateContent -notmatch 'npm run preflight:all-early' -or
+        $validateContent -notmatch 'npm run preflight:changelog' -or
+        $validateContent -notmatch 'make changelog-check'
+    ) {
+        Write-ErrorMsg "validate-before-commit.md must keep required changelog and stage-safe gate references"
         $exitCode = 1
     }
-    if ($agentsContent -match 'preflight:changelog|make changelog-check') {
-        Write-ErrorMsg "AGENTS.md contains removed changelog-gate commands ('preflight:changelog' or 'make changelog-check')"
+}
+
+if (Test-Path $changelogPolicyFile) {
+    $changelogPolicyContent = Get-Content -Path $changelogPolicyFile -Raw
+    if (
+        $changelogPolicyContent -notmatch 'Required first staging action for agents' -or
+        $changelogPolicyContent -notmatch 'npm run preflight:all-early' -or
+        $changelogPolicyContent -notmatch 'npm run preflight:changelog' -or
+        $changelogPolicyContent -notmatch 'make changelog-check'
+    ) {
+        Write-ErrorMsg "changelog-policy.md must keep required stage-safe and changelog command references"
         $exitCode = 1
     }
 }
 
 if ($exitCode -eq 0) {
-    Write-SuccessMsg "Guardrail command references validated"
+    Write-SuccessMsg "Changelog and guardrail command references validated"
 }
 
 function Normalize-Index($indexContent) {
@@ -147,13 +201,13 @@ function Normalize-Index($indexContent) {
 function Test-NormalizationContract {
     $testCases = @(
         @{
-            Name = 'Aligned table markdown collapses to canonical spacing'
-            Input = "| Skill                                                                | When to Use                                                                                     |`n| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |`n| [apply-completeness](./skills/apply-completeness.md)                 | Always do the complete thing when cost is near-zero                                             |"
+            Name     = 'Aligned table markdown collapses to canonical spacing'
+            Input    = "| Skill                                                                | When to Use                                                                                     |`n| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |`n| [apply-completeness](./skills/apply-completeness.md)                 | Always do the complete thing when cost is near-zero                                             |"
             Expected = "| Skill | When to Use |`n| --- | --- |`n| [apply-completeness](./skills/apply-completeness.md) | Always do the complete thing when cost is near-zero |"
         }
         @{
-            Name = 'CRLF and trailing newlines normalize deterministically'
-            Input = "# Skills Index`r`n`r`nThis file is generated by scripts/generate-skills-index.ps1.`r`n`r`n"
+            Name     = 'CRLF and trailing newlines normalize deterministically'
+            Input    = "# Skills Index`r`n`r`nThis file is generated by scripts/generate-skills-index.ps1.`r`n`r`n"
             Expected = "# Skills Index`n`nThis file is generated by scripts/generate-skills-index.ps1."
         }
     )

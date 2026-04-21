@@ -1,0 +1,522 @@
+package services
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/sources"
+)
+
+// Build an ImportService wired with the editions repo so the dedupe
+// pathway fires. Returns the service plus the DB so tests can inspect.
+func newTestImportServiceWithEditions(t *testing.T) (*ImportService, *db.DB, *db.EditionsRepository, *db.BookRepository) {
+	t.Helper()
+	svc, database := newTestImportService(t)
+	editions := db.NewEditionsRepository(database)
+	svc = svc.WithEditions(editions)
+	return svc, database, editions, db.NewBookRepository(database)
+}
+
+// seedCalibreBookWithEdition simulates a Calibre ingest by creating a book
+// and attaching a single digital edition via the editions repo. The real
+// Calibre sync path does more (authors, identifiers, formats), but for
+// the cross-source dedupe test we only care about the Book + Edition +
+// work_key triple.
+func seedCalibreBookWithEdition(t *testing.T, bookRepo *db.BookRepository, editions *db.EditionsRepository, title, author, isbn13, format string) int64 {
+	t.Helper()
+	book := &models.Book{
+		Title:     title,
+		Source:    sources.CalibreID,
+		MediaType: models.MediaTypeDigital,
+	}
+	id, err := bookRepo.Create(context.Background(), book)
+	if err != nil {
+		t.Fatalf("create calibre book: %v", err)
+	}
+	key := WorkKey(*book, isbn13, "", title, author)
+	if key != "" {
+		if err := bookRepo.SetWorkKey(context.Background(), id, key); err != nil {
+			t.Fatalf("set work key: %v", err)
+		}
+	}
+	if _, err := editions.UpsertByBookSourceFormat(context.Background(), &models.Edition{
+		BookID: id, SourceID: sources.CalibreID, IsPhysical: false, Format: format,
+	}); err != nil {
+		t.Fatalf("upsert calibre edition: %v", err)
+	}
+	// Recompute media_type from the edition set to reflect the ingest path.
+	if err := RecomputeMediaTypeFromEditions(context.Background(),
+		DedupeRepos{Books: bookRepo, Editions: editions}, id); err != nil {
+		t.Fatalf("recompute media_type: %v", err)
+	}
+	return id
+}
+
+// buildLibraryThingTSV composes the minimum TSV shape the importer
+// accepts: a header row plus a single data row identified by Title,
+// Author, ISBNs.
+func buildLibraryThingTSV(title, author, isbn string) string {
+	// Use tabs between fields. Keep columns minimal.
+	header := "Title\tAuthor\tISBNs"
+	row := strings.Join([]string{title, author, isbn}, "\t")
+	return header + "\n" + row + "\n"
+}
+
+// TestDedupe_CalibreThenLibraryThing: a book already present from
+// Calibre (digital edition) plus a LibraryThing TSV row for the same
+// work (physical) folds onto one Book row with two Editions and
+// media_type='both'.
+func TestDedupe_CalibreThenLibraryThing(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	seedCalibreBookWithEdition(t, bookRepo, editions, "Foundation", "Isaac Asimov", "9780553293357", "epub")
+
+	tsv := buildLibraryThingTSV("Foundation", "Isaac Asimov", "9780553293357")
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("import TSV: %v", err)
+	}
+
+	// Exactly one book should exist; it should carry two editions and
+	// media_type=both.
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("expected 1 book after dedupe, got %d", total)
+	}
+
+	books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if books[0].MediaType != models.MediaTypeBoth {
+		t.Errorf("book media_type = %q, want %q", books[0].MediaType, models.MediaTypeBoth)
+	}
+
+	eds, err := editions.ListByBookID(ctx, books[0].ID)
+	if err != nil {
+		t.Fatalf("list editions: %v", err)
+	}
+	if len(eds) != 2 {
+		t.Fatalf("expected 2 editions, got %d", len(eds))
+	}
+	var sawCalibre, sawLT bool
+	for _, e := range eds {
+		switch e.SourceID {
+		case sources.CalibreID:
+			if e.IsPhysical {
+				t.Errorf("calibre edition marked physical")
+			}
+			sawCalibre = true
+		case sources.LibraryThingID:
+			if !e.IsPhysical {
+				t.Errorf("librarything edition not marked physical")
+			}
+			sawLT = true
+		}
+	}
+	if !sawCalibre || !sawLT {
+		t.Errorf("missing editions: calibre=%v librarything=%v", sawCalibre, sawLT)
+	}
+}
+
+// TestDedupe_LibraryThingThenCalibre is the reverse order: LT first,
+// then a Calibre-like seed that matches the same work. (We simulate a
+// Calibre sync by calling the same edition-upsert primitives directly —
+// wiring the full CalibreSyncService into a unit test pulls in a live
+// metadata.db fake that's out of scope for this dedupe test.)
+func TestDedupe_LibraryThingThenCalibre(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	// LibraryThing first.
+	tsv := buildLibraryThingTSV("Dune", "Frank Herbert", "9780441172719")
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("import TSV: %v", err)
+	}
+	books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(books) != 1 {
+		t.Fatalf("expected 1 book after LT import, got %d", len(books))
+	}
+	ltBookID := books[0].ID
+
+	// Simulate Calibre seeing the same work. The work_key is already
+	// stamped from the LT import, so a FindByWorkKey hit routes us to
+	// the existing book id.
+	key := WorkKey(models.Book{}, "9780441172719", "", "Dune", "Frank Herbert")
+	existing, err := bookRepo.FindByWorkKey(ctx, key)
+	if err != nil {
+		t.Fatalf("FindByWorkKey: %v", err)
+	}
+	if existing.ID != ltBookID {
+		t.Fatalf("work key lookup returned %d, want %d", existing.ID, ltBookID)
+	}
+
+	// Attach a Calibre digital edition.
+	if _, err := editions.UpsertByBookSourceFormat(ctx, &models.Edition{
+		BookID: existing.ID, SourceID: sources.CalibreID, IsPhysical: false, Format: "epub",
+	}); err != nil {
+		t.Fatalf("upsert calibre edition: %v", err)
+	}
+	if err := RecomputeMediaTypeFromEditions(ctx,
+		DedupeRepos{Books: bookRepo, Editions: editions}, existing.ID); err != nil {
+		t.Fatalf("recompute: %v", err)
+	}
+
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("expected 1 book, got %d", total)
+	}
+	updated, err := bookRepo.GetByID(ctx, existing.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if updated.MediaType != models.MediaTypeBoth {
+		t.Errorf("media_type = %q, want both", updated.MediaType)
+	}
+}
+
+// TestDedupe_DifferentBooksStaySeparate: two different books (different
+// ISBN, different title/author) end up as two distinct Book rows.
+func TestDedupe_DifferentBooksStaySeparate(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	seedCalibreBookWithEdition(t, bookRepo, editions, "Foundation", "Isaac Asimov", "9780553293357", "epub")
+
+	tsv := buildLibraryThingTSV("Dune", "Frank Herbert", "9780441172719")
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("import TSV: %v", err)
+	}
+
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 2 {
+		t.Errorf("expected 2 books, got %d", total)
+	}
+}
+
+// TestDedupe_TitleAuthorFallback_SameTitleDifferentAuthorStaysSeparate:
+// "The Iliad" by Homer and "The Iliad" by Fagles are two different
+// books.
+func TestDedupe_TitleAuthorFallback_SameTitleDifferentAuthorStaysSeparate(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	seedCalibreBookWithEdition(t, bookRepo, editions, "The Iliad", "Homer", "", "epub")
+
+	tsv := buildLibraryThingTSV("The Iliad", "Fagles", "")
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("import TSV: %v", err)
+	}
+
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 2 {
+		t.Errorf("expected 2 books for different-author title, got %d", total)
+	}
+}
+
+// TestDedupe_TitleAuthorFallback_AccentAndCaseFold: "Les Misérables" by
+// Victor Hugo and "les miserables" by victor hugo collapse to one row.
+func TestDedupe_TitleAuthorFallback_AccentAndCaseFold(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	seedCalibreBookWithEdition(t, bookRepo, editions, "Les Misérables", "Victor Hugo", "", "epub")
+
+	tsv := buildLibraryThingTSV("les miserables", "victor hugo", "")
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("import TSV: %v", err)
+	}
+
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Errorf("expected 1 book after accent/case fold, got %d", total)
+	}
+}
+
+// TestDedupe_LegacyNullWorkKeyFolds_ByISBN pins H-1: a pre-PR-4
+// LibraryThing row with work_key=NULL (i.e., seeded before migration
+// 021 ran) must still fold onto a subsequent Calibre ingest that
+// computes the same work key, via the ISBN fallback in the shared
+// FindExistingBook helper. Before the fix, the Calibre path only
+// tried FindByWorkKey and created a duplicate Book.
+//
+// Also pins H-2: after the ISBN-fallback match, the matched row's
+// work_key column MUST be populated so the next sync takes the fast
+// path instead of re-running the identifier probe.
+func TestDedupe_LegacyNullWorkKeyFolds_ByISBN(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	_, database, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	// Seed a legacy LibraryThing book with NO work_key (pre-PR-4
+	// shape). Attach an ISBN-13 identifier so the fallback probe
+	// hits.
+	legacyBook := &models.Book{
+		Title:     "Foundation",
+		Source:    sources.LibraryThingID,
+		MediaType: models.MediaTypePhysical,
+	}
+	id, err := bookRepo.Create(ctx, legacyBook)
+	if err != nil {
+		t.Fatalf("create legacy book: %v", err)
+	}
+	// Attach a physical edition to reflect the LT-only state.
+	if _, err := editions.UpsertByBookSourceFormat(ctx, &models.Edition{
+		BookID: id, SourceID: sources.LibraryThingID, IsPhysical: true, Format: "other",
+	}); err != nil {
+		t.Fatalf("seed LT edition: %v", err)
+	}
+	// Seed the isbn13 identifier.
+	metadataRepo := db.NewMetadataRepository(database)
+	if _, err := metadataRepo.CreateIdentifier(ctx, &models.Identifier{
+		BookID: id, Type: "isbn13", Value: "9780553293357",
+	}); err != nil {
+		t.Fatalf("create identifier: %v", err)
+	}
+
+	// Confirm work_key is NULL.
+	var preWorkKey *string
+	if err := database.Reader().QueryRow(`SELECT work_key FROM books WHERE id = ?`, id).Scan(&preWorkKey); err != nil {
+		t.Fatalf("read work_key: %v", err)
+	}
+	if preWorkKey != nil && *preWorkKey != "" {
+		t.Fatalf("pre-condition: work_key = %q, want NULL", *preWorkKey)
+	}
+
+	// Now run FindExistingBook with the computed work_key + ISBN.
+	// The work_key lookup will miss (legacy row is NULL), but the
+	// ISBN lookup must hit.
+	workKey := WorkKey(models.Book{}, "9780553293357", "", "Foundation", "Isaac Asimov")
+	if workKey == "" {
+		t.Fatalf("WorkKey returned empty")
+	}
+	existing, err := FindExistingBook(ctx, DedupeRepos{Books: bookRepo, Editions: editions}, ExistingBookLookup{
+		WorkKey: workKey,
+		ISBNs:   []string{"9780553293357"},
+		Title:   "Foundation", PrimaryAuthor: "Isaac Asimov",
+	})
+	if err != nil {
+		t.Fatalf("FindExistingBook: %v", err)
+	}
+	if existing == nil || existing.ID != id {
+		t.Fatalf("expected fallback match on legacy book id %d, got %+v", id, existing)
+	}
+
+	// H-2: work_key must have been stamped on the matched row.
+	var postWorkKey string
+	if err := database.Reader().QueryRow(`SELECT COALESCE(work_key, '') FROM books WHERE id = ?`, id).Scan(&postWorkKey); err != nil {
+		t.Fatalf("read work_key post-fold: %v", err)
+	}
+	if postWorkKey != workKey {
+		t.Errorf("work_key after fold = %q, want %q", postWorkKey, workKey)
+	}
+
+	// Attaching the calibre digital edition then leaves exactly one
+	// Book row with two editions — the canonical H-1 outcome.
+	if _, err := editions.UpsertByBookSourceFormat(ctx, &models.Edition{
+		BookID: existing.ID, SourceID: sources.CalibreID, IsPhysical: false, Format: "epub",
+	}); err != nil {
+		t.Fatalf("upsert calibre edition: %v", err)
+	}
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Errorf("expected 1 book after fold, got %d", total)
+	}
+	eds, err := editions.ListByBookID(ctx, existing.ID)
+	if err != nil {
+		t.Fatalf("list editions: %v", err)
+	}
+	if len(eds) != 2 {
+		t.Errorf("expected 2 editions, got %d", len(eds))
+	}
+}
+
+// TestDedupe_ConcurrentInsert_NoDuplicates pins H-3: two goroutines
+// that both miss FindByWorkKey and both call Create with the same
+// work_key must end up with exactly ONE Book row. The partial UNIQUE
+// index on books(work_key) is the storage-layer backstop; the losing
+// writer's CreateBookWithWorkKey helper catches the conflict and
+// returns the winner's row.
+func TestDedupe_ConcurrentInsert_NoDuplicates(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	_, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	workKey := WorkKey(models.Book{}, "9780441172719", "", "Dune", "Frank Herbert")
+	if workKey == "" {
+		t.Fatalf("WorkKey empty")
+	}
+
+	// Spawn N concurrent writers. Each attempts to Create a Book
+	// with the same work_key. Exactly one should produce wasCreated=true.
+	const N = 8
+	type result struct {
+		bookID     int64
+		wasCreated bool
+		err        error
+	}
+	resCh := make(chan result, N)
+	start := make(chan struct{})
+	for i := 0; i < N; i++ {
+		go func(idx int) {
+			<-start
+			book := &models.Book{
+				Title:     "Dune",
+				Source:    sources.LibraryThingID,
+				MediaType: models.MediaTypePhysical,
+			}
+			out, created, err := CreateBookWithWorkKey(ctx, DedupeRepos{Books: bookRepo, Editions: editions}, book, workKey)
+			r := result{wasCreated: created, err: err}
+			if out != nil {
+				r.bookID = out.ID
+			}
+			resCh <- r
+		}(i)
+	}
+	close(start)
+
+	createdCount := 0
+	var winnerID int64
+	for i := 0; i < N; i++ {
+		r := <-resCh
+		if r.err != nil {
+			t.Errorf("goroutine %d: unexpected error: %v", i, r.err)
+			continue
+		}
+		if r.wasCreated {
+			createdCount++
+			winnerID = r.bookID
+		} else if winnerID == 0 {
+			winnerID = r.bookID
+		} else if r.bookID != winnerID {
+			t.Errorf("racer returned bookID=%d, expected winner=%d", r.bookID, winnerID)
+		}
+	}
+	if createdCount != 1 {
+		t.Errorf("wasCreated count = %d, want exactly 1", createdCount)
+	}
+
+	// Exactly one book row with this work_key.
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Errorf("expected 1 book after concurrent inserts, got %d", total)
+	}
+	existing, err := bookRepo.FindByWorkKey(ctx, workKey)
+	if err != nil {
+		t.Fatalf("FindByWorkKey: %v", err)
+	}
+	if existing.ID != winnerID {
+		t.Errorf("FindByWorkKey returned id=%d, want winner=%d", existing.ID, winnerID)
+	}
+}
+
+// TestDedupe_LTFoldFillsBlankFields pins M-2: when LibraryThing folds
+// onto an existing book that lacks pageCount, LT's pageCount must fill
+// in the blank via MergeBlankFields. Before the fix,
+// attachLibraryThingEditionToExisting never merged any metadata.
+func TestDedupe_LTFoldFillsBlankFields(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	// Seed a Calibre book with no pageCount, matching a later LT row.
+	seedID := seedCalibreBookWithEdition(t, bookRepo, editions, "Foundation", "Isaac Asimov", "9780553293357", "epub")
+	pre, err := bookRepo.GetByID(ctx, seedID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if pre.PageCount != 0 {
+		t.Fatalf("pre-condition: pageCount = %d, want 0", pre.PageCount)
+	}
+
+	// Import an LT TSV that carries a Pages value.
+	tsv := "Title\tAuthor\tISBNs\tPages\n" +
+		"Foundation\tIsaac Asimov\t9780553293357\t256\n"
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("import TSV: %v", err)
+	}
+
+	post, err := bookRepo.GetByID(ctx, seedID)
+	if err != nil {
+		t.Fatalf("post GetByID: %v", err)
+	}
+	if post.PageCount != 256 {
+		t.Errorf("pageCount after LT fold = %d, want 256 (M-2: MergeBlankFields must fill blank)", post.PageCount)
+	}
+}
+
+// TestDedupe_IdempotentResync: attaching the same LibraryThing edition
+// twice must not duplicate editions and must leave media_type unchanged.
+func TestDedupe_IdempotentResync(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+
+	tsv := buildLibraryThingTSV("Foundation", "Isaac Asimov", "9780553293357")
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt1.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("import 1: %v", err)
+	}
+	if _, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt2.tsv", strings.NewReader(tsv)); err != nil {
+		t.Fatalf("import 2: %v", err)
+	}
+
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Errorf("expected 1 book after double import, got %d", total)
+	}
+	books, _, err := bookRepo.List(ctx, 10, 0, db.BookFilter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	eds, err := editions.ListByBookID(ctx, books[0].ID)
+	if err != nil {
+		t.Fatalf("list editions: %v", err)
+	}
+	if len(eds) != 1 {
+		t.Errorf("expected 1 edition after idempotent resync, got %d", len(eds))
+	}
+}

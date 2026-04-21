@@ -113,7 +113,11 @@ func (r *RecommendationRepository) ListByBookID(ctx context.Context, bookID int6
 }
 
 // ListRecent returns the most recent recommendations across all books.
-func (r *RecommendationRepository) ListRecent(ctx context.Context, limit, offset int) ([]models.Recommendation, int, error) {
+// When source is a non-empty string the result is filtered to rows whose
+// `source` column matches exactly; passing an empty string returns every
+// engine's contributions. This lets the frontend engine switcher surface
+// a meaningful per-engine history while preserving cross-engine default.
+func (r *RecommendationRepository) ListRecent(ctx context.Context, limit, offset int, source string) ([]models.Recommendation, int, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -124,21 +128,29 @@ func (r *RecommendationRepository) ListRecent(ctx context.Context, limit, offset
 		offset = 0
 	}
 
+	countQuery := `SELECT COUNT(*) FROM recommendations WHERE dismissed = 0`
+	listQuery := `SELECT id, book_id, title, author, reason, confidence, source, generated_at, dismissed
+		FROM recommendations
+		WHERE dismissed = 0`
+	countArgs := []any{}
+	listArgs := []any{}
+	if source != "" {
+		countQuery += ` AND source = ?`
+		listQuery += ` AND source = ?`
+		countArgs = append(countArgs, source)
+		listArgs = append(listArgs, source)
+	}
+	listQuery += ` ORDER BY generated_at DESC LIMIT ? OFFSET ?`
+	listArgs = append(listArgs, limit, offset)
+
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM recommendations WHERE dismissed = 0`,
-	).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("counting recent recommendations (limit=%d offset=%d): %w", limit, offset, err)
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting recent recommendations (limit=%d offset=%d source=%q): %w", limit, offset, source, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, book_id, title, author, reason, confidence, source, generated_at, dismissed
-		FROM recommendations
-		WHERE dismissed = 0
-		ORDER BY generated_at DESC
-		LIMIT ? OFFSET ?`, limit, offset)
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, listArgs...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("listing recent recommendations (limit=%d offset=%d): %w", limit, offset, err)
+		return nil, 0, fmt.Errorf("listing recent recommendations (limit=%d offset=%d source=%q): %w", limit, offset, source, err)
 	}
 	defer rows.Close()
 

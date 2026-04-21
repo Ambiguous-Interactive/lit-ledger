@@ -27,13 +27,22 @@ var calibreTimeFormats = []string{
 }
 
 // CalibreBook represents a book record from the Calibre metadata.db.
+//
+// Note: Calibre's real schema does not have `books.isbn` or `books.lccn`
+// columns — ISBN and LCCN values live in the `identifiers` table
+// (type='isbn' / type='lccn') and are retrieved via GetBookIdentifiers +
+// MapIdentifiers. This struct intentionally omits ISBN/LCCN fields.
+//
+// Sidecar enrichment fields (Language, Publisher, Series, Rating) live on
+// this struct but are not populated by scanBook — they require separate
+// per-book reader calls (GetBookLanguage, GetBookPublisher, GetBookSeries,
+// GetBookRating). The sync service populates them before calling MapBook
+// so the mapper has a single source of truth for the domain Book it builds.
 type CalibreBook struct {
 	ID           int64
 	Title        string
 	Sort         string
 	AuthorSort   string
-	ISBN         string
-	LCCN         string
 	Path         string
 	HasCover     bool
 	SeriesIndex  float64
@@ -41,6 +50,21 @@ type CalibreBook struct {
 	PubDate      time.Time
 	LastModified time.Time
 	Description  string
+
+	// Language is the ISO 639 code or human name from Calibre's languages
+	// table. Empty if the book has no language set.
+	Language string
+	// Publisher is the publisher name from Calibre's publishers table. Empty
+	// if the book has no publisher set.
+	Publisher string
+	// Series carries the series name/sort for this book (nil if the book is
+	// not part of a series). SeriesIndex above is the position within it.
+	Series *CalibreSeries
+	// Rating is the 0.0–5.0 user rating from Calibre's ratings table, or
+	// nil when the book is unrated. Calibre stores ratings as integers
+	// 0–10 (half-star granularity); we divide by 2 to land on the canonical
+	// 0.0–5.0 scale that matches models.Book.Rating.
+	Rating *float64
 }
 
 // CalibreAuthor represents an author record from the Calibre metadata.db.
@@ -82,8 +106,33 @@ type Reader struct {
 }
 
 // NewReader opens a read-only SQLite connection to the Calibre metadata.db at dbPath.
+//
+// NewReader accepts either a plain filesystem path or a `file:` URI. It
+// validates the target via dbpkg.StatLocalDBPath up front and returns a
+// clear error for ENOENT or non-regular-file inputs before touching the
+// SQLite driver. modernc.org/sqlite silently creates an empty file even
+// when opened with mode=ro, which would otherwise mask a missing-library
+// bug and leave a 0-byte artifact on disk.
+//
+// The resolved local filesystem path (not the original dbPath) is forwarded
+// to dbpkg.BuildFileURI, which re-encodes it as a canonical `file:///...`
+// DSN. A caller that passes a file:// URI therefore observes the round
+// trip: user URI → local path → canonical file URI, with the normalized
+// path used consistently for both the stat check and the DSN build. Paths
+// containing spaces, `?`, `#`, or other URI-reserved characters are
+// percent-encoded correctly by BuildFileURI.
 func NewReader(dbPath string) (*Reader, error) {
-	dsn := dbPath + "?mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	local, err := dbpkg.StatLocalDBPath(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("calibre %w", err)
+	}
+
+	dsn := dbpkg.BuildFileURI(local,
+		"mode=ro",
+		"_pragma=query_only(ON)",
+		"_pragma=busy_timeout(5000)",
+		"_pragma=foreign_keys(ON)",
+	)
 	db, err := sql.Open(dbpkg.DriverName(), dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening calibre db: %w", err)
@@ -124,7 +173,12 @@ func parseTimeField(s sql.NullString) time.Time {
 }
 
 // scanBook scans a CalibreBook from a row matching the standard column set:
-// id, title, sort, timestamp, pubdate, series_index, author_sort, isbn, lccn, path, has_cover, last_modified, description.
+// id, title, sort, timestamp, pubdate, series_index, author_sort, path,
+// has_cover, last_modified, description.
+//
+// ISBNs and LCCNs are NOT scanned here — Calibre's real schema has no
+// `books.isbn` or `books.lccn` columns. Callers must pull them via
+// GetBookIdentifiers + MapIdentifiers (type='isbn' / type='lccn').
 func scanBook(scanner interface {
 	Scan(dest ...any) error
 }) (*CalibreBook, error) {
@@ -132,8 +186,6 @@ func scanBook(scanner interface {
 	var (
 		sort         sql.NullString
 		authorSort   sql.NullString
-		isbn         sql.NullString
-		lccn         sql.NullString
 		path         sql.NullString
 		hasCover     sql.NullInt64
 		seriesIndex  sql.NullFloat64
@@ -151,8 +203,6 @@ func scanBook(scanner interface {
 		&pubdate,
 		&seriesIndex,
 		&authorSort,
-		&isbn,
-		&lccn,
 		&path,
 		&hasCover,
 		&lastModified,
@@ -164,8 +214,6 @@ func scanBook(scanner interface {
 
 	b.Sort = sort.String
 	b.AuthorSort = authorSort.String
-	b.ISBN = isbn.String
-	b.LCCN = lccn.String
 	b.Path = path.String
 	b.HasCover = hasCover.Valid && hasCover.Int64 != 0
 	b.SeriesIndex = seriesIndex.Float64
@@ -177,7 +225,7 @@ func scanBook(scanner interface {
 	return &b, nil
 }
 
-const bookColumns = `b.id, b.title, b.sort, b.timestamp, b.pubdate, b.series_index, b.author_sort, b.isbn, b.lccn, b.path, b.has_cover, b.last_modified, c.text`
+const bookColumns = `b.id, b.title, b.sort, b.timestamp, b.pubdate, b.series_index, b.author_sort, b.path, b.has_cover, b.last_modified, c.text`
 
 // ListBooks returns all books in the Calibre library with their descriptions.
 func (r *Reader) ListBooks(ctx context.Context) ([]CalibreBook, error) {
@@ -380,6 +428,71 @@ func (r *Reader) GetBookPublisher(ctx context.Context, bookID int64) (string, er
 		return "", fmt.Errorf("getting calibre book publisher: %w", err)
 	}
 	return name, nil
+}
+
+// GetBookLanguage returns the primary language code for a Calibre book, or
+// an empty string if none is set. Calibre stores language as a `languages`
+// table row referenced via `books_languages_link`; the value is typically
+// an ISO 639 code (e.g. "eng", "fra"). Multi-language books are possible
+// in Calibre's model; we take the lowest-`item_order` row so the returned
+// value is stable and matches the order Calibre displays in its UI.
+func (r *Reader) GetBookLanguage(ctx context.Context, bookID int64) (string, error) {
+	query := `SELECT l.lang_code
+		FROM languages l
+		JOIN books_languages_link bll ON bll.lang_code = l.id
+		WHERE bll.book = ?
+		ORDER BY bll.item_order ASC, l.id ASC
+		LIMIT 1`
+
+	var lang string
+	err := r.db.QueryRowContext(ctx, query, bookID).Scan(&lang)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("getting calibre book language: %w", err)
+	}
+	return lang, nil
+}
+
+// GetBookRating returns the 0.0–5.0 rating for a Calibre book, or nil if
+// the book has no rating row. Calibre stores ratings as integers 0–10
+// (half-star granularity), so the raw value is divided by 2 before it is
+// returned on the canonical 0.0–5.0 scale that matches models.Book.Rating.
+// ErrNoRows is NOT propagated as an error — unrated books return (nil, nil)
+// so callers can distinguish "no rating" from "fetch failed".
+//
+// The ORDER BY is defense-in-depth: production Calibre schemas carry at
+// most one books_ratings_link row per book, but the SQLite UNIQUE is
+// (book, rating) — (book) alone is not UNIQUE, so a corrupted or
+// nonstandard DB could contain multiple rows for a single book. The
+// ORDER BY guarantees callers see the same value on every read rather
+// than whatever SQLite happens to scan first. We do not claim
+// "most recent wins" semantics because Calibre's write path for rating
+// changes (delete-and-reinsert vs update-in-place) has not been verified
+// end-to-end; the ordering here is a stability guarantee, not a freshness
+// guarantee.
+func (r *Reader) GetBookRating(ctx context.Context, bookID int64) (*float64, error) {
+	query := `SELECT r.rating
+		FROM ratings r
+		JOIN books_ratings_link brl ON brl.rating = r.id
+		WHERE brl.book = ?
+		ORDER BY brl.id DESC, r.id DESC
+		LIMIT 1`
+
+	var raw sql.NullInt64
+	err := r.db.QueryRowContext(ctx, query, bookID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting calibre book rating: %w", err)
+	}
+	if !raw.Valid {
+		return nil, nil
+	}
+	v := float64(raw.Int64) / 2.0
+	return &v, nil
 }
 
 // CountBooks returns the total number of books in the Calibre library.

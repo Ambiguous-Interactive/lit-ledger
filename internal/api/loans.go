@@ -29,6 +29,9 @@ func NewLoanHandler(svc *services.LoanService) *LoanHandler {
 
 // ListActive returns all loans that have not been returned.
 func (h *LoanHandler) ListActive(c echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 	loans, err := h.svc.ListActive(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -38,11 +41,7 @@ func (h *LoanHandler) ListActive(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, ListResponse[models.Loan]{
 		Data: loans,
-		Meta: ListMetadata{
-			Total:  len(loans),
-			Limit:  len(loans),
-			Offset: 0,
-		},
+		Meta: unpagedListMetadata(len(loans)),
 	})
 }
 
@@ -114,6 +113,9 @@ func (h *LoanHandler) ListByContact(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 
 	loans, err := h.svc.ListByContact(c.Request().Context(), id)
 	if err != nil {
@@ -125,10 +127,6 @@ func (h *LoanHandler) ListByContact(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, ListResponse[models.Loan]{
 		Data: loans,
-		Meta: ListMetadata{
-			Total:  len(loans),
-			Limit:  len(loans),
-			Offset: 0,
-		},
+		Meta: unpagedListMetadata(len(loans)),
 	})
 }

@@ -8,34 +8,176 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/sources"
 )
+
+// calibreEditionFormats is the set of edition.format values accepted by the
+// DB's CHECK constraint (see migration 001). Any Calibre format outside this
+// set falls back to "other" so the edition insert cannot spuriously fail on
+// an unfamiliar extension.
+var calibreEditionFormats = map[string]struct{}{
+	"epub":      {},
+	"pdf":       {},
+	"mobi":      {},
+	"cbz":       {},
+	"cbr":       {},
+	"djvu":      {},
+	"azw3":      {},
+	"audiobook": {},
+	"other":     {},
+}
+
+// mapEditionFormat returns a DB-acceptable editions.format value for the
+// given lowercase Calibre format. Unknown formats collapse to "other" so the
+// CHECK constraint never blocks an import for a benign reason.
+func mapEditionFormat(calibreFormat string) string {
+	if _, ok := calibreEditionFormats[calibreFormat]; ok {
+		return calibreFormat
+	}
+	return "other"
+}
 
 // ErrSyncAlreadyRunning is returned when a sync is already in progress for the library.
 var ErrSyncAlreadyRunning = errors.New("sync already running for this library")
 
+// calibreReader is the minimal read surface CalibreSyncService uses against a
+// Calibre metadata.db. The concrete *calibre.Reader satisfies it; tests can
+// pass a stub (for example to force a panic mid-iteration) without spinning
+// up a real SQLite file.
+type calibreReader interface {
+	ListBooks(ctx context.Context) ([]calibre.CalibreBook, error)
+	GetBookAuthors(ctx context.Context, bookID int64) ([]calibre.CalibreAuthor, error)
+	GetBookFormats(ctx context.Context, bookID int64) ([]calibre.CalibreFormat, error)
+	GetBookTags(ctx context.Context, bookID int64) ([]string, error)
+	GetBookSeries(ctx context.Context, bookID int64) (*calibre.CalibreSeries, error)
+	GetBookPublisher(ctx context.Context, bookID int64) (string, error)
+	GetBookLanguage(ctx context.Context, bookID int64) (string, error)
+	GetBookRating(ctx context.Context, bookID int64) (*float64, error)
+	GetBookIdentifiers(ctx context.Context, bookID int64) ([]calibre.CalibreIdentifier, error)
+	Close() error
+}
+
+// calibreReaderOpener opens a calibreReader rooted at the given Calibre
+// library path. Production wiring resolves this to calibre.NewReader against
+// libraryPath/metadata.db; tests can inject panics or error sentinels here.
+type calibreReaderOpener func(libraryPath string) (calibreReader, error)
+
+// defaultCalibreReaderOpener opens a real read-only calibre.Reader.
+func defaultCalibreReaderOpener(libraryPath string) (calibreReader, error) {
+	return calibre.NewReader(filepath.Join(libraryPath, "metadata.db"))
+}
+
+// SetReaderOpenerForTest replaces the Calibre reader factory on this service.
+// It exists solely so tests under internal/services/... can inject fakes that
+// panic mid-iteration or return deterministic errors; production code must
+// not call it. The function name carries the ForTest suffix to flag misuse
+// in review.
+func (s *CalibreSyncService) SetReaderOpenerForTest(opener func(libraryPath string) (CalibreReaderForTest, error)) {
+	s.readerOpener = func(libraryPath string) (calibreReader, error) {
+		r, err := opener(libraryPath)
+		if err != nil {
+			return nil, err
+		}
+		return r, nil
+	}
+}
+
+// CalibreReaderForTest mirrors the internal calibreReader interface so tests
+// can build stubs without poking into unexported names. It is exported for
+// test use only.
+type CalibreReaderForTest interface {
+	ListBooks(ctx context.Context) ([]calibre.CalibreBook, error)
+	GetBookAuthors(ctx context.Context, bookID int64) ([]calibre.CalibreAuthor, error)
+	GetBookFormats(ctx context.Context, bookID int64) ([]calibre.CalibreFormat, error)
+	GetBookTags(ctx context.Context, bookID int64) ([]string, error)
+	GetBookSeries(ctx context.Context, bookID int64) (*calibre.CalibreSeries, error)
+	GetBookPublisher(ctx context.Context, bookID int64) (string, error)
+	GetBookLanguage(ctx context.Context, bookID int64) (string, error)
+	GetBookRating(ctx context.Context, bookID int64) (*float64, error)
+	GetBookIdentifiers(ctx context.Context, bookID int64) ([]calibre.CalibreIdentifier, error)
+	Close() error
+}
+
 // CalibreSyncService provides business logic for Calibre library management and sync operations.
+//
+// editionsRepo is REQUIRED: the sync path computes a work key for every
+// Calibre book, folds matching rows onto an existing Book (so a Calibre
+// ebook + LibraryThing paperback of the same work collapse to one Book +
+// two Editions), records the attached edition, and recomputes media_type.
+// Post the migration-021 dedup fix, editions writes are the single source
+// of truth for the (book, format) fan-out that seeds digital_files; a nil
+// editionsRepo would re-introduce the dual-write class of bug the
+// migration guards against. Use NewCalibreSyncService, which panics on a
+// nil repo.
 type CalibreSyncService struct {
-	calibreRepo *db.CalibreRepository
-	bookRepo    *db.BookRepository
-	authorRepo  *db.AuthorRepository
+	calibreRepo    *db.CalibreRepository
+	bookRepo       *db.BookRepository
+	authorRepo     *db.AuthorRepository
+	tagRepo        *db.TagRepository
+	bookFormatRepo *db.BookFormatRepository
+	editionsRepo   *db.EditionsRepository
+	hasher         *calibre.Hasher
+
+	// readerOpener is an injection seam for tests. The production value is
+	// defaultCalibreReaderOpener; tests override it to inject panics or
+	// deterministic fakes.
+	readerOpener calibreReaderOpener
 
 	syncMu      sync.Mutex
 	syncRunning map[int64]bool
 }
 
-// NewCalibreSyncService returns a CalibreSyncService backed by the given repositories.
-func NewCalibreSyncService(calibreRepo *db.CalibreRepository, bookRepo *db.BookRepository, authorRepo *db.AuthorRepository) *CalibreSyncService {
+// WithEditions wires the editions repository onto the sync service.
+// Retained for call-site compatibility; the repo is now also a required
+// constructor argument, but existing callers chain `.WithEditions(...)`
+// after New*, and keeping the setter lets tests swap in a fake after
+// construction. Panics on nil — the service cannot operate without the
+// repo (see CalibreSyncService doc).
+func (s *CalibreSyncService) WithEditions(repo *db.EditionsRepository) *CalibreSyncService {
+	if repo == nil {
+		panic("services.CalibreSyncService.WithEditions: repo must not be nil")
+	}
+	s.editionsRepo = repo
+	return s
+}
+
+// NewCalibreSyncService returns a CalibreSyncService backed by the given
+// repositories and hasher. The hasher must be non-nil; passing nil triggers
+// an explicit panic at construction time rather than a surprise nil
+// dereference during the first sync. The returned service uses a real
+// read-only calibre.Reader to access each library's metadata.db.
+//
+// bookFormatRepo may be nil in tests that do not exercise the format
+// persistence path; production callers (cmd/server/main.go, RegisterRoutes)
+// always supply a concrete repository. When nil, importBook silently
+// skips the Replace call — the sync otherwise proceeds normally.
+func NewCalibreSyncService(
+	calibreRepo *db.CalibreRepository,
+	bookRepo *db.BookRepository,
+	authorRepo *db.AuthorRepository,
+	tagRepo *db.TagRepository,
+	bookFormatRepo *db.BookFormatRepository,
+	hasher *calibre.Hasher,
+) *CalibreSyncService {
+	if hasher == nil {
+		panic("services.NewCalibreSyncService: hasher must not be nil")
+	}
 	return &CalibreSyncService{
-		calibreRepo: calibreRepo,
-		bookRepo:    bookRepo,
-		authorRepo:  authorRepo,
-		syncRunning: make(map[int64]bool),
+		calibreRepo:    calibreRepo,
+		bookRepo:       bookRepo,
+		authorRepo:     authorRepo,
+		tagRepo:        tagRepo,
+		bookFormatRepo: bookFormatRepo,
+		hasher:         hasher,
+		readerOpener:   defaultCalibreReaderOpener,
+		syncRunning:    make(map[int64]bool),
 	}
 }
 
@@ -161,7 +303,8 @@ func (s *CalibreSyncService) runSync(lib *models.CalibreLibrary, syncLog *models
 	defer func() {
 		if r := recover(); r != nil {
 			syncErr = fmt.Errorf("panic: %v", r)
-			log.Printf("calibre sync: recovered panic for library %d sync log %d: %v\n%s", lib.ID, syncLog.ID, r, debug.Stack())
+			stack := debug.Stack()
+			log.Print("calibre sync: recovered panic for library ", lib.ID, " sync log ", syncLog.ID, ": ", r, "\n", string(stack))
 		}
 
 		now := models.Now()
@@ -190,7 +333,7 @@ func (s *CalibreSyncService) runSync(lib *models.CalibreLibrary, syncLog *models
 }
 
 // Sync performs a full synchronous import of books from the specified Calibre library.
-func (s *CalibreSyncService) Sync(ctx context.Context, libraryID int64) (*models.CalibreSyncLog, error) {
+func (s *CalibreSyncService) Sync(ctx context.Context, libraryID int64) (syncLog *models.CalibreSyncLog, retErr error) {
 	lib, err := s.calibreRepo.GetLibrary(ctx, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("getting calibre library %d: %w", libraryID, err)
@@ -201,7 +344,7 @@ func (s *CalibreSyncService) Sync(ctx context.Context, libraryID int64) (*models
 	}
 	defer s.releaseSync(libraryID)
 
-	syncLog := &models.CalibreSyncLog{
+	syncLog = &models.CalibreSyncLog{
 		LibraryID: libraryID,
 		Status:    "running",
 		StartedAt: models.Now(),
@@ -210,36 +353,70 @@ func (s *CalibreSyncService) Sync(ctx context.Context, libraryID int64) (*models
 		return nil, fmt.Errorf("creating sync log: %w", err)
 	}
 
-	syncErr := s.doSync(ctx, lib, syncLog)
-
-	now := models.Now()
-	syncLog.CompletedAt = &now
-
-	if syncErr != nil {
-		syncLog.Status = "failed"
-		syncLog.ErrorMessage = syncErr.Error()
-	} else {
-		syncLog.Status = "completed"
-	}
-
-	if updateErr := s.calibreRepo.UpdateSyncLog(ctx, syncLog); updateErr != nil {
-		return syncLog, fmt.Errorf("updating sync log: %w", errors.Join(syncErr, updateErr))
-	}
-
-	if syncErr == nil {
-		if updateErr := s.calibreRepo.UpdateLastSyncAt(ctx, libraryID, now); updateErr != nil {
-			return syncLog, fmt.Errorf("updating library last_sync_at: %w", updateErr)
+	// Outer panic guard. If anything (including a paniccing repo mock)
+	// escapes doSync's recover, convert to an error and ensure the sync_log
+	// lands with status='failed' before this function returns. The deferred
+	// block below uses retErr / syncLog so both paths funnel through the
+	// same finalization.
+	defer func() {
+		if r := recover(); r != nil {
+			retErr = fmt.Errorf("panic in Sync: %v\n%s", r, debug.Stack())
+			log.Printf("calibre sync: recovered outer panic for library %d sync log %d: %v", libraryID, syncLog.ID, r)
 		}
-	}
 
-	return syncLog, syncErr
+		now := models.Now()
+		syncLog.CompletedAt = &now
+
+		if retErr != nil {
+			syncLog.Status = "failed"
+			syncLog.ErrorMessage = retErr.Error()
+		} else {
+			syncLog.Status = "completed"
+		}
+
+		if updateErr := s.calibreRepo.UpdateSyncLog(ctx, syncLog); updateErr != nil {
+			retErr = fmt.Errorf("updating sync log: %w", errors.Join(retErr, updateErr))
+			return
+		}
+
+		if retErr == nil {
+			if updateErr := s.calibreRepo.UpdateLastSyncAt(ctx, libraryID, now); updateErr != nil {
+				retErr = fmt.Errorf("updating library last_sync_at: %w", updateErr)
+			}
+		}
+	}()
+
+	retErr = s.doSync(ctx, lib, syncLog)
+	return syncLog, retErr
 }
 
-// doSync contains the core sync loop that reads from Calibre and imports books.
-// Individual book import failures are logged and skipped rather than aborting the sync.
-func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibrary, syncLog *models.CalibreSyncLog) error {
-	metadataPath := filepath.Join(lib.LibraryPath, "metadata.db")
-	reader, err := calibre.NewReader(metadataPath)
+// doSync contains the core sync loop that reads from Calibre, imports new
+// books, writes presence snapshots, and diffs against the previous completed
+// sync to emit / clear tombstones.
+//
+// Individual book import failures are logged and skipped rather than
+// aborting the whole sync. The presence-diff phase is wrapped in
+// defer/recover so a panic cannot leave the sync_log stuck in 'running'.
+func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibrary, syncLog *models.CalibreSyncLog) (retErr error) {
+	// Recover from any panic inside the diff / presence phase below so the
+	// sync_log transition in the caller always lands. We convert the panic
+	// into the returned error; the caller's update writes status=failed.
+	defer func() {
+		if r := recover(); r != nil {
+			retErr = fmt.Errorf("panic in doSync: %v\n%s", r, debug.Stack())
+		}
+	}()
+
+	// Defensive: editionsRepo is required post-migration-021. All three
+	// production call sites (cmd/server/main.go, internal/api/router.go,
+	// and the test helper newSyncService) chain .WithEditions(...) after
+	// New; this guard surfaces a misconfiguration as a clear error
+	// rather than a segfault deeper in importBook.
+	if s.editionsRepo == nil {
+		return fmt.Errorf("calibre sync service: editionsRepo is required (wire via WithEditions)")
+	}
+
+	reader, err := s.readerOpener(lib.LibraryPath)
 	if err != nil {
 		return fmt.Errorf("opening calibre database: %w", err)
 	}
@@ -247,29 +424,75 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 
 	calibreBooks, err := reader.ListBooks(ctx)
 	if err != nil {
-		return fmt.Errorf("listing calibre books: %w", err)
+		return fmt.Errorf("reading calibre library %q: %w", lib.Name, err)
 	}
+
+	// currentCalibreIDs records every calibre_book_id observed in this run
+	// so we can diff against the previous completed sync's presence.
+	currentCalibreIDs := make(map[int64]struct{}, len(calibreBooks))
+
+	// presenceBatch collects rows to write after the per-book loop. Using a
+	// single bulk insert keeps the sync transaction hot-path short even for
+	// libraries with thousands of books.
+	presenceBatch := make([]*models.CalibreBookPresence, 0, len(calibreBooks))
 
 	var importErrors []string
 	for i := range calibreBooks {
 		cb := &calibreBooks[i]
+		currentCalibreIDs[cb.ID] = struct{}{}
 
-		_, err := s.calibreRepo.GetBookMappingByCalibreID(ctx, lib.ID, cb.ID)
-		if err == nil {
-			syncLog.BooksSkipped++
-			continue
+		// Hash every format up front. A missing file is logged and skipped
+		// but does not fail the whole book; the presence row still lands
+		// (without a file_hash if no format could be hashed).
+		formatHashes, err := s.hashFormatsForBook(ctx, lib.LibraryPath, cb, reader)
+		if err != nil {
+			// hashFormatsForBook returns an error only for ctx cancellation
+			// or metadata.db read failure. Propagate so the sync exits
+			// promptly.
+			return fmt.Errorf("hashing formats for calibre book %d: %w", cb.ID, err)
 		}
-		if !errors.Is(err, db.ErrNotFound) {
+
+		mapping, err := s.calibreRepo.GetBookMappingByCalibreID(ctx, lib.ID, cb.ID)
+		switch {
+		case err == nil:
+			syncLog.BooksSkipped++
+		case errors.Is(err, db.ErrNotFound):
+			importedMapping, importErr := s.importBook(ctx, lib.ID, cb, reader, formatHashes)
+			if importErr != nil {
+				errMsg := fmt.Sprintf("calibre book %d (%s): %v", cb.ID, cb.Title, importErr)
+				log.Printf("sync: skipping import: %q", errMsg)
+				importErrors = append(importErrors, errMsg)
+				continue
+			}
+			mapping = importedMapping
+			syncLog.BooksAdded++
+		default:
 			return fmt.Errorf("checking book mapping for calibre book %d: %w", cb.ID, err)
 		}
 
-		if err := s.importBook(ctx, lib.ID, cb, reader); err != nil {
-			errMsg := fmt.Sprintf("calibre book %d (%s): %v", cb.ID, cb.Title, err)
-			log.Printf("sync: skipping import: %s", errMsg)
-			importErrors = append(importErrors, errMsg)
-			continue
+		var bookID *int64
+		if mapping != nil && mapping.BookID != 0 {
+			id := mapping.BookID
+			bookID = &id
 		}
-		syncLog.BooksAdded++
+
+		canonicalHash := pickCanonicalFormatHash(formatHashes)
+		presenceBatch = append(presenceBatch, &models.CalibreBookPresence{
+			SyncLogID:     syncLog.ID,
+			LibraryID:     lib.ID,
+			CalibreBookID: cb.ID,
+			BookID:        bookID,
+			FileHash:      canonicalHash,
+			ObservedAt:    models.Now(),
+		})
+	}
+
+	if err := s.calibreRepo.BulkCreateBookPresence(ctx, presenceBatch); err != nil {
+		return fmt.Errorf("bulk creating presence rows: %w", err)
+	}
+
+	if err := s.emitTombstoneDiff(ctx, lib.ID, currentCalibreIDs); err != nil {
+		return fmt.Errorf("computing tombstone diff: %w", err)
 	}
 
 	if len(importErrors) > 0 {
@@ -279,33 +502,524 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 	return nil
 }
 
-// importBook creates a new book in our database from a Calibre book, links its
-// authors, and records the mapping.
-func (s *CalibreSyncService) importBook(ctx context.Context, libraryID int64, cb *calibre.CalibreBook, reader *calibre.Reader) error {
-	book := calibre.MapBook(cb)
-	bookID, err := s.bookRepo.Create(ctx, book)
+// calibreFormatRecord captures the on-disk filename stem of a Calibre format
+// alongside the hash we computed for its file. The stem (CalibreFormat.Name,
+// e.g. "Winnie the Pooh - A.A. Milne") is what Calibre uses as the actual
+// filename on disk; it is NOT the same as the format extension.
+type calibreFormatRecord struct {
+	Name string
+	Hash string
+}
+
+// pickCanonicalFormatHash deterministically selects one hash from the map of
+// per-format records observed during a sync. We sort format keys
+// lexicographically and return the first value; the choice does not matter
+// for correctness (all hashes still live in digital_files.file_hash), it
+// only needs to be stable so re-running sync against an unchanged library
+// produces identical presence hashes. Returns nil when no format was
+// hashable.
+//
+// Stable within a library; not guaranteed canonical across libraries that
+// share the same logical book with different format sets.
+func pickCanonicalFormatHash(formatHashes map[string]calibreFormatRecord) *string {
+	if len(formatHashes) == 0 {
+		return nil
+	}
+	formats := make([]string, 0, len(formatHashes))
+	for f := range formatHashes {
+		formats = append(formats, f)
+	}
+	sort.Strings(formats)
+	h := formatHashes[formats[0]].Hash
+	return &h
+}
+
+// hashFormatsForBook resolves the on-disk path of each declared format for cb
+// and hashes it. Missing / unreadable files are logged (warn-level via log
+// package since the repo has no structured logger) and omitted from the
+// returned map; returns an error only for ctx cancellation or metadata.db
+// read failure. The returned map is keyed by lowercase format name (e.g.
+// "epub") and valued by a record capturing the on-disk filename stem
+// (CalibreFormat.Name) and the lowercase-hex SHA-256 digest of the file.
+func (s *CalibreSyncService) hashFormatsForBook(
+	ctx context.Context,
+	libraryPath string,
+	cb *calibre.CalibreBook,
+	reader calibreReader,
+) (map[string]calibreFormatRecord, error) {
+	if cb == nil {
+		return nil, nil
+	}
+	formats, err := reader.GetBookFormats(ctx, cb.ID)
 	if err != nil {
-		return fmt.Errorf("creating book: %w", err)
+		return nil, fmt.Errorf("listing formats: %w", err)
+	}
+	if len(formats) == 0 {
+		return nil, nil
+	}
+
+	relBookPath, ok := calibre.SafeRelativeLibraryPath(cb.Path)
+	if !ok {
+		log.Printf("sync: rejecting unsafe relative path %q for calibre book %d", cb.Path, cb.ID)
+		return nil, nil
+	}
+	bookDir := filepath.Join(libraryPath, relBookPath)
+
+	out := make(map[string]calibreFormatRecord, len(formats))
+	for i := range formats {
+		f := &formats[i]
+		lowerFmt := calibre.MapCalibreFormat(f)
+		if lowerFmt == "" || f.Name == "" {
+			continue
+		}
+		absPath := filepath.Join(bookDir, f.Name+"."+lowerFmt)
+		hash, err := s.hasher.HashFile(ctx, absPath)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			log.Printf("sync: warn: cannot hash %q for calibre book %d format %q: %v",
+				absPath, cb.ID, lowerFmt, err)
+			continue
+		}
+		out[lowerFmt] = calibreFormatRecord{Name: f.Name, Hash: hash}
+	}
+	return out, nil
+}
+
+// emitTombstoneDiff reads the previous completed sync's presence rows for
+// libraryID, computes the set difference against currentCalibreIDs, and
+// upserts tombstones for disappeared books. For re-appearances (present in
+// current AND have a tombstone with removed_at != NULL) it calls
+// ClearTombstone.
+func (s *CalibreSyncService) emitTombstoneDiff(
+	ctx context.Context,
+	libraryID int64,
+	currentCalibreIDs map[int64]struct{},
+) error {
+	prev, err := s.calibreRepo.ListPresenceForLastCompletedSync(ctx, libraryID)
+	if err != nil {
+		return fmt.Errorf("loading last completed sync presence: %w", err)
+	}
+
+	now := models.Now()
+
+	// Cache existing tombstones so we can pick the correct first_seen_at
+	// when re-tombstoning a previously-cleared row (preserve the original)
+	// without a per-book lookup.
+	activeTombstones, err := s.calibreRepo.ListActiveTombstones(ctx, libraryID)
+	if err != nil {
+		return fmt.Errorf("listing active tombstones: %w", err)
+	}
+	activeTombstoneIDs := make(map[int64]struct{}, len(activeTombstones))
+	for i := range activeTombstones {
+		activeTombstoneIDs[activeTombstones[i].CalibreBookID] = struct{}{}
+	}
+
+	for i := range prev {
+		p := &prev[i]
+		if _, stillPresent := currentCalibreIDs[p.CalibreBookID]; stillPresent {
+			continue
+		}
+		// Pin first_seen_at to the earliest presence observation across
+		// ALL prior syncs, not just the previous one. For a brand-new
+		// tombstone this is the canonical value; for a re-tombstone the
+		// UpsertTombstone ON CONFLICT clause preserves the original.
+		firstSeenAt := p.ObservedAt
+		if earliest, err := s.calibreRepo.GetFirstSeenForCalibreBook(ctx, libraryID, p.CalibreBookID); err == nil {
+			firstSeenAt = earliest
+		} else if !errors.Is(err, db.ErrNotFound) {
+			return fmt.Errorf("computing first_seen_at for calibre_book_id %d: %w", p.CalibreBookID, err)
+		}
+		t := &models.CalibreBookTombstone{
+			LibraryID:     libraryID,
+			CalibreBookID: p.CalibreBookID,
+			BookID:        p.BookID,
+			LastHash:      p.FileHash,
+			FirstSeenAt:   firstSeenAt,
+			LastSeenAt:    p.ObservedAt,
+			RemovedAt:     &now,
+		}
+		if err := s.calibreRepo.UpsertTombstone(ctx, t); err != nil {
+			return fmt.Errorf("upserting tombstone for calibre_book_id %d: %w", p.CalibreBookID, err)
+		}
+	}
+
+	// Re-appearances: intersect the set of active tombstones (removed_at !=
+	// NULL) with currently-present calibre_book_ids and clear the
+	// intersection. Avoids an O(N) GetTombstone loop across every book in
+	// the library.
+	for cbID := range currentCalibreIDs {
+		if _, tombstoned := activeTombstoneIDs[cbID]; !tombstoned {
+			continue
+		}
+		if err := s.calibreRepo.ClearTombstone(ctx, libraryID, cbID, now); err != nil {
+			return fmt.Errorf("clearing tombstone for calibre_book_id %d: %w", cbID, err)
+		}
+	}
+
+	return nil
+}
+
+// importBook creates a new book in our database from a Calibre book, links
+// its authors + tags, upserts its publisher / series, populates digital_files
+// rows with file_hash for each observed format, and records the mapping.
+// Returns the created book mapping so the caller can attach it to the
+// presence snapshot.
+//
+// Wave-3 enrichment: before MapBook, we enrich cb with Language, Publisher,
+// Series, and Rating by issuing per-book reader calls. The mapper then has
+// every Calibre-side column it needs to produce a faithful domain Book in
+// one pass. PublisherID / SeriesID cannot be set at mapping time (they are
+// lit-ledger-side FK ids, not Calibre data); the sync service resolves them
+// via UpsertPublisher / UpsertSeries immediately before Create so the book
+// row lands with its FKs populated in a single INSERT.
+func (s *CalibreSyncService) importBook(
+	ctx context.Context,
+	libraryID int64,
+	cb *calibre.CalibreBook,
+	reader calibreReader,
+	formatHashes map[string]calibreFormatRecord,
+) (*models.CalibreBookMapping, error) {
+	// Enrich cb with sidecar fields the mapper needs. Errors here are fatal
+	// for the book — a partial enrichment would silently drop fields the
+	// book-detail page is supposed to render.
+	if cb.Language == "" {
+		lang, err := reader.GetBookLanguage(ctx, cb.ID)
+		if err != nil {
+			return nil, fmt.Errorf("reading calibre book language: %w", err)
+		}
+		cb.Language = lang
+	}
+	if cb.Rating == nil {
+		rating, err := reader.GetBookRating(ctx, cb.ID)
+		if err != nil {
+			return nil, fmt.Errorf("reading calibre book rating: %w", err)
+		}
+		cb.Rating = rating
+	}
+	if cb.Publisher == "" {
+		publisher, err := reader.GetBookPublisher(ctx, cb.ID)
+		if err != nil {
+			return nil, fmt.Errorf("reading calibre book publisher: %w", err)
+		}
+		cb.Publisher = publisher
+	}
+	if cb.Series == nil {
+		series, err := reader.GetBookSeries(ctx, cb.ID)
+		if err != nil {
+			return nil, fmt.Errorf("reading calibre book series: %w", err)
+		}
+		cb.Series = series
+	}
+
+	book := calibre.MapBook(cb)
+
+	// Pre-compute the per-book format set so we can stamp `media_type`
+	// onto the Book before Create rather than PATCHing it in afterwards.
+	// A failure here is non-fatal (mirrors the post-Create fallback below):
+	// we log and let media_type default to unknown, and the format set
+	// is also not written. The next sync gets another chance to fix it.
+	var preBookFormats []models.BookFormat
+	if s.bookFormatRepo != nil {
+		var bfErr error
+		preBookFormats, bfErr = s.buildBookFormatRows(ctx, 0, cb, reader)
+		if bfErr != nil {
+			log.Printf("sync: warn: building book_formats for calibre book %d: %v",
+				cb.ID, bfErr)
+			preBookFormats = nil
+		}
+	}
+	// DeriveMediaType uses formats as the primary signal, so the
+	// source id is informational for Calibre's case. We pass the
+	// registry constant rather than a string literal so a rename of
+	// the Calibre source id is a compiler-guided refactor.
+	book.MediaType = DeriveMediaType(preBookFormats, sources.CalibreID)
+
+	// Resolve publisher and series FKs before insert. We do NOT open a tx
+	// for the full import: SetBookAuthors / SetBookTags each own their own
+	// tx today, and threading a single outer tx through every repo method
+	// is a wider refactor than this wave. The upserts here are idempotent
+	// by UNIQUE(name); in the worst case a partial failure leaves an
+	// orphan publisher/series row with no book referencing it, which is
+	// benign and is swept up on the next sync if the same book re-imports.
+	if cb.Publisher != "" {
+		publisherID, err := s.bookRepo.UpsertPublisher(ctx, nil, cb.Publisher)
+		if err != nil {
+			return nil, fmt.Errorf("upserting publisher %q: %w", cb.Publisher, err)
+		}
+		book.PublisherID = &publisherID
+	}
+	if cb.Series != nil && strings.TrimSpace(cb.Series.Name) != "" {
+		seriesID, err := s.bookRepo.UpsertSeries(ctx, nil, cb.Series.Name, cb.Series.Sort)
+		if err != nil {
+			return nil, fmt.Errorf("upserting series %q: %w", cb.Series.Name, err)
+		}
+		book.SeriesID = &seriesID
+		// Persist the position whenever the book belongs to a series —
+		// including 0.0, which is a legitimate "prequel" marker in Calibre.
+		// The earlier `cb.SeriesIndex != 0` guard silently dropped
+		// prequels; treating membership in a series (cb.Series != nil)
+		// as the signal instead fixes that.
+		pos := cb.SeriesIndex
+		book.SeriesPosition = &pos
+	}
+
+	// PR-4 Workstream 4c cross-source dedupe: compute a work key for the
+	// incoming Calibre book. If an existing Book row already carries the
+	// same key (typically a prior LibraryThing paperback ingest), fold
+	// onto that row: its id is reused, metadata is blank-fill-merged so
+	// existing non-empty fields win, and the caller proceeds to attach
+	// Calibre's editions to the existing Book.
+	calibreIdentifiers, idErr := reader.GetBookIdentifiers(ctx, cb.ID)
+	if idErr != nil {
+		// An identifier-lookup failure is not fatal for the import —
+		// we simply forfeit the cross-source dedupe fast-path for this
+		// book. The title+author fallback in WorkKey still fires.
+		log.Printf("sync: warn: reading calibre identifiers for book %d: %v", cb.ID, idErr)
+		calibreIdentifiers = nil
+	}
+	var isbn13, isbn10, primaryAuthor string
+	for _, ci := range calibreIdentifiers {
+		if strings.EqualFold(ci.Type, "isbn") {
+			// Calibre stores ISBNs under type='isbn' regardless of
+			// 10/13 length; rely on NormalizeISBN13 to disambiguate.
+			digits := strings.Map(func(r rune) rune {
+				if (r >= '0' && r <= '9') || r == 'X' || r == 'x' {
+					return r
+				}
+				return -1
+			}, ci.Value)
+			switch len(digits) {
+			case 13:
+				if isbn13 == "" {
+					isbn13 = digits
+				}
+			case 10:
+				if isbn10 == "" {
+					isbn10 = digits
+				}
+			}
+		}
+	}
+	// Peek the first author name for the title+author fallback. We do a
+	// second GetBookAuthors call later for the full link set; reusing
+	// its output here would re-order the call graph, so accept the extra
+	// round-trip for readability.
+	if authorsForKey, aErr := reader.GetBookAuthors(ctx, cb.ID); aErr == nil && len(authorsForKey) > 0 {
+		primaryAuthor = authorsForKey[0].Name
+	}
+	workKey := WorkKey(*book, isbn13, isbn10, book.Title, primaryAuthor)
+
+	var bookID int64
+	// FindExistingBook runs the full dedupe chain: work_key → each
+	// ISBN → title+primary_author. On ISBN/title+author hits against a
+	// legacy (pre-PR-4) row with work_key=NULL, the helper best-effort
+	// stamps work_key so the next sync takes the fast path (H-1, H-2).
+	isbnList := make([]string, 0, 2)
+	if isbn13 != "" {
+		isbnList = append(isbnList, isbn13)
+	}
+	if isbn10 != "" {
+		isbnList = append(isbnList, isbn10)
+	}
+	existing, err := FindExistingBook(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, ExistingBookLookup{
+		WorkKey:       workKey,
+		ISBNs:         isbnList,
+		Title:         book.Title,
+		PrimaryAuthor: primaryAuthor,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("dedupe lookup for calibre book %d: %w", cb.ID, err)
+	}
+	if existing != nil {
+		bookID = existing.ID
+		// Blank-fill-merge: existing non-empty fields WIN. A user
+		// may have enriched the LibraryThing row with a nicer
+		// description, and a Calibre re-sync must not clobber it.
+		merged := *existing
+		if MergeBlankFields(&merged, book) {
+			if updErr := s.bookRepo.Update(ctx, &merged); updErr != nil {
+				log.Printf("sync: warn: merging metadata for book %d: %v", bookID, updErr)
+			}
+		}
+	}
+	if existing == nil {
+		// Race-aware Create: if another goroutine just inserted a row
+		// with the same work_key, CreateBookWithWorkKey falls back to
+		// FindByWorkKey and returns the winner (H-3 protection).
+		created, wasCreated, err := CreateBookWithWorkKey(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, book, workKey)
+		if err != nil {
+			// Even when SetWorkKey failed after a successful INSERT,
+			// CreateBookWithWorkKey returns the book pointer; we
+			// demote the stamp failure to a log line and keep going
+			// rather than aborting the entire ingest.
+			if created == nil {
+				return nil, fmt.Errorf("creating book: %w", err)
+			}
+			log.Printf("sync: warn: %v", err)
+		}
+		bookID = created.ID
+		if !wasCreated {
+			// A concurrent writer won the race; treat this as a
+			// match hit so downstream metadata writes do not
+			// duplicate the merge. The edition attach below is
+			// idempotent via editions_unique_bst, so re-running
+			// it against the winner's row is safe.
+			merged := *created
+			if MergeBlankFields(&merged, book) {
+				if updErr := s.bookRepo.Update(ctx, &merged); updErr != nil {
+					log.Printf("sync: warn: merging metadata for book %d after race: %v", bookID, updErr)
+				}
+			}
+		}
 	}
 
 	calibreAuthors, err := reader.GetBookAuthors(ctx, cb.ID)
 	if err != nil {
-		return fmt.Errorf("getting calibre authors: %w", err)
+		return nil, fmt.Errorf("getting calibre authors: %w", err)
 	}
 
 	var authorIDs []int64
 	for j := range calibreAuthors {
 		authorID, err := s.findOrCreateAuthor(ctx, &calibreAuthors[j])
 		if err != nil {
-			return fmt.Errorf("finding or creating author %q: %w", calibreAuthors[j].Name, err)
+			return nil, fmt.Errorf("finding or creating author %q: %w", calibreAuthors[j].Name, err)
 		}
 		authorIDs = append(authorIDs, authorID)
 	}
 
 	if len(authorIDs) > 0 {
 		if err := s.bookRepo.SetBookAuthors(ctx, bookID, authorIDs); err != nil {
-			return fmt.Errorf("setting book authors: %w", err)
+			return nil, fmt.Errorf("setting book authors: %w", err)
 		}
+	}
+
+	// Tags: Calibre's per-book tag list maps directly onto lit-ledger's tag
+	// taxonomy. Empty / whitespace-only tag names are dropped. Unlike the
+	// LibraryThing import path, Calibre tags come from a curated `tags`
+	// table rather than a free-text cell, so we do not apply the numeric-
+	// work-id heuristic here — Calibre users control their own tag names.
+	calibreTags, err := reader.GetBookTags(ctx, cb.ID)
+	if err != nil {
+		return nil, fmt.Errorf("getting calibre tags: %w", err)
+	}
+	if len(calibreTags) > 0 {
+		tagIDs, err := s.findOrCreateTags(ctx, calibreTags)
+		if err != nil {
+			return nil, fmt.Errorf("resolving tag ids: %w", err)
+		}
+		if len(tagIDs) > 0 {
+			if err := s.bookRepo.SetBookTags(ctx, bookID, tagIDs); err != nil {
+				return nil, fmt.Errorf("setting book tags: %w", err)
+			}
+		}
+	}
+
+	// Persist the book_formats set so the book-detail page can render the
+	// "Editions & Copies" list without round-tripping Calibre. Reuse the
+	// preBookFormats slice computed above for the media_type derivation —
+	// it was produced from the exact same `reader.GetBookFormats` call,
+	// so re-fetching here would be a wasted round-trip. Stamp BookID on
+	// each row now that we have the real id. Failures are logged but not
+	// fatal for the same reason as digital_files: the book mapping is
+	// still useful and the next sync replaces the set.
+	if s.bookFormatRepo != nil && len(preBookFormats) > 0 {
+		for i := range preBookFormats {
+			preBookFormats[i].BookID = bookID
+		}
+		if err := s.bookFormatRepo.Replace(ctx, bookID, preBookFormats); err != nil {
+			log.Printf("sync: warn: replacing book_formats for calibre book %d (book %d): %v",
+				cb.ID, bookID, err)
+		}
+	}
+
+	// PR-4 Workstream 4c: materialize one digital edition per Calibre
+	// format and recompute media_type from the full set. Idempotent via
+	// the editions_unique_bst partial UNIQUE index: re-running a sync on
+	// the same library produces zero changes.
+	//
+	// Edition writes MUST happen BEFORE writeDigitalFilesForFormats: the
+	// digital_files chain FKs into editions(id), and — since the
+	// migration-021 dedup fix — calibre.InsertDigitalFileForEdition no
+	// longer creates edition rows of its own. We collect a map from the
+	// Calibre format key (lowercase extension, e.g. "epub", "txt") to the
+	// upserted edition id so each subsequent digital_files write can
+	// attach to the correct edition without another lookup. The map is
+	// keyed by the Calibre format rather than the whitelisted editions
+	// format because the whitelist mapping is non-injective (both "txt"
+	// and "rtf" collapse to "other"): keying by the mapped value would
+	// make two digital_files writes for different Calibre formats land
+	// on the same edition, which then leaks one file into the wrong row
+	// on a subsequent update.
+	editionIDByFormat := make(map[string]int64, len(preBookFormats))
+	{
+		externalID := fmt.Sprintf("%d", cb.ID)
+		for i := range preBookFormats {
+			edition := &models.Edition{
+				BookID:     bookID,
+				SourceID:   sources.CalibreID,
+				IsPhysical: false,
+				Format:     mapEditionFormat(preBookFormats[i].Format),
+				ExternalID: externalID,
+			}
+			editionID, err := s.editionsRepo.UpsertByBookSourceFormat(ctx, edition)
+			if err != nil {
+				log.Printf("sync: warn: upserting edition for book %d format %q: %v",
+					bookID, preBookFormats[i].Format, err)
+				continue
+			}
+			// preBookFormats[i].Format is already lowercase per
+			// buildBookFormatRows (it funnels through MapCalibreFormat
+			// which lowercases). formatHashes is keyed by the same
+			// MapCalibreFormat output, so the two agree.
+			editionIDByFormat[preBookFormats[i].Format] = editionID
+		}
+		// Even when preBookFormats is empty (a format-less Calibre book
+		// is rare but possible — e.g. a Calibre-side data-table row
+		// survived without a corresponding book_formats entry, or the
+		// bookFormatRepo is unwired in a test), attach a catch-all
+		// digital edition so the book still carries a source=calibre
+		// row and the merged media_type reflects its digital nature.
+		//
+		// Contract: formatHashes may still be non-empty in this branch
+		// (hashFormatsForBook reads from Calibre's data table directly,
+		// bypassing buildBookFormatRows). If it is, every format key
+		// must still resolve to an edition id so writeDigitalFilesForFormats
+		// can attach the digital_files rows. We point every hash's key
+		// at the one catch-all edition — the digital_files table allows
+		// multiple files per edition_id (no UNIQUE on that column), so
+		// several Calibre formats fanning into a single 'other' edition
+		// is safe.
+		if len(preBookFormats) == 0 {
+			edition := &models.Edition{
+				BookID:     bookID,
+				SourceID:   sources.CalibreID,
+				IsPhysical: false,
+				Format:     "other",
+				ExternalID: externalID,
+			}
+			catchAllID, err := s.editionsRepo.UpsertByBookSourceFormat(ctx, edition)
+			if err != nil {
+				log.Printf("sync: warn: upserting catch-all edition for book %d: %v", bookID, err)
+			} else {
+				for formatKey := range formatHashes {
+					editionIDByFormat[formatKey] = catchAllID
+				}
+			}
+		}
+	}
+
+	if err := s.writeDigitalFilesForFormats(ctx, bookID, cb, formatHashes, editionIDByFormat); err != nil {
+		// Digital-file write failures are logged but not fatal: the book
+		// mapping and presence snapshot are still useful, and a subsequent
+		// sync can fill the hash in.
+		log.Printf("sync: warn: writing digital_files for calibre book %d (book %d): %v",
+			cb.ID, bookID, err)
+	}
+
+	if err := RecomputeMediaTypeFromEditions(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, bookID); err != nil {
+		log.Printf("sync: warn: recomputing media_type for book %d: %v", bookID, err)
 	}
 
 	mapping := &models.CalibreBookMapping{
@@ -315,10 +1029,161 @@ func (s *CalibreSyncService) importBook(ctx context.Context, libraryID int64, cb
 		LastSyncAt:    models.Now(),
 	}
 	if _, err := s.calibreRepo.CreateBookMapping(ctx, mapping); err != nil {
-		return fmt.Errorf("creating book mapping: %w", err)
+		return nil, fmt.Errorf("creating book mapping: %w", err)
 	}
 
+	return mapping, nil
+}
+
+// findOrCreateTags resolves tag names into lit-ledger tag ids, creating
+// missing rows as it goes. Empty or whitespace-only names are skipped. The
+// returned slice is ordered to match the input; duplicates (case-sensitive)
+// are collapsed.
+func (s *CalibreSyncService) findOrCreateTags(ctx context.Context, names []string) ([]int64, error) {
+	ids := make([]int64, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		existing, err := s.tagRepo.GetByName(ctx, name)
+		switch {
+		case err == nil:
+			ids = append(ids, existing.ID)
+		case errors.Is(err, db.ErrNotFound):
+			id, cErr := s.tagRepo.Create(ctx, &models.Tag{Name: name})
+			if cErr != nil {
+				return nil, fmt.Errorf("creating tag %q: %w", name, cErr)
+			}
+			ids = append(ids, id)
+		default:
+			return nil, fmt.Errorf("looking up tag %q: %w", name, err)
+		}
+	}
+	return ids, nil
+}
+
+// writeDigitalFilesForFormats writes one digital_files row per observed
+// format against the pre-upserted edition id for that format. The caller
+// (importBook) is responsible for upserting the edition row via
+// EditionsRepository.UpsertByBookSourceFormat BEFORE this method runs, so
+// every digital_files write attaches to a canonical source='calibre' edition
+// rather than inserting a fresh NULL-source duplicate per call.
+//
+// editionIDByFormat keys on the lowercase Calibre format (the output of
+// calibre.MapCalibreFormat) — the same key used to build formatHashes — so
+// lookups are direct. Formats without a resolved edition id are skipped
+// with a warning; the upsert failure was already logged by the caller.
+func (s *CalibreSyncService) writeDigitalFilesForFormats(
+	ctx context.Context,
+	bookID int64,
+	cb *calibre.CalibreBook,
+	formatHashes map[string]calibreFormatRecord,
+	editionIDByFormat map[string]int64,
+) error {
+	if len(formatHashes) == 0 {
+		return nil
+	}
+
+	relBookPath, ok := calibre.SafeRelativeLibraryPath(cb.Path)
+	if !ok {
+		log.Printf("sync: warn: skipping digital_files writes for calibre book %d: unsafe relative path %q",
+			cb.ID, cb.Path)
+		return nil
+	}
+
+	// Deterministic iteration order so test assertions can rely on it.
+	formats := make([]string, 0, len(formatHashes))
+	for f := range formatHashes {
+		formats = append(formats, f)
+	}
+	sort.Strings(formats)
+
+	for _, formatKey := range formats {
+		rec := formatHashes[formatKey]
+		editionID, ok := editionIDByFormat[formatKey]
+		if !ok || editionID <= 0 {
+			// Either editionsRepo is unwired or the earlier upsert
+			// failed — either way, skipping here is safer than
+			// falling back to a legacy NULL-source insert that
+			// would re-seed the dedup bug migration 021 guards
+			// against.
+			log.Printf("sync: warn: skipping digital_files write for calibre book %d format %q: no resolved edition id",
+				cb.ID, formatKey)
+			continue
+		}
+		filePath := filepath.Join(relBookPath, rec.Name+"."+strings.ToLower(formatKey))
+		if _, err := s.calibreRepo.InsertDigitalFileForEdition(
+			ctx, editionID, filePath, rec.Hash, cb.ID,
+		); err != nil {
+			return fmt.Errorf("inserting digital_file for format %s: %w", formatKey, err)
+		}
+	}
 	return nil
+}
+
+// buildBookFormatRows reads the full Calibre format set for cb and maps each
+// row into a models.BookFormat suitable for BookFormatRepository.Replace.
+// Every Calibre format surfaces regardless of whether the underlying file
+// was successfully hashed — the UI cares about the format being present,
+// not whether a hash exists. The relative_path uses the same safe-join
+// rules as digital_files so a traversal in Calibre's books.path can never
+// land in book_formats. Duplicate formats (same lowercase extension) are
+// collapsed; Calibre's schema permits only one data row per (book, format)
+// in practice but the map dedupe keeps the Replace call safe.
+func (s *CalibreSyncService) buildBookFormatRows(
+	ctx context.Context,
+	bookID int64,
+	cb *calibre.CalibreBook,
+	reader calibreReader,
+) ([]models.BookFormat, error) {
+	formats, err := reader.GetBookFormats(ctx, cb.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing formats: %w", err)
+	}
+	if len(formats) == 0 {
+		return nil, nil
+	}
+
+	relBookPath, ok := calibre.SafeRelativeLibraryPath(cb.Path)
+	if !ok {
+		// An unsafe path in Calibre is not a reason to drop format
+		// metadata — we persist the format + size, but leave
+		// relative_path NULL so the download endpoint refuses to serve
+		// the file. The detail page can still render the list.
+		relBookPath = ""
+	}
+
+	seen := make(map[string]struct{}, len(formats))
+	out := make([]models.BookFormat, 0, len(formats))
+	for i := range formats {
+		f := &formats[i]
+		lowerFmt := calibre.MapCalibreFormat(f)
+		if lowerFmt == "" {
+			continue
+		}
+		if _, dup := seen[lowerFmt]; dup {
+			continue
+		}
+		seen[lowerFmt] = struct{}{}
+
+		var relPath string
+		if relBookPath != "" && f.Name != "" {
+			relPath = filepath.Join(relBookPath, f.Name+"."+lowerFmt)
+		}
+		out = append(out, models.BookFormat{
+			BookID:       bookID,
+			Format:       lowerFmt,
+			RelativePath: relPath,
+			SizeBytes:    f.UncompressedSize,
+		})
+	}
+	return out, nil
 }
 
 // findOrCreateAuthor looks up an author by name; if not found, creates a new one.

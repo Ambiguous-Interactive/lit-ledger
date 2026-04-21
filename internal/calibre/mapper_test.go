@@ -2,8 +2,12 @@ package calibre
 
 import (
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 func TestMapBook(t *testing.T) {
@@ -52,6 +56,21 @@ func TestMapBook(t *testing.T) {
 		}
 		if result.UpdatedAt.Time.IsZero() {
 			t.Error("result.UpdatedAt is zero, want non-zero")
+		}
+		if result.Source != "calibre" {
+			t.Errorf("result.Source = %q, want %q", result.Source, "calibre")
+		}
+	})
+
+	t.Run("stamps calibre source even without cover or pubdate", func(t *testing.T) {
+		t.Parallel()
+
+		result := MapBook(&CalibreBook{ID: 99, Title: "bare"})
+		if result == nil {
+			t.Fatal("MapBook() returned nil, want non-nil")
+		}
+		if result.Source != "calibre" {
+			t.Errorf("result.Source = %q, want %q", result.Source, "calibre")
 		}
 	})
 
@@ -131,6 +150,158 @@ func TestMapBook(t *testing.T) {
 	})
 }
 
+// calibreMapBookAllowlist names every models.Book field that MapBook
+// deliberately does NOT populate from a CalibreBook, along with the reason.
+// TestMapBookFieldCoverage treats anything on this list as expected-empty
+// and anything off it as a silent drop — the list is the contract between
+// the Calibre mapper and the domain Book.
+//
+// When adding a new field to models.Book, either map it in MapBook or add
+// it here with a one-line justification. The test will fail loudly until
+// someone decides.
+var calibreMapBookAllowlist = map[string]string{
+	// Calibre has no subtitle column in its core schema. Users sometimes
+	// stash a subtitle in a user-defined custom column, but surfacing those
+	// is deferred; the core mapper always leaves Subtitle empty.
+	"Subtitle": "Calibre has no subtitle column in its core schema",
+	// Calibre's `comments` table stores a single long-form description;
+	// there is no separate short-summary field. We route comments.text into
+	// Description and leave Summary empty rather than duplicate the blob.
+	"Summary": "Calibre has no short-summary column (only long-form comments)",
+	// PageCount is stored only in user-configured custom columns in
+	// Calibre, not in the core schema. Surfacing it is a Wave-N follow-up
+	// once custom-column introspection lands.
+	"PageCount": "Calibre stores page count only in user-defined custom columns (Wave-N follow-up)",
+	// Remote cover URL is LibraryThing's shape. Calibre stores a local
+	// cover file; CoverImagePath carries that. Populating CoverImageURL
+	// would be misleading.
+	"CoverImageURL": "Calibre stores covers as local files; CoverImagePath is used instead",
+	// PublisherID / SeriesID / SeriesPosition are lit-ledger-side FK ids.
+	// The mapper is pure and holds no repo — the sync service resolves
+	// these via UpsertPublisher / UpsertSeries immediately before Create.
+	"PublisherID":    "FK id resolved by sync service via UpsertPublisher, not at mapping time",
+	"SeriesID":       "FK id resolved by sync service via UpsertSeries, not at mapping time",
+	"SeriesPosition": "set by sync service alongside SeriesID using cb.SeriesIndex",
+	// Persistence bookkeeping, not content:
+	"ID":        "assigned by the books INSERT, not known at mapping time",
+	"CreatedAt": "stamped to import time by the mapper (verified in a sibling test)",
+	"UpdatedAt": "stamped to import time by the mapper (verified in a sibling test)",
+	"Source":    "hard-coded to \"calibre\" by the mapper (verified in a sibling test)",
+	// MediaType is derived by the Calibre sync service immediately before
+	// the Create call via services.DeriveMediaType(formats, "calibre") —
+	// MapBook is pure and has no access to the format set. Verified by
+	// TestCalibreSyncService_PersistsFormats in the services package.
+	"MediaType": "derived by sync service via services.DeriveMediaType, not at mapping time",
+	// Title is intentionally not in the allowlist: TestMapBookFieldCoverage
+	// asserts it is populated.
+}
+
+// TestMapBookFieldCoverage is the invariant that forces every new field on
+// models.Book to be consciously routed for Calibre ingest. It seeds a
+// CalibreBook with realistic values in every input column and asserts that
+// each field on the resulting *models.Book is either:
+//
+//  1. populated from the CalibreBook, OR
+//  2. named in calibreMapBookAllowlist with a rationale.
+//
+// If someone adds a new field to models.Book, this test fails until they
+// either extend MapBook or add the field to the allowlist — a deliberate
+// speed bump to keep Calibre ingest from silently dropping metadata.
+func TestMapBookFieldCoverage(t *testing.T) {
+	t.Parallel()
+
+	rating := 4.5
+	cb := &CalibreBook{
+		ID:          42,
+		Title:       "Every Field Populated",
+		Sort:        "Every Field Populated",
+		AuthorSort:  "Doe, Jane",
+		Path:        "Jane Doe/Every Field Populated (42)",
+		HasCover:    true,
+		SeriesIndex: 3.0,
+		PubDate:     time.Date(2020, 6, 1, 0, 0, 0, 0, time.UTC),
+		Description: "A comprehensive long-form description from Calibre's comments table.",
+		Language:    "eng",
+		Publisher:   "Addison-Wesley",
+		Series:      &CalibreSeries{ID: 1, Name: "Test Series", Sort: "Test Series", SeriesIndex: 3.0},
+		Rating:      &rating,
+	}
+
+	got := MapBook(cb)
+	if got == nil {
+		t.Fatal("MapBook returned nil")
+	}
+
+	// Fields populated directly from the CalibreBook input. A mismatch
+	// here means MapBook stopped doing its job — noisy by design.
+	populatedChecks := []struct {
+		name     string
+		populate func() bool
+	}{
+		{"Title", func() bool { return got.Title == cb.Title }},
+		{"Description", func() bool { return got.Description == cb.Description }},
+		{"PublicationDate", func() bool { return got.PublicationDate == "2020-06-01" }},
+		{"CoverImagePath", func() bool { return got.CoverImagePath != "" }},
+		{"Language", func() bool { return got.Language == "eng" }},
+		{"Rating", func() bool { return got.Rating != nil && *got.Rating == 4.5 }},
+	}
+	for _, c := range populatedChecks {
+		if !c.populate() {
+			t.Errorf("MapBook populated-field check failed for %s: got %+v", c.name, got)
+		}
+	}
+
+	// Sanity: fields documented in the allowlist must actually be empty
+	// in the mapper output (catches drift where the field starts getting
+	// populated but the allowlist comment lingers).
+	if got.Subtitle != "" {
+		t.Errorf("Subtitle was populated (%q); remove it from calibreMapBookAllowlist", got.Subtitle)
+	}
+	if got.Summary != "" {
+		t.Errorf("Summary was populated (%q); remove it from calibreMapBookAllowlist", got.Summary)
+	}
+	if got.PageCount != 0 {
+		t.Errorf("PageCount was populated (%d); remove it from calibreMapBookAllowlist", got.PageCount)
+	}
+	if got.CoverImageURL != "" {
+		t.Errorf("CoverImageURL was populated (%q); remove it from calibreMapBookAllowlist", got.CoverImageURL)
+	}
+	if got.PublisherID != nil {
+		t.Errorf("PublisherID was populated by MapBook; that is the sync service's job")
+	}
+	if got.SeriesID != nil {
+		t.Errorf("SeriesID was populated by MapBook; that is the sync service's job")
+	}
+	if got.SeriesPosition != nil {
+		t.Errorf("SeriesPosition was populated by MapBook; that is the sync service's job")
+	}
+
+	// Exhaustiveness guardrail: enumerate every field on models.Book via
+	// reflection. Every field must appear in either populatedChecks above
+	// or calibreMapBookAllowlist. Adding a new field to models.Book
+	// therefore forces an explicit decision.
+	allowed := calibreMapBookAllowlist
+	populated := map[string]struct{}{
+		"Title":           {},
+		"Description":     {},
+		"PublicationDate": {},
+		"CoverImagePath":  {},
+		"Language":        {},
+		"Rating":          {},
+	}
+	bookType := reflect.TypeOf(models.Book{})
+	for i := 0; i < bookType.NumField(); i++ {
+		name := bookType.Field(i).Name
+		if _, ok := populated[name]; ok {
+			continue
+		}
+		if _, ok := allowed[name]; ok {
+			continue
+		}
+		t.Errorf("models.Book field %q is neither mapped by MapBook nor listed in calibreMapBookAllowlist; decide where it comes from for Calibre and document it", name)
+	}
+}
+
 func TestMapAuthor(t *testing.T) {
 	t.Parallel()
 
@@ -168,10 +339,14 @@ func TestMapAuthor(t *testing.T) {
 func TestMapIdentifiers(t *testing.T) {
 	t.Parallel()
 
-	t.Run("ISBN-10 from book field", func(t *testing.T) {
+	t.Run("ISBN-10 from calibre identifiers", func(t *testing.T) {
 		t.Parallel()
 
-		result := MapIdentifiers(1, "0134190440", nil)
+		calibreIDs := []CalibreIdentifier{
+			{ID: 1, BookID: 1, Type: "isbn", Value: "0134190440"},
+		}
+
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1", len(result))
 		}
@@ -186,10 +361,14 @@ func TestMapIdentifiers(t *testing.T) {
 		}
 	})
 
-	t.Run("ISBN-13 from book field", func(t *testing.T) {
+	t.Run("ISBN-13 from calibre identifiers", func(t *testing.T) {
 		t.Parallel()
 
-		result := MapIdentifiers(1, "9780134190440", nil)
+		calibreIDs := []CalibreIdentifier{
+			{ID: 1, BookID: 1, Type: "isbn", Value: "9780134190440"},
+		}
+
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1", len(result))
 		}
@@ -207,7 +386,7 @@ func TestMapIdentifiers(t *testing.T) {
 			{ID: 3, BookID: 1, Type: "amazon", Value: "B0184DJHAK"},
 		}
 
-		result := MapIdentifiers(1, "", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 3 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 3", len(result))
 		}
@@ -232,9 +411,10 @@ func TestMapIdentifiers(t *testing.T) {
 
 		calibreIDs := []CalibreIdentifier{
 			{ID: 1, BookID: 1, Type: "isbn", Value: "9780134190440"},
+			{ID: 2, BookID: 1, Type: "isbn", Value: "9780134190440"},
 		}
 
-		result := MapIdentifiers(1, "9780134190440", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Errorf("MapIdentifiers() returned %d identifiers, want 1 (deduplicated)", len(result))
 		}
@@ -248,24 +428,12 @@ func TestMapIdentifiers(t *testing.T) {
 			{ID: 2, BookID: 1, Type: "google", Value: "SJHvCgAAQBAJ"},
 		}
 
-		result := MapIdentifiers(1, "", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1", len(result))
 		}
 		if result[0].Type != "google" {
 			t.Errorf("result[0].Type = %q, want %q", result[0].Type, "google")
-		}
-	})
-
-	t.Run("invalid isbn is treated as custom", func(t *testing.T) {
-		t.Parallel()
-
-		result := MapIdentifiers(1, "not-an-isbn", nil)
-		if len(result) != 1 {
-			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1", len(result))
-		}
-		if result[0].Type != "custom" {
-			t.Errorf("result[0].Type = %q, want %q", result[0].Type, "custom")
 		}
 	})
 
@@ -276,7 +444,7 @@ func TestMapIdentifiers(t *testing.T) {
 			{ID: 1, BookID: 1, Type: "isbn", Value: "not-an-isbn"},
 		}
 
-		result := MapIdentifiers(1, "", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1", len(result))
 		}
@@ -288,33 +456,15 @@ func TestMapIdentifiers(t *testing.T) {
 		}
 	})
 
-	t.Run("standalone isbn is trimmed and deduplicates with identifier rows", func(t *testing.T) {
-		t.Parallel()
-
-		calibreIDs := []CalibreIdentifier{
-			{ID: 1, BookID: 1, Type: "isbn", Value: "9780134190440"},
-		}
-
-		result := MapIdentifiers(1, "  9780134190440  ", calibreIDs)
-		if len(result) != 1 {
-			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1 (deduplicated)", len(result))
-		}
-		if result[0].Value != "9780134190440" {
-			t.Errorf("result[0].Value = %q, want %q", result[0].Value, "9780134190440")
-		}
-		if result[0].Type != "isbn13" {
-			t.Errorf("result[0].Type = %q, want %q", result[0].Type, "isbn13")
-		}
-	})
-
 	t.Run("hyphenated and bare isbn values deduplicate to canonical isbn", func(t *testing.T) {
 		t.Parallel()
 
 		calibreIDs := []CalibreIdentifier{
 			{ID: 1, BookID: 1, Type: "isbn", Value: "9780134190440"},
+			{ID: 2, BookID: 1, Type: "isbn", Value: "978-0-13-419044-0"},
 		}
 
-		result := MapIdentifiers(1, "978-0-13-419044-0", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1 (deduplicated)", len(result))
 		}
@@ -331,9 +481,10 @@ func TestMapIdentifiers(t *testing.T) {
 
 		calibreIDs := []CalibreIdentifier{
 			{ID: 1, BookID: 1, Type: "isbn", Value: "080442957X"},
+			{ID: 2, BookID: 1, Type: "isbn", Value: "080442957x"},
 		}
 
-		result := MapIdentifiers(1, "080442957x", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1 (deduplicated)", len(result))
 		}
@@ -350,9 +501,10 @@ func TestMapIdentifiers(t *testing.T) {
 
 		calibreIDs := []CalibreIdentifier{
 			{ID: 1, BookID: 1, Type: "isbn", Value: "080442957X"},
+			{ID: 2, BookID: 1, Type: "isbn", Value: "0-8044-2957-x"},
 		}
 
-		result := MapIdentifiers(1, "0-8044-2957-x", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1 (deduplicated)", len(result))
 		}
@@ -371,7 +523,7 @@ func TestMapIdentifiers(t *testing.T) {
 			{ID: 1, BookID: 1, Type: "google", Value: "  SJHvCgAAQBAJ  "},
 		}
 
-		result := MapIdentifiers(1, "", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1", len(result))
 		}
@@ -380,10 +532,14 @@ func TestMapIdentifiers(t *testing.T) {
 		}
 	})
 
-	t.Run("whitespace-only standalone isbn is skipped", func(t *testing.T) {
+	t.Run("whitespace-only isbn identifier is skipped", func(t *testing.T) {
 		t.Parallel()
 
-		result := MapIdentifiers(1, "   ", nil)
+		calibreIDs := []CalibreIdentifier{
+			{ID: 1, BookID: 1, Type: "isbn", Value: "   "},
+		}
+
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 0 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 0", len(result))
 		}
@@ -392,7 +548,11 @@ func TestMapIdentifiers(t *testing.T) {
 	t.Run("leading-zero isbn10 is classified correctly", func(t *testing.T) {
 		t.Parallel()
 
-		result := MapIdentifiers(1, "0001234567", nil)
+		calibreIDs := []CalibreIdentifier{
+			{ID: 1, BookID: 1, Type: "isbn", Value: "0001234567"},
+		}
+
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 1 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 1", len(result))
 		}
@@ -409,10 +569,11 @@ func TestMapIdentifiers(t *testing.T) {
 
 		calibreIDs := []CalibreIdentifier{
 			{ID: 1, BookID: 1, Type: "isbn", Value: "9780134190440"},
-			{ID: 2, BookID: 1, Type: "google", Value: "SJHvCgAAQBAJ"},
+			{ID: 2, BookID: 1, Type: "isbn", Value: "978-0-13-419044-0"},
+			{ID: 3, BookID: 1, Type: "google", Value: "SJHvCgAAQBAJ"},
 		}
 
-		result := MapIdentifiers(1, "978-0-13-419044-0", calibreIDs)
+		result := MapIdentifiers(1, calibreIDs)
 		if len(result) != 2 {
 			t.Fatalf("MapIdentifiers() returned %d identifiers, want 2", len(result))
 		}
@@ -478,6 +639,48 @@ func TestMapCalibreFormat(t *testing.T) {
 			got := MapCalibreFormat(tc.input)
 			if got != tc.want {
 				t.Errorf("MapCalibreFormat() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSafeRelativeLibraryPath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		wantOK  bool
+		wantAbs bool // if true, just check ok=false
+	}{
+		{name: "simple valid", input: "Author/Book (1)", want: "Author/Book (1)", wantOK: true},
+		{name: "empty", input: "", wantOK: false},
+		{name: "whitespace only", input: "   ", wantOK: false},
+		{name: "dotdot root", input: "..", wantOK: false},
+		{name: "dotdot segment", input: "Author/../../etc", wantOK: false},
+		{name: "absolute unix", input: "/etc/passwd", wantOK: false},
+		{name: "absolute windows drive", input: "C:/Windows/System32", wantOK: false},
+		{name: "backslash separator normalized", input: "Author\\Book (1)", want: "Author/Book (1)", wantOK: true},
+		{name: "leading slash rejected", input: "/leading/slash", wantOK: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := SafeRelativeLibraryPath(tc.input)
+			if ok != tc.wantOK {
+				t.Errorf("SafeRelativeLibraryPath(%q) ok = %v, want %v (got=%q)", tc.input, ok, tc.wantOK, got)
+			}
+			if tc.wantOK {
+				// Compare after normalizing separators so the test passes on
+				// both unix and windows.
+				normalized := strings.ReplaceAll(got, "\\", "/")
+				wantNormalized := strings.ReplaceAll(tc.want, "\\", "/")
+				if normalized != wantNormalized {
+					t.Errorf("SafeRelativeLibraryPath(%q) = %q, want %q", tc.input, got, tc.want)
+				}
 			}
 		})
 	}

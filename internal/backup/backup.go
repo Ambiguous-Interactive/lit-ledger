@@ -418,8 +418,28 @@ func sanitizeArchiveEntryName(name string) (string, bool) {
 }
 
 // checkIntegrity opens a SQLite database and runs PRAGMA integrity_check.
+//
+// checkIntegrity is only ever called after a backup archive has been
+// extracted to dbPath (or in mega-library restore paths that stat the
+// destination first), so the target file MUST exist. We validate the path
+// via dbpkg.StatLocalDBPath up front and return a clear error for ENOENT /
+// non-regular-file inputs before handing the path to modernc.org/sqlite,
+// which would otherwise silently create an empty 0-byte file and report
+// "integrity_check = ok" against a database that was never really there.
+//
+// dbPath may be either a plain filesystem path or a `file:` URI. The
+// resolved local filesystem path is forwarded to dbpkg.BuildFileURI, which
+// re-encodes it as a canonical file URI for the DSN — the normalized path
+// is used consistently for both the stat check and the DSN build.
 func checkIntegrity(ctx context.Context, dbPath string) error {
-	dsn := dbPath + "?_pragma=query_only(ON)&_pragma=busy_timeout(5000)"
+	local, err := dbpkg.StatLocalDBPath(dbPath)
+	if err != nil {
+		return fmt.Errorf("integrity-check %w", err)
+	}
+	dsn := dbpkg.BuildFileURI(local,
+		"_pragma=query_only(ON)",
+		"_pragma=busy_timeout(5000)",
+	)
 	db, err := sql.Open(dbpkg.DriverName(), dsn)
 	if err != nil {
 		return fmt.Errorf("opening database: %w", err)

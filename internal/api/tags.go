@@ -28,6 +28,9 @@ func NewTagHandler(svc *services.TagService) *TagHandler {
 
 // List returns all tags.
 func (h *TagHandler) List(c echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 	tags, err := h.svc.List(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -37,11 +40,7 @@ func (h *TagHandler) List(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, ListResponse[models.Tag]{
 		Data: tags,
-		Meta: ListMetadata{
-			Total:  len(tags),
-			Limit:  len(tags),
-			Offset: 0,
-		},
+		Meta: unpagedListMetadata(len(tags)),
 	})
 }
 

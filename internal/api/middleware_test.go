@@ -247,6 +247,130 @@ func TestErrorHandler_LogsHeadWriteFailures(t *testing.T) {
 	}
 }
 
+// TestDeprecatedPrefixHeaderPreservesExistingLinkHeaders pins the contract
+// that deprecatedPrefixHeader uses http.Header.Add (not Set) for the Link
+// header, so pre-existing Link values written by upstream middleware or the
+// wrapped handler survive. RFC 8288 Links are multi-valued; a blind Set
+// would stomp on pagination / preload / etc. links and silently break
+// clients that rely on them. The Deprecation header, in contrast, is
+// single-valued — we assert it is emitted exactly once.
+func TestDeprecatedPrefixHeaderPreservesExistingLinkHeaders(t *testing.T) {
+	t.Parallel()
+
+	e := echo.New()
+
+	// Ordering: the middleware installs its Link header inside the
+	// closure BEFORE calling next(c), so the middleware's Link value is
+	// added first; the wrapped handler below runs next and adds its
+	// pre-existing Link value via Header().Add second. Both values
+	// coexist on the response because middleware and handler both use
+	// Add. If the middleware ever switched back to Set, the handler's
+	// Link header would overwrite the middleware's value and this test
+	// would fail.
+	preExistingLink := `<https://example.com/prev>; rel="prev"`
+	inner := func(c echo.Context) error {
+		c.Response().Header().Add("Link", preExistingLink)
+		return c.NoContent(http.StatusOK)
+	}
+
+	wrapped := deprecatedPrefixHeader("/api/new")(inner)
+
+	req := httptest.NewRequest(http.MethodGet, "/legacy", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	if err := wrapped(c); err != nil {
+		t.Fatalf("wrapped handler returned unexpected error: %v", err)
+	}
+
+	// In Echo, mutations to c.Response().Header() before the first write
+	// are flushed to the underlying http.ResponseWriter. Read back via
+	// rec.Result() (same source used by test #3's guidance) to model what
+	// a real HTTP client would see over the wire.
+	result := rec.Result()
+	defer result.Body.Close()
+
+	linkValues := result.Header.Values("Link")
+	if len(linkValues) != 2 {
+		t.Fatalf("Link header values = %d (%v), want 2 entries (original + successor-version)", len(linkValues), linkValues)
+	}
+
+	// Both values must be present; ordering is not part of the contract
+	// (Header.Values returns insertion order but the test should not pin it).
+	sawOriginal, sawSuccessor := false, false
+	wantSuccessor := `</api/new>; rel="successor-version"`
+	for _, v := range linkValues {
+		switch v {
+		case preExistingLink:
+			sawOriginal = true
+		case wantSuccessor:
+			sawSuccessor = true
+		}
+	}
+	if !sawOriginal {
+		t.Errorf("Link values %v missing original %q", linkValues, preExistingLink)
+	}
+	if !sawSuccessor {
+		t.Errorf("Link values %v missing successor-version %q", linkValues, wantSuccessor)
+	}
+
+	// Deprecation is single-valued — Set semantics are correct here.
+	deprecation := result.Header.Values("Deprecation")
+	if len(deprecation) != 1 {
+		t.Fatalf("Deprecation header values = %d (%v), want exactly 1", len(deprecation), deprecation)
+	}
+	if deprecation[0] != "true" {
+		t.Fatalf("Deprecation = %q, want %q", deprecation[0], "true")
+	}
+}
+
+// TestDeprecatedPrefixHeaderDoesNotClobberUpstreamMiddlewareLink exercises
+// the real multi-middleware chain: an upstream middleware emits its own
+// Link header before deprecatedPrefixHeader runs. Both values must survive
+// on the wire, which is only possible if deprecatedPrefixHeader uses
+// http.Header.Add (not Set) for Link.
+func TestDeprecatedPrefixHeaderDoesNotClobberUpstreamMiddlewareLink(t *testing.T) {
+	t.Parallel()
+	e := echo.New()
+	// Upstream middleware that runs BEFORE deprecatedPrefixHeader and
+	// installs its own Link header (e.g., pagination or preload hint).
+	upstream := func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			c.Response().Header().Add("Link", `<https://example.com/upstream>; rel="upstream"`)
+			return next(c)
+		}
+	}
+	e.Use(upstream)
+	e.Use(deprecatedPrefixHeader("/api/new"))
+	e.GET("/legacy", func(c echo.Context) error {
+		return c.NoContent(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/legacy", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	links := rec.Result().Header.Values("Link")
+	if len(links) != 2 {
+		t.Fatalf("Link header values = %v (len=%d), want 2 values", links, len(links))
+	}
+	// Order: upstream middleware ran first, then deprecatedPrefixHeader.
+	// Both used Add, so the upstream Link comes first.
+	// We just verify both are present regardless of order.
+	var sawUpstream, sawSuccessor bool
+	for _, link := range links {
+		if strings.Contains(link, `rel="upstream"`) {
+			sawUpstream = true
+		}
+		if strings.Contains(link, `rel="successor-version"`) {
+			sawSuccessor = true
+		}
+	}
+	if !sawUpstream || !sawSuccessor {
+		t.Fatalf("Link headers = %v, expected both upstream and successor-version entries", links)
+	}
+}
+
 func TestClientSafeHTTPErrorMessage(t *testing.T) {
 	t.Parallel()
 

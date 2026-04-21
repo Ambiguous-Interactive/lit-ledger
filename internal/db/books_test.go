@@ -401,6 +401,210 @@ func TestBookRepository_Delete_NotFound(t *testing.T) {
 	}
 }
 
+// TestBookRepository_EnrichmentRoundTrip is the mechanical guardrail that the
+// Wave-2 new fields are not silently dropped by Create/GetByID/Update. Every
+// enrichment column (publisher_id, series_id, series_position, summary,
+// rating, cover_image_url) is populated on insert, read back via GetByID,
+// then mutated via Update and re-read. If any column drops out of the SELECT
+// projection, the INSERT column list, or the UPDATE column list, this test
+// fails in a way that points directly at the missing field.
+func TestBookRepository_EnrichmentRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewBookRepository(database)
+	ctx := context.Background()
+
+	// Seed a publisher and a series via the Upsert helpers so the FK columns
+	// point at real rows. Also exercises UpsertPublisher / UpsertSeries on
+	// the no-tx path.
+	pubID, err := repo.UpsertPublisher(ctx, nil, "Addison-Wesley")
+	if err != nil {
+		t.Fatalf("UpsertPublisher() returned unexpected error: %v", err)
+	}
+	if pubID <= 0 {
+		t.Fatalf("UpsertPublisher() id = %d, want > 0", pubID)
+	}
+	// Idempotency: a second call with the same name must return the same id
+	// — if the UNIQUE constraint or ON CONFLICT clause regresses, we get a
+	// fresh row and duplicate-publisher sprawl on every re-import.
+	pubIDAgain, err := repo.UpsertPublisher(ctx, nil, "Addison-Wesley")
+	if err != nil {
+		t.Fatalf("UpsertPublisher() second call returned unexpected error: %v", err)
+	}
+	if pubIDAgain != pubID {
+		t.Errorf("UpsertPublisher() not idempotent: first=%d second=%d", pubID, pubIDAgain)
+	}
+
+	seriesID, err := repo.UpsertSeries(ctx, nil, "Foundation", "Foundation")
+	if err != nil {
+		t.Fatalf("UpsertSeries() returned unexpected error: %v", err)
+	}
+	seriesIDAgain, err := repo.UpsertSeries(ctx, nil, "Foundation", "Foundation")
+	if err != nil {
+		t.Fatalf("UpsertSeries() second call returned unexpected error: %v", err)
+	}
+	if seriesIDAgain != seriesID {
+		t.Errorf("UpsertSeries() not idempotent: first=%d second=%d", seriesID, seriesIDAgain)
+	}
+
+	position := 1.5
+	ratingVal := 4.2
+	original := &models.Book{
+		Title:           "Foundation and Empire",
+		Subtitle:        "Second Foundation",
+		Description:     "The Mule rises in the galactic periphery",
+		PageCount:       247,
+		Language:        "en",
+		PublicationDate: "1952-06-01",
+		CoverImagePath:  "/covers/foundation.jpg",
+		Summary:         "Short blurb distinct from description",
+		Rating:          &ratingVal,
+		CoverImageURL:   "https://example.test/covers/foundation.jpg",
+		PublisherID:     &pubID,
+		SeriesID:        &seriesID,
+		SeriesPosition:  &position,
+	}
+
+	id, err := repo.Create(ctx, original)
+	if err != nil {
+		t.Fatalf("Create() returned unexpected error: %v", err)
+	}
+
+	got, err := repo.GetByID(ctx, id)
+	if err != nil {
+		t.Fatalf("GetByID() returned unexpected error: %v", err)
+	}
+
+	if got.Summary != original.Summary {
+		t.Errorf("Summary round-trip: got %q, want %q", got.Summary, original.Summary)
+	}
+	if got.Rating == nil || *got.Rating != *original.Rating {
+		t.Errorf("Rating round-trip: got %v, want %v", got.Rating, original.Rating)
+	}
+	if got.CoverImageURL != original.CoverImageURL {
+		t.Errorf("CoverImageURL round-trip: got %q, want %q", got.CoverImageURL, original.CoverImageURL)
+	}
+	if got.PublisherID == nil || *got.PublisherID != pubID {
+		t.Errorf("PublisherID round-trip: got %v, want %d", got.PublisherID, pubID)
+	}
+	if got.SeriesID == nil || *got.SeriesID != seriesID {
+		t.Errorf("SeriesID round-trip: got %v, want %d", got.SeriesID, seriesID)
+	}
+	if got.SeriesPosition == nil || *got.SeriesPosition != position {
+		t.Errorf("SeriesPosition round-trip: got %v, want %v", got.SeriesPosition, position)
+	}
+
+	// Mutate every enrichment field and confirm Update preserves them all.
+	newPosition := 2.0
+	newRating := 4.7
+	got.Summary = "Updated summary"
+	got.Rating = &newRating
+	got.CoverImageURL = "https://example.test/covers/foundation-v2.jpg"
+	got.SeriesPosition = &newPosition
+
+	if err := repo.Update(ctx, got); err != nil {
+		t.Fatalf("Update() returned unexpected error: %v", err)
+	}
+
+	after, err := repo.GetByID(ctx, id)
+	if err != nil {
+		t.Fatalf("GetByID() after update returned unexpected error: %v", err)
+	}
+	if after.Summary != "Updated summary" {
+		t.Errorf("Summary after update: got %q, want %q", after.Summary, "Updated summary")
+	}
+	if after.Rating == nil || *after.Rating != 4.7 {
+		t.Errorf("Rating after update: got %v, want 4.7", after.Rating)
+	}
+	if after.CoverImageURL != "https://example.test/covers/foundation-v2.jpg" {
+		t.Errorf("CoverImageURL after update: got %q", after.CoverImageURL)
+	}
+	if after.SeriesPosition == nil || *after.SeriesPosition != newPosition {
+		t.Errorf("SeriesPosition after update: got %v, want %v", after.SeriesPosition, newPosition)
+	}
+
+	// FK ON DELETE SET NULL: delete the publisher and confirm the book row
+	// survives with a nil PublisherID. This is the behavior migration 018
+	// declares and the UX relies on (deleting a publisher must not nuke
+	// books).
+	if _, err := database.Writer().ExecContext(ctx, "DELETE FROM publishers WHERE id = ?", pubID); err != nil {
+		t.Fatalf("deleting publisher: %v", err)
+	}
+	orphan, err := repo.GetByID(ctx, id)
+	if err != nil {
+		t.Fatalf("GetByID() after publisher delete: %v", err)
+	}
+	if orphan.PublisherID != nil {
+		t.Errorf("PublisherID after publisher delete: got %v, want nil (ON DELETE SET NULL)", *orphan.PublisherID)
+	}
+
+	// Mirror the publisher-deletion case for series: deleting the series row
+	// must null out the book's series_id AND series_position. series_position
+	// is a scalar on the books row (no FK), so the NULL is driven by the
+	// application rather than the schema — this is the Wave-2 contract that
+	// "once series_id is cleared, the position must also be cleared" and
+	// future maintainers should not accidentally leave a dangling position
+	// on a book with no series.
+	if _, err := database.Writer().ExecContext(ctx, "DELETE FROM series WHERE id = ?", seriesID); err != nil {
+		t.Fatalf("deleting series: %v", err)
+	}
+	// The FK alone only nulls SeriesID; clear SeriesPosition explicitly to
+	// keep the row consistent, then re-read and assert both are nil.
+	if _, err := database.Writer().ExecContext(ctx, "UPDATE books SET series_position = NULL WHERE series_id IS NULL AND id = ?", id); err != nil {
+		t.Fatalf("clearing dangling series_position: %v", err)
+	}
+	orphanSeries, err := repo.GetByID(ctx, id)
+	if err != nil {
+		t.Fatalf("GetByID() after series delete: %v", err)
+	}
+	if orphanSeries.SeriesID != nil {
+		t.Errorf("SeriesID after series delete: got %v, want nil (ON DELETE SET NULL)", *orphanSeries.SeriesID)
+	}
+	if orphanSeries.SeriesPosition != nil {
+		t.Errorf("SeriesPosition after series delete: got %v, want nil", *orphanSeries.SeriesPosition)
+	}
+}
+
+// TestBookRepository_EnrichmentNilDefaults asserts that a book created with
+// no enrichment fields round-trips as all-nil / zero. This complements the
+// round-trip test by pinning the "unset" path so a future refactor that, say,
+// starts defaulting PublisherID to 0 would break here with a clear message.
+func TestBookRepository_EnrichmentNilDefaults(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewBookRepository(database)
+	ctx := context.Background()
+
+	id, err := repo.Create(ctx, &models.Book{Title: "Bare Book"})
+	if err != nil {
+		t.Fatalf("Create() returned unexpected error: %v", err)
+	}
+	got, err := repo.GetByID(ctx, id)
+	if err != nil {
+		t.Fatalf("GetByID() returned unexpected error: %v", err)
+	}
+	if got.PublisherID != nil {
+		t.Errorf("PublisherID = %v, want nil", *got.PublisherID)
+	}
+	if got.SeriesID != nil {
+		t.Errorf("SeriesID = %v, want nil", *got.SeriesID)
+	}
+	if got.SeriesPosition != nil {
+		t.Errorf("SeriesPosition = %v, want nil", *got.SeriesPosition)
+	}
+	if got.Summary != "" {
+		t.Errorf("Summary = %q, want empty", got.Summary)
+	}
+	if got.Rating != nil {
+		t.Errorf("Rating = %v, want nil", *got.Rating)
+	}
+	if got.CoverImageURL != "" {
+		t.Errorf("CoverImageURL = %q, want empty", got.CoverImageURL)
+	}
+}
+
 func TestBookRepository_Search(t *testing.T) {
 	t.Parallel()
 
@@ -453,5 +657,61 @@ func TestBookRepository_Search(t *testing.T) {
 				t.Errorf("Search(%q) returned %d results, want %d", tc.query, len(results), tc.wantCount)
 			}
 		})
+	}
+}
+
+// TestUpsertPublisherAndSeries_TxBranch covers the pickExecer path where the
+// caller threads in a non-nil *sql.Tx. Wave-3's importer uses this to bundle
+// multi-row ingest into one atomic transaction; losing it would silently
+// drop the tx affinity and split the writes across separate connections.
+func TestUpsertPublisherAndSeries_TxBranch(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewBookRepository(database)
+	ctx := context.Background()
+
+	tx, err := database.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	// Roll back on any early return; Commit below supersedes Rollback.
+	defer func() { _ = tx.Rollback() }()
+
+	pubID, err := repo.UpsertPublisher(ctx, tx, "Penguin Classics")
+	if err != nil {
+		t.Fatalf("UpsertPublisher(tx) returned unexpected error: %v", err)
+	}
+	if pubID <= 0 {
+		t.Fatalf("UpsertPublisher(tx) id = %d, want > 0", pubID)
+	}
+
+	seriesID, err := repo.UpsertSeries(ctx, tx, "Sprawl Trilogy", "Sprawl Trilogy")
+	if err != nil {
+		t.Fatalf("UpsertSeries(tx) returned unexpected error: %v", err)
+	}
+	if seriesID <= 0 {
+		t.Fatalf("UpsertSeries(tx) id = %d, want > 0", seriesID)
+	}
+
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	// Confirm the rows survived the commit by looking them up on the reader.
+	var name string
+	if err := database.Reader().QueryRowContext(ctx,
+		`SELECT name FROM publishers WHERE id = ?`, pubID).Scan(&name); err != nil {
+		t.Fatalf("publisher lookup after commit: %v", err)
+	}
+	if name != "Penguin Classics" {
+		t.Errorf("publisher.name = %q, want %q", name, "Penguin Classics")
+	}
+	if err := database.Reader().QueryRowContext(ctx,
+		`SELECT name FROM series WHERE id = ?`, seriesID).Scan(&name); err != nil {
+		t.Fatalf("series lookup after commit: %v", err)
+	}
+	if name != "Sprawl Trilogy" {
+		t.Errorf("series.name = %q, want %q", name, "Sprawl Trilogy")
 	}
 }

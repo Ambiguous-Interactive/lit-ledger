@@ -14,6 +14,65 @@ if ! command -v shellcheck >/dev/null 2>&1; then
     exit 1
 fi
 
+validate_shellcheck_disable_pairs() {
+    local file="$1"
+    local line_num=""
+    local directive=""
+    local trap_line=""
+    local trap_target=""
+    local function_line=""
+    local function_pattern=""
+    local preceding_line=""
+
+    # Test scripts frequently embed shell fixtures in heredocs; enforce this
+    # contract on runtime scripts/hooks where trap cleanup semantics matter.
+    if [[ "$file" == *.test.sh ]]; then
+        return 0
+    fi
+
+    while IFS=: read -r line_num directive; do
+        [[ -z "$line_num" ]] && continue
+
+        if [[ "$directive" == *SC2317* || "$directive" == *SC2329* ]]; then
+            if [[ "$directive" != *SC2317* || "$directive" != *SC2329* ]]; then
+                echo "lint-shell-files: $file:$line_num shellcheck disables for trap-invoked functions must pair SC2317 and SC2329" >&2
+                echo "lint-shell-files: use '# shellcheck disable=SC2317,SC2329'" >&2
+                return 1
+            fi
+        fi
+    done < <(grep -nE '^[[:space:]]*#[[:space:]]*shellcheck[[:space:]]+disable=' "$file" || true)
+
+    # Trap-invoked functions need a paired disable directly above the
+    # function definition because shellcheck can report either SC2317 or
+    # SC2329 depending on version and control-flow inference changes.
+    while IFS=: read -r trap_line trap_target; do
+        [[ -z "$trap_target" ]] && continue
+
+        function_pattern="^[[:space:]]*(function[[:space:]]+)?${trap_target}[[:space:]]*\(\)[[:space:]]*\{"
+        function_line="$(grep -nE "$function_pattern" "$file" | head -n 1 | cut -d: -f1)"
+        [[ -z "$function_line" ]] && continue
+
+        preceding_line=""
+        if [[ "$function_line" -gt 1 ]]; then
+            preceding_line="$(sed -n "$((function_line - 1))p" "$file")"
+        fi
+
+        if [[ "$preceding_line" != *"shellcheck"*"disable="* || "$preceding_line" != *SC2317* || "$preceding_line" != *SC2329* ]]; then
+            echo "lint-shell-files: $file:$function_line trap target '$trap_target' must be preceded by '# shellcheck disable=SC2317,SC2329'" >&2
+            echo "lint-shell-files: trap reference at line $trap_line" >&2
+            return 1
+        fi
+    done < <(awk '
+        /^[[:space:]]*trap[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]/ {
+            target = $2
+            if (!(target in seen)) {
+                print NR ":" target
+                seen[target] = 1
+            }
+        }
+    ' "$file")
+}
+
 to_repo_relative_if_under_root() {
     local path="$1"
     local abs_path
@@ -91,5 +150,8 @@ fi
 
 (
     cd "$REPO_ROOT"
+    for file in "${lint_files[@]}"; do
+        validate_shellcheck_disable_pairs "$file"
+    done
     shellcheck -x -- "${lint_files[@]}"
 )

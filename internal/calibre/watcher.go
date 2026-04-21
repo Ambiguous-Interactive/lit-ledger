@@ -136,7 +136,7 @@ func (w *Watcher) loop() {
 				continue
 			}
 
-			log.Printf("calibre watcher: detected %s on %s", event.Op, filepath.Base(event.Name))
+			log.Printf("calibre watcher: detected %q on %q", event.Op.String(), filepath.Base(event.Name))
 
 			if debounceTimer == nil {
 				debounceTimer = time.NewTimer(w.debounce)
@@ -169,7 +169,8 @@ func (w *Watcher) loop() {
 func (w *Watcher) invokeCallbackSafely() {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("calibre watcher: callback panic recovered: %v\n%s", r, debug.Stack())
+			stack := debug.Stack()
+			log.Print("calibre watcher: callback panic recovered: ", r, "\n", string(stack))
 		}
 	}()
 

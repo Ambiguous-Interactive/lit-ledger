@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	dbpkg "github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // createTestFiles creates a set of test files in the given directory.
@@ -256,13 +257,18 @@ func TestMegaLibraryEngine_RestoreDryRun(t *testing.T) {
 	entries, err := os.ReadDir(restoreDir)
 	if err != nil {
 		// Directory shouldn't exist at all in dry run mode.
-		if !os.IsNotExist(err) {
-			t.Fatalf("reading restore dir: %v", err)
+		if !testutil.PathDoesNotExist(err) {
+			t.Fatalf("reading restore dir %q: %v", restoreDir, err)
 		}
 		return
 	}
 	if len(entries) > 0 {
-		t.Errorf("dry run created %d entries in restore dir, want 0", len(entries))
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("dry run created %d entries in restore dir %q, want 0; entries=%v",
+			len(entries), restoreDir, names)
 	}
 }
 
@@ -306,8 +312,9 @@ func TestMegaLibraryEngine_RestoreSelective(t *testing.T) {
 
 	// Verify Author Two files do NOT exist.
 	pdfPath := filepath.Join(restoreDir, "Author Two", "Book B", "book.pdf")
-	if _, err := os.Stat(pdfPath); !os.IsNotExist(err) {
-		t.Errorf("expected file %q to not exist, got err: %v", pdfPath, err)
+	if _, err := os.Stat(pdfPath); !testutil.PathDoesNotExist(err) {
+		t.Errorf("expected file %q to not exist, got err: %v\nrestoreDir listing: %v",
+			pdfPath, err, testutil.DirSnapshot(t, restoreDir))
 	}
 }
 
@@ -445,4 +452,84 @@ func TestMegaLibraryEngine_RestoreWithDB(t *testing.T) {
 	if count != 3 {
 		t.Errorf("restored metadata.db has %d books, want 3", count)
 	}
+}
+
+// TestVacuumIntoRoutesThroughBuildFileURI verifies vacuumInto's DSN
+// construction routes through dbpkg.BuildFileURI so paths with
+// special characters (spaces, `#`, …) produce correctly percent-
+// encoded URIs instead of the old `srcDBPath + "?..."` concatenation.
+func TestVacuumIntoRoutesThroughBuildFileURI(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	spacedDir := filepath.Join(dir, "cal library")
+	if err := os.MkdirAll(spacedDir, 0o755); err != nil {
+		t.Fatalf("mkdir spaced dir: %v", err)
+	}
+	createTestMetadataDB(t, spacedDir)
+	srcPath := filepath.Join(spacedDir, "metadata.db")
+	destPath := filepath.Join(dir, "out.db")
+
+	if err := vacuumInto(context.Background(), srcPath, destPath); err != nil {
+		t.Fatalf("vacuumInto(spaced src): %v", err)
+	}
+	// Confirm the destination is a usable SQLite file.
+	db, err := sql.Open(dbpkg.DriverName(), destPath)
+	if err != nil {
+		t.Fatalf("open destination: %v", err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM books`).Scan(&count); err != nil {
+		t.Fatalf("count books in vacuumed db: %v", err)
+	}
+	if count != 3 {
+		t.Errorf("vacuumed destination has %d books, want 3", count)
+	}
+}
+
+// TestVacuumIntoAcceptsFileURISource is a regression guard for the
+// resolveLocalDBPath refactor: a `file:` URI as the source path must
+// reach the SQLite driver as a well-formed canonical DSN. The stat
+// guard resolves the URI to a plain filesystem path; vacuumInto then
+// forwards that local path to dbpkg.BuildFileURI, which re-encodes it
+// as a canonical file URI. User URI → local path → canonical file URI,
+// using the normalized path consistently for both the stat check and
+// the DSN build.
+func TestVacuumIntoAcceptsFileURISource(t *testing.T) {
+	t.Parallel()
+
+	sourceDir := t.TempDir()
+	createTestMetadataDB(t, sourceDir)
+	src := filepath.Join(sourceDir, "metadata.db")
+	dest := filepath.Join(t.TempDir(), "out.db")
+
+	uri := testutil.LocalFileURI(src)
+	if err := vacuumInto(context.Background(), uri, dest); err != nil {
+		t.Fatalf("vacuumInto(%q) err = %v", uri, err)
+	}
+	if _, err := os.Stat(dest); err != nil {
+		t.Fatalf("dest not created: %v", err)
+	}
+}
+
+// TestVacuumIntoRejectsMissingSource pins the os.Stat guard added
+// alongside the BuildFileURI refactor: a missing source path returns a
+// clear error before modernc.org/sqlite silently creates a 0-byte
+// file under it.
+func TestVacuumIntoRejectsMissingSource(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "no-such-metadata.db")
+	dest := filepath.Join(dir, "out.db")
+	err := vacuumInto(context.Background(), missing, dest)
+	if err == nil {
+		t.Fatal("vacuumInto(missing src) returned nil err; want ENOENT error")
+	}
+	if !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("vacuumInto(missing src) err = %q, want substring 'does not exist'", err)
+	}
+	// Source file must not be created as a side effect.
+	testutil.AssertPathDoesNotExist(t, missing, "vacuumInto must not create the source file on ENOENT")
 }

@@ -41,6 +41,9 @@ func (h *MetadataHandler) GetSources(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 
 	sources, err := h.svc.GetEnrichmentSources(c.Request().Context(), id)
 	if err != nil {
@@ -52,11 +55,7 @@ func (h *MetadataHandler) GetSources(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, ListResponse[models.MetadataSource]{
 		Data: sources,
-		Meta: ListMetadata{
-			Total:  len(sources),
-			Limit:  len(sources),
-			Offset: 0,
-		},
+		Meta: unpagedListMetadata(len(sources)),
 	})
 }
 

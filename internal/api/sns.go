@@ -69,6 +69,9 @@ type deviceSummary struct {
 
 // ListDevices returns all registered devices with SNS ARNs redacted.
 func (h *SNSHandler) ListDevices(c echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 	devices, err := h.svc.ListDevices(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -87,11 +90,7 @@ func (h *SNSHandler) ListDevices(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, ListResponse[deviceSummary]{
 		Data: summaries,
-		Meta: ListMetadata{
-			Total:  len(summaries),
-			Limit:  len(summaries),
-			Offset: 0,
-		},
+		Meta: unpagedListMetadata(len(summaries)),
 	})
 }
 

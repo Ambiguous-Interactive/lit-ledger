@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"runtime/debug"
+	"strconv"
 	"sync"
 )
 
@@ -54,8 +55,8 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 			defer wg.Done()
 			defer func() {
 				if r := recover(); r != nil {
-					stack := string(debug.Stack())
-					log.Printf("metadata enricher: recovered panic from provider %q: %v\n%s", providerName, r, stack)
+					stack := debug.Stack()
+					log.Print("metadata enricher: recovered panic from provider ", strconv.Quote(providerName), ": ", r, "\n", string(stack))
 					results <- providerResult{
 						source: providerName,
 						err:    fmt.Errorf("provider panic: %v", r),

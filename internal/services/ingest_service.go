@@ -137,7 +137,8 @@ func (s *IngestService) ProcessWebhook(ctx context.Context, configID int64, titl
 // delegate to this method after setting up the event.
 func (s *IngestService) ingestBook(ctx context.Context, evt *models.EbookSyncEvent, title, author string) (*models.EbookSyncEvent, error) {
 	book := &models.Book{
-		Title: title,
+		Title:  title,
+		Source: "ebook_sync",
 	}
 
 	bookID, err := s.bookRepo.Create(ctx, book)

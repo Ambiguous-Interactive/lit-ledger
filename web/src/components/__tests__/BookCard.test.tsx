@@ -1,0 +1,86 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { cleanup, fireEvent } from "@testing-library/react";
+
+import { renderWithProviders } from "@/test/test-utils";
+import BookCard from "@/components/BookCard";
+import type { Book } from "@/lib/types";
+
+function makeBook(overrides: Partial<Book> = {}): Book {
+  return {
+    id: 42,
+    title: "Foundation",
+    source: "calibre",
+    createdAt: "2024-01-01T00:00:00Z",
+    updatedAt: "2024-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("BookCard", () => {
+  it("renders the /api/books/{id}/cover image when hasCover=true", () => {
+    const { container } = renderWithProviders(
+      <BookCard book={makeBook({ hasCover: true })} />,
+    );
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    // Pin the src to the hardened backend endpoint, NOT whatever URL
+    // the source handed us. This is the H4/H5 SSRF-hardening assertion.
+    expect(img?.getAttribute("src")).toBe("/api/books/42/cover");
+    expect(img?.getAttribute("loading")).toBe("lazy");
+    expect(img?.getAttribute("decoding")).toBe("async");
+  });
+
+  it("renders /api/books/{id}/cover (never coverImageUrl) when only coverImageUrl is set", () => {
+    const { container } = renderWithProviders(
+      <BookCard
+        book={makeBook({ coverImageUrl: "https://example.com/x.jpg" })}
+      />,
+    );
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe("/api/books/42/cover");
+    // The raw source URL must not leak into the DOM — the backend
+    // endpoint is responsible for redirecting to it after validation.
+    expect(img?.getAttribute("src")).not.toBe("https://example.com/x.jpg");
+  });
+
+  it("renders /api/books/{id}/cover when only coverImagePath is set", () => {
+    const { container } = renderWithProviders(
+      <BookCard book={makeBook({ coverImagePath: "books/42/cover.jpg" })} />,
+    );
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe("/api/books/42/cover");
+  });
+
+  it("renders the placeholder (with data-testid) when the book has no cover signals", () => {
+    const { container, getByTestId } = renderWithProviders(
+      <BookCard book={makeBook()} />,
+    );
+    expect(container.querySelector("img")).toBeNull();
+    const placeholder = getByTestId("cover-placeholder");
+    expect(placeholder).not.toBeNull();
+    // Assistive tech must announce something; the BookOpen icon is
+    // decorative so aria-label carries the meaning.
+    expect(placeholder.getAttribute("role")).toBe("img");
+    expect(placeholder.getAttribute("aria-label")).toBe(
+      "No cover for Foundation",
+    );
+  });
+
+  it("falls back to the placeholder when the cover image errors", () => {
+    const { container, getByTestId } = renderWithProviders(
+      <BookCard book={makeBook({ hasCover: true })} />,
+    );
+    const img = container.querySelector("img") as HTMLImageElement;
+    expect(img).not.toBeNull();
+    fireEvent.error(img);
+    // After the error the <img> is gone and the placeholder shows.
+    expect(container.querySelector("img")).toBeNull();
+    expect(getByTestId("cover-placeholder")).not.toBeNull();
+  });
+});

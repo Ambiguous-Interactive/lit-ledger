@@ -3,7 +3,9 @@ set -euo pipefail
 
 readonly PRE_COMMIT=".githooks/pre-commit"
 readonly MAKEFILE="Makefile"
+readonly PACKAGE_JSON="package.json"
 readonly LINT_HELPER="scripts/lint-shell-files.sh"
+readonly PREFLIGHT_SHELL_LINT="scripts/preflight-shell-lint.sh"
 readonly SOURCE_DIRECTIVE_FIXTURE="scripts/hook-change-categories.test.sh"
 
 fail() {
@@ -31,21 +33,39 @@ assert_not_contains() {
 
 [[ -f "$PRE_COMMIT" ]] || fail "missing $PRE_COMMIT"
 [[ -f "$MAKEFILE" ]] || fail "missing $MAKEFILE"
+[[ -f "$PACKAGE_JSON" ]] || fail "missing $PACKAGE_JSON"
 [[ -f "$LINT_HELPER" ]] || fail "missing $LINT_HELPER"
+[[ -f "$PREFLIGHT_SHELL_LINT" ]] || fail "missing $PREFLIGHT_SHELL_LINT"
 [[ -f "$SOURCE_DIRECTIVE_FIXTURE" ]] || fail "missing $SOURCE_DIRECTIVE_FIXTURE"
 
 assert_contains "$LINT_HELPER" 'shellcheck -x --' "shared shell lint helper must run shellcheck with -x"
+assert_contains "$LINT_HELPER" 'SC2317.*SC2329|SC2329.*SC2317' "shared shell lint helper must enforce paired SC2317/SC2329 suppressions"
 assert_not_contains "$LINT_HELPER" '\bmapfile\b' "shared shell lint helper must avoid mapfile for Bash 3.2 compatibility"
 assert_contains "$LINT_HELPER" 'git -C "[$]REPO_ROOT" ls-files -- "[$]dir_path/\*\.sh"' "shared shell lint helper directory expansion must use tracked files from git ls-files"
 assert_not_contains "$LINT_HELPER" 'find "[$]REPO_ROOT/[$]file" -maxdepth 1 -type f -name '\''\*\.sh'\''' "shared shell lint helper directory expansion must not use find over working tree"
+assert_contains "$PREFLIGHT_SHELL_LINT" 'bash "[$]LINT_HELPER" "[$]{files\[@\]}"' "preflight shell lint must delegate to shared shell lint helper"
+assert_contains "$PREFLIGHT_SHELL_LINT" 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMR' "preflight shell lint must inspect unstaged tracked files with null-delimited git diff output"
+assert_contains "$PREFLIGHT_SHELL_LINT" 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMR' "preflight shell lint must inspect staged files with null-delimited git diff output"
+assert_contains "$PREFLIGHT_SHELL_LINT" 'git -C "[$]REPO_ROOT" ls-files --others --exclude-standard -z' "preflight shell lint must inspect untracked files with null-delimited git output"
+assert_not_contains "$PREFLIGHT_SHELL_LINT" '\bmapfile\b' "preflight shell lint must avoid mapfile for Bash 3.2 compatibility"
+assert_not_contains "$PREFLIGHT_SHELL_LINT" '\$\{1:-' "preflight shell lint must not parse positional arguments"
+assert_not_contains "$PREFLIGHT_SHELL_LINT" 'getopts|getopt' "preflight shell lint must not accept options"
 assert_contains "$PRE_COMMIT" 'bash scripts/lint-shell-files\.sh' "pre-commit must use shared shell lint helper"
 assert_contains "$PRE_COMMIT" '\.githooks/pre-commit" \|\| "[$]f" == "\.githooks/pre-push' "pre-commit staged shell lint selection must include hook files"
-assert_contains "$MAKEFILE" 'bash scripts/lint-shell-files\.sh scripts \.githooks/pre-commit \.githooks/pre-push' "lint-dev-scripts target must use shared shell lint helper"
+assert_contains "$MAKEFILE" 'bash scripts/lint-shell-files\.sh scripts \.devcontainer \.githooks/pre-commit \.githooks/pre-push' "lint-dev-scripts target must use shared shell lint helper"
 assert_contains "$MAKEFILE" '^dev-reliability:.*lint-dev-scripts' "dev-reliability target must include lint-dev-scripts"
+assert_contains "$PACKAGE_JSON" '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script"
+assert_contains "$PACKAGE_JSON" '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "preflight:all-early must include preflight:shell-lint"
 
-if ! make lint-dev-scripts >/dev/null 2>&1; then
+make_lint_log="$(mktemp)"
+if ! make lint-dev-scripts >"$make_lint_log" 2>&1; then
+    echo "--- make lint-dev-scripts output ---" >&2
+    sed 's/^/    /' "$make_lint_log" >&2
+    echo "--- end ---" >&2
+    rm -f "$make_lint_log"
     fail "make lint-dev-scripts should succeed"
 fi
+rm -f "$make_lint_log"
 
 if ! lint_output="$(bash "$LINT_HELPER" "$SOURCE_DIRECTIVE_FIXTURE" 2>&1)"; then
     fail "expected clean shellcheck run for $SOURCE_DIRECTIVE_FIXTURE, got: $lint_output"
@@ -57,7 +77,8 @@ fi
 bad_file="$(mktemp)"
 glob_dir="$(mktemp -d "$PWD/.tmp-shell-lint-XXXXXX")"
 untracked_shell=""
-trap 'rm -f "$bad_file"; rm -rf "$glob_dir"; [[ -n "$untracked_shell" ]] && rm -f "$untracked_shell"' EXIT INT TERM
+directive_contract_dir=""
+trap 'rm -f "$bad_file"; rm -rf "$glob_dir"; [[ -n "$directive_contract_dir" ]] && rm -rf "$directive_contract_dir"; [[ -n "$untracked_shell" ]] && rm -f "$untracked_shell"' EXIT INT TERM
 cat > "$bad_file" <<'EOF'
 #!/usr/bin/env bash
 if true
@@ -65,11 +86,14 @@ if true
 fi
 EOF
 
+# Expected-failure assertion: opaque >/dev/null 2>&1 is correct here —
+# we want rc != 0 and the failing shellcheck output is irrelevant noise.
 if bash "$LINT_HELPER" "$bad_file" >/dev/null 2>&1; then
     fail "shared shell lint helper must fail when shellcheck detects syntax errors"
 fi
 
 missing_file="$(mktemp -u)"
+# Expected-failure assertion: see above.
 if bash "$LINT_HELPER" "$missing_file" >/dev/null 2>&1; then
     fail "shared shell lint helper must fail when input files are missing"
 fi
@@ -92,15 +116,27 @@ echo "ok"
 EOF
 
 glob_pattern="${glob_dir#"$PWD/"}/*.sh"
-if ! bash "$LINT_HELPER" "$glob_pattern" >/dev/null 2>&1; then
+glob_log="$(mktemp)"
+if ! bash "$LINT_HELPER" "$glob_pattern" >"$glob_log" 2>&1; then
+    echo "--- lint helper output (glob pattern) ---" >&2
+    sed 's/^/    /' "$glob_log" >&2
+    echo "--- end ---" >&2
+    rm -f "$glob_log"
     fail "shared shell lint helper must resolve glob patterns without mapfile"
 fi
+rm -f "$glob_log"
 
 (
     cd scripts
-    if ! bash ./lint-shell-files.sh ./hook-change-categories.test.sh >/dev/null 2>&1; then
+    subdir_log="$(mktemp)"
+    if ! bash ./lint-shell-files.sh ./hook-change-categories.test.sh >"$subdir_log" 2>&1; then
+        echo "--- lint-shell-files output (cwd-relative) ---" >&2
+        sed 's/^/    /' "$subdir_log" >&2
+        echo "--- end ---" >&2
+        rm -f "$subdir_log"
         fail "shared shell lint helper must resolve cwd-relative file inputs when invoked from subdirectories"
     fi
+    rm -f "$subdir_log"
 )
 
 untracked_shell="$(mktemp "$PWD/scripts/.tmp-shell-lint-untracked-XXXXXX.sh")"
@@ -110,10 +146,191 @@ if true
     echo "broken"
 fi
 EOF
-if ! bash "$LINT_HELPER" scripts >/dev/null 2>&1; then
+untracked_dir_log="$(mktemp)"
+if ! bash "$LINT_HELPER" scripts >"$untracked_dir_log" 2>&1; then
+    echo "--- lint helper output (scripts directory with untracked file) ---" >&2
+    sed 's/^/    /' "$untracked_dir_log" >&2
+    echo "--- end ---" >&2
+    rm -f "$untracked_dir_log"
     fail "shared shell lint helper must ignore untracked shell files when linting a directory input"
 fi
+rm -f "$untracked_dir_log"
 rm -f "$untracked_shell"
 untracked_shell=""
+
+directive_contract_dir="$(mktemp -d "$PWD/.tmp-shellcheck-disable-pair-XXXXXX")"
+
+cat > "$directive_contract_dir/lone-sc2317.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp_file=""
+__DIRECTIVE__
+cleanup() {
+    [[ -n "$tmp_file" ]] && rm -f "$tmp_file"
+}
+trap cleanup EXIT
+tmp_file="$(mktemp)"
+EOF
+sed -i 's|__DIRECTIVE__|# shellcheck disable=SC2317|' "$directive_contract_dir/lone-sc2317.sh"
+# Expected-failure assertion: see above.
+if bash "$LINT_HELPER" "$directive_contract_dir/lone-sc2317.sh" >/dev/null 2>&1; then
+    fail "shared shell lint helper must fail when SC2317 is disabled without SC2329"
+fi
+
+cat > "$directive_contract_dir/lone-sc2329.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp_file=""
+__DIRECTIVE__
+cleanup() {
+    [[ -n "$tmp_file" ]] && rm -f "$tmp_file"
+}
+trap cleanup EXIT
+tmp_file="$(mktemp)"
+EOF
+sed -i 's|__DIRECTIVE__|# shellcheck disable=SC2329|' "$directive_contract_dir/lone-sc2329.sh"
+# Expected-failure assertion: see above.
+if bash "$LINT_HELPER" "$directive_contract_dir/lone-sc2329.sh" >/dev/null 2>&1; then
+    fail "shared shell lint helper must fail when SC2329 is disabled without SC2317"
+fi
+
+cat > "$directive_contract_dir/missing-directive.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp_file=""
+cleanup() {
+    [[ -n "$tmp_file" ]] && rm -f "$tmp_file"
+}
+trap cleanup EXIT
+tmp_file="$(mktemp)"
+EOF
+# Expected-failure assertion: see above.
+if bash "$LINT_HELPER" "$directive_contract_dir/missing-directive.sh" >/dev/null 2>&1; then
+    fail "shared shell lint helper must fail when trap-invoked cleanup functions omit paired SC2317/SC2329 suppressions"
+fi
+
+cat > "$directive_contract_dir/paired-sc2317-sc2329.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp_file=""
+# shellcheck disable=SC2317,SC2329
+cleanup() {
+    [[ -n "$tmp_file" ]] && rm -f "$tmp_file"
+}
+trap cleanup EXIT
+tmp_file="$(mktemp)"
+EOF
+paired_directive_log="$(mktemp)"
+if ! bash "$LINT_HELPER" "$directive_contract_dir/paired-sc2317-sc2329.sh" >"$paired_directive_log" 2>&1; then
+    echo "--- lint helper output (paired SC2317/SC2329) ---" >&2
+    sed 's/^/    /' "$paired_directive_log" >&2
+    echo "--- end ---" >&2
+    rm -f "$paired_directive_log"
+    fail "shared shell lint helper must accept paired SC2317/SC2329 suppressions"
+fi
+rm -f "$paired_directive_log"
+
+cat > "$directive_contract_dir/paired-with-other-codes.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp_file=""
+# shellcheck disable=SC1091,SC2329,SC2317
+cleanup() {
+    [[ -n "$tmp_file" ]] && rm -f "$tmp_file"
+}
+trap cleanup EXIT
+tmp_file="$(mktemp)"
+EOF
+paired_with_others_log="$(mktemp)"
+if ! bash "$LINT_HELPER" "$directive_contract_dir/paired-with-other-codes.sh" >"$paired_with_others_log" 2>&1; then
+    echo "--- lint helper output (paired SC2317/SC2329 with other codes) ---" >&2
+    sed 's/^/    /' "$paired_with_others_log" >&2
+    echo "--- end ---" >&2
+    rm -f "$paired_with_others_log"
+    fail "shared shell lint helper must accept paired SC2317/SC2329 suppressions alongside other codes"
+fi
+rm -f "$paired_with_others_log"
+
+cat > "$directive_contract_dir/inline-trap.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+tmp_file="$(mktemp)"
+trap 'rm -f "$tmp_file"' EXIT
+echo "ok"
+EOF
+inline_trap_log="$(mktemp)"
+if ! bash "$LINT_HELPER" "$directive_contract_dir/inline-trap.sh" >"$inline_trap_log" 2>&1; then
+    echo "--- lint helper output (inline trap) ---" >&2
+    sed 's/^/    /' "$inline_trap_log" >&2
+    echo "--- end ---" >&2
+    rm -f "$inline_trap_log"
+    fail "shared shell lint helper must allow inline trap handlers without SC2317/SC2329 directives"
+fi
+rm -f "$inline_trap_log"
+
+rm -rf "$directive_contract_dir"
+directive_contract_dir=""
+
+tmp_repo="$(mktemp -d "$PWD/.tmp-preflight-shell-lint-XXXXXX")"
+trap 'rm -f "$bad_file"; rm -rf "$glob_dir" "$tmp_repo"; [[ -n "$directive_contract_dir" ]] && rm -rf "$directive_contract_dir"; [[ -n "$untracked_shell" ]] && rm -f "$untracked_shell"' EXIT INT TERM
+mkdir -p "$tmp_repo/scripts" "$tmp_repo/.githooks"
+cp "$LINT_HELPER" "$tmp_repo/scripts/lint-shell-files.sh"
+cp "$PREFLIGHT_SHELL_LINT" "$tmp_repo/scripts/preflight-shell-lint.sh"
+chmod +x "$tmp_repo/scripts/lint-shell-files.sh" "$tmp_repo/scripts/preflight-shell-lint.sh"
+
+cat > "$tmp_repo/.githooks/pre-commit" <<'EOF'
+#!/usr/bin/env bash
+echo "ok"
+EOF
+chmod +x "$tmp_repo/.githooks/pre-commit"
+
+(
+    cd "$tmp_repo"
+    git init --initial-branch=main >/dev/null 2>&1
+    git config user.email "contracts@example.com"
+    git config user.name "Shell Lint Contracts"
+    git add .githooks/pre-commit scripts/lint-shell-files.sh scripts/preflight-shell-lint.sh
+    git commit -m "baseline" >/dev/null 2>&1
+
+    preflight_log="$(mktemp)"
+    if ! bash scripts/preflight-shell-lint.sh >"$preflight_log" 2>&1; then
+        echo "--- preflight-shell-lint output (clean tree) ---" >&2
+        sed 's/^/    /' "$preflight_log" >&2
+        echo "--- end ---" >&2
+        rm -f "$preflight_log"
+        fail "preflight shell lint must pass when no changed shell/hook files exist"
+    fi
+    rm -f "$preflight_log"
+
+    cat > scripts/broken.sh <<'EOF'
+#!/usr/bin/env bash
+if true
+    echo "broken"
+fi
+EOF
+    # Expected-failure assertion: opaque >/dev/null 2>&1 is correct here —
+    # we want rc != 0 and the failing shellcheck output is irrelevant noise.
+    if bash scripts/preflight-shell-lint.sh >/dev/null 2>&1; then
+        fail "preflight shell lint must fail on untracked shell syntax errors"
+    fi
+    rm -f scripts/broken.sh
+
+    cat > .githooks/pre-commit <<'EOF'
+#!/usr/bin/env bash
+if true
+echo "broken"
+fi
+EOF
+    # Expected-failure assertion: see above.
+    if bash scripts/preflight-shell-lint.sh >/dev/null 2>&1; then
+        fail "preflight shell lint must fail on changed hook syntax errors"
+    fi
+)
 
 echo "shell lint contracts passed"

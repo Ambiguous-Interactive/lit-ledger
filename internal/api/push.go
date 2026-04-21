@@ -100,6 +100,9 @@ type subscriptionSummary struct {
 
 // ListSubscriptions returns all push subscriptions (admin use) with keys redacted.
 func (h *PushHandler) ListSubscriptions(c echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 	subs, err := h.svc.ListSubscriptions(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -115,11 +118,7 @@ func (h *PushHandler) ListSubscriptions(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, ListResponse[subscriptionSummary]{
 		Data: summaries,
-		Meta: ListMetadata{
-			Total:  len(summaries),
-			Limit:  len(summaries),
-			Offset: 0,
-		},
+		Meta: unpagedListMetadata(len(summaries)),
 	})
 }
 

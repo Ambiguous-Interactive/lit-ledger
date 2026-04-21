@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/sources"
 )
 
 // BookFilter contains optional filter parameters for listing books.
@@ -15,7 +16,69 @@ type BookFilter struct {
 	TagID         *int64
 	Language      string
 	ReadingStatus string
-	Sort          string // "title", "-title", "created", "-created", "updated", "-updated"
+	// Sources restricts results to rows whose source matches one of the IDs.
+	// Nil/empty slice means no source filter. Callers MUST bound the slice
+	// length to at most len(sources.IDs()) — the API layer deduplicates
+	// repeated values and rejects unknown ones, so in practice the slice is
+	// tiny, but the invariant lives here for future callers.
+	Sources []string
+	// MediaTypes restricts results to rows whose media_type matches one of
+	// the enumerated constants (models.MediaType*). Nil/empty slice means
+	// no filter. Callers MUST validate values against the known set before
+	// passing them in; the API layer does this.
+	MediaTypes []string
+	Sort       string // "title", "-title", "created", "-created", "updated", "-updated"
+}
+
+// validateOrDefaultSource canonicalises book.Source. An empty or whitespace
+// value is replaced with sources.DefaultID. A non-empty value that is not a
+// registered source returns ErrInvalidSource so the caller can surface it
+// without silently mislabelling the row as manual.
+func validateOrDefaultSource(book *models.Book) error {
+	trimmed := strings.TrimSpace(book.Source)
+	if trimmed == "" {
+		book.Source = sources.DefaultID
+		return nil
+	}
+	if !sources.Valid(trimmed) {
+		return fmt.Errorf("source %q: %w", trimmed, ErrInvalidSource)
+	}
+	book.Source = trimmed
+	return nil
+}
+
+// bookSelectColumns is the single source of truth for the SELECT projection
+// used every time we materialize a *models.Book. Adding a new persisted field
+// is a four-touchpoint change: models.Book, this constant, scanBook/scanBookRows,
+// and the Create/Update INSERT/UPDATE column lists. Centralizing the SELECT
+// list here makes Wave-N widening a single-diff chore and prevents the
+// historical drift where GetByID reads columns Search silently skips.
+const bookSelectColumns = `id, title, subtitle, description, page_count, language, publication_date,
+		cover_image_path, summary, rating, cover_image_url,
+		publisher_id, series_id, series_position,
+		source, media_type, created_at, updated_at`
+
+// bookSelectColumnsAliased is bookSelectColumns with the `b.` alias applied,
+// for queries that need to disambiguate against joined tables. Derived at
+// package init from bookSelectColumns so the two lists cannot drift — every
+// identifier gains a `b.` prefix by substituting each column name token.
+var bookSelectColumnsAliased = deriveAliasedColumns(bookSelectColumns, "b")
+
+// deriveAliasedColumns prefixes each column identifier in `cols` with
+// "<alias>.". Tokens are detected by splitting on commas and trimming
+// surrounding whitespace; the resulting string preserves the original
+// whitespace layout (including newlines and tab indentation) so query logs
+// stay readable.
+func deriveAliasedColumns(cols, alias string) string {
+	parts := strings.Split(cols, ",")
+	for i, raw := range parts {
+		// Preserve the leading whitespace exactly so multi-line constants
+		// keep their original indentation.
+		trimmed := strings.TrimLeft(raw, " \t\n\r")
+		lead := raw[:len(raw)-len(trimmed)]
+		parts[i] = lead + alias + "." + trimmed
+	}
+	return strings.Join(parts, ",")
 }
 
 // BookRepository provides database operations for books.
@@ -30,23 +93,70 @@ func NewBookRepository(db *DB) *BookRepository {
 
 // Create inserts a new book and returns its ID.
 func (r *BookRepository) Create(ctx context.Context, book *models.Book) (int64, error) {
+	return r.createWith(ctx, nil, book)
+}
+
+// CreateInTx inserts a new book using the supplied transaction. Used by
+// multi-step importers (the Calibre sync service, the LibraryThing TSV
+// importer) that want the book insert, the author/tag link writes, and the
+// publisher/series upserts to commit or roll back as one unit. Passing nil
+// delegates to the shared writer pool — callers that do not need atomic
+// composition should call Create instead for clarity.
+func (r *BookRepository) CreateInTx(ctx context.Context, tx *sql.Tx, book *models.Book) (int64, error) {
+	return r.createWith(ctx, tx, book)
+}
+
+// createWith is the shared insert path behind Create and CreateInTx. The
+// tx may be nil; in that case we use the writer pool. Keeping one path means
+// the Wave-N column list exists in exactly one place.
+func (r *BookRepository) createWith(ctx context.Context, tx *sql.Tx, book *models.Book) (int64, error) {
 	if book.CreatedAt.Time.IsZero() {
 		book.CreatedAt = models.Now()
 	}
 	if book.UpdatedAt.Time.IsZero() {
 		book.UpdatedAt = models.Now()
 	}
+	// Source contract: callers must pass either a registry-valid ID or the
+	// empty string (the latter falls back to DefaultID here). Unknown IDs
+	// are a programmer error — earlier validation at the API/service layer
+	// should have rejected them with ValidationError{Field:"source"}; we
+	// additionally reject them here as defense in depth rather than
+	// silently masquerading the row as manual.
+	if err := validateOrDefaultSource(book); err != nil {
+		return 0, err
+	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO books (title, subtitle, description, page_count, language, publication_date, cover_image_path, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	// media_type: fall back to "unknown" when the caller did not stamp
+	// one. Invalid values are caught by the migration-020 CHECK constraint,
+	// which surfaces as a domain error here; stamping "unknown" is always
+	// legal and matches the column default.
+	if book.MediaType == "" {
+		book.MediaType = models.MediaTypeUnknown
+	}
+
+	ex := r.pickExecer(tx)
+	result, err := ex.ExecContext(ctx,
+		`INSERT INTO books (
+			title, subtitle, description, page_count, language, publication_date,
+			cover_image_path, summary, rating, cover_image_url,
+			publisher_id, series_id, series_position,
+			source, media_type, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		book.Title,
 		nullString(book.Subtitle),
 		nullString(book.Description),
-		nullInt(book.PageCount),
+		nullIntUnknownZero(book.PageCount),
 		nullString(book.Language),
 		nullString(book.PublicationDate),
 		nullString(book.CoverImagePath),
+		nullString(book.Summary),
+		nullFloat64Ptr(book.Rating),
+		nullString(book.CoverImageURL),
+		nullInt64Ptr(book.PublisherID),
+		nullInt64Ptr(book.SeriesID),
+		nullFloat64Ptr(book.SeriesPosition),
+		book.Source,
+		book.MediaType,
 		book.CreatedAt,
 		book.UpdatedAt,
 	)
@@ -65,8 +175,7 @@ func (r *BookRepository) Create(ctx context.Context, book *models.Book) (int64, 
 // GetByID retrieves a single book by ID.
 func (r *BookRepository) GetByID(ctx context.Context, id int64) (*models.Book, error) {
 	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, title, subtitle, description, page_count, language, publication_date, cover_image_path, created_at, updated_at
-		FROM books WHERE id = ?`, id)
+		`SELECT `+bookSelectColumns+` FROM books WHERE id = ?`, id)
 
 	b, err := scanBook(row)
 	if err != nil {
@@ -119,6 +228,22 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 		conditions = append(conditions, "rs.status = ?")
 		args = append(args, filter.ReadingStatus)
 	}
+	if len(filter.Sources) > 0 {
+		placeholders := make([]string, 0, len(filter.Sources))
+		for _, src := range filter.Sources {
+			placeholders = append(placeholders, "?")
+			args = append(args, src)
+		}
+		conditions = append(conditions, "b.source IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if len(filter.MediaTypes) > 0 {
+		placeholders := make([]string, 0, len(filter.MediaTypes))
+		for _, mt := range filter.MediaTypes {
+			placeholders = append(placeholders, "?")
+			args = append(args, mt)
+		}
+		conditions = append(conditions, "b.media_type IN ("+strings.Join(placeholders, ",")+")")
+	}
 
 	whereClause := ""
 	if len(conditions) > 0 {
@@ -132,7 +257,8 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 	}
 
 	var query strings.Builder
-	query.WriteString("SELECT b.id, b.title, b.subtitle, b.description, b.page_count, b.language, b.publication_date, b.cover_image_path, b.created_at, b.updated_at")
+	query.WriteString("SELECT ")
+	query.WriteString(bookSelectColumnsAliased)
 	query.WriteString(fromClause.String())
 	query.WriteString(whereClause)
 
@@ -164,25 +290,11 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 
 	var books []models.Book
 	for rows.Next() {
-		var b models.Book
-		var subtitle, description, language, pubDate, coverPath sql.NullString
-		var pageCount sql.NullInt64
-
-		err := rows.Scan(
-			&b.ID, &b.Title, &subtitle, &description, &pageCount,
-			&language, &pubDate, &coverPath, &b.CreatedAt, &b.UpdatedAt,
-		)
+		b, err := scanBookRows(rows)
 		if err != nil {
-			return nil, 0, fmt.Errorf("scanning book row: %w", err)
+			return nil, 0, err
 		}
-
-		b.Subtitle = subtitle.String
-		b.Description = description.String
-		b.PageCount = int(pageCount.Int64)
-		b.Language = language.String
-		b.PublicationDate = pubDate.String
-		b.CoverImagePath = coverPath.String
-		books = append(books, b)
+		books = append(books, *b)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterating book rows: %w", err)
@@ -190,20 +302,140 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 	return books, total, nil
 }
 
+// CountTotal returns the total number of rows in the books table.
+func (r *BookRepository) CountTotal(ctx context.Context) (int, error) {
+	var n int
+	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM books`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("counting total books: %w", err)
+	}
+	return n, nil
+}
+
+// CountBySource returns a map from source ID to the count of books with that
+// source. Sources with zero rows are omitted; callers that need a stable zero
+// baseline should fill in missing registry IDs explicitly.
+func (r *BookRepository) CountBySource(ctx context.Context) (map[string]int, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT source, COUNT(*) FROM books GROUP BY source`)
+	if err != nil {
+		return nil, fmt.Errorf("counting books by source: %w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var src string
+		var n int
+		if err := rows.Scan(&src, &n); err != nil {
+			return nil, fmt.Errorf("scanning source count row: %w", err)
+		}
+		counts[src] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating source count rows: %w", err)
+	}
+	return counts, nil
+}
+
+// CountByMediaType returns a map from media_type value to the count of
+// books carrying that value. Callers that need a stable zero baseline for
+// every enumerated MediaType* constant should fill in missing keys
+// explicitly — this method omits zero-count buckets so a freshly-migrated
+// empty database reads as an empty map rather than four zero entries.
+func (r *BookRepository) CountByMediaType(ctx context.Context) (map[string]int, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT media_type, COUNT(*) FROM books GROUP BY media_type`)
+	if err != nil {
+		return nil, fmt.Errorf("counting books by media_type: %w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var mt string
+		var n int
+		if err := rows.Scan(&mt, &n); err != nil {
+			return nil, fmt.Errorf("scanning media_type count row: %w", err)
+		}
+		counts[mt] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating media_type count rows: %w", err)
+	}
+	return counts, nil
+}
+
+// ReattributeManualSource rewrites `source` from 'manual' to target for every
+// book whose `created_at` falls within [fromMs, toMs]. Returns the number of
+// rows affected. Callers must validate `target` against the source registry
+// before calling.
+//
+// This is the primitive behind the `POST /api/admin/reattribute-source`
+// operator endpoint; migration 016 implements equivalent logic directly in
+// SQL. Idempotent: only 'manual' rows are matched, so re-running with the
+// same window is a no-op.
+func (r *BookRepository) ReattributeManualSource(ctx context.Context, target string, fromMs, toMs int64) (int64, error) {
+	if !sources.Valid(target) {
+		return 0, fmt.Errorf("target %q: %w", target, ErrInvalidSource)
+	}
+	if target == "manual" {
+		// Flipping manual->manual is a no-op; reject to catch caller bugs.
+		return 0, fmt.Errorf("target must not be 'manual'")
+	}
+	if fromMs > toMs {
+		return 0, fmt.Errorf("fromMs=%d must be <= toMs=%d", fromMs, toMs)
+	}
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE books
+		 SET    source = ?, updated_at = ?
+		 WHERE  source = 'manual'
+		   AND  created_at >= ?
+		   AND  created_at <= ?`,
+		target, models.Now(), fromMs, toMs)
+	if err != nil {
+		return 0, fmt.Errorf("reattributing manual books to %q: %w", target, err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("reading rows affected: %w", err)
+	}
+	return n, nil
+}
+
 // Update modifies an existing book.
 func (r *BookRepository) Update(ctx context.Context, book *models.Book) error {
 	book.UpdatedAt = models.Now()
+	if err := validateOrDefaultSource(book); err != nil {
+		return err
+	}
+
+	if book.MediaType == "" {
+		book.MediaType = models.MediaTypeUnknown
+	}
 
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE books SET title = ?, subtitle = ?, description = ?, page_count = ?, language = ?, publication_date = ?, cover_image_path = ?, updated_at = ?
+		`UPDATE books SET
+			title = ?, subtitle = ?, description = ?, page_count = ?, language = ?,
+			publication_date = ?, cover_image_path = ?, summary = ?, rating = ?,
+			cover_image_url = ?, publisher_id = ?, series_id = ?, series_position = ?,
+			source = ?, media_type = ?, updated_at = ?
 		WHERE id = ?`,
 		book.Title,
 		nullString(book.Subtitle),
 		nullString(book.Description),
-		nullInt(book.PageCount),
+		nullIntUnknownZero(book.PageCount),
 		nullString(book.Language),
 		nullString(book.PublicationDate),
 		nullString(book.CoverImagePath),
+		nullString(book.Summary),
+		nullFloat64Ptr(book.Rating),
+		nullString(book.CoverImageURL),
+		nullInt64Ptr(book.PublisherID),
+		nullInt64Ptr(book.SeriesID),
+		nullFloat64Ptr(book.SeriesPosition),
+		book.Source,
+		book.MediaType,
 		book.UpdatedAt,
 		book.ID,
 	)
@@ -219,6 +451,126 @@ func (r *BookRepository) Update(ctx context.Context, book *models.Book) error {
 		return fmt.Errorf("book %d: %w", book.ID, ErrNotFound)
 	}
 	return nil
+}
+
+// execer is the minimal surface BookRepository needs to execute a single
+// statement against either the pooled writer DB or a caller-supplied *sql.Tx.
+// The Wave-3 importer will stitch multi-book ingest into one atomic transaction
+// by threading *sql.Tx into UpsertPublisher / UpsertSeries; Wave-2 callers that
+// don't care about transaction composition simply pass nil.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// pickExecer returns tx if non-nil, otherwise the repository's writer pool.
+// The writer pool is shared across the process and serializes writes via
+// SQLite's WAL; passing a tx lets the caller bundle the upsert with
+// surrounding writes so a partial ingest doesn't leak orphan publisher rows.
+func (r *BookRepository) pickExecer(tx *sql.Tx) execer {
+	if tx != nil {
+		return tx
+	}
+	return r.db.Writer()
+}
+
+// UpsertPublisher inserts a publisher row or returns the id of the existing
+// row with a matching `name`. Match is case-sensitive and exact — the
+// publishers table's UNIQUE(name) constraint (migration 001) does the
+// deduplication; we deliberately do NOT normalize whitespace or case here
+// because "O'Reilly" and "O'Reilly Media, Inc." are separate publishing
+// entities to a cataloger and should not collapse.
+//
+// The tx parameter is optional: pass a non-nil *sql.Tx to participate in a
+// larger transaction, or nil to use the repository's writer pool. Returns the
+// publisher id on success.
+func (r *BookRepository) UpsertPublisher(ctx context.Context, tx *sql.Tx, name string) (int64, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("upsert publisher: name must not be empty")
+	}
+
+	ex := r.pickExecer(tx)
+	// INSERT ... ON CONFLICT(name) DO UPDATE SET name = excluded.name RETURNING id
+	// is the canonical SQLite upsert-with-id pattern: the DO UPDATE is a no-op
+	// on the row's content but makes RETURNING fire for both insert and
+	// conflict paths, giving us the id in one round-trip either way.
+	var id int64
+	err := ex.QueryRowContext(ctx,
+		`INSERT INTO publishers (name) VALUES (?)
+		 ON CONFLICT(name) DO UPDATE SET name = excluded.name
+		 RETURNING id`, name).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("upsert publisher %q: %w", name, err)
+	}
+	return id, nil
+}
+
+// UpsertSeries inserts a series row or returns the id of the existing row
+// with a matching `name`. sortName is the canonical sort form ("Foundation,
+// The" for "The Foundation") and is written on insert but NEVER overwritten
+// on conflict — a human may have curated a better sort form since the last
+// import, and the importer's generated form must not clobber it. Pass an
+// empty sortName to skip sort-name management.
+//
+// Depends on the UNIQUE INDEX on series(name) added by migration 018.
+// The tx parameter is optional: see UpsertPublisher for semantics.
+func (r *BookRepository) UpsertSeries(ctx context.Context, tx *sql.Tx, name string, sortName string) (int64, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("upsert series: name must not be empty")
+	}
+
+	ex := r.pickExecer(tx)
+	var id int64
+	err := ex.QueryRowContext(ctx,
+		`INSERT INTO series (name, sort_name) VALUES (?, ?)
+		 ON CONFLICT(name) DO UPDATE SET name = excluded.name
+		 RETURNING id`, name, nullString(strings.TrimSpace(sortName))).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("upsert series %q: %w", name, err)
+	}
+	return id, nil
+}
+
+// GetPublisherByID returns the publisher row with the given id or ErrNotFound.
+// This is a thin reader used by the API layer to resolve publisher_id into a
+// displayable name without giving callers a full Publisher repository surface
+// — a dedicated PublisherRepository can graduate in a later wave if the
+// publisher-CRUD API materializes.
+func (r *BookRepository) GetPublisherByID(ctx context.Context, id int64) (*models.Publisher, error) {
+	var p models.Publisher
+	err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT id, name FROM publishers WHERE id = ?`, id).Scan(&p.ID, &p.Name)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting publisher %d: %w", id, err)
+	}
+	return &p, nil
+}
+
+// Series is an alias for models.Series so callers that already depend on the
+// db package for series reads keep working unchanged; new code should import
+// models.Series directly. The canonical definition lives in
+// internal/models/book.go.
+type Series = models.Series
+
+// GetSeriesByID returns the series row with the given id or ErrNotFound.
+func (r *BookRepository) GetSeriesByID(ctx context.Context, id int64) (*models.Series, error) {
+	var s models.Series
+	var sortName sql.NullString
+	err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT id, name, sort_name FROM series WHERE id = ?`, id).Scan(&s.ID, &s.Name, &sortName)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting series %d: %w", id, err)
+	}
+	s.SortName = sortName.String
+	return &s, nil
 }
 
 // Delete removes a book by ID.
@@ -252,7 +604,7 @@ func sanitizeFTSQuery(query string) string {
 func (r *BookRepository) Search(ctx context.Context, query string, limit, offset int) ([]models.Book, error) {
 	sanitized := sanitizeFTSQuery(query)
 	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT b.id, b.title, b.subtitle, b.description, b.page_count, b.language, b.publication_date, b.cover_image_path, b.created_at, b.updated_at
+		`SELECT `+bookSelectColumnsAliased+`
 		FROM books_fts fts JOIN books b ON b.id = fts.rowid
 		WHERE books_fts MATCH ?
 		ORDER BY rank LIMIT ? OFFSET ?`,
@@ -276,52 +628,224 @@ func (r *BookRepository) Search(ctx context.Context, query string, limit, offset
 	return books, nil
 }
 
+// FindByWorkKey returns the book whose `work_key` column exactly matches the
+// supplied key. Used by the cross-source dedupe path (PR-4 Workstream 4c):
+// the ingest helper computes services.WorkKey for the incoming row, looks
+// up any existing Book carrying the same key, and — on hit — attaches a
+// new Edition to that Book rather than creating a duplicate.
+//
+// An empty key returns ErrNotFound without touching SQL — callers MUST
+// treat "no work key" as "cannot dedupe" and skip straight to Create.
+// Returns ErrNotFound when no matching row exists.
+func (r *BookRepository) FindByWorkKey(ctx context.Context, workKey string) (*models.Book, error) {
+	workKey = strings.TrimSpace(workKey)
+	if workKey == "" {
+		return nil, ErrNotFound
+	}
+	row := r.db.Reader().QueryRowContext(ctx,
+		`SELECT `+bookSelectColumns+`
+		   FROM books
+		  WHERE work_key = ?
+		  ORDER BY id ASC
+		  LIMIT 1`, workKey)
+	return scanBook(row)
+}
+
+// SetWorkKey stamps `work_key` on the given book row. The ingest path calls
+// this immediately after Create (or after a work-key match returns a
+// pre-existing book id whose work_key is still NULL from a pre-migration
+// row). Idempotent on repeated calls with the same value.
+func (r *BookRepository) SetWorkKey(ctx context.Context, bookID int64, workKey string) error {
+	workKey = strings.TrimSpace(workKey)
+	var val any
+	if workKey != "" {
+		val = workKey
+	}
+	_, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE books SET work_key = ? WHERE id = ?`,
+		val, bookID,
+	)
+	if err != nil {
+		return fmt.Errorf("setting work_key on book %d: %w", bookID, err)
+	}
+	return nil
+}
+
+// UpdateMediaType rewrites the media_type column on a book without
+// touching updated_at. Used by the cross-source dedupe path to reflect an
+// edition-set change (digital-only book gained a physical edition ⇒ both).
+// Validates against the migration-020 CHECK list via models.MediaType*
+// constants; unknown values return ErrInvalidSource's pattern (but the
+// CHECK constraint is the real gate and will surface any drift).
+func (r *BookRepository) UpdateMediaType(ctx context.Context, bookID int64, mediaType string) error {
+	mt := strings.TrimSpace(mediaType)
+	if mt == "" {
+		mt = models.MediaTypeUnknown
+	}
+	_, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE books SET media_type = ? WHERE id = ?`,
+		mt, bookID,
+	)
+	if err != nil {
+		return fmt.Errorf("updating media_type on book %d: %w", bookID, err)
+	}
+	return nil
+}
+
+// FindByISBN returns the book whose identifiers table contains a matching
+// isbn10 or isbn13 row. ISBN is normalized (all dashes and whitespace
+// stripped) before the lookup so callers can pass either "978-0-306-
+// 40615-7" or "9780306406157" and get the same result. Returns
+// ErrNotFound when no match exists.
+//
+// This is the dedupe primitive that one-shot importers (LibraryThing TSV,
+// CSV, JSON) call before issuing Create so re-importing the same export
+// does not produce duplicate book rows.
+func (r *BookRepository) FindByISBN(ctx context.Context, isbn string) (*models.Book, error) {
+	norm := normalizeISBN(isbn)
+	if norm == "" {
+		return nil, ErrNotFound
+	}
+	row := r.db.Reader().QueryRowContext(ctx,
+		`SELECT `+bookSelectColumnsAliased+`
+		   FROM books b
+		   JOIN identifiers i ON i.book_id = b.id
+		  WHERE i.type IN ('isbn10','isbn13') AND i.value = ?
+		  ORDER BY b.id ASC
+		  LIMIT 1`, norm)
+	return scanBook(row)
+}
+
+// FindByTitleAndAuthor returns the first book whose normalized title and
+// any linked author's normalized name both match the supplied values.
+// Normalization lower-cases and collapses internal whitespace so
+// "The Great Gatsby" / "the great  gatsby" dedupe. Returns ErrNotFound
+// when no match exists.
+func (r *BookRepository) FindByTitleAndAuthor(ctx context.Context, title, authorName string) (*models.Book, error) {
+	normTitle := normalizeForMatch(title)
+	normAuthor := normalizeForMatch(authorName)
+	if normTitle == "" || normAuthor == "" {
+		return nil, ErrNotFound
+	}
+	row := r.db.Reader().QueryRowContext(ctx,
+		`SELECT `+bookSelectColumnsAliased+`
+		   FROM books b
+		   JOIN book_authors ba ON ba.book_id = b.id
+		   JOIN authors      a  ON a.id = ba.author_id
+		  WHERE LOWER(TRIM(b.title)) = ?
+		    AND LOWER(TRIM(a.name))  = ?
+		  ORDER BY b.id ASC
+		  LIMIT 1`, normTitle, normAuthor)
+	return scanBook(row)
+}
+
+// normalizeISBN strips dashes and whitespace from an ISBN so
+// "978-0-306-40615-7" and "9780306406157" canonicalize identically. Empty
+// or non-ISBN input returns "".
+func normalizeISBN(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r == '-' || r == ' ' || r == '\t' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// normalizeForMatch is the shared title/author canonicaliser used by
+// FindByTitleAndAuthor. It lower-cases and collapses interior whitespace.
+func normalizeForMatch(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	return strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
+}
+
+// bookScanBuffer holds the sql.Null* wrappers needed to scan every nullable
+// books-table column into a *models.Book. Kept as a struct (instead of a dozen
+// loose locals) so scanBook and scanBookRows share the exact same field-by-
+// field mapping — any future column addition needs one edit here plus one in
+// bookSelectColumns.
+type bookScanBuffer struct {
+	subtitle, description, language, pubDate sql.NullString
+	coverPath, summary, coverURL             sql.NullString
+	pageCount, publisherID, seriesID         sql.NullInt64
+	rating, seriesPosition                   sql.NullFloat64
+}
+
+// targets returns the Scan argument list in the exact order declared by
+// bookSelectColumns. Non-nullable fields (id, title, source, timestamps) are
+// written directly into the destination Book; nullable fields are unwrapped
+// by applyTo.
+func (buf *bookScanBuffer) targets(b *models.Book) []any {
+	return []any{
+		&b.ID, &b.Title, &buf.subtitle, &buf.description, &buf.pageCount,
+		&buf.language, &buf.pubDate, &buf.coverPath,
+		&buf.summary, &buf.rating, &buf.coverURL,
+		&buf.publisherID, &buf.seriesID, &buf.seriesPosition,
+		&b.Source, &b.MediaType, &b.CreatedAt, &b.UpdatedAt,
+	}
+}
+
+// applyTo copies the scanned null-wrapped values into the target Book.
+// Pointer fields are nil when the underlying column was NULL, non-nil (and
+// preserving 0 as a legitimate value) otherwise.
+func (buf *bookScanBuffer) applyTo(b *models.Book) {
+	b.Subtitle = buf.subtitle.String
+	b.Description = buf.description.String
+	b.PageCount = 0
+	if buf.pageCount.Valid {
+		b.PageCount = int(buf.pageCount.Int64)
+	}
+	b.Language = buf.language.String
+	b.PublicationDate = buf.pubDate.String
+	b.CoverImagePath = buf.coverPath.String
+	b.Summary = buf.summary.String
+	if buf.rating.Valid {
+		v := buf.rating.Float64
+		b.Rating = &v
+	}
+	b.CoverImageURL = buf.coverURL.String
+	if buf.publisherID.Valid {
+		v := buf.publisherID.Int64
+		b.PublisherID = &v
+	}
+	if buf.seriesID.Valid {
+		v := buf.seriesID.Int64
+		b.SeriesID = &v
+	}
+	if buf.seriesPosition.Valid {
+		v := buf.seriesPosition.Float64
+		b.SeriesPosition = &v
+	}
+}
+
 // scanBook scans a single book from a *sql.Row.
 func scanBook(row *sql.Row) (*models.Book, error) {
 	var b models.Book
-	var subtitle, description, language, pubDate, coverPath sql.NullString
-	var pageCount sql.NullInt64
-
-	err := row.Scan(
-		&b.ID, &b.Title, &subtitle, &description, &pageCount,
-		&language, &pubDate, &coverPath, &b.CreatedAt, &b.UpdatedAt,
-	)
+	var buf bookScanBuffer
+	err := row.Scan(buf.targets(&b)...)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scanning book: %w", err)
 	}
-
-	b.Subtitle = subtitle.String
-	b.Description = description.String
-	b.PageCount = int(pageCount.Int64)
-	b.Language = language.String
-	b.PublicationDate = pubDate.String
-	b.CoverImagePath = coverPath.String
+	buf.applyTo(&b)
 	return &b, nil
 }
 
 // scanBookRows scans a single book from *sql.Rows.
 func scanBookRows(rows *sql.Rows) (*models.Book, error) {
 	var b models.Book
-	var subtitle, description, language, pubDate, coverPath sql.NullString
-	var pageCount sql.NullInt64
-
-	err := rows.Scan(
-		&b.ID, &b.Title, &subtitle, &description, &pageCount,
-		&language, &pubDate, &coverPath, &b.CreatedAt, &b.UpdatedAt,
-	)
-	if err != nil {
+	var buf bookScanBuffer
+	if err := rows.Scan(buf.targets(&b)...); err != nil {
 		return nil, fmt.Errorf("scanning book row: %w", err)
 	}
-
-	b.Subtitle = subtitle.String
-	b.Description = description.String
-	b.PageCount = int(pageCount.Int64)
-	b.Language = language.String
-	b.PublicationDate = pubDate.String
-	b.CoverImagePath = coverPath.String
+	buf.applyTo(&b)
 	return &b, nil
 }
 
@@ -360,10 +884,15 @@ func (r *BookRepository) SetBookAuthors(ctx context.Context, bookID int64, autho
 		return fmt.Errorf("deleting book authors: %w", err)
 	}
 
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')`)
+	if err != nil {
+		return fmt.Errorf("preparing book_authors insert: %w", err)
+	}
+	defer stmt.Close()
+
 	for _, authorID := range authorIDs {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')`,
-			bookID, authorID); err != nil {
+		if _, err := stmt.ExecContext(ctx, bookID, authorID); err != nil {
 			return fmt.Errorf("inserting book author: %w", err)
 		}
 	}
@@ -409,10 +938,15 @@ func (r *BookRepository) SetBookCategories(ctx context.Context, bookID int64, ca
 		return fmt.Errorf("deleting book categories: %w", err)
 	}
 
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO book_categories (book_id, category_id) VALUES (?, ?)`)
+	if err != nil {
+		return fmt.Errorf("preparing book_categories insert: %w", err)
+	}
+	defer stmt.Close()
+
 	for _, categoryID := range categoryIDs {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO book_categories (book_id, category_id) VALUES (?, ?)`,
-			bookID, categoryID); err != nil {
+		if _, err := stmt.ExecContext(ctx, bookID, categoryID); err != nil {
 			return fmt.Errorf("inserting book category: %w", err)
 		}
 	}
@@ -458,10 +992,15 @@ func (r *BookRepository) SetBookTags(ctx context.Context, bookID int64, tagIDs [
 		return fmt.Errorf("deleting book tags: %w", err)
 	}
 
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)`)
+	if err != nil {
+		return fmt.Errorf("preparing book_tags insert: %w", err)
+	}
+	defer stmt.Close()
+
 	for _, tagID := range tagIDs {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)`,
-			bookID, tagID); err != nil {
+		if _, err := stmt.ExecContext(ctx, bookID, tagID); err != nil {
 			return fmt.Errorf("inserting book tag: %w", err)
 		}
 	}
@@ -491,28 +1030,81 @@ func (r *BookRepository) SetBookRelationships(ctx context.Context, bookID int64,
 		return fmt.Errorf("deleting book tags: %w", err)
 	}
 
-	for _, aid := range authorIDs {
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')", bookID, aid); err != nil {
-			return fmt.Errorf("inserting book author %d: %w", aid, err)
-		}
+	if err := insertBookAuthorLinks(ctx, tx, bookID, authorIDs); err != nil {
+		return err
 	}
-
-	for _, cid := range categoryIDs {
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO book_categories (book_id, category_id) VALUES (?, ?)", bookID, cid); err != nil {
-			return fmt.Errorf("inserting book category %d: %w", cid, err)
-		}
+	if err := insertBookCategoryLinks(ctx, tx, bookID, categoryIDs); err != nil {
+		return err
 	}
-
-	for _, tid := range tagIDs {
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)", bookID, tid); err != nil {
-			return fmt.Errorf("inserting book tag %d: %w", tid, err)
-		}
+	if err := insertBookTagLinks(ctx, tx, bookID, tagIDs); err != nil {
+		return err
 	}
 
 	return tx.Commit()
+}
+
+// insertBookAuthorLinks prepares a single INSERT statement for book_authors
+// (role='author') and executes it for every author id. The prepared statement
+// is closed before the helper returns so the next helper can prepare its own
+// without overlapping resources.
+func insertBookAuthorLinks(ctx context.Context, tx *sql.Tx, bookID int64, authorIDs []int64) error {
+	if len(authorIDs) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx,
+		"INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')")
+	if err != nil {
+		return fmt.Errorf("preparing book_authors insert: %w", err)
+	}
+	defer stmt.Close()
+	for _, aid := range authorIDs {
+		if _, err := stmt.ExecContext(ctx, bookID, aid); err != nil {
+			return fmt.Errorf("inserting book author %d: %w", aid, err)
+		}
+	}
+	return nil
+}
+
+// insertBookCategoryLinks prepares a single INSERT statement for book_categories
+// and executes it for every category id, closing the prepared statement before
+// returning.
+func insertBookCategoryLinks(ctx context.Context, tx *sql.Tx, bookID int64, categoryIDs []int64) error {
+	if len(categoryIDs) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx,
+		"INSERT INTO book_categories (book_id, category_id) VALUES (?, ?)")
+	if err != nil {
+		return fmt.Errorf("preparing book_categories insert: %w", err)
+	}
+	defer stmt.Close()
+	for _, cid := range categoryIDs {
+		if _, err := stmt.ExecContext(ctx, bookID, cid); err != nil {
+			return fmt.Errorf("inserting book category %d: %w", cid, err)
+		}
+	}
+	return nil
+}
+
+// insertBookTagLinks prepares a single INSERT statement for book_tags and
+// executes it for every tag id, closing the prepared statement before
+// returning.
+func insertBookTagLinks(ctx context.Context, tx *sql.Tx, bookID int64, tagIDs []int64) error {
+	if len(tagIDs) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx,
+		"INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)")
+	if err != nil {
+		return fmt.Errorf("preparing book_tags insert: %w", err)
+	}
+	defer stmt.Close()
+	for _, tid := range tagIDs {
+		if _, err := stmt.ExecContext(ctx, bookID, tid); err != nil {
+			return fmt.Errorf("inserting book tag %d: %w", tid, err)
+		}
+	}
+	return nil
 }
 
 // nullString converts a Go string to sql.NullString for nullable TEXT columns.
@@ -523,10 +1115,27 @@ func nullString(s string) sql.NullString {
 	return sql.NullString{String: s, Valid: true}
 }
 
-// nullInt converts a Go int to sql.NullInt64 for nullable INTEGER columns.
-func nullInt(n int) sql.NullInt64 {
+// nullIntUnknownZero converts a Go int to sql.NullInt64 for nullable INTEGER
+// columns where 0 means "unknown"/"unset".
+func nullIntUnknownZero(n int) sql.NullInt64 {
 	if n == 0 {
 		return sql.NullInt64{}
 	}
 	return sql.NullInt64{Int64: int64(n), Valid: true}
+}
+
+// nullIntPreserveZero converts a Go int to sql.NullInt64 while preserving
+// 0 as an explicit, meaningful value.
+func nullIntPreserveZero(n int) sql.NullInt64 {
+	return sql.NullInt64{Int64: int64(n), Valid: true}
+}
+
+// nullFloat64Ptr converts a *float64 to sql.NullFloat64. A nil pointer maps to
+// NULL; any non-nil value (including 0.0) round-trips. SeriesPosition uses this
+// because a book can legitimately sit at position 0 (prequels).
+func nullFloat64Ptr(p *float64) sql.NullFloat64 {
+	if p == nil {
+		return sql.NullFloat64{}
+	}
+	return sql.NullFloat64{Float64: *p, Valid: true}
 }

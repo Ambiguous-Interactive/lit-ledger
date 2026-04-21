@@ -75,7 +75,11 @@ func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*
 
 	// Validate source exists.
 	if _, err := os.Stat(cfg.SourcePath); err != nil {
-		return nil, &ValidationError{Field: "sourcePath", Message: fmt.Sprintf("source path does not exist: %s", cfg.SourcePath)}
+		return nil, &ValidationError{
+			Field:   "sourcePath",
+			Message: "source path does not exist or is not accessible",
+			Detail:  fmt.Sprintf("stat failed for configured sourcePath: %s: %v", cfg.SourcePath, err),
+		}
 	}
 
 	// Create history record with "running" status.
@@ -212,7 +216,11 @@ func (s *MegaBackupService) StartBackup(ctx context.Context, backupType string) 
 
 	// Validate source exists.
 	if _, err := os.Stat(cfg.SourcePath); err != nil {
-		return nil, &ValidationError{Field: "sourcePath", Message: fmt.Sprintf("source path does not exist: %s", cfg.SourcePath)}
+		return nil, &ValidationError{
+			Field:   "sourcePath",
+			Message: "source path does not exist or is not accessible",
+			Detail:  fmt.Sprintf("stat failed for configured sourcePath: %s: %v", cfg.SourcePath, err),
+		}
 	}
 
 	now := models.Now()

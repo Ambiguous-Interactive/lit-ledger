@@ -1,5 +1,6 @@
 import { useState, useCallback } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   BookOpen,
   LayoutDashboard,
@@ -7,10 +8,11 @@ import {
   Users,
   ArrowLeftRight,
   Settings,
+  Cable,
   ArrowUpFromLine,
   Sparkles,
   RefreshCw,
-  HardDrive,
+  BookMarked,
   Search,
   Plus,
   Menu,
@@ -20,20 +22,34 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NotificationCenter } from "./NotificationCenter";
+import { getConfig } from "@/lib/api";
 
-const navItems = [
+// Exported so tests can derive their parametrized path lists from the single
+// source of truth — any new sidebar entry automatically gains active-state
+// coverage without a second edit in the test file.
+// eslint-disable-next-line react-refresh/only-export-components
+export const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/library", label: "Library", icon: Library },
   { to: "/contacts", label: "Contacts", icon: Users },
   { to: "/loans", label: "Loans", icon: ArrowLeftRight },
   { to: "/settings", label: "Settings", icon: Settings },
-  { to: "/recommendations", label: "AI Recs", icon: Sparkles },
+  { to: "/settings/sources", label: "Sources", icon: Cable },
+  { to: "/recommendations", label: "Recommendations", icon: Sparkles },
   { to: "/import-export", label: "Import / Export", icon: ArrowUpFromLine },
   { to: "/sync", label: "Ebook Sync", icon: RefreshCw },
-  { to: "/mega-backup", label: "Mega Backup", icon: HardDrive },
+  { to: "/calibre/libraries", label: "Calibre", icon: BookMarked },
 ] as const;
 
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+const CALIBRE_NAV_PATHS = new Set<string>(["/calibre/libraries"]);
+
+function SidebarContent({
+  onNavigate,
+  items,
+}: {
+  onNavigate?: () => void;
+  items: ReadonlyArray<(typeof navItems)[number]>;
+}) {
   return (
     <>
       <div className="flex items-center gap-3 px-4 py-6">
@@ -44,13 +60,13 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </div>
 
       <nav className="flex flex-col gap-1 px-3">
-        {navItems.map((item) => {
+        {items.map((item) => {
           const Icon = item.icon;
           return (
             <NavLink
               key={item.to}
               to={item.to}
-              end={item.to === "/"}
+              end
               onClick={onNavigate}
               className={({ isActive }) =>
                 cn(
@@ -76,6 +92,22 @@ function Layout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
 
+  // Gate Calibre nav entries on the persisted `calibre_enabled` config flag.
+  // While loading or if the lookup fails, keep them visible (optimistic) so a
+  // config blip doesn't hide navigation from users who have it enabled.
+  const calibreEnabledQuery = useQuery({
+    queryKey: ["config", "calibre_enabled"],
+    queryFn: () => getConfig("calibre_enabled"),
+    retry: false,
+    staleTime: 30_000,
+  });
+  const calibreDisabled =
+    calibreEnabledQuery.isSuccess &&
+    calibreEnabledQuery.data?.data?.value === "false";
+  const visibleItems = calibreDisabled
+    ? navItems.filter((item) => !CALIBRE_NAV_PATHS.has(item.to))
+    : navItems;
+
   const handleSearchKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
       if (e.key === "Enter" && searchQuery.trim()) {
@@ -95,7 +127,7 @@ function Layout() {
       {/* Desktop Sidebar */}
       <aside className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar md:block">
         <div className="sticky top-0 flex h-screen flex-col overflow-y-auto">
-          <SidebarContent />
+          <SidebarContent items={visibleItems} />
         </div>
       </aside>
 
@@ -122,7 +154,10 @@ function Layout() {
                   <X className="h-5 w-5" />
                 </Button>
               </div>
-              <SidebarContent onNavigate={closeMobileMenu} />
+              <SidebarContent
+                onNavigate={closeMobileMenu}
+                items={visibleItems}
+              />
             </div>
           </aside>
         </>

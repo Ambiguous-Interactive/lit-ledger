@@ -23,6 +23,10 @@ range=""
 workflow_changed=false
 llm_changed=false
 dev_reliability_changed=false
+path_inputs_changed=false
+source_coverage_changed=false
+backend_sensitive_changed=false
+agent_workflow_sensitive_changed=false
 changed_files=()
 
 echo "============================================================"
@@ -30,81 +34,9 @@ echo "Pre-push validation"
 echo "============================================================"
 
 # -------------------------------------------------------------------------
-# 0d: Backend test dependency preflight (required because Step 1 is always run)
+# 0: Build push diff range and classify changed files for scoped checks
 # -------------------------------------------------------------------------
-step_info "Preflighting backend test dependencies..."
-if command -v make &>/dev/null; then
-    if (cd "$REPO_ROOT" && make check-backend-test-deps 2>&1); then
-        step_pass "Backend test dependencies ready"
-    else
-        step_fail "Backend test dependency preflight failed"
-        echo ""
-        echo "Run 'make check-backend-test-deps' to see diagnostics, then retry push."
-        exit 1
-    fi
-else
-    step_fail "make not found, cannot preflight backend test dependencies"
-    exit 1
-fi
-
-# -------------------------------------------------------------------------
-# 0e: Backend lint dependency preflight (required because Step 1b is always run)
-# -------------------------------------------------------------------------
-step_info "Preflighting backend lint dependencies..."
-if command -v make &>/dev/null; then
-    if (cd "$REPO_ROOT" && make check-backend-lint-deps 2>&1); then
-        step_pass "Backend lint dependencies ready"
-    else
-        step_fail "Backend lint dependency preflight failed"
-        echo ""
-        echo "Run 'make check-backend-lint-deps' to see install guidance, then retry push."
-        exit 1
-    fi
-else
-    step_fail "make not found, cannot preflight backend lint dependencies"
-    exit 1
-fi
-
-# -------------------------------------------------------------------------
-# 1: Go tests (delegated to Makefile to keep flags consistent with CI)
-# -------------------------------------------------------------------------
-step_info "Running Go tests via make test-backend-after-preflight..."
-if command -v make &>/dev/null; then
-    if (cd "$REPO_ROOT" && make test-backend-after-preflight 2>&1); then
-        step_pass "Go tests passed"
-    else
-        step_fail "Go tests failed"
-        echo ""
-        echo "Run 'make test-backend' to reproduce locally."
-        exit_code=1
-    fi
-else
-    step_fail "make not found, cannot run backend tests"
-    exit 1
-fi
-
-# -------------------------------------------------------------------------
-# 1b: Backend lint checks (format/import/vet/golangci-lint)
-# -------------------------------------------------------------------------
-step_info "Running backend lint checks via make lint-backend-after-preflight..."
-if command -v make &>/dev/null; then
-    if (cd "$REPO_ROOT" && make lint-backend-after-preflight 2>&1); then
-        step_pass "Backend lint checks passed"
-    else
-        step_fail "Backend lint checks failed"
-        echo ""
-        echo "Run 'make lint-backend' to reproduce locally."
-        exit_code=1
-    fi
-else
-    step_fail "make not found, cannot run backend lint checks"
-    exit 1
-fi
-
-# -------------------------------------------------------------------------
-# 2: Workflow linting (only when workflow files changed)
-# -------------------------------------------------------------------------
-step_info "Checking whether workflow files changed..."
+step_info "Analyzing push diff to scope checks..."
 upstream_ref=""
 if upstream_ref=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null); then
     range="$upstream_ref...HEAD"
@@ -125,154 +57,141 @@ else
     workflow_changed=true
     llm_changed=true
     dev_reliability_changed=true
+    path_inputs_changed=true
+    source_coverage_changed=true
+    backend_sensitive_changed=true
 fi
 
 if [[ ${#changed_files[@]} -gt 0 ]]; then
     source "$REPO_ROOT/scripts/hook-change-categories.sh"
     classify_hook_files dev_reliability_changed llm_changed workflow_changed "${changed_files[@]}"
+    for f in "${changed_files[@]}"; do
+        case "$f" in
+            *.go|cmd/*|internal/*|go.mod|go.sum|Makefile|.golangci.yml|.githooks/pre-commit|.githooks/pre-push|scripts/check-go-format.sh|scripts/check-go-imports.sh|scripts/list-backend-packages.sh)
+                backend_sensitive_changed=true
+                break
+                ;;
+        esac
+    done
+    # Local gating for the path-input guardrail: only run it when .tsx/.ts
+    # files under web/src/ changed in the push diff range. Matches the
+    # existing dev_reliability_changed / llm_changed gating convention;
+    # kept inline (rather than baked into the shared classifier) because
+    # path-input scope is frontend-specific.
+    for f in "${changed_files[@]}"; do
+        case "$f" in
+            web/src/*.tsx|web/src/*.ts)
+                path_inputs_changed=true
+                break
+                ;;
+        esac
+    done
+    # Also re-run if the guardrail itself changed (script, test, ESLint
+    # rule, ESLint config) so regressions in the guardrail are caught.
+    if ! $path_inputs_changed; then
+        for f in "${changed_files[@]}"; do
+            case "$f" in
+                scripts/lint-path-inputs.sh|scripts/lint-path-inputs.test.sh|web/eslint.config.js|web/eslint-rules/*)
+                    path_inputs_changed=true
+                    break
+                    ;;
+            esac
+        done
+    fi
+    # Local gating for the source-coverage guardrail: any change that
+    # could affect the registry-to-UI invariant should trigger the lint.
+    # This includes the registry itself, the migration, the tracked UI
+    # surfaces, the ingestion stamping sites, and the guardrail
+    # script/rule/skill files.
+    for f in "${changed_files[@]}"; do
+        case "$f" in
+            internal/sources/*|\
+            internal/db/migrations/012_book_source.sql|\
+            internal/api/books.go|\
+            internal/api/sources.go|\
+            internal/calibre/mapper.go|\
+            internal/services/calibre_sync_service.go|\
+            internal/services/import_service.go|\
+            internal/services/ingest_service.go|\
+            web/src/components/BookCard.tsx|\
+            web/src/pages/BookDetail.tsx|\
+            web/src/components/FilterPanel.tsx|\
+            web/src/pages/Dashboard.tsx|\
+            web/src/pages/Library.tsx|\
+            web/src/components/SourceBadge.tsx|\
+            scripts/lint-source-coverage.sh|\
+            scripts/lint-source-coverage.test.sh|\
+            web/eslint.config.js|\
+            web/eslint-rules/index.js|\
+            web/eslint-rules/require-source-badge.js|\
+            .llm/skills/media-source-coverage.md)
+                source_coverage_changed=true
+                break
+                ;;
+        esac
+    done
 elif [[ -n "${range:-}" ]]; then
     step_info "No changed files found in push diff; running all safety gates"
     workflow_changed=true
     llm_changed=true
     dev_reliability_changed=true
+    path_inputs_changed=true
+    source_coverage_changed=true
+    backend_sensitive_changed=true
+fi
+
+if $backend_sensitive_changed || $workflow_changed || $llm_changed || $dev_reliability_changed; then
+    agent_workflow_sensitive_changed=true
 fi
 
 # -------------------------------------------------------------------------
-# 0: Dev startup reliability dependency preflight (when needed)
+# 2: Agent-workflow gates
 # -------------------------------------------------------------------------
-if $dev_reliability_changed; then
-    step_info "Preflighting dev startup reliability dependencies..."
-    if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make check-dev-reliability-deps 2>&1); then
-            step_pass "Dev startup reliability dependencies ready"
-        else
-            step_fail "Dev startup reliability dependency preflight failed"
-            echo ""
-            echo "Run 'make check-dev-reliability-deps' to see install guidance, then retry push."
-            exit 1
-        fi
-    else
-        step_fail "make not found, cannot preflight dev startup reliability dependencies"
-        exit 1
-    fi
-else
-    step_info "Skipping dev startup reliability dependency preflight (no relevant changes)"
+if $agent_workflow_sensitive_changed; then
+    step_info "Run 'npm run check:agent-workflow' before pushing workflow/LLM/dev/backend-sensitive changes"
 fi
 
 # -------------------------------------------------------------------------
-# 0b: LLM lint dependency preflight (when needed)
+# 3: Path-input convention guard (gated on web/src .tsx/.ts changes).
+# Aligns with dev_reliability_changed / llm_changed gating. The check is
+# fast either way; gating simply matches convention and avoids noise on
+# backend-only pushes.
 # -------------------------------------------------------------------------
-if $llm_changed; then
-    step_info "Preflighting LLM lint dependencies..."
-    if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make check-llm-lint-deps 2>&1); then
-            step_pass "LLM lint dependencies ready"
-        else
-            step_fail "LLM lint dependency preflight failed"
-            echo ""
-            echo "Run 'make check-llm-lint-deps' for diagnostics, then retry push."
-            exit 1
-        fi
+if $path_inputs_changed; then
+    step_info "Running path-input convention guard..."
+    if (cd "$REPO_ROOT" && make lint-path-inputs 2>&1); then
+        step_pass "Path-input convention guard passed"
     else
-        step_fail "make not found, cannot preflight LLM lint dependencies"
-        exit 1
-    fi
-else
-    step_info "Skipping LLM lint dependency preflight (no relevant changes)"
-fi
-
-# -------------------------------------------------------------------------
-# 0c: Workflow lint dependency preflight (when needed)
-# -------------------------------------------------------------------------
-if $workflow_changed; then
-    step_info "Preflighting workflow lint dependencies..."
-    if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make check-workflow-lint-deps 2>&1); then
-            step_pass "Workflow lint dependencies ready"
-        else
-            step_fail "Workflow lint dependency preflight failed"
-            echo ""
-            echo "Run 'make check-workflow-lint-deps' for diagnostics, then retry push."
-            exit 1
-        fi
-    else
-        step_fail "make not found, cannot preflight workflow lint dependencies"
-        exit 1
-    fi
-else
-    step_info "Skipping workflow lint dependency preflight (no relevant changes)"
-fi
-
-if $workflow_changed; then
-    step_info "Running workflow lint checks..."
-    if (cd "$REPO_ROOT" && make lint-workflows 2>&1); then
-        step_pass "Workflow lint checks passed"
-    else
-        step_fail "Workflow lint checks failed"
-        exit_code=1
-    fi
-
-    step_info "Verifying workflow contract invariants..."
-    if (cd "$REPO_ROOT" && bash scripts/workflow-contracts.test.sh 2>&1); then
-        step_pass "Workflow contract checks passed"
-    else
-        step_fail "Workflow contract checks failed"
+        step_fail "Path-input convention guard failed"
+        echo ""
+        echo "Use <PathInputWithBrowser> from @/components/filesystem."
+        echo "See .llm/skills/ui-path-inputs.md for details."
         exit_code=1
     fi
 else
-    step_info "No workflow file changes detected"
+    step_info "Skipping path-input convention guard (no web/src .tsx/.ts changes)"
 fi
 
 # -------------------------------------------------------------------------
-# 3: LLM instructions validation
+# 5: Media-source coverage guard (gated on files listed above).
+# Mirrors the dev_reliability / path_inputs gating convention. When
+# `source_coverage_changed` is true the lint is expected to be cheap and
+# deterministic; it simply asserts that every surfaced registry entry
+# appears in each required UI/ingestion surface.
 # -------------------------------------------------------------------------
-if $llm_changed; then
-    step_info "Validating LLM instructions..."
-    if (cd "$REPO_ROOT" && make lint-llm-instructions 2>&1); then
-        step_pass "LLM instructions valid"
+if $source_coverage_changed; then
+    step_info "Running media-source coverage guard..."
+    if (cd "$REPO_ROOT" && make lint-source-coverage 2>&1); then
+        step_pass "Media-source coverage guard passed"
     else
-        step_fail "LLM instructions validation failed"
+        step_fail "Media-source coverage guard failed"
+        echo ""
+        echo "See .llm/skills/media-source-coverage.md for the invariant"
+        echo "and the four-step playbook for wiring a new source."
         exit_code=1
     fi
 else
-    step_info "No LLM instruction changes detected"
-fi
-
-# -------------------------------------------------------------------------
-# 4: Skill file sizes
-# -------------------------------------------------------------------------
-if $llm_changed; then
-    step_info "Checking skill file sizes..."
-    if (cd "$REPO_ROOT" && make lint-skill-sizes 2>&1); then
-        step_pass "Skill files within size limits"
-    else
-        step_fail "Skill files exceed size limits"
-        exit_code=1
-    fi
-else
-    step_info "No skill/context instruction changes detected"
-fi
-
-# -------------------------------------------------------------------------
-# 5: Dev startup reliability checks
-# -------------------------------------------------------------------------
-# Run this expensive gate only when reliability-sensitive files changed in the
-# push diff range; pre-commit already enforces staged checks for the same paths.
-if $dev_reliability_changed; then
-    step_info "Running dev startup reliability checks..."
-    if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make dev-reliability-after-preflight 2>&1); then
-            step_pass "Dev startup reliability checks passed"
-        else
-            step_fail "Dev startup reliability checks failed"
-            exit_code=1
-        fi
-    else
-        step_fail "make not found, cannot run dev startup reliability checks"
-        exit_code=1
-    fi
-else
-    step_info "No dev startup reliability changes detected"
+    step_info "Skipping media-source coverage guard (no registry/UI changes)"
 fi
 
 # -------------------------------------------------------------------------

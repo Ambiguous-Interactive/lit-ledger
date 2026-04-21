@@ -174,7 +174,7 @@ func (s *SNSService) DeleteDevice(ctx context.Context, id int64) error {
 			"EndpointArn": {reg.SNSEndpointARN},
 		}
 		if _, err := s.callSNS(ctx, params); err != nil {
-			log.Printf("warning: failed to delete SNS endpoint %s: %v", reg.SNSEndpointARN, err)
+			log.Printf("warning: failed to delete SNS endpoint %q: %v", reg.SNSEndpointARN, err)
 		}
 	}
 

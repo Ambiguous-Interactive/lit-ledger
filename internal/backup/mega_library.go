@@ -346,7 +346,24 @@ type manifestInfo struct {
 }
 
 // vacuumInto creates a clean copy of a SQLite database using VACUUM INTO.
+//
+// The source database MUST exist; vacuumInto validates srcDBPath via
+// dbpkg.StatLocalDBPath up front and returns a clear error for ENOENT /
+// non-regular-file inputs before handing the path to modernc.org/sqlite,
+// which would otherwise silently create an empty 0-byte file in place of a
+// missing Calibre library.
+//
+// srcDBPath may be either a plain filesystem path or a `file:` URI. The
+// resolved local filesystem path is forwarded to dbpkg.BuildFileURI, which
+// re-encodes it as a canonical file URI for the source DSN — the
+// normalized path is used consistently for both the stat check and the
+// DSN build.
 func vacuumInto(ctx context.Context, srcDBPath, destDBPath string) error {
+	local, err := dbpkg.StatLocalDBPath(srcDBPath)
+	if err != nil {
+		return fmt.Errorf("vacuum-into source %w", err)
+	}
+
 	// Remove any existing destination file to avoid VACUUM INTO errors.
 	if err := os.Remove(destDBPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing existing destination: %w", err)
@@ -357,7 +374,7 @@ func vacuumInto(ctx context.Context, srcDBPath, destDBPath string) error {
 	// busy_timeout prevents SQLITE_BUSY if Calibre is writing concurrently.
 	// We intentionally avoid setting _journal_mode here because the source
 	// database belongs to Calibre and we must not mutate its journal mode.
-	dsn := srcDBPath + "?_pragma=busy_timeout(10000)"
+	dsn := dbpkg.BuildFileURI(local, "_pragma=busy_timeout(10000)")
 	db, err := sql.Open(dbpkg.DriverName(), dsn)
 	if err != nil {
 		return fmt.Errorf("opening source database: %w", err)

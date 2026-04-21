@@ -91,12 +91,17 @@ func (r *MetadataRepository) ReplaceSourcesByBookID(ctx context.Context, bookID 
 		return fmt.Errorf("deleting metadata sources: %w", err)
 	}
 
+	stmt, err := tx.PrepareContext(ctx,
+		"INSERT INTO metadata_sources (book_id, source, external_id, fetched_at, raw_data) VALUES (?, ?, ?, ?, ?)")
+	if err != nil {
+		return fmt.Errorf("preparing metadata_sources insert: %w", err)
+	}
+	defer stmt.Close()
+
 	for _, src := range sources {
-		_, err := tx.ExecContext(ctx,
-			"INSERT INTO metadata_sources (book_id, source, external_id, fetched_at, raw_data) VALUES (?, ?, ?, ?, ?)",
+		if _, err := stmt.ExecContext(ctx,
 			src.BookID, src.Source, nullString(src.ExternalID), src.FetchedAt, nullString(src.RawData),
-		)
-		if err != nil {
+		); err != nil {
 			return fmt.Errorf("inserting metadata source: %w", err)
 		}
 	}

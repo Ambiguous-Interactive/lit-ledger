@@ -80,7 +80,13 @@ fi
 
 if ! changelog_content="$(emit_effective_changelog)"; then
     if [[ "$MODE" == "staged" ]]; then
-        echo "missing staged CHANGELOG.md in index" >&2
+        if git diff --name-only -- CHANGELOG.md | grep -q '^CHANGELOG\.md$'; then
+            echo "CHANGELOG.md updates are unstaged while user-visible files are staged" >&2
+            echo "fix: stage CHANGELOG.md (git add CHANGELOG.md)" >&2
+        else
+            echo "CHANGELOG.md must be present in the git index for staged-mode changelog checks" >&2
+            echo "fix: ensure CHANGELOG.md exists and is tracked, then stage it" >&2
+        fi
     else
         echo "unable to read CHANGELOG.md" >&2
     fi
@@ -220,7 +226,12 @@ if ! $has_user_visible; then
 fi
 
 if ! $changelog_changed; then
-    echo "user-visible changes detected, but CHANGELOG.md is not updated" >&2
+    if [[ "$MODE" == "staged" ]] && git diff --name-only -- CHANGELOG.md | grep -q '^CHANGELOG\.md$'; then
+        echo "user-visible changes detected, but CHANGELOG.md updates are unstaged" >&2
+        echo "stage CHANGELOG.md with: git add CHANGELOG.md" >&2
+    else
+        echo "user-visible changes detected, but CHANGELOG.md is not updated" >&2
+    fi
     echo "user-visible files requiring changelog coverage:" >&2
     for f in "${user_visible_files[@]}"; do
         echo "  - $f" >&2

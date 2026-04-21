@@ -25,7 +25,7 @@ func (r *ImportHistoryRepository) Create(ctx context.Context, record *models.Imp
 		VALUES (?, ?, ?, ?, ?, ?)`,
 		record.Source,
 		nullString(record.Filename),
-		nullInt(record.RecordCount),
+		nullIntPreserveZero(record.RecordCount),
 		record.ImportedAt,
 		record.Status,
 		nullString(record.Errors),
@@ -49,7 +49,7 @@ func (r *ImportHistoryRepository) Update(ctx context.Context, record *models.Imp
 		WHERE id = ?`,
 		record.Source,
 		nullString(record.Filename),
-		nullInt(record.RecordCount),
+		nullIntPreserveZero(record.RecordCount),
 		record.ImportedAt,
 		record.Status,
 		nullString(record.Errors),
@@ -88,7 +88,10 @@ func (r *ImportHistoryRepository) GetByID(ctx context.Context, id int64) (*model
 	}
 
 	rec.Filename = filename.String
-	rec.RecordCount = int(recordCount.Int64)
+	rec.RecordCount = 0
+	if recordCount.Valid {
+		rec.RecordCount = int(recordCount.Int64)
+	}
 	rec.Errors = errors.String
 
 	return &rec, nil
@@ -134,7 +137,10 @@ func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) (
 		}
 
 		rec.Filename = filename.String
-		rec.RecordCount = int(recordCount.Int64)
+		rec.RecordCount = 0
+		if recordCount.Valid {
+			rec.RecordCount = int(recordCount.Int64)
+		}
 		rec.Errors = errors.String
 
 		records = append(records, rec)

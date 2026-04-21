@@ -9,12 +9,26 @@ import (
 )
 
 // ListResponse is the JSON envelope for paginated list endpoints.
+//
+// Contract: when Meta.Limit > 0, handlers MUST ensure
+// len(Data) <= Meta.Limit before returning. Downstream callers rely on
+// Meta.Limit as an upper bound when sizing buffers and pagination
+// controls, and a silent violation of the bound (a service that returned
+// more rows than asked for) becomes a resource-amplification surface for
+// list endpoints that dispatch to live providers / LLMs. Repository-
+// backed endpoints get this for free via SQL LIMIT; endpoints that route
+// to live services or in-memory collections must truncate explicitly
+// (see paginateSlice, or the handler-level clamp in recommendations.go).
 type ListResponse[T any] struct {
 	Data []T          `json:"data"`
 	Meta ListMetadata `json:"meta"`
 }
 
-// ListMetadata contains pagination metadata.
+// ListMetadata contains pagination metadata. Total is the count of items
+// the consumer is expected to see for this request (for paged collections
+// this is the total across pages; for live list endpoints it is
+// consistent with len(Data)). Limit is the upper bound on page size;
+// len(Data) MUST NOT exceed Limit when Limit > 0.
 type ListMetadata struct {
 	Total  int `json:"total"`
 	Limit  int `json:"limit"`
@@ -106,7 +120,7 @@ func parsePagination(c echo.Context) (limit, offset int) {
 func parseWindowedPagination(c echo.Context, windowSize int, endpoint string) (limit, offset, fetchLimit int, err error) {
 	if windowSize <= 0 {
 		c.Logger().Errorf(
-			"invalid pagination window configuration: endpoint=%s windowSize=%d",
+			"invalid pagination window configuration: endpoint=%q windowSize=%d",
 			endpoint,
 			windowSize,
 		)
@@ -117,17 +131,19 @@ func parseWindowedPagination(c echo.Context, windowSize int, endpoint string) (l
 
 	if limit > windowSize {
 		c.Logger().Warnf(
-			"pagination limit exceeds window: endpoint=%s limit=%d windowSize=%d",
+			"pagination limit exceeds window: endpoint=%q limit=%d windowSize=%d",
 			endpoint,
 			limit,
 			windowSize,
 		)
 		return 0, 0, 0, &services.ValidationError{
 			Field: "limit",
-			Message: fmt.Sprintf(
+			// windowSize is a compile-time/configured integer with no
+			// caller-supplied content; safe to echo.
+			Message: clientSafeMessage(fmt.Sprintf(
 				"must be <= %d for this endpoint",
 				windowSize,
-			),
+			)),
 		}
 	}
 
@@ -139,7 +155,7 @@ func parseWindowedPagination(c echo.Context, windowSize int, endpoint string) (l
 
 	if offset > maxOffset {
 		c.Logger().Warnf(
-			"pagination window exceeded: endpoint=%s limit=%d offset=%d maxOffset=%d windowSize=%d",
+			"pagination window exceeded: endpoint=%q limit=%d offset=%d maxOffset=%d windowSize=%d",
 			endpoint,
 			limit,
 			offset,
@@ -148,16 +164,120 @@ func parseWindowedPagination(c echo.Context, windowSize int, endpoint string) (l
 		)
 		return 0, 0, 0, &services.ValidationError{
 			Field: "offset",
-			Message: fmt.Sprintf(
+			// maxOffset / limit / windowSize are integer scalars derived
+			// from handler-side configuration and already-validated input.
+			Message: clientSafeMessage(fmt.Sprintf(
 				"must be <= %d when limit=%d for this endpoint (window capped at %d)",
 				maxOffset,
 				limit,
 				windowSize,
-			),
+			)),
 		}
 	}
 
 	return limit, offset, limit + offset, nil
+}
+
+// rejectOffsetParam returns a ValidationError if the caller supplied a
+// non-zero or malformed `offset` query parameter. List endpoints that
+// hard-code Meta.Offset=0 must call this at entry so clients sending
+// ?offset=N receive an explicit error instead of a ListResponse whose
+// meta.offset silently contradicts their request.
+//
+// An empty value (`?offset=`) is treated as absent: `c.QueryParam`
+// returns "" for both shapes and clients that accidentally emit a
+// trailing `?offset=` (common output of a templated URL with an empty
+// variable) get the same semantics as omitting the param entirely.
+func rejectOffsetParam(c echo.Context) error {
+	return rejectPaginationKey(c, "offset")
+}
+
+// rejectLimitParam returns a ValidationError if the caller supplied a
+// `limit` query parameter. List endpoints that return the full result
+// set and hard-code Meta.Limit=len(data) must call this so clients
+// sending ?limit=N receive an explicit error instead of a response
+// whose meta.limit silently does not match the request.
+//
+// An empty value (`?limit=`) is treated as absent, matching the
+// behavior of rejectOffsetParam.
+func rejectLimitParam(c echo.Context) error {
+	return rejectPaginationKey(c, "limit")
+}
+
+// rejectPaginationParams composes rejectOffsetParam and rejectLimitParam
+// for endpoints that do not support any pagination query parameters.
+// First non-nil error wins so the caller sees one violation at a time.
+//
+// An empty value (`?offset=` / `?limit=`) is treated as absent, inherited
+// from rejectOffsetParam / rejectLimitParam.
+func rejectPaginationParams(c echo.Context) error {
+	if err := rejectOffsetParam(c); err != nil {
+		return err
+	}
+	return rejectLimitParam(c)
+}
+
+// rejectPaginationKey is the shared implementation of
+// rejectOffsetParam / rejectLimitParam. The offset case treats "0" as
+// absent so a caller sending the documented default is not gratuitously
+// rejected; any other present value (including malformed or negative) is
+// surfaced as a structured ValidationError. The limit case rejects any
+// present value — there is no "default" for limit on unpaginated
+// endpoints because the endpoint advertises Limit=len(data).
+func rejectPaginationKey(c echo.Context, key string) error {
+	raw := c.QueryParam(key)
+	if raw == "" {
+		return nil
+	}
+	if key == "offset" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed == 0 {
+			return nil
+		}
+	}
+	detail := "endpoint does not paginate — drop the limit param (limit is not supported)"
+	if key == "offset" {
+		detail = "endpoint does not paginate — drop the offset param or use 0"
+	}
+	return &services.ValidationError{
+		Field: key,
+		// `raw` is caller-supplied query input; echoing it names the
+		// rejected value for the client without leaking server internals.
+		Message: clientSafeMessage(fmt.Sprintf("not supported on this endpoint (got %q)", raw)),
+		Detail:  detail,
+	}
+}
+
+// unpagedListMetadata is the canonical constructor for ListResponse
+// metadata on endpoints that return the full result set. Callers MUST
+// invoke rejectPaginationParams (or rejectOffsetParam + rejectLimitParam)
+// at handler entry — enforced by the pagination contract test.
+//
+// A negative count is clamped to 0 so the ListMetadata invariant
+// (len(Data) <= Meta.Limit when Meta.Limit > 0) can never be violated
+// via a miscounted caller; the only legitimate way to reach this helper
+// with a negative number is a bug upstream, and surfacing {Limit: -1}
+// would silently propagate the bug to clients.
+func unpagedListMetadata(count int) ListMetadata {
+	if count < 0 {
+		count = 0
+	}
+	return ListMetadata{Total: count, Limit: count, Offset: 0}
+}
+
+// clampSlice enforces the ListMetadata invariant `len(Data) <= Limit` on
+// any slice a handler is about to return when Limit > 0. A non-positive
+// limit is treated as "unbounded" (matches parsePagination's behavior:
+// invalid / missing limits fall through to DefaultLimit; only a caller
+// deliberately bypassing parsePagination can reach here with Limit<=0).
+// Returning the input slice unchanged when it already fits avoids an
+// unnecessary copy on the hot path. Tested in isolation (see
+// response_test.go::TestClampSlice) so the defence-in-depth handler
+// layer is proven regardless of what its service returns.
+func clampSlice[T any](items []T, limit int) []T {
+	if limit <= 0 || len(items) <= limit {
+		return items
+	}
+	return items[:limit]
 }
 
 // paginateSlice applies offset/limit pagination to a slice and returns the

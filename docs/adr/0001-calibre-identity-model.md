@@ -1,0 +1,226 @@
+# 0001 — Calibre multi-library identity and history model
+
+- Status: Accepted
+- Date: 2026-04-13
+- Deciders: lit-ledger maintainers
+- Related skill: [.llm/skills/calibre-multi-library.md](../../.llm/skills/calibre-multi-library.md)
+- Related migrations: `internal/db/migrations/013_file_hash_index.sql`,
+  `internal/db/migrations/014_calibre_presence.sql`,
+  `internal/db/migrations/015_calibre_schedules.sql`
+
+## Context and Problem Statement
+
+Before this ADR, lit-ledger's Calibre integration could read, write,
+and sync a single library, but operationally lacked multi-library
+primitives:
+
+- No file hashing — `digital_files.file_hash` existed as a column but
+  was never populated. The system could not detect "same file in two
+  libraries", "two versions of the same book", or "file corruption
+  since last sync".
+- No cross-library overlap or history — `calibre_book_mappings` tracked
+  per-library presence but could not answer "which books are in both
+  Library A and Library B?" or "this book used to be in Library C;
+  when did it disappear?".
+- No background scheduling — sync and backup were strictly manual via
+  HTTP. Operators could not configure cadence per library, per job.
+- No codification — there was no durable, LLM-facing description of
+  the identity/history model, so future agents or contributors could
+  easily regress invariants while iterating on the sync service.
+
+The product vision — pointing lit-ledger at an arbitrary number of
+Calibre libraries with overlap, history, and versioning surfaced in
+the UI — required a layered identity model, an explicit history
+model, and durable codification of both.
+
+## Decision Drivers
+
+These four decisions were confirmed by the user on 2026-04-13 before
+implementation began:
+
+1. **Layered identity**: SHA-256 of file bytes (primary, exact version
+   identity) combined with ISBN and title/author fuzzy match
+   (secondary, logical book identity).
+2. **Per-resource DB-backed scheduling**: per-library, per-kind
+   (`sync` | `backup`) schedules stored in SQLite and driven by an
+   in-process `gocron/v2` scheduler that reloads from the DB at
+   startup.
+3. **Presence + tombstones for history**: every sync writes a
+   presence snapshot row per observed book; disappearance writes a
+   tombstone; re-appearance clears `removed_at` and advances
+   `last_seen_at` without rewriting `first_seen_at`.
+4. **Durable codification**: enforce invariants at four layers — SQL
+   `CHECK` constraints, Go helpers and tests, property / fuzz tests,
+   and an LLM-facing procedural skill paired with this ADR.
+
+## Considered Options
+
+### Identity
+
+1. **Hash-only** (SHA-256 of file bytes as the sole identity).
+   - Pros: exact, symmetric, transitive, cheap to compute, collision
+     probability negligible for a personal library.
+   - Cons: loses cross-library _logical_ grouping. A user who owns a
+     `.epub` of a book in Library A and a `.pdf` of the same book in
+     Library B would see two unrelated hashes with no way to know
+     they represent the same work. ISBN-driven overlap and
+     "which libraries have this book" queries become impossible.
+2. **ISBN-only** (ISBN as the sole identity).
+   - Pros: matches how the publishing world already identifies works;
+     cheap to extract from Calibre metadata.
+   - Cons: loses version differentiation (two copies of the same ISBN
+     with different binary content are indistinguishable); silently
+     hides file corruption; many older/self-published books have no
+     ISBN at all.
+3. **Chosen — SHA-256 primary, ISBN/title+author secondary.**
+
+### History
+
+1. **Soft-delete only** — mark books deleted on disappearance, restore
+   on re-appearance.
+   - Pros: minimal schema, trivially queryable.
+   - Cons: loses the "was here, now isn't, came back" history; a
+     flaky NFS mount that loses 50 books for one sync would either
+     permanently mark them deleted or require ad-hoc undelete logic.
+2. **Immutable event log** — append an event for every observation and
+   every disappearance.
+   - Pros: maximum fidelity.
+   - Cons: growth is proportional to
+     `sync_frequency × library_size × library_count`. For daily syncs
+     of 10k-book libraries, the event table dominates the DB size
+     within weeks. Query patterns for "is this book here now?" require
+     a recursive or window-function reduce, making common reads slow.
+3. **Chosen — presence snapshots + tombstones.** Presence is
+   append-only per sync run (bounded by sync cadence × library
+   count), tombstones are UPSERT-keyed on
+   `(library_id, calibre_book_id)` so they do not grow unbounded, and
+   the "most recent completed sync per library" query shape matches
+   the overlap view cleanly.
+
+### Scheduling
+
+1. **Single global scheduler** — one interval, applies to every
+   library and every job kind.
+   - Pros: trivially simple.
+   - Cons: inflexible. An operator with one 50-book library and one
+     50k-book library wants different cadences. A slow backup must
+     not block a fast sync.
+2. **`fsnotify`-only** — watch `metadata.db` for every library;
+   trigger sync on change.
+   - Pros: near-real-time, no polling.
+   - Cons: `fsnotify` misses SMB / NFS mounts and misses
+     rename-then-delete patterns that Calibre uses on some platforms.
+     It also cannot drive backups (which are periodic, not
+     event-driven). We keep `fsnotify` for local libraries as an
+     optimization, but it cannot be the sole scheduling mechanism.
+3. **Chosen — per-library, per-kind schedules in SQLite, driven by
+   `gocron/v2`.** Each `(library_id, kind)` row has either a `cron`
+   expression or an `interval_seconds` value (XOR). Scheduler
+   reloads at startup. `fsnotify` remains available as an opt-in
+   `kind='sync'` trigger but is layered on top of the DB schedule,
+   not a replacement.
+
+### Codification
+
+1. **Docs-only** — describe the model in prose.
+   - Cons: drifts; future agents skim and regress invariants.
+2. **Tests-only** — enforce via assertions.
+   - Cons: tests document the `what` but not the `why`; a new agent
+     who breaks a test may "fix" it by weakening the assertion.
+3. **Chosen — four-layer codification**:
+   - SQL `CHECK` and trigger constraints (unbypassable from Go).
+   - Go helpers (`db.IsCanonicalSHA256Hex`,
+     `calibre.SafeRelativeLibraryPath`).
+   - Property and fuzz tests (symmetry, transitivity, determinism,
+     panic recovery, clock-skew clamp).
+   - This ADR plus the
+     [calibre-multi-library](../../.llm/skills/calibre-multi-library.md)
+     skill, cross-linked from `.llm/skills-index.md`.
+
+## Decision
+
+Adopt the layered model described in Decision Drivers: SHA-256 primary
+version identity plus ISBN / title+author secondary book identity,
+per-library per-kind schedules backed by SQLite and driven by
+`gocron/v2`, presence snapshots plus tombstones for history, and a
+four-layer codification strategy.
+
+The normative Do-Not-Regress list lives in
+`.llm/skills/calibre-multi-library.md`; this ADR captures the
+rationale.
+
+## Consequences
+
+### Positive
+
+- Cross-library overlap, history, and versioning queries become
+  single-SQL operations instead of ad-hoc Go loops.
+- File corruption is detectable: a changed `file_hash` for the same
+  `(library_id, calibre_book_id)` signals drift without manual diff.
+- Operators configure cadence per library and per job kind. A slow
+  backup cannot block a fast sync.
+- Panics in one tick handler do not crash the scheduler or the
+  process — they persist as `last_status='failure'` with a stack
+  trace.
+- Future agents touching `internal/calibre/**`,
+  `internal/services/calibre_sync_service.go`, or the `/calibre/*`
+  UI are routed through the skill before making changes.
+- Backward NTP steps (VM suspend/resume, container clock skew) do
+  not corrupt schedule bookkeeping thanks to the `MAX(now, created_at)`
+  clamp in `UpdateScheduleTick`.
+
+### Negative
+
+- Two identity axes increase the cognitive load for contributors —
+  hence the skill and ADR.
+- Hashing every file on every sync is I/O-bound for large libraries.
+  Mitigation: `calibre.Hasher` is streaming with a bounded buffer,
+  and the sync path skips hashing when `(path, size, mtime)` are
+  unchanged since the last completed sync.
+- Presence snapshots grow linearly with sync frequency and library
+  size. For a 10k-book library synced hourly, presence accrues ~87M
+  rows/year. Mitigation: a future retention job will prune presence
+  rows older than the most recent completed sync per library; the
+  data model is designed to permit that deletion without affecting
+  overlap semantics.
+- The overlap view is a SQL view, not a materialized table. Query
+  cost scales with presence-row count. If this becomes a hotspot,
+  the mitigation is a periodic materialization job — not a change
+  to the source-of-truth tables.
+
+## Implementation Notes
+
+- Migrations: 013 (file hash UNIQUE + CHECK), 014 (presence,
+  tombstones, overlap view), 015 (schedules).
+- Key packages:
+  - `internal/calibre` — `hasher.go`, `SafeRelativeLibraryPath`,
+    `IsCanonicalSHA256Hex`
+  - `internal/services/calibre_sync_service.go` — hashes files,
+    writes presence rows, diffs against previous presence to emit
+    tombstones
+  - `internal/services/overlap_service.go` — overlap / presence /
+    version queries
+  - `internal/services/scheduler_service.go` — `gocron/v2` wrapper,
+    DB reload at startup, tick persistence with panic recovery and
+    clock-skew clamp
+  - `internal/api/calibre_overlap.go`, `internal/api/calibre_schedule.go`
+    — REST handlers
+  - `web/src/pages/CalibreLibraries.tsx`,
+    `web/src/pages/CalibreLibraryDetail.tsx`,
+    `web/src/pages/CalibreOverlap.tsx`,
+    `web/src/pages/CalibreBookHistory.tsx` — UI
+- Test invariants (in `internal/services/overlap_service_test.go`,
+  `internal/calibre/hasher_test.go`,
+  `internal/services/scheduler_service_test.go`):
+  - Overlap symmetry, hash-identity transitivity, presence
+    reconstruction determinism, tombstone monotonicity.
+  - Hasher fuzz cross-check against `sha256.Sum256`.
+  - Scheduler panic recovery, clock-skew clamp, concurrent reload.
+
+## References
+
+- Procedural skill: [.llm/skills/calibre-multi-library.md](../../.llm/skills/calibre-multi-library.md)
+- Base Calibre plumbing: [.llm/skills/calibre-integration.md](../../.llm/skills/calibre-integration.md)
+- Testing rubric: [.llm/skills/comprehensive-testing.md](../../.llm/skills/comprehensive-testing.md)
+- Library data model: [.llm/skills/library-data-model.md](../../.llm/skills/library-data-model.md)
+- MADR template: <https://adr.github.io/madr/>

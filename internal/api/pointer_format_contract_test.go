@@ -5,13 +5,14 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 func TestRuntimeGoDisallowsPointerFormatVerb(t *testing.T) {
@@ -28,7 +29,7 @@ func TestRuntimeGoDisallowsPointerFormatVerb(t *testing.T) {
 		filepath.Join(repoRoot, "cmd"),
 	}
 
-	files := runtimeGoFiles(t, targetDirs)
+	files := testutil.WalkGoSourceFiles(t, targetDirs, testutil.WalkOptions{})
 	if len(files) == 0 {
 		t.Fatal("no runtime Go files found for pointer-format contract")
 	}
@@ -55,13 +56,15 @@ func TestRuntimeGoDisallowsPointerFormatVerb(t *testing.T) {
 func pointerFormatViolations(path string, fileAST *ast.File, fset *token.FileSet, constStrings map[string]string) []string {
 	var violations []string
 
+	fmtNames, fmtDot, _ := testutil.ImportLocalNames(fileAST, "fmt")
+
 	ast.Inspect(fileAST, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
 
-		if !isFmtStringBuilderCall(call) {
+		if !isFmtStringBuilderCall(call, fmtNames, fmtDot) {
 			return true
 		}
 
@@ -114,45 +117,31 @@ func containsPointerFormatVerb(format string) bool {
 	return false
 }
 
-func runtimeGoFiles(t *testing.T, roots []string) []string {
-	t.Helper()
-
-	var files []string
-
-	for _, root := range roots {
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return nil
-			}
-			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			files = append(files, path)
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("filepath.WalkDir(%q): %v", root, err)
+func isFmtStringBuilderCall(call *ast.CallExpr, fmtNames map[string]struct{}, fmtDot bool) bool {
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel != nil {
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		if _, bound := fmtNames[pkg.Name]; !bound {
+			return false
+		}
+		switch sel.Sel.Name {
+		case "Sprintf", "Errorf":
+			return true
+		default:
+			return false
 		}
 	}
 
-	sort.Strings(files)
-	return files
-}
-
-func isFmtStringBuilderCall(call *ast.CallExpr) bool {
-	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !fmtDot {
+		return false
+	}
+	ident, ok := call.Fun.(*ast.Ident)
 	if !ok {
 		return false
 	}
-	pkg, ok := sel.X.(*ast.Ident)
-	if !ok || pkg.Name != "fmt" {
-		return false
-	}
-
-	switch sel.Sel.Name {
+	switch ident.Name {
 	case "Sprintf", "Errorf":
 		return true
 	default:

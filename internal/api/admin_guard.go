@@ -33,7 +33,7 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 				rawProvided := c.Request().Header.Get(adminTokenHeader)
 				if len(rawProvided) > maxAdminTokenHeaderBytes {
 					c.Logger().Warnf(
-						"blocked unsafe admin endpoint request due to oversized %s header length=%d limit=%d",
+						"blocked unsafe admin endpoint request due to oversized %q header length=%d limit=%d",
 						adminTokenHeader,
 						len(rawProvided),
 						maxAdminTokenHeaderBytes,
@@ -48,7 +48,7 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 
 				provided := strings.TrimSpace(rawProvided)
 				if !secureStringMatchesDigest(provided, expectedTokenDigest) {
-					c.Logger().Warnf("blocked unsafe admin endpoint request due to missing or invalid %s", adminTokenHeader)
+					c.Logger().Warnf("blocked unsafe admin endpoint request due to missing or invalid %q", adminTokenHeader)
 					return c.JSON(http.StatusUnauthorized, ErrorResponse{
 						Error: ErrorDetail{
 							Code:    http.StatusUnauthorized,
@@ -67,7 +67,7 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 			}
 			if !ok {
 				c.Logger().Debugf(
-					"unsafe admin tokenless caller IP resolution failed: reason=%s remote_addr=%q",
+					"unsafe admin tokenless caller IP resolution failed: reason=%q remote_addr=%q",
 					resolutionReason,
 					strings.TrimSpace(c.Request().RemoteAddr),
 				)
@@ -80,7 +80,7 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 			if remoteIdentifier == "" {
 				remoteIdentifier = strings.TrimSpace(c.Request().RemoteAddr)
 			}
-			c.Logger().Warnf("blocked unsafe admin endpoint request from non-loopback caller %q without %s", remoteIdentifier, adminTokenHeader)
+			c.Logger().Warnf("blocked unsafe admin endpoint request from non-loopback caller %q without %q", remoteIdentifier, adminTokenHeader)
 			return c.JSON(http.StatusForbidden, ErrorResponse{
 				Error: ErrorDetail{
 					Code:    http.StatusForbidden,

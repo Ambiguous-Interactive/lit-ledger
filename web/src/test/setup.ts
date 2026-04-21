@@ -1,0 +1,176 @@
+import "@testing-library/jest-dom/vitest";
+import { afterAll, afterEach, beforeAll, vi } from "vitest";
+import { cleanup } from "@testing-library/react";
+import { server } from "./msw-server";
+
+// ---------------------------------------------------------------------------
+// MSW lifecycle
+// ---------------------------------------------------------------------------
+
+beforeAll(() => {
+  // `error` is strict: any request that isn't handled will fail the test.
+  server.listen({ onUnhandledRequest: "error" });
+});
+
+afterEach(() => {
+  cleanup();
+  server.resetHandlers();
+  if (typeof sessionStorage !== "undefined") {
+    sessionStorage.clear();
+  }
+});
+
+afterAll(() => {
+  server.close();
+});
+
+// ---------------------------------------------------------------------------
+// jsdom polyfills
+// ---------------------------------------------------------------------------
+//
+// jsdom ships with a minimal DOM so browser-only APIs must be stubbed. We use
+// `no-op` shims because tests should not rely on observer semantics — assert
+// on rendered DOM or React state instead.
+
+if (!window.matchMedia) {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(), // deprecated, still referenced by some libs
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
+
+class NoopObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return [];
+  }
+}
+
+if (!window.IntersectionObserver) {
+  (
+    window as unknown as { IntersectionObserver: unknown }
+  ).IntersectionObserver = NoopObserver;
+}
+
+if (!window.ResizeObserver) {
+  (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
+    NoopObserver;
+}
+
+// scrollTo is frequently called by RTL renders + router transitions.
+if (!window.scrollTo) {
+  window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
+}
+
+// jsdom lacks scrollIntoView
+Element.prototype.scrollIntoView = vi.fn();
+
+// EventSource — jsdom does not provide it, and NotificationCenter uses it for
+// server-sent events. Ship an inert stub so construction never throws and no
+// network connection is attempted. MSW does not fully handle SSE responses;
+// this class is the real defense, not the matching handler.
+class StubEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  readonly CONNECTING = 0;
+  readonly OPEN = 1;
+  readonly CLOSED = 2;
+  readyState = 0;
+  url: string;
+  withCredentials = false;
+  onopen: ((this: EventSource, ev: Event) => unknown) | null = null;
+  onmessage: ((this: EventSource, ev: MessageEvent) => unknown) | null = null;
+  onerror: ((this: EventSource, ev: Event) => unknown) | null = null;
+  constructor(url: string | URL) {
+    this.url = url.toString();
+  }
+  addEventListener() {}
+  removeEventListener() {}
+  dispatchEvent() {
+    return true;
+  }
+  close() {
+    this.readyState = 2;
+  }
+}
+vi.stubGlobal("EventSource", StubEventSource);
+
+// ---------------------------------------------------------------------------
+// Heavy browser API stubs — push notifications, service workers, media
+// ---------------------------------------------------------------------------
+//
+// Pages like PushNotificationSettings touch `navigator.serviceWorker` and
+// `Notification`. Tests should never actually perform these calls, so we
+// provide inert stubs that resolve to "unsupported" or empty state.
+
+if (typeof navigator !== "undefined" && !("serviceWorker" in navigator)) {
+  Object.defineProperty(navigator, "serviceWorker", {
+    configurable: true,
+    value: {
+      register: vi.fn().mockResolvedValue(undefined),
+      ready: Promise.resolve({
+        pushManager: {
+          getSubscription: vi.fn().mockResolvedValue(null),
+          subscribe: vi.fn().mockResolvedValue(null),
+        },
+        unregister: vi.fn().mockResolvedValue(true),
+      }),
+      getRegistration: vi.fn().mockResolvedValue(undefined),
+      getRegistrations: vi.fn().mockResolvedValue([]),
+    },
+  });
+}
+
+if (typeof window !== "undefined" && !("Notification" in window)) {
+  class StubNotification {
+    // Defined below via defineProperty so tests can override it without
+    // digging into class internals; see `setNotificationPermission` helper.
+    static requestPermission = vi
+      .fn()
+      .mockResolvedValue("default" as NotificationPermission);
+  }
+  Object.defineProperty(StubNotification, "permission", {
+    configurable: true,
+    writable: true,
+    value: "default" as NotificationPermission,
+  });
+  (window as unknown as { Notification: unknown }).Notification =
+    StubNotification;
+}
+
+/**
+ * Overrides `Notification.permission` for a test. Call inside a test body
+ * (not at module top-level) when simulating "granted" / "denied" flows.
+ */
+export function setNotificationPermission(value: NotificationPermission): void {
+  const N = (window as unknown as { Notification?: { permission?: unknown } })
+    .Notification;
+  if (N) {
+    Object.defineProperty(N, "permission", {
+      configurable: true,
+      writable: true,
+      value,
+    });
+  }
+}
+
+// Stub URL.createObjectURL + revokeObjectURL — pages that export files use
+// them and jsdom 29 still lacks a default implementation in some setups.
+if (typeof URL.createObjectURL !== "function") {
+  URL.createObjectURL = vi.fn(() => "blob:stub");
+}
+if (typeof URL.revokeObjectURL !== "function") {
+  URL.revokeObjectURL = vi.fn();
+}

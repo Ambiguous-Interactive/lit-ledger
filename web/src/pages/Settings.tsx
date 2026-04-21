@@ -1,13 +1,14 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Settings as SettingsIcon, Palette, ChevronDown, ChevronUp, Save, Check, Database, Download, ShieldCheck, Trash2, Plus, Loader2, AlertCircle, BookOpen, RefreshCw, History } from 'lucide-react'
+import { Settings as SettingsIcon, Palette, ChevronDown, ChevronUp, Save, Check, Database, Download, ShieldCheck, Trash2, Plus, Loader2, AlertCircle, BookOpen, RefreshCw, History, FolderOpen, Power } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
-import { getConfig, setConfig, getBackups, createBackup, deleteBackup, verifyBackup, downloadBackupUrl, getCalibreLibraries, createCalibreLibrary, deleteCalibreLibrary, triggerCalibreSync, getCalibreSyncHistory } from '@/lib/api'
+import { PathInputWithBrowser } from '@/components/filesystem'
+import { getConfig, setConfig, deleteConfig, getBackups, createBackup, deleteBackup, verifyBackup, downloadBackupUrl, getCalibreLibraries, createCalibreLibrary, deleteCalibreLibrary, triggerCalibreSync, getCalibreSyncHistory } from '@/lib/api'
 import { builtInThemes, applyTheme, getDefaultTheme, parseTheme } from '@/lib/themes'
 import { formatDate } from '@/lib/format'
 import type { ThemeDefinition, ThemeColors, BackupRecord, CalibreLibrary, CalibreSyncLog } from '@/lib/types'
@@ -211,6 +212,82 @@ function Settings() {
   const [syncingLibraryId, setSyncingLibraryId] = useState<number | null>(null)
   const [syncRunToken, setSyncRunToken] = useState(0)
 
+  // Calibre enable toggle
+  const calibreEnabledQuery = useQuery({
+    queryKey: ['config', 'calibre_enabled'],
+    queryFn: () => getConfig('calibre_enabled'),
+    retry: false,
+  })
+  const calibreEnabled = calibreEnabledQuery.data?.data?.value === 'true'
+
+  const calibreEnabledMutation = useMutation({
+    mutationFn: (next: boolean) =>
+      setConfig('calibre_enabled', next ? 'true' : 'false'),
+    onSuccess: () => {
+      setCalibreToggleError(null)
+      queryClient.invalidateQueries({ queryKey: ['config', 'calibre_enabled'] })
+    },
+    onError: (err: Error) => {
+      setCalibreToggleError(err.message)
+    },
+  })
+
+  // Data directory state
+  const dataDirActiveQuery = useQuery({
+    queryKey: ['config', 'data_directory'],
+    queryFn: () => getConfig('data_directory'),
+    retry: false,
+  })
+  const dataDirOverrideQuery = useQuery({
+    queryKey: ['config', 'data_directory_override'],
+    queryFn: () => getConfig('data_directory_override'),
+    retry: false,
+  })
+
+  const activeDataDir = dataDirActiveQuery.data?.data?.value ?? ''
+  const persistedOverride = dataDirOverrideQuery.data?.data?.value ?? ''
+
+  const [dataDirDraft, setDataDirDraft] = useState<string | null>(null)
+  const dataDirValue = dataDirDraft ?? persistedOverride
+  const [dataDirSavedAt, setDataDirSavedAt] = useState<number | null>(null)
+  const [dataDirClearedAt, setDataDirClearedAt] = useState<number | null>(null)
+  const [dataDirError, setDataDirError] = useState<string | null>(null)
+
+  const dataDirSaveMutation = useMutation({
+    mutationFn: (next: string) => setConfig('data_directory_override', next),
+    onSuccess: () => {
+      setDataDirSavedAt(Date.now())
+      setDataDirClearedAt(null)
+      setDataDirError(null)
+      queryClient.invalidateQueries({
+        queryKey: ['config', 'data_directory_override'],
+      })
+    },
+    onError: (err: Error) => {
+      setDataDirError(err.message)
+      setDataDirSavedAt(null)
+    },
+  })
+
+  const dataDirClearMutation = useMutation({
+    mutationFn: () => deleteConfig('data_directory_override'),
+    onSuccess: () => {
+      setDataDirDraft('')
+      setDataDirSavedAt(Date.now())
+      setDataDirClearedAt(Date.now())
+      setDataDirError(null)
+      queryClient.invalidateQueries({
+        queryKey: ['config', 'data_directory_override'],
+      })
+    },
+    onError: (err: Error) => {
+      setDataDirError(err.message)
+    },
+  })
+
+  // Calibre enable error state
+  const [calibreToggleError, setCalibreToggleError] = useState<string | null>(null)
+
   // Calibre queries
   const calibreLibrariesQuery = useQuery({
     queryKey: ['calibre-libraries'],
@@ -402,6 +479,8 @@ function Settings() {
                       onChange={(e) => handleColorChange(key, e.target.value)}
                       className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                     />
+                    {/* Visual swatch proxy for the hidden <input type="color">; not a button. */}
+                    {/* eslint-disable-next-line lit-ledger/no-ad-hoc-button */}
                     <div
                       className="h-9 w-9 rounded-md border border-border cursor-pointer"
                       style={{ backgroundColor: customColors[key] }}
@@ -604,6 +683,114 @@ function Settings() {
         </CardContent>
       </Card>
 
+      {/* Data Directory */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <FolderOpen className="h-5 w-5" />
+            Data Directory
+          </CardTitle>
+          <CardDescription className="mt-1.5">
+            Override the directory where Lit Ledger stores its data. Changes
+            take effect on next restart.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-1">
+            <span className="text-sm font-medium text-foreground">
+              Current (active)
+            </span>
+            {dataDirActiveQuery.isLoading ? (
+              <p className="text-sm text-muted-foreground">Loading...</p>
+            ) : (
+              <code
+                data-testid="data-dir-current"
+                className="block break-all rounded bg-muted px-2 py-1 text-xs font-mono text-foreground"
+              >
+                {activeDataDir || '(not set)'}
+              </code>
+            )}
+          </div>
+          <div className="space-y-2">
+            <label
+              htmlFor="data-directory-override"
+              className="text-sm font-medium text-foreground"
+            >
+              Override
+            </label>
+            <PathInputWithBrowser
+              id="data-directory-override"
+              value={dataDirValue}
+              onChange={setDataDirDraft}
+              purposeHint="writable_dir"
+              placeholder="/data"
+              browseTitle="Choose data directory"
+              aria-describedby={
+                dataDirError ? 'data-directory-override-error' : undefined
+              }
+            />
+          </div>
+
+          {dataDirError && (
+            <div
+              id="data-directory-override-error"
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{dataDirError}</span>
+            </div>
+          )}
+
+          {dataDirSavedAt !== null && (
+            <div
+              data-testid="data-dir-restart-banner"
+              role="status"
+              className="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {dataDirClearedAt !== null
+                  ? 'Override cleared. On next restart, the env-var DATA_DIR will apply.'
+                  : 'Saved. The change takes effect on next restart. Your data will not be moved automatically — ensure the new directory is ready.'}
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            <Button
+              onClick={() => dataDirSaveMutation.mutate(dataDirValue)}
+              disabled={
+                dataDirSaveMutation.isPending ||
+                dataDirValue === persistedOverride
+              }
+            >
+              {dataDirSaveMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              {dataDirSaveMutation.isPending ? 'Saving...' : 'Save'}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => dataDirClearMutation.mutate()}
+              disabled={
+                dataDirClearMutation.isPending ||
+                (!persistedOverride && !dataDirDraft)
+              }
+            >
+              {dataDirClearMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
+              )}
+              Clear
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Calibre Integration */}
       <Card>
         <CardHeader>
@@ -617,13 +804,88 @@ function Settings() {
                 Connect and sync your Calibre libraries.
               </CardDescription>
             </div>
-            <Button onClick={() => setShowAddLibrary(true)}>
-              <Plus className="h-4 w-4" />
-              Add Library
-            </Button>
+            {calibreEnabled && (
+              <Button onClick={() => setShowAddLibrary(true)}>
+                <Plus className="h-4 w-4" />
+                Add Library
+              </Button>
+            )}
           </div>
         </CardHeader>
         <CardContent>
+          <div className="mb-4 flex items-center gap-3">
+            <input
+              id="calibre-enabled-toggle"
+              type="checkbox"
+              checked={calibreEnabled}
+              onChange={(e) => calibreEnabledMutation.mutate(e.target.checked)}
+              disabled={
+                calibreEnabledQuery.isLoading || calibreEnabledMutation.isPending
+              }
+              aria-describedby={
+                calibreToggleError ? 'calibre-enabled-error' : undefined
+              }
+              className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
+            />
+            <label
+              htmlFor="calibre-enabled-toggle"
+              className="text-sm font-medium text-foreground"
+            >
+              Enable Calibre integration
+            </label>
+          </div>
+          {calibreToggleError && (
+            <div
+              id="calibre-enabled-error"
+              role="alert"
+              className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
+            >
+              <AlertCircle className="h-4 w-4 flex-shrink-0" />
+              {calibreToggleError}
+            </div>
+          )}
+          {!calibreEnabled ? (
+            <div className="flex flex-col items-start gap-3 rounded-md border border-border bg-muted/40 p-4">
+              <p className="text-sm text-muted-foreground">
+                Calibre integration is currently disabled. Enable it to connect
+                and sync Calibre libraries.
+              </p>
+              {calibreLibrariesQuery.isLoading ? (
+                <p
+                  data-testid="calibre-hidden-libraries-loading"
+                  className="text-xs text-muted-foreground"
+                >
+                  Checking existing libraries...
+                </p>
+              ) : calibreLibraries.length > 0 ? (
+                <p
+                  data-testid="calibre-hidden-libraries-message"
+                  className="text-xs text-muted-foreground"
+                >
+                  {calibreLibraries.length}{' '}
+                  {calibreLibraries.length === 1 ? 'library' : 'libraries'}{' '}
+                  {calibreLibraries.length === 1 ? 'is' : 'are'} configured but
+                  hidden while integration is disabled.
+                </p>
+              ) : (
+                <p
+                  data-testid="calibre-hidden-libraries-empty"
+                  className="text-xs text-muted-foreground"
+                >
+                  No Calibre libraries configured yet.
+                </p>
+              )}
+              <Button
+                variant="secondary"
+                onClick={() => calibreEnabledMutation.mutate(true)}
+                disabled={calibreEnabledMutation.isPending}
+              >
+                <Power className="h-4 w-4" />
+                Enable
+              </Button>
+            </div>
+          ) : (
+            <>
           {createLibraryMutation.isError && (
             <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
               <AlertCircle className="h-4 w-4 flex-shrink-0" />
@@ -779,6 +1041,8 @@ function Settings() {
               )}
             </div>
           )}
+            </>
+          )}
         </CardContent>
       </Card>
 
@@ -807,12 +1071,12 @@ function Settings() {
               <label htmlFor="calibre-lib-path" className="text-sm font-medium text-foreground">
                 Library Path
               </label>
-              <Input
+              <PathInputWithBrowser
                 id="calibre-lib-path"
-                placeholder="/path/to/calibre/library"
                 value={newLibraryPath}
-                onChange={(e) => setNewLibraryPath(e.target.value)}
-                className="font-mono"
+                onChange={setNewLibraryPath}
+                purposeHint="calibre_library"
+                browseTitle="Choose Calibre library"
               />
             </div>
           </div>

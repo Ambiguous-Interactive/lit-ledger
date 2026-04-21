@@ -2,13 +2,18 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/wallstop/lit-ledger/internal/backup"
+	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/llm"
@@ -16,11 +21,24 @@ import (
 	webpushpkg "github.com/wallstop/lit-ledger/internal/notifications"
 	"github.com/wallstop/lit-ledger/internal/recommendations"
 	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/wallstop/lit-ledger/internal/sources/connector"
+	connectorprod "github.com/wallstop/lit-ledger/internal/sources/connector/production"
+	sourceslt "github.com/wallstop/lit-ledger/internal/sources/librarything"
+	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
 )
 
 // RegisterRoutes creates all repositories, services, and handlers, then
 // registers every API route on the given Echo instance.
-func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
+//
+// scheduler is the process-scoped Calibre scheduler whose lifecycle lives in
+// cmd/server/main.go; it is threaded through here so the per-library
+// schedule CRUD endpoints can upsert/delete rows and have the live gocron
+// runner pick the change up without a restart. A nil scheduler is tolerated
+// (the handler is simply not registered) so non-production callers --
+// tests that only need the non-calibre endpoints, or tooling that boots a
+// minimal Echo instance -- do not have to construct the scheduler just to
+// get a working router.
+func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler *services.SchedulerService) *services.SourceSchedulerService {
 	// Repositories
 	bookRepo := db.NewBookRepository(database)
 	authorRepo := db.NewAuthorRepository(database)
@@ -41,6 +59,13 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
 
 	// Handlers
 	books := NewBookHandler(bookSvc)
+	// bookFormatRepo is also used by the Calibre sync service below; we
+	// construct it here so the BookHandler's cover/formats/download
+	// surfaces can see the same repository. The calibre library resolver
+	// returns the first active Calibre library path or ("", false) when
+	// none is configured; the handlers downgrade to 404 in that case.
+	bookFormatRepo := db.NewBookFormatRepository(database)
+	editionsRepo := db.NewEditionsRepository(database)
 	authors := NewAuthorHandler(authorSvc)
 	contacts := NewContactHandler(contactSvc)
 	loans := NewLoanHandler(loanSvc)
@@ -51,11 +76,20 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
 	// Book routes
 	e.GET("/api/books", books.List)
 	e.POST("/api/books", books.Create)
+	e.GET("/api/books/source-counts", books.SourceCounts)
+	e.GET("/api/books/media-type-counts", books.MediaTypeCounts)
 	e.GET("/api/books/:id", books.GetByID)
 	e.PUT("/api/books/:id", books.Update)
 	e.DELETE("/api/books/:id", books.Delete)
 	e.GET("/api/books/:id/relationships", books.GetRelationships)
 	e.PUT("/api/books/:id/relationships", books.SetRelationships)
+	e.GET("/api/books/:id/cover", books.Cover)
+	e.GET("/api/books/:id/formats", books.ListFormats)
+	e.GET("/api/books/:id/formats/:format/download", books.DownloadFormat)
+
+	// Sources registry
+	sourcesHandler := NewSourcesHandler()
+	e.GET("/api/sources", sourcesHandler.List)
 
 	// Author routes
 	e.GET("/api/authors", authors.List)
@@ -148,8 +182,15 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
 
 	// Import/Export routes
 	importHistoryRepo := db.NewImportHistoryRepository(database)
-	importSvc := services.NewImportService(importHistoryRepo, bookRepo, authorRepo, tagRepo, categoryRepo, metadataRepo)
+	importSvc := services.NewImportService(importHistoryRepo, bookRepo, authorRepo, tagRepo, categoryRepo, metadataRepo).WithEditions(editionsRepo)
 	importExport := NewImportExportHandler(importSvc)
+
+	// Source connector registry — populated after calibre & import services are
+	// constructed below so each connector gets its adapter. The generic
+	// source_configs repository backs the non-Calibre configs (migration 017);
+	// Calibre continues to use calibre_libraries via its connector adapter.
+	sourceConfigRepo := db.NewSourceConfigRepository(database)
+	connectorRegistry := connector.NewRegistry()
 
 	e.POST("/api/import/csv", importExport.ImportCSV)
 	e.POST("/api/import/librarything", importExport.ImportLibraryThing)
@@ -163,8 +204,105 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
 
 	// Calibre integration routes
 	calibreRepo := db.NewCalibreRepository(database)
-	calibreSvc := services.NewCalibreSyncService(calibreRepo, bookRepo, authorRepo)
+	calibreHasher := calibre.NewHasher()
+	calibreSvc := services.NewCalibreSyncService(calibreRepo, bookRepo, authorRepo, tagRepo, bookFormatRepo, calibreHasher).WithEditions(editionsRepo)
 	calibreHandler := NewCalibreHandler(calibreSvc)
+
+	// Wire the BookHandler's cover/formats/download endpoints now that
+	// the Calibre repository exists. The resolver picks the first active
+	// Calibre library as the authoritative library root.
+	books.WithEditions(editionsRepo)
+	books.WithFormats(bookFormatRepo, func(ctx context.Context) (string, bool) {
+		libs, err := calibreRepo.ListLibraries(ctx)
+		if err != nil {
+			return "", false
+		}
+		for i := range libs {
+			if libs[i].IsActive && strings.TrimSpace(libs[i].LibraryPath) != "" {
+				return libs[i].LibraryPath, true
+			}
+		}
+		return "", false
+	})
+
+	// Source connectors: register the Calibre adapter + LibraryThing import
+	// adapter with the shared registry so /api/source-connectors and
+	// /api/source-configs/* can dispatch generically. Calibre continues to
+	// expose its rich per-library endpoints below; the connector is a
+	// thin overlay that lets the frontend list Calibre as a "Source".
+	//
+	// H5: The Calibre connector is wired with the filesystem service so
+	// Test refuses library_path values outside the FS_BROWSE_ROOTS
+	// allowlist. fsSvc is constructed below (it needs cfg.DataDir /
+	// cfg.FSBrowseRoots that are only resolved at this point); build it
+	// here and reuse the same pointer for the filesystem-browser handler
+	// registration further down.
+	calibreHint := func(path string) error {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("not a directory")
+		}
+		metaInfo, err := os.Lstat(filepath.Join(path, "metadata.db"))
+		if err != nil {
+			return err
+		}
+		if metaInfo.Mode()&os.ModeSymlink != 0 {
+			return errors.New("metadata.db is a symlink")
+		}
+		if !metaInfo.Mode().IsRegular() {
+			return errors.New("metadata.db is not a regular file")
+		}
+		return nil
+	}
+	fsSvc := services.NewFilesystemService(cfg.FSBrowseRoots, cfg.DataDir, calibreHint)
+	// Production connectors are enumerated in one place (internal/sources/
+	// connector/production) so router.go and the cross-connector contract
+	// test consume the same list. Adding a new connector there auto-wires
+	// it both into the HTTP surface and the guardrail test.
+	// LibraryThing REST/RSS client factory. A production API key is NOT
+	// stored in config — it lives per-source-config on each row — so we
+	// build a fresh client per Test / Sync call with the apiKey from
+	// cfg.Settings. The base URLs are shared across every client so
+	// integration tests can redirect traffic to an httptest.Server via
+	// LIBRARYTHING_REST_BASE / LIBRARYTHING_RSS_BASE.
+	ltBaseOpts := []ltapi.ClientOption{}
+	if cfg.LibraryThingRestBase != "" {
+		ltBaseOpts = append(ltBaseOpts, ltapi.WithRestBase(cfg.LibraryThingRestBase))
+	}
+	if cfg.LibraryThingRssBase != "" {
+		ltBaseOpts = append(ltBaseOpts, ltapi.WithRssBase(cfg.LibraryThingRssBase))
+	}
+	prodConnectors := connectorprod.Connectors(connectorprod.Deps{
+		CalibreSync:          calibreSvc,
+		CalibrePathValidator: fsSvc,
+		LibraryThingImport:   importSvc,
+		LibraryThingAPIClient: func(settings *sourceslt.LibraryThingSettings) sourceslt.APIClient {
+			if settings == nil {
+				return ltapi.NewClient("", ltBaseOpts...)
+			}
+			return ltapi.NewClient(settings.APIKey, ltBaseOpts...)
+		},
+	})
+	for _, conn := range prodConnectors {
+		if err := connectorRegistry.Register(conn); err != nil {
+			e.Logger.Errorf("registering %q connector: %v", conn.SourceID(), err)
+		}
+	}
+	sourcesV2Handler := NewSourcesHandlerV2(connectorRegistry, sourceConfigRepo)
+	e.GET("/api/source-connectors", sourcesV2Handler.ListConnectors)
+	e.GET("/api/source-configs", sourcesV2Handler.ListConfigs)
+	e.POST("/api/source-configs", sourcesV2Handler.CreateConfig)
+	e.GET("/api/source-configs/:id", sourcesV2Handler.GetConfig)
+	e.PUT("/api/source-configs/:id", sourcesV2Handler.UpdateConfig)
+	e.DELETE("/api/source-configs/:id", sourcesV2Handler.DeleteConfig)
+	e.POST("/api/source-configs/:id/test", sourcesV2Handler.TestConfig)
+	e.POST("/api/source-configs/:id/sync", sourcesV2Handler.SyncConfig)
+	e.POST("/api/source-configs/:id/import", sourcesV2Handler.ImportConfig)
+	e.PUT("/api/source-configs/:id/schedule", sourcesV2Handler.SetSchedule)
+	e.DELETE("/api/source-configs/:id/schedule", sourcesV2Handler.ClearSchedule)
 
 	e.GET("/api/calibre/libraries", calibreHandler.ListLibraries)
 	e.POST("/api/calibre/libraries", calibreHandler.CreateLibrary)
@@ -174,17 +312,51 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
 	e.POST("/api/calibre/libraries/:id/sync", calibreHandler.TriggerSync)
 	e.GET("/api/calibre/libraries/:id/sync/history", calibreHandler.GetSyncHistory)
 
-	// LLM Recommendation routes
+	// Calibre overlap (read-only) and schedule (CRUD) endpoints. Construction
+	// mirrors the calibreHandler wiring above so all Calibre routes share the
+	// same repository. The overlap handler is always registered; the schedule
+	// handler is registered only when a scheduler was threaded in (see the
+	// RegisterRoutes doc comment for why it may be nil).
+	overlapSvc := services.NewOverlapService(calibreRepo)
+	overlapHandler := NewCalibreOverlapHandler(overlapSvc)
+
+	e.GET("/api/calibre/overlap", overlapHandler.ListOverlap)
+	e.GET("/api/calibre/books/:bookId/presence", overlapHandler.GetBookPresence)
+	e.GET("/api/calibre/books/:bookId/versions", overlapHandler.GetBookVersions)
+
+	if scheduler != nil {
+		scheduleHandler := NewCalibreScheduleHandler(scheduler, calibreRepo)
+		e.GET("/api/calibre/libraries/:libraryId/schedules", scheduleHandler.ListSchedules)
+		e.POST("/api/calibre/libraries/:libraryId/schedules", scheduleHandler.CreateSchedule)
+		e.PUT("/api/calibre/libraries/:libraryId/schedules/:kind", scheduleHandler.UpdateSchedule)
+		e.DELETE("/api/calibre/libraries/:libraryId/schedules/:id", scheduleHandler.DeleteSchedule)
+	}
+
+	// Recommendation engine (shared across the /api/recommendations/*
+	// and /api/books/:id/discover surfaces). The Provider registry and
+	// the legacy Source-keyed pipeline both live on this one Engine so a
+	// provider registered anywhere shows up everywhere; RecommendationService
+	// registers the built-in LLMProvider during its constructor.
 	embRepo := db.NewEmbeddingRepository(database)
 	recRepo := db.NewRecommendationRepository(database)
+	recCacheRepo := db.NewRecommendationCacheRepository(database)
 	llmClient := llm.NewClient(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaEmbedModel)
-	recSvc := services.NewRecommendationService(recRepo, embRepo, bookRepo, authorRepo, tagRepo, llmClient)
+	var tasteDiveAPIKey string
+	if cfg, err := configRepo.Get(context.Background(), "tastedive_api_key"); err == nil {
+		tasteDiveAPIKey = cfg.Value
+	}
+	tasteDiveClient := recommendations.NewTasteDiveClient(tasteDiveAPIKey)
+	recEngine := recommendations.NewEngine(tasteDiveClient, recCacheRepo, bookRepo, authorRepo)
+
+	recSvc := services.NewRecommendationService(recEngine, recRepo, embRepo, bookRepo, authorRepo, tagRepo, llmClient)
 	recHandler := NewRecommendationHandler(recSvc)
+	engineHandler := NewRecommendationEngineHandler(recEngine)
 
 	e.GET("/api/llm/status", recHandler.Status)
 	e.GET("/api/llm/stats", recHandler.EmbeddingStats)
 	e.POST("/api/llm/embed-all", recHandler.EmbedAllBooks)
 	e.GET("/api/recommendations", recHandler.ListRecent)
+	e.GET("/api/recommendations/providers", recHandler.ListProviders)
 	e.GET("/api/books/:id/recommendations", recHandler.GetRecommendations)
 	e.POST("/api/books/:id/recommendations", recHandler.GenerateRecommendations)
 	e.POST("/api/books/:id/similar", recHandler.FindSimilar)
@@ -192,36 +364,50 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
 	e.POST("/api/books/:id/enhance-llm", recHandler.EnhanceBook)
 	e.POST("/api/recommendations/:id/dismiss", recHandler.DismissRecommendation)
 
-	// External recommendation engine routes
-	recCacheRepo := db.NewRecommendationCacheRepository(database)
-	var tasteDiveAPIKey string
-	if cfg, err := configRepo.Get(context.Background(), "tastedive_api_key"); err == nil {
-		tasteDiveAPIKey = cfg.Value
-	}
-	tasteDiveClient := recommendations.NewTasteDiveClient(tasteDiveAPIKey)
-	recEngine := recommendations.NewEngine(tasteDiveClient, recCacheRepo, bookRepo, authorRepo)
-	engineHandler := NewRecommendationEngineHandler(recEngine)
-
 	e.GET("/api/books/:id/discover", engineHandler.Recommend)
 	e.GET("/api/books/:id/discover/cached", engineHandler.GetCachedRecommendations)
 	e.GET("/api/discover/awards", engineHandler.DiscoverAwards)
 	e.GET("/api/discover/awards/lists", engineHandler.ListAwards)
 
-	// Mega Library Backup routes
+	// Calibre Library Backup routes
+	//
+	// The user-facing "Mega Library Backup" feature is really a Calibre
+	// library directory backup; Stage 2 of the media-source rework renames
+	// the external surface to `/api/backup/calibre/*`. The legacy
+	// `/api/mega-backup/*` prefix continues to serve the same handlers for
+	// one release with a `Deprecation: true` response header emitted by
+	// `deprecatedPrefixHeader` so API clients can see the rename in the
+	// wire response without breaking.
 	megaBackupRepo := db.NewMegaBackupRepository(database)
 	megaBackupEngine := backup.NewMegaLibraryEngine()
 	megaBackupSvc := services.NewMegaBackupService(megaBackupRepo, megaBackupEngine, configRepo)
 	megaBackupHandler := NewMegaBackupHandler(megaBackupSvc)
 
-	e.POST("/api/mega-backup/run", megaBackupHandler.RunBackup)
-	e.GET("/api/mega-backup/status", megaBackupHandler.GetStatus)
-	e.GET("/api/mega-backup/history", megaBackupHandler.ListHistory)
-	e.GET("/api/mega-backup/history/:id", megaBackupHandler.GetHistory)
-	e.DELETE("/api/mega-backup/history/:id", megaBackupHandler.DeleteHistory)
-	e.POST("/api/mega-backup/verify/:id", megaBackupHandler.Verify)
-	e.POST("/api/mega-backup/restore", megaBackupHandler.Restore)
-	e.GET("/api/mega-backup/config", megaBackupHandler.GetConfig)
-	e.PUT("/api/mega-backup/config", megaBackupHandler.SaveConfig)
+	calibreBackupRoutes := []struct {
+		method string
+		path   string
+		h      echo.HandlerFunc
+	}{
+		{http.MethodPost, "/run", megaBackupHandler.RunBackup},
+		{http.MethodGet, "/status", megaBackupHandler.GetStatus},
+		{http.MethodGet, "/history", megaBackupHandler.ListHistory},
+		{http.MethodGet, "/history/:id", megaBackupHandler.GetHistory},
+		{http.MethodDelete, "/history/:id", megaBackupHandler.DeleteHistory},
+		{http.MethodPost, "/verify/:id", megaBackupHandler.Verify},
+		{http.MethodPost, "/restore", megaBackupHandler.Restore},
+		{http.MethodGet, "/config", megaBackupHandler.GetConfig},
+		{http.MethodPut, "/config", megaBackupHandler.SaveConfig},
+	}
+
+	// Canonical prefix.
+	for _, r := range calibreBackupRoutes {
+		e.Add(r.method, "/api/backup/calibre"+r.path, r.h)
+	}
+	// Legacy alias with Deprecation advertisement on every response.
+	deprecated := deprecatedPrefixHeader("/api/backup/calibre")
+	for _, r := range calibreBackupRoutes {
+		e.Add(r.method, "/api/mega-backup"+r.path, r.h, deprecated)
+	}
 
 	// Ebook sync routes
 	syncRepo := db.NewSyncRepository(database)
@@ -278,6 +464,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
 			e.Logger.Warn("ENABLE_UNSAFE_ADMIN_ENDPOINTS is true without ADMIN_TOKEN; tokenless unsafe admin access is loopback-only and ignores forwarded headers regardless of proxy trust settings")
 		}
 		e.POST("/api/push/test", push.TestPush, unsafeAdmin, unsafeAdminRateLimit)
+		admin := NewAdminHandler(bookSvc)
+		e.POST("/api/admin/reattribute-source", admin.ReattributeSource, unsafeAdmin, unsafeAdminRateLimit)
 	} else {
 		e.Logger.Warn("unsafe admin endpoints are disabled; set ENABLE_UNSAFE_ADMIN_ENDPOINTS=true to expose push test endpoints")
 	}
@@ -347,6 +535,56 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config) {
 	e.GET("/api/contacts/:id/personal-recommendations", userContent.ListContactRecommendations)
 	e.DELETE("/api/personal-recommendations/:id", userContent.DeletePersonalRecommendation)
 
+	// Filesystem browser routes (rate-limited, no admin token required).
+	// fsSvc was constructed earlier (above the connector registry) so the
+	// Calibre SourceConnector can share the same allowlist helper. The
+	// calibreHint closure inlines the metadata.db signature check there;
+	// see that construction site for the security rationale.
+	fsHandler := NewFilesystemHandler(fsSvc)
+	fsRateLimit := middleware.RateLimiterWithConfig(middleware.RateLimiterConfig{
+		Store: middleware.NewRateLimiterMemoryStoreWithConfig(middleware.RateLimiterMemoryStoreConfig{
+			Rate:      10,
+			Burst:     20,
+			ExpiresIn: time.Minute,
+		}),
+		IdentifierExtractor: func(c echo.Context) (string, error) {
+			return requestRateLimitIdentifier(c.Request(), cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs), nil
+		},
+		DenyHandler: func(c echo.Context, identifier string, err error) error {
+			c.Logger().Warnf("rate limited filesystem browser request: identifier=%q", identifier)
+			return c.JSON(http.StatusTooManyRequests, ErrorResponse{
+				Error: ErrorDetail{
+					Code:    http.StatusTooManyRequests,
+					Message: "too many requests",
+				},
+			})
+		},
+	})
+
+	e.GET("/api/fs/roots", fsHandler.ListRoots, fsRateLimit)
+	e.GET("/api/fs/browse", fsHandler.Browse, fsRateLimit)
+	e.GET("/api/fs/stat", fsHandler.Stat, fsRateLimit)
+	e.POST("/api/fs/mkdir", fsHandler.Mkdir, fsRateLimit)
+
 	// Auto-start active folder_watch watchers
 	syncHandler.AutoStartWatchers()
+
+	// Construct the source-config scheduler now that the registry is fully
+	// populated. Returning it lets cmd/server/main.go own the lifecycle
+	// (Start / Stop) alongside the Calibre scheduler. A construction
+	// failure is logged and nil is returned; source-config scheduling will
+	// simply be absent in that degraded mode.
+	//
+	// Two-step handler wiring: sourcesV2Handler was constructed above
+	// without a reloader (so the router's ordering constraints -- the
+	// handler must exist before we register routes -- stay simple). Now
+	// that the scheduler exists, inject it so SetSchedule / ClearSchedule
+	// can push mutations into the live runner without a restart.
+	sourceSched, err := services.NewSourceSchedulerService(sourceConfigRepo, connectorRegistry, slog.Default())
+	if err != nil {
+		e.Logger.Errorf("constructing source scheduler: %v", err)
+		return nil
+	}
+	sourcesV2Handler.SetReloader(sourceSched)
+	return sourceSched
 }

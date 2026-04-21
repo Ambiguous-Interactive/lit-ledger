@@ -40,6 +40,9 @@ jobs:
           cache: "npm"
           cache-dependency-path: web/package-lock.json
 
+      - name: Enforce changelog release policy
+        run: bash scripts/check-changelog.sh --release-tag "${{ github.ref_name }}"
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
         with:

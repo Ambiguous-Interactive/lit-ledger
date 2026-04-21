@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
+	glog "github.com/labstack/gommon/log"
+	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 type valueSQLiteErr string
@@ -221,5 +224,85 @@ func TestHandleErrorMapsSQLiteConstraintCodes(t *testing.T) {
 				t.Fatalf("error message = %q, want %q", response.Error.Message, tc.wantMessage)
 			}
 		})
+	}
+}
+
+// TestHandleErrorValidationDetailLoggedButNotReturned pins the security
+// contract: when a *services.ValidationError carries a Detail payload,
+// handleError must (a) log it at Info level for operators and (b) leave it
+// out of the JSON response body. Info (not Warn) because unauthenticated
+// endpoints like /api/config let any prober drive the validation branch;
+// Warn-level pager routing would amplify caller-caused noise into an
+// on-call signal. The canonical use case is validation of unauthenticated
+// config mutations where Detail holds the raw attempted filesystem path
+// and Message holds a sanitized, client-safe reason.
+func TestHandleErrorValidationDetailLoggedButNotReturned(t *testing.T) {
+	t.Parallel()
+
+	e := echo.New()
+	var buf bytes.Buffer
+	e.Logger.SetOutput(&buf)
+	e.Logger.SetLevel(glog.DEBUG)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	verr := &services.ValidationError{
+		Field:   "x",
+		Message: "m",
+		Detail:  "secret-detail-payload-do-not-return",
+	}
+	if err := handleError(c, verr); err != nil {
+		t.Fatalf("handleError returned unexpected error: %v", err)
+	}
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+
+	// Response body must contain the sanitized "Field: Message" form and
+	// must NOT contain any substring of Detail.
+	body := rec.Body.String()
+	if !strings.Contains(body, "x: m") {
+		t.Fatalf("response body = %q, want to contain %q", body, "x: m")
+	}
+	if strings.Contains(body, "secret-detail-payload-do-not-return") {
+		t.Fatalf("response body leaks Detail: %q", body)
+	}
+
+	// Logger buffer must capture the Detail for operator visibility.
+	logs := buf.String()
+	if !strings.Contains(logs, "secret-detail-payload-do-not-return") {
+		t.Fatalf("logger buffer missing Detail substring; got %q", logs)
+	}
+	if !strings.Contains(strings.ToUpper(logs), "INFO") {
+		t.Fatalf("expected INFO-level validation diagnostic, got %q", logs)
+	}
+}
+
+// TestHandleErrorValidationEmptyDetailDoesNotLog pins the absence-of-Detail
+// branch: validators that author client-safe Message text without any
+// operator-only Detail should NOT emit a spurious validation log line.
+func TestHandleErrorValidationEmptyDetailDoesNotLog(t *testing.T) {
+	t.Parallel()
+
+	e := echo.New()
+	var buf bytes.Buffer
+	e.Logger.SetOutput(&buf)
+	e.Logger.SetLevel(glog.DEBUG)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	verr := &services.ValidationError{Field: "field", Message: "bad value"}
+	if err := handleError(c, verr); err != nil {
+		t.Fatalf("handleError returned unexpected error: %v", err)
+	}
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+	if strings.Contains(buf.String(), "validation failed") {
+		t.Fatalf("logger should be silent when Detail is empty; got %q", buf.String())
 	}
 }

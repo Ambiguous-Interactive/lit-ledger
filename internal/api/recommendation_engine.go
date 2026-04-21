@@ -107,6 +107,9 @@ func (h *RecommendationEngineHandler) GetCachedRecommendations(c echo.Context) e
 
 // ListAwards returns all available award lists.
 func (h *RecommendationEngineHandler) ListAwards(c echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 	lists := recommendations.AllAwardLists()
 
 	type awardSummary struct {
@@ -123,14 +126,8 @@ func (h *RecommendationEngineHandler) ListAwards(c echo.Context) error {
 		})
 	}
 
-	meta := ListMetadata{
-		Total:  len(summaries),
-		Limit:  len(summaries),
-		Offset: 0,
-	}
-
 	return c.JSON(http.StatusOK, ListResponse[awardSummary]{
 		Data: summaries,
-		Meta: meta,
+		Meta: unpagedListMetadata(len(summaries)),
 	})
 }

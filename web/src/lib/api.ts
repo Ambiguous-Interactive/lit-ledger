@@ -3,6 +3,7 @@ import type {
   ItemResponse,
   AppConfig,
   Book,
+  BookDetail,
   Author,
   Contact,
   Loan,
@@ -23,6 +24,13 @@ import type {
   CalibreSyncLog,
   CreateCalibreLibraryRequest,
   UpdateCalibreLibraryRequest,
+  CalibreOverlapRow,
+  BookPresenceTimeline,
+  BookVersion,
+  CalibreSchedule,
+  CreateCalibreScheduleRequest,
+  UpdateCalibreScheduleRequest,
+  ScheduleKind,
   ImportHistory,
   Recommendation,
   LLMStatus,
@@ -50,7 +58,20 @@ import type {
   ReadingStatusCounts,
   PushSubscription,
   EngineResult,
+  RecommendationProvider,
+  RecommendationResult,
   AwardSummary,
+  Source,
+  SourceCount,
+  MediaType,
+  MediaTypeCounts,
+  SourceConnectorDescriptor,
+  SourceConfig,
+  SourceConfigSchedule,
+  SourceSyncReport,
+  SourceTestResult,
+  CreateSourceConfigRequest,
+  UpdateSourceConfigRequest,
 } from "./types";
 
 const BASE_URL = "/api";
@@ -115,12 +136,74 @@ export function getBooks(params?: {
   language?: string;
   sort?: string;
   readingStatus?: string;
+  /**
+   * Multi-select source filter. Serialized as repeated `?source=` query
+   * parameters (one per selection) to match the URL-bar form emitted by
+   * `Library.tsx`. The backend accepts both repeated and comma-form, but
+   * keeping a single canonical serialization avoids drift between the
+   * address bar and the network fetch.
+   */
+  sources?: string[];
+  /**
+   * Multi-select media-type filter. Serialized as repeated
+   * `?mediaType=` query parameters; backend accepts both repeated and
+   * comma-form symmetrically with `?source=`.
+   */
+  mediaTypes?: MediaType[];
 }): Promise<ListResponse<Book>> {
-  return fetchApi<ListResponse<Book>>(`/books${buildQueryString(params)}`);
+  if (!params) {
+    return fetchApi<ListResponse<Book>>(`/books`);
+  }
+  const { sources, mediaTypes, ...rest } = params;
+  const qs = buildQueryString(rest);
+  const searchParams = new URLSearchParams();
+  if (sources && sources.length > 0) {
+    for (const source of sources) {
+      searchParams.append("source", source);
+    }
+  }
+  if (mediaTypes && mediaTypes.length > 0) {
+    for (const mt of mediaTypes) {
+      searchParams.append("mediaType", mt);
+    }
+  }
+  const extraQuery = searchParams.toString();
+  const query = [qs.replace(/^\?/, ""), extraQuery].filter(Boolean).join("&");
+  return fetchApi<ListResponse<Book>>(`/books${query ? `?${query}` : ""}`);
 }
 
-export function getBook(id: number): Promise<ItemResponse<Book>> {
-  return fetchApi<ItemResponse<Book>>(`/books/${id}`);
+/**
+ * Per-media-type book counts. Backend always returns zero-baselined
+ * values for all four MediaType values plus a totalBooks grand total.
+ * Drives the Dashboard "By media type" stat strip.
+ */
+export function getMediaTypeCounts(): Promise<MediaTypeCounts> {
+  return fetchApi<MediaTypeCounts>("/books/media-type-counts");
+}
+
+/**
+ * Fetches the registered media-source registry. The response is the
+ * canonical ordered list used to drive badges, filters, and stats.
+ */
+export function getSources(): Promise<ListResponse<Source>> {
+  return fetchApi<ListResponse<Source>>("/sources");
+}
+
+/**
+ * Per-source book counts. Backend always includes every registered
+ * source (zero counts included) plus an `other` bucket when rows carry
+ * drift ids.
+ */
+export function getBookSourceCounts(): Promise<
+  ListResponse<SourceCount> & { totalBooks: number; sum: number }
+> {
+  return fetchApi<
+    ListResponse<SourceCount> & { totalBooks: number; sum: number }
+  >("/books/source-counts");
+}
+
+export function getBook(id: number): Promise<ItemResponse<BookDetail>> {
+  return fetchApi<ItemResponse<BookDetail>>(`/books/${id}`);
 }
 
 export function createBook(
@@ -485,6 +568,82 @@ export function getCalibreSyncHistory(
   );
 }
 
+// Calibre: cross-library overlap + per-book presence/versions (Phase 6).
+
+export async function listCalibreOverlap(): Promise<CalibreOverlapRow[]> {
+  const res =
+    await fetchApi<ListResponse<CalibreOverlapRow>>("/calibre/overlap");
+  return res.data;
+}
+
+export async function getCalibreBookPresence(
+  bookId: number,
+): Promise<BookPresenceTimeline> {
+  const res = await fetchApi<ItemResponse<BookPresenceTimeline>>(
+    `/calibre/books/${bookId}/presence`,
+  );
+  return res.data;
+}
+
+export async function getCalibreBookVersions(
+  bookId: number,
+): Promise<BookVersion[]> {
+  const res = await fetchApi<ListResponse<BookVersion>>(
+    `/calibre/books/${bookId}/versions`,
+  );
+  return res.data;
+}
+
+// Calibre schedules (sync + backup, per library).
+
+export async function listCalibreSchedules(
+  libraryId: number,
+): Promise<CalibreSchedule[]> {
+  const res = await fetchApi<ListResponse<CalibreSchedule>>(
+    `/calibre/libraries/${libraryId}/schedules`,
+  );
+  return res.data;
+}
+
+export async function createCalibreSchedule(
+  libraryId: number,
+  payload: CreateCalibreScheduleRequest,
+): Promise<CalibreSchedule> {
+  const res = await fetchApi<ItemResponse<CalibreSchedule>>(
+    `/calibre/libraries/${libraryId}/schedules`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function updateCalibreSchedule(
+  libraryId: number,
+  kind: ScheduleKind,
+  payload: UpdateCalibreScheduleRequest,
+): Promise<CalibreSchedule> {
+  const res = await fetchApi<ItemResponse<CalibreSchedule>>(
+    `/calibre/libraries/${libraryId}/schedules/${kind}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.data;
+}
+
+export async function deleteCalibreSchedule(
+  libraryId: number,
+  scheduleId: number,
+): Promise<void> {
+  await fetchApi<void>(
+    `/calibre/libraries/${libraryId}/schedules/${scheduleId}`,
+    { method: "DELETE" },
+  );
+}
+
 // Import/Export
 
 export function importCSV(
@@ -644,12 +803,43 @@ export function listAwardLists(): Promise<ItemResponse<AwardSummary[]>> {
   return fetchApi<ItemResponse<AwardSummary[]>>("/discover/awards/lists");
 }
 
+// Recent recommendations are persisted per engine; the `engine` param
+// filters the history list to a single provider. Passing `all` (or
+// omitting the param) returns the cross-engine history.
 export function getRecentRecommendations(params?: {
   limit?: number;
   offset?: number;
+  engine?: string;
 }): Promise<ListResponse<Recommendation>> {
   return fetchApi<ListResponse<Recommendation>>(
     `/recommendations${buildQueryString(params)}`,
+  );
+}
+
+// Recommendation provider registry. Returns one entry per registered
+// engine; the frontend uses the list to render the engine switcher above
+// the recommendations grid.
+export function getRecommendationProviders(): Promise<
+  ListResponse<RecommendationProvider>
+> {
+  return fetchApi<ListResponse<RecommendationProvider>>(
+    "/recommendations/providers",
+  );
+}
+
+// Live per-book recommendations from a specific engine. Passing engine="all"
+// (or omitting the parameter) fans the request out to every provider and
+// returns the merged, score-sorted union.
+export function getBookRecommendationsByEngine(
+  bookId: number,
+  engine: string,
+  params?: { limit?: number },
+): Promise<ListResponse<RecommendationResult>> {
+  return fetchApi<ListResponse<RecommendationResult>>(
+    `/books/${bookId}/recommendations${buildQueryString({
+      engine,
+      ...params,
+    })}`,
   );
 }
 
@@ -724,72 +914,106 @@ export function getSyncEvents(params?: {
   );
 }
 
-// Mega Library Backup
+// Calibre Library Backup
+//
+// The full-library backup feature is Calibre-specific and is served under
+// the `/api/backup/calibre/*` prefix. The older `/api/mega-backup/*` prefix
+// is still honored by the backend (with a Deprecation: true header) for one
+// release; the client ships only the new URLs — do NOT emit dual calls.
 
-export function getMegaBackupStatus(): Promise<ItemResponse<MegaBackupStatus>> {
-  return fetchApi<ItemResponse<MegaBackupStatus>>("/mega-backup/status");
+export function getCalibreBackupStatus(): Promise<
+  ItemResponse<MegaBackupStatus>
+> {
+  return fetchApi<ItemResponse<MegaBackupStatus>>("/backup/calibre/status");
 }
 
-export function getMegaBackupConfig(): Promise<ItemResponse<MegaBackupConfig>> {
-  return fetchApi<ItemResponse<MegaBackupConfig>>("/mega-backup/config");
+export function getCalibreBackupConfig(): Promise<
+  ItemResponse<MegaBackupConfig>
+> {
+  return fetchApi<ItemResponse<MegaBackupConfig>>("/backup/calibre/config");
 }
 
-export function saveMegaBackupConfig(
+export function saveCalibreBackupConfig(
   config: MegaBackupConfig,
 ): Promise<ItemResponse<MegaBackupConfig>> {
-  return fetchApi<ItemResponse<MegaBackupConfig>>("/mega-backup/config", {
+  return fetchApi<ItemResponse<MegaBackupConfig>>("/backup/calibre/config", {
     method: "PUT",
     body: JSON.stringify(config),
   });
 }
 
-export function runMegaBackup(): Promise<ItemResponse<MegaBackupRecord>> {
-  return fetchApi<ItemResponse<MegaBackupRecord>>("/mega-backup/run", {
+export function runCalibreBackup(): Promise<ItemResponse<MegaBackupRecord>> {
+  return fetchApi<ItemResponse<MegaBackupRecord>>("/backup/calibre/run", {
     method: "POST",
   });
 }
 
-export function getMegaBackupHistory(params?: {
+export function getCalibreBackupHistory(params?: {
   limit?: number;
   offset?: number;
 }): Promise<ListResponse<MegaBackupRecord>> {
   return fetchApi<ListResponse<MegaBackupRecord>>(
-    `/mega-backup/history${buildQueryString(params)}`,
+    `/backup/calibre/history${buildQueryString(params)}`,
   );
 }
 
-export function getMegaBackupHistoryItem(
+export function getCalibreBackupHistoryItem(
   id: number,
 ): Promise<ItemResponse<MegaBackupRecord>> {
-  return fetchApi<ItemResponse<MegaBackupRecord>>(`/mega-backup/history/${id}`);
+  return fetchApi<ItemResponse<MegaBackupRecord>>(
+    `/backup/calibre/history/${id}`,
+  );
 }
 
-export function deleteMegaBackupHistory(id: number): Promise<void> {
-  return fetchApi<void>(`/mega-backup/history/${id}`, { method: "DELETE" });
+export function deleteCalibreBackupHistory(id: number): Promise<void> {
+  return fetchApi<void>(`/backup/calibre/history/${id}`, { method: "DELETE" });
 }
 
-export function verifyMegaBackup(
+export function verifyCalibreBackup(
   id: number,
 ): Promise<ItemResponse<MegaBackupVerifyResult>> {
   return fetchApi<ItemResponse<MegaBackupVerifyResult>>(
-    `/mega-backup/verify/${id}`,
+    `/backup/calibre/verify/${id}`,
     {
       method: "POST",
     },
   );
 }
 
-export function restoreMegaBackup(
+export function restoreCalibreBackup(
   req: MegaBackupRestoreRequest,
 ): Promise<ItemResponse<MegaBackupRestoreResult>> {
   return fetchApi<ItemResponse<MegaBackupRestoreResult>>(
-    "/mega-backup/restore",
+    "/backup/calibre/restore",
     {
       method: "POST",
       body: JSON.stringify(req),
     },
   );
 }
+
+// Deprecated aliases ------------------------------------------------------
+// Kept for one release so in-flight call sites don't break. Remove after
+// downstream consumers migrate to the `Calibre*` names above.
+
+/** @deprecated Use getCalibreBackupStatus. */
+export const getMegaBackupStatus = getCalibreBackupStatus;
+/** @deprecated Use getCalibreBackupConfig. */
+export const getMegaBackupConfig = getCalibreBackupConfig;
+/** @deprecated Use saveCalibreBackupConfig. */
+export const saveMegaBackupConfig = saveCalibreBackupConfig;
+/** @deprecated Use runCalibreBackup. */
+export const runMegaBackup = runCalibreBackup;
+/** @deprecated Use getCalibreBackupHistory. */
+export const getMegaBackupHistory = getCalibreBackupHistory;
+/** @deprecated Use getCalibreBackupHistoryItem. */
+export const getMegaBackupHistoryItem = getCalibreBackupHistoryItem;
+/** @deprecated Use deleteCalibreBackupHistory. */
+export const deleteMegaBackupHistory = deleteCalibreBackupHistory;
+/** @deprecated Use verifyCalibreBackup. */
+export const verifyMegaBackup = verifyCalibreBackup;
+/** @deprecated Use restoreCalibreBackup. */
+export const restoreMegaBackup = restoreCalibreBackup;
 
 // Notifications
 
@@ -1057,4 +1281,95 @@ export function testPush(): Promise<{ status: string }> {
   return fetchApi<ItemResponse<{ status: string }>>("/push/test", {
     method: "POST",
   }).then((res) => res.data);
+}
+
+// ---------------------------------------------------------------------------
+// Source Connectors
+// ---------------------------------------------------------------------------
+
+export function getSourceConnectors(): Promise<
+  ListResponse<SourceConnectorDescriptor>
+> {
+  return fetchApi<ListResponse<SourceConnectorDescriptor>>(
+    "/source-connectors",
+  );
+}
+
+export function getSourceConfigs(): Promise<ListResponse<SourceConfig>> {
+  return fetchApi<ListResponse<SourceConfig>>("/source-configs");
+}
+
+export function getSourceConfig(
+  id: number,
+): Promise<ItemResponse<SourceConfig>> {
+  return fetchApi<ItemResponse<SourceConfig>>(`/source-configs/${id}`);
+}
+
+export function createSourceConfig(
+  req: CreateSourceConfigRequest,
+): Promise<ItemResponse<SourceConfig>> {
+  return fetchApi<ItemResponse<SourceConfig>>("/source-configs", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+}
+
+export function updateSourceConfig(
+  id: number,
+  req: UpdateSourceConfigRequest,
+): Promise<ItemResponse<SourceConfig>> {
+  return fetchApi<ItemResponse<SourceConfig>>(`/source-configs/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(req),
+  });
+}
+
+export function deleteSourceConfig(id: number): Promise<void> {
+  return fetchApi<void>(`/source-configs/${id}`, { method: "DELETE" });
+}
+
+export function testSourceConfig(
+  id: number,
+): Promise<ItemResponse<SourceTestResult>> {
+  return fetchApi<ItemResponse<SourceTestResult>>(
+    `/source-configs/${id}/test`,
+    { method: "POST" },
+  );
+}
+
+export function syncSourceConfig(
+  id: number,
+): Promise<ItemResponse<SourceSyncReport>> {
+  return fetchApi<ItemResponse<SourceSyncReport>>(
+    `/source-configs/${id}/sync`,
+    { method: "POST" },
+  );
+}
+
+export function importToSourceConfig(
+  id: number,
+  file: File,
+): Promise<ItemResponse<SourceSyncReport>> {
+  const form = new FormData();
+  form.append("file", file);
+  return fetchApi<ItemResponse<SourceSyncReport>>(
+    `/source-configs/${id}/import`,
+    { method: "POST", body: form },
+  );
+}
+
+export function setSourceSchedule(
+  id: number,
+  cron: string,
+): Promise<ItemResponse<SourceConfigSchedule>> {
+  return fetchApi<ItemResponse<SourceConfigSchedule>>(
+    `/source-configs/${id}/schedule`,
+    { method: "PUT", body: JSON.stringify({ cron }) },
+  );
+}
+
+export function clearSourceSchedule(id: number): Promise<void> {
+  return fetchApi<void>(`/source-configs/${id}/schedule`, {
+    method: "DELETE",
+  });
 }

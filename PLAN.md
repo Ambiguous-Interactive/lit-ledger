@@ -752,7 +752,7 @@ Calibre stores its database as `metadata.db` (SQLite) in the library root folder
 1. ✅ Implement `internal/llm/ollama.go` — Ollama API client (generate, embed, list models, ping) with size-limited responses
 2. ✅ Implement `internal/llm/embeddings.go` — Cosine similarity, embedding encode/decode, book text builder
 3. ✅ Implement `internal/services/recommendation_service.go` — Generate recommendations, find similar books, embed books, LLM metadata enhancement
-4. ✅ Frontend: AI Recommendations page with LLM status, embedding stats, paginated recommendations, dismiss functionality
+4. ✅ Frontend: Recommendations page (AI (LLM) provider tab) with LLM status, embedding stats, paginated recommendations, dismiss functionality
 5. ✅ Docker: Ollama service configured with `OLLAMA_URL` env var linking app to sidecar
 
 ### Implemented API Endpoints

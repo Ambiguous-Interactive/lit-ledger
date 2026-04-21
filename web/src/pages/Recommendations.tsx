@@ -29,8 +29,15 @@ import {
   dismissRecommendation,
   discoverAwards,
   listAwardLists,
+  getRecommendationProviders,
 } from "@/lib/api";
-import type { LLMStatus, Recommendation, EngineResult, AwardSummary } from "@/lib/types";
+import type {
+  LLMStatus,
+  Recommendation,
+  EngineResult,
+  AwardSummary,
+  RecommendationProvider,
+} from "@/lib/types";
 
 function StatusCard({
   status,
@@ -437,13 +444,27 @@ function RecommendToFriendTab() {
   );
 }
 
+// "ai" is the historical key for the LLM provider tab; kept stable to avoid
+// query-state churn (URL params and local state are keyed on this value).
 type TabKey = "ai" | "awards" | "friend";
+
+// ALL_ENGINES is the sentinel id used for the merged-results tab that
+// fans the request out to every registered provider.
+const ALL_ENGINES = "all";
 
 function Recommendations() {
   const [tab, setTab] = useState<TabKey>("ai");
+  const [engine, setEngine] = useState<string>(ALL_ENGINES);
   const [page, setPage] = useState(0);
   const queryClient = useQueryClient();
   const limit = 12;
+
+  const { data: providersData } = useQuery({
+    queryKey: ["recommendations", "providers"],
+    queryFn: getRecommendationProviders,
+    enabled: tab === "ai",
+  });
+  const providers: RecommendationProvider[] = providersData?.data ?? [];
 
   const { data: status, isLoading: statusLoading } = useQuery({
     queryKey: ["llm", "status"],
@@ -452,8 +473,13 @@ function Recommendations() {
   });
 
   const { data: recsData, isLoading: recsLoading } = useQuery({
-    queryKey: ["recommendations", "recent", page],
-    queryFn: () => getRecentRecommendations({ limit, offset: page * limit }),
+    queryKey: ["recommendations", "recent", page, engine],
+    queryFn: () =>
+      getRecentRecommendations({
+        limit,
+        offset: page * limit,
+        engine,
+      }),
     enabled: tab === "ai",
   });
 
@@ -473,7 +499,7 @@ function Recommendations() {
       <div>
         <h1 className="text-2xl font-bold">Recommendations</h1>
         <p className="text-muted-foreground">
-          Discover new books through AI, award lists, and personal
+          Discover new books through award lists, AI engines, and personal
           recommendations
         </p>
       </div>
@@ -490,7 +516,7 @@ function Recommendations() {
           onClick={() => { setTab("ai"); setPage(0); }}
         >
           <Sparkles className="mr-2 h-4 w-4" />
-          AI Recommendations
+          AI (LLM)
         </Button>
         <Button
           id="tab-awards"
@@ -518,7 +544,7 @@ function Recommendations() {
         </Button>
       </div>
 
-      {/* AI Recommendations Tab */}
+      {/* AI (LLM) provider tab */}
       {tab === "ai" && (
         <div role="tabpanel" id="tabpanel-ai" aria-labelledby="tab-ai">
           {/* Status and Stats Cards */}
@@ -527,8 +553,60 @@ function Recommendations() {
             <EmbeddingStatsCard />
           </div>
 
+          {/* Engine switcher — one tab per registered Provider plus an
+              "All" tab that fans out across every available engine. The
+              list comes from GET /api/recommendations/providers so new
+              engines show up without a frontend change. Disabled providers
+              (available=false) are rendered as non-clickable tabs with a
+              tooltip explaining why. */}
+          <div
+            className="mt-4 flex flex-wrap items-center gap-1 rounded-md border border-border p-0.5"
+            role="tablist"
+            aria-label="Recommendation engine"
+          >
+            <Button
+              id="engine-tab-all"
+              role="tab"
+              aria-selected={engine === ALL_ENGINES}
+              aria-controls="tabpanel-ai"
+              variant={engine === ALL_ENGINES ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => {
+                setEngine(ALL_ENGINES);
+                setPage(0);
+              }}
+            >
+              All
+            </Button>
+            {providers.map((p) => (
+              <Button
+                key={p.id}
+                id={`engine-tab-${p.id}`}
+                role="tab"
+                aria-selected={engine === p.id}
+                aria-controls="tabpanel-ai"
+                aria-disabled={!p.available}
+                variant={engine === p.id ? "secondary" : "ghost"}
+                size="sm"
+                disabled={!p.available}
+                title={
+                  p.available
+                    ? p.displayName
+                    : `${p.displayName} is not available. Check the engine's configuration.`
+                }
+                onClick={() => {
+                  if (!p.available) return;
+                  setEngine(p.id);
+                  setPage(0);
+                }}
+              >
+                {p.displayName}
+              </Button>
+            ))}
+          </div>
+
           {/* Recent Recommendations */}
-          <div>
+          <div className="mt-6">
             <h2 className="mb-4 text-lg font-semibold">
               Recent Recommendations
             </h2>

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 func TestSecuritySensitiveForbiddenMessagesAreGeneric(t *testing.T) {
@@ -42,36 +44,57 @@ func TestSecuritySensitiveForbiddenMessagesAreGeneric(t *testing.T) {
 			t.Fatalf("ParseFile(%q): %v", path, err)
 		}
 
-		ast.Inspect(parsed, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok || len(call.Args) < 2 {
-				return true
-			}
-
-			if !isJSONCall(call) || !isForbiddenStatusExpr(call.Args[0]) {
-				return true
-			}
-
-			totalFound++
-
-			message, ok := extractErrorResponseMessageLiteral(call.Args[1])
-			if !ok {
-				pos := fset.Position(call.Pos())
-				t.Fatalf("forbidden response message in %s at line %d must be a literal \"forbidden\" ErrorResponse message to avoid accidental policy-detail leakage", fileName, pos.Line)
-			}
-
-			if message != "forbidden" {
-				pos := fset.Position(call.Pos())
-				t.Fatalf("forbidden response message in %s at line %d = %q, want %q", fileName, pos.Line, message, "forbidden")
-			}
-
-			return true
-		})
+		found, failure := forbiddenMessageViolations(fset, parsed, fileName)
+		totalFound += found
+		if failure != "" {
+			t.Fatal(failure)
+		}
 	}
 
 	if totalFound == 0 {
 		t.Fatal("expected at least one forbidden response in runtime API files")
 	}
+}
+
+// forbiddenMessageViolations walks file and returns (countOfForbiddenJSONCallsSeen,
+// firstFailureMessage). Factored out of the Inspect body so unit tests can
+// drive it against synthetic source without the filesystem walk.
+func forbiddenMessageViolations(fset *token.FileSet, file *ast.File, fileName string) (int, string) {
+	httpNames, httpDot, _ := testutil.ImportLocalNames(file, "net/http")
+
+	var found int
+	var failure string
+	ast.Inspect(file, func(node ast.Node) bool {
+		if failure != "" {
+			return false
+		}
+		call, ok := node.(*ast.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+
+		if !isJSONCall(call) || !isForbiddenStatusExpr(call.Args[0], httpNames, httpDot) {
+			return true
+		}
+
+		found++
+
+		message, ok := extractErrorResponseMessageLiteral(call.Args[1])
+		if !ok {
+			pos := fset.Position(call.Pos())
+			failure = fmt.Sprintf("forbidden response message in %s at line %d must be a literal \"forbidden\" ErrorResponse message to avoid accidental policy-detail leakage", fileName, pos.Line)
+			return false
+		}
+
+		if message != "forbidden" {
+			pos := fset.Position(call.Pos())
+			failure = fmt.Sprintf("forbidden response message in %s at line %d = %q, want %q", fileName, pos.Line, message, "forbidden")
+			return false
+		}
+
+		return true
+	})
+	return found, failure
 }
 
 func isJSONCall(call *ast.CallExpr) bool {
@@ -83,14 +106,19 @@ func isJSONCall(call *ast.CallExpr) bool {
 	return sel.Sel.Name == "JSON"
 }
 
-func isForbiddenStatusExpr(expr ast.Expr) bool {
+func isForbiddenStatusExpr(expr ast.Expr, httpNames map[string]struct{}, httpDot bool) bool {
 	switch v := expr.(type) {
 	case *ast.SelectorExpr:
 		pkg, ok := v.X.(*ast.Ident)
 		if !ok {
 			return false
 		}
-		return pkg.Name == "http" && v.Sel != nil && v.Sel.Name == "StatusForbidden"
+		if _, bound := httpNames[pkg.Name]; !bound {
+			return false
+		}
+		return v.Sel != nil && v.Sel.Name == "StatusForbidden"
+	case *ast.Ident:
+		return httpDot && v.Name == "StatusForbidden"
 	case *ast.BasicLit:
 		return v.Kind == token.INT && v.Value == "403"
 	default:

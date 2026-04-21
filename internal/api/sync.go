@@ -117,16 +117,16 @@ func (h *SyncHandler) AutoStartWatchers() {
 				"folder_watch",
 			)
 			if ingestErr != nil {
-				h.logger.Errorf("folder watcher ingest error for %s: %v", filePath, ingestErr)
+				h.logger.Errorf("folder watcher ingest error for %q: %v", filePath, ingestErr)
 			}
 		})
 		if err != nil {
-			h.logger.Errorf("auto-start watchers: failed to create watcher for config %d (%s): %v", cfg.ID, cfg.Name, err)
+			h.logger.Errorf("auto-start watchers: failed to create watcher for config %d (%q): %v", cfg.ID, cfg.Name, err)
 			continue
 		}
 
 		if err := watcher.Start(); err != nil {
-			h.logger.Errorf("auto-start watchers: failed to start watcher for config %d (%s): %v", cfg.ID, cfg.Name, err)
+			h.logger.Errorf("auto-start watchers: failed to start watcher for config %d (%q): %v", cfg.ID, cfg.Name, err)
 			continue
 		}
 
@@ -134,12 +134,15 @@ func (h *SyncHandler) AutoStartWatchers() {
 		h.watchers[cfg.ID] = watcher
 		h.mu.Unlock()
 
-		h.logger.Infof("auto-start watchers: started watcher for config %d (%s)", cfg.ID, cfg.Name)
+		h.logger.Infof("auto-start watchers: started watcher for config %d (%q)", cfg.ID, cfg.Name)
 	}
 }
 
 // ListConfigs returns all sync configurations.
 func (h *SyncHandler) ListConfigs(c echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
 	configs, err := h.syncSvc.ListConfigs(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -158,11 +161,7 @@ func (h *SyncHandler) ListConfigs(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, ListResponse[syncConfigResponse]{
 		Data: responses,
-		Meta: ListMetadata{
-			Total:  len(responses),
-			Limit:  len(responses),
-			Offset: 0,
-		},
+		Meta: unpagedListMetadata(len(responses)),
 	})
 }
 
@@ -337,7 +336,7 @@ func (h *SyncHandler) StartWatcher(c echo.Context) error {
 			"folder_watch",
 		)
 		if ingestErr != nil {
-			h.logger.Errorf("folder watcher ingest error for %s: %v", filePath, ingestErr)
+			h.logger.Errorf("folder watcher ingest error for %q: %v", filePath, ingestErr)
 		}
 	})
 	if err != nil {

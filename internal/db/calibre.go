@@ -4,9 +4,24 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 
 	"github.com/wallstop/lit-ledger/internal/models"
 )
+
+// sha256HexPattern matches a canonical lowercase-hex SHA-256 digest: exactly
+// 64 characters drawn from [0-9a-f]. The pattern is intentionally a strict
+// mirror of migration 013's BEFORE-INSERT trigger; repository methods that
+// write file_hash validate against it before issuing SQL so a bad value
+// surfaces as a repo-level error rather than a driver-level constraint error.
+var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// IsCanonicalSHA256Hex reports whether s is a 64-character lowercase-hex
+// SHA-256 digest as accepted by the file_hash triggers. It is exported for
+// use by services that want to fail fast without dispatching an insert.
+func IsCanonicalSHA256Hex(s string) bool {
+	return sha256HexPattern.MatchString(s)
+}
 
 // CalibreRepository provides database operations for Calibre integration tables.
 type CalibreRepository struct {
@@ -16,6 +31,61 @@ type CalibreRepository struct {
 // NewCalibreRepository returns a CalibreRepository backed by the given DB.
 func NewCalibreRepository(db *DB) *CalibreRepository {
 	return &CalibreRepository{db: db}
+}
+
+// InsertDigitalFileForEdition inserts a digital_files row for a newly-imported
+// Calibre book format against an edition that the caller has already created
+// (typically via EditionsRepository.UpsertByBookSourceFormat). Returns the
+// digital_file id so callers can refer to it later for
+// UpdateDigitalFileHash calls on subsequent syncs.
+//
+// As of the migration-021 dedup fix, edition rows are NO LONGER created here.
+// The legacy InsertDigitalFileForCalibreFormat wrote a fresh
+// `(book_id, NULL, format)` editions row on every call, which — combined
+// with the UpsertByBookSourceFormat-based dual-write in the sync service —
+// produced the duplicate rows that made migration 021 trip
+// editions_unique_bst. Callers now upsert the edition FIRST, then pass the
+// resulting id here so digital_files.edition_id resolves to a single
+// canonical edition per (book, source, format).
+//
+// editionID MUST reference an existing editions.id. A zero or orphan id is
+// rejected by the FK (if foreign_keys=ON) or by the subsequent join from
+// the book detail page.
+//
+// fileHash may be empty (sql.NullString NULL) if the format could not be
+// hashed; otherwise it must be a canonical lowercase-hex SHA-256 digest
+// (validated client-side by the same rule as UpdateDigitalFileHash).
+func (r *CalibreRepository) InsertDigitalFileForEdition(
+	ctx context.Context,
+	editionID int64,
+	filePath string,
+	fileHash string,
+	calibreBookID int64,
+) (int64, error) {
+	if editionID <= 0 {
+		return 0, fmt.Errorf("calibre repo: insert digital file: editionID must be > 0")
+	}
+	var hashVal sql.NullString
+	if fileHash != "" {
+		if !IsCanonicalSHA256Hex(fileHash) {
+			return 0, fmt.Errorf("calibre repo: insert digital file: hash must be 64 lowercase hex characters")
+		}
+		hashVal = sql.NullString{String: fileHash, Valid: true}
+	}
+
+	res, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO digital_files (edition_id, file_path, file_hash, calibre_id)
+		 VALUES (?, ?, ?, ?)`,
+		editionID, filePath, hashVal, calibreBookID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("inserting digital_file: %w", err)
+	}
+	dfID, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("digital_file LastInsertId: %w", err)
+	}
+	return dfID, nil
 }
 
 // CreateLibrary inserts a new Calibre library and returns its ID.
@@ -456,6 +526,605 @@ func (r *CalibreRepository) DeleteBookMapping(ctx context.Context, id int64) err
 	return nil
 }
 
+// CreateBookPresence inserts a single presence row. The caller is responsible
+// for setting presence.ObservedAt; if zero we stamp it with Now so the
+// trigger's observed_at > 0 CHECK cannot spuriously fail. The UNIQUE index on
+// (sync_log_id, library_id, calibre_book_id) will reject duplicates with a
+// wrapped constraint error rather than silently replacing.
+func (r *CalibreRepository) CreateBookPresence(ctx context.Context, presence *models.CalibreBookPresence) error {
+	if presence == nil {
+		return fmt.Errorf("calibre repo: create presence: nil presence")
+	}
+	if presence.ObservedAt.Time.IsZero() {
+		presence.ObservedAt = models.Now()
+	}
+	if presence.FileHash != nil && !IsCanonicalSHA256Hex(*presence.FileHash) {
+		return fmt.Errorf("calibre repo: create presence: file_hash must be 64 lowercase hex characters")
+	}
+
+	var bookID sql.NullInt64
+	if presence.BookID != nil {
+		bookID = sql.NullInt64{Int64: *presence.BookID, Valid: true}
+	}
+	var fileHash sql.NullString
+	if presence.FileHash != nil {
+		fileHash = sql.NullString{String: *presence.FileHash, Valid: true}
+	}
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO calibre_book_presence
+		    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		presence.SyncLogID,
+		presence.LibraryID,
+		presence.CalibreBookID,
+		bookID,
+		fileHash,
+		presence.ObservedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("inserting calibre book presence: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("getting last insert id for presence: %w", err)
+	}
+	presence.ID = id
+	return nil
+}
+
+// BulkCreateBookPresence inserts many presence rows inside a single write
+// transaction. Any failure rolls back the whole batch so the caller never
+// sees a partially-applied snapshot. Passing an empty slice is a no-op.
+func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presences []*models.CalibreBookPresence) error {
+	if len(presences) == 0 {
+		return nil
+	}
+	for i, p := range presences {
+		if p == nil {
+			return fmt.Errorf("calibre repo: bulk create presence: nil entry at index %d", i)
+		}
+		if p.FileHash != nil && !IsCanonicalSHA256Hex(*p.FileHash) {
+			return fmt.Errorf("calibre repo: bulk create presence: entry %d file_hash must be 64 lowercase hex characters", i)
+		}
+	}
+
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin bulk presence tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO calibre_book_presence
+		    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+	)
+	if err != nil {
+		return fmt.Errorf("prepare bulk presence insert: %w", err)
+	}
+	defer stmt.Close()
+
+	for i, p := range presences {
+		if p.ObservedAt.Time.IsZero() {
+			p.ObservedAt = models.Now()
+		}
+		var bookID sql.NullInt64
+		if p.BookID != nil {
+			bookID = sql.NullInt64{Int64: *p.BookID, Valid: true}
+		}
+		var fileHash sql.NullString
+		if p.FileHash != nil {
+			fileHash = sql.NullString{String: *p.FileHash, Valid: true}
+		}
+
+		result, err := stmt.ExecContext(ctx,
+			p.SyncLogID, p.LibraryID, p.CalibreBookID, bookID, fileHash, p.ObservedAt,
+		)
+		if err != nil {
+			return fmt.Errorf("bulk presence insert entry %d: %w", i, err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("bulk presence LastInsertId entry %d: %w", i, err)
+		}
+		p.ID = id
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit bulk presence tx: %w", err)
+	}
+	return nil
+}
+
+// ListPresenceForLastCompletedSync returns every presence row belonging to the
+// most recent sync_log for this library whose status = 'completed'. It
+// deliberately ignores running/failed logs so a crashed sync cannot masquerade
+// as "latest observed reality" for diff purposes. Returns an empty slice (not
+// an error) when the library has no completed sync yet.
+func (r *CalibreRepository) ListPresenceForLastCompletedSync(ctx context.Context, libraryID int64) ([]models.CalibreBookPresence, error) {
+	var lastSyncLogID sql.NullInt64
+	if err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT MAX(id) FROM calibre_sync_log
+		  WHERE library_id = ? AND status = 'completed'`,
+		libraryID,
+	).Scan(&lastSyncLogID); err != nil {
+		return nil, fmt.Errorf("locating last completed sync for library %d: %w", libraryID, err)
+	}
+	if !lastSyncLogID.Valid {
+		return []models.CalibreBookPresence{}, nil
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at
+		 FROM calibre_book_presence
+		 WHERE library_id = ? AND sync_log_id = ?
+		 ORDER BY id`,
+		libraryID, lastSyncLogID.Int64,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing presence for last completed sync: %w", err)
+	}
+	defer rows.Close()
+
+	var out []models.CalibreBookPresence
+	for rows.Next() {
+		var p models.CalibreBookPresence
+		var bookID sql.NullInt64
+		var fileHash sql.NullString
+		if err := rows.Scan(
+			&p.ID, &p.SyncLogID, &p.LibraryID, &p.CalibreBookID,
+			&bookID, &fileHash, &p.ObservedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning calibre book presence row: %w", err)
+		}
+		if bookID.Valid {
+			id := bookID.Int64
+			p.BookID = &id
+		}
+		if fileHash.Valid {
+			h := fileHash.String
+			p.FileHash = &h
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating calibre book presence rows: %w", err)
+	}
+	if out == nil {
+		return []models.CalibreBookPresence{}, nil
+	}
+	return out, nil
+}
+
+// GetFirstSeenForCalibreBook returns the earliest observed_at across all
+// presence rows for (library_id, calibre_book_id). Used by the sync diff to
+// pin first_seen_at on a newly-emitted tombstone to the oldest evidence of
+// the book's existence rather than to the most-recent sync's observation.
+// Returns ErrNotFound when there is no presence history at all.
+func (r *CalibreRepository) GetFirstSeenForCalibreBook(
+	ctx context.Context,
+	libraryID, calibreBookID int64,
+) (models.UnixTime, error) {
+	var minObserved sql.NullInt64
+	if err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT MIN(observed_at) FROM calibre_book_presence
+		 WHERE library_id = ? AND calibre_book_id = ?`,
+		libraryID, calibreBookID,
+	).Scan(&minObserved); err != nil {
+		return models.UnixTime{}, fmt.Errorf("computing MIN(observed_at) for calibre_book_id %d: %w", calibreBookID, err)
+	}
+	if !minObserved.Valid {
+		return models.UnixTime{}, ErrNotFound
+	}
+	ut := models.UnixTime{}
+	if err := ut.Scan(minObserved.Int64); err != nil {
+		return models.UnixTime{}, fmt.Errorf("scanning min observed_at: %w", err)
+	}
+	return ut, nil
+}
+
+// ListActiveTombstones returns every tombstone row for the library whose
+// removed_at IS NOT NULL. Callers use this to bulk-check re-appearance
+// candidates without issuing O(N) GetTombstone queries per-book during sync.
+func (r *CalibreRepository) ListActiveTombstones(
+	ctx context.Context,
+	libraryID int64,
+) ([]models.CalibreBookTombstone, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
+		        first_seen_at, last_seen_at, removed_at
+		 FROM calibre_book_tombstones
+		 WHERE library_id = ? AND removed_at IS NOT NULL
+		 ORDER BY id`, libraryID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing active tombstones: %w", err)
+	}
+	defer rows.Close()
+
+	var out []models.CalibreBookTombstone
+	for rows.Next() {
+		var t models.CalibreBookTombstone
+		var bookID sql.NullInt64
+		var lastHash sql.NullString
+		var removedAt sql.NullInt64
+		if err := rows.Scan(
+			&t.ID, &t.LibraryID, &t.CalibreBookID,
+			&bookID, &lastHash, &t.FirstSeenAt, &t.LastSeenAt, &removedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning active tombstone row: %w", err)
+		}
+		if bookID.Valid {
+			id := bookID.Int64
+			t.BookID = &id
+		}
+		if lastHash.Valid {
+			h := lastHash.String
+			t.LastHash = &h
+		}
+		if removedAt.Valid {
+			ut := models.UnixTime{}
+			if err := ut.Scan(removedAt.Int64); err != nil {
+				return nil, fmt.Errorf("scanning active tombstone removed_at: %w", err)
+			}
+			t.RemovedAt = &ut
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating active tombstone rows: %w", err)
+	}
+	if out == nil {
+		return []models.CalibreBookTombstone{}, nil
+	}
+	return out, nil
+}
+
+// UpsertTombstone inserts or updates a tombstone for (library_id,
+// calibre_book_id). On conflict the row's last_seen_at is advanced to the
+// later of the two values, last_hash is replaced when the incoming value is
+// non-NULL (and preserved otherwise), and removed_at is set from the
+// incoming value. first_seen_at is preserved by the monotonic trigger and by
+// this query: the excluded row's first_seen_at is never written into the
+// existing row on conflict.
+func (r *CalibreRepository) UpsertTombstone(ctx context.Context, t *models.CalibreBookTombstone) error {
+	if t == nil {
+		return fmt.Errorf("calibre repo: upsert tombstone: nil tombstone")
+	}
+	if t.LastHash != nil && !IsCanonicalSHA256Hex(*t.LastHash) {
+		return fmt.Errorf("calibre repo: upsert tombstone: last_hash must be 64 lowercase hex characters")
+	}
+
+	var bookID sql.NullInt64
+	if t.BookID != nil {
+		bookID = sql.NullInt64{Int64: *t.BookID, Valid: true}
+	}
+	var lastHash sql.NullString
+	if t.LastHash != nil {
+		lastHash = sql.NullString{String: *t.LastHash, Valid: true}
+	}
+	var removedAt sql.NullInt64
+	if t.RemovedAt != nil && !t.RemovedAt.Time.IsZero() {
+		removedAt = sql.NullInt64{Int64: t.RemovedAt.Time.UnixMilli(), Valid: true}
+	}
+
+	_, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO calibre_book_tombstones
+		    (library_id, calibre_book_id, book_id, last_hash, first_seen_at, last_seen_at, removed_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(library_id, calibre_book_id) DO UPDATE SET
+		     book_id      = COALESCE(excluded.book_id,   calibre_book_tombstones.book_id),
+		     last_hash    = COALESCE(excluded.last_hash, calibre_book_tombstones.last_hash),
+		     -- MAX relies on last_seen_at being NOT NULL on both sides; the
+		     -- schema enforces NOT NULL on the column and the struct scan
+		     -- fills excluded.last_seen_at from a non-nil UnixTime.
+		     last_seen_at = MAX(excluded.last_seen_at,   calibre_book_tombstones.last_seen_at),
+		     removed_at   = excluded.removed_at`,
+		t.LibraryID, t.CalibreBookID, bookID, lastHash,
+		t.FirstSeenAt, t.LastSeenAt, removedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upserting calibre book tombstone: %w", err)
+	}
+	return nil
+}
+
+// ClearTombstone marks a previously-tombstoned book as re-appearing by
+// clearing removed_at and advancing last_seen_at to newLastSeenAt. If the
+// tombstone row does not exist this is a no-op (no ErrNotFound); callers that
+// need the existence signal should probe first. first_seen_at is preserved.
+func (r *CalibreRepository) ClearTombstone(ctx context.Context, libraryID, calibreBookID int64, newLastSeenAt models.UnixTime) error {
+	_, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE calibre_book_tombstones
+		    SET removed_at   = NULL,
+		        last_seen_at = MAX(?, last_seen_at)
+		  WHERE library_id = ? AND calibre_book_id = ?`,
+		newLastSeenAt, libraryID, calibreBookID,
+	)
+	if err != nil {
+		return fmt.Errorf("clearing calibre book tombstone: %w", err)
+	}
+	return nil
+}
+
+// GetTombstone returns the tombstone for (library_id, calibre_book_id), or
+// ErrNotFound when none exists. Used by the sync diff to decide whether a
+// re-appearance needs a ClearTombstone call.
+func (r *CalibreRepository) GetTombstone(ctx context.Context, libraryID, calibreBookID int64) (*models.CalibreBookTombstone, error) {
+	row := r.db.Reader().QueryRowContext(ctx,
+		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
+		        first_seen_at, last_seen_at, removed_at
+		 FROM calibre_book_tombstones
+		 WHERE library_id = ? AND calibre_book_id = ?`,
+		libraryID, calibreBookID,
+	)
+
+	var t models.CalibreBookTombstone
+	var bookID sql.NullInt64
+	var lastHash sql.NullString
+	var removedAt sql.NullInt64
+	err := row.Scan(
+		&t.ID, &t.LibraryID, &t.CalibreBookID,
+		&bookID, &lastHash, &t.FirstSeenAt, &t.LastSeenAt, &removedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning calibre book tombstone: %w", err)
+	}
+	if bookID.Valid {
+		id := bookID.Int64
+		t.BookID = &id
+	}
+	if lastHash.Valid {
+		h := lastHash.String
+		t.LastHash = &h
+	}
+	if removedAt.Valid {
+		ut := models.UnixTime{}
+		if err := ut.Scan(removedAt.Int64); err != nil {
+			return nil, fmt.Errorf("scanning removed_at: %w", err)
+		}
+		t.RemovedAt = &ut
+	}
+	return &t, nil
+}
+
+// ListOverlap returns every row from the calibre_book_overlap VIEW. The view
+// groups presence rows from each library's most recent *completed* sync and
+// emits one entry per book_id observed in at least two libraries. library_ids
+// comes back as a JSON array (see view definition) which we unmarshal via
+// models.UnmarshalLibraryIDs so the repo is the single parsing site. Returns
+// an empty slice (never nil) when no overlap exists.
+func (r *CalibreRepository) ListOverlap(ctx context.Context) ([]models.CalibreOverlapRow, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT book_id, library_ids, library_count
+		 FROM calibre_book_overlap
+		 ORDER BY book_id`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing calibre book overlap: %w", err)
+	}
+	defer rows.Close()
+
+	out := []models.CalibreOverlapRow{}
+	for rows.Next() {
+		var row models.CalibreOverlapRow
+		var libraryIDsJSON string
+		if err := rows.Scan(&row.BookID, &libraryIDsJSON, &row.LibraryCount); err != nil {
+			return nil, fmt.Errorf("scanning calibre book overlap row: %w", err)
+		}
+		ids, err := models.UnmarshalLibraryIDs(libraryIDsJSON)
+		if err != nil {
+			return nil, fmt.Errorf("parsing overlap library_ids for book %d: %w", row.BookID, err)
+		}
+		// The view emits DISTINCT library_ids but does not guarantee any
+		// particular order -- sort so callers and tests see a deterministic
+		// slice without re-sorting at every call site.
+		sortInt64s(ids)
+		row.LibraryIDs = ids
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating calibre book overlap rows: %w", err)
+	}
+	return out, nil
+}
+
+// ListPresenceForBook returns every presence row observed for the given
+// book_id across every library and every sync run, ordered by observed_at
+// ascending. Used by the per-book history timeline so the UI can render a
+// chronological view without client-side sorting.
+//
+// Rows whose book_id has been cleared by ON DELETE SET NULL cascade are not
+// returned; query by (library_id, calibre_book_id) for raw forensic access.
+func (r *CalibreRepository) ListPresenceForBook(ctx context.Context, bookID int64) ([]models.CalibreBookPresence, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at
+		 FROM calibre_book_presence
+		 WHERE book_id = ?
+		 ORDER BY observed_at ASC, id ASC`,
+		bookID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing presence for book %d: %w", bookID, err)
+	}
+	defer rows.Close()
+
+	out := []models.CalibreBookPresence{}
+	for rows.Next() {
+		var p models.CalibreBookPresence
+		var bID sql.NullInt64
+		var fileHash sql.NullString
+		if err := rows.Scan(
+			&p.ID, &p.SyncLogID, &p.LibraryID, &p.CalibreBookID,
+			&bID, &fileHash, &p.ObservedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning presence row for book %d: %w", bookID, err)
+		}
+		if bID.Valid {
+			id := bID.Int64
+			p.BookID = &id
+		}
+		if fileHash.Valid {
+			h := fileHash.String
+			p.FileHash = &h
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating presence rows for book %d: %w", bookID, err)
+	}
+	return out, nil
+}
+
+// ListTombstonesForBook returns every tombstone whose book_id matches, ordered
+// by last_seen_at ascending. Tombstones survive book deletion via
+// ON DELETE SET NULL, but this query intentionally filters on the non-null
+// book_id so the result aligns with "history of a known logical book".
+//
+// Rows whose book_id has been cleared by ON DELETE SET NULL cascade are not
+// returned; query by (library_id, calibre_book_id) for raw forensic access.
+func (r *CalibreRepository) ListTombstonesForBook(ctx context.Context, bookID int64) ([]models.CalibreBookTombstone, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
+		        first_seen_at, last_seen_at, removed_at
+		 FROM calibre_book_tombstones
+		 WHERE book_id = ?
+		 ORDER BY last_seen_at ASC, id ASC`,
+		bookID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing tombstones for book %d: %w", bookID, err)
+	}
+	defer rows.Close()
+
+	out := []models.CalibreBookTombstone{}
+	for rows.Next() {
+		var t models.CalibreBookTombstone
+		var bID sql.NullInt64
+		var lastHash sql.NullString
+		var removedAt sql.NullInt64
+		if err := rows.Scan(
+			&t.ID, &t.LibraryID, &t.CalibreBookID,
+			&bID, &lastHash, &t.FirstSeenAt, &t.LastSeenAt, &removedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning tombstone row for book %d: %w", bookID, err)
+		}
+		if bID.Valid {
+			id := bID.Int64
+			t.BookID = &id
+		}
+		if lastHash.Valid {
+			h := lastHash.String
+			t.LastHash = &h
+		}
+		if removedAt.Valid {
+			ut := models.UnixTime{}
+			if err := ut.Scan(removedAt.Int64); err != nil {
+				return nil, fmt.Errorf("scanning tombstone removed_at for book %d: %w", bookID, err)
+			}
+			t.RemovedAt = &ut
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating tombstone rows for book %d: %w", bookID, err)
+	}
+	return out, nil
+}
+
+// ListVersionsForBook returns one models.BookVersion per distinct non-null
+// file_hash observed for the given book_id, ordered by earliest observation.
+// Rows whose file_hash is NULL are excluded -- a "version" is an identity of
+// bytes, and an unhashed format cannot participate in that identity.
+// LibraryIDs within a version are sorted ascending so the caller sees a
+// deterministic slice.
+func (r *CalibreRepository) ListVersionsForBook(ctx context.Context, bookID int64) ([]models.BookVersion, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT file_hash,
+		        MIN(observed_at) AS first_seen_at,
+		        MAX(observed_at) AS last_seen_at,
+		        json_group_array(DISTINCT library_id) AS library_ids
+		 FROM   calibre_book_presence
+		 WHERE  book_id = ? AND file_hash IS NOT NULL
+		 GROUP  BY file_hash
+		 ORDER  BY first_seen_at ASC, file_hash ASC`,
+		bookID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing versions for book %d: %w", bookID, err)
+	}
+	defer rows.Close()
+
+	out := []models.BookVersion{}
+	for rows.Next() {
+		var v models.BookVersion
+		var libraryIDsJSON string
+		if err := rows.Scan(&v.Hash, &v.FirstSeenAt, &v.LastSeenAt, &libraryIDsJSON); err != nil {
+			return nil, fmt.Errorf("scanning version row for book %d: %w", bookID, err)
+		}
+		ids, err := models.UnmarshalLibraryIDs(libraryIDsJSON)
+		if err != nil {
+			return nil, fmt.Errorf("parsing version library_ids for book %d: %w", bookID, err)
+		}
+		sortInt64s(ids)
+		v.LibraryIDs = ids
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating version rows for book %d: %w", bookID, err)
+	}
+	return out, nil
+}
+
+// sortInt64s sorts an []int64 in ascending order. Exists as a tiny helper so
+// every overlap/versions query site emits deterministic library ID lists
+// without needing to import "sort" in the models layer (which would create
+// a cycle with the presence helpers). Nil-safe: len(nil) == 0.
+func sortInt64s(xs []int64) {
+	if len(xs) < 2 {
+		return
+	}
+	// Insertion sort -- library sets are bounded in practice by the number of
+	// configured Calibre libraries (typically < 20) so the O(n^2) worst case
+	// is dominated by the fixed per-call overhead of any stdlib sort.
+	for i := 1; i < len(xs); i++ {
+		for j := i; j > 0 && xs[j-1] > xs[j]; j-- {
+			xs[j-1], xs[j] = xs[j], xs[j-1]
+		}
+	}
+}
+
+// UpdateDigitalFileHash writes the given hash onto digital_files.file_hash
+// for the specified row. The hash must be canonical lowercase-hex SHA-256;
+// callers get a repo-level validation error (not a driver constraint error)
+// on malformed input. Returns ErrNotFound if no digital_file with that id
+// exists.
+func (r *CalibreRepository) UpdateDigitalFileHash(ctx context.Context, digitalFileID int64, hash string) error {
+	if !IsCanonicalSHA256Hex(hash) {
+		return fmt.Errorf("calibre repo: update digital file hash: hash must be 64 lowercase hex characters")
+	}
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE digital_files SET file_hash = ? WHERE id = ?`,
+		hash, digitalFileID,
+	)
+	if err != nil {
+		return fmt.Errorf("updating digital_files.file_hash: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("digital_file %d: %w", digitalFileID, ErrNotFound)
+	}
+	return nil
+}
+
 // scanCalibreLibrary scans a single Calibre library from a *sql.Row.
 func scanCalibreLibrary(row *sql.Row) (*models.CalibreLibrary, error) {
 	var lib models.CalibreLibrary
@@ -480,4 +1149,430 @@ func scanCalibreLibrary(row *sql.Row) (*models.CalibreLibrary, error) {
 	}
 
 	return &lib, nil
+}
+
+// scanCalibreSchedule scans one row of calibre_schedules from a *sql.Rows or
+// *sql.Row (via a narrow interface) into the models.CalibreSchedule shape.
+// Scan order must match: id, library_id, kind, cron, interval_seconds,
+// enabled, next_run_at, last_run_at, last_status, last_error, created_at,
+// updated_at.
+func scanCalibreSchedule(scanner interface {
+	Scan(dest ...any) error
+}) (*models.CalibreSchedule, error) {
+	var s models.CalibreSchedule
+	var kind string
+	var cron sql.NullString
+	var intervalSeconds sql.NullInt64
+	var enabled int64
+	var nextRunAt sql.NullInt64
+	var lastRunAt sql.NullInt64
+	var lastStatus sql.NullString
+	var lastError sql.NullString
+
+	if err := scanner.Scan(
+		&s.ID, &s.LibraryID, &kind, &cron, &intervalSeconds, &enabled,
+		&nextRunAt, &lastRunAt, &lastStatus, &lastError,
+		&s.CreatedAt, &s.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	s.Kind = models.ScheduleKind(kind)
+	s.Enabled = enabled == 1
+	if cron.Valid {
+		v := cron.String
+		s.Cron = &v
+	}
+	if intervalSeconds.Valid {
+		v := intervalSeconds.Int64
+		s.IntervalSeconds = &v
+	}
+	if nextRunAt.Valid {
+		ut := models.UnixTime{}
+		if err := ut.Scan(nextRunAt.Int64); err != nil {
+			return nil, fmt.Errorf("scanning next_run_at: %w", err)
+		}
+		s.NextRunAt = &ut
+	}
+	if lastRunAt.Valid {
+		ut := models.UnixTime{}
+		if err := ut.Scan(lastRunAt.Int64); err != nil {
+			return nil, fmt.Errorf("scanning last_run_at: %w", err)
+		}
+		s.LastRunAt = &ut
+	}
+	if lastStatus.Valid {
+		v := models.ScheduleStatus(lastStatus.String)
+		s.LastStatus = &v
+	}
+	if lastError.Valid {
+		v := lastError.String
+		s.LastError = &v
+	}
+	return &s, nil
+}
+
+const calibreScheduleColumns = `id, library_id, kind, cron, interval_seconds, enabled,
+	next_run_at, last_run_at, last_status, last_error, created_at, updated_at`
+
+// ListSchedules returns every calibre_schedules row ordered by id ascending.
+// Empty result is an empty slice (not nil) so callers can range without a
+// nil-check.
+func (r *CalibreRepository) ListSchedules(ctx context.Context) ([]models.CalibreSchedule, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT `+calibreScheduleColumns+` FROM calibre_schedules ORDER BY id`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing calibre schedules: %w", err)
+	}
+	defer rows.Close()
+
+	out := []models.CalibreSchedule{}
+	for rows.Next() {
+		s, err := scanCalibreSchedule(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning calibre schedule row: %w", err)
+		}
+		out = append(out, *s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating calibre schedule rows: %w", err)
+	}
+	return out, nil
+}
+
+// ListEnabledSchedules returns every calibre_schedules row whose enabled=1.
+// Used by the scheduler service at startup to build its in-memory job table.
+func (r *CalibreRepository) ListEnabledSchedules(ctx context.Context) ([]models.CalibreSchedule, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT `+calibreScheduleColumns+` FROM calibre_schedules WHERE enabled = 1 ORDER BY id`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing enabled calibre schedules: %w", err)
+	}
+	defer rows.Close()
+
+	out := []models.CalibreSchedule{}
+	for rows.Next() {
+		s, err := scanCalibreSchedule(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning enabled calibre schedule row: %w", err)
+		}
+		out = append(out, *s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating enabled calibre schedule rows: %w", err)
+	}
+	return out, nil
+}
+
+// ListSchedulesForLibrary returns every calibre_schedules row for a single
+// library ordered by kind ascending. The (library_id, kind) UNIQUE index means
+// at most two rows will come back.
+func (r *CalibreRepository) ListSchedulesForLibrary(ctx context.Context, libraryID int64) ([]models.CalibreSchedule, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT `+calibreScheduleColumns+`
+		 FROM calibre_schedules WHERE library_id = ? ORDER BY kind`,
+		libraryID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing calibre schedules for library %d: %w", libraryID, err)
+	}
+	defer rows.Close()
+
+	out := []models.CalibreSchedule{}
+	for rows.Next() {
+		s, err := scanCalibreSchedule(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning calibre schedule row for library %d: %w", libraryID, err)
+		}
+		out = append(out, *s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating calibre schedule rows for library %d: %w", libraryID, err)
+	}
+	return out, nil
+}
+
+// GetSchedule returns a single calibre_schedules row by id, or ErrNotFound.
+func (r *CalibreRepository) GetSchedule(ctx context.Context, id int64) (*models.CalibreSchedule, error) {
+	row := r.db.Reader().QueryRowContext(ctx,
+		`SELECT `+calibreScheduleColumns+` FROM calibre_schedules WHERE id = ?`, id,
+	)
+	s, err := scanCalibreSchedule(row)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning calibre schedule %d: %w", id, err)
+	}
+	return s, nil
+}
+
+// GetScheduleByLibraryAndKind returns the calibre_schedules row uniquely
+// identified by the (library_id, kind) pair, or ErrNotFound. Used by the
+// handler layer so PUT-on-missing can 404 instead of silently inserting, and
+// so POST-on-existing can short-circuit with an explicit 409 before the DB
+// UNIQUE branch fires.
+func (r *CalibreRepository) GetScheduleByLibraryAndKind(
+	ctx context.Context, libraryID int64, kind models.ScheduleKind,
+) (*models.CalibreSchedule, error) {
+	row := r.db.Reader().QueryRowContext(ctx,
+		`SELECT `+calibreScheduleColumns+`
+		 FROM calibre_schedules WHERE library_id = ? AND kind = ?`,
+		libraryID, string(kind),
+	)
+	s, err := scanCalibreSchedule(row)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning calibre schedule (library=%d, kind=%s): %w", libraryID, kind, err)
+	}
+	return s, nil
+}
+
+// CreateSchedule inserts a new (library_id, kind) calibre_schedules row and
+// returns ErrDuplicate when the UNIQUE (library_id, kind) index rejects the
+// insert. Unlike UpsertSchedule, this path uses a plain INSERT (no
+// ON CONFLICT) so concurrent POSTs for the same pair deterministically
+// produce one 201 and N-1 ErrDuplicate errors — eliminating the TOCTOU race
+// the handler previously carried between read-then-upsert. Validates via
+// s.Validate() before issuing SQL.
+func (r *CalibreRepository) CreateSchedule(ctx context.Context, s *models.CalibreSchedule) error {
+	if s == nil {
+		return fmt.Errorf("calibre repo: create schedule: nil schedule")
+	}
+	if err := s.Validate(); err != nil {
+		return fmt.Errorf("calibre repo: create schedule: %w", err)
+	}
+	now := models.Now()
+	if s.CreatedAt.Time.IsZero() {
+		s.CreatedAt = now
+	}
+	s.UpdatedAt = now
+
+	var cron sql.NullString
+	if s.Cron != nil {
+		cron = sql.NullString{String: *s.Cron, Valid: true}
+	}
+	var intervalSeconds sql.NullInt64
+	if s.IntervalSeconds != nil {
+		intervalSeconds = sql.NullInt64{Int64: *s.IntervalSeconds, Valid: true}
+	}
+	enabled := int64(0)
+	if s.Enabled {
+		enabled = 1
+	}
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO calibre_schedules
+		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
+		s.CreatedAt, s.UpdatedAt,
+	)
+	if err != nil {
+		if IsUniqueConstraintErr(err) {
+			return ErrDuplicate
+		}
+		return fmt.Errorf("creating calibre schedule: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("getting last insert id for schedule create: %w", err)
+	}
+	s.ID = id
+	return nil
+}
+
+// UpsertSchedule inserts or updates a (library_id, kind) calibre_schedules
+// row. On conflict the cron, interval_seconds, enabled, and updated_at
+// columns are replaced from the incoming value; tick-state columns
+// (next_run_at, last_run_at, last_status, last_error) are preserved so an
+// upsert from the handler layer cannot accidentally clobber live scheduler
+// state. Validates via s.Validate() before issuing SQL so malformed rows
+// surface as a repo-level error rather than a constraint error.
+func (r *CalibreRepository) UpsertSchedule(ctx context.Context, s *models.CalibreSchedule) error {
+	if s == nil {
+		return fmt.Errorf("calibre repo: upsert schedule: nil schedule")
+	}
+	if err := s.Validate(); err != nil {
+		return fmt.Errorf("calibre repo: upsert schedule: %w", err)
+	}
+	now := models.Now()
+	if s.CreatedAt.Time.IsZero() {
+		s.CreatedAt = now
+	}
+	s.UpdatedAt = now
+
+	var cron sql.NullString
+	if s.Cron != nil {
+		cron = sql.NullString{String: *s.Cron, Valid: true}
+	}
+	var intervalSeconds sql.NullInt64
+	if s.IntervalSeconds != nil {
+		intervalSeconds = sql.NullInt64{Int64: *s.IntervalSeconds, Valid: true}
+	}
+	enabled := int64(0)
+	if s.Enabled {
+		enabled = 1
+	}
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`INSERT INTO calibre_schedules
+		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(library_id, kind) DO UPDATE SET
+		     cron             = excluded.cron,
+		     interval_seconds = excluded.interval_seconds,
+		     enabled          = excluded.enabled,
+		     updated_at       = excluded.updated_at`,
+		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
+		s.CreatedAt, s.UpdatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("upserting calibre schedule: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("getting last insert id for schedule upsert: %w", err)
+	}
+	if id == 0 {
+		// UPDATE path: look up the id for the existing (library_id, kind) pair
+		// so the caller can see a populated ID.
+		row := r.db.Reader().QueryRowContext(ctx,
+			`SELECT id FROM calibre_schedules WHERE library_id = ? AND kind = ?`,
+			s.LibraryID, string(s.Kind),
+		)
+		if err := row.Scan(&s.ID); err != nil {
+			return fmt.Errorf("looking up schedule id after upsert: %w", err)
+		}
+		return nil
+	}
+	s.ID = id
+	return nil
+}
+
+// UpdateScheduleTick records the result of a scheduler tick on a single row.
+//
+// Timestamp clamping (two-sided):
+//
+//   - If lastRunAt is in the future (e.g. caller passed a stale stamp from a
+//     clock that has since jumped back), clamp it forward to "now". This keeps
+//     next_run_at monotonic relative to a sensible anchor and prevents last_run_at
+//     from reading as "the next tick" in the UI.
+//   - If lastRunAt is before created_at (e.g. backward NTP step between row
+//     creation and the first tick), clamp it forward to created_at. Required
+//     to satisfy the DB CHECK last_run_at >= created_at (see R2-4 in migration
+//     015).
+//
+// Both clamps run in Go before the UPDATE: clearer and easier to unit-test than
+// a SQLite expression, and avoids needing UPDATE ... FROM which old SQLite
+// versions lack. nextRunAt and lastError may be nil.
+func (r *CalibreRepository) UpdateScheduleTick(
+	ctx context.Context,
+	id int64,
+	lastRunAt models.UnixTime,
+	nextRunAt *models.UnixTime,
+	status string,
+	lastError *string,
+) error {
+	// D14: clamp future timestamps to "now". A caller cannot have observed
+	// a tick happening after the wall clock at the moment of the write, so
+	// treating anything ahead of now as a clock-skew artifact is safe.
+	if !lastRunAt.Time.IsZero() {
+		now := models.Now()
+		if lastRunAt.Time.After(now.Time) {
+			lastRunAt = now
+		}
+	}
+
+	// Load created_at so we can clamp lastRunAt on the Go side; leaving the
+	// clamp to SQL would require an UPDATE ... FROM pattern that SQLite does
+	// not support in older versions, and doing it here keeps the clamp
+	// testable in isolation.
+	var createdAtMs int64
+	if err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT created_at FROM calibre_schedules WHERE id = ?`, id,
+	).Scan(&createdAtMs); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("calibre schedule %d: %w", id, ErrNotFound)
+		}
+		return fmt.Errorf("loading created_at for schedule %d: %w", id, err)
+	}
+	if !lastRunAt.Time.IsZero() && lastRunAt.Time.UnixMilli() < createdAtMs {
+		lastRunAt = models.FromUnixMilli(createdAtMs)
+	}
+
+	var nextRunVal sql.NullInt64
+	if nextRunAt != nil && !nextRunAt.Time.IsZero() {
+		nextRunVal = sql.NullInt64{Int64: nextRunAt.Time.UnixMilli(), Valid: true}
+	}
+	var lastErrVal sql.NullString
+	if lastError != nil {
+		lastErrVal = sql.NullString{String: *lastError, Valid: true}
+	}
+
+	result, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE calibre_schedules
+		    SET last_run_at = ?,
+		        next_run_at = ?,
+		        last_status = ?,
+		        last_error  = ?,
+		        updated_at  = ?
+		  WHERE id = ?`,
+		lastRunAt, nextRunVal, status, lastErrVal, models.Now(), id,
+	)
+	if err != nil {
+		return fmt.Errorf("updating calibre schedule tick: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected for schedule tick: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("calibre schedule %d: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// DeleteSchedule removes a calibre_schedules row by id.
+func (r *CalibreRepository) DeleteSchedule(ctx context.Context, id int64) error {
+	result, err := r.db.Writer().ExecContext(ctx,
+		`DELETE FROM calibre_schedules WHERE id = ?`, id,
+	)
+	if err != nil {
+		return fmt.Errorf("deleting calibre schedule: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected for schedule delete: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("calibre schedule %d: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// DeleteScheduleForLibrary removes a calibre_schedules row whose id matches
+// AND whose library_id matches the supplied owner. Used by the handler layer
+// so a DELETE issued against /libraries/{A}/schedules/{id} cannot delete a
+// schedule that belongs to library B when ids happen to collide in a
+// caller's URL builder. Returns ErrNotFound if no row matches the pair.
+func (r *CalibreRepository) DeleteScheduleForLibrary(ctx context.Context, libraryID, id int64) error {
+	result, err := r.db.Writer().ExecContext(ctx,
+		`DELETE FROM calibre_schedules WHERE id = ? AND library_id = ?`, id, libraryID,
+	)
+	if err != nil {
+		return fmt.Errorf("deleting calibre schedule %d for library %d: %w", id, libraryID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected for schedule delete: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("calibre schedule %d for library %d: %w", id, libraryID, ErrNotFound)
+	}
+	return nil
 }

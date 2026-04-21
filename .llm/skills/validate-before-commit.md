@@ -27,14 +27,22 @@ work, run:
 npm run preflight:all-early
 ```
 
-Preferred staging automation:
+Do not run plain `git add` before this gate passes.
+
+Required first staging action for agents:
 
 ```bash
 npm run stage:safe -- <paths>
 ```
 
-This catches dependency gaps while changes are still in the
+This command is required for agent workflows.
+
+This catches changelog and dependency gaps while changes are still in the
 working tree, before hook-time staged checks.
+
+Important: `preflight:changelog` runs against the working tree, while
+pre-commit re-checks staged changes. Stage `CHANGELOG.md` together with
+user-visible files before commit.
 
 ---
 
@@ -50,16 +58,21 @@ npm run preflight:all-early
 Equivalent manual sequence:
 
 ```bash
+npm run preflight:changelog
 make check-dev-reliability-deps
 make check-llm-lint-deps
 make check-workflow-lint-deps
 make check-backend-test-deps
 make check-backend-lint-deps
+make check-runtime-contracts-early
+bash scripts/preflight-agent-contracts.sh
+npm run preflight:shell-lint
 ```
 
 Run this before commit/push when touching reliability-sensitive files:
 
 - `scripts/*.sh`
+- `.devcontainer/*.sh`
 - `scripts/dev.ps1`
 - `scripts/dev.ps1.test.ps1`
 - `web/vite.config.ts`
@@ -76,6 +89,13 @@ npm run preflight:dev-reliability
 ```
 
 If preflight fails, stop and fix the environment before continuing.
+
+For potentially user-visible changes, run:
+
+```bash
+npm run preflight:changelog
+make changelog-check
+```
 
 When `.llm/*` files are changed, run:
 
@@ -102,12 +122,14 @@ make check-agent-workflow-preflights
 make agent-workflow-checks
 ```
 
-`make check-agent-workflow-preflights` is the fast dependency preflight pass
-for guardrail work.
+`make check-agent-workflow-preflights` is the fast preflight pass for
+guardrail work (dependency checks, `preflight-shell-lint` coverage for
+staged/unstaged/untracked shell files, plus diff-scoped guardrail
+contract tests).
 
 `make agent-workflow-checks` is intentionally strict and includes workflow
-lint plus `make dev-reliability` to catch reliability regressions before
-hook-time.
+lint, `make lint-backend-after-preflight`, `make test-backend-after-preflight`,
+plus `make dev-reliability-after-preflight` to catch reliability regressions before hook-time.
 
 ---
 
@@ -144,6 +166,8 @@ make lint-dev-scripts
 shellcheck -x <file>
 ```
 
+Use this for shell changes under `scripts/`, `.devcontainer/`, or `.githooks/`.
+
 ### LLM/Skill Files Changed
 
 ```bash
@@ -155,7 +179,8 @@ make lint-llm-instructions
 
 The pre-commit hook automatically runs:
 
-1. Go formatting and import organization (`gofmt`, `goimports`)
+1. Early staged changelog gate (`bash scripts/check-changelog.sh --staged`)
+2. Go formatting and import organization (`gofmt`, `goimports`)
 3. Go linting (`go vet`)
 4. Prettier formatting (Markdown, JSON, YAML)
 5. Shell script linting (`shellcheck -x` via `scripts/lint-shell-files.sh`) when shell files are staged
@@ -177,11 +202,18 @@ If dev reliability files are staged, missing dependencies are surfaced via
 If workflow files are staged, missing dependencies are surfaced early via
 `make check-workflow-lint-deps` before workflow linting runs.
 
-Pre-push enforces `make dev-reliability-after-preflight` when reliability-sensitive files
-changed in the push diff range.
+Pre-push stays fast and reminds users to run agent-workflow checks for
+workflow/LLM/dev/backend-sensitive changes instead of rerunning those heavy
+gates directly.
 
-When preflights already passed in the same hook run, hooks call
-`make dev-reliability-after-preflight` to avoid rerunning dependency checks.
+When backend-sensitive files changed, run:
+
+```bash
+npm run check:agent-workflow
+```
+
+Pre-commit still calls `make dev-reliability-after-preflight` when relevant
+files are staged, so dependency checks are not duplicated in the same hook run.
 
 ---
 

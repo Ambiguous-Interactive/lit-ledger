@@ -128,13 +128,14 @@ These patterns are known false positives. Do not flag:
 - [ ] All errors checked (no `_` discards on write paths)
 - [ ] Tests pass: `go test -race ./...`
 - [ ] Formatted:
-  `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`
-  and
-  `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`
+      `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`
+      and
+      `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`
 - [ ] No hardcoded paths or secrets
 - [ ] Doc comments on exported symbols
 - [ ] No unnecessary dependencies added
 - [ ] CHANGELOG / README updated if user-facing behavior changed
+- [ ] `make changelog-check` passes when user-facing behavior changed
 - [ ] All mandatory gates pass (see [mandatory-gates](./mandatory-gates.md))
 
 ---

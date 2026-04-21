@@ -3,6 +3,8 @@ package calibre
 import (
 	"context"
 	"database/sql"
+	"net/url"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -18,8 +20,6 @@ CREATE TABLE books (
 	pubdate TEXT,
 	series_index REAL,
 	author_sort TEXT,
-	isbn TEXT,
-	lccn TEXT,
 	path TEXT,
 	has_cover INTEGER,
 	last_modified TEXT
@@ -77,6 +77,25 @@ CREATE TABLE data (
 	uncompressed_size INTEGER,
 	name TEXT
 );
+CREATE TABLE languages (
+	id INTEGER PRIMARY KEY,
+	lang_code TEXT NOT NULL
+);
+CREATE TABLE books_languages_link (
+	id INTEGER PRIMARY KEY,
+	book INTEGER,
+	lang_code INTEGER,
+	item_order INTEGER DEFAULT 0
+);
+CREATE TABLE ratings (
+	id INTEGER PRIMARY KEY,
+	rating INTEGER
+);
+CREATE TABLE books_ratings_link (
+	id INTEGER PRIMARY KEY,
+	book INTEGER,
+	rating INTEGER
+);
 CREATE TABLE comments (
 	id INTEGER PRIMARY KEY,
 	book INTEGER,
@@ -101,10 +120,10 @@ func createTestCalibreDB(t *testing.T, dir string) string {
 	}
 
 	seedSQL := `
-		INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, isbn, lccn, path, has_cover, last_modified)
+		INSERT INTO books (id, title, sort, timestamp, pubdate, series_index, author_sort, path, has_cover, last_modified)
 		VALUES
-			(1, 'The Go Programming Language', 'Go Programming Language, The', '2015-10-26T00:00:00+00:00', '2015-10-26T00:00:00+00:00', 0.0, 'Donovan, Alan A.A.', '9780134190440', '', 'Alan A.A. Donovan/The Go Programming Language (1)', 1, '2024-01-15T10:30:00+00:00'),
-			(2, 'Effective Java', 'Effective Java', '2018-01-06T00:00:00+00:00', '2018-01-06', 0.0, 'Bloch, Joshua', '', '', 'Joshua Bloch/Effective Java (2)', 0, '2024-01-10T08:00:00+00:00');
+			(1, 'The Go Programming Language', 'Go Programming Language, The', '2015-10-26T00:00:00+00:00', '2015-10-26T00:00:00+00:00', 0.0, 'Donovan, Alan A.A.', 'Alan A.A. Donovan/The Go Programming Language (1)', 1, '2024-01-15T10:30:00+00:00'),
+			(2, 'Effective Java', 'Effective Java', '2018-01-06T00:00:00+00:00', '2018-01-06', 0.0, 'Bloch, Joshua', 'Joshua Bloch/Effective Java (2)', 0, '2024-01-10T08:00:00+00:00');
 
 		INSERT INTO authors (id, name, sort, link)
 		VALUES
@@ -179,6 +198,84 @@ func TestNewReader(t *testing.T) {
 			t.Fatal("NewReader() with invalid path should return error")
 		}
 	})
+
+	// Verifies NewReader routes through dbpkg.BuildFileURI and thus
+	// correctly percent-encodes special characters (spaces) in the
+	// path. Before the refactor this path used
+	// `dbPath + "?mode=ro&..."` which produced a malformed DSN because
+	// the driver would parse the first `?` as the query delimiter and
+	// interpret everything before it as a literal path containing a
+	// space — OK for modernc's raw-path mode but NOT OK for the
+	// URI-prefixed mode we use with `mode=ro`.
+	t.Run("path with space", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		spacedDir := filepath.Join(dir, "calibre library")
+		if err := os.MkdirAll(spacedDir, 0o755); err != nil {
+			t.Fatalf("mkdir spaced dir: %v", err)
+		}
+		dbPath := createTestCalibreDB(t, spacedDir)
+
+		reader, err := NewReader(dbPath)
+		if err != nil {
+			t.Fatalf("NewReader(spaced path) returned unexpected error: %v", err)
+		}
+		t.Cleanup(func() { reader.Close() })
+
+		// A Ping-level smoke test: a working handle implies the DSN
+		// was correctly percent-encoded.
+		if err := reader.db.Ping(); err != nil {
+			t.Fatalf("ping reader with spaced path: %v", err)
+		}
+	})
+
+	// Verifies the read-only-stat-guard: NewReader must reject a
+	// directory-typed dbPath with a clear error before modernc.org/sqlite
+	// silently creates an empty file under it.
+	t.Run("directory path rejected", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		_, err := NewReader(dir)
+		if err == nil {
+			t.Fatal("NewReader(directory) returned nil err; expected non-regular-file rejection")
+		}
+	})
+
+	// Regression guard: NewReader must accept a `file:` URI pointing at a
+	// real metadata.db. Before the resolveLocalDBPath refactor the stat
+	// guard ran os.Stat on the raw URI and failed even though the URI
+	// would have opened fine. The fix extracts a plain filesystem path
+	// for os.Stat and forwards that normalized local path to
+	// dbpkg.BuildFileURI, which re-encodes it as a canonical file URI
+	// for the DSN. A caller that supplies a file:// URI therefore
+	// round-trips: user URI → local path → canonical file URI. Using
+	// the normalized path consistently for both the stat check and the
+	// DSN build is the correct implementation — there is a single source
+	// of truth for what is being opened.
+	t.Run("file:// URI accepted", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		dbPath := createTestCalibreDB(t, dir)
+		// Portable file:// URI construction: on Unix the path is already
+		// absolute and starts with `/`; on Windows a drive-letter path
+		// like `C:\...` needs the canonical `file:///C:/...` triple-slash
+		// form. Prefixing `/` + filepath.ToSlash and letting url.URL
+		// serialize produces the correct shape on both OSes.
+		uri := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(dbPath)}).String()
+
+		reader, err := NewReader(uri)
+		if err != nil {
+			t.Fatalf("NewReader(%q) returned unexpected error: %v", uri, err)
+		}
+		t.Cleanup(func() { reader.Close() })
+
+		if err := reader.db.Ping(); err != nil {
+			t.Fatalf("ping reader opened via URI: %v", err)
+		}
+	})
 }
 
 func TestReader_ListBooks(t *testing.T) {
@@ -216,6 +313,63 @@ func TestReader_ListBooks(t *testing.T) {
 	}
 }
 
+// TestListBooks_HappyPath_AssertsAllColumns scans every field of a fixture row
+// and asserts non-zero / expected values. A future "column missing" regression
+// (like the b.isbn bug) fails loudly here because we actually exercise every
+// scanned field instead of only checking the row count.
+func TestListBooks_HappyPath_AssertsAllColumns(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := createTestCalibreDB(t, dir)
+	reader, err := NewReader(dbPath)
+	if err != nil {
+		t.Fatalf("NewReader() returned unexpected error: %v", err)
+	}
+	t.Cleanup(func() { reader.Close() })
+
+	ctx := context.Background()
+	books, err := reader.ListBooks(ctx)
+	if err != nil {
+		t.Fatalf("ListBooks() returned unexpected error: %v", err)
+	}
+	if len(books) == 0 {
+		t.Fatal("ListBooks() returned no books, want at least one")
+	}
+
+	b := books[0]
+	if b.ID == 0 {
+		t.Error("books[0].ID is 0, want non-zero")
+	}
+	if b.Title == "" {
+		t.Error("books[0].Title is empty, want non-empty")
+	}
+	if b.Sort == "" {
+		t.Error("books[0].Sort is empty, want non-empty")
+	}
+	if b.AuthorSort == "" {
+		t.Error("books[0].AuthorSort is empty, want non-empty")
+	}
+	if b.Path == "" {
+		t.Error("books[0].Path is empty, want non-empty")
+	}
+	if !b.HasCover {
+		t.Error("books[0].HasCover is false, want true")
+	}
+	if b.Timestamp.IsZero() {
+		t.Error("books[0].Timestamp is zero, want non-zero")
+	}
+	if b.PubDate.IsZero() {
+		t.Error("books[0].PubDate is zero, want non-zero")
+	}
+	if b.LastModified.IsZero() {
+		t.Error("books[0].LastModified is zero, want non-zero")
+	}
+	if b.Description == "" {
+		t.Error("books[0].Description is empty, want non-empty")
+	}
+}
+
 func TestReader_GetBook(t *testing.T) {
 	t.Parallel()
 
@@ -247,9 +401,6 @@ func TestReader_GetBook(t *testing.T) {
 		}
 		if book.Sort != "Go Programming Language, The" {
 			t.Errorf("book.Sort = %q, want %q", book.Sort, "Go Programming Language, The")
-		}
-		if book.ISBN != "9780134190440" {
-			t.Errorf("book.ISBN = %q, want %q", book.ISBN, "9780134190440")
 		}
 		if !book.HasCover {
 			t.Error("book.HasCover = false, want true")
@@ -543,6 +694,58 @@ func TestReader_GetBookPublisher(t *testing.T) {
 			t.Errorf("GetBookPublisher(2) = %q, want empty string", publisher)
 		}
 	})
+}
+
+// TestReader_GetBookRating_DeterministicWithMultipleLinks asserts that
+// GetBookRating returns the same rating on every call when two
+// books_ratings_link rows point to different ratings rows for the same book.
+// The ORDER BY is defense-in-depth for stability (not freshness): the 100-
+// iteration loop guards against any SQLite planner reordering that would
+// otherwise let the returned value vary between reads.
+func TestReader_GetBookRating_DeterministicWithMultipleLinks(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	dbPath := createTestCalibreDB(t, dir)
+
+	writer, err := sql.Open(dbpkg.DriverName(), dbPath)
+	if err != nil {
+		t.Fatalf("opening calibre db for seed: %v", err)
+	}
+	t.Cleanup(func() { writer.Close() })
+
+	// Two ratings rows (2 stars and 4 stars on Calibre's 0-10 scale) both
+	// linked to book 1 via separate books_ratings_link rows. The DESC ordering
+	// must pin the result to the larger brl.id / r.id pair, which carries the
+	// 4-star (rating=8) value -> 4.0 on the 0-5 scale.
+	const seed = `
+		INSERT INTO ratings (id, rating) VALUES (1, 4), (2, 8);
+		INSERT INTO books_ratings_link (id, book, rating) VALUES (1, 1, 1), (2, 1, 2);
+	`
+	if _, err := writer.Exec(seed); err != nil {
+		t.Fatalf("seeding ratings: %v", err)
+	}
+
+	reader, err := NewReader(dbPath)
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+	t.Cleanup(func() { reader.Close() })
+
+	ctx := context.Background()
+	const wantValue = 4.0
+	for i := 0; i < 100; i++ {
+		got, err := reader.GetBookRating(ctx, 1)
+		if err != nil {
+			t.Fatalf("iter %d: GetBookRating returned error: %v", i, err)
+		}
+		if got == nil {
+			t.Fatalf("iter %d: GetBookRating returned nil, want %v", i, wantValue)
+		}
+		if *got != wantValue {
+			t.Fatalf("iter %d: GetBookRating = %v, want %v (non-deterministic ORDER BY)", i, *got, wantValue)
+		}
+	}
 }
 
 func TestReader_CountBooks(t *testing.T) {

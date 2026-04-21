@@ -1,94 +1,128 @@
-import { useState, useEffect, useRef, useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Filter, SortAsc, X } from 'lucide-react'
+import { useState, useEffect, useRef, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Filter, SortAsc, X } from "lucide-react";
 
-import { getCategories, getTags } from '@/lib/api'
-import type { BookFilters } from '@/lib/types'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Select } from '@/components/ui/select'
+import { getCategories, getTags } from "@/lib/api";
+import { useSources } from "@/lib/sources";
+import {
+  CANONICAL_MEDIA_TYPES,
+  type BookFilters,
+  type MediaType,
+} from "@/lib/types";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 
 interface FilterPanelProps {
-  filters: BookFilters
-  onFiltersChange: (filters: BookFilters) => void
+  filters: BookFilters;
+  onFiltersChange: (filters: BookFilters) => void;
 }
 
 const SORT_OPTIONS = [
-  { value: '', label: 'Default' },
-  { value: 'title', label: 'Title A-Z' },
-  { value: '-title', label: 'Title Z-A' },
-  { value: '-created', label: 'Newest First' },
-  { value: 'created', label: 'Oldest First' },
-  { value: '-updated', label: 'Recently Updated' },
-] as const
+  { value: "", label: "Default" },
+  { value: "title", label: "Title A-Z" },
+  { value: "-title", label: "Title Z-A" },
+  { value: "-created", label: "Newest First" },
+  { value: "created", label: "Oldest First" },
+  { value: "-updated", label: "Recently Updated" },
+] as const;
 
 function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
-  const [languageInputDraft, setLanguageInputDraft] = useState<string | null>(null)
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const languageInput = languageInputDraft ?? (filters.language ?? '')
+  const [languageInputDraft, setLanguageInputDraft] = useState<string | null>(
+    null,
+  );
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const languageInput = languageInputDraft ?? filters.language ?? "";
 
   // Keep refs to latest values so debounce callback never captures stale state
-  const onFiltersChangeRef = useRef(onFiltersChange)
-  const filtersRef = useRef(filters)
+  const onFiltersChangeRef = useRef(onFiltersChange);
+  const filtersRef = useRef(filters);
 
   useEffect(() => {
-    onFiltersChangeRef.current = onFiltersChange
-  }, [onFiltersChange])
+    onFiltersChangeRef.current = onFiltersChange;
+  }, [onFiltersChange]);
 
   useEffect(() => {
-    filtersRef.current = filters
-  }, [filters])
+    filtersRef.current = filters;
+  }, [filters]);
 
   const { data: categoriesData } = useQuery({
-    queryKey: ['categories'],
+    queryKey: ["categories"],
     queryFn: getCategories,
-  })
+  });
 
   const { data: tagsData } = useQuery({
-    queryKey: ['tags'],
+    queryKey: ["tags"],
     queryFn: getTags,
-  })
+  });
 
-  const categories = categoriesData?.data ?? []
-  const tags = tagsData?.data ?? []
+  const categories = categoriesData?.data ?? [];
+  const tags = tagsData?.data ?? [];
+  const { surfaced: surfacedSources } = useSources();
+
+  const selectedSources = filters.sources ?? [];
+  const selectedMediaTypes = filters.mediaTypes ?? [];
+
+  const toggleSource = (id: string) => {
+    const next = selectedSources.includes(id)
+      ? selectedSources.filter((s) => s !== id)
+      : [...selectedSources, id];
+    onFiltersChange({
+      ...filters,
+      sources: next.length > 0 ? next : undefined,
+    });
+  };
+
+  const toggleMediaType = (id: MediaType) => {
+    const next = selectedMediaTypes.includes(id)
+      ? selectedMediaTypes.filter((m) => m !== id)
+      : [...selectedMediaTypes, id];
+    onFiltersChange({
+      ...filters,
+      mediaTypes: next.length > 0 ? next : undefined,
+    });
+  };
 
   const hasActiveFilters =
     filters.category !== undefined ||
     filters.tag !== undefined ||
-    (filters.language !== undefined && filters.language !== '') ||
-    (filters.sort !== undefined && filters.sort !== '') ||
-    (filters.readingStatus !== undefined && filters.readingStatus !== '')
+    (filters.language !== undefined && filters.language !== "") ||
+    (filters.sort !== undefined && filters.sort !== "") ||
+    (filters.readingStatus !== undefined && filters.readingStatus !== "") ||
+    (filters.sources !== undefined && filters.sources.length > 0) ||
+    (filters.mediaTypes !== undefined && filters.mediaTypes.length > 0);
 
   // Debounced language handler uses refs for current values to avoid stale closures
   const debouncedLanguageChange = useMemo(() => {
     return (value: string) => {
-      clearTimeout(debounceTimerRef.current)
+      clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = setTimeout(() => {
         onFiltersChangeRef.current({
           ...filtersRef.current,
           language: value || undefined,
-        })
-        setLanguageInputDraft(null)
-      }, 300)
-    }
-  }, []) // no deps needed since we use refs
+        });
+        setLanguageInputDraft(null);
+      }, 300);
+    };
+  }, []); // no deps needed since we use refs
 
   const handleLanguageChange = (value: string) => {
-    setLanguageInputDraft(value)
-    debouncedLanguageChange(value)
-  }
+    setLanguageInputDraft(value);
+    debouncedLanguageChange(value);
+  };
 
   useEffect(() => {
     return () => {
-      clearTimeout(debounceTimerRef.current)
-    }
-  }, [])
+      clearTimeout(debounceTimerRef.current);
+    };
+  }, []);
 
   const clearFilters = () => {
-    clearTimeout(debounceTimerRef.current)
-    setLanguageInputDraft(null)
-    onFiltersChange({})
-  }
+    clearTimeout(debounceTimerRef.current);
+    setLanguageInputDraft(null);
+    onFiltersChange({});
+  };
 
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -98,7 +132,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       </div>
 
       <Select
-        value={filters.category?.toString() ?? ''}
+        value={filters.category?.toString() ?? ""}
         onChange={(e) =>
           onFiltersChange({
             ...filters,
@@ -116,7 +150,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       </Select>
 
       <Select
-        value={filters.tag?.toString() ?? ''}
+        value={filters.tag?.toString() ?? ""}
         onChange={(e) =>
           onFiltersChange({
             ...filters,
@@ -128,7 +162,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
         <option value="">All Tags</option>
         {tags.map((tag) => (
           <option key={tag.id} value={tag.id}>
-            {tag.color ? '\u25CF ' : ''}
+            {tag.color ? "\u25CF " : ""}
             {tag.name}
           </option>
         ))}
@@ -142,7 +176,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       />
 
       <Select
-        value={filters.readingStatus ?? ''}
+        value={filters.readingStatus ?? ""}
         onChange={(e) =>
           onFiltersChange({
             ...filters,
@@ -163,7 +197,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       </div>
 
       <Select
-        value={filters.sort ?? ''}
+        value={filters.sort ?? ""}
         onChange={(e) =>
           onFiltersChange({
             ...filters,
@@ -179,6 +213,69 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
         ))}
       </Select>
 
+      {surfacedSources.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-3 rounded-md border border-border px-3 py-1.5"
+          data-testid="filter-panel-sources"
+          role="group"
+          aria-label="Filter by source"
+        >
+          <span className="text-xs font-medium uppercase text-muted-foreground">
+            Source
+          </span>
+          {surfacedSources.map((s) => {
+            const checkboxId = `filter-source-${s.id}`;
+            const checked = selectedSources.includes(s.id);
+            return (
+              <label
+                key={s.id}
+                htmlFor={checkboxId}
+                className="flex cursor-pointer items-center gap-1.5 text-sm"
+              >
+                <Checkbox
+                  id={checkboxId}
+                  checked={checked}
+                  onCheckedChange={() => toggleSource(s.id)}
+                  data-testid={`filter-source-${s.id}`}
+                />
+                {s.displayName}
+              </label>
+            );
+          })}
+        </div>
+      )}
+
+      <div
+        className="flex flex-wrap items-center gap-3 rounded-md border border-border px-3 py-1.5"
+        data-testid="filter-panel-media-types"
+        role="group"
+        aria-label="Filter by media type"
+      >
+        <span className="text-xs font-medium uppercase text-muted-foreground">
+          Media type
+        </span>
+        {CANONICAL_MEDIA_TYPES.map((mt) => {
+          const checkboxId = `filter-media-${mt}`;
+          const checked = selectedMediaTypes.includes(mt);
+          const label = mt.charAt(0).toUpperCase() + mt.slice(1);
+          return (
+            <label
+              key={mt}
+              htmlFor={checkboxId}
+              className="flex cursor-pointer items-center gap-1.5 text-sm"
+            >
+              <Checkbox
+                id={checkboxId}
+                checked={checked}
+                onCheckedChange={() => toggleMediaType(mt)}
+                data-testid={`filter-media-${mt}`}
+              />
+              {label}
+            </label>
+          );
+        })}
+      </div>
+
       {hasActiveFilters && (
         <Button
           variant="ghost"
@@ -191,7 +288,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
         </Button>
       )}
     </div>
-  )
+  );
 }
 
-export default FilterPanel
+export default FilterPanel;

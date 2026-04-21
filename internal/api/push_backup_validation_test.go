@@ -31,7 +31,7 @@ func setupTestServerWithConfig(t *testing.T, cfg *config.Config) (*echo.Echo, *d
 
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
-	api.RegisterRoutes(e, database, cfg)
+	api.RegisterRoutes(e, database, cfg, nil)
 	return e, database
 }
 

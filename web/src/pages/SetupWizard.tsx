@@ -17,6 +17,9 @@ import {
   AlertCircle,
   CheckCircle2,
   XCircle,
+  Save,
+  Trash2,
+  Plus,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,18 +31,37 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { cn } from "@/lib/utils";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { cn, normalizeLibraryPath } from "@/lib/utils";
+import { PathInputWithBrowser } from "@/components/filesystem";
 import {
   getWizardState,
   updateWizardStep,
   getConfig,
   setConfig,
+  deleteConfig,
   createCalibreLibrary,
+  createCalibreSchedule,
+  triggerCalibreSync,
+  getCalibreLibraries,
   importLibraryThing,
   importCSV,
   importJSON,
   getLLMStatus,
 } from "@/lib/api";
+import {
+  pushWizardWarning,
+  consumeWizardWarnings,
+  subscribeToWizardWarnings,
+  type WizardWarning,
+} from "@/lib/wizard-notifications";
 import {
   builtInThemes,
   applyTheme,
@@ -189,13 +211,67 @@ function DataDirectoryStep({
   onNext: () => void;
   onBack: () => void;
 }) {
-  const { data, isLoading } = useQuery({
+  const queryClient = useQueryClient();
+
+  const { data: overrideData, isLoading: overrideLoading } = useQuery({
+    queryKey: ["config", "data_directory_override"],
+    queryFn: () => getConfig("data_directory_override"),
+    retry: false,
+  });
+
+  const { data: activeData, isLoading: activeLoading } = useQuery({
     queryKey: ["config", "data_directory"],
     queryFn: () => getConfig("data_directory"),
     retry: false,
   });
 
-  const dataDir = data?.data?.value ?? "./data";
+  const isLoading = overrideLoading || activeLoading;
+
+  const activeValue = activeData?.data?.value ?? "";
+  const persistedOverride = overrideData?.data?.value ?? "";
+  const [draft, setDraft] = useState<string | null>(null);
+  const value = draft ?? persistedOverride;
+  const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [lastSavedEmpty, setLastSavedEmpty] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const saveMutation = useMutation({
+    mutationFn: (newValue: string) =>
+      setConfig("data_directory_override", newValue),
+    onSuccess: (_data, variables) => {
+      setSavedAt(Date.now());
+      setLastSavedEmpty(variables === "");
+      setSaveError(null);
+      queryClient.invalidateQueries({
+        queryKey: ["config", "data_directory_override"],
+      });
+    },
+    onError: (err: Error) => {
+      setSaveError(err.message);
+      setSavedAt(null);
+    },
+  });
+
+  const clearMutation = useMutation({
+    mutationFn: () => deleteConfig("data_directory_override"),
+    onSuccess: () => {
+      setDraft("");
+      setSavedAt(Date.now());
+      setLastSavedEmpty(true);
+      setSaveError(null);
+      queryClient.invalidateQueries({
+        queryKey: ["config", "data_directory_override"],
+      });
+    },
+    onError: (err: Error) => {
+      setSaveError(err.message);
+    },
+  });
+
+  const errorId = "data-directory-input-error";
+  const showBanner = savedAt !== null;
+  const isClearDisabled =
+    clearMutation.isPending || (!persistedOverride && !draft);
 
   return (
     <div className="flex flex-col items-center gap-6">
@@ -205,25 +281,108 @@ function DataDirectoryStep({
       <div className="space-y-2 text-center">
         <h2 className="text-2xl font-bold">Data Directory</h2>
         <p className="mx-auto max-w-md text-muted-foreground">
-          Your library data is stored in the directory below. You can change
-          this by setting the{" "}
+          Set via the{" "}
           <code className="rounded bg-muted px-1.5 py-0.5 text-sm font-mono">
             DATA_DIR
           </code>{" "}
-          environment variable before starting the application.
+          env var for first boot; override here to persist a runtime choice.
         </p>
       </div>
 
       <Card className="w-full max-w-md">
-        <CardContent className="flex items-center gap-3 p-6">
-          <FolderOpen className="h-5 w-5 shrink-0 text-muted-foreground" />
+        <CardContent className="space-y-3 p-6">
+          <div className="space-y-1">
+            <span className="text-sm font-medium text-foreground">
+              Currently active
+            </span>
+            {activeLoading ? (
+              <p className="text-sm text-muted-foreground">Loading...</p>
+            ) : (
+              <code
+                data-testid="wizard-data-dir-current"
+                className="block break-all rounded bg-muted px-2 py-1 text-xs font-mono text-foreground"
+              >
+                {activeValue || "(not set)"}
+              </code>
+            )}
+          </div>
+          <label
+            className="text-sm font-medium text-foreground"
+            htmlFor="data-directory-input"
+          >
+            Override
+          </label>
           {isLoading ? (
-            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading current value...
+            </div>
           ) : (
-            <code className="break-all text-sm font-mono text-foreground">
-              {dataDir}
-            </code>
+            <PathInputWithBrowser
+              id="data-directory-input"
+              value={value}
+              onChange={(next) => {
+                setDraft(next);
+                if (saveError !== null) setSaveError(null);
+              }}
+              purposeHint="writable_dir"
+              placeholder="/data"
+              browseTitle="Choose data directory"
+              aria-describedby={saveError ? errorId : undefined}
+            />
           )}
+          {saveError && (
+            <div
+              id={errorId}
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{saveError}</span>
+            </div>
+          )}
+          {showBanner && (
+            <div
+              data-testid="data-dir-restart-banner"
+              role="status"
+              className="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                {lastSavedEmpty
+                  ? "Override cleared. On next restart, the env-var DATA_DIR will apply."
+                  : "Saved. The change takes effect on next restart. Your data will not be moved automatically — ensure the new directory is ready."}
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            <Button
+              type="button"
+              onClick={() => saveMutation.mutate(value)}
+              disabled={saveMutation.isPending || value === persistedOverride}
+            >
+              {saveMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              {saveMutation.isPending ? "Saving..." : "Save override"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => clearMutation.mutate()}
+              disabled={isClearDisabled}
+            >
+              {clearMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
+              )}
+              Clear
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -245,6 +404,30 @@ function DataDirectoryStep({
 // Step 3: Calibre Integration
 // ---------------------------------------------------------------------------
 
+interface CalibreLibraryDraft {
+  key: string;
+  name: string;
+  libraryPath: string;
+  syncIntervalMinutes: number;
+  backupEnabled: boolean;
+  backupCron: string;
+}
+
+function newDraft(defaults: Partial<CalibreLibraryDraft> = {}): CalibreLibraryDraft {
+  return {
+    key:
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `draft-${Math.random().toString(36).slice(2)}`,
+    name: "My Calibre Library",
+    libraryPath: "",
+    syncIntervalMinutes: 60,
+    backupEnabled: false,
+    backupCron: "0 3 * * *",
+    ...defaults,
+  };
+}
+
 function CalibreStep({
   onNext,
   onSkip,
@@ -254,23 +437,355 @@ function CalibreStep({
   onSkip: () => void;
   onBack: () => void;
 }) {
-  const [name, setName] = useState("My Calibre Library");
-  const [libraryPath, setLibraryPath] = useState("");
+  const queryClient = useQueryClient();
+  const [drafts, setDrafts] = useState<CalibreLibraryDraft[]>(() => [
+    newDraft(),
+  ]);
+  // `drafts` is seeded with one row and guarded in remove handlers so at
+  // least one row is always present. Non-null assertion is safe here; remove
+  // handlers below also ensure we never drop below one draft.
+  const firstDraft = drafts[0]!;
+  // Keep the historical `name` / `libraryPath` / setters as aliases so the
+  // existing single-library test and mutation paths keep working. The first
+  // draft is always canonical for "this is the one I am creating".
+  const setName = (n: string) =>
+    setDrafts((prev) =>
+      prev.length === 0
+        ? [newDraft({ name: n })]
+        : prev.map((d, i) => (i === 0 ? { ...d, name: n } : d)),
+    );
+  const setLibraryPath = (p: string) =>
+    setDrafts((prev) =>
+      prev.length === 0
+        ? [newDraft({ libraryPath: p })]
+        : prev.map((d, i) => (i === 0 ? { ...d, libraryPath: p } : d)),
+    );
+  const name = firstDraft.name;
+  const libraryPath = firstDraft.libraryPath;
+  type DraftStatus = "pending" | "done" | "failed";
+  const [draftStatuses, setDraftStatuses] = useState<
+    Record<string, DraftStatus>
+  >({});
+  const [failureAck, setFailureAck] = useState(false);
+  const [showFailureModal, setShowFailureModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
-  const mutation = useMutation({
-    mutationFn: () => createCalibreLibrary({ name, libraryPath }),
-    onSuccess: () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (advanceTimerRef.current !== null) {
+        clearTimeout(advanceTimerRef.current);
+        advanceTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Pre-populate toggle state from persisted config.
+  const { data: enabledConfig, isLoading: enabledLoading } = useQuery({
+    queryKey: ["config", "calibre_enabled"],
+    queryFn: () => getConfig("calibre_enabled"),
+    retry: false,
+  });
+
+  const persistedEnabled = enabledConfig?.data?.value === "true";
+  const [enabledDraft, setEnabledDraft] = useState<boolean | null>(null);
+  const enabled = enabledDraft ?? persistedEnabled;
+
+  // Toggle changes state ONLY locally — no eager persistence. The flag is
+  // written on Continue / Skip so the user's intent can't become orphaned.
+  const handleToggle = (next: boolean) => {
+    setEnabledDraft(next);
+    setError(null);
+    setWarning(null);
+    setSuccess(false);
+  };
+
+  const scheduleAdvance = (delay: number) => {
+    if (advanceTimerRef.current !== null) {
+      clearTimeout(advanceTimerRef.current);
+    }
+    advanceTimerRef.current = setTimeout(() => {
+      advanceTimerRef.current = null;
+      if (mountedRef.current) onNext();
+    }, delay);
+  };
+
+  const persistEnabledFlag = async (value: boolean) => {
+    try {
+      await setConfig("calibre_enabled", value ? "true" : "false");
+      queryClient.invalidateQueries({
+        queryKey: ["config", "calibre_enabled"],
+      });
+    } catch (err) {
+      // Best-effort: don't block advance. Surface a non-blocking warning.
+      const message = err instanceof Error ? err.message : "Unknown error";
+      if (mountedRef.current) {
+        setWarning(`Saved your choice but flag persistence failed: ${message}`);
+      }
+      console.error("Failed to persist calibre_enabled:", message);
+    }
+  };
+
+  // Fire-and-forget: create schedules for a newly-registered library based on
+  // its draft row. Never throws — schedule creation is best-effort during
+  // wizard flow; the user can reconfigure later from the library detail page.
+  const applySchedules = async (
+    libraryId: number,
+    draft: CalibreLibraryDraft,
+  ) => {
+    const intervalSeconds = Math.max(60, draft.syncIntervalMinutes * 60);
+    try {
+      await createCalibreSchedule(libraryId, {
+        kind: "sync",
+        intervalSeconds,
+        cron: null,
+        enabled: true,
+      });
+    } catch (err) {
+      console.warn("Failed to create sync schedule during wizard:", err);
+    }
+    if (draft.backupEnabled && draft.backupCron.trim() !== "") {
+      try {
+        await createCalibreSchedule(libraryId, {
+          kind: "backup",
+          cron: draft.backupCron.trim(),
+          intervalSeconds: null,
+          enabled: true,
+        });
+      } catch (err) {
+        console.warn("Failed to create backup schedule during wizard:", err);
+      }
+    }
+  };
+
+  // Process a single draft: create library (or reconcile 409), then
+  // trigger sync + apply schedules. Throws only for unexpected hard errors;
+  // 409 / already-registered is treated as a recoverable success path so
+  // schedules get applied against the existing library too.
+  const processDraft = async (
+    draft: CalibreLibraryDraft,
+  ): Promise<{ libraryId: number | null; alreadyExisted: boolean }> => {
+    const nm = draft.name.trim();
+    const pth = draft.libraryPath.trim();
+    if (!nm || !pth) {
+      throw new Error("Library name and path are required.");
+    }
+    try {
+      const resp = await createCalibreLibrary({ name: nm, libraryPath: pth });
+      const libraryId = resp?.data?.id ?? null;
+      if (libraryId) {
+        triggerCalibreSync(libraryId).catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn("Calibre auto-sync failed to start:", msg);
+          pushWizardWarning(
+            `calibre-sync-failed-${draft.key}`,
+            `Library "${nm}" registered; background sync could not be started (${msg}). You can run it from Settings later.`,
+          );
+        });
+        await applySchedules(libraryId, draft);
+      }
+      return { libraryId, alreadyExisted: false };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const alreadyExists =
+        /already exists/i.test(msg) ||
+        /already registered/i.test(msg) ||
+        /\b409\b/.test(msg) ||
+        /\bconflict\b/i.test(msg);
+      if (!alreadyExists) throw err;
+      // 409: reconcile against the existing library so schedules and sync
+      // land on the already-registered entry.
+      try {
+        const list = await getCalibreLibraries();
+        const target = normalizeLibraryPath(pth);
+        const match = list.data.find(
+          (lib) => normalizeLibraryPath(lib.libraryPath) === target,
+        );
+        if (match) {
+          triggerCalibreSync(match.id).catch((syncErr: unknown) => {
+            const sm =
+              syncErr instanceof Error ? syncErr.message : String(syncErr);
+            console.warn(
+              "Calibre auto-sync failed to start (409 path):",
+              sm,
+            );
+            pushWizardWarning(
+              `calibre-sync-failed-${draft.key}`,
+              `Library "${nm}" already registered; background sync could not be started (${sm}). You can run it from Settings later.`,
+            );
+          });
+          // Honor the user's configured schedules against the existing
+          // library too — silently skipping these would violate the UI
+          // promise that the wizard set them up.
+          await applySchedules(match.id, draft);
+          return { libraryId: match.id, alreadyExisted: true };
+        }
+        console.warn(
+          "Calibre 409 but no library matched libraryPath; sync skipped.",
+        );
+        pushWizardWarning(
+          `calibre-sync-skipped-${draft.key}`,
+          `Library "${nm}" already registered, but no existing entry matched this path. The background sync was skipped — you can start it from Settings.`,
+        );
+        return { libraryId: null, alreadyExisted: true };
+      } catch (listErr: unknown) {
+        const lm = listErr instanceof Error ? listErr.message : String(listErr);
+        console.warn(
+          "Failed to list Calibre libraries for 409 sync lookup:",
+          lm,
+        );
+        return { libraryId: null, alreadyExisted: true };
+      }
+    }
+  };
+
+  const createLibraryMutation = useMutation({
+    mutationFn: async () => {
+      // Seed all drafts as pending upfront so per-row badges render
+      // immediately once the user hits Save & Continue.
+      const initial: Record<string, DraftStatus> = {};
+      for (const d of drafts) {
+        const nm = d.name.trim();
+        const pth = d.libraryPath.trim();
+        if (nm && pth) initial[d.key] = "pending";
+      }
+      setDraftStatuses(initial);
+
+      await persistEnabledFlag(true);
+      try {
+        await updateWizardStep("calibre", {
+          calibre: { enabled: true, name, libraryPath },
+        });
+      } catch {
+        // Non-fatal — wizard progression still saves overall status.
+      }
+
+      const results: Array<{
+        draft: CalibreLibraryDraft;
+        ok: boolean;
+        error?: string;
+      }> = [];
+      for (const d of drafts) {
+        const nm = d.name.trim();
+        const pth = d.libraryPath.trim();
+        if (!nm || !pth) continue;
+        try {
+          const r = await processDraft(d);
+          setDraftStatuses((prev) => ({ ...prev, [d.key]: "done" }));
+          if (r.alreadyExisted && d.key === firstDraft.key) {
+            setWarning("Library already registered; continuing.");
+          }
+          results.push({ draft: d, ok: true });
+        } catch (err) {
+          const m = err instanceof Error ? err.message : String(err);
+          console.warn("Failed to create Calibre library:", m);
+          pushWizardWarning(
+            `calibre-extra-failed-${d.key}`,
+            `Could not register library "${nm}": ${m}`,
+          );
+          setDraftStatuses((prev) => ({ ...prev, [d.key]: "failed" }));
+          results.push({ draft: d, ok: false, error: m });
+        }
+      }
+      return results;
+    },
+    onSuccess: (results) => {
+      if (!mountedRef.current) return;
+      const hasAnyFailure = results.some((r) => !r.ok);
+      const allFailed = results.length > 0 && results.every((r) => !r.ok);
+
+      if (allFailed) {
+        // First-draft failure stays on-screen with an error; do not advance.
+        // Surface the underlying backend message so users can diagnose.
+        const firstErr = results.find((r) => !r.ok && r.error)?.error;
+        setError(
+          firstErr ||
+            "Failed to register Calibre library. Please check the path.",
+        );
+        setSuccess(false);
+        return;
+      }
+      if (hasAnyFailure && !failureAck) {
+        // Block advance until the user acknowledges partial failure. The
+        // modal gives them the chance to retry (stay) or continue anyway.
+        setShowFailureModal(true);
+        return;
+      }
       setSuccess(true);
       setError(null);
-      setTimeout(onNext, 600);
+      scheduleAdvance(600);
     },
     onError: (err: Error) => {
-      setError(err.message);
+      if (!mountedRef.current) return;
+      setError(err.message || "Failed to register Calibre library.");
       setSuccess(false);
     },
   });
+
+  // Single mutation for the "skip / calibre disabled" path used by both
+  // Continue (when disabled) and Skip. Advances via the supplied callback so
+  // we can share one mutation between two buttons.
+  const disableAndAdvance = useMutation({
+    mutationFn: async (after: () => void) => {
+      await persistEnabledFlag(false);
+      await updateWizardStep("calibre", { calibre: { enabled: false } });
+      return after;
+    },
+    onSuccess: (after) => {
+      if (mountedRef.current) after();
+    },
+    onError: (_err, after) => {
+      // Still advance — persisting is best-effort.
+      if (mountedRef.current) after();
+    },
+  });
+
+  const handleContinue = () => {
+    if (enabled) {
+      if (!libraryPath.trim() || !name.trim()) {
+        setError("Library name and path are required.");
+        return;
+      }
+      createLibraryMutation.mutate();
+    } else {
+      disableAndAdvance.mutate(onNext);
+    }
+  };
+
+  const handleSkip = () => {
+    setEnabledDraft(false);
+    disableAndAdvance.mutate(onSkip);
+  };
+
+  const isPending =
+    createLibraryMutation.isPending || disableAndAdvance.isPending;
+
+  const statusBadgeFor = (key: string) => {
+    const s = draftStatuses[key];
+    if (!s) return null;
+    if (s === "pending") return <Badge variant="secondary">Pending</Badge>;
+    if (s === "done") return <Badge variant="default">Success</Badge>;
+    return <Badge variant="destructive">Failed</Badge>;
+  };
+
+  const onContinueAnyway = () => {
+    setShowFailureModal(false);
+    setFailureAck(true);
+    setSuccess(true);
+    setError(null);
+    scheduleAdvance(0);
+  };
+
+  const onStayAndFix = () => {
+    setShowFailureModal(false);
+  };
+
+  const errorId = "calibre-step-error";
 
   return (
     <div className="flex flex-col items-center gap-6">
@@ -288,40 +803,301 @@ function CalibreStep({
 
       <Card className="w-full max-w-md">
         <CardContent className="space-y-4 p-6">
-          <div className="space-y-2">
-            <label className="text-sm font-medium" htmlFor="calibre-name">
-              Library Name
-            </label>
-            <Input
-              id="calibre-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="My Calibre Library"
+          <div className="flex items-center gap-3">
+            <input
+              id="calibre-enabled"
+              type="checkbox"
+              checked={enabled}
+              disabled={enabledLoading}
+              onChange={(e) => handleToggle(e.target.checked)}
+              className="h-4 w-4 rounded border-border text-primary focus:ring-primary"
             />
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium" htmlFor="calibre-path">
-              Library Path
+            <label
+              htmlFor="calibre-enabled"
+              className="text-sm font-medium text-foreground"
+            >
+              Enable Calibre integration
             </label>
-            <Input
-              id="calibre-path"
-              value={libraryPath}
-              onChange={(e) => setLibraryPath(e.target.value)}
-              placeholder="/path/to/Calibre Library"
-            />
-            <p className="text-xs text-muted-foreground">
-              The full path to your Calibre library directory on the server.
-            </p>
           </div>
 
+          {enabled && (
+            <>
+              {/* First row keeps the historical DOM ids / labels so existing
+                  single-library flows (tests, deep links) stay compatible. */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label
+                    className="text-sm font-medium"
+                    htmlFor="calibre-name"
+                  >
+                    Library Name
+                  </label>
+                  {statusBadgeFor(firstDraft.key)}
+                </div>
+                <Input
+                  id="calibre-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="My Calibre Library"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium" htmlFor="calibre-path">
+                  Library Path
+                </label>
+                <PathInputWithBrowser
+                  id="calibre-path"
+                  value={libraryPath}
+                  onChange={setLibraryPath}
+                  purposeHint="calibre_library"
+                  browseTitle="Choose Calibre library"
+                  aria-describedby={error ? errorId : undefined}
+                />
+                <p className="text-xs text-muted-foreground">
+                  The full path to your Calibre library directory on the server.
+                </p>
+              </div>
+
+              {/* Per-library cadence for the first row. */}
+              {firstDraft && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label
+                      className="text-xs font-medium"
+                      htmlFor="calibre-sync-interval"
+                    >
+                      Sync every (minutes)
+                    </label>
+                    <Input
+                      id="calibre-sync-interval"
+                      type="number"
+                      min={1}
+                      value={firstDraft.syncIntervalMinutes}
+                      onChange={(e) =>
+                        setDrafts((prev) =>
+                          prev.map((d, i) =>
+                            i === 0
+                              ? {
+                                  ...d,
+                                  syncIntervalMinutes:
+                                    Number(e.target.value) || 0,
+                                }
+                              : d,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="flex items-center gap-2 pt-4 text-xs font-medium">
+                      <input
+                        type="checkbox"
+                        checked={firstDraft.backupEnabled}
+                        onChange={(e) =>
+                          setDrafts((prev) =>
+                            prev.map((d, i) =>
+                              i === 0
+                                ? { ...d, backupEnabled: e.target.checked }
+                                : d,
+                            ),
+                          )
+                        }
+                        className="h-3 w-3 rounded border-border"
+                      />
+                      Enable backup schedule
+                    </label>
+                    {firstDraft.backupEnabled && (
+                      <Input
+                        aria-label="Backup cron for first library"
+                        value={firstDraft.backupCron}
+                        onChange={(e) =>
+                          setDrafts((prev) =>
+                            prev.map((d, i) =>
+                              i === 0
+                                ? { ...d, backupCron: e.target.value }
+                                : d,
+                            ),
+                          )
+                        }
+                        placeholder="0 3 * * *"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Additional libraries — rendered as a compact list below the
+                  primary row so the existing single-library happy path keeps
+                  exactly its legacy shape until operators opt in. */}
+              {drafts.slice(1).map((d, idx) => {
+                const realIdx = idx + 1;
+                return (
+                  <div
+                    key={d.key}
+                    className="space-y-3 rounded-md border border-border p-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-2 text-sm font-medium">
+                        Library {realIdx + 1}
+                        {statusBadgeFor(d.key)}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setDrafts((prev) => {
+                            // Guarantee at least one row always remains so
+                            // the `firstDraft` non-null assumption holds.
+                            const next = prev.filter(
+                              (item) => item.key !== d.key,
+                            );
+                            return next.length === 0 ? [newDraft()] : next;
+                          })
+                        }
+                        aria-label={`Remove library ${realIdx + 1}`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                    <Input
+                      aria-label={`Library ${realIdx + 1} name`}
+                      value={d.name}
+                      onChange={(e) =>
+                        setDrafts((prev) =>
+                          prev.map((item) =>
+                            item.key === d.key
+                              ? { ...item, name: e.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                      placeholder="Library name"
+                    />
+                    <PathInputWithBrowser
+                      aria-label={`Library ${realIdx + 1} path`}
+                      value={d.libraryPath}
+                      onChange={(next) =>
+                        setDrafts((prev) =>
+                          prev.map((item) =>
+                            item.key === d.key
+                              ? { ...item, libraryPath: next }
+                              : item,
+                          ),
+                        )
+                      }
+                      purposeHint="calibre_library"
+                      browseTitle="Choose Calibre library"
+                    />
+                    <div className="grid grid-cols-2 gap-3">
+                      <Input
+                        aria-label={`Library ${realIdx + 1} sync interval`}
+                        type="number"
+                        min={1}
+                        value={d.syncIntervalMinutes}
+                        onChange={(e) =>
+                          setDrafts((prev) =>
+                            prev.map((item) =>
+                              item.key === d.key
+                                ? {
+                                    ...item,
+                                    syncIntervalMinutes:
+                                      Number(e.target.value) || 0,
+                                  }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
+                      <label className="flex items-center gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={d.backupEnabled}
+                          onChange={(e) =>
+                            setDrafts((prev) =>
+                              prev.map((item) =>
+                                item.key === d.key
+                                  ? {
+                                      ...item,
+                                      backupEnabled: e.target.checked,
+                                    }
+                                  : item,
+                              ),
+                            )
+                          }
+                          className="h-3 w-3 rounded border-border"
+                        />
+                        Backup
+                      </label>
+                    </div>
+                    {d.backupEnabled && (
+                      <Input
+                        aria-label={`Library ${realIdx + 1} backup cron`}
+                        value={d.backupCron}
+                        onChange={(e) =>
+                          setDrafts((prev) =>
+                            prev.map((item) =>
+                              item.key === d.key
+                                ? { ...item, backupCron: e.target.value }
+                                : item,
+                            ),
+                          )
+                        }
+                        placeholder="0 3 * * *"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setDrafts((prev) => [...prev, newDraft()])}
+              >
+                <Plus className="mr-1 h-4 w-4" /> Add another library
+              </Button>
+            </>
+          )}
+
+          {!enabled && enabledLoading && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading Calibre settings...
+            </div>
+          )}
+
+          {!enabled && !enabledLoading && (
+            <p className="text-sm text-muted-foreground">
+              Calibre integration is off. You can enable it later from Settings.
+            </p>
+          )}
+
           {error && (
-            <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+            <div
+              id={errorId}
+              role="alert"
+              className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive"
+            >
               <AlertCircle className="h-4 w-4 shrink-0" />
               {error}
             </div>
           )}
+          {warning && !error && (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-md bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {warning}
+            </div>
+          )}
           {success && (
-            <div className="flex items-center gap-2 rounded-md bg-green-600/10 p-3 text-sm text-green-700">
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-md bg-green-600/10 p-3 text-sm text-green-700"
+            >
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               Calibre library registered successfully!
             </div>
@@ -330,31 +1106,59 @@ function CalibreStep({
       </Card>
 
       <div className="flex gap-3">
-        <Button variant="outline" onClick={onBack}>
+        <Button variant="outline" onClick={onBack} disabled={isPending}>
           <ChevronLeft className="mr-2 h-4 w-4" />
           Back
         </Button>
-        <Button variant="ghost" onClick={onSkip}>
+        <Button variant="ghost" onClick={handleSkip} disabled={isPending}>
           <SkipForward className="mr-2 h-4 w-4" />
           Skip
         </Button>
         <Button
-          onClick={() => mutation.mutate()}
-          disabled={!libraryPath.trim() || mutation.isPending}
+          onClick={handleContinue}
+          disabled={isPending || (enabled && !libraryPath.trim())}
         >
-          {mutation.isPending ? (
+          {isPending ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               Saving...
             </>
-          ) : (
+          ) : enabled ? (
             <>
               Save & Continue
+              <ChevronRight className="ml-2 h-4 w-4" />
+            </>
+          ) : (
+            <>
+              Continue
               <ChevronRight className="ml-2 h-4 w-4" />
             </>
           )}
         </Button>
       </div>
+
+      <Dialog open={showFailureModal} onOpenChange={setShowFailureModal}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Some libraries failed to register</DialogTitle>
+            <DialogDescription>
+              {
+                Object.values(draftStatuses).filter((s) => s === "failed")
+                  .length
+              }{" "}
+              of {Object.keys(draftStatuses).length} libraries could not be
+              registered. You can continue anyway, or stay on this step and
+              fix the failed entries.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={onStayAndFix}>
+              Stay and fix
+            </Button>
+            <Button onClick={onContinueAnyway}>Continue anyway</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -701,7 +1505,9 @@ function LLMSetupStep({
 
   const status: LLMStatus | undefined = statusData?.data;
 
-  const [selectedModelDraft, setSelectedModelDraft] = useState<string | null>(null);
+  const [selectedModelDraft, setSelectedModelDraft] = useState<string | null>(
+    null,
+  );
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -956,7 +1762,7 @@ function ThemeStep({
               className={cn(
                 "cursor-pointer transition-all hover:shadow-md",
                 isSelected &&
-                "ring-2 ring-primary ring-offset-2 ring-offset-background",
+                  "ring-2 ring-primary ring-offset-2 ring-offset-background",
               )}
               onClick={() => handleThemeSelect(theme)}
             >
@@ -1093,7 +1899,12 @@ function CompleteStep({
           <ChevronLeft className="mr-2 h-4 w-4" />
           Back
         </Button>
-        <Button size="lg" onClick={onFinish} disabled={isFinishing}>
+        <Button
+          size="lg"
+          onClick={onFinish}
+          disabled={isFinishing}
+          data-testid="wizard-finish-button"
+        >
           {isFinishing ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -1136,7 +1947,9 @@ function SetupWizard() {
   }, [serverWizardState]);
   const initialCompletedSteps = useMemo(() => {
     const completed = new Set<string>();
-    for (const [key, value] of Object.entries(serverWizardState?.stepData ?? {})) {
+    for (const [key, value] of Object.entries(
+      serverWizardState?.stepData ?? {},
+    )) {
       if (value === "completed") {
         completed.add(key);
       }
@@ -1145,7 +1958,9 @@ function SetupWizard() {
   }, [serverWizardState?.stepData]);
   const initialSkippedSteps = useMemo(() => {
     const skipped = new Set<string>();
-    for (const [key, value] of Object.entries(serverWizardState?.stepData ?? {})) {
+    for (const [key, value] of Object.entries(
+      serverWizardState?.stepData ?? {},
+    )) {
       if (value === "skipped") {
         skipped.add(key);
       }
@@ -1153,19 +1968,17 @@ function SetupWizard() {
     return skipped;
   }, [serverWizardState?.stepData]);
 
-  const [currentStepOverride, setCurrentStepOverride] = useState<number | null>(null);
-  const [completedStepsOverride, setCompletedStepsOverride] = useState<Set<string> | null>(null);
-  const [skippedStepsOverride, setSkippedStepsOverride] = useState<Set<string> | null>(null);
+  const [currentStepOverride, setCurrentStepOverride] = useState<number | null>(
+    null,
+  );
+  const [completedStepsOverride, setCompletedStepsOverride] =
+    useState<Set<string> | null>(null);
+  const [skippedStepsOverride, setSkippedStepsOverride] =
+    useState<Set<string> | null>(null);
 
   const currentStepIndex = currentStepOverride ?? initialStepIndex;
   const completedSteps = completedStepsOverride ?? initialCompletedSteps;
   const skippedSteps = skippedStepsOverride ?? initialSkippedSteps;
-
-  useEffect(() => {
-    if (serverWizardState?.completed) {
-      navigate("/", { replace: true });
-    }
-  }, [serverWizardState?.completed, navigate]);
 
   // Save step progress to backend
   const stepMutation = useMutation({
@@ -1186,7 +1999,7 @@ function SetupWizard() {
 
   // Finish wizard mutation
   const finishMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<Record<string, unknown>> => {
       const stepData: Record<string, unknown> = {};
       for (const step of STEPS) {
         if (completedSteps.has(step.id)) {
@@ -1196,9 +2009,26 @@ function SetupWizard() {
         }
       }
       await updateWizardStep("complete", stepData);
+      return stepData;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["config"] });
+    onSuccess: (stepData) => {
+      // Optimistic cache writes keep the gate's view of completion
+      // authoritative across the navigate(). The scoped invalidation
+      // reconciles the observer with the server afterwards — scoped to
+      // the exact key so unrelated config queries aren't perturbed.
+      queryClient.setQueryData(["config", "wizard_completed"], {
+        data: { key: "wizard_completed", value: "true" },
+      });
+      queryClient.setQueryData(["config", "wizard"], {
+        data: {
+          currentStep: "complete",
+          completed: true,
+          stepData,
+        },
+      });
+      queryClient.invalidateQueries({
+        queryKey: ["config", "wizard_completed"],
+      });
       navigate("/", { replace: true });
     },
     onError: (err: Error) => {
@@ -1207,7 +2037,11 @@ function SetupWizard() {
   });
 
   const goToStep = useCallback(
-    (index: number, overrideCompleted?: Set<string>, overrideSkipped?: Set<string>) => {
+    (
+      index: number,
+      overrideCompleted?: Set<string>,
+      overrideSkipped?: Set<string>,
+    ) => {
       setCurrentStepOverride(index);
       const step = STEPS[index];
       const completed = overrideCompleted ?? completedSteps;
@@ -1330,17 +2164,57 @@ function SetupWizard() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-background text-foreground">
+    <div
+      className="flex min-h-screen flex-col bg-background text-foreground"
+      data-testid="setup-wizard-root"
+    >
       {/* Progress stepper at top */}
       <ProgressStepper
         currentIndex={currentStepIndex}
         completedSteps={completedSteps}
       />
 
+      <WizardWarningBanner />
+
       {/* Main content area */}
       <div className="flex flex-1 items-center justify-center px-4 pb-12">
         <div className="w-full max-w-2xl">{renderStep()}</div>
       </div>
+    </div>
+  );
+}
+
+// WizardWarningBanner renders any pending wizard warnings queued via
+// pushWizardWarning. It subscribes to the global event so warnings pushed
+// after mount appear without a reload.
+function WizardWarningBanner() {
+  const [warnings, setWarnings] = useState<WizardWarning[]>([]);
+
+  useEffect(() => {
+    const refresh = () => setWarnings(consumeWizardWarnings());
+    refresh();
+    const unsubscribe = subscribeToWizardWarnings(refresh);
+    return () => {
+      unsubscribe();
+    };
+  }, []);
+
+  if (warnings.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mx-auto w-full max-w-2xl px-4 pt-4">
+      {warnings.map((w) => (
+        <div
+          key={w.id}
+          data-testid="wizard-warning-banner"
+          role="status"
+          className="mb-2 flex items-start gap-2 rounded-md bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{w.message}</span>
+        </div>
+      ))}
     </div>
   );
 }

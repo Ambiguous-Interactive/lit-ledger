@@ -28,10 +28,12 @@ func handleError(c echo.Context, err error) error {
 	var valErr *services.ValidationError
 	switch {
 	case errors.Is(err, services.ErrSyncAlreadyRunning):
+		// Sentinel error authored in-house; its text is intentionally
+		// client-safe.
 		return c.JSON(http.StatusConflict, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusConflict,
-				Message: err.Error(),
+				Message: clientSafeMessage(err.Error()),
 			},
 		})
 	case errors.Is(err, db.ErrAlreadyReturned):
@@ -39,6 +41,13 @@ func handleError(c echo.Context, err error) error {
 			Error: ErrorDetail{
 				Code:    http.StatusConflict,
 				Message: "loan has already been returned",
+			},
+		})
+	case errors.Is(err, db.ErrDuplicate):
+		return c.JSON(http.StatusConflict, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusConflict,
+				Message: "resource already exists",
 			},
 		})
 	case errors.Is(err, db.ErrNotFound):
@@ -49,10 +58,22 @@ func handleError(c echo.Context, err error) error {
 			},
 		})
 	case errors.As(err, &valErr):
+		if valErr.Detail != "" {
+			// Infof, not Warnf: /api/config is reachable without
+			// authentication, so a prober can trigger the validation
+			// branch at will. Pager routing off Warn would then amplify
+			// caller-caused noise into an on-call signal.
+			c.Logger().Infof(
+				"validation failed: field=%q message=%q detail=%q",
+				valErr.Field, valErr.Message, valErr.Detail,
+			)
+		}
+		// ValidationError.Error() is designed to be client-safe (Detail is
+		// intentionally omitted from the Error() string and has json:"-").
 		return c.JSON(http.StatusBadRequest, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusBadRequest,
-				Message: valErr.Error(),
+				Message: clientSafeMessage(valErr.Error()),
 			},
 		})
 	case isForeignKeyError(err):

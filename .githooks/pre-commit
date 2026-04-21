@@ -485,7 +485,7 @@ fi
 # Step 10: Dev startup reliability checks
 # -------------------------------------------------------------------------
 # Run this expensive gate only when relevant reliability-sensitive files
-# are staged (`scripts/*.sh`, `web/vite.config.ts`, `.githooks/pre-commit`,
+# are staged (`scripts/*.sh`, `.devcontainer/*.sh`, `web/vite.config.ts`, `.githooks/pre-commit`,
 # `.githooks/pre-push`, `Makefile`, `package.json`,
 # `.github/workflows/ci.yml`); pre-push runs it
 # unconditionally as the final safety gate.

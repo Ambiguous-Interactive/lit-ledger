@@ -85,6 +85,35 @@ while IFS= read -r dep; do
   fi
 done <<< "$gate_dep_targets"
 
+if [[ " $agent_preflight_deps " != *" check-runtime-contracts-early "* ]]; then
+  echo "FAIL: check-agent-workflow-preflights must include check-runtime-contracts-early"
+  echo "  got: ${agent_preflight_deps:-<none>}"
+  exit 1
+fi
+
+if [[ " $agent_preflight_deps " != *" check-agent-contracts-early "* ]]; then
+  echo "FAIL: check-agent-workflow-preflights must include check-agent-contracts-early"
+  echo "  got: ${agent_preflight_deps:-<none>}"
+  exit 1
+fi
+
+runtime_contracts_block="$(extract_target_block "check-runtime-contracts-early")"
+for required_script in scripts/private-dir-permissions.test.sh scripts/webhook-auth-order.test.sh scripts/byte-size-units.test.sh scripts/api-logger-usage.test.sh scripts/api-response-write-errors.test.sh scripts/error-format-pointer-contract.test.sh scripts/sqlite-driver-registration-contract.test.sh; do
+  if ! printf '%s\n' "$runtime_contracts_block" | grep -Eq "bash[[:space:]]+$required_script"; then
+    echo "FAIL: check-runtime-contracts-early must run $required_script"
+    exit 1
+  fi
+done
+
+agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
+for required_dep in lint-backend-after-preflight test-backend-after-preflight; do
+  if [[ " $agent_workflow_deps " != *" $required_dep "* ]]; then
+    echo "FAIL: agent-workflow-checks must include $required_dep"
+    echo "  got: ${agent_workflow_deps:-<none>}"
+    exit 1
+  fi
+done
+
 if ! grep -Eq '^check-backend-test-deps:.*## Verify dependencies required by backend tests' "$MAKEFILE"; then
   echo "FAIL: check-backend-test-deps target must exist with backend test dependency guidance"
   exit 1

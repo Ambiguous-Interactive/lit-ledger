@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"sync/atomic"
 
@@ -166,12 +167,13 @@ func runAsyncNotificationSend(channel string, send func() error) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("%s panic recovered: %v\n%s", channel, r, debug.Stack())
+				stack := debug.Stack()
+				log.Print(strconv.Quote(channel), " panic recovered: ", r, "\n", string(stack))
 			}
 		}()
 
 		if err := send(); err != nil {
-			log.Printf("%s send error: %v", channel, err)
+			log.Printf("%q send error: %v", channel, err)
 		}
 	}()
 }
