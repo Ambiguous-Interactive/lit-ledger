@@ -1,50 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
 readonly MAKEFILE="Makefile"
 readonly CHECK_WORKFLOWS_SCRIPT="scripts/check-workflows.sh"
 readonly DEVCONTAINER_ON_CREATE=".devcontainer/on-create.sh"
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly PINNED_ACTIONLINT_INSTALL='go install github\.com/rhysd/actionlint/cmd/actionlint@v1\.7\.12'
 
-candidate_files=()
+contract_init "actionlint install contracts"
 
-fail() {
-    echo "FAIL: $1" >&2
-    exit 1
-}
+contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
+contract_assert_file_exists "$CHECK_WORKFLOWS_SCRIPT" "check-workflows script must exist"
+contract_assert_file_exists "$DEVCONTAINER_ON_CREATE" "devcontainer on-create script must exist"
+contract_assert_file_exists "$CI_WORKFLOW" "ci workflow must exist"
 
-assert_contains() {
-    local file="$1"
-    local pattern="$2"
-    local message="$3"
-    if ! grep -Eq "$pattern" "$file"; then
-        fail "$message"
-    fi
-}
-
-assert_not_contains() {
-    local file="$1"
-    local pattern="$2"
-    local message="$3"
-    if grep -Eq "$pattern" "$file"; then
-        fail "$message"
-    fi
-}
-
-assert_no_multiline_curl_pipe_shell() {
-    local file="$1"
-    if awk '
-        { sub(/\r$/, "", $0) }
-        prev_curl_cont && /\|[[:space:]]*(bash|sh)([[:space:]]|$)/ { found=1 }
-        { prev_curl_cont = ($0 ~ /curl/ && $0 ~ /\\[[:space:]]*$/) }
-        END { exit found ? 0 : 1 }
-    ' "$file"; then
-        fail "$file must not continue curl-to-shell installs on a following line"
-    fi
-}
-
-candidate_files+=("$MAKEFILE" "$CHECK_WORKFLOWS_SCRIPT")
+candidate_files=("$MAKEFILE" "$CHECK_WORKFLOWS_SCRIPT")
 
 while IFS= read -r -d '' file; do
     if [[ "$file" == *.sh ]]; then
@@ -57,19 +31,37 @@ while IFS= read -r -d '' file; do
 done < <(git ls-files -z -- ".github/workflows/*.yml")
 
 for file in "${candidate_files[@]}"; do
-    assert_not_contains "$file" 'download-actionlint\.bash' "$file must not use download-actionlint.bash installer script"
-    assert_not_contains "$file" 'curl.*[|].*(bash|sh)' "$file must not pipe curl output to bash or sh"
-    assert_not_contains "$file" 'curl.*(&&|;).*(bash|sh)' "$file must not chain curl downloads into shell execution"
-    assert_no_multiline_curl_pipe_shell "$file"
+    assert_absent_pattern_in_file 'download-actionlint\.bash' \
+        "$file must not use download-actionlint.bash installer script" "$file"
+    assert_absent_pattern_in_file 'curl.*[|].*(bash|sh)' \
+        "$file must not pipe curl output to bash or sh" "$file"
+    assert_absent_pattern_in_file 'curl.*(&&|;).*(bash|sh)' \
+        "$file must not chain curl downloads into shell execution" "$file"
+
+    # Multi-line curl-continuation-to-shell check; cannot be expressed as a
+    # single grep pattern, so it runs as an inline guard and records a
+    # structured failure via the public contract API on match.
+    if [[ -f "$file" ]] && awk '
+        { sub(/\r$/, "", $0) }
+        prev_curl_cont && /\|[[:space:]]*(bash|sh)([[:space:]]|$)/ { found=1 }
+        { prev_curl_cont = ($0 ~ /curl/ && $0 ~ /\\[[:space:]]*$/) }
+        END { exit found ? 0 : 1 }
+    ' "$file"; then
+        contract_record_failure \
+            "$file must not continue curl-to-shell installs on a following line" \
+            "$file" \
+            "pattern" \
+            "(awk multi-line curl-continuation + | bash/sh check)"
+    fi
 done
 
-for file in "$MAKEFILE" "$CHECK_WORKFLOWS_SCRIPT" "$DEVCONTAINER_ON_CREATE" "$CI_WORKFLOW"; do
-    [[ -f "$file" ]] || fail "missing $file"
-done
+assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
+    "Makefile must provide pinned go install guidance for actionlint" "$MAKEFILE"
+assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
+    "workflow lint script must provide pinned go install guidance for actionlint" "$CHECK_WORKFLOWS_SCRIPT"
+assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
+    "devcontainer setup must install actionlint via pinned go install" "$DEVCONTAINER_ON_CREATE"
+assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
+    "CI workflow must install actionlint via pinned go install" "$CI_WORKFLOW"
 
-assert_contains "$MAKEFILE" "$PINNED_ACTIONLINT_INSTALL" "Makefile must provide pinned go install guidance for actionlint"
-assert_contains "$CHECK_WORKFLOWS_SCRIPT" "$PINNED_ACTIONLINT_INSTALL" "workflow lint script must provide pinned go install guidance for actionlint"
-assert_contains "$DEVCONTAINER_ON_CREATE" "$PINNED_ACTIONLINT_INSTALL" "devcontainer setup must install actionlint via pinned go install"
-assert_contains "$CI_WORKFLOW" "$PINNED_ACTIONLINT_INSTALL" "CI workflow must install actionlint via pinned go install"
-
-echo "actionlint install contracts passed"
+contract_finish

@@ -1,4 +1,4 @@
-.PHONY: build dev test lint docker migrate generate clean help quick-launch test-scripts lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-frontend check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-workflow-contracts test-release-contracts test-changelog-contracts test-preflight-agent-contracts test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-actionlint-install-contracts test-install-hooks-contracts release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks
+.PHONY: build dev test lint docker migrate generate clean help quick-launch test-scripts lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-frontend check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-actionlint-install-contracts test-install-hooks-contracts release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks
 
 # Default target
 help: ## Show this help
@@ -138,7 +138,7 @@ quick-launch: ## Start dev servers with auto-port selection (Bash)
 	bash scripts/dev.sh
 
 test-scripts: ## Run shell script self-tests
-	bash scripts/dev.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh
+	bash scripts/dev.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/byte-size-units-lib.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/dependabot-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/contract-assertions-lib.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh
 
 test-hook-preflight-contracts: ## Verify hook preflight invariants
 	bash scripts/hook-preflight-contracts.test.sh
@@ -148,6 +148,9 @@ test-hook-change-categories: ## Verify shared hook file category classification
 
 test-workflow-contracts: ## Verify workflow lint and matrix contract invariants
 	bash scripts/workflow-contracts.test.sh
+
+test-dependabot-contracts: ## Verify dependabot ignore-rule and pre-release drift invariants
+	bash scripts/dependabot-contracts.test.sh
 
 test-sqlite-driver-registration-contract: ## Verify sqlite driver registration is centralized
 	bash scripts/sqlite-driver-registration-contract.test.sh
@@ -166,6 +169,9 @@ test-changelog-contracts: ## Verify changelog contract invariants
 
 test-preflight-agent-contracts: ## Verify early preflight guardrail contract orchestration
 	bash scripts/preflight-agent-contracts.test.sh
+
+test-contract-assertions-lib: ## Verify grep-error fail-closed behavior in contract-assertions library
+	bash scripts/contract-assertions-lib.test.sh
 
 release-snapshot: ## Build release artifacts locally without publishing
 	goreleaser release --snapshot --clean --skip=publish

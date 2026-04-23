@@ -1,27 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
 readonly INSTALL_HOOKS_SCRIPT="scripts/install-hooks.sh"
 
+# fail() is retained for the stateful functional test body below (git repo
+# fixtures, subshell assertions) where short-circuit aborting is the correct
+# behavior — the fixtures are sequential and not independent contract checks.
 fail() {
     echo "FAIL: $1" >&2
     exit 1
 }
 
-assert_contains() {
-    local file="$1"
-    local pattern="$2"
-    local message="$3"
-    if ! grep -Eq "$pattern" "$file"; then
-        fail "$message"
-    fi
-}
+contract_init "install hooks contracts"
+contract_assert_file_exists "$INSTALL_HOOKS_SCRIPT" "install-hooks script must exist"
 
-[[ -f "$INSTALL_HOOKS_SCRIPT" ]] || fail "missing $INSTALL_HOOKS_SCRIPT"
+assert_pattern_in_file 'stage_safe_alias=.*git rev-parse --show-toplevel' \
+    "install-hooks must define stage-safe alias with repo-root discovery" "$INSTALL_HOOKS_SCRIPT"
+assert_pattern_in_file 'stage_safe_alias=.*scripts/stage-safe\.sh' \
+    "install-hooks must define stage-safe alias to invoke scripts/stage-safe.sh" "$INSTALL_HOOKS_SCRIPT"
+assert_pattern_in_file 'git config alias\.stage-safe "[$]stage_safe_alias"' \
+    "install-hooks must configure git alias.stage-safe from stage_safe_alias" "$INSTALL_HOOKS_SCRIPT"
 
-assert_contains "$INSTALL_HOOKS_SCRIPT" 'stage_safe_alias=.*git rev-parse --show-toplevel' "install-hooks must define stage-safe alias with repo-root discovery"
-assert_contains "$INSTALL_HOOKS_SCRIPT" 'stage_safe_alias=.*scripts/stage-safe\.sh' "install-hooks must define stage-safe alias to invoke scripts/stage-safe.sh"
-assert_contains "$INSTALL_HOOKS_SCRIPT" 'git config alias\.stage-safe "[$]stage_safe_alias"' "install-hooks must configure git alias.stage-safe from stage_safe_alias"
+# Surface any static contract violations before proceeding to the stateful
+# functional fixture (which materializes a real git repo). If the declarative
+# contracts fail there is no point running the expensive fixture.
+if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
+    contract_finish
+fi
 
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
@@ -156,4 +165,4 @@ EOF
     rm -f "$install_log2"
 )
 
-echo "install hooks contracts passed"
+contract_finish

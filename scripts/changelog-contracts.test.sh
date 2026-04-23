@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
 readonly CHANGELOG_FILE="CHANGELOG.md"
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly PACKAGE_JSON="package.json"
@@ -13,6 +17,11 @@ readonly VALIDATE_SKILL_FILE=".llm/skills/validate-before-commit.md"
 readonly AGENTS_FILE="AGENTS.md"
 readonly COPILOT_INSTRUCTIONS_FILE=".github/copilot-instructions.md"
 
+contract_init "changelog contracts"
+
+# fail() is retained for the stateful functional fixtures later in this file
+# (temp git repos, stage-safe sandboxes, run_script_expect helper). Those run
+# after contract_finish() surfaces any declarative-contract violations.
 fail() {
     echo "$1" >&2
     exit 1
@@ -67,249 +76,91 @@ run_script_expect() {
     rm -f "$log"
 }
 
-[[ -f "$CHANGELOG_FILE" ]] || fail "missing CHANGELOG.md"
+contract_assert_file_exists "$CHANGELOG_FILE" "CHANGELOG.md must exist"
+contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
+contract_assert_file_exists "$PREFLIGHT_AGENT_CONTRACTS_SCRIPT" "preflight-agent-contracts script must exist"
+contract_assert_file_exists "$LLM_CONTEXT_FILE" ".llm/context.md must exist"
+contract_assert_file_exists "$CHANGELOG_POLICY_FILE" ".llm/changelog-policy.md must exist"
+contract_assert_file_exists "$MANDATORY_GATES_FILE" ".llm/skills/mandatory-gates.md must exist"
+contract_assert_file_exists "$VALIDATE_SKILL_FILE" ".llm/skills/validate-before-commit.md must exist"
+contract_assert_file_exists "$AGENTS_FILE" "AGENTS.md must exist"
+contract_assert_file_exists "$COPILOT_INSTRUCTIONS_FILE" ".github/copilot-instructions.md must exist"
 
-grep -q '^## \[Unreleased\]' "$CHANGELOG_FILE" || fail "CHANGELOG.md must include [Unreleased] section"
-
-[[ -x scripts/check-changelog.sh ]] || fail "scripts/check-changelog.sh must exist and be executable"
-
-if ! grep -q 'changelog_has_release_section' scripts/check-changelog.sh; then
-    echo "check-changelog script must use fixed-string release section detection helper" >&2
-    exit 1
+if [[ ! -x scripts/check-changelog.sh ]]; then
+    contract_record_failure \
+        "scripts/check-changelog.sh must exist and be executable" \
+        "scripts/check-changelog.sh" \
+        "status" \
+        "missing-or-not-executable"
 fi
-
-# shellcheck disable=SC2016 # Looking for a literal $RELEASE_TAG string in script source.
-if grep -Fq 'grep -q "^## \[$RELEASE_TAG\]"' scripts/check-changelog.sh; then
-    echo "check-changelog must not treat release tags as unescaped regex patterns" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'CHANGELOG_DIFF_RANGE' scripts/check-changelog.sh; then
-    echo "check-changelog script must support CHANGELOG_DIFF_RANGE override" >&2
-    exit 1
-fi
-
-if ! grep -Fq -- '--working-tree' scripts/check-changelog.sh; then
-    echo "check-changelog script must support --working-tree mode for early preflight" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'updates are unstaged while user-visible files are staged' scripts/check-changelog.sh ||
-    ! grep -Fq 'present in the git index for staged-mode changelog checks' scripts/check-changelog.sh; then
-    echo "check-changelog staged-mode errors must disambiguate unstaged updates vs missing index state" >&2
-    exit 1
-fi
-
-if ! grep -Fq "'@{u}'" scripts/check-changelog.sh; then
-    echo "check-changelog script must compare against upstream branch in auto mode" >&2
-    exit 1
-fi
-
-if ! grep -Fq '.github/workflows/release.yml' scripts/check-changelog.sh ||
-    ! grep -Fq '.goreleaser.yml' scripts/check-changelog.sh ||
-    ! grep -Fq 'docker/*' scripts/check-changelog.sh; then
-    echo "check-changelog script must classify release/deployment artifacts as user-visible" >&2
-    exit 1
-fi
-
-if ! grep -q 'check-changelog.sh' "$CI_WORKFLOW"; then
-    echo "ci workflow must run changelog gate" >&2
-    exit 1
-fi
-
-if [[ ! -f "$PACKAGE_JSON" ]]; then
-    echo "missing package.json" >&2
-    exit 1
-fi
-
 if [[ ! -x "$STAGE_SAFE_SCRIPT" ]]; then
-    echo "missing executable $STAGE_SAFE_SCRIPT" >&2
-    exit 1
+    contract_record_failure \
+        "$STAGE_SAFE_SCRIPT must exist and be executable" \
+        "$STAGE_SAFE_SCRIPT" \
+        "status" \
+        "missing-or-not-executable"
 fi
 
-if [[ ! -f "$PREFLIGHT_AGENT_CONTRACTS_SCRIPT" ]]; then
-    echo "missing $PREFLIGHT_AGENT_CONTRACTS_SCRIPT" >&2
-    exit 1
-fi
+assert_pattern_in_file '^## \[Unreleased\]' "CHANGELOG.md must include [Unreleased] section" "$CHANGELOG_FILE"
 
-if ! grep -Fq 'preflight:all-early' "$STAGE_SAFE_SCRIPT" ||
-    ! grep -Fq 'git add "$@"' "$STAGE_SAFE_SCRIPT"; then
-    echo "$STAGE_SAFE_SCRIPT must run preflight:all-early before git add" >&2
-    exit 1
-fi
+assert_fixed_string_in_file 'changelog_has_release_section' "check-changelog script must use fixed-string release section detection helper" scripts/check-changelog.sh
+# shellcheck disable=SC2016 # Looking for a literal $RELEASE_TAG string in script source.
+assert_absent_fixed_string_in_file 'grep -q "^## \[$RELEASE_TAG\]"' "check-changelog must not treat release tags as unescaped regex patterns" scripts/check-changelog.sh
+assert_fixed_string_in_file 'CHANGELOG_DIFF_RANGE' "check-changelog script must support CHANGELOG_DIFF_RANGE override" scripts/check-changelog.sh
+assert_fixed_string_in_file '--working-tree' "check-changelog script must support --working-tree mode for early preflight" scripts/check-changelog.sh
+assert_fixed_string_in_file 'updates are unstaged while user-visible files are staged' "check-changelog staged-mode errors must disambiguate unstaged updates vs missing index state (unstaged)" scripts/check-changelog.sh
+assert_fixed_string_in_file 'present in the git index for staged-mode changelog checks' "check-changelog staged-mode errors must disambiguate unstaged updates vs missing index state (index)" scripts/check-changelog.sh
+assert_fixed_string_in_file "'@{u}'" "check-changelog script must compare against upstream branch in auto mode" scripts/check-changelog.sh
+assert_fixed_string_in_file '.github/workflows/release.yml' "check-changelog script must classify release/deployment artifacts (release workflow) as user-visible" scripts/check-changelog.sh
+assert_fixed_string_in_file '.goreleaser.yml' "check-changelog script must classify release/deployment artifacts (goreleaser config) as user-visible" scripts/check-changelog.sh
+assert_fixed_string_in_file 'docker/*' "check-changelog script must classify release/deployment artifacts (docker assets) as user-visible" scripts/check-changelog.sh
 
-if ! grep -Fq 'check-changelog.sh' "$STAGE_SAFE_SCRIPT" ||
-    ! grep -Fq 'Detected unstaged CHANGELOG.md update; staging it automatically' "$STAGE_SAFE_SCRIPT"; then
-    echo "$STAGE_SAFE_SCRIPT must align staged CHANGELOG state before completion" >&2
-    exit 1
-fi
+assert_fixed_string_in_file 'check-changelog.sh' "ci workflow must run changelog gate" "$CI_WORKFLOW"
 
-if [[ ! -f "$LLM_CONTEXT_FILE" ]]; then
-    echo "missing $LLM_CONTEXT_FILE" >&2
-    exit 1
-fi
+assert_fixed_string_in_file 'preflight:all-early' "$STAGE_SAFE_SCRIPT must run preflight:all-early before git add (preflight hook)" "$STAGE_SAFE_SCRIPT"
+assert_fixed_string_in_file 'git add "$@"' "$STAGE_SAFE_SCRIPT must run preflight:all-early before git add (git add call)" "$STAGE_SAFE_SCRIPT"
+assert_fixed_string_in_file 'check-changelog.sh' "$STAGE_SAFE_SCRIPT must align staged CHANGELOG state before completion (check-changelog)" "$STAGE_SAFE_SCRIPT"
+assert_fixed_string_in_file 'Detected unstaged CHANGELOG.md update; staging it automatically' "$STAGE_SAFE_SCRIPT must align staged CHANGELOG state before completion (diagnostic)" "$STAGE_SAFE_SCRIPT"
 
-if [[ ! -f "$CHANGELOG_POLICY_FILE" ]]; then
-    echo "missing $CHANGELOG_POLICY_FILE" >&2
-    exit 1
-fi
+assert_pattern_in_file '"preflight:changelog"' "package.json must expose preflight:changelog script" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"' "package.json must expose preflight:all-early script" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:agent-contracts"' "package.json must expose preflight:agent-contracts script" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "package.json preflight:all-early must include preflight:shell-lint" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "package.json preflight:all-early must include preflight:agent-contracts" "$PACKAGE_JSON"
+assert_pattern_in_file '"stage:safe"' "package.json must expose stage:safe script" "$PACKAGE_JSON"
 
-if [[ ! -f "$MANDATORY_GATES_FILE" ]]; then
-    echo "missing $MANDATORY_GATES_FILE" >&2
-    exit 1
-fi
+assert_fixed_string_in_file 'npm run preflight:changelog' ".llm/context.md must require early changelog preflight" "$LLM_CONTEXT_FILE"
+assert_fixed_string_in_file 'npm run preflight:all-early' ".llm/context.md must require preflight:all-early before staging" "$LLM_CONTEXT_FILE"
+assert_fixed_string_in_file 'npm run stage:safe -- <paths>' ".llm/context.md must include stage:safe guidance" "$LLM_CONTEXT_FILE"
+assert_fixed_string_in_file 'Required first staging action for agents' ".llm/context.md must require stage-safe as first staging action for agents" "$LLM_CONTEXT_FILE"
+assert_fixed_string_in_file 'before first' ".llm/context.md must explicitly require shift-left timing (before first)" "$LLM_CONTEXT_FILE"
+assert_fixed_string_in_file 'git add' ".llm/context.md must explicitly require shift-left timing (git add)" "$LLM_CONTEXT_FILE"
+assert_fixed_string_in_file 'make changelog-check' ".llm/context.md must require changelog completion gate" "$LLM_CONTEXT_FILE"
+assert_fixed_string_in_file 'CHANGELOG_DIFF_RANGE' ".llm/context.md must document CHANGELOG_DIFF_RANGE override guidance" "$LLM_CONTEXT_FILE"
+assert_fixed_string_in_file 'mandatory-gates.md' ".llm/context.md must reference mandatory-gates as authoritative checklist" "$LLM_CONTEXT_FILE"
 
-if [[ ! -f "$VALIDATE_SKILL_FILE" ]]; then
-    echo "missing $VALIDATE_SKILL_FILE" >&2
-    exit 1
-fi
-
-if [[ ! -f "$AGENTS_FILE" ]]; then
-    echo "missing $AGENTS_FILE" >&2
-    exit 1
-fi
-
-if [[ ! -f "$COPILOT_INSTRUCTIONS_FILE" ]]; then
-    echo "missing $COPILOT_INSTRUCTIONS_FILE" >&2
-    exit 1
-fi
-
-if ! grep -q '"preflight:changelog"' "$PACKAGE_JSON"; then
-    echo "package.json must expose preflight:changelog script" >&2
-    exit 1
-fi
-
-if ! grep -q '"preflight:all-early"' "$PACKAGE_JSON"; then
-    echo "package.json must expose preflight:all-early script" >&2
-    exit 1
-fi
-
-if ! grep -q '"preflight:agent-contracts"' "$PACKAGE_JSON"; then
-    echo "package.json must expose preflight:agent-contracts script" >&2
-    exit 1
-fi
-
-if ! grep -q '"preflight:shell-lint"' "$PACKAGE_JSON"; then
-    echo "package.json must expose preflight:shell-lint script" >&2
-    exit 1
-fi
-
-if ! grep -Eq '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "$PACKAGE_JSON"; then
-    echo "package.json preflight:all-early must include preflight:shell-lint" >&2
-    exit 1
-fi
-
-if ! grep -Eq '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "$PACKAGE_JSON"; then
-    echo "package.json preflight:all-early must include preflight:agent-contracts" >&2
-    exit 1
-fi
-
-if ! grep -q '"stage:safe"' "$PACKAGE_JSON"; then
-    echo "package.json must expose stage:safe script" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'npm run preflight:changelog' "$LLM_CONTEXT_FILE"; then
-    echo ".llm/context.md must require early changelog preflight" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'npm run preflight:all-early' "$LLM_CONTEXT_FILE"; then
-    echo ".llm/context.md must require preflight:all-early before staging" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'npm run stage:safe -- <paths>' "$LLM_CONTEXT_FILE"; then
-    echo ".llm/context.md must include stage:safe guidance" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'Required first staging action for agents' "$LLM_CONTEXT_FILE"; then
-    echo ".llm/context.md must require stage-safe as first staging action for agents" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'before first' "$LLM_CONTEXT_FILE" ||
-    ! grep -Fq 'git add' "$LLM_CONTEXT_FILE"; then
-    echo ".llm/context.md must explicitly require shift-left timing before first git add" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'make changelog-check' "$LLM_CONTEXT_FILE"; then
-    echo ".llm/context.md must require changelog completion gate" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'CHANGELOG_DIFF_RANGE' "$LLM_CONTEXT_FILE"; then
-    echo ".llm/context.md must document CHANGELOG_DIFF_RANGE override guidance" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'mandatory-gates.md' "$LLM_CONTEXT_FILE"; then
-    echo ".llm/context.md must reference mandatory-gates as authoritative checklist" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'npm run preflight:all-early' "$MANDATORY_GATES_FILE"; then
-    echo "mandatory-gates skill must include early preflight:all-early guidance" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'npm run stage:safe -- <paths>' "$MANDATORY_GATES_FILE"; then
-    echo "mandatory-gates skill must include stage:safe guidance" >&2
-    exit 1
-fi
-
+assert_fixed_string_in_file 'npm run preflight:all-early' "mandatory-gates skill must include early preflight:all-early guidance" "$MANDATORY_GATES_FILE"
+assert_fixed_string_in_file 'npm run stage:safe -- <paths>' "mandatory-gates skill must include stage:safe guidance" "$MANDATORY_GATES_FILE"
 # shellcheck disable=SC2016 # Matching literal markdown with backticks in docs.
-if grep -Fq 'Prefer `npm run stage:safe -- <paths>` for first staging action' "$MANDATORY_GATES_FILE"; then
-    echo "mandatory-gates skill must not frame stage-safe as optional before first staging action" >&2
-    exit 1
-fi
+assert_absent_fixed_string_in_file 'Prefer `npm run stage:safe -- <paths>` for first staging action' "mandatory-gates skill must not frame stage-safe as optional before first staging action" "$MANDATORY_GATES_FILE"
+assert_fixed_string_in_file 'Required first staging action for agents' "mandatory-gates skill must require stage-safe as first staging action for agents" "$MANDATORY_GATES_FILE"
+assert_fixed_string_in_file 'npm run preflight:changelog' "mandatory-gates skill must include preflight:changelog guidance" "$MANDATORY_GATES_FILE"
+assert_fixed_string_in_file 'make changelog-check' "mandatory-gates skill must include changelog-check gate" "$MANDATORY_GATES_FILE"
 
-if ! grep -Fq 'Required first staging action for agents' "$MANDATORY_GATES_FILE"; then
-    echo "mandatory-gates skill must require stage-safe as first staging action for agents" >&2
-    exit 1
-fi
+assert_fixed_string_in_file 'npm run preflight:all-early' "validate-before-commit skill must include preflight:all-early guidance" "$VALIDATE_SKILL_FILE"
+assert_fixed_string_in_file 'npm run stage:safe -- <paths>' "validate-before-commit skill must include stage:safe guidance" "$VALIDATE_SKILL_FILE"
+assert_fixed_string_in_file 'Required first staging action for agents' "validate-before-commit skill must require stage-safe as first staging action for agents (required)" "$VALIDATE_SKILL_FILE"
+assert_absent_fixed_string_in_file 'Preferred staging automation:' "validate-before-commit skill must require stage-safe as first staging action for agents (no preferred framing)" "$VALIDATE_SKILL_FILE"
+assert_fixed_string_in_file 'npm run preflight:changelog' "validate-before-commit skill must include preflight:changelog guidance" "$VALIDATE_SKILL_FILE"
+assert_fixed_string_in_file 'make changelog-check' "validate-before-commit skill must include make changelog-check guidance" "$VALIDATE_SKILL_FILE"
 
-if ! grep -Fq 'npm run preflight:changelog' "$MANDATORY_GATES_FILE"; then
-    echo "mandatory-gates skill must include preflight:changelog guidance" >&2
-    exit 1
-fi
+assert_fixed_string_in_file 'Required first staging action for agents' "changelog policy must require stage-safe as first staging action for agents" "$CHANGELOG_POLICY_FILE"
 
-if ! grep -Fq 'make changelog-check' "$MANDATORY_GATES_FILE"; then
-    echo "mandatory-gates skill must include changelog-check gate" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'npm run preflight:all-early' "$VALIDATE_SKILL_FILE"; then
-    echo "validate-before-commit skill must include preflight:all-early guidance" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'npm run stage:safe -- <paths>' "$VALIDATE_SKILL_FILE"; then
-    echo "validate-before-commit skill must include stage:safe guidance" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'Required first staging action for agents' "$VALIDATE_SKILL_FILE" ||
-    grep -Fq 'Preferred staging automation:' "$VALIDATE_SKILL_FILE"; then
-    echo "validate-before-commit skill must require stage-safe as first staging action for agents" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'npm run preflight:changelog' "$VALIDATE_SKILL_FILE"; then
-    echo "validate-before-commit skill must include preflight:changelog guidance" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'make changelog-check' "$VALIDATE_SKILL_FILE"; then
-    echo "validate-before-commit skill must include make changelog-check guidance" >&2
-    exit 1
-fi
-
-if ! grep -Fq 'Required first staging action for agents' "$CHANGELOG_POLICY_FILE"; then
-    echo "changelog policy must require stage-safe as first staging action for agents" >&2
-    exit 1
+# Surface declarative contract violations before running the expensive
+# functional fixtures below (temp git repos, stage-safe sandboxes).
+if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
+    contract_finish
 fi
 
 # Functional behavior contract: verify changelog gate modes in an isolated repo.
@@ -529,4 +380,4 @@ EOF
             bash scripts/stage-safe.sh -- internal/missing_changelog.go
 )
 
-echo "changelog contracts passed"
+contract_finish

@@ -3,124 +3,112 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 cd "$REPO_ROOT"
 
-orchestrator_files=(
-  ".githooks/pre-commit"
-  ".githooks/pre-push"
-  "Makefile"
-  "package.json"
-  ".github/workflows/llm-instructions-lint.yml"
-)
+readonly PRE_COMMIT=".githooks/pre-commit"
+readonly PRE_PUSH=".githooks/pre-push"
+readonly MAKEFILE="Makefile"
+readonly PACKAGE_JSON="package.json"
+readonly LLM_INSTRUCTIONS_WORKFLOW=".github/workflows/llm-instructions-lint.yml"
+readonly RUN_PWSH_SCRIPT="scripts/run-pwsh.sh"
 
-violations=0
+contract_init "pwsh wrapper contract"
 
-for file in "${orchestrator_files[@]}"; do
-  if ! [[ -f "$file" ]]; then
-    echo "FAIL: expected orchestration file missing: $file"
-    violations=1
-    continue
-  fi
+contract_assert_file_exists "$PRE_COMMIT" "pre-commit hook must exist"
+contract_assert_file_exists "$PRE_PUSH" "pre-push hook must exist"
+contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
+contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
+contract_assert_file_exists "$LLM_INSTRUCTIONS_WORKFLOW" "llm-instructions-lint workflow must exist"
+contract_assert_file_exists "$RUN_PWSH_SCRIPT" "run-pwsh wrapper must exist"
 
-  if grep -nE '(^|[[:space:]])pwsh[[:space:]]+-NoProfile' "$file" >/dev/null 2>&1; then
-    echo "FAIL: direct pwsh invocation detected in $file"
-    grep -nE '(^|[[:space:]])pwsh[[:space:]]+-NoProfile' "$file" || true
-    violations=1
-  fi
-
+# Orchestration files must not invoke pwsh directly; they must go through
+# the run-pwsh.sh wrapper. Use a negative ERE covering the preceding
+# whitespace-or-BOL + `pwsh -NoProfile` pattern (anchoring via grep -E).
+for file in "$PRE_COMMIT" "$PRE_PUSH" "$MAKEFILE" "$PACKAGE_JSON" "$LLM_INSTRUCTIONS_WORKFLOW"; do
+    assert_absent_pattern_in_file '(^|[[:space:]])pwsh[[:space:]]+-NoProfile' \
+        "direct pwsh invocation detected in $file" "$file"
 done
 
-if ! grep -q 'scripts/run-pwsh.sh' Makefile; then
-  echo "FAIL: Makefile must use scripts/run-pwsh.sh for PowerShell execution"
-  violations=1
-fi
+assert_fixed_string_in_file 'scripts/run-pwsh.sh' \
+    "Makefile must use scripts/run-pwsh.sh for PowerShell execution" "$MAKEFILE"
 
-if ! grep -q 'make lint-llm-instructions' .githooks/pre-commit; then
-  echo "FAIL: pre-commit must invoke make lint-llm-instructions"
-  violations=1
-fi
+assert_fixed_string_in_file 'make lint-llm-instructions' \
+    "pre-commit must invoke make lint-llm-instructions" "$PRE_COMMIT"
+assert_fixed_string_in_file 'make lint-skill-sizes' \
+    "pre-commit must invoke make lint-skill-sizes" "$PRE_COMMIT"
+assert_pattern_in_file '\.llm/context\.md' \
+    "pre-commit Step 9 must include .llm/context.md trigger" "$PRE_COMMIT"
+assert_fixed_string_in_file 'make check-llm-lint-deps' \
+    "pre-commit must preflight LLM lint dependencies" "$PRE_COMMIT"
+assert_fixed_string_in_file 'make check-workflow-lint-deps' \
+    "pre-commit must preflight workflow lint dependencies" "$PRE_COMMIT"
+assert_fixed_string_in_file 'scripts/hook-change-categories.sh' \
+    "pre-commit must source shared hook change category logic" "$PRE_COMMIT"
 
-if ! grep -q 'make lint-skill-sizes' .githooks/pre-commit; then
-  echo "FAIL: pre-commit must invoke make lint-skill-sizes"
-  violations=1
-fi
+assert_fixed_string_in_file 'npm run check:agent-workflow' \
+    "pre-push must provide agent-workflow remediation guidance" "$PRE_PUSH"
+assert_absent_fixed_string_in_file 'make lint-llm-instructions' \
+    "pre-push must not run make lint-llm-instructions directly" "$PRE_PUSH"
+assert_absent_fixed_string_in_file 'make lint-skill-sizes' \
+    "pre-push must not run make lint-skill-sizes directly" "$PRE_PUSH"
+assert_absent_fixed_string_in_file 'make check-workflow-lint-deps' \
+    "pre-push must not run make check-workflow-lint-deps directly" "$PRE_PUSH"
+assert_fixed_string_in_file 'scripts/hook-change-categories.sh' \
+    "pre-push must source shared hook change category logic" "$PRE_PUSH"
 
-if ! grep -q '\.llm/context\.md' .githooks/pre-commit; then
-  echo "FAIL: pre-commit Step 9 must include .llm/context.md trigger"
-  violations=1
-fi
+assert_fixed_string_in_file 'scripts/dev.ps1.test.ps1' \
+    "Makefile PowerShell parse checks must include scripts/dev.ps1.test.ps1" "$MAKEFILE"
+assert_fixed_string_in_file 'Parser]::ParseInput' \
+    "run-pwsh.sh --check must validate PowerShell parser availability" "$RUN_PWSH_SCRIPT"
+assert_fixed_string_in_file 'pwsh probe ok' \
+    "run-pwsh.sh --check must validate PowerShell script execution" "$RUN_PWSH_SCRIPT"
 
-if ! grep -q 'make check-llm-lint-deps' .githooks/pre-commit; then
-  echo "FAIL: pre-commit must preflight LLM lint dependencies"
-  violations=1
-fi
-
-if ! grep -q 'make check-workflow-lint-deps' .githooks/pre-commit; then
-  echo "FAIL: pre-commit must preflight workflow lint dependencies"
-  violations=1
-fi
-
-if ! grep -q 'npm run check:agent-workflow' .githooks/pre-push; then
-  echo "FAIL: pre-push must provide agent-workflow remediation guidance"
-  violations=1
-fi
-
-if grep -q 'make lint-llm-instructions' .githooks/pre-push; then
-  echo "FAIL: pre-push must not run make lint-llm-instructions directly"
-  violations=1
-fi
-
-if grep -q 'make lint-skill-sizes' .githooks/pre-push; then
-  echo "FAIL: pre-push must not run make lint-skill-sizes directly"
-  violations=1
-fi
-
-if grep -q 'make check-workflow-lint-deps' .githooks/pre-push; then
-  echo "FAIL: pre-push must not run make check-workflow-lint-deps directly"
-  violations=1
-fi
-
-if ! grep -q 'scripts/hook-change-categories.sh' .githooks/pre-commit; then
-  echo "FAIL: pre-commit must source shared hook change category logic"
-  violations=1
-fi
-
-if ! grep -q 'scripts/hook-change-categories.sh' .githooks/pre-push; then
-  echo "FAIL: pre-push must source shared hook change category logic"
-  violations=1
-fi
-
-if ! grep -q 'scripts/dev.ps1.test.ps1' Makefile; then
-  echo "FAIL: Makefile PowerShell parse checks must include scripts/dev.ps1.test.ps1"
-  violations=1
-fi
-
-if ! grep -Fq 'Parser]::ParseInput' scripts/run-pwsh.sh; then
-  echo "FAIL: run-pwsh.sh --check must validate PowerShell parser availability"
-  violations=1
-fi
-
-if ! grep -Fq 'pwsh probe ok' scripts/run-pwsh.sh; then
-  echo "FAIL: run-pwsh.sh --check must validate PowerShell script execution"
-  violations=1
-fi
-
-agent_workflow_line="$(grep -E '^agent-workflow-checks:' Makefile || true)"
-if [[ -z "$agent_workflow_line" ]]; then
-  echo "FAIL: Makefile must define agent-workflow-checks target"
-  violations=1
-else
-  for required_dep in check-agent-workflow-preflights changelog-check lint-workflows test-hook-preflight-contracts lint-backend-after-preflight test-backend-after-preflight dev-reliability-after-preflight; do
-    if [[ "$agent_workflow_line" != *"$required_dep"* ]]; then
-      echo "FAIL: agent-workflow-checks must include $required_dep"
-      violations=1
+# agent-workflow-checks: the target must exist and include the full set of
+# required dependencies. The target is spread across continuation lines in
+# the Makefile, so join continuation lines into a single logical line before
+# asserting on its contents.
+if [[ -f "$MAKEFILE" ]]; then
+    agent_workflow_line="$(awk '
+        /^agent-workflow-checks:/ { joining = 1 }
+        joining {
+            sub(/\r$/, "", $0)
+            if ($0 ~ /\\$/) {
+                sub(/\\$/, "", $0)
+                printf "%s ", $0
+                next
+            }
+            print $0
+            exit
+        }
+    ' "$MAKEFILE")"
+    if [[ -z "$agent_workflow_line" ]]; then
+        contract_record_failure \
+            "Makefile must define agent-workflow-checks target" \
+            "$MAKEFILE" \
+            "pattern" \
+            "^agent-workflow-checks:"
+    else
+        for required_dep in \
+            check-agent-workflow-preflights \
+            changelog-check \
+            lint-workflows \
+            test-hook-preflight-contracts \
+            lint-backend-after-preflight \
+            test-backend-after-preflight \
+            dev-reliability-after-preflight
+        do
+            if [[ "$agent_workflow_line" != *"$required_dep"* ]]; then
+                contract_record_failure \
+                    "agent-workflow-checks must include $required_dep" \
+                    "$MAKEFILE" \
+                    "dependency" \
+                    "$required_dep"
+            fi
+        done
     fi
-  done
 fi
 
-if [[ $violations -ne 0 ]]; then
-  exit 1
-fi
-
-echo "PASS: pwsh wrapper contract satisfied"
+contract_finish

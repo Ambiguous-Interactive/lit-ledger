@@ -1,0 +1,817 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Self-test for scripts/lib/contract-assertions.sh. The core invariant
+# under test is that grep-error exit codes (exit 2+) are treated as
+# hard `grep-error` contract failures rather than silently conflated
+# with "no match". A prior revision of the library used
+# `! grep -Eq -- "$pattern" "$file"` forms that swallowed exit 2,
+# which let an invalid regex pass an `assert_absent_pattern_in_file`
+# check on any file — a fail-open regression hole.
+#
+# The test strategy is to source the library in this process, drive
+# each public assertion helper against crafted fixtures, inspect
+# CONTRACT_FAILURES directly (rather than driving through
+# contract_finish which exits on failure), and assert the expected
+# shape of the recorded failures. Each scenario calls contract_init
+# to reset state.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# _detect_awk_and_run: when the test is invoked without a forced awk
+# flavor, detect whether both gawk and mawk are available and, if so,
+# re-exec this script once per flavor with a diagnostic banner so CI
+# catches gawk-only regressions (like the `-v` backslash stripping that
+# motivated this helper) regardless of which awk the runner has aliased
+# to /usr/bin/awk. Uses PATH-prepended shims in a per-flavor tmpdir so
+# `awk` invocations inside the library resolve to the selected binary.
+_detect_awk_and_run() {
+    if [[ -n "${__CONTRACT_SELFTEST_AWK_FLAVOR:-}" ]]; then
+        echo "SELFTEST: running under ${__CONTRACT_SELFTEST_AWK_FLAVOR} (awk=$(command -v awk))"
+        return 0
+    fi
+    local gawk_path mawk_path flavors flavor shim_dir overall_rc=0 flavor_rc=0
+    gawk_path="$(command -v gawk 2>/dev/null || true)"
+    mawk_path="$(command -v mawk 2>/dev/null || true)"
+    flavors=()
+    [[ -n "$gawk_path" ]] && flavors+=("gawk:$gawk_path")
+    [[ -n "$mawk_path" ]] && flavors+=("mawk:$mawk_path")
+    if (( ${#flavors[@]} <= 1 )); then
+        local flavor_name
+        if (( ${#flavors[@]} == 1 )); then
+            flavor_name="${flavors[0]%%:*}"
+        else
+            flavor_name="$(awk --version 2>/dev/null | head -n1 || echo awk-unknown)"
+        fi
+        : "${flavor_name:=awk-unknown}"
+        # CI images are the exact substrate where the gawk-vs-mawk divergence
+        # this self-test exists to catch can hide. If CI runs with only one
+        # flavor installed, the cross-flavor sweep silently degrades. Fail
+        # loudly instead so the image loss is visible as a red build.
+        #
+        # This strict branch assumes CI runs ONLY on ubuntu-latest (the
+        # `dev-script-reliability` workflow job); macOS runners lack mawk
+        # and Windows lacks both, so moving this test into a matrix job
+        # would require a matrix-aware toolchain policy before this branch
+        # could trip on a non-Linux runner.
+        if [[ "${CI:-}" == "true" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
+            echo "SELFTEST FAIL: CI detected but only one awk flavor on PATH (${flavor_name}); need both gawk and mawk installed" >&2
+            exit 1
+        fi
+        echo "SELFTEST: only one awk flavor on PATH (${flavor_name}); running once"
+        return 0
+    fi
+    echo "SELFTEST: detected multiple awk flavors — re-running under each"
+    for flavor in "${flavors[@]}"; do
+        local name="${flavor%%:*}"
+        local path="${flavor#*:}"
+        local resolved_path
+        # readlink -f pins the terminal binary so alternatives-system
+        # rewrites (e.g. /usr/bin/gawk → /etc/alternatives/gawk → …) do
+        # not silently point the shim at a different flavor at runtime.
+        resolved_path="$(readlink -f "$path" 2>/dev/null || printf '%s' "$path")"
+        shim_dir="$(mktemp -d "${TMPDIR:-/tmp}/contract-assertions-awk-XXXXXX")"
+        ln -sf "$resolved_path" "$shim_dir/awk"
+        echo "SELFTEST: ===== flavor=${name} awk=${resolved_path} ====="
+        flavor_rc=0
+        PATH="$shim_dir:$PATH" __CONTRACT_SELFTEST_AWK_FLAVOR="$name" \
+            bash "${BASH_SOURCE[0]}" || flavor_rc=$?
+        if (( flavor_rc != 0 )); then
+            echo "SELFTEST: ----- flavor=${name} FAIL (rc=${flavor_rc}) -----"
+            overall_rc=$flavor_rc
+        else
+            echo "SELFTEST: ----- flavor=${name} PASS -----"
+        fi
+        rm -rf "$shim_dir"
+    done
+    exit "$overall_rc"
+}
+_detect_awk_and_run
+
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
+failures=0
+pass_count=0
+fail_count=0
+
+# fail records a failed self-test assertion but does not exit — so the
+# full suite runs and every mismatch surfaces at once.
+fail() {
+    echo "SELFTEST FAIL: $1" >&2
+    failures=$((failures + 1))
+    fail_count=$((fail_count + 1))
+}
+
+ok() {
+    pass_count=$((pass_count + 1))
+}
+
+tmp_root=""
+cleanup() {
+    if [[ -n "$tmp_root" && -d "$tmp_root" ]]; then
+        rm -rf "$tmp_root"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/contract-assertions-lib-XXXXXX")"
+
+fixture_present="$tmp_root/present.txt"
+fixture_empty="$tmp_root/empty.txt"
+fixture_missing="$tmp_root/does-not-exist.txt"
+printf 'hello world\nfoo bar\n[literal brackets]\n' > "$fixture_present"
+: > "$fixture_empty"
+
+# _count_grep_error_failures returns the number of currently recorded
+# failures whose `kind:` is `grep-error`. We inspect CONTRACT_FAILURES
+# directly to avoid running contract_finish (which would exit 1 on any
+# failure and truncate the test).
+_count_failures_by_kind() {
+    local kind="$1"
+    local count=0
+    local entry
+    for entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+        if [[ "$entry" == *"${kind}:"* ]]; then
+            count=$((count + 1))
+        fi
+    done
+    printf '%d\n' "$count"
+}
+
+_assert_eq() {
+    local expected="$1" actual="$2" desc="$3"
+    if [[ "$expected" != "$actual" ]]; then
+        fail "${desc}: expected '${expected}', got '${actual}'"
+    else
+        ok
+    fi
+}
+
+# --- Scenario 1: happy-path assertions (all helpers) ---
+contract_init "selftest-happy-path"
+assert_pattern_in_file 'hello[[:space:]]+world' "pattern present" "$fixture_present"
+assert_fixed_string_in_file 'foo bar' "literal present" "$fixture_present"
+assert_absent_pattern_in_file 'nonexistent-pattern' "pattern absent" "$fixture_present"
+assert_absent_fixed_string_in_file 'no such literal' "literal absent" "$fixture_present"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "happy-path assertions must record zero failures"
+
+# --- Scenario 2: assert_pattern_in_file misses ---
+contract_init "selftest-pattern-miss"
+assert_pattern_in_file 'definitely-not-here' "pattern must be present (negative fixture)" "$fixture_present"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "missing pattern must record exactly one failure"
+_assert_eq 1 "$(_count_failures_by_kind pattern)" "missing pattern failure must carry kind=pattern"
+
+# --- Scenario 3: assert_fixed_string_in_file misses ---
+contract_init "selftest-literal-miss"
+assert_fixed_string_in_file 'zzz-no-such-literal-zzz' "literal must be present (negative fixture)" "$fixture_present"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "missing literal must record exactly one failure"
+_assert_eq 1 "$(_count_failures_by_kind literal)" "missing literal failure must carry kind=literal"
+
+# --- Scenario 4: assert_absent_pattern_in_file with pattern that matches ---
+contract_init "selftest-absent-pattern-match"
+assert_absent_pattern_in_file 'hello' "pattern must be absent (but is present)" "$fixture_present"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "matching absent-pattern must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind absent-pattern)" "matching absent-pattern failure must carry kind=absent-pattern"
+
+# --- Scenario 5: assert_absent_fixed_string_in_file with literal that matches ---
+contract_init "selftest-absent-literal-match"
+assert_absent_fixed_string_in_file 'foo bar' "literal must be absent (but is present)" "$fixture_present"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "matching absent-literal must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind absent-literal)" "matching absent-literal failure must carry kind=absent-literal"
+
+# --- Scenario 6: grep-error on assert_pattern_in_file with invalid regex ---
+# `grep -E '['` rejects with exit 2 ("Invalid regular expression"). The
+# library must record a structured `grep-error` failure rather than
+# swallowing it into a "pattern" miss.
+contract_init "selftest-pattern-grep-error"
+assert_pattern_in_file '[' "invalid regex must surface grep-error not silent pass" "$fixture_present"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "invalid regex in assert_pattern_in_file must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind grep-error)" "invalid regex in assert_pattern_in_file must record kind=grep-error"
+# Verify diagnostic carries exit-status context for debugging. Guard the
+# indexed read behind a length check so a regression that inflates the
+# failure count (e.g. a duplicate record) produces a specific selftest
+# error rather than an unbound-variable crash.
+if (( ${#CONTRACT_FAILURES[@]} == 1 )); then
+    grep_error_entry="${CONTRACT_FAILURES[0]}"
+    if [[ "$grep_error_entry" != *"exit=2"* ]]; then
+        fail "grep-error diagnostic must include raw exit=2 (got: $grep_error_entry)"
+    else
+        ok
+    fi
+else
+    fail "grep-error diagnostic probe requires exactly one failure, got ${#CONTRACT_FAILURES[@]}"
+fi
+
+# --- Scenario 7: CRITICAL — grep-error on assert_absent_pattern_in_file ---
+# This is the regression this overhaul exists to prevent. Without the
+# fix, exit 2 collapsed into "no match" and the absent assertion
+# silently passed regardless of what the file contained.
+contract_init "selftest-absent-pattern-grep-error"
+assert_absent_pattern_in_file '[' "invalid regex in absent-pattern must NOT silently pass" "$fixture_present"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "invalid regex in assert_absent_pattern_in_file must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind grep-error)" "invalid regex in assert_absent_pattern_in_file must record kind=grep-error (fail-closed)"
+
+# --- Scenario 8: assert_fixed_string_in_file on missing file ---
+contract_init "selftest-literal-missing-file"
+assert_fixed_string_in_file 'anything' "literal must be present in missing file" "$fixture_missing"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "missing file must record one failure on assert_fixed_string_in_file"
+_assert_eq 1 "$(_count_failures_by_kind literal)" "missing-file failure on assert_fixed_string_in_file must carry kind=literal"
+
+# --- Scenario 9: assert_absent_fixed_string_in_file on missing file ---
+# Absent assertions on missing files pass silently (vacuously true).
+contract_init "selftest-absent-literal-missing-file"
+assert_absent_fixed_string_in_file 'anything' "absent-literal on missing file must pass" "$fixture_missing"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "absent-literal on missing file must pass vacuously"
+
+# --- Scenario 10: assert_fixed_string_in_file on existing empty file ---
+contract_init "selftest-literal-empty-file"
+assert_fixed_string_in_file 'whatever' "literal must be present in empty file" "$fixture_empty"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "empty file missing literal must record one failure"
+
+# --- Scenario 11: assert_absent_fixed_string_in_file on empty file ---
+contract_init "selftest-absent-literal-empty-file"
+assert_absent_fixed_string_in_file 'whatever' "absent-literal on empty file must pass" "$fixture_empty"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "empty file absent-literal must pass vacuously"
+
+# --- Scenario 12: literal brackets handled by fixed-string helpers ---
+# Using `-F` so `[literal brackets]` is not reinterpreted as a regex
+# character class. This exercises the mode-flag routing in
+# _contract_run_grep_presence.
+contract_init "selftest-literal-brackets"
+assert_fixed_string_in_file '[literal brackets]' "literal brackets must match via -F mode" "$fixture_present"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "fixed-string helper must find bracketed literal"
+
+# --- Scenario 13: contract_assert_file_exists + suppression ---
+# File marked missing should suppress downstream assertions.
+contract_init "selftest-missing-suppression"
+contract_assert_file_exists "$fixture_missing" "missing-file asserter"
+assert_pattern_in_file 'anything' "downstream pattern on missing file must be suppressed" "$fixture_missing"
+assert_fixed_string_in_file 'anything' "downstream literal on missing file must be suppressed" "$fixture_missing"
+assert_absent_pattern_in_file 'anything' "downstream absent-pattern on missing file must be suppressed" "$fixture_missing"
+# Exactly one failure (from contract_assert_file_exists) — the
+# downstream assertions must short-circuit via _contract_file_missing.
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "contract_assert_file_exists must suppress downstream assertions"
+# Tie the missing-file failure kind to the contract_assert_file_exists
+# emitter so a future refactor that reorders kinds or drops the
+# `status: missing` marker fails loudly.
+_assert_eq 1 "$(_count_failures_by_kind status)" "contract_assert_file_exists failure must carry kind=status"
+
+# --- Scenario 14: assert_guard_has_nonzero_exit sanity ---
+# Drive the helper against a synthetic fixture so regressions in its
+# inline nesting detector (previously paired with dead is_if_open)
+# surface immediately. Build a fixture with three guard sites:
+#  a) satisfied guard (exit 1 present before matching fi)
+#  b) drift regression (no exit in body)
+#  c) satisfied guard nested inside another if/then block
+guard_fixture="$tmp_root/guard.sh"
+cat > "$guard_fixture" <<'GUARD_EOF'
+#!/usr/bin/env bash
+if [ "$a" = "bad_a" ]; then
+  echo "a bad" >&2
+  exit 1
+fi
+if [ "$b" = "bad_b" ]; then
+  echo "b bad" >&2
+fi
+if [ "$outer" = "1" ]; then
+  if [ "$c" = "bad_c" ]; then
+    echo "c bad" >&2
+    exit 1
+  fi
+fi
+GUARD_EOF
+contract_init "selftest-guard-has-nonzero-exit"
+# Guard (a): body contains `exit 1` → satisfied, must record 0 failures.
+# shellcheck disable=SC2016  # matching literal shell variable reference in fixture
+assert_guard_has_nonzero_exit '\[ "\$a" = "bad_a" \]' "guard a must not record failure when body has exit 1" "$guard_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "guard with exit 1 must be satisfied"
+
+contract_init "selftest-guard-drift"
+# Guard (b): body has no exit → must record exactly one guard-no-exit failure.
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$b" = "bad_b" \]' "guard b must record guard-no-exit failure" "$guard_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "guard without exit must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind guard-no-exit)" "guard drift failure must carry kind=guard-no-exit"
+
+contract_init "selftest-guard-nested"
+# Guard (c): nested inside another `if`. Must still correctly detect
+# the inner exit 1 and not spuriously flag the inner guard.
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$c" = "bad_c" \]' "nested guard must not record failure when body has exit 1" "$guard_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "nested guard with exit 1 must be satisfied (inline nesting detector)"
+
+# --- Scenario 15: assert_guard_has_nonzero_exit guard-missing branch ---
+# A guard pattern that does not appear anywhere in the fixture must
+# surface as exactly one `guard-missing` structured failure. This is
+# distinct from the guard-drift scenario above (guard present but body
+# lacks exit) and protects against a regression that silently treats a
+# missing guard as "satisfied" on an empty/non-matching file.
+contract_init "selftest-guard-missing"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$never" = "matches" \]' \
+    "guard-missing must record a guard-missing failure when pattern never matches" \
+    "$guard_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "guard-missing must record exactly one failure"
+_assert_eq 1 "$(_count_failures_by_kind guard-missing)" "guard-missing failure must carry kind=guard-missing"
+
+# --- Scenario 16: assert_line_followed_by_pattern happy paths ---
+# Build a fixture with several anchor/follow relationships so every
+# branch of the helper's awk scanner is exercised.
+line_fixture="$tmp_root/line-follow.txt"
+cat > "$line_fixture" <<'LINE_EOF'
+anchor_only_line
+follow_line
+anchor_with_inline follow_inline
+another_unrelated
+anchor_wide_window
+gap1
+gap2
+gap3
+follow_wide
+anchor_no_follow_in_window
+gap_a
+gap_b
+gap_c
+follow_outside_window
+first_anchor
+noise_a
+noise_b
+noise_c
+noise_d
+noise_e
+noise_f
+last_anchor
+follow_last
+LINE_EOF
+
+# (a) Anchor followed by matching pattern inside default window (3 lines).
+contract_init "selftest-line-follow-default-window"
+assert_line_followed_by_pattern 'anchor_only_line' 'follow_line' \
+    "anchor followed by pattern within default window must pass" "$line_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "anchor+follow within default window must record zero failures"
+
+# (b) Anchor with follow on the SAME line (inline match).
+contract_init "selftest-line-follow-inline"
+assert_line_followed_by_pattern 'anchor_with_inline' 'follow_inline' \
+    "inline anchor+follow must pass" "$line_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "inline anchor+follow must record zero failures"
+
+# (c) Anchor absent entirely — must record anchor-missing.
+contract_init "selftest-line-follow-anchor-missing"
+assert_line_followed_by_pattern 'definitely-no-such-anchor' 'follow_line' \
+    "anchor-missing must surface anchor-missing failure" "$line_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "absent anchor must record exactly one failure"
+_assert_eq 1 "$(_count_failures_by_kind anchor-missing)" "absent anchor failure must carry kind=anchor-missing"
+
+# (d) Anchor present but follow outside supplied window (within=1 and
+# follow 3 lines after). Must record follow-missing.
+contract_init "selftest-line-follow-outside-window"
+assert_line_followed_by_pattern 'anchor_no_follow_in_window' 'follow_outside_window' \
+    "follow outside supplied window must record follow-missing" "$line_fixture" 1
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "follow outside window must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind follow-missing)" "out-of-window failure must carry kind=follow-missing"
+
+# (e) Multiple anchors — only the LAST satisfies. Countdown reset
+# semantics must credit the last anchor's window and not penalise the
+# earlier unsatisfied anchor. Default window is 3.
+contract_init "selftest-line-follow-last-anchor-wins"
+assert_line_followed_by_pattern '(first|last)_anchor' 'follow_last' \
+    "multiple anchors where only the LAST satisfies must pass" "$line_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "countdown reset: last anchor match alone must be sufficient"
+
+# (f) Missing file path — must record anchor-missing AND subsequent
+# assertions against the same path must be suppressed (no duplicate
+# failures from later helpers).
+contract_init "selftest-line-follow-missing-file"
+line_missing="$tmp_root/nonexistent-line.txt"
+assert_line_followed_by_pattern 'anchor' 'follow' \
+    "missing file must record anchor-missing on assert_line_followed_by_pattern" \
+    "$line_missing"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "missing file on assert_line_followed_by_pattern must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind anchor-missing)" "missing-file failure on assert_line_followed_by_pattern must carry kind=anchor-missing"
+# Subsequent assertions against the same now-marked-missing path must
+# be suppressed by _contract_file_missing.
+assert_pattern_in_file 'anything' "downstream pattern on line-missing file must be suppressed" "$line_missing"
+assert_fixed_string_in_file 'anything' "downstream literal on line-missing file must be suppressed" "$line_missing"
+assert_line_followed_by_pattern 'other' 'still' "downstream line-follow on line-missing file must be suppressed" "$line_missing"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "missing-file auto-record must suppress all downstream assertions on same path"
+
+# --- Scenario 17: contract_record_failure direct invocation ---
+# Exercise the public wrapper so a refactor that changes the recorded
+# entry format fails loudly. Inspect the stored entry for all four
+# pieces (description, file, kind label, needle text).
+contract_init "selftest-contract-record-failure"
+contract_record_failure "direct-record description text" "/path/to/file" "direct-kind" "direct-needle"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "contract_record_failure must append one entry"
+if (( ${#CONTRACT_FAILURES[@]} == 1 )); then
+    record_entry="${CONTRACT_FAILURES[0]}"
+    if [[ "$record_entry" != *"direct-record description text"* ]]; then
+        fail "contract_record_failure entry must contain description text"
+    else
+        ok
+    fi
+    if [[ "$record_entry" != *"file:    /path/to/file"* ]]; then
+        fail "contract_record_failure entry must contain file: field"
+    else
+        ok
+    fi
+    if [[ "$record_entry" != *"direct-kind: direct-needle"* ]]; then
+        fail "contract_record_failure entry must contain '<kind>: <needle>'"
+    else
+        ok
+    fi
+else
+    fail "contract_record_failure entry probe requires exactly one failure, got ${#CONTRACT_FAILURES[@]}"
+fi
+
+# --- Scenario 18: suppression semantics for guard/line helpers ---
+# After contract_assert_file_exists marks a path missing, both
+# assert_guard_has_nonzero_exit and assert_line_followed_by_pattern
+# must silently short-circuit against that path (no duplicate
+# structured failures). Regression guard for future helpers that
+# forget the _contract_file_missing check.
+contract_init "selftest-suppression-guard-and-line"
+suppression_missing="$tmp_root/suppression-missing.txt"
+contract_assert_file_exists "$suppression_missing" "suppression fixture must be missing"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$anything" = "here" \]' \
+    "guard helper must be suppressed on previously-missing file" "$suppression_missing"
+assert_line_followed_by_pattern 'anchor' 'follow' \
+    "line-follow helper must be suppressed on previously-missing file" "$suppression_missing"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "guard/line helpers must not double-record on missing file"
+_assert_eq 1 "$(_count_failures_by_kind status)" "only the contract_assert_file_exists status failure must survive"
+
+# --- Scenario 19: permission-denied on assert_pattern_in_file ---
+# A chmod 000 file makes grep exit 2 with a "Permission denied" stderr
+# line. The library must record this as a structured `grep-error`
+# failure rather than swallowing it into a "pattern missing" branch.
+# Skipped when the test runs as root (containers frequently do),
+# because root bypasses DAC permission checks and grep would succeed.
+contract_init "selftest-permission-denied"
+if (( EUID == 0 )); then
+    echo "SELFTEST SKIP (permission-denied): running as root (EUID=0)"
+    ok
+else
+    perm_denied="$tmp_root/perm-denied.txt"
+    printf 'unreadable content\n' > "$perm_denied"
+    chmod 000 "$perm_denied"
+    assert_pattern_in_file 'whatever' "chmod 000 file must surface grep-error not silent pass" "$perm_denied"
+    # Restore readable perms so cleanup's rm -rf does not choke on
+    # systems that enforce read-denial on parent dir traversal.
+    chmod 600 "$perm_denied"
+    _assert_eq 1 "${#CONTRACT_FAILURES[@]}" "chmod 000 file must record one grep-error failure"
+    _assert_eq 1 "$(_count_failures_by_kind grep-error)" "chmod 000 file must record kind=grep-error"
+fi
+
+# --- Scenario 20: assert_pattern_in_block — pattern present in block ---
+# The block-scoped analogue of assert_pattern_in_file. This helper is
+# the backbone of recipe-body assertions in makefile.test.sh and
+# build-artifacts.test.sh. A regression that re-conflated exit 2 with
+# exit 1 here would fail open on invalid-regex inputs, so each of the
+# three exit-code branches (present/absent/grep-error) gets direct
+# CONTRACT_FAILURES inspection coverage rather than merely checking
+# the returned status.
+block_fixture='alpha line
+beta line with pattern-target
+gamma line'
+contract_init "selftest-block-pattern-present"
+_block_rc=0
+assert_pattern_in_block "$block_fixture" 'pattern-target' \
+    "present pattern must not record failure" \
+    "/fake/file" 'pattern-target' || _block_rc=$?
+_assert_eq 0 "$_block_rc" "assert_pattern_in_block must return 0 when pattern present"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "assert_pattern_in_block present path must record zero failures"
+
+# --- Scenario 21: assert_pattern_in_block — pattern absent from block ---
+# rc=1 is the caller's signal to record its own structured failure;
+# the helper itself must NOT auto-record on miss (test-script shapes
+# pair the miss with a bespoke description). Verify both halves: the
+# return code AND the absence of any auto-recorded failure. Then the
+# test manually drives contract_record_failure to confirm the full
+# caller pattern records exactly one structured entry.
+contract_init "selftest-block-pattern-absent"
+_block_rc=0
+assert_pattern_in_block "$block_fixture" 'never-appears-in-block' \
+    "absent pattern must surface rc=1 without auto-record" \
+    "/fake/file" 'never-appears-in-block' || _block_rc=$?
+_assert_eq 1 "$_block_rc" "assert_pattern_in_block must return 1 when pattern absent"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "assert_pattern_in_block absent path must NOT auto-record (caller owns the message)"
+# Simulate the idiomatic caller shape: the test script records its
+# own failure on rc=1. Confirm the recorded entry has the expected
+# shape so the caller contract stays intact.
+if [[ "$_block_rc" -eq 1 ]]; then
+    contract_record_failure "absent pattern must surface rc=1 without auto-record" \
+        "/fake/file" "pattern" 'never-appears-in-block'
+fi
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "caller-recorded absent-block failure must be exactly one entry"
+_assert_eq 1 "$(_count_failures_by_kind pattern)" "caller-recorded absent-block failure must carry kind=pattern"
+
+# --- Scenario 22: assert_pattern_in_block — invalid regex triggers grep-error ---
+# This is the core fail-closed invariant the rename + self-test pair
+# exists to lock in. `[` is an invalid ERE; grep exits 2. The helper
+# must record a structured `grep-error` failure whose needle reflects
+# the caller-supplied needle AND whose entry carries `exit=2` so the
+# investigator can distinguish "invalid regex" from other exit-2 modes
+# (binary file refusal, I/O) without re-running. Inspect CONTRACT_FAILURES
+# directly rather than just the rc — a regression that dropped the
+# structured record while still returning 2 would be caught here.
+contract_init "selftest-block-pattern-grep-error"
+_block_rc=0
+assert_pattern_in_block "$block_fixture" '[' \
+    "invalid regex in block must surface grep-error not silent pass" \
+    "/fake/file" 'literal-bracket' || _block_rc=$?
+_assert_eq 2 "$_block_rc" "assert_pattern_in_block must return 2 on grep error"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "invalid regex in assert_pattern_in_block must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind grep-error)" "invalid regex in assert_pattern_in_block must record kind=grep-error"
+# Verify the diagnostic carries the supplied needle AND exit=2 so the
+# caller's "literal-bracket" shows up verbatim for investigation.
+if (( ${#CONTRACT_FAILURES[@]} == 1 )); then
+    block_grep_error_entry="${CONTRACT_FAILURES[0]}"
+    if [[ "$block_grep_error_entry" != *"exit=2"* ]]; then
+        fail "assert_pattern_in_block grep-error diagnostic must include raw exit=2 (got: $block_grep_error_entry)"
+    else
+        ok
+    fi
+    if [[ "$block_grep_error_entry" != *"literal-bracket"* ]]; then
+        fail "assert_pattern_in_block grep-error diagnostic must echo caller-supplied needle (got: $block_grep_error_entry)"
+    else
+        ok
+    fi
+else
+    fail "assert_pattern_in_block grep-error probe requires exactly one failure, got ${#CONTRACT_FAILURES[@]}"
+fi
+unset _block_rc block_fixture block_grep_error_entry
+
+# --- Scenario 23: contract_check_pattern_in_block — present path ---
+# The DRY wrapper `contract_check_pattern_in_block` collapses the
+# 3-branch rc discriminator every caller would otherwise hand-roll. On
+# the happy path (pattern present in block), it must return 0 and record
+# ZERO failures — the wrapper's book-keeping must not leak a spurious
+# entry into CONTRACT_FAILURES when the inner helper said "found".
+check_block_fixture='alpha
+pattern-hit
+gamma'
+contract_init "selftest-check-wrapper-present"
+_check_rc=0
+contract_check_pattern_in_block "$check_block_fixture" 'pattern-hit' \
+    "wrapper present path must not record" \
+    "/fake/file" 'pattern-hit' || _check_rc=$?
+_assert_eq 0 "$_check_rc" "contract_check_pattern_in_block must return 0 when pattern present"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "wrapper present path must record zero failures"
+
+# --- Scenario 24: contract_check_pattern_in_block — absent path auto-records ---
+# rc=1 from the inner helper must be absorbed by the wrapper into a
+# structured `pattern` failure — this is the whole point of the wrapper
+# (callers USED to have to record it themselves, and the
+# implicit-fall-through hole from F-1 was the motivation for this DRY
+# rewrite). Confirm both the returned rc AND the exact shape of the
+# auto-recorded entry.
+contract_init "selftest-check-wrapper-absent"
+_check_rc=0
+contract_check_pattern_in_block "$check_block_fixture" 'never-appears' \
+    "wrapper absent path must auto-record" \
+    "/fake/file" 'never-needle' || _check_rc=$?
+_assert_eq 1 "$_check_rc" "contract_check_pattern_in_block must return 1 when pattern absent"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "wrapper absent path must auto-record exactly one failure"
+_assert_eq 1 "$(_count_failures_by_kind pattern)" "wrapper absent failure must carry kind=pattern"
+if (( ${#CONTRACT_FAILURES[@]} == 1 )); then
+    check_absent_entry="${CONTRACT_FAILURES[0]}"
+    if [[ "$check_absent_entry" != *"pattern: never-needle"* ]]; then
+        fail "wrapper absent failure must echo caller-supplied needle (got: $check_absent_entry)"
+    else
+        ok
+    fi
+    if [[ "$check_absent_entry" != *"wrapper absent path must auto-record"* ]]; then
+        fail "wrapper absent failure must echo caller-supplied description (got: $check_absent_entry)"
+    else
+        ok
+    fi
+fi
+
+# --- Scenario 25: contract_check_pattern_in_block — grep-error pass-through ---
+# An invalid regex (`[`) makes the inner helper record `grep-error` and
+# return 2. The wrapper must NOT stack a second entry on top of the
+# helper's own record — exactly one grep-error failure should appear.
+contract_init "selftest-check-wrapper-grep-error"
+_check_rc=0
+contract_check_pattern_in_block "$check_block_fixture" '[' \
+    "wrapper grep-error path must surface inner record only" \
+    "/fake/file" 'literal-bracket' || _check_rc=$?
+_assert_eq 2 "$_check_rc" "contract_check_pattern_in_block must return 2 on grep-error"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "wrapper grep-error path must not double-record"
+_assert_eq 1 "$(_count_failures_by_kind grep-error)" "wrapper grep-error entry must carry kind=grep-error"
+
+# --- Scenario 26: CRITICAL — contract_check_pattern_in_block rc=127 ---
+# The F-1 finding motivated the rc=127 (helper missing / unresolved)
+# closure: without the wrapper's `else` arm, rc=127 would fall through
+# every caller's 3-branch if/elif silently, letting `command not found`
+# on stderr pass as PASS. Simulate the unresolved-helper state by
+# shimming `assert_pattern_in_block` to `return 127` in a subshell. The
+# wrapper MUST record a structured `helper-invariant` failure carrying
+# the observed rc AND the caller-supplied needle / description / file so
+# an investigator can pinpoint which call site observed the broken
+# invariant without re-running. We do this work in a subshell so the
+# shim does not persist beyond this scenario; CONTRACT_FAILURES is read
+# back from the subshell via a captured diagnostic string.
+contract_init "selftest-check-wrapper-helper-invariant-rc127"
+# The shim lives in a subshell so the real assert_pattern_in_block is
+# restored automatically on exit. Inside the subshell we invoke the
+# wrapper, then emit a line-oriented diagnostic that the parent scope
+# inspects: `RC:<rc>` and `ENTRY:<each failure>`.
+shim_output="$(
+    assert_pattern_in_block() { return 127; }
+    _inner_rc=0
+    contract_check_pattern_in_block 'block' 'pat' \
+        "rc=127 shim must surface helper-invariant" \
+        "/fake/shim/file" 'shim-needle' || _inner_rc=$?
+    printf 'RC:%s\n' "$_inner_rc"
+    for _shim_entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+        # Collapse multi-line entries to a single observable line so a
+        # regex match is straightforward. The real entry format has
+        # embedded newlines; we replace them with `|` for the probe.
+        printf 'ENTRY:%s\n' "${_shim_entry//$'\n'/|}"
+    done
+)"
+# Expected: RC line reports 127 AND exactly one ENTRY line tagged
+# `helper-invariant:` carries both `rc=127` and the caller-supplied
+# needle. A regression that dropped the else-arm recording would
+# produce zero ENTRY lines (silent fall-through — the exact F-1 hole).
+rc_line="$(printf '%s\n' "$shim_output" | grep '^RC:' | head -n1)"
+entry_lines="$(printf '%s\n' "$shim_output" | grep -c '^ENTRY:' || true)"
+_assert_eq "RC:127" "$rc_line" "contract_check_pattern_in_block must propagate rc=127 from inner shim"
+_assert_eq "1" "$entry_lines" "rc=127 shim must record exactly one structured failure (silent fall-through hole closed)"
+helper_invariant_entry="$(printf '%s\n' "$shim_output" | grep '^ENTRY:' | head -n1)"
+if [[ "$helper_invariant_entry" != *"helper-invariant:"* ]]; then
+    fail "rc=127 shim failure must carry kind=helper-invariant (got: $helper_invariant_entry)"
+else
+    ok
+fi
+if [[ "$helper_invariant_entry" != *"rc=127"* ]]; then
+    fail "rc=127 shim failure must echo observed rc=127 (got: $helper_invariant_entry)"
+else
+    ok
+fi
+if [[ "$helper_invariant_entry" != *"shim-needle"* ]]; then
+    fail "rc=127 shim failure must echo caller-supplied needle (got: $helper_invariant_entry)"
+else
+    ok
+fi
+if [[ "$helper_invariant_entry" != *"/fake/shim/file"* ]]; then
+    fail "rc=127 shim failure must echo caller-supplied file (got: $helper_invariant_entry)"
+else
+    ok
+fi
+if [[ "$helper_invariant_entry" != *"rc=127 shim must surface helper-invariant"* ]]; then
+    fail "rc=127 shim failure must echo caller-supplied description (got: $helper_invariant_entry)"
+else
+    ok
+fi
+unset _check_rc check_block_fixture check_absent_entry shim_output rc_line entry_lines helper_invariant_entry
+
+# --- Scenario 27: contract_finish should pass on empty CONTRACT_FAILURES ---
+contract_init "selftest-finish-clean"
+clean_output="$(contract_finish 2>&1)" || fail "contract_finish must exit 0 on clean state"
+if [[ "$clean_output" != "PASS: selftest-finish-clean" ]]; then
+    fail "contract_finish clean path must emit PASS line (got: $clean_output)"
+else
+    ok
+fi
+
+# --- Scenario 28: ENVIRON-based pattern preserves backslash escapes ---
+# The exact pattern shape that failed in CI under gawk (5.2.1):
+# `\[`, `\$`, `\*`, `\]` inside an ERE. Under gawk's `-v` the backslashes
+# were stripped (with warnings), yielding the invalid regex
+# `[[ ",$labels_csv," == *",automerge-blocked,"* ]]` which aborts awk
+# with "Invalid range end". The fix migrates regex patterns to ENVIRON,
+# which preserves them verbatim across every awk dialect. Drive both
+# assertion helpers through a fixture that contains the matching guard
+# and assert they produce zero failures (specifically NOT a grep-error,
+# awk-error, guard-missing, or guard-no-exit kind).
+escape_fixture="$tmp_root/escape-guards.sh"
+cat > "$escape_fixture" <<'ESCAPE_EOF'
+#!/usr/bin/env bash
+if [[ ",$labels_csv," == *",automerge-blocked,"* ]]; then
+  echo "blocked" >&2
+  exit 1
+fi
+anchor_line_with_brackets: [literal]
+follow_line_with_dollar: $value
+ESCAPE_EOF
+contract_init "selftest-guard-escape-metachars"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[\[ ",\$labels_csv," == \*",automerge-blocked,"\* \]\]' \
+    "guard with \\[ \\\$ \\* \\] escapes must match verbatim under gawk and mawk" \
+    "$escape_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "escape-heavy guard pattern must match verbatim on both awk flavors"
+
+contract_init "selftest-line-follow-escape-metachars"
+# shellcheck disable=SC2016
+assert_line_followed_by_pattern 'anchor_line_with_brackets: \[literal\]' \
+    'follow_line_with_dollar: \$value' \
+    "anchor/follow with \\[ \\\$ \\] escapes must match verbatim under gawk and mawk" \
+    "$escape_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "escape-heavy anchor+follow patterns must match verbatim on both awk flavors"
+
+# --- Scenario 29: awk-error fails CLOSED when awk itself exits non-zero ---
+# Shim `awk` in a subshell so every invocation returns 2 with a stderr
+# line mimicking gawk's "fatal: invalid regexp" output. This directly
+# simulates the CI failure mode (gawk rejects a malformed ERE and exits
+# 2) without depending on any specific regex happening to be rejected
+# by every awk dialect — gawk and mawk diverge on runtime regex
+# strictness (gawk accepts `[z-a]` at runtime via ENVIRON, while mawk
+# silently treats it as matching every line), so an invalid-regex
+# literal is not a reliable trigger across awk flavors. The shim
+# approach targets the helper's awk-error branch directly.
+#
+# Both helpers MUST record exactly one structured `awk-error` failure
+# (NOT `guard-missing`, `guard-no-exit`, `anchor-missing`, or
+# `follow-missing`) so an investigator sees the real cause. This
+# mirrors `_contract_run_grep_presence`'s fail-closed discipline for
+# grep exit 2.
+#
+# Own-fixture isolation: scenario 28 left $escape_fixture on disk and
+# an earlier revision of this block reused it implicitly. Creating a
+# dedicated fixture here means a future cleanup between scenarios can
+# no longer silently change which helper branch the shim exercises.
+awk_error_fixture="$tmp_root/awk-error-fixture.sh"
+printf 'placeholder content for awk-error shim scenario\n' > "$awk_error_fixture"
+# shellcheck disable=SC2317  # invoked indirectly via export -f inside subshells.
+_define_awk_error_shim() {
+    awk() { printf 'fatal: invalid regexp: simulated\n' >&2; return 2; }
+    export -f awk
+}
+_guard_shim_output="$(
+    _define_awk_error_shim
+    contract_init "selftest-guard-awk-error-shim"
+    assert_guard_has_nonzero_exit 'anything' \
+        "guard helper must surface awk-error when awk exits non-zero" \
+        "$awk_error_fixture"
+    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
+    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
+    done
+)"
+_guard_count_line="$(printf '%s\n' "$_guard_shim_output" | grep '^COUNT:')"
+_assert_eq "COUNT:1" "$_guard_count_line" "guard awk-error shim must record exactly one failure"
+_guard_entry_line="$(printf '%s\n' "$_guard_shim_output" | grep '^ENTRY:' | head -n1)"
+if [[ "$_guard_entry_line" != *"awk-error:"* ]]; then
+    fail "guard awk-error shim must record kind=awk-error (got: $_guard_entry_line)"
+else
+    ok
+fi
+if [[ "$_guard_entry_line" != *"exit=2"* ]]; then
+    fail "guard awk-error shim entry must include exit=2 (got: $_guard_entry_line)"
+else
+    ok
+fi
+if [[ "$_guard_entry_line" != *"stderr=fatal: invalid regexp: simulated"* ]]; then
+    fail "guard awk-error shim entry must include first stderr line (got: $_guard_entry_line)"
+else
+    ok
+fi
+if [[ "$_guard_entry_line" == *"guard-missing:"* || "$_guard_entry_line" == *"guard-no-exit:"* ]]; then
+    fail "guard awk-error branch must NOT also record guard-missing / guard-no-exit (got: $_guard_entry_line)"
+else
+    ok
+fi
+
+_line_shim_output="$(
+    _define_awk_error_shim
+    contract_init "selftest-line-follow-awk-error-shim"
+    assert_line_followed_by_pattern 'anchor' 'follow' \
+        "line-follow helper must surface awk-error when awk exits non-zero" \
+        "$awk_error_fixture"
+    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
+    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
+    done
+)"
+_line_count_line="$(printf '%s\n' "$_line_shim_output" | grep '^COUNT:')"
+_assert_eq "COUNT:1" "$_line_count_line" "line-follow awk-error shim must record exactly one failure"
+_line_entry_line="$(printf '%s\n' "$_line_shim_output" | grep '^ENTRY:' | head -n1)"
+if [[ "$_line_entry_line" != *"awk-error:"* ]]; then
+    fail "line-follow awk-error shim must record kind=awk-error (got: $_line_entry_line)"
+else
+    ok
+fi
+if [[ "$_line_entry_line" != *"exit=2"* ]]; then
+    fail "line-follow awk-error shim entry must include exit=2 (got: $_line_entry_line)"
+else
+    ok
+fi
+if [[ "$_line_entry_line" == *"anchor-missing:"* || "$_line_entry_line" == *"follow-missing:"* ]]; then
+    fail "line-follow awk-error branch must NOT also record anchor-missing / follow-missing (got: $_line_entry_line)"
+else
+    ok
+fi
+unset _guard_shim_output _guard_count_line _guard_entry_line \
+      _line_shim_output _line_count_line _line_entry_line
+
+# --- Summary ---
+_selftest_flavor_tag="${__CONTRACT_SELFTEST_AWK_FLAVOR:-single}"
+if (( failures > 0 )); then
+    echo "FAIL: contract-assertions-lib self-test ${fail_count} failed, ${pass_count} passed (under ${_selftest_flavor_tag})" >&2
+    exit 1
+fi
+echo "PASS: contract-assertions-lib self-test (${pass_count} checks under ${_selftest_flavor_tag})"

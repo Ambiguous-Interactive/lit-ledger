@@ -2,13 +2,43 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MAKEFILE="$REPO_ROOT/Makefile"
 
+contract_init "Makefile build dependencies and migrate guidance"
+
+contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
+
 extract_deps() {
   local target="$1"
-  local line deps
-  line="$(grep -E "^${target}:" "$MAKEFILE" | head -n1 || true)"
+  local line deps grep_stderr grep_out rc=0
+  grep_stderr="$(mktemp)"
+  # Explicitly discriminate grep exit codes: 0 (match), 1 (no match — an
+  # empty `line` is the legitimate "no such target" outcome handled by
+  # callers), 2+ (error: invalid regex, I/O). A bare `|| true` here would
+  # silently treat a regex error as "no matching target" and mislabel the
+  # failure downstream.
+  grep_out="$(grep -E -- "^${target}:" "$MAKEFILE" 2>"$grep_stderr")" || rc=$?
+  local stderr_output
+  stderr_output="$(cat "$grep_stderr")"
+  rm -f "$grep_stderr"
+  case "$rc" in
+    0|1) ;;
+    *)
+      local stderr_first_line="${stderr_output%%$'\n'*}"
+      contract_record_failure \
+        "extract_deps grep error for target ${target}" \
+        "$MAKEFILE" \
+        "grep-error" \
+        "^${target}: (exit=$rc stderr=${stderr_first_line})"
+      printf '\n'
+      return 0
+      ;;
+  esac
+  line="$(printf '%s\n' "$grep_out" | head -n1)"
   deps="${line#*:}"
   deps="${deps%%##*}"
   printf '%s\n' "$deps" | xargs
@@ -24,130 +54,158 @@ extract_target_block() {
   ' "$MAKEFILE"
 }
 
+record_dep_failure() {
+  local description="$1"
+  local got="$2"
+  contract_record_failure "$description" "$MAKEFILE" "deps" "got: ${got:-<none>}"
+}
+
 build_deps="$(extract_deps "build")"
 build_backend_deps="$(extract_deps "build-backend")"
 
 if [[ -z "$build_deps" ]]; then
-  echo "FAIL: could not read build dependencies from $MAKEFILE"
-  exit 1
-fi
-
-if [[ "$build_deps" != "build-backend" ]]; then
-  echo "FAIL: build target should depend only on build-backend"
-  echo "  got: $build_deps"
-  exit 1
+  record_dep_failure "could not read build dependencies from Makefile" "<empty>"
+elif [[ "$build_deps" != "build-backend" ]]; then
+  record_dep_failure "build target should depend only on build-backend" "$build_deps"
 fi
 
 if [[ "$build_backend_deps" != "build-frontend" ]]; then
-  echo "FAIL: build-backend target should depend on build-frontend"
-  echo "  got: ${build_backend_deps:-<none>}"
-  exit 1
+  record_dep_failure "build-backend target should depend on build-frontend" "$build_backend_deps"
 fi
 
 lint_backend_deps="$(extract_deps "lint-backend")"
 if [[ "$lint_backend_deps" != *"check-backend-lint-deps"* ]]; then
-  echo "FAIL: lint-backend target must depend on check-backend-lint-deps"
-  echo "  got: ${lint_backend_deps:-<none>}"
-  exit 1
+  record_dep_failure "lint-backend target must depend on check-backend-lint-deps" "$lint_backend_deps"
 fi
 
 test_backend_deps="$(extract_deps "test-backend")"
 if [[ "$test_backend_deps" != *"check-backend-test-deps"* ]]; then
-  echo "FAIL: test-backend target must depend on check-backend-test-deps"
-  echo "  got: ${test_backend_deps:-<none>}"
-  exit 1
+  record_dep_failure "test-backend target must depend on check-backend-test-deps" "$test_backend_deps"
 fi
 
 check_backend_lint_block="$(extract_target_block "check-backend-lint-deps")"
-if ! printf '%s\n' "$check_backend_lint_block" | grep -Eq '\$\(MAKE\)[[:space:]]+check-golangci-lint-deps'; then
-  echo "FAIL: check-backend-lint-deps must invoke check-golangci-lint-deps"
-  exit 1
-fi
+# Stash literal Makefile-shell tokens in variables so the single-quoted
+# strings are not on the same line as the `contract_check_pattern_in_block`
+# call; this keeps the line-sensitive `# shellcheck disable=SC2016`
+# directive applicable to a single preceding assignment rather than the
+# larger multi-line command. The patterns here deliberately contain
+# literal `$(MAKE)` substrings — we are asserting on the source text of
+# the Makefile, not expanding the variable.
+# shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
+_golangci_needle='$(MAKE) check-golangci-lint-deps'
+# shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
+_golangci_pattern='\$\(MAKE\)[[:space:]]+check-golangci-lint-deps'
+# shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
+_goimports_needle='$(MAKE) check-goimports-deps'
+# shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
+_goimports_pattern='\$\(MAKE\)[[:space:]]+check-goimports-deps'
 
-if ! printf '%s\n' "$check_backend_lint_block" | grep -Eq '\$\(MAKE\)[[:space:]]+check-goimports-deps'; then
-  echo "FAIL: check-backend-lint-deps must invoke check-goimports-deps"
-  exit 1
-fi
+# contract_check_pattern_in_block (sourced from contract-assertions.sh)
+# is the DRY wrapper over assert_pattern_in_block: it records a
+# structured `pattern` failure on rc=1 and a `helper-invariant` failure
+# on any rc outside {0,1,2}, so a hypothetical regression in which the
+# underlying helper is unresolved (rc=127) can no longer silently fall
+# through as PASS. Each call site used to hand-roll the 3-branch rc
+# discriminator — collapsing those 6-line blocks into single calls keeps
+# the 7 sites uniform and removes the implicit fall-through hole the
+# F-1 finding flagged.
+contract_check_pattern_in_block "$check_backend_lint_block" "$_golangci_pattern" \
+    "check-backend-lint-deps must invoke check-golangci-lint-deps" \
+    "$MAKEFILE" "$_golangci_needle" || true
+
+contract_check_pattern_in_block "$check_backend_lint_block" "$_goimports_pattern" \
+    "check-backend-lint-deps must invoke check-goimports-deps" \
+    "$MAKEFILE" "$_goimports_needle" || true
+unset _golangci_needle _golangci_pattern _goimports_needle _goimports_pattern
 
 agent_preflight_deps="$(extract_deps "check-agent-workflow-preflights")"
-gate_dep_targets="$(grep -E '^(lint|test)-[a-zA-Z0-9_-]+:.*check-[a-zA-Z0-9_-]+-deps' "$MAKEFILE" | grep -oE 'check-[a-zA-Z0-9_-]+-deps' | sort -u || true)"
-if [[ -z "$gate_dep_targets" ]]; then
-  echo "FAIL: expected at least one test/lint dependency preflight target"
-  exit 1
+
+# Discriminate the outer grep's exit status from the trailing `sort` to
+# avoid masking a regex error as "no targets found". The previous
+# `grep ... | grep ... | sort -u || true` idiom silenced exit 2 on the
+# first grep, which would produce a misleading "expected at least one
+# ... target" diagnostic rather than the real cause (invalid regex).
+gate_dep_targets=""
+_gate_grep_error=0
+_gate_grep_stderr="$(mktemp)"
+_gate_grep_rc=0
+_gate_grep_out="$(grep -E -- '^(lint|test)-[a-zA-Z0-9_-]+:.*check-[a-zA-Z0-9_-]+-deps' "$MAKEFILE" 2>"$_gate_grep_stderr")" || _gate_grep_rc=$?
+_gate_grep_stderr_text="$(cat "$_gate_grep_stderr")"
+rm -f "$_gate_grep_stderr"
+case "$_gate_grep_rc" in
+  0)
+    gate_dep_targets="$(printf '%s\n' "$_gate_grep_out" | grep -oE -- 'check-[a-zA-Z0-9_-]+-deps' | sort -u)"
+    ;;
+  1)
+    gate_dep_targets=""
+    ;;
+  *)
+    _gate_first_stderr_line="${_gate_grep_stderr_text%%$'\n'*}"
+    contract_record_failure "gate_dep_targets grep must use a valid regex" \
+        "$MAKEFILE" "grep-error" "^(lint|test)-...:.*check-...-deps (exit=$_gate_grep_rc stderr=${_gate_first_stderr_line})"
+    _gate_grep_error=1
+    ;;
+esac
+if [[ -z "$gate_dep_targets" ]] && (( _gate_grep_error == 0 )); then
+  # Only fire the lower-fidelity "no targets" diagnostic when grep
+  # returned a legitimate no-match (exit 1). On grep error (exit ≥2)
+  # the structured `grep-error` failure above is sufficient and a
+  # duplicate "no targets" message would be noisy.
+  contract_record_failure "expected at least one test/lint dependency preflight target" \
+      "$MAKEFILE" "pattern" '^(lint|test)-.*:.*check-.*-deps'
 fi
+unset _gate_grep_stderr _gate_grep_rc _gate_grep_out _gate_grep_stderr_text _gate_first_stderr_line _gate_grep_error
 
 while IFS= read -r dep; do
   [[ -z "$dep" ]] && continue
   if [[ " $agent_preflight_deps " != *" $dep "* ]]; then
-    echo "FAIL: check-agent-workflow-preflights must include $dep"
-    echo "  got: ${agent_preflight_deps:-<none>}"
-    exit 1
+    record_dep_failure "check-agent-workflow-preflights must include $dep" "$agent_preflight_deps"
   fi
 done <<< "$gate_dep_targets"
 
 if [[ " $agent_preflight_deps " != *" check-runtime-contracts-early "* ]]; then
-  echo "FAIL: check-agent-workflow-preflights must include check-runtime-contracts-early"
-  echo "  got: ${agent_preflight_deps:-<none>}"
-  exit 1
+  record_dep_failure "check-agent-workflow-preflights must include check-runtime-contracts-early" "$agent_preflight_deps"
 fi
 
 if [[ " $agent_preflight_deps " != *" check-agent-contracts-early "* ]]; then
-  echo "FAIL: check-agent-workflow-preflights must include check-agent-contracts-early"
-  echo "  got: ${agent_preflight_deps:-<none>}"
-  exit 1
+  record_dep_failure "check-agent-workflow-preflights must include check-agent-contracts-early" "$agent_preflight_deps"
 fi
 
 runtime_contracts_block="$(extract_target_block "check-runtime-contracts-early")"
 for required_script in scripts/private-dir-permissions.test.sh scripts/webhook-auth-order.test.sh scripts/byte-size-units.test.sh scripts/api-logger-usage.test.sh scripts/api-response-write-errors.test.sh scripts/error-format-pointer-contract.test.sh scripts/sqlite-driver-registration-contract.test.sh; do
-  if ! printf '%s\n' "$runtime_contracts_block" | grep -Eq "bash[[:space:]]+$required_script"; then
-    echo "FAIL: check-runtime-contracts-early must run $required_script"
-    exit 1
-  fi
+  contract_check_pattern_in_block "$runtime_contracts_block" "bash[[:space:]]+$required_script" \
+      "check-runtime-contracts-early must run $required_script" \
+      "$MAKEFILE" "bash $required_script" || true
 done
 
 agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
 for required_dep in lint-backend-after-preflight test-backend-after-preflight; do
   if [[ " $agent_workflow_deps " != *" $required_dep "* ]]; then
-    echo "FAIL: agent-workflow-checks must include $required_dep"
-    echo "  got: ${agent_workflow_deps:-<none>}"
-    exit 1
+    record_dep_failure "agent-workflow-checks must include $required_dep" "$agent_workflow_deps"
   fi
 done
 
-if ! grep -Eq '^check-backend-test-deps:.*## Verify dependencies required by backend tests' "$MAKEFILE"; then
-  echo "FAIL: check-backend-test-deps target must exist with backend test dependency guidance"
-  exit 1
-fi
+assert_pattern_in_file '^check-backend-test-deps:.*## Verify dependencies required by backend tests' \
+    "check-backend-test-deps target must exist with backend test dependency guidance" "$MAKEFILE"
 
-if ! grep -Eq '^test-backend-after-preflight:[[:space:]]*SKIP_BACKEND_TEST_DEPS=1' "$MAKEFILE"; then
-  echo "FAIL: test-backend-after-preflight must pin SKIP_BACKEND_TEST_DEPS=1"
-  exit 1
-fi
+assert_pattern_in_file '^test-backend-after-preflight:[[:space:]]*SKIP_BACKEND_TEST_DEPS=1' \
+    "test-backend-after-preflight must pin SKIP_BACKEND_TEST_DEPS=1" "$MAKEFILE"
 
-if ! grep -Eq '^lint-backend-after-preflight:[[:space:]]*SKIP_BACKEND_LINT_DEPS=1' "$MAKEFILE"; then
-  echo "FAIL: lint-backend-after-preflight must pin SKIP_BACKEND_LINT_DEPS=1"
-  exit 1
-fi
+assert_pattern_in_file '^lint-backend-after-preflight:[[:space:]]*SKIP_BACKEND_LINT_DEPS=1' \
+    "lint-backend-after-preflight must pin SKIP_BACKEND_LINT_DEPS=1" "$MAKEFILE"
 
-if ! grep -Eq 'SKIP_BACKEND_TEST_DEPS' "$MAKEFILE"; then
-  echo "FAIL: check-backend-test-deps must support SKIP_BACKEND_TEST_DEPS short-circuiting"
-  exit 1
-fi
+assert_pattern_in_file 'SKIP_BACKEND_TEST_DEPS' \
+    "check-backend-test-deps must support SKIP_BACKEND_TEST_DEPS short-circuiting" "$MAKEFILE"
 
-if ! printf '%s\n' "$check_backend_lint_block" | grep -Eq 'SKIP_BACKEND_LINT_DEPS'; then
-  echo "FAIL: check-backend-lint-deps must support SKIP_BACKEND_LINT_DEPS short-circuiting"
-  exit 1
-fi
+contract_check_pattern_in_block "$check_backend_lint_block" 'SKIP_BACKEND_LINT_DEPS' \
+    "check-backend-lint-deps must support SKIP_BACKEND_LINT_DEPS short-circuiting" \
+    "$MAKEFILE" "SKIP_BACKEND_LINT_DEPS" || true
 
-if ! grep -Eq 'go env GOCACHE' "$MAKEFILE"; then
-  echo "FAIL: backend test dependency preflight must validate Go build cache accessibility"
-  exit 1
-fi
+assert_pattern_in_file 'go env GOCACHE' \
+    "backend test dependency preflight must validate Go build cache accessibility" "$MAKEFILE"
 
-if ! grep -Eq '^[[:space:]]*GOLANGCI_LINT_CACHE=.*golangci-lint run --timeout=5m' "$MAKEFILE"; then
-  echo "FAIL: lint-backend target must run golangci-lint with explicit cache path"
-  exit 1
-fi
+assert_pattern_in_file '^[[:space:]]*GOLANGCI_LINT_CACHE=.*golangci-lint run --timeout=5m' \
+    "lint-backend target must run golangci-lint with explicit cache path" "$MAKEFILE"
 
 migrate_block="$(awk '
   BEGIN { in_target=0 }
@@ -157,13 +215,12 @@ migrate_block="$(awk '
 ' "$MAKEFILE")"
 
 if [[ -z "$migrate_block" ]]; then
-  echo "FAIL: could not locate migrate target in $MAKEFILE"
-  exit 1
+  contract_record_failure "could not locate migrate target in Makefile" \
+      "$MAKEFILE" "pattern" '^migrate:[[:space:]]'
+else
+  contract_check_pattern_in_block "$migrate_block" 'go run[[:space:]]+-tags[[:space:]]+fts5[[:space:]]+\./cmd/server' \
+      "migrate guidance must mention go run -tags fts5 ./cmd/server" \
+      "$MAKEFILE" 'go run -tags fts5 ./cmd/server' || true
 fi
 
-if ! printf '%s\n' "$migrate_block" | grep -E 'go run[[:space:]]+-tags[[:space:]]+fts5[[:space:]]+\./cmd/server' >/dev/null; then
-  echo "FAIL: migrate guidance must mention go run -tags fts5 ./cmd/server"
-  exit 1
-fi
-
-echo "PASS: Makefile build dependencies and migrate guidance are valid"
+contract_finish

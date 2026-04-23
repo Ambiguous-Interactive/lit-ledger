@@ -19,6 +19,22 @@ updates:
     commit-message:
       prefix: "chore(gomod)"
       include: "scope"
+    # Pre-release ignore globs are applied uniformly to every ecosystem
+    # below for defense-in-depth. They are primarily load-bearing for
+    # npm and gomod (where canary / beta / rc tags are routine);
+    # github-actions, docker, and devcontainers rarely publish
+    # pre-release tags, so this is a cheap regression fence there.
+    ignore:
+      - dependency-name: "*"
+        versions:
+          - "*-canary*"
+          - "*-alpha*"
+          - "*-beta*"
+          - "*-rc*"
+          - "*-next*"
+          - "*-dev*"
+          - "*-pre*"
+          - "*-experimental*"
     groups:
       gomod-backend-all-updates:
         patterns:
@@ -47,6 +63,17 @@ updates:
     commit-message:
       prefix: "chore(npm)"
       include: "scope"
+    ignore:
+      - dependency-name: "*"
+        versions:
+          - "*-canary*"
+          - "*-alpha*"
+          - "*-beta*"
+          - "*-rc*"
+          - "*-next*"
+          - "*-dev*"
+          - "*-pre*"
+          - "*-experimental*"
     groups:
       npm-root-all-updates:
         patterns:
@@ -75,6 +102,17 @@ updates:
     commit-message:
       prefix: "chore(npm-web)"
       include: "scope"
+    ignore:
+      - dependency-name: "*"
+        versions:
+          - "*-canary*"
+          - "*-alpha*"
+          - "*-beta*"
+          - "*-rc*"
+          - "*-next*"
+          - "*-dev*"
+          - "*-pre*"
+          - "*-experimental*"
     groups:
       npm-web-eslint-ecosystem:
         patterns:
@@ -118,6 +156,17 @@ updates:
     commit-message:
       prefix: "chore(ci)"
       include: "scope"
+    ignore:
+      - dependency-name: "*"
+        versions:
+          - "*-canary*"
+          - "*-alpha*"
+          - "*-beta*"
+          - "*-rc*"
+          - "*-next*"
+          - "*-dev*"
+          - "*-pre*"
+          - "*-experimental*"
     groups:
       github-actions-all-updates:
         patterns:
@@ -146,6 +195,17 @@ updates:
     commit-message:
       prefix: "chore(devcontainer)"
       include: "scope"
+    ignore:
+      - dependency-name: "*"
+        versions:
+          - "*-canary*"
+          - "*-alpha*"
+          - "*-beta*"
+          - "*-rc*"
+          - "*-next*"
+          - "*-dev*"
+          - "*-pre*"
+          - "*-experimental*"
     groups:
       docker-devcontainer-all-updates:
         patterns:
@@ -174,6 +234,17 @@ updates:
     commit-message:
       prefix: "chore(devcontainer-features)"
       include: "scope"
+    ignore:
+      - dependency-name: "*"
+        versions:
+          - "*-canary*"
+          - "*-alpha*"
+          - "*-beta*"
+          - "*-rc*"
+          - "*-next*"
+          - "*-dev*"
+          - "*-pre*"
+          - "*-experimental*"
     groups:
       devcontainer-features-all-updates:
         patterns:

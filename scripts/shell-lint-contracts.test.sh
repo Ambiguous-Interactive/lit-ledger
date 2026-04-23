@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
 readonly PRE_COMMIT=".githooks/pre-commit"
 readonly MAKEFILE="Makefile"
 readonly PACKAGE_JSON="package.json"
@@ -8,54 +12,47 @@ readonly LINT_HELPER="scripts/lint-shell-files.sh"
 readonly PREFLIGHT_SHELL_LINT="scripts/preflight-shell-lint.sh"
 readonly SOURCE_DIRECTIVE_FIXTURE="scripts/hook-change-categories.test.sh"
 
+# fail() is retained for the stateful functional fixtures later in this file
+# (temporary git repos, untracked-file sandboxes) where short-circuit aborting
+# on a fixture invariant is still the correct behavior.
 fail() {
     echo "FAIL: $1" >&2
     exit 1
 }
 
-assert_contains() {
-    local file="$1"
-    local pattern="$2"
-    local message="$3"
-    if ! grep -Eq "$pattern" "$file"; then
-        fail "$message"
-    fi
-}
+contract_init "shell lint contracts"
 
-assert_not_contains() {
-    local file="$1"
-    local pattern="$2"
-    local message="$3"
-    if grep -Eq "$pattern" "$file"; then
-        fail "$message"
-    fi
-}
+contract_assert_file_exists "$PRE_COMMIT" "pre-commit hook must exist"
+contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
+contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
+contract_assert_file_exists "$LINT_HELPER" "lint-shell-files helper must exist"
+contract_assert_file_exists "$PREFLIGHT_SHELL_LINT" "preflight-shell-lint script must exist"
+contract_assert_file_exists "$SOURCE_DIRECTIVE_FIXTURE" "source-directive fixture must exist"
 
-[[ -f "$PRE_COMMIT" ]] || fail "missing $PRE_COMMIT"
-[[ -f "$MAKEFILE" ]] || fail "missing $MAKEFILE"
-[[ -f "$PACKAGE_JSON" ]] || fail "missing $PACKAGE_JSON"
-[[ -f "$LINT_HELPER" ]] || fail "missing $LINT_HELPER"
-[[ -f "$PREFLIGHT_SHELL_LINT" ]] || fail "missing $PREFLIGHT_SHELL_LINT"
-[[ -f "$SOURCE_DIRECTIVE_FIXTURE" ]] || fail "missing $SOURCE_DIRECTIVE_FIXTURE"
+assert_pattern_in_file 'shellcheck -x --' "shared shell lint helper must run shellcheck with -x" "$LINT_HELPER"
+assert_pattern_in_file 'SC2317.*SC2329|SC2329.*SC2317' "shared shell lint helper must enforce paired SC2317/SC2329 suppressions" "$LINT_HELPER"
+assert_absent_pattern_in_file '\bmapfile\b' "shared shell lint helper must avoid mapfile for Bash 3.2 compatibility" "$LINT_HELPER"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files -- "[$]dir_path/\*\.sh"' "shared shell lint helper directory expansion must use tracked files from git ls-files" "$LINT_HELPER"
+assert_absent_pattern_in_file 'find "[$]REPO_ROOT/[$]file" -maxdepth 1 -type f -name '\''\*\.sh'\''' "shared shell lint helper directory expansion must not use find over working tree" "$LINT_HELPER"
+assert_pattern_in_file 'bash "[$]LINT_HELPER" "[$]{files\[@\]}"' "preflight shell lint must delegate to shared shell lint helper" "$PREFLIGHT_SHELL_LINT"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMR' "preflight shell lint must inspect unstaged tracked files with null-delimited git diff output" "$PREFLIGHT_SHELL_LINT"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMR' "preflight shell lint must inspect staged files with null-delimited git diff output" "$PREFLIGHT_SHELL_LINT"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files --others --exclude-standard -z' "preflight shell lint must inspect untracked files with null-delimited git output" "$PREFLIGHT_SHELL_LINT"
+assert_absent_pattern_in_file '\bmapfile\b' "preflight shell lint must avoid mapfile for Bash 3.2 compatibility" "$PREFLIGHT_SHELL_LINT"
+assert_absent_pattern_in_file '\$\{1:-' "preflight shell lint must not parse positional arguments" "$PREFLIGHT_SHELL_LINT"
+assert_absent_pattern_in_file 'getopts|getopt' "preflight shell lint must not accept options" "$PREFLIGHT_SHELL_LINT"
+assert_pattern_in_file 'bash scripts/lint-shell-files\.sh' "pre-commit must use shared shell lint helper" "$PRE_COMMIT"
+assert_pattern_in_file '\.githooks/pre-commit" \|\| "[$]f" == "\.githooks/pre-push' "pre-commit staged shell lint selection must include hook files" "$PRE_COMMIT"
+assert_pattern_in_file 'bash scripts/lint-shell-files\.sh scripts \.devcontainer \.githooks/pre-commit \.githooks/pre-push' "lint-dev-scripts target must use shared shell lint helper" "$MAKEFILE"
+assert_pattern_in_file '^dev-reliability:.*lint-dev-scripts' "dev-reliability target must include lint-dev-scripts" "$MAKEFILE"
+assert_pattern_in_file '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "preflight:all-early must include preflight:shell-lint" "$PACKAGE_JSON"
 
-assert_contains "$LINT_HELPER" 'shellcheck -x --' "shared shell lint helper must run shellcheck with -x"
-assert_contains "$LINT_HELPER" 'SC2317.*SC2329|SC2329.*SC2317' "shared shell lint helper must enforce paired SC2317/SC2329 suppressions"
-assert_not_contains "$LINT_HELPER" '\bmapfile\b' "shared shell lint helper must avoid mapfile for Bash 3.2 compatibility"
-assert_contains "$LINT_HELPER" 'git -C "[$]REPO_ROOT" ls-files -- "[$]dir_path/\*\.sh"' "shared shell lint helper directory expansion must use tracked files from git ls-files"
-assert_not_contains "$LINT_HELPER" 'find "[$]REPO_ROOT/[$]file" -maxdepth 1 -type f -name '\''\*\.sh'\''' "shared shell lint helper directory expansion must not use find over working tree"
-assert_contains "$PREFLIGHT_SHELL_LINT" 'bash "[$]LINT_HELPER" "[$]{files\[@\]}"' "preflight shell lint must delegate to shared shell lint helper"
-assert_contains "$PREFLIGHT_SHELL_LINT" 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMR' "preflight shell lint must inspect unstaged tracked files with null-delimited git diff output"
-assert_contains "$PREFLIGHT_SHELL_LINT" 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMR' "preflight shell lint must inspect staged files with null-delimited git diff output"
-assert_contains "$PREFLIGHT_SHELL_LINT" 'git -C "[$]REPO_ROOT" ls-files --others --exclude-standard -z' "preflight shell lint must inspect untracked files with null-delimited git output"
-assert_not_contains "$PREFLIGHT_SHELL_LINT" '\bmapfile\b' "preflight shell lint must avoid mapfile for Bash 3.2 compatibility"
-assert_not_contains "$PREFLIGHT_SHELL_LINT" '\$\{1:-' "preflight shell lint must not parse positional arguments"
-assert_not_contains "$PREFLIGHT_SHELL_LINT" 'getopts|getopt' "preflight shell lint must not accept options"
-assert_contains "$PRE_COMMIT" 'bash scripts/lint-shell-files\.sh' "pre-commit must use shared shell lint helper"
-assert_contains "$PRE_COMMIT" '\.githooks/pre-commit" \|\| "[$]f" == "\.githooks/pre-push' "pre-commit staged shell lint selection must include hook files"
-assert_contains "$MAKEFILE" 'bash scripts/lint-shell-files\.sh scripts \.devcontainer \.githooks/pre-commit \.githooks/pre-push' "lint-dev-scripts target must use shared shell lint helper"
-assert_contains "$MAKEFILE" '^dev-reliability:.*lint-dev-scripts' "dev-reliability target must include lint-dev-scripts"
-assert_contains "$PACKAGE_JSON" '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script"
-assert_contains "$PACKAGE_JSON" '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "preflight:all-early must include preflight:shell-lint"
+# Surface declarative contract violations before running the expensive
+# functional fixtures below.
+if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
+    contract_finish
+fi
 
 make_lint_log="$(mktemp)"
 if ! make lint-dev-scripts >"$make_lint_log" 2>&1; then
@@ -333,4 +330,4 @@ EOF
     fi
 )
 
-echo "shell lint contracts passed"
+contract_finish

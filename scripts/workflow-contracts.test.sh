@@ -1,40 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly DEPENDABOT_WORKFLOW=".github/workflows/dependabot-auto-merge.yml"
 
-fail() {
-    echo "FAIL: $1" >&2
-    exit 1
-}
+contract_init "workflow contracts"
 
-assert_pattern_in_file() {
-    local pattern="$1"
-    local description="$2"
-    local file="$3"
-    if ! grep -Eq "$pattern" "$file"; then
-        fail "$description"
-    fi
-}
+contract_assert_file_exists "$CI_WORKFLOW" "ci workflow file must exist"
+contract_assert_file_exists "$DEPENDABOT_WORKFLOW" "dependabot workflow file must exist"
 
-assert_pattern() {
-    local pattern="$1"
-    local description="$2"
-    assert_pattern_in_file "$pattern" "$description" "$CI_WORKFLOW"
-}
-
-if [[ ! -f "$CI_WORKFLOW" ]]; then
-    fail "missing $CI_WORKFLOW"
-fi
-
-if [[ ! -f "$DEPENDABOT_WORKFLOW" ]]; then
-    fail "missing $DEPENDABOT_WORKFLOW"
-fi
-
-# Data-driven contract checks for workflow invariants.
+# Data-driven contract checks for CI workflow invariants.
 while IFS='|' read -r pattern description; do
-    assert_pattern "$pattern" "$description"
+    assert_pattern_in_file "$pattern" "$description" "$CI_WORKFLOW"
 done <<'EOF'
 ^[[:space:]]*lint-workflows:|ci workflow missing lint-workflows job
 actionlint|ci workflow missing actionlint usage
@@ -71,64 +52,546 @@ artifact_path=\$\{out\}.*\$\{GITHUB_OUTPUT\}|build backend step must publish art
 ^[[:space:]]*path:[[:space:]]*\$\{\{ steps\.build-backend\.outputs\.artifact_path \}\}[[:space:]]*$|artifact upload must use explicit build output path
 EOF
 
-if grep -Eq 'download-actionlint\.bash' "$CI_WORKFLOW"; then
-    fail "workflow must not use download-actionlint.bash installer script"
-fi
+assert_absent_pattern_in_file 'download-actionlint\.bash' \
+    "workflow must not use download-actionlint.bash installer script" "$CI_WORKFLOW"
+assert_absent_pattern_in_file 'curl.*[|].*(bash|sh)' \
+    "workflow must not pipe curl output to bash or sh" "$CI_WORKFLOW"
+assert_absent_pattern_in_file 'curl.*(&&|;).*(bash|sh)' \
+    "workflow must not chain curl downloads into shell execution" "$CI_WORKFLOW"
+assert_absent_pattern_in_file '^[[:space:]]*PATH:[[:space:]]*\$\{\{[[:space:]]*env\.PATH[[:space:]]*\}\}:' \
+    "workflow must not prepend undefined env.PATH when setting PATH" "$CI_WORKFLOW"
 
-if grep -Eq 'curl.*[|].*(bash|sh)' "$CI_WORKFLOW"; then
-    fail "workflow must not pipe curl output to bash or sh"
-fi
-
-if grep -Eq 'curl.*(&&|;).*(bash|sh)' "$CI_WORKFLOW"; then
-    fail "workflow must not chain curl downloads into shell execution"
-fi
-
-if awk '
+# Awk-based cross-line check for continuation-line curl-to-shell installs; this
+# one cannot be expressed as a single grep pattern, so it runs as an inline
+# guard and records a structured failure on match.
+if [[ -f "$CI_WORKFLOW" ]] && awk '
     { sub(/\r$/, "", $0) }
     prev_curl_cont && (/\|[[:space:]]*(bash|sh)([[:space:]]|$)/ || /(&&|;)[[:space:]]*(bash|sh)([[:space:]]|$)/) { found=1 }
     { prev_curl_cont = ($0 ~ /curl/ && $0 ~ /\\[[:space:]]*$/) }
     END { exit found ? 0 : 1 }
 ' "$CI_WORKFLOW"; then
-    fail "workflow must not continue curl-to-shell installs on a following line"
+    contract_record_failure \
+        "workflow must not continue curl-to-shell installs on a following line" \
+        "$CI_WORKFLOW" \
+        "pattern" \
+        "(awk multi-line curl-continuation + | bash/sh check)"
 fi
 
-if grep -Eq '^[[:space:]]*PATH:[[:space:]]*\$\{\{[[:space:]]*env\.PATH[[:space:]]*\}\}:' "$CI_WORKFLOW"; then
-    fail "workflow must not prepend undefined env.PATH when setting PATH"
-fi
-
+# Dependabot auto-merge workflow: the design is workflow_run-triggered and
+# one-shot. There is no polling, no grace window, and no timeout constant —
+# CI has already finished by the time this workflow fires, so we evaluate the
+# combined check-runs + statuses state once and fail closed on any pending,
+# failing, or zero-check condition. The assertions below lock that behavior
+# in so a regression to the previous polling design requires an explicit
+# test update.
 while IFS='|' read -r pattern description; do
     assert_pattern_in_file "$pattern" "$description" "$DEPENDABOT_WORKFLOW"
 done <<'EOF'
 ^[[:space:]]*checks:[[:space:]]*read[[:space:]]*$|dependabot workflow must grant checks: read permission
 ^[[:space:]]*statuses:[[:space:]]*read[[:space:]]*$|dependabot workflow must grant statuses: read permission
-^[[:space:]]*-[[:space:]]*name:[[:space:]]+Evaluate overall check state[[:space:]]*$|dependabot workflow check gate step name must match overall check evaluation behavior
-gh api "/repos/\$REPO/commits/\$HEAD_SHA/check-runs\?per_page=100&filter=latest"|dependabot workflow must query latest check-runs via REST API
-gh api "/repos/\$REPO/commits/\$HEAD_SHA/status"|dependabot workflow must query commit statuses via REST API
-CURRENT_JOB_NAME|dependabot workflow must exclude its own running check from CI gating
-CURRENT_WORKFLOW_NAME|dependabot workflow must scope status filtering to the current workflow
+^[[:space:]]*workflow_run:[[:space:]]*$|dependabot workflow must be triggered by workflow_run for one-shot gating
+^[[:space:]]*workflows:[[:space:]]*\["CI"\][[:space:]]*$|dependabot workflow_run trigger must listen to the CI workflow
+^[[:space:]]*types:[[:space:]]*\[completed\][[:space:]]*$|dependabot workflow_run trigger must fire on completed CI runs
+github\.event\.workflow_run\.conclusion == 'success'|enable-auto-merge job must gate on successful completed CI run
+^[[:space:]]*-[[:space:]]*name:[[:space:]]+Evaluate overall check state once|dependabot workflow must evaluate overall check state in a single one-shot step
+CURRENT_JOB_NAME|dependabot workflow must exclude its own running check from CI gating via CURRENT_JOB_NAME
+CURRENT_WORKFLOW_NAME|dependabot workflow must scope status filtering to the current workflow via CURRENT_WORKFLOW_NAME
+gh api[[:space:]].*"/repos/\$REPO/commits/\$HEAD_SHA/check-runs|dependabot workflow must query the commit check-runs REST endpoint
+gh api[[:space:]].*"/repos/\$REPO/commits/\$HEAD_SHA/statuses|dependabot workflow must query the commit statuses REST endpoint
+gh api[[:space:]]+--paginate[[:space:]]+"/repos/\$REPO/commits/\$HEAD_SHA/check-runs|dependabot workflow must paginate the check-runs query
+gh api[[:space:]]+--paginate[[:space:]]+"/repos/\$REPO/commits/\$HEAD_SHA/statuses|dependabot workflow must paginate the statuses query
+/repos/\$REPO/commits/\$HEAD_SHA/check-runs\?[^"]*per_page=100|dependabot workflow must request per_page=100 on the check-runs query
+/repos/\$REPO/commits/\$HEAD_SHA/statuses\?[^"]*per_page=100|dependabot workflow must request per_page=100 on the statuses query
+/repos/\$REPO/commits/\$HEAD_SHA/check-runs\?[^"]*filter=latest|dependabot workflow must request filter=latest on the check-runs query
 group_by\(\.context // ""\)|dependabot workflow must deduplicate status contexts to latest result
 sort_by\(\(\.context // ""\), \(\.updated_at // ""\), \(\.id // 0\)\)|dependabot workflow must sort statuses by context before group_by deduplication
-check_timeout_seconds=540|dependabot workflow must document bounded CI wait timeout
-deadline="\$\(\( \$\(date \+%s\) \+ check_timeout_seconds \)\)"|dependabot workflow must compute CI timeout from declared constant
-zero_check_grace_seconds=60|dependabot workflow must define a grace window before zero-check fast-fail
-zero_check_grace_deadline="\$\(\( \$\(date \+%s\) \+ zero_check_grace_seconds \)\)"|dependabot workflow must compute zero-check grace deadline
-No checks were reported for this commit after \$\{zero_check_grace_seconds\}s; refusing to enable auto-merge|dependabot workflow must emit explicit zero-check failure diagnostics
-Waiting for checks to appear \(grace window \$\{zero_check_grace_seconds\}s\)\.\.\.|dependabot workflow must log zero-check grace polling diagnostics
-Timed out waiting for checks to complete|dependabot workflow must fail when CI wait loop times out
-sleep 15|dependabot workflow must poll while waiting for CI completion
-gh pr merge --auto --squash|dependabot workflow must enable squash auto-merge
+No checks were reported for this commit; refusing to enable auto-merge|dependabot workflow must fail when zero checks are reported
+One or more checks failed|dependabot workflow must fail when any check has a failing conclusion
+One or more checks are still pending|dependabot workflow must fail when any check is still pending at evaluation time
+^[[:space:]]*if[[:space:]]+gh pr merge --auto --squash[[:space:]]+"\$PR_URL"|dependabot workflow must enable squash auto-merge via active gh pr merge invocation
+github\.actor == 'dependabot\[bot\]'|block-semver-major job must gate on github.actor == dependabot[bot] to reject non-dependabot triggers
+github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'|block-semver-major job must gate on PR author login == dependabot[bot] to defend against actor spoofing
+github\.event\.pull_request\.head\.repo\.full_name == github\.repository|block-semver-major job must reject forked-head PRs by matching head repo full_name to github.repository
+github\.event\.pull_request\.base\.ref == 'main'|block-semver-major job must restrict automerge handling to PRs targeting main
+github\.event\.pull_request\.draft == false|block-semver-major job must refuse to act on draft PRs
+contains\(github\.event\.pull_request\.labels\.\*\.name, 'automerge'\)|block-semver-major job must require the automerge label before acting on a PR
+!contains\(github\.event\.pull_request\.labels\.\*\.name, 'automerge-blocked'\)|block-semver-major job must refuse to act when automerge-blocked label is present
+steps\.dependabot-metadata\.outputs\.update-type == 'version-update:semver-major'|semver-major updates must be flagged by conditional add-label step keyed on dependabot-metadata update-type
+github\.event_name == 'workflow_run'|enable-auto-merge job must gate on workflow_run event to ensure one-shot design
+github\.event\.workflow_run\.event == 'pull_request'|enable-auto-merge job must only fire when the triggering CI run was itself a pull_request run
+^[[:space:]]*-[[:space:]]*name:[[:space:]]+Resolve PR from completed CI run|Resolve PR step must exist by name so the PR-resolution gates stay anchored
+for candidate_pr in "\$\{pr_numbers\[@\]\}"; do|Resolve PR step must iterate every candidate PR associated with the triggering CI run
+\[ "\$candidate_head_sha" = "\$RUN_HEAD_SHA" \]|Resolve PR step must select the candidate PR whose head SHA matches the triggering run head SHA
+\[ "\$pr_user" != "dependabot\[bot\]" \]|Resolve PR step must reject PRs whose author login is not dependabot[bot]
+\[ "\$head_repo" != "\$REPO" \]|Resolve PR step must reject PRs whose head repo does not match the target repository (fork guard)
+\[ "\$base_ref" != "main" \]|Resolve PR step must reject PRs that do not target main
+\[ "\$is_draft" = "true" \]|Resolve PR step must reject draft PRs
+\*",automerge,"\*|Resolve PR step must require the automerge label on the resolved PR via CSV bracket match
+\*",automerge-blocked,"\*|Resolve PR step must reject PRs carrying the automerge-blocked label via CSV bracket match
+\[ "\$head_sha" != "\$RUN_HEAD_SHA" \]|Resolve PR step must re-confirm the PR head SHA matches the triggering run head SHA before emitting outputs
+gh api "/repos/\$REPO/pulls/\$PR_NUMBER" --jq '\.head\.sha'|Enable auto-merge step must re-read current PR head SHA to close the TOCTOU window before merging
+if \[ "\$current_head_sha" != "\$EXPECTED_HEAD_SHA" \]|Enable auto-merge step must compare re-read head SHA to the stashed expected SHA and abort on mismatch
+for attempt in 1 2 3; do|Enable auto-merge step must retry gh pr merge exactly three times before giving up
+Failed to enable auto-merge after 3 attempts|Enable auto-merge step must emit an exhausted-retry diagnostic after all attempts fail
+^concurrency:[[:space:]]*$|dependabot workflow must declare a top-level concurrency stanza to serialize automerge activity per PR
+^[[:space:]]*cancel-in-progress:[[:space:]]*false[[:space:]]*$|concurrency stanza must set cancel-in-progress: false so in-flight merges are never silently cancelled
 EOF
 
-if grep -Eq 'gh pr checks' "$DEPENDABOT_WORKFLOW"; then
-    fail "dependabot workflow must avoid gh pr checks GraphQL query path"
+# Negative assertions — these confirm we have not regressed into removed
+# approaches (GraphQL check queries, merge-commit auto-merge, or the
+# polling loop that the one-shot design replaced).
+assert_absent_pattern_in_file 'gh pr checks' \
+    "dependabot workflow must avoid gh pr checks GraphQL query path" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file 'gh api graphql' \
+    "dependabot workflow must not use GraphQL API checks" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file 'gh pr merge --auto --merge' \
+    "dependabot workflow must not use merge commit mode for auto-merge" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file 'check_timeout_seconds' \
+    "dependabot workflow must not reintroduce polling timeout constant" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file 'zero_check_grace_seconds' \
+    "dependabot workflow must not reintroduce zero-check grace window" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file 'Waiting for checks to appear' \
+    "dependabot workflow must not poll waiting for checks to appear" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file 'Timed out waiting for checks' \
+    "dependabot workflow must not contain polling timeout diagnostics" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file '^[[:space:]]*sleep[[:space:]]+[0-9]+[[:space:]]*$' \
+    "dependabot workflow must not sleep-poll while waiting for CI completion" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file "conclusion[[:space:]]*!=[[:space:]]*'failure'" \
+    "enable-auto-merge gate must not relax to != 'failure' (fail-open regression)" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file "\\|\\|[[:space:]]*github\\.event\\.workflow_run\\.conclusion[[:space:]]*==[[:space:]]*'failure'" \
+    "enable-auto-merge gate must not OR in a 'failure' conclusion branch" "$DEPENDABOT_WORKFLOW"
+assert_absent_pattern_in_file '^[[:space:]]*cancel-in-progress:[[:space:]]*true[[:space:]]*$' \
+    "concurrency stanza must not cancel in-progress runs (flipping to true silently drops pending merges)" "$DEPENDABOT_WORKFLOW"
+
+# 2-space-indent regression fence. The three awk scanners that follow
+# (workflow_run stanza, enable-auto-merge `if:`, multi-line-if inside
+# run blocks) rely on literal `^  ` and `^    ` prefixes to scope
+# their matches because POSIX awk interval ERE (`[[:space:]]{2}`) is
+# not portable across gawk / mawk / bwk. That indentation assumption
+# is load-bearing: a reformat to 4-space indent (Prettier YAML plugin,
+# auto-formatter, manual edit) would silently cause those scanners
+# to match nothing, re-opening the very fail-open holes they close.
+# Lock 2-space indent in explicitly. Require BOTH canonical top-level-
+# key shapes — `workflow_run:` under `on:` AND `enable-auto-merge:`
+# under `jobs:` — to sit at the 2-space prefix.
+#
+# Rationale for requiring BOTH (not just one): the scanners below each
+# key off different stanzas (the `on.workflow_run:` branches scanner
+# anchors on `^  workflow_run:`; the enable-auto-merge `if:` scanner
+# anchors on `^  enable-auto-merge:`; the multi-line-if fence walks
+# `run: |` bodies nested under `^    `). A partial reformat — e.g.
+# the `enable-auto-merge` job alone reindented to 4 spaces while
+# `workflow_run` stays at 2 — would silently disable a subset of the
+# scanners while the others still matched, so a one-key fence would
+# pass while scanner coverage quietly rotted. Asserting BOTH keys
+# individually detects partial drift the moment it lands.
+assert_pattern_in_file '^  workflow_run:[[:space:]]*$' \
+    "dependabot workflow must use 2-space indent at top-level keys (workflow_run). Scope-aware awk scanners below rely on literal '^  ' / '^    ' prefixes for awk-dialect portability; a reformat to 4-space indent would silently disable them." \
+    "$DEPENDABOT_WORKFLOW"
+assert_pattern_in_file '^  enable-auto-merge:[[:space:]]*$' \
+    "dependabot workflow must use 2-space indent at top-level keys (enable-auto-merge job). Scope-aware awk scanners below rely on literal '^  ' / '^    ' prefixes for awk-dialect portability; a reformat to 4-space indent would silently disable them." \
+    "$DEPENDABOT_WORKFLOW"
+
+# Non-Dependabot branch filter: the `workflow_run` trigger MUST include a
+# `branches: ['dependabot/**']` glob so GitHub silently skips CI
+# completions for any non-Dependabot PR before ever dispatching this
+# workflow. Without this filter, every CI completion on a human PR would
+# create a failing "enable-auto-merge" workflow run (exits 1 at the
+# "Resolve PR from completed CI run" step on the non-Dependabot author
+# guard).
+#
+# Whole-file fixed-string / regex matches are insufficient here: the
+# literal `'dependabot/**'` glob string and the `branches:` key could
+# appear elsewhere (for example in a `pull_request_target` trigger,
+# documentation comment, or step-level conditional) without the
+# `workflow_run:` trigger actually carrying them. An inline awk scanner
+# (modeled after the `concurrency:` block scanner below) scopes the
+# check to lines inside the `on.workflow_run:` stanza only. Block
+# entry: after `on:`, any `workflow_run:` key sets in_block=1. Exit:
+# either a sibling top-level event (column-0 letter) or an `on:` peer
+# (2-space-indented alphabetic key such as `pull_request_target:`)
+# terminates the stanza.
+if [[ -f "$DEPENDABOT_WORKFLOW" ]]; then
+    # Awk POSIX character class + bounded quantifier (`[[:space:]]{2}`)
+    # is NOT portable across awk dialects — POSIX awk's ERE support for
+    # interval expressions with POSIX classes is patchy. Use literal
+    # two-space prefixes here to match every awk we target (gawk, mawk,
+    # bwk).
+    workflow_run_scope_output="$(awk '
+        BEGIN { in_on = 0; in_wr = 0; seen_branches_key = 0; seen_dependabot_glob = 0 }
+        { sub(/\r$/, "", $0) }
+        /^[[:space:]]*(#|$)/ { next }
+        # Top-level key transitions close any open block.
+        /^[A-Za-z]/ {
+            in_on = 0
+            in_wr = 0
+            if ($0 ~ /^on:[[:space:]]*$/) { in_on = 1 }
+            next
+        }
+        # Inside `on:`, a 2-space-indented `workflow_run:` enters the
+        # stanza; any other 2-space-indented event key exits it.
+        in_on == 1 && /^  [A-Za-z]/ {
+            if ($0 ~ /^  workflow_run:[[:space:]]*$/) {
+                in_wr = 1
+            } else {
+                in_wr = 0
+            }
+            next
+        }
+        in_wr == 1 {
+            if ($0 ~ /^[[:space:]]+branches:[[:space:]]*$/) { seen_branches_key = 1 }
+            # Match the dependabot recursive glob as a substring check —
+            # both quoted forms (`"..."` and `'...'`) pass, and any other
+            # surrounding YAML punctuation is tolerated.
+            if (index($0, "dependabot/**") > 0) { seen_dependabot_glob = 1 }
+        }
+        END {
+            if (!seen_branches_key)    { print "MISSING:branches-key" }
+            if (!seen_dependabot_glob) { print "MISSING:dependabot-glob" }
+        }
+    ' "$DEPENDABOT_WORKFLOW")"
+    if [[ -n "$workflow_run_scope_output" ]]; then
+        while IFS= read -r line; do
+            case "$line" in
+                MISSING:branches-key)
+                    contract_record_failure \
+                        "workflow_run stanza must declare a branches filter to skip non-Dependabot CI completions before job dispatch" \
+                        "$DEPENDABOT_WORKFLOW" \
+                        "workflow_run-block-missing" \
+                        "branches: key inside on.workflow_run:"
+                    ;;
+                MISSING:dependabot-glob)
+                    contract_record_failure \
+                        "workflow_run branches filter must use the recursive 'dependabot/**' glob so nested Dependabot branches (dependabot/npm_and_yarn/...) are included" \
+                        "$DEPENDABOT_WORKFLOW" \
+                        "workflow_run-block-missing" \
+                        "'dependabot/**' glob inside on.workflow_run:"
+                    ;;
+            esac
+        done <<< "$workflow_run_scope_output"
+    fi
 fi
 
-if grep -Eq 'gh api graphql' "$DEPENDABOT_WORKFLOW"; then
-    fail "dependabot workflow must not use GraphQL API checks"
+# Defense-in-depth: the enable-auto-merge job-level `if` must also gate
+# on `startsWith(github.event.workflow_run.head_branch, 'dependabot/')`.
+# This is redundant with the on.workflow_run.branches filter above, but
+# if the branches filter is ever misconfigured or bypassed the job will
+# skip cleanly via GitHub's native skip mechanism rather than running
+# the steps and emitting a failing run.
+#
+# A whole-file fixed-string match is insufficient: the expression could
+# be added to an unrelated job's `if:` or a comment, so the scanner
+# below restricts the check to lines inside the `enable-auto-merge:`
+# job's `if:` expression. The `if:` expression spans until either a
+# sibling key of the `if:` (4-space-indented alphabetic) or a sibling
+# job (2-space-indented alphabetic) closes it.
+if [[ -f "$DEPENDABOT_WORKFLOW" ]]; then
+    # As above, prefer literal 2/4-space prefixes over `[[:space:]]{N}`
+    # for awk-dialect portability.
+    if_scope_output="$(awk '
+        BEGIN { in_jobs = 0; in_target_job = 0; in_if = 0; seen = 0 }
+        { sub(/\r$/, "", $0) }
+        /^[[:space:]]*(#|$)/ { next }
+        /^[A-Za-z]/ {
+            in_jobs = 0; in_target_job = 0; in_if = 0
+            if ($0 ~ /^jobs:[[:space:]]*$/) { in_jobs = 1 }
+            next
+        }
+        in_jobs == 1 && /^  [A-Za-z]/ {
+            # Any 2-space-indented key is a job; reset in_target/in_if.
+            in_if = 0
+            if ($0 ~ /^  enable-auto-merge:[[:space:]]*$/) {
+                in_target_job = 1
+            } else {
+                in_target_job = 0
+            }
+            next
+        }
+        in_target_job == 1 && /^    [A-Za-z]/ {
+            # 4-space-indented key inside the target job. `if:` starts
+            # the conditional block; any other key closes it.
+            if ($0 ~ /^    if:[[:space:]]/ || $0 ~ /^    if:[[:space:]]*$/) {
+                in_if = 1
+            } else {
+                in_if = 0
+            }
+            # The `if:` line itself is still part of the expression on
+            # the `if: >-` / single-line form; fall through so the
+            # substring check runs on the same record.
+        }
+        in_if == 1 {
+            if (index($0, "startsWith(github.event.workflow_run.head_branch, \047dependabot/\047)") > 0) {
+                seen = 1
+            }
+        }
+        END {
+            if (!seen) { print "MISSING:startsWith" }
+        }
+    ' "$DEPENDABOT_WORKFLOW")"
+    if [[ -n "$if_scope_output" ]]; then
+        while IFS= read -r line; do
+            case "$line" in
+                MISSING:startsWith)
+                    contract_record_failure \
+                        "enable-auto-merge job if-guard must include startsWith(workflow_run.head_branch, 'dependabot/') for defense-in-depth branch gating" \
+                        "$DEPENDABOT_WORKFLOW" \
+                        "enable-auto-merge-if-missing" \
+                        "startsWith(github.event.workflow_run.head_branch, 'dependabot/')"
+                    ;;
+            esac
+        done <<< "$if_scope_output"
+    fi
 fi
 
-if grep -Eq 'gh pr merge --auto --merge' "$DEPENDABOT_WORKFLOW"; then
-    fail "dependabot workflow must not use merge commit mode for auto-merge"
+# Multi-line `if/then` regression fence. The assert_guard_has_nonzero_exit
+# awk detector only recognises the single-line shape `if <cmd>; then`
+# (the shape every guard in this workflow currently uses). If a future
+# edit introduces `if <cmd>` on one line with `then` on the next line
+# inside a `run: |` block, the body-has-exit scanner would silently
+# stop matching and a drift in that block would pass unnoticed. Fail
+# closed against that shape by scanning `run: |` blocks explicitly:
+# any line that starts with `if ` and does NOT also contain `; then`
+# on the same line is recorded as a `multi-line-if` violation.
+#
+# Block entry: a line ending in `run: |` (or `run: |-`) at any indent
+# sets in_run=1 and records the indent depth. Exit: any non-empty,
+# non-comment line with indent <= the run-block indent closes it.
+if [[ -f "$DEPENDABOT_WORKFLOW" ]]; then
+    multi_line_if_output="$(awk '
+        function leading_spaces(s,  n, c) {
+            # Normalize tabs to 2 spaces before counting so a tab-indented
+            # line (YAML indentation is normally spaces, but some editors
+            # auto-convert) does not return 0 and silently close the
+            # surrounding run block. Without this, the multi-line-if
+            # scanner stops detecting violations the moment any tab
+            # appears in the leading whitespace.
+            gsub(/\t/, "  ", s)
+            n = 0
+            while (n < length(s)) {
+                c = substr(s, n + 1, 1)
+                if (c != " ") break
+                n++
+            }
+            return n
+        }
+        BEGIN { in_run = 0; run_indent = 0 }
+        { sub(/\r$/, "", $0) }
+        {
+            # Track exit from run block first, using the raw line.
+            if (in_run == 1) {
+                if ($0 !~ /^[[:space:]]*(#|$)/) {
+                    indent = leading_spaces($0)
+                    if (indent <= run_indent) {
+                        in_run = 0
+                    }
+                }
+            }
+        }
+        in_run == 1 && /^[[:space:]]*if[[:space:]]/ {
+            # A valid single-line shape has both `; then` (or `;then`)
+            # on the same line. Anything else is a multi-line shape.
+            if ($0 !~ /;[[:space:]]*then([[:space:]]|$)/) {
+                printf "L%d:%s\n", NR, $0
+            }
+        }
+        {
+            # Detect run: | block openers AFTER the multi-line-if check
+            # so the `run: |` line itself is never flagged (it is not
+            # an `if` line anyway).
+            if ($0 ~ /^[[:space:]]*run:[[:space:]]*\|-?[[:space:]]*$/) {
+                run_indent = leading_spaces($0)
+                in_run = 1
+            }
+        }
+    ' "$DEPENDABOT_WORKFLOW")"
+    if [[ -n "$multi_line_if_output" ]]; then
+        while IFS= read -r line; do
+            contract_record_failure \
+                "run: | block must not use multi-line if/then shape — assert_guard_has_nonzero_exit only detects the single-line 'if <cmd>; then' form" \
+                "$DEPENDABOT_WORKFLOW" \
+                "multi-line-if" \
+                "${line#L}"
+        done <<< "$multi_line_if_output"
+    fi
 fi
 
-echo "workflow contracts passed"
+# Regression guard: a previous revision lacked both the branches filter
+# and the startsWith guard. The author/label/fork guards inside the
+# "Resolve PR from completed CI run" step must REMAIN as exit 1 so that
+# if a non-Dependabot PR ever slips past both branch filters (e.g. a
+# human manually names their branch `dependabot/foo`), the workflow
+# still fails closed rather than enabling auto-merge. The
+# `assert_guard_has_nonzero_exit` assertions above already enforce that
+# invariant; this comment is a reminder that weakening any of those
+# guards to warnings would reintroduce the bypass class.
+
+# Guard-body contracts: the `if [ ... ]; then` anchors above only lock in the
+# conditional expression. A one-line deletion of `exit 1` inside the
+# corresponding then-block would silently convert the reject into a log
+# statement — that would be a catastrophic auto-merge bypass. Each assertion
+# below requires the matching guard body to contain a non-zero exit before
+# the next `fi`. The regex patterns literally match shell variable references
+# in the workflow source (e.g. `$pr_user`), so we disable SC2016 for this
+# block — the `$` is meant to be passed through to awk as a literal.
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$pr_count" -lt 1 \]' \
+    "multi-PR loop must exit non-zero when zero PRs are associated with the triggering CI run" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit 'if \[ -z "\$pr_number" \]' \
+    "Resolve PR must exit non-zero when no candidate PR head SHA matches the triggering run" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$pr_user" != "dependabot\[bot\]" \]' \
+    "Resolve PR must reject non-dependabot authors via exit 1 in actor-guard body" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$head_repo" != "\$REPO" \]' \
+    "Resolve PR must reject forked-head PRs via exit 1 in fork-guard body" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$base_ref" != "main" \]' \
+    "Resolve PR must reject non-main base refs via exit 1 in base-ref-guard body" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$is_draft" = "true" \]' \
+    "Resolve PR must reject draft PRs via exit 1 in draft-guard body" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[\[ ",\$labels_csv," != \*",automerge,"\* \]\]' \
+    "Resolve PR must reject PRs missing automerge label via exit 1 in label-required-guard body" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[\[ ",\$labels_csv," == \*",automerge-blocked,"\* \]\]' \
+    "Resolve PR must reject PRs carrying automerge-blocked label via exit 1 in label-block-guard body" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$head_sha" != "\$RUN_HEAD_SHA" \]' \
+    "Resolve PR final SHA re-match must exit 1 when PR head SHA drifts from the triggering run" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016
+assert_guard_has_nonzero_exit '\[ "\$current_head_sha" != "\$EXPECTED_HEAD_SHA" \]' \
+    "TOCTOU re-check must abort on PR head SHA drift via exit 1 in pre-merge re-read guard body" \
+    "$DEPENDABOT_WORKFLOW"
+
+# Final exhausted-retry fallback: the diagnostic-only assertion above does not
+# catch a one-line deletion of the trailing `exit 1`. A missing exit here
+# would make the step exit 0 after three failed merge attempts, silently
+# reporting success. Require the exit on the line immediately following the
+# diagnostic echo.
+assert_line_followed_by_pattern 'Failed to enable auto-merge after 3 attempts' \
+    'exit[[:space:]]+[1-9][0-9]*' \
+    "Enable auto-merge must exit non-zero after the exhausted-retry diagnostic, not fall through to step success" \
+    "$DEPENDABOT_WORKFLOW" 2
+
+# jq-pipeline gates. These patterns contain a literal `|` which is the
+# here-doc IFS separator above, so they are asserted as fixed strings here.
+# shellcheck disable=SC2016 # Matching literal jq variable references ($current_job, $current_context_prefix) in workflow source.
+assert_fixed_string_in_file '(.name // "") != $current_job' \
+    "Evaluate check state jq filter must actually apply \$current_job variable to exclude the running job from check-runs" \
+    "$DEPENDABOT_WORKFLOW"
+# shellcheck disable=SC2016 # Matching literal jq variable reference ($current_context_prefix) in workflow source.
+assert_fixed_string_in_file 'startswith($current_context_prefix)) | not' \
+    "Evaluate check state jq filter must actually apply \$current_context_prefix to exclude self-workflow statuses" \
+    "$DEPENDABOT_WORKFLOW"
+
+# Concurrency group fallback chain. The original form
+# `github.event.pull_request.number || github.event.workflow_run.id` raced
+# concurrent CI re-runs for the same PR into distinct groups because
+# `workflow_run.id` is per-run, not per-PR. The fix is a PR-number-based
+# fallback chain that serializes per-PR across both `pull_request_target`
+# and `workflow_run` triggers, terminating on `github.run_id` to avoid the
+# empty-string group collision documented in actions/runner#2463.
+#
+# These tokens (especially `github.event.pull_request.number` and
+# `github.run_id`) appear elsewhere in the workflow — e.g. in step-level
+# echo lines — so a whole-file fixed-string check would not prove the
+# tokens are actually inside the `concurrency:` block. Instead, scan the
+# block itself and record a structured failure per missing token. The
+# block-terminator predicate skips blank/comment lines and only treats
+# alphabetic zero-indent lines as the next top-level YAML key so a
+# regressing canary-era fallback hidden after a comment cannot slip
+# through.
+if [[ -f "$DEPENDABOT_WORKFLOW" ]]; then
+    concurrency_scope_output="$(awk '
+        BEGIN { in_block = 0; seen_pr_number = 0; seen_wr_pr_number = 0; seen_wr_head_branch = 0; seen_run_id = 0 }
+        { sub(/\r$/, "", $0) }
+        /^[[:space:]]*(#|$)/ { next }
+        in_block == 1 && /^[A-Za-z]/ { in_block = 0 }
+        /^concurrency:[[:space:]]*$/ { in_block = 1; next }
+        in_block == 1 {
+            if (index($0, "github.event.pull_request.number") > 0) { seen_pr_number = 1 }
+            if (index($0, "github.event.workflow_run.pull_requests[0].number") > 0) { seen_wr_pr_number = 1 }
+            if (index($0, "github.event.workflow_run.head_branch") > 0) { seen_wr_head_branch = 1 }
+            if (index($0, "github.run_id") > 0) { seen_run_id = 1 }
+        }
+        END {
+            if (!seen_pr_number)     { print "MISSING:pull_request.number" }
+            if (!seen_wr_pr_number)  { print "MISSING:workflow_run.pull_requests[0].number" }
+            if (!seen_wr_head_branch){ print "MISSING:workflow_run.head_branch" }
+            if (!seen_run_id)        { print "MISSING:run_id" }
+        }
+    ' "$DEPENDABOT_WORKFLOW")"
+    if [[ -n "$concurrency_scope_output" ]]; then
+        while IFS= read -r line; do
+            case "$line" in
+                MISSING:pull_request.number)
+                    contract_record_failure \
+                        "concurrency group must use github.event.pull_request.number as the primary PR-number source" \
+                        "$DEPENDABOT_WORKFLOW" \
+                        "concurrency-block-missing" \
+                        "github.event.pull_request.number"
+                    ;;
+                MISSING:workflow_run.pull_requests*)
+                    contract_record_failure \
+                        "concurrency group must fall back to github.event.workflow_run.pull_requests[0].number for workflow_run triggers" \
+                        "$DEPENDABOT_WORKFLOW" \
+                        "concurrency-block-missing" \
+                        "github.event.workflow_run.pull_requests[0].number"
+                    ;;
+                MISSING:workflow_run.head_branch)
+                    contract_record_failure \
+                        "concurrency group must fall back to github.event.workflow_run.head_branch when PR number is unavailable" \
+                        "$DEPENDABOT_WORKFLOW" \
+                        "concurrency-block-missing" \
+                        "github.event.workflow_run.head_branch"
+                    ;;
+                MISSING:run_id)
+                    contract_record_failure \
+                        "concurrency group must terminate on github.run_id to avoid empty-string group collisions" \
+                        "$DEPENDABOT_WORKFLOW" \
+                        "concurrency-block-missing" \
+                        "github.run_id"
+                    ;;
+            esac
+        done <<< "$concurrency_scope_output"
+    fi
+fi
+
+# Regression guard: the old `github.event.workflow_run.id` fallback is used
+# elsewhere in the workflow (e.g. `RUN_ID: ${{ github.event.workflow_run.id }}`
+# env bindings on step-level gh api calls) so a naive absent-literal check
+# would falsely fire. Constrain the check to the concurrency block by
+# running awk only over the group expression lines. Skip blank/comment
+# lines and only treat alphabetic zero-indent lines as top-level YAML
+# block terminators so comments inside the block cannot be used to hide
+# a regressing canary-era fallback.
+if [[ -f "$DEPENDABOT_WORKFLOW" ]] && awk '
+    BEGIN { found = 0; in_block = 0 }
+    { sub(/\r$/, "", $0) }
+    /^[[:space:]]*(#|$)/ { next }
+    /^concurrency:[[:space:]]*$/ { in_block = 1; next }
+    in_block == 1 {
+        if (/^[A-Za-z]/) { in_block = 0; next }
+        if ($0 ~ /github\.event\.workflow_run\.id/) { found = 1 }
+    }
+    END { exit found ? 0 : 1 }
+' "$DEPENDABOT_WORKFLOW"; then
+    contract_record_failure \
+        "concurrency group must not reference the per-run github.event.workflow_run.id (regression to pre-fix form that raced concurrent CI re-runs)" \
+        "$DEPENDABOT_WORKFLOW" \
+        "absent-pattern" \
+        "github.event.workflow_run.id inside concurrency block"
+fi
+
+contract_finish

@@ -2,14 +2,47 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DOCKERFILE="$REPO_ROOT/docker/Dockerfile"
 COMPOSE_FILE="$REPO_ROOT/docker/docker-compose.yml"
 
+contract_init "Docker compose and runtime data path configuration"
+
+contract_assert_file_exists "$DOCKERFILE" "docker/Dockerfile must exist"
+contract_assert_file_exists "$COMPOSE_FILE" "docker/docker-compose.yml must exist"
+
 extract_dockerfile_var() {
   local var_name="$1"
-  local token
-  token="$(grep -oE "${var_name}=[^[:space:]\\]+" "$DOCKERFILE" | head -n1 || true)"
+  local token grep_stderr grep_out rc=0
+  grep_stderr="$(mktemp)"
+  # Discriminate grep exit codes explicitly. The previous `|| true` at the
+  # end of the pipeline silenced exit 2 (invalid regex, I/O), which on
+  # variable-name input rarely matters but would confuse debugging.
+  grep_out="$(grep -oE -- "${var_name}=[^[:space:]\\]+" "$DOCKERFILE" 2>"$grep_stderr")" || rc=$?
+  local stderr_output
+  stderr_output="$(cat "$grep_stderr")"
+  rm -f "$grep_stderr"
+  case "$rc" in
+    0) ;;
+    1)
+      printf '\n'
+      return 0
+      ;;
+    *)
+      local stderr_first_line="${stderr_output%%$'\n'*}"
+      contract_record_failure \
+        "extract_dockerfile_var grep error for ${var_name}" \
+        "$DOCKERFILE" \
+        "grep-error" \
+        "${var_name}=... (exit=$rc stderr=${stderr_first_line})"
+      printf '\n'
+      return 0
+      ;;
+  esac
+  token="$(printf '%s\n' "$grep_out" | head -n1)"
   token="${token#"${var_name}"=}"
   token="${token%\"}"
   token="${token#\"}"
@@ -18,98 +51,100 @@ extract_dockerfile_var() {
   printf '%s\n' "$token"
 }
 
-docker_data_dir="$(extract_dockerfile_var "DATA_DIR")"
-docker_db_path="$(extract_dockerfile_var "DB_PATH")"
+if [[ -f "$DOCKERFILE" ]]; then
+  docker_data_dir="$(extract_dockerfile_var "DATA_DIR")"
+  docker_db_path="$(extract_dockerfile_var "DB_PATH")"
 
-if grep -Eiq '[[:space:]]go\.sum([[:space:]\\]|$)' "$DOCKERFILE"; then
-  if [[ ! -f "$REPO_ROOT/go.sum" ]]; then
-    echo "FAIL: $DOCKERFILE expects go.sum but $REPO_ROOT/go.sum is missing"
-    exit 1
+  if grep -Eiq '[[:space:]]go\.sum([[:space:]\\]|$)' "$DOCKERFILE"; then
+    if [[ ! -f "$REPO_ROOT/go.sum" ]]; then
+      contract_record_failure "Dockerfile expects go.sum but repo go.sum is missing" \
+          "$DOCKERFILE" "path" "$REPO_ROOT/go.sum"
+    fi
   fi
+else
+  docker_data_dir=""
+  docker_db_path=""
 fi
 
-compose_data_dir="$(awk '/^[[:space:]]+DATA_DIR:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
-compose_db_path="$(awk '/^[[:space:]]+DB_PATH:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
-compose_mount_target="$(sed -nE 's|^[[:space:]]*-[[:space:]]*\./data:([^[:space:]]+).*|\1|p' "$COMPOSE_FILE" | head -n1)"
+if [[ -f "$COMPOSE_FILE" ]]; then
+  compose_data_dir="$(awk '/^[[:space:]]+DATA_DIR:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
+  compose_db_path="$(awk '/^[[:space:]]+DB_PATH:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
+  compose_mount_target="$(sed -nE 's|^[[:space:]]*-[[:space:]]*\./data:([^[:space:]]+).*|\1|p' "$COMPOSE_FILE" | head -n1)"
 
-compose_images=()
-while IFS= read -r image; do
-  [[ -z "$image" ]] && continue
-  compose_images+=("$image")
-done <<< "$(awk '/^[[:space:]]+image:[[:space:]]+/ {print $2}' "$COMPOSE_FILE")"
+  compose_images=()
+  while IFS= read -r image; do
+    [[ -z "$image" ]] && continue
+    compose_images+=("$image")
+  done <<< "$(awk '/^[[:space:]]+image:[[:space:]]+/ {print $2}' "$COMPOSE_FILE")"
 
-if [[ ${#compose_images[@]} -eq 0 ]]; then
-  echo "FAIL: no image entries found in $COMPOSE_FILE"
-  exit 1
-fi
-
-for raw_image in "${compose_images[@]}"; do
-  image="$raw_image"
-  image="${image%\"}"
-  image="${image#\"}"
-  image="${image%\'}"
-  image="${image#\'}"
-
-  if [[ "$image" == *":latest" ]]; then
-    echo "FAIL: image uses forbidden ':latest' tag in $COMPOSE_FILE"
-    echo "  image: $image"
-    echo "  Use an explicit version tag or digest."
-    exit 1
+  if [[ ${#compose_images[@]} -eq 0 ]]; then
+    contract_record_failure "no image entries found in compose file" \
+        "$COMPOSE_FILE" "pattern" '^[[:space:]]+image:[[:space:]]+'
   fi
 
-  # Validate digest: @sha256:... or @sha512:... with hex suffix.
-  if [[ "$image" =~ @(sha256|sha512):[a-fA-F0-9]+$ ]]; then
-    continue
-  fi
+  for raw_image in "${compose_images[@]+"${compose_images[@]}"}"; do
+    image="$raw_image"
+    image="${image%\"}"
+    image="${image#\"}"
+    image="${image%\'}"
+    image="${image#\'}"
 
-  image_basename="${image##*/}"
-  if [[ "$image_basename" != *:* ]]; then
-    echo "FAIL: image is not pinned with an explicit tag or digest in $COMPOSE_FILE"
-    echo "  image: $image"
-    echo "  Add a version tag (for example ':1.2.3') or an immutable digest ('@sha256:...')."
-    exit 1
-  fi
-done
+    if [[ "$image" == *":latest" ]]; then
+      contract_record_failure "image uses forbidden ':latest' tag (use an explicit version tag or digest)" \
+          "$COMPOSE_FILE" "image" "$image"
+      continue
+    fi
 
-if [[ -z "$docker_data_dir" || -z "$docker_db_path" ]]; then
-  echo "FAIL: could not parse DATA_DIR/DB_PATH from $DOCKERFILE"
-  exit 1
+    # Validate digest: @sha256:... or @sha512:... with hex suffix.
+    if [[ "$image" =~ @(sha256|sha512):[a-fA-F0-9]+$ ]]; then
+      continue
+    fi
+
+    image_basename="${image##*/}"
+    if [[ "$image_basename" != *:* ]]; then
+      contract_record_failure "image is not pinned with an explicit tag or digest (use ':1.2.3' or '@sha256:...')" \
+          "$COMPOSE_FILE" "image" "$image"
+    fi
+  done
+else
+  compose_data_dir=""
+  compose_db_path=""
+  compose_mount_target=""
 fi
 
-if [[ -z "$compose_data_dir" || -z "$compose_db_path" || -z "$compose_mount_target" ]]; then
-  echo "FAIL: could not parse DATA_DIR/DB_PATH/./data mount from $COMPOSE_FILE"
-  exit 1
+if [[ -f "$DOCKERFILE" && ( -z "$docker_data_dir" || -z "$docker_db_path" ) ]]; then
+  contract_record_failure "could not parse DATA_DIR/DB_PATH from Dockerfile" \
+      "$DOCKERFILE" "pattern" "DATA_DIR=... / DB_PATH=..."
 fi
 
-if [[ "$compose_data_dir" != "$docker_data_dir" ]]; then
-  echo "FAIL: compose DATA_DIR does not match Dockerfile DATA_DIR"
-  echo "  compose:    $compose_data_dir"
-  echo "  Dockerfile: $docker_data_dir"
-  exit 1
+if [[ -f "$COMPOSE_FILE" && ( -z "$compose_data_dir" || -z "$compose_db_path" || -z "$compose_mount_target" ) ]]; then
+  contract_record_failure "could not parse DATA_DIR/DB_PATH/./data mount from compose file" \
+      "$COMPOSE_FILE" "pattern" "DATA_DIR: ... / DB_PATH: ... / - ./data:<target>"
 fi
 
-if [[ "$compose_mount_target" != "$compose_data_dir" ]]; then
-  echo "FAIL: compose ./data mount target does not match DATA_DIR"
-  echo "  mount target: $compose_mount_target"
-  echo "  DATA_DIR:     $compose_data_dir"
-  exit 1
+if [[ -n "$compose_data_dir" && -n "$docker_data_dir" && "$compose_data_dir" != "$docker_data_dir" ]]; then
+  contract_record_failure "compose DATA_DIR does not match Dockerfile DATA_DIR" \
+      "$COMPOSE_FILE" "mismatch" "compose=$compose_data_dir dockerfile=$docker_data_dir"
 fi
 
-if [[ "$compose_db_path" != "$docker_db_path" ]]; then
-  echo "FAIL: compose DB_PATH does not match Dockerfile DB_PATH"
-  echo "  compose:    $compose_db_path"
-  echo "  Dockerfile: $docker_db_path"
-  exit 1
+if [[ -n "$compose_mount_target" && -n "$compose_data_dir" && "$compose_mount_target" != "$compose_data_dir" ]]; then
+  contract_record_failure "compose ./data mount target does not match DATA_DIR" \
+      "$COMPOSE_FILE" "mismatch" "mount=$compose_mount_target data_dir=$compose_data_dir"
 fi
 
-case "$compose_db_path" in
-  "$compose_data_dir"/*) ;;
-  *)
-    echo "FAIL: compose DB_PATH is not inside DATA_DIR"
-    echo "  DB_PATH:  $compose_db_path"
-    echo "  DATA_DIR: $compose_data_dir"
-    exit 1
-    ;;
-esac
+if [[ -n "$compose_db_path" && -n "$docker_db_path" && "$compose_db_path" != "$docker_db_path" ]]; then
+  contract_record_failure "compose DB_PATH does not match Dockerfile DB_PATH" \
+      "$COMPOSE_FILE" "mismatch" "compose=$compose_db_path dockerfile=$docker_db_path"
+fi
 
-echo "PASS: Docker compose and runtime data path configuration are consistent"
+if [[ -n "$compose_db_path" && -n "$compose_data_dir" ]]; then
+  case "$compose_db_path" in
+    "$compose_data_dir"/*) ;;
+    *)
+      contract_record_failure "compose DB_PATH is not inside DATA_DIR" \
+          "$COMPOSE_FILE" "mismatch" "db_path=$compose_db_path data_dir=$compose_data_dir"
+      ;;
+  esac
+fi
+
+contract_finish

@@ -245,7 +245,7 @@ Run formatters/linters **immediately after each file change**:
 - **Go**: see gofmt/goimports commands in [Build & Development Commands](#build--development-commands)
 - **Python**: `black <file>` and `ruff check --fix <file>`
 - **Markdown/JSON/YAML**: `npx prettier --write -- <file>`
-- **Shell**: `make lint-dev-scripts` for `scripts/`, `.devcontainer/`, or `.githooks/` changes; pair `SC2317`+`SC2329` in one disable directive for trap-invoked cleanup; `npm run preflight:shell-lint` before first `git add`; `shellcheck -x <file>` for one-off checks
+- **Shell**: `make lint-dev-scripts` for `scripts/`, `.devcontainer/`, or `.githooks/` changes; pair `SC2317`+`SC2329` in one disable directive for trap-invoked cleanup; `npm run preflight:shell-lint` before first `git add`; `shellcheck -x <file>` for one-off checks. Contract-test grep invariant: `grep` exit 2+ MUST be treated as a hard `grep-error` contract failure, never conflated with exit 1 "no match" (enforced by `scripts/contract-assertions-lib.test.sh`; `scripts/lib/contract-assertions.sh` funnels grep through `_contract_run_grep_presence`). Awk regex patterns MUST be passed via `ENVIRON[...]` per-invocation assignment (`VAR=val awk 'BEGIN{pat=ENVIRON["VAR"]} …'`), never `-v`, because gawk strips unrecognised backslash escapes from `-v` variable assignments (e.g. `\[` → `[`, breaking regex literalisation); mawk preserves them, which is why the bug only surfaces on Ubuntu 24.04 CI (gawk 5.2.x).
 - **Skill/context files**: `make lint-skill-sizes` (300-line limit)
 - **LLM instructions**: `make lint-llm-instructions`
 

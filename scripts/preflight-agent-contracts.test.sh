@@ -1,56 +1,57 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/contract-assertions.sh
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+
 readonly PREFLIGHT_SCRIPT="scripts/preflight-agent-contracts.sh"
 readonly PACKAGE_JSON="package.json"
 readonly MAKEFILE="Makefile"
 
+# fail() is retained for the stateful functional fixtures later in this file
+# (temp git repo, dispatch-log assertions) where short-circuit aborting is
+# the correct behavior — those checks run after the declarative contracts
+# have already been surfaced by contract_finish().
 fail() {
     echo "FAIL: $1" >&2
     exit 1
 }
 
-assert_contains() {
-    local file="$1"
-    local pattern="$2"
-    local message="$3"
-    if ! grep -Eq "$pattern" "$file"; then
-        fail "$message"
-    fi
-}
+contract_init "preflight agent contracts"
 
-assert_not_contains() {
-    local file="$1"
-    local pattern="$2"
-    local message="$3"
-    if grep -Eq "$pattern" "$file"; then
-        fail "$message"
-    fi
-}
+contract_assert_file_exists "$PREFLIGHT_SCRIPT" "preflight-agent-contracts script must exist"
+contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
+contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
 
-[[ -f "$PREFLIGHT_SCRIPT" ]] || fail "missing $PREFLIGHT_SCRIPT"
-[[ -f "$PACKAGE_JSON" ]] || fail "missing $PACKAGE_JSON"
-[[ -f "$MAKEFILE" ]] || fail "missing $MAKEFILE"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMR' "preflight agent contracts must inspect unstaged tracked files" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMR' "preflight agent contracts must inspect staged files" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files --others --exclude-standard -z' "preflight agent contracts must inspect untracked files" "$PREFLIGHT_SCRIPT"
+assert_absent_pattern_in_file '\bmapfile\b' "preflight agent contracts must avoid mapfile for Bash 3.2 compatibility" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/changelog-contracts\.test\.sh' "preflight agent contracts must be able to run changelog contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/workflow-contracts\.test\.sh' "preflight agent contracts must be able to run workflow contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/hook-preflight-contracts\.test\.sh' "preflight agent contracts must be able to run hook preflight contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/dependabot-contracts\.test\.sh' "preflight agent contracts must be able to run dependabot contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/contract-assertions-lib\.test\.sh' "preflight agent contracts must be able to run the contract-assertions lib self-test" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/lib/contract-assertions\.sh' "preflight agent contracts must dispatch contract-assertions lib self-test when the shared library changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'lint-skill-sizes' "preflight agent contracts must be able to run LLM file size checks" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.llm/\*\.md' "preflight agent contracts must recognize .llm/*.md as LLM size contract paths" "$PREFLIGHT_SCRIPT"
+assert_absent_pattern_in_file '\.llm/\*\.md[[:space:]]*\|[[:space:]]*\.llm/skills/\*\.md' "preflight agent contracts must avoid overlapping .llm case branches that trigger SC2221/SC2222" "$PREFLIGHT_SCRIPT"
 
-assert_contains "$PREFLIGHT_SCRIPT" 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMR' "preflight agent contracts must inspect unstaged tracked files"
-assert_contains "$PREFLIGHT_SCRIPT" 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMR' "preflight agent contracts must inspect staged files"
-assert_contains "$PREFLIGHT_SCRIPT" 'git -C "[$]REPO_ROOT" ls-files --others --exclude-standard -z' "preflight agent contracts must inspect untracked files"
-assert_not_contains "$PREFLIGHT_SCRIPT" '\bmapfile\b' "preflight agent contracts must avoid mapfile for Bash 3.2 compatibility"
-assert_contains "$PREFLIGHT_SCRIPT" 'scripts/changelog-contracts\.test\.sh' "preflight agent contracts must be able to run changelog contracts"
-assert_contains "$PREFLIGHT_SCRIPT" 'scripts/workflow-contracts\.test\.sh' "preflight agent contracts must be able to run workflow contracts"
-assert_contains "$PREFLIGHT_SCRIPT" 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts"
-assert_contains "$PREFLIGHT_SCRIPT" 'scripts/hook-preflight-contracts\.test\.sh' "preflight agent contracts must be able to run hook preflight contracts"
-assert_contains "$PREFLIGHT_SCRIPT" 'lint-skill-sizes' "preflight agent contracts must be able to run LLM file size checks"
-assert_contains "$PREFLIGHT_SCRIPT" '\.llm/\*\.md' "preflight agent contracts must recognize .llm/*.md as LLM size contract paths"
-assert_not_contains "$PREFLIGHT_SCRIPT" '\.llm/\*\.md[[:space:]]*\|[[:space:]]*\.llm/skills/\*\.md' "preflight agent contracts must avoid overlapping .llm case branches that trigger SC2221/SC2222"
+assert_pattern_in_file '"preflight:agent-contracts"' "package.json must expose preflight:agent-contracts" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "preflight:all-early must include preflight:agent-contracts" "$PACKAGE_JSON"
 
-assert_contains "$PACKAGE_JSON" '"preflight:agent-contracts"' "package.json must expose preflight:agent-contracts"
-assert_contains "$PACKAGE_JSON" '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "preflight:all-early must include preflight:agent-contracts"
+assert_pattern_in_file '^check-agent-contracts-early:' "Makefile must define check-agent-contracts-early target" "$MAKEFILE"
+assert_pattern_in_file '^check-agent-shell-guardrails-early:' "Makefile must define check-agent-shell-guardrails-early target" "$MAKEFILE"
+assert_pattern_in_file '^check-agent-workflow-preflights:.*check-agent-contracts-early' "check-agent-workflow-preflights must include check-agent-contracts-early" "$MAKEFILE"
+assert_pattern_in_file '^check-agent-workflow-preflights:.*check-agent-shell-guardrails-early' "check-agent-workflow-preflights must include check-agent-shell-guardrails-early" "$MAKEFILE"
 
-assert_contains "$MAKEFILE" '^check-agent-contracts-early:' "Makefile must define check-agent-contracts-early target"
-assert_contains "$MAKEFILE" '^check-agent-shell-guardrails-early:' "Makefile must define check-agent-shell-guardrails-early target"
-assert_contains "$MAKEFILE" '^check-agent-workflow-preflights:.*check-agent-contracts-early' "check-agent-workflow-preflights must include check-agent-contracts-early"
-assert_contains "$MAKEFILE" '^check-agent-workflow-preflights:.*check-agent-shell-guardrails-early' "check-agent-workflow-preflights must include check-agent-shell-guardrails-early"
+# Surface declarative contract violations before running the expensive
+# functional fixtures below.
+if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
+    contract_finish
+fi
 
 preflight_lint_log="$(mktemp)"
 if ! bash scripts/lint-shell-files.sh "$PREFLIGHT_SCRIPT" >"$preflight_lint_log" 2>&1; then
@@ -118,8 +119,8 @@ assert_log_not_contains() {
     fi
 }
 
-tmp_repo="$(mktemp -d "$PWD/.tmp-preflight-agent-contracts-XXXXXX")"
-contract_log="$(mktemp "$PWD/.tmp-preflight-agent-contracts-log-XXXXXX")"
+tmp_repo="$(mktemp -d "${TMPDIR:-/tmp}/preflight-agent-contracts-XXXXXX")"
+contract_log="$(mktemp "${TMPDIR:-/tmp}/preflight-agent-contracts-log-XXXXXX")"
 trap 'rm -rf "$tmp_repo"; rm -f "$contract_log"' EXIT INT TERM
 
 mkdir -p "$tmp_repo/scripts" "$tmp_repo/.llm" "$tmp_repo/.githooks" "$tmp_repo/.github/workflows"
@@ -130,6 +131,13 @@ stub_contract_script "$tmp_repo/scripts/changelog-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/workflow-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/release-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/hook-preflight-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/dependabot-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/contract-assertions-lib.test.sh"
+mkdir -p "$tmp_repo/scripts/lib"
+cat > "$tmp_repo/scripts/lib/contract-assertions.sh" <<'LIBEOF'
+#!/usr/bin/env bash
+# stub contract-assertions library for preflight dispatch tests
+LIBEOF
 
 cat > "$tmp_repo/Makefile" <<'MKEOF'
 .PHONY: lint-skill-sizes
@@ -155,6 +163,14 @@ name: CI
 EOF
 cat > "$tmp_repo/.github/workflows/release.yml" <<'EOF'
 name: Release
+EOF
+cat > "$tmp_repo/.github/dependabot.yml" <<'EOF'
+version: 2
+updates: []
+EOF
+mkdir -p "$tmp_repo/web"
+cat > "$tmp_repo/web/package.json" <<'EOF'
+{"name":"web-stub","version":"0.0.0"}
 EOF
 
 (
@@ -227,6 +243,59 @@ EOF
     run_preflight "preflight agent contracts must pass for hook changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for hook changes"
     assert_log_contains "$contract_log" "hook-preflight-contracts.test.sh" "preflight agent contracts must run hook preflight contracts for hook changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# dependabot update" >> .github/dependabot.yml
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dependabot config changes"
+    assert_log_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts must run dependabot contracts for .github/dependabot.yml changes"
+    assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for .github/dependabot.yml changes"
+    assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for dependabot-only changes"
+    assert_log_not_contains "$contract_log" "hook-preflight-contracts.test.sh" "preflight agent contracts should not run hook preflight contracts for dependabot-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    printf '{"name":"web-stub","version":"0.0.1"}\n' > web/package.json
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for web/package.json changes"
+    assert_log_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts must run dependabot contracts for web/package.json changes"
+    assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for web/package.json-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    # Contract-assertions lib dispatch: modifying the shared library
+    # must fire its self-test (and nothing else that is not already
+    # triggered by sibling matches). Use a unique fixture path — editing
+    # scripts/lib/contract-assertions.sh triggers only the lib dispatcher,
+    # not changelog/workflow/release/hook/dependabot.
+    echo "# lib edit" >> scripts/lib/contract-assertions.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for contract-assertions lib changes"
+    assert_log_contains "$contract_log" "contract-assertions-lib.test.sh" "preflight agent contracts must run contract-assertions lib self-test for scripts/lib/contract-assertions.sh changes"
+    assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts should not run dependabot contracts for lib-only changes"
+    assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for lib-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    # Editing the self-test itself must also fire the self-test dispatcher.
+    echo "# test edit" >> scripts/contract-assertions-lib.test.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for contract-assertions lib self-test changes"
+    assert_log_contains "$contract_log" "contract-assertions-lib.test.sh" "preflight agent contracts must run contract-assertions lib self-test for self-test changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    # Negative case: an unrelated path change must NOT fire the
+    # dependabot contracts dispatcher. The changelog contracts matcher
+    # is intentionally broad (Makefile, .llm/*, etc.), so pick a
+    # sibling path that misses every dispatch matcher.
+    mkdir -p docs
+    echo "# irrelevant" > docs/unrelated-notes.md
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for unrelated path changes"
+    assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts must NOT run dependabot contracts for unrelated path changes"
+    assert_log_not_contains "$contract_log" "contract-assertions-lib.test.sh" "preflight agent contracts must NOT run contract-assertions lib self-test for unrelated path changes"
 )
 
-echo "preflight agent contracts passed"
+contract_finish
