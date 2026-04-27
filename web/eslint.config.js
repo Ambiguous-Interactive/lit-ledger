@@ -51,6 +51,19 @@ export default defineConfig([
       "lit-ledger/require-source-badge": "error",
       "lit-ledger/no-raw-dangerous-html": "error",
       "lit-ledger/no-ad-hoc-button": "error",
+      "lit-ledger/stat-card-must-link": "error",
+      "lit-ledger/detail-page-requires-backlink": "error",
+      "lit-ledger/dashboard-density-cap": "error",
+      "lit-ledger/no-raw-data-error-text": "error",
+      "lit-ledger/stat-card-zero-policy": "error",
+      // Phase 5 clickability rails: upgrade jsx-a11y rules that catch
+      // dead-link / non-focusable interactive / static-element-with-handler
+      // patterns to error so future agents cannot reintroduce stat-shaped
+      // dead surfaces. The companion `<div onClick>` upgrades live in the
+      // `src/**/*.tsx`-scoped block below (jsx-a11y runs on JSX, not .ts).
+      "jsx-a11y/no-static-element-interactions": "error",
+      "jsx-a11y/interactive-supports-focus": "error",
+      "jsx-a11y/anchor-is-valid": "error",
     },
   },
   // ---------------------------------------------------------------------------

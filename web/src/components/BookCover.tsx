@@ -12,10 +12,10 @@
  * Responsibilities:
  *   - When `book.hasCover` (or, for pre-server-upgrade clients, either
  *     `coverImageUrl` or `coverImagePath`) is present, render an `<img>`
- *     with `src="/api/books/{id}/cover"`, lazy-loading, async decode,
- *     and an onError handler that STICKILY falls back to the colored
- *     placeholder. Sticky means a transient image error never flickers
- *     back to an image on re-render within the same session.
+ *     with `src="/api/books/{id}/cover?v={bust}"`, lazy-loading, async
+ *     decode, and an onError handler that STICKILY falls back to the
+ *     colored placeholder. Sticky means a transient image error never
+ *     flickers back to an image on re-render within the same session.
  *   - Otherwise render the colored placeholder directly.
  *   - Expose `data-testid="cover-placeholder"` on the placeholder
  *     wrapper so tests can target it and assistive tech announces
@@ -24,6 +24,27 @@
  * The placeholder surface (height, icon size) is driven by the `size`
  * prop so callers can pick between card (40-unit) and detail (72-unit)
  * sizes without each re-implementing the layout.
+ *
+ * Cover-image cache bust (Fix 2):
+ *   The cover endpoint sets `Cache-Control: private, max-age=3600` so a
+ *   second tile render in the same session does not re-hit the network.
+ *   The browser honours that Cache-Control for the bare URL, which means
+ *   that after a metadata apply changes the cover, the same `<img src>`
+ *   would serve the stale bytes for up to an hour — the user-visible
+ *   "I picked a new cover and nothing happened" bug. To bust the cache
+ *   without weakening Cache-Control (which would slow down hot pages),
+ *   `<img src>` is appended with a `?v={bust}` query param sourced from
+ *   `book.updatedAt`. Every successful Update advances `updatedAt`
+ *   (`BookRepository.Update` calls `models.Now()`), the EnrichmentPanel
+ *   apply mutation writes the post-update DTO into the React Query cache
+ *   (also invalidates `["books"]` so the Library grid re-fetches), and
+ *   the next render produces a new src URL the browser treats as a
+ *   distinct resource. When `updatedAt` is missing (pre-upgrade clients
+ *   or test fixtures), fall back to `book.id` as a stable bust value
+ *   so the URL never carries a literal `undefined`/`null` segment.
+ *   Locked in by `web/src/components/__tests__/BookCover.test.tsx`
+ *   ("cache bust" cases) and the `web/src/__tests__/cover-cache-bust.test.tsx`
+ *   contract test that scans every TSX/JSX file for unbusted cover URLs.
  */
 import { useState } from "react";
 import { BookOpen } from "lucide-react";
@@ -31,6 +52,7 @@ import { BookOpen } from "lucide-react";
 import type { Book } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { coverColor } from "@/lib/format";
+import { coverUrlFor } from "@/lib/cover-url";
 
 type CoverSize = "card" | "detail";
 
@@ -52,8 +74,7 @@ const SIZE_CLASSES: Record<
     icon: "h-10 w-10 text-white/70",
   },
   detail: {
-    wrapper:
-      "flex h-72 items-center justify-center overflow-hidden rounded-lg",
+    wrapper: "flex h-72 items-center justify-center overflow-hidden rounded-lg",
     image: "h-full w-full object-cover",
     icon: "h-16 w-16 text-white/70",
   },
@@ -86,7 +107,7 @@ function BookCover({ book, alt, size = "card", className }: BookCoverProps) {
             with click/keyboard handlers, which is not what onError is. */}
         {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
         <img
-          src={`/api/books/${book.id}/cover`}
+          src={coverUrlFor(book)}
           alt={accessibleAlt}
           loading="lazy"
           decoding="async"

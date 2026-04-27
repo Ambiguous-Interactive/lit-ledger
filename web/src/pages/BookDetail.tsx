@@ -1,9 +1,15 @@
 import { useState } from "react";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import {
+  useParams,
+  Link,
+  useNavigate,
+  useSearchParams,
+} from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   Download,
+  History,
   Pencil,
   Trash2,
   Users,
@@ -23,6 +29,7 @@ import type { BookFormat, Edition } from "@/lib/types";
 import BookCover from "@/components/BookCover";
 import EnrichmentPanel from "@/components/EnrichmentPanel";
 import SafeHtml from "@/components/SafeHtml";
+import DataErrorState from "@/components/DataErrorState";
 import { formatDate, formatRelativeTime } from "@/lib/format";
 
 function formatBytes(bytes?: number): string {
@@ -49,6 +56,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { CalibreBookHistoryDialog } from "@/components/CalibreBookHistoryDialog";
 
 function BookDetailSkeleton() {
   return (
@@ -81,6 +89,23 @@ function BookDetail() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  // `?history=open` is produced by the Phase 3 redirect from the retired
+  // `/calibre/books/:bookId/history` route so old bookmarks still surface
+  // the history view in-page. The dialog's open state is kept in local
+  // state (seeded from the URL on first render) so user-toggled opens
+  // from the in-page button don't need a URL write; closing from either
+  // entry point removes the `history` param so the URL reflects reality.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const historyParamOnMount = searchParams.get("history") === "open";
+  const [historyOpen, setHistoryOpen] = useState(historyParamOnMount);
+  const handleHistoryOpenChange = (nextOpen: boolean) => {
+    setHistoryOpen(nextOpen);
+    if (!nextOpen && searchParams.get("history") === "open") {
+      const next = new URLSearchParams(searchParams);
+      next.delete("history");
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   const bookQuery = useQuery({
     queryKey: ["books", bookId],
@@ -152,7 +177,10 @@ function BookDetail() {
           <ArrowLeft className="h-4 w-4" />
           Back to Library
         </Link>
-        <p className="text-sm text-destructive">Failed to load book details.</p>
+        <DataErrorState
+          message="Couldn't load book details."
+          onRetry={() => bookQuery.refetch()}
+        />
       </div>
     );
   }
@@ -190,6 +218,16 @@ function BookDetail() {
         </div>
 
         <div className="flex items-center gap-2">
+          {book.source === "calibre" && (
+            <Button
+              variant="outline"
+              onClick={() => setHistoryOpen(true)}
+              data-testid="book-calibre-history-trigger"
+            >
+              <History className="h-4 w-4" />
+              Calibre history
+            </Button>
+          )}
           <Link
             to={`/books/${book.id}/edit`}
             className={buttonVariants({ variant: "outline" })}
@@ -528,15 +566,39 @@ function BookDetail() {
         </CardContent>
       </Card>
 
-      {/* Loan History */}
-      <Card>
+      {/* Loan History.
+          /api/loans does not accept a book filter and the book detail
+          payload does not surface its `book_instances` ids, so we cannot
+          correctly narrow the list to loans for THIS book without a
+          backend change. Rather than render unrelated loans, we keep a
+          navigable placeholder linking to /loans so the section is not
+          dead. A live per-book list can be restored once the backend
+          grows `GET /api/books/:id/loans` (or the detail payload
+          includes instance ids we can filter on). */}
+      <Card data-testid="book-loan-history">
         <CardHeader>
-          <CardTitle>Loan History</CardTitle>
+          <div className="flex items-center justify-between">
+            <CardTitle>Loan History</CardTitle>
+            <Link
+              to="/loans"
+              className={buttonVariants({ variant: "link", size: "sm" })}
+            >
+              View all loans
+            </Link>
+          </div>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-muted-foreground">No loan history.</p>
+          <p className="text-sm text-muted-foreground">
+            No loan history available for this book yet.
+          </p>
         </CardContent>
       </Card>
+
+      <CalibreBookHistoryDialog
+        bookId={book.id}
+        open={historyOpen}
+        onOpenChange={handleHistoryOpenChange}
+      />
 
       {/* Delete confirmation dialog */}
       <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>

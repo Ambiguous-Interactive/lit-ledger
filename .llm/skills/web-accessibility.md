@@ -26,39 +26,36 @@ accessible.
 Use the correct HTML element before reaching for ARIA:
 
 ```html
-<!-- WRONG — div soup with ARIA bolted on -->
-<div role="button" tabindex="0" onclick="submit()">Submit</div>
-<div role="navigation">
-  <div role="link" onclick="goto('/')">Home</div>
-</div>
-
 <!-- RIGHT — semantic elements with built-in behavior -->
 <button type="submit">Submit</button>
-<nav aria-label="Main">
-  <a href="/">Home</a>
-</nav>
+<nav aria-label="Main"><a href="/">Home</a></nav>
 ```
 
+Avoid `<div role="button" tabindex="0" onclick>` and `<div role="navigation">`
+— use the native element instead.
+
 Rules:
+
 - Use `<button>` for actions, `<a>` for navigation
 - Use `<nav>`, `<main>`, `<header>`, `<footer>`, `<aside>` for landmarks
 - Use `<h1>`–`<h6>` in order — never skip heading levels
 - Use `<table>` for tabular data (not Grid/Flexbox)
 - First rule of ARIA: **don't use ARIA if a native element works**
+- See also: [Clickability Contract](./ui-ux-patterns.md#clickability-contract).
 
 ## ARIA Essentials
 
 When ARIA is necessary, follow these patterns:
 
-| Pattern          | Required ARIA                                   |
-| ---------------- | ----------------------------------------------- |
-| Modal (custom)   | `role="dialog"`, `aria-modal="true"`, `aria-labelledby` (native `<dialog>` + `showModal()` provides these built-in) |
-| Tab interface    | `role="tablist/tab/tabpanel"`, `aria-selected`  |
-| Live update      | `aria-live="polite"` or `role="status"`         |
-| Error message    | `role="alert"` or `aria-live="assertive"`       |
-| Toggle button    | `aria-pressed="true/false"`                     |
-| Expandable       | `aria-expanded="true/false"`                    |
-| Loading region   | `aria-busy="true"`, `aria-live="polite"`        |
+| Pattern        | Required ARIA                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Modal (custom) | `role="dialog"`, `aria-modal="true"`, `aria-labelledby` (native `<dialog>` + `showModal()` provides these built-in) |
+| Tab interface  | `role="tablist/tab/tabpanel"`, `aria-selected`                                                                      |
+| Live update    | `aria-live="polite"` or `role="status"`                                                                             |
+| Error message  | `role="alert"` or `aria-live="assertive"`                                                                           |
+| Toggle button  | `aria-pressed="true/false"`                                                                                         |
+| Expandable     | `aria-expanded="true/false"`                                                                                        |
+| Loading region | `aria-busy="true"`, `aria-live="polite"`                                                                            |
 
 ```html
 <!-- Live region for async updates -->
@@ -76,28 +73,29 @@ When ARIA is necessary, follow these patterns:
 </dialog>
 ```
 
+Severity picks the role: `role="alert"` for blocking errors (interrupting); `role="status"` for non-blocking degraded/empty states (polite). Examples: `<DataErrorState>`, `<EmptyState>` — see [ui-empty-error-states](./ui-empty-error-states.md).
+
 ## Color Contrast
 
 WCAG 2.2 AA minimum ratios:
 
-| Content Type       | Minimum Ratio | Example                    |
-| ------------------ | ------------- | -------------------------- |
-| Normal text        | 4.5:1         | Body copy, labels          |
-| Large text (≥24px / bold ≥18.5px) | 3:1 | Headings (24px+), bold (18.5px+) |
-| Non-text (icons)   | 3:1           | Icons, borders, focus rings|
-| Disabled elements  | No minimum    | But never rely on color alone|
+| Content Type                      | Minimum Ratio | Example                          |
+| --------------------------------- | ------------- | -------------------------------- |
+| Normal text                       | 4.5:1         | Body copy, labels                |
+| Large text (≥24px / bold ≥18.5px) | 3:1           | Headings (24px+), bold (18.5px+) |
+| Non-text (icons)                  | 3:1           | Icons, borders, focus rings      |
+| Disabled elements                 | No minimum    | But never rely on color alone    |
 
 Rules:
+
 - Test every foreground/background pair — including hover/focus states
 - Never convey information by color alone (add icons, text, or patterns)
 - Ensure sufficient contrast in both light and dark modes
 
+<!-- prettier-ignore -->
 ```css
-/* WRONG — low contrast placeholder */
-::placeholder { color: #ccc; } /* ~1.6:1 on white — fails */
-
-/* RIGHT — meets 4.5:1 on white background */
-::placeholder { color: #767676; }
+::placeholder { color: #ccc; }    /* WRONG — ~1.6:1 on white, fails */
+::placeholder { color: #767676; } /* RIGHT — meets 4.5:1 on white */
 ```
 
 ## Keyboard Navigation
@@ -115,33 +113,32 @@ Rules:
 
 ### Focus Indicators
 
+<!-- prettier-ignore -->
 ```css
-/* WRONG — removing focus outline with no replacement */
-:focus { outline: none; }
-
-/* RIGHT — visible, high-contrast focus indicator */
-:focus-visible {
+:focus { outline: none; } /* WRONG — no replacement */
+:focus-visible {          /* RIGHT — visible, high-contrast indicator */
   outline: 2px solid var(--color-focus, #2563eb);
   outline-offset: 2px;
 }
 ```
 
 Rules:
+
 - Focus indicator MUST have 3:1 contrast against adjacent colors
 - Use `:focus-visible` (not `:focus`) to show outlines on keyboard only
 - Minimum focus indicator area: 2px solid outline or equivalent
 
 ### Keyboard Patterns
 
-| Component   | Expected Keys                                 |
-| ----------- | --------------------------------------------- |
-| Button      | Enter, Space                                  |
-| Link        | Enter                                         |
-| Tab bar     | Arrow Left/Right, Home, End                   |
-| Menu        | Arrow Up/Down, Enter, Escape                  |
-| Modal       | Escape to close, Tab cycles within             |
-| Checkbox    | Space to toggle                               |
-| Radio group | Arrow Up/Down to select                       |
+| Component   | Expected Keys                      |
+| ----------- | ---------------------------------- |
+| Button      | Enter, Space                       |
+| Link        | Enter                              |
+| Tab bar     | Arrow Left/Right, Home, End        |
+| Menu        | Arrow Up/Down, Enter, Escape       |
+| Modal       | Escape to close, Tab cycles within |
+| Checkbox    | Space to toggle                    |
+| Radio group | Arrow Up/Down to select            |
 
 ## User Preference Media Queries
 
@@ -150,12 +147,14 @@ Rules:
 Respect `prefers-reduced-motion` for users sensitive to animation:
 
 ```css
-/* Default: include animations */
-.fade-in { animation: fadeIn 300ms ease-in; }
+.fade-in {
+  animation: fadeIn 300ms ease-in;
+}
 
-/* Reduced motion: disable or simplify */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -165,6 +164,7 @@ Respect `prefers-reduced-motion` for users sensitive to animation:
 ```
 
 Rules:
+
 - NEVER auto-play video or CSS animation without a reduced-motion check
 - Provide a visible toggle if animations are a core feature
 - Parallax scrolling and zooming animations are common triggers
@@ -173,30 +173,30 @@ Rules:
 
 Support users who need increased or forced contrast:
 
+<!-- prettier-ignore -->
 ```css
 @media (prefers-contrast: more) {
   :root { --color-border: #000; --shadow-md: none; }
 }
-
 @media (forced-colors: active) {
-  /* Fix custom focus indicators and icon-only buttons */
   .btn:focus-visible { outline: 2px solid ButtonText; }
   .icon-btn svg { forced-color-adjust: auto; }
 }
 ```
 
 Rules:
+
 - Test with Windows High Contrast Mode (`forced-colors: active`)
 - Do NOT use `forced-color-adjust: none` unless absolutely necessary
 - Background-image icons and custom borders break under forced colors
 
 ## Touch and Target Sizes
 
-| Standard     | Minimum Size | Recommended    |
-| ------------ | ------------ | -------------- |
-| WCAG 2.2 AA  | 24 x 24 px   | 44 x 44 px     |
-| Apple HIG    | 44 x 44 pt   | —              |
-| Material 3   | 48 x 48 dp   | —              |
+| Standard    | Minimum Size | Recommended |
+| ----------- | ------------ | ----------- |
+| WCAG 2.2 AA | 24 x 24 px   | 44 x 44 px  |
+| Apple HIG   | 44 x 44 pt   | —           |
+| Material 3  | 48 x 48 dp   | —           |
 
 ```css
 /* Ensure adequate spacing between adjacent targets */
@@ -211,20 +211,23 @@ Rules:
 
 ```html
 <!-- Informative image — meaningful alt text -->
-<img src="chart.png" alt="Revenue grew 25% from Q1 to Q4 2025">
+<img src="chart.png" alt="Revenue grew 25% from Q1 to Q4 2025" />
 
 <!-- Decorative image — empty alt is sufficient -->
-<img src="swoosh.svg" alt="">
+<img src="swoosh.svg" alt="" />
 
 <!-- Complex image — long description -->
 <figure>
-  <img src="architecture.png" alt="System architecture diagram">
-  <figcaption>Three services communicate via an event bus.
-  The API gateway routes to auth and content services.</figcaption>
+  <img src="architecture.png" alt="System architecture diagram" />
+  <figcaption>
+    Three services communicate via an event bus. The API gateway routes to auth
+    and content services.
+  </figcaption>
 </figure>
 ```
 
 Rules:
+
 - Every `<img>` MUST have an `alt` attribute
 - Decorative images: `alt=""` (no `aria-hidden` needed — empty alt is sufficient)
 - Complex images: use `<figcaption>` or `aria-describedby`
@@ -242,23 +245,21 @@ Rules:
 
 ### Automated Tools
 
-| Tool           | What It Catches                    |
-| -------------- | ---------------------------------- |
-| axe-core       | ~57% of WCAG issues (contrast, ARIA, labels) |
-| Lighthouse     | Subset of axe, plus performance    |
-| eslint-plugin-jsx-a11y | JSX-specific a11y lint rules |
-| pa11y          | CLI-based automated audits         |
+- **axe-core**: ~57% of WCAG issues (contrast, ARIA, labels)
+- **Lighthouse**: subset of axe plus performance
+- **eslint-plugin-jsx-a11y**: JSX-specific a11y lint rules
+- **pa11y**: CLI-based automated audits
 
 ### Screen Reader Spot-Checks
 
-Test critical flows with VoiceOver (macOS/iOS), NVDA (Windows), or TalkBack (Android).
+Test critical flows with VoiceOver, NVDA, or TalkBack.
 
 ## Checklist
 
 - [ ] Semantic HTML used (landmarks, headings, lists, buttons, links)
 - [ ] ARIA used only when no native element works
 - [ ] Color contrast meets 4.5:1 (text) and 3:1 (non-text)
-- [ ] All interactive elements keyboard-accessible
+- [ ] All interactive elements keyboard-accessible (tested with keyboard nav)
 - [ ] Focus indicators visible with 3:1 contrast
 - [ ] Focus trapped in modals, returned on close
 - [ ] `prefers-reduced-motion` is respected
@@ -267,7 +268,6 @@ Test critical flows with VoiceOver (macOS/iOS), NVDA (Windows), or TalkBack (And
 - [ ] All images have appropriate `alt` text
 - [ ] Form inputs have visible labels and error messages
 - [ ] `aria-live` used for dynamic content updates
-- [ ] Tested with keyboard navigation
 
 ---
 
@@ -275,4 +275,5 @@ Test critical flows with VoiceOver (macOS/iOS), NVDA (Windows), or TalkBack (And
 
 - [web-design-systems](./web-design-systems.md) — tokens and contrast pairing
 - [ui-ux-patterns](./ui-ux-patterns.md) — component and form patterns
+- [ui-empty-error-states](./ui-empty-error-states.md) — fetch empty/degraded/blocking severity ladder
 - [security-review](./security-review.md) — input handling overlaps

@@ -261,10 +261,10 @@ func TestSyncRequiresEditionsRepository(t *testing.T) {
 	if syncLog == nil {
 		t.Fatal("Sync() returned nil syncLog; expected the finalized failed log")
 	}
-	if syncLog.Status != "failed" {
+	if syncLog != nil && syncLog.Status != "failed" {
 		t.Errorf("syncLog.Status = %q, want %q", syncLog.Status, "failed")
 	}
-	if !strings.Contains(syncLog.ErrorMessage, "editionsRepo") {
+	if syncLog != nil && !strings.Contains(syncLog.ErrorMessage, "editionsRepo") {
 		t.Errorf("syncLog.ErrorMessage = %q, want substring %q", syncLog.ErrorMessage, "editionsRepo")
 	}
 
@@ -299,16 +299,16 @@ func TestCalibreSyncService_AddLibrary(t *testing.T) {
 		if lib == nil {
 			t.Fatal("AddLibrary() returned nil library")
 		}
-		if lib.ID <= 0 {
+		if lib != nil && lib.ID <= 0 {
 			t.Errorf("lib.ID = %d, want > 0", lib.ID)
 		}
-		if lib.Name != "Test Library" {
+		if lib != nil && lib.Name != "Test Library" {
 			t.Errorf("lib.Name = %q, want %q", lib.Name, "Test Library")
 		}
-		if lib.LibraryPath != dir {
+		if lib != nil && lib.LibraryPath != dir {
 			t.Errorf("lib.LibraryPath = %q, want %q", lib.LibraryPath, dir)
 		}
-		if !lib.IsActive {
+		if lib != nil && !lib.IsActive {
 			t.Error("lib.IsActive = false, want true")
 		}
 	})
@@ -405,10 +405,10 @@ func TestCalibreSyncService_Sync(t *testing.T) {
 	if syncLog == nil {
 		t.Fatal("Sync() returned nil sync log")
 	}
-	if syncLog.Status != "completed" {
+	if syncLog != nil && syncLog.Status != "completed" {
 		t.Errorf("syncLog.Status = %q, want %q", syncLog.Status, "completed")
 	}
-	if syncLog.BooksAdded != 2 {
+	if syncLog != nil && syncLog.BooksAdded != 2 {
 		t.Errorf("syncLog.BooksAdded = %d, want 2", syncLog.BooksAdded)
 	}
 	if syncLog.BooksSkipped != 0 {
@@ -1437,10 +1437,10 @@ func TestSyncPanicRecoveryMarksFailed(t *testing.T) {
 	if syncLog == nil {
 		t.Fatal("syncLog = nil")
 	}
-	if syncLog.Status != "failed" {
+	if syncLog != nil && syncLog.Status != "failed" {
 		t.Errorf("status = %q, want failed", syncLog.Status)
 	}
-	if syncLog.ErrorMessage == "" {
+	if syncLog != nil && syncLog.ErrorMessage == "" {
 		t.Error("error_message is empty, want populated")
 	}
 }
@@ -1521,10 +1521,10 @@ func TestSyncErrorWrapDoesNotDoubleAndIncludesLibraryLabel(t *testing.T) {
 	if syncLog == nil {
 		t.Fatal("syncLog = nil, want populated failure record")
 	}
-	if syncLog.Status != "failed" {
+	if syncLog != nil && syncLog.Status != "failed" {
 		t.Errorf("status = %q, want failed", syncLog.Status)
 	}
-	if strings.Contains(syncLog.ErrorMessage, "listing calibre books: listing calibre books") {
+	if syncLog != nil && strings.Contains(syncLog.ErrorMessage, "listing calibre books: listing calibre books") {
 		t.Errorf("sync_log.error_message contains doubled wrap prefix: %q", syncLog.ErrorMessage)
 	}
 	if !strings.Contains(syncLog.ErrorMessage, libLabel) {

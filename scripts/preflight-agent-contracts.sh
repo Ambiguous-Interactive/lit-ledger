@@ -12,6 +12,8 @@ readonly CHANGELOG_CONTRACT_SCRIPT="$REPO_ROOT/scripts/changelog-contracts.test.
 readonly HOOK_PREFLIGHT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/hook-preflight-contracts.test.sh"
 readonly DEPENDABOT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/dependabot-contracts.test.sh"
 readonly CONTRACT_ASSERTIONS_LIB_SCRIPT="$REPO_ROOT/scripts/contract-assertions-lib.test.sh"
+readonly STAT_CARD_LINT_SELF_TEST_SCRIPT="$REPO_ROOT/scripts/lint-stat-card-link.test.sh"
+readonly LLM_CONTEXT_TEST_REFS_SCRIPT="$REPO_ROOT/scripts/llm-context-test-refs.test.sh"
 
 append_unique_path() {
     local candidate="$1"
@@ -134,6 +136,63 @@ is_llm_size_contract_path() {
     esac
 }
 
+is_llm_context_test_refs_path() {
+    local path="$1"
+    # Any change to .llm/context.md (which pins specific Go contract-test
+    # filenames into its rule list) or to a repo *_test.go file must
+    # re-run the cross-reference check so a rename that breaks the doc
+    # pointer surfaces before staging.
+    case "$path" in
+        .llm/context.md|scripts/llm-context-test-refs.test.sh)
+            return 0
+            ;;
+        *_test.go)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_stat_card_lint_path() {
+    local path="$1"
+    # Phase 5 clickability rails: when the stat-card belt-guard, its
+    # self-test, the ESLint rule, the shared density-caps constant, the
+    # detail-page-requires-backlink rule, or any of the new Vitest /
+    # Playwright contracts change, re-run the belt-guard self-test so a
+    # regression in the grep patterns / exemption logic surfaces before
+    # staging. The ESLint rules and Vitest/Playwright files are exercised
+    # by the normal `npm run lint` / `vitest run` / `playwright test`
+    # invocations; this preflight is narrowly scoped to the shell belt.
+    case "$path" in
+        scripts/lint-stat-card-link.sh|scripts/lint-stat-card-link.test.sh)
+            return 0
+            ;;
+        web/eslint-rules/stat-card-must-link.js|web/eslint-rules/detail-page-requires-backlink.js)
+            return 0
+            ;;
+        web/eslint-rules/dashboard-density-cap.js|web/eslint-rules/dashboard-density-caps.js)
+            return 0
+            ;;
+        web/src/__tests__/stat-card-link-contract.test.tsx|web/src/__tests__/route-reachability.test.tsx)
+            return 0
+            ;;
+        web/src/__tests__/dashboard-density.test.tsx|web/src/__tests__/dashboard-states-navigable.test.tsx)
+            return 0
+            ;;
+        web/e2e/dashboard-clickability.spec.ts|web/e2e/book-to-contact-one-click.spec.ts)
+            return 0
+            ;;
+        web/e2e/detail-page-backlink.spec.ts|web/e2e/a11y-regression.spec.ts)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 run_contract_if_needed() {
     local enabled="$1"
     local script_path="$2"
@@ -161,6 +220,8 @@ main() {
     local run_dependabot_contracts=false
     local run_contract_assertions_lib=false
     local run_llm_size_contracts=false
+    local run_stat_card_lint_self_test=false
+    local run_llm_context_test_refs=false
 
     changed_paths=()
     collect_changed_paths
@@ -192,9 +253,15 @@ main() {
         if is_llm_size_contract_path "$changed_path"; then
             run_llm_size_contracts=true
         fi
+        if is_stat_card_lint_path "$changed_path"; then
+            run_stat_card_lint_self_test=true
+        fi
+        if is_llm_context_test_refs_path "$changed_path"; then
+            run_llm_context_test_refs=true
+        fi
     done
 
-    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_contract_assertions_lib" == false && "$run_llm_size_contracts" == false ]]; then
+    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_contract_assertions_lib" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false ]]; then
         echo "No guardrail contract-sensitive file changes detected for preflight"
         return 0
     fi
@@ -205,6 +272,8 @@ main() {
     run_contract_if_needed "$run_hook_preflight_contracts" "$HOOK_PREFLIGHT_CONTRACT_SCRIPT" "hook preflight contracts"
     run_contract_if_needed "$run_dependabot_contracts" "$DEPENDABOT_CONTRACT_SCRIPT" "dependabot contracts"
     run_contract_if_needed "$run_contract_assertions_lib" "$CONTRACT_ASSERTIONS_LIB_SCRIPT" "contract-assertions lib self-test"
+    run_contract_if_needed "$run_stat_card_lint_self_test" "$STAT_CARD_LINT_SELF_TEST_SCRIPT" "stat-card link belt-guard self-test"
+    run_contract_if_needed "$run_llm_context_test_refs" "$LLM_CONTEXT_TEST_REFS_SCRIPT" "llm-context _test.go reference contract"
 
     if [[ "$run_llm_size_contracts" == "true" ]]; then
         echo "Running LLM file size contracts..."

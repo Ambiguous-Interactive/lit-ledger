@@ -85,19 +85,19 @@ func TestAuthorRepository_GetByID(t *testing.T) {
 			if got == nil {
 				t.Fatal("GetByID() returned nil, want non-nil")
 			}
-			if got.ID != id {
+			if got != nil && got.ID != id {
 				t.Errorf("got.ID = %d, want %d", got.ID, id)
 			}
-			if got.Name != tc.author.Name {
+			if got != nil && got.Name != tc.author.Name {
 				t.Errorf("got.Name = %q, want %q", got.Name, tc.author.Name)
 			}
-			if got.SortName != tc.author.SortName {
+			if got != nil && got.SortName != tc.author.SortName {
 				t.Errorf("got.SortName = %q, want %q", got.SortName, tc.author.SortName)
 			}
-			if got.Bio != tc.author.Bio {
+			if got != nil && got.Bio != tc.author.Bio {
 				t.Errorf("got.Bio = %q, want %q", got.Bio, tc.author.Bio)
 			}
-			if got.ExternalIDs != tc.author.ExternalIDs {
+			if got != nil && got.ExternalIDs != tc.author.ExternalIDs {
 				t.Errorf("got.ExternalIDs = %q, want %q", got.ExternalIDs, tc.author.ExternalIDs)
 			}
 		})
@@ -222,16 +222,16 @@ func TestAuthorRepository_Update(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetByID() returned nil, want non-nil")
 	}
-	if got.Name != "Updated Name" {
+	if got != nil && got.Name != "Updated Name" {
 		t.Errorf("got.Name = %q, want %q", got.Name, "Updated Name")
 	}
-	if got.SortName != "Name, Updated" {
+	if got != nil && got.SortName != "Name, Updated" {
 		t.Errorf("got.SortName = %q, want %q", got.SortName, "Name, Updated")
 	}
-	if got.Bio != "Now has a bio" {
+	if got != nil && got.Bio != "Now has a bio" {
 		t.Errorf("got.Bio = %q, want %q", got.Bio, "Now has a bio")
 	}
-	if got.ExternalIDs != `{"openlibrary":"OL123A"}` {
+	if got != nil && got.ExternalIDs != `{"openlibrary":"OL123A"}` {
 		t.Errorf("got.ExternalIDs = %q, want %q", got.ExternalIDs, `{"openlibrary":"OL123A"}`)
 	}
 }

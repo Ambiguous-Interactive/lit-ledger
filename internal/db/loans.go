@@ -90,17 +90,56 @@ func (r *LoanRepository) ListByContact(ctx context.Context, contactID int64) ([]
 	return scanLoanRows(rows)
 }
 
-// ListActive retrieves all loans that have not been returned yet.
-func (r *LoanRepository) ListActive(ctx context.Context) ([]models.Loan, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, book_instance_id, contact_id, type, date_out, expected_return_date, actual_return_date, notes, created_at
-		FROM loans WHERE actual_return_date IS NULL ORDER BY date_out DESC`)
+// ListActive retrieves all active loans (rows with actual_return_date IS NULL),
+// ordered by date_out DESC, with SQL-level pagination. Returns the page slice
+// plus the total active-loan count so callers can render pagination controls.
+//
+// limit is clamped to [1, 1000] to mirror the API layer's parsePagination
+// bounds and prevent a malformed caller from forcing an unbounded scan; offset
+// is clamped to [0, ∞). The total counter and page rows are read inside one
+// read-only transaction so both values come from the same snapshot.
+func (r *LoanRepository) ListActive(ctx context.Context, limit, offset int) ([]models.Loan, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	tx, err := r.db.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, fmt.Errorf("listing active loans: %w", err)
+		return nil, 0, fmt.Errorf("beginning active-loans snapshot tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var total int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM loans WHERE actual_return_date IS NULL`).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting active loans: %w", err)
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, book_instance_id, contact_id, type, date_out, expected_return_date, actual_return_date, notes, created_at
+		FROM loans WHERE actual_return_date IS NULL ORDER BY date_out DESC LIMIT ? OFFSET ?`,
+		limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing active loans (limit=%d offset=%d): %w", limit, offset, err)
 	}
 	defer rows.Close()
 
-	return scanLoanRows(rows)
+	loans, err := scanLoanRows(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("committing active-loans snapshot tx: %w", err)
+	}
+	return loans, total, nil
 }
 
 // Return sets the actual_return_date for a loan.

@@ -16,6 +16,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/deps"
 	"github.com/wallstop/lit-ledger/internal/llm"
 	"github.com/wallstop/lit-ledger/internal/metadata"
 	webpushpkg "github.com/wallstop/lit-ledger/internal/notifications"
@@ -26,6 +27,34 @@ import (
 	sourceslt "github.com/wallstop/lit-ledger/internal/sources/librarything"
 	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
 )
+
+// RouterServices is the bundle of process-scoped services constructed
+// inside RegisterRoutes that cmd/server/main.go owns the lifecycle of.
+//
+// SourceScheduler is the gocron-backed scheduler for source connectors
+// (LibraryThing imports, etc.); it must be Start()ed and Stop()ed at
+// the process boundary. May be nil if construction failed (logged
+// inside RegisterRoutes) — main.go skips lifecycle calls in that case.
+//
+// DepsRegistry is the per-process deps.Manager registry. EnsureRunning
+// is invoked by main.go in goroutines (non-blocking startup); Stop is
+// deferred at the process boundary with a 30s budget. The registry
+// itself is goroutine-safe so HTTP handlers may access it via the
+// DepsHandler without further synchronization.
+//
+// HealthCache is the shared TTL cache for dep HealthCheck results.
+// /api/deps and /api/system/status both consult it so concurrent
+// requests are coalesced via singleflight inside the cache.
+type RouterServices struct {
+	SourceScheduler *services.SourceSchedulerService
+	DepsRegistry    *deps.Registry
+	HealthCache     *deps.HealthCache
+	// EnrichmentJobs runs the persistent bulk metadata enrichment worker
+	// loop. main.go owns its lifecycle (Start at boot — runs the orphan
+	// repair sweep — Stop at shutdown so any in-flight book finishes
+	// without abandoning per-book audit rows).
+	EnrichmentJobs *services.EnrichmentJobService
+}
 
 // RegisterRoutes creates all repositories, services, and handlers, then
 // registers every API route on the given Echo instance.
@@ -38,7 +67,19 @@ import (
 // tests that only need the non-calibre endpoints, or tooling that boots a
 // minimal Echo instance -- do not have to construct the scheduler just to
 // get a working router.
-func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler *services.SchedulerService) *services.SourceSchedulerService {
+//
+// Returns *RouterServices so cmd/server/main.go can fetch the deps
+// registry/health-cache it needs for goroutine-launched EnsureRunning
+// and graceful Stop. Tests that don't care about deps simply ignore
+// the extra fields. (Phase 6 widened the return type from
+// *services.SourceSchedulerService to *RouterServices; the bundle
+// keeps the source scheduler available as a field for callers that
+// previously used the bare scheduler.)
+//
+// router_contract_test.go performs an AST audit on this function's
+// body, so the route-registration logic stays inline rather than
+// being delegated to a helper.
+func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler *services.SchedulerService) *RouterServices {
 	// Repositories
 	bookRepo := db.NewBookRepository(database)
 	authorRepo := db.NewAuthorRepository(database)
@@ -56,6 +97,18 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	categorySvc := services.NewCategoryService(categoryRepo)
 	tagSvc := services.NewTagService(tagRepo)
 	configSvc := services.NewConfigService(configRepo)
+
+	const configReadTimeout = 2 * time.Second
+	readConfigValue := func(key string) (string, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), configReadTimeout)
+		defer cancel()
+
+		row, err := configRepo.Get(ctx, key)
+		if err != nil || row == nil {
+			return "", false
+		}
+		return row.Value, true
+	}
 
 	// Handlers
 	books := NewBookHandler(bookSvc)
@@ -130,6 +183,11 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/config/:key", config.Get)
 	e.PUT("/api/config/:key", config.Set)
 	e.DELETE("/api/config/:key", config.Delete)
+	// Phase 6: bulk + single-key reset endpoints. Both honor the
+	// registry's Resetable / Sensitivity / TestOnly flags and share a
+	// per-IP rate limiter (1 / 10s) defined in config_reset.go.
+	e.POST("/api/config/reset", config.ResetAll)
+	e.POST("/api/config/:key/reset", config.ResetKey)
 
 	// Wizard routes
 	wizard := NewWizardHandler(configSvc)
@@ -147,8 +205,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// olProvider.Close() if you ever need to release it (e.g. in tests).
 	olProvider := metadata.NewOpenLibraryProvider()
 	var googleAPIKey string
-	if cfg, err := configRepo.Get(context.Background(), "google_books_api_key"); err == nil {
-		googleAPIKey = cfg.Value
+	if value, ok := readConfigValue("google_books_api_key"); ok {
+		googleAPIKey = value
 	}
 	gbProvider := metadata.NewGoogleBooksProvider(googleAPIKey)
 	locProvider := metadata.NewLOCProvider()
@@ -166,6 +224,21 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.POST("/api/books/:id/enrich", metadataHandler.EnrichBook)
 	e.GET("/api/books/:id/metadata-sources", metadataHandler.GetSources)
 	e.GET("/api/metadata/search", metadataHandler.SearchMetadata)
+
+	// Bulk metadata enrichment jobs (Fix 1). The service exposes a single
+	// active job at a time; main.go owns the Start/Stop lifecycle so the
+	// worker goroutine and the orphan-repair sweep run inside the
+	// process's request boundary.
+	enrichmentJobsRepo := db.NewEnrichmentJobsRepository(database)
+	enrichmentJobsSvc := services.NewEnrichmentJobService(enrichmentJobsRepo, enrichmentSvc, bookRepo, slog.Default())
+	enrichmentJobsHandler := NewEnrichmentJobsHandler(enrichmentJobsSvc, cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
+
+	e.POST("/api/enrichment/jobs", enrichmentJobsHandler.Enqueue)
+	e.GET("/api/enrichment/jobs", enrichmentJobsHandler.List)
+	e.GET("/api/enrichment/jobs/active", enrichmentJobsHandler.GetActive)
+	e.POST("/api/enrichment/jobs/preview", enrichmentJobsHandler.Preview)
+	e.GET("/api/enrichment/jobs/:id", enrichmentJobsHandler.GetJob)
+	e.POST("/api/enrichment/jobs/:id/cancel", enrichmentJobsHandler.CancelJob)
 
 	// Backup routes
 	backupRepo := db.NewBackupRepository(database)
@@ -342,8 +415,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	recCacheRepo := db.NewRecommendationCacheRepository(database)
 	llmClient := llm.NewClient(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaEmbedModel)
 	var tasteDiveAPIKey string
-	if cfg, err := configRepo.Get(context.Background(), "tastedive_api_key"); err == nil {
-		tasteDiveAPIKey = cfg.Value
+	if value, ok := readConfigValue("tastedive_api_key"); ok {
+		tasteDiveAPIKey = value
 	}
 	tasteDiveClient := recommendations.NewTasteDiveClient(tasteDiveAPIKey)
 	recEngine := recommendations.NewEngine(tasteDiveClient, recCacheRepo, bookRepo, authorRepo)
@@ -428,6 +501,55 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/sync/events/:id", syncHandler.GetEvent)
 	e.POST("/api/webhooks/ebook-ready", webhookHandler.HandleEbookReady)
 	e.GET("/api/feeds/recent.xml", feedHandler.RecentBooks)
+
+	// Dependency registry + health cache for Phase 6 /api/deps and the
+	// per-dep summary in /api/system/status. The registry is constructed
+	// here so router.go owns its lifecycle alongside the rest of the
+	// per-process services; cmd/server/main.go fetches it via the
+	// RouterServices return value to goroutine-launch EnsureRunning and
+	// defer Stop. The EnabledFunc reads dep.<id>.enabled from the config
+	// repository so the registry's enabled-only views (AllEnabled, Stop,
+	// Enabled) reflect operator toggles without restart.
+	depsRegistry := deps.NewRegistry(
+		deps.WithEnabledFunc(func(depID string) bool {
+			value, ok := readConfigValue("dep." + depID + ".enabled")
+			if !ok {
+				// Missing row => default enabled. The wizard / settings
+				// page is the only writer; absence means the user never
+				// toggled. Phase 3.5's settings registration ships
+				// Timeout/error also fail-open for availability.
+				// dep.*.enabled with Default=true.
+				return true
+			}
+			return strings.EqualFold(strings.TrimSpace(value), "true")
+		}),
+		deps.WithStopBudget(30*time.Second),
+	)
+	healthCache := deps.NewHealthCache(0)
+	// Register the concrete Calibre + Ollama managers. Failure to register
+	// is logged but non-fatal — a misconfigured dep must not abort boot.
+	// /api/deps and /api/system/status surface the empty registry as
+	// "no deps managed" until the operator fixes whatever produced the
+	// registration error.
+	for _, depErr := range registerDependencyManagers(depsRegistry, configRepo) {
+		slog.Error("failed to register dep manager", "error", depErr)
+	}
+
+	// System status: per-subsystem availability for the dashboard's
+	// fresh-install affordances. Wired after both calibreSvc and syncSvc
+	// are constructed so the handler reuses the same singletons every
+	// other route in this router shares — no double-construction of the
+	// SyncService elsewhere in the boot sequence.
+	systemStatusHandler := NewSystemStatusHandler(calibreSvc, syncSvc).WithDeps(depsRegistry, healthCache)
+	e.GET("/api/system/status", systemStatusHandler.GetStatus)
+
+	// Phase 6: dep status surface. Per-dep details (mode, health,
+	// endpoint) for the Settings UI and operator dashboards. Health is
+	// computed via the shared HealthCache so concurrent requests are
+	// coalesced.
+	depsHandler := NewDepsHandler(depsRegistry, healthCache)
+	e.GET("/api/deps", depsHandler.List)
+	e.GET("/api/deps/:id", depsHandler.Get)
 
 	// Web Push routes (created before notification service so it can be injected)
 	pushSubRepo := db.NewPushSubscriptionRepository(database)
@@ -583,8 +705,22 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	sourceSched, err := services.NewSourceSchedulerService(sourceConfigRepo, connectorRegistry, slog.Default())
 	if err != nil {
 		e.Logger.Errorf("constructing source scheduler: %v", err)
-		return nil
+		// Even on a scheduler construction failure, the deps registry
+		// and health cache are still useful — main.go uses them to
+		// invoke EnsureRunning / Stop on registered managers regardless
+		// of whether the source scheduler is available.
+		return &RouterServices{
+			SourceScheduler: nil,
+			DepsRegistry:    depsRegistry,
+			HealthCache:     healthCache,
+			EnrichmentJobs:  enrichmentJobsSvc,
+		}
 	}
 	sourcesV2Handler.SetReloader(sourceSched)
-	return sourceSched
+	return &RouterServices{
+		SourceScheduler: sourceSched,
+		DepsRegistry:    depsRegistry,
+		HealthCache:     healthCache,
+		EnrichmentJobs:  enrichmentJobsSvc,
+	}
 }

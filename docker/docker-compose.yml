@@ -1,30 +1,139 @@
+# =============================================================================
+# docker/docker-compose.yml
+#
+# Default lit-ledger deployment. Brings up:
+#   - lit-ledger              — main app, NEVER mounts /var/run/docker.sock.
+#   - lit-ledger-supervisor   — sidecar that brokers Docker daemon access via
+#                               a unix socket at /run/lit-ledger/supervisor.sock.
+#   - ollama (profile: llm)   — optional self-hosted LLM, kept on the
+#                               lit-ledger-deps network so the future
+#                               managed-Ollama path can converge with it.
+#
+# Phase 4/8 invariants enforced by lints (see Makefile agent-workflow-checks):
+#   - The lit-ledger main image MUST NOT mount the docker socket. The pre-
+#     push lint scripts/lint-no-docker-socket-in-main.sh greps this file
+#     and fails the build if the invariant breaks.
+#   - Every dep with mode=auto MUST have a corresponding service in
+#     docker/dependencies.yml. scripts/lint-deps-yaml-services.sh enforces.
+#   - Both services MUST be built with the same RUNTIME_GID (default 1100) —
+#     the supervisor chowns /run/lit-ledger to that gid; the main container's
+#     appuser must be in that group to dial the socket. Forwarded as a build
+#     arg below; enforced by scripts/lint-runtime-gid-shared.sh.
+#
+# CHANGELOG NOTE for operators upgrading from older builds: if the supervisor
+# socket is unreachable after pulling this change, the named volume holds the
+# old (random) gid ownership. Run `docker volume rm lit-ledger_supervisor-socket`
+# once to drop the stale chown, then `docker compose up --build` to recreate
+# the volume with the new shared RUNTIME_GID ownership.
+# =============================================================================
+
 services:
   lit-ledger:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+      args:
+        # MUST match the value passed to lit-ledger-supervisor below. The
+        # supervisor chowns /run/lit-ledger to gid RUNTIME_GID; appuser in
+        # this image must be in that group to dial the socket. Default 1100;
+        # enforced by scripts/lint-runtime-gid-shared.sh.
+        RUNTIME_GID: "${RUNTIME_GID:-1100}"
+    container_name: lit-ledger
     ports:
       - "8080:8080"
     volumes:
       # The host ./data directory must be writable by the container's appuser.
       - ./data:/app/data
+      # Shared socket dir with the supervisor sidecar. The supervisor owns
+      # the dir (chmod 0770) and creates the socket (chmod 0660); the main
+      # image accesses it via group membership at runtime. THIS DIR IS THE
+      # ONLY CHANNEL for lit-ledger -> supervisor RPC.
+      - supervisor-socket:/run/lit-ledger
     environment:
       DB_PATH: /app/data/lit-ledger.db
       DATA_DIR: /app/data
+      SUPERVISOR_SOCKET_PATH: /run/lit-ledger/supervisor.sock
+      # OLLAMA_URL is a deprecated alias retained for one release; new code
+      # reads dep.ollama.url from app_config (see internal/deps/ollama).
+      # Keep this pointed at the optional standalone `ollama` service alias
+      # for backward compatibility when operators run profile=llm.
       OLLAMA_URL: http://ollama:11434
+    depends_on:
+      lit-ledger-supervisor:
+        condition: service_started
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+
+  lit-ledger-supervisor:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.supervisor
+      args:
+        # Override per host with the actual docker daemon group id, e.g.
+        #   DOCKER_GID=$(getent group docker | cut -d: -f3) docker compose build
+        # 999 is the convention on Debian/Ubuntu/Alpine and is the build
+        # default in Dockerfile.supervisor.
+        DOCKER_GID: "${DOCKER_GID:-999}"
+        # MUST match the RUNTIME_GID passed to the lit-ledger service above.
+        # The supervisor chowns /run/lit-ledger to this gid so the main
+        # container's appuser (also in this gid) can reach the socket.
+        # Default 1100; enforced by scripts/lint-runtime-gid-shared.sh.
+        RUNTIME_GID: "${RUNTIME_GID:-1100}"
+    container_name: lit-ledger-supervisor
+    volumes:
+      # Read+write: the supervisor needs ContainerCreate / ContainerStop /
+      # NetworkCreate, none of which work on a read-only socket mount.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - supervisor-socket:/run/lit-ledger
+      # Host bind paths for dep state. The supervisor passes these into
+      # the dep containers it creates, NOT into its own filesystem.
+      - ./data/calibre-libraries:/var/lib/lit-ledger/calibre-libraries
+      - ./data/ollama:/var/lib/lit-ledger/ollama
+    environment:
+      SUPERVISOR_SOCKET_PATH: /run/lit-ledger/supervisor.sock
+      SUPERVISOR_NETWORK_NAME: lit-ledger-deps
+      # Image-tag overrides. Defaults match Dockerfile.supervisor / the
+      # Go-side defaults in internal/supervisor/dockerspecs.go; bumping
+      # any of these is a deliberate operator action.
+      SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:7.16.0}
+      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.1.48}
+      SUPERVISOR_CALIBRE_LIBRARY_PATH: /var/lib/lit-ledger/calibre-libraries
+      SUPERVISOR_OLLAMA_DATA_PATH: /var/lib/lit-ledger/ollama
+    networks:
+      - lit-ledger-deps
     restart: unless-stopped
 
   ollama:
     # Pin to a specific Ollama release for reproducible local/dev environments.
-    # Bump this version deliberately after verifying compatibility.
+    # Bump this version deliberately after verifying compatibility. Kept
+    # under the `llm` profile for backward compat with operators who pull
+    # the model up manually; the auto-host path through the supervisor
+    # uses container_name lit-ledger-ollama from docker/dependencies.yml.
     image: ollama/ollama:0.1.48
+    container_name: lit-ledger-ollama-standalone
+    labels:
+      managed-by: operator
+      lit-ledger.dep: ollama
     ports:
       - "11434:11434"
     volumes:
       - ollama-data:/root/.ollama
+    networks:
+      - lit-ledger-deps
     restart: unless-stopped
     profiles:
       - llm
 
+networks:
+  lit-ledger-deps:
+    driver: bridge
+    name: lit-ledger-deps
+
 volumes:
   ollama-data:
+  # Shared dir holding the supervisor unix socket. Named (not bind) so it is
+  # owned by the supervisor user inside the container and not affected by
+  # host-side permission drift. Both lit-ledger and lit-ledger-supervisor
+  # mount this volume at /run/lit-ledger.
+  supervisor-socket:

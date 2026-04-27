@@ -1,0 +1,749 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/metadata"
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+// stubMetadataProvider is a metadata.Provider that returns the given
+// BookMetadata for every lookup. Used by the bulk-job auto-apply
+// integration test so a real EnrichmentService can be constructed
+// without standing up live HTTP providers.
+type stubMetadataProvider struct {
+	name string
+	md   *metadata.BookMetadata
+}
+
+func (p stubMetadataProvider) Name() string { return p.name }
+func (p stubMetadataProvider) SearchByISBN(_ context.Context, _ string) (*metadata.BookMetadata, string, error) {
+	if p.md == nil {
+		return nil, "", nil
+	}
+	cp := *p.md
+	return &cp, "{}", nil
+}
+func (p stubMetadataProvider) SearchByTitle(_ context.Context, _, _ string) ([]metadata.Candidate, string, error) {
+	if p.md == nil {
+		return nil, "", nil
+	}
+	return []metadata.Candidate{{Metadata: *p.md, Confidence: 1.0, Reason: metadata.ReasonOriginal}}, "{}", nil
+}
+
+// fakeEnrichmentRepo is an in-memory enrichmentRepoIface used by the
+// service tests. Tracks per-book outcome rows AND the parent counters so a
+// test can assert end-to-end progress accounting without standing up a
+// real SQLite database.
+type fakeEnrichmentRepo struct {
+	mu      sync.Mutex
+	nextID  int64
+	jobs    map[int64]*models.EnrichmentJob
+	books   map[int64]map[int64]*models.EnrichmentJobBook
+	pending map[int64][]int64
+}
+
+func newFakeEnrichmentRepo() *fakeEnrichmentRepo {
+	return &fakeEnrichmentRepo{
+		jobs:    map[int64]*models.EnrichmentJob{},
+		books:   map[int64]map[int64]*models.EnrichmentJobBook{},
+		pending: map[int64][]int64{},
+	}
+}
+
+func (f *fakeEnrichmentRepo) CreateJob(_ context.Context, job *models.EnrichmentJob, bookIDs []int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextID++
+	job.ID = f.nextID
+	job.Status = models.EnrichmentJobStatusQueued
+	job.TotalBooks = len(bookIDs)
+	if job.CreatedAt.Time.IsZero() {
+		job.CreatedAt = models.Now()
+	}
+	cp := *job
+	f.jobs[job.ID] = &cp
+	f.books[job.ID] = map[int64]*models.EnrichmentJobBook{}
+	f.pending[job.ID] = append([]int64{}, bookIDs...)
+	for _, bid := range bookIDs {
+		f.books[job.ID][bid] = &models.EnrichmentJobBook{
+			JobID:  job.ID,
+			BookID: bid,
+			Status: models.EnrichmentJobBookStatusPending,
+		}
+	}
+	return nil
+}
+
+func (f *fakeEnrichmentRepo) MarkRunning(_ context.Context, jobID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[jobID]
+	if !ok {
+		return db.ErrNotFound
+	}
+	if j.Status != models.EnrichmentJobStatusQueued {
+		return errors.New("not queued")
+	}
+	j.Status = models.EnrichmentJobStatusRunning
+	now := models.Now()
+	j.StartedAt = &now
+	return nil
+}
+
+func (f *fakeEnrichmentRepo) MarkBookProcessed(_ context.Context, jobID, bookID int64, status models.EnrichmentJobBookStatus, errStr string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	books, ok := f.books[jobID]
+	if !ok {
+		return db.ErrNotFound
+	}
+	b, ok := books[bookID]
+	if !ok {
+		return nil
+	}
+	if b.Status != models.EnrichmentJobBookStatusPending {
+		return nil
+	}
+	b.Status = status
+	if errStr != "" {
+		s := errStr
+		b.Error = &s
+	}
+	now := models.Now()
+	b.ProcessedAt = &now
+	j := f.jobs[jobID]
+	j.ProcessedBooks++
+	switch status {
+	case models.EnrichmentJobBookStatusSucceeded:
+		j.SucceededBooks++
+	case models.EnrichmentJobBookStatusFailed:
+		j.FailedBooks++
+	}
+	return nil
+}
+
+func (f *fakeEnrichmentRepo) MarkJobCompleted(_ context.Context, jobID int64, status models.EnrichmentJobStatus, lastErr *string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[jobID]
+	if !ok {
+		return db.ErrNotFound
+	}
+	if !j.Status.IsTerminal() {
+		j.Status = status
+		now := models.Now()
+		j.FinishedAt = &now
+		if lastErr != nil {
+			s := *lastErr
+			j.LastError = &s
+		}
+	}
+	return nil
+}
+
+func (f *fakeEnrichmentRepo) GetActiveJob(_ context.Context) (*models.EnrichmentJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, j := range f.jobs {
+		if j.Status == models.EnrichmentJobStatusQueued || j.Status == models.EnrichmentJobStatusRunning {
+			cp := *j
+			cp.ComputeProgress()
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (f *fakeEnrichmentRepo) GetJob(_ context.Context, jobID int64) (*models.EnrichmentJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[jobID]
+	if !ok {
+		return nil, db.ErrNotFound
+	}
+	cp := *j
+	cp.ComputeProgress()
+	return &cp, nil
+}
+
+func (f *fakeEnrichmentRepo) ListJobs(_ context.Context, limit, offset int) ([]models.EnrichmentJob, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	all := make([]models.EnrichmentJob, 0, len(f.jobs))
+	for _, j := range f.jobs {
+		cp := *j
+		cp.ComputeProgress()
+		all = append(all, cp)
+	}
+	total := len(all)
+	if offset >= total {
+		return []models.EnrichmentJob{}, total, nil
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return all[offset:end], total, nil
+}
+
+func (f *fakeEnrichmentRepo) ListJobBooks(_ context.Context, jobID int64, limit, offset int) ([]models.EnrichmentJobBook, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	books := f.books[jobID]
+	out := make([]models.EnrichmentJobBook, 0, len(books))
+	for _, b := range books {
+		out = append(out, *b)
+	}
+	if offset >= len(out) {
+		return []models.EnrichmentJobBook{}, len(out), nil
+	}
+	end := offset + limit
+	if end > len(out) {
+		end = len(out)
+	}
+	return out[offset:end], len(out), nil
+}
+
+func (f *fakeEnrichmentRepo) ListPendingBookIDs(_ context.Context, jobID int64) ([]int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	books := f.books[jobID]
+	out := make([]int64, 0, len(books))
+	for _, b := range books {
+		if b.Status == models.EnrichmentJobBookStatusPending {
+			out = append(out, b.BookID)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeEnrichmentRepo) CancelJob(_ context.Context, jobID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[jobID]
+	if !ok {
+		return db.ErrNotFound
+	}
+	if j.Status.IsTerminal() {
+		return errors.New("already terminal")
+	}
+	j.Status = models.EnrichmentJobStatusCancelled
+	now := models.Now()
+	j.FinishedAt = &now
+	return nil
+}
+
+func (f *fakeEnrichmentRepo) MarkRemainingSkipped(_ context.Context, jobID int64) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	books, ok := f.books[jobID]
+	if !ok {
+		return 0, db.ErrNotFound
+	}
+	n := 0
+	now := models.Now()
+	for _, b := range books {
+		if b.Status != models.EnrichmentJobBookStatusPending {
+			continue
+		}
+		b.Status = models.EnrichmentJobBookStatusSkipped
+		stamp := now
+		b.ProcessedAt = &stamp
+		n++
+	}
+	if n > 0 {
+		j := f.jobs[jobID]
+		j.ProcessedBooks += n
+	}
+	return n, nil
+}
+
+func (f *fakeEnrichmentRepo) RepairOrphans(_ context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, j := range f.jobs {
+		if j.Status == models.EnrichmentJobStatusRunning {
+			j.Status = models.EnrichmentJobStatusFailed
+			now := models.Now()
+			j.FinishedAt = &now
+			s := "interrupted by process restart"
+			j.LastError = &s
+			// Mirror the real repo: mark child pending rows as
+			// skipped so the audit view stays consistent with the
+			// orphaned parent.
+			for _, b := range f.books[j.ID] {
+				if b.Status == models.EnrichmentJobBookStatusPending {
+					b.Status = models.EnrichmentJobBookStatusSkipped
+					stamp := now
+					b.ProcessedAt = &stamp
+				}
+			}
+			n++
+		}
+	}
+	return n, nil
+}
+
+// fakeBookFilterRepo serves up a static set of book ids and rejects unknown ones.
+type fakeBookFilterRepo struct {
+	ids   []int64
+	known map[int64]bool
+}
+
+func (f *fakeBookFilterRepo) ResolveEnrichmentFilter(_ context.Context, _ models.EnrichmentFilter) ([]int64, error) {
+	out := append([]int64{}, f.ids...)
+	return out, nil
+}
+
+func (f *fakeBookFilterRepo) GetByID(_ context.Context, id int64) (*models.Book, error) {
+	if f.known[id] {
+		return &models.Book{ID: id}, nil
+	}
+	return nil, db.ErrNotFound
+}
+
+// fakeBookEnricher records each EnrichAndApplyBook call and returns
+// nil/error per the configured per-book function. Goroutine-safe. The
+// method name mirrors the production interface so the contract test
+// (`enrichment_job_single_active_contract_test.go`) and the worker's
+// `processOne` call site reach the same symbol from production and
+// test.
+type fakeBookEnricher struct {
+	mu    sync.Mutex
+	calls []int64
+	fn    func(int64) error
+}
+
+func (f *fakeBookEnricher) EnrichAndApplyBook(_ context.Context, bookID int64) (any, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, bookID)
+	fn := f.fn
+	f.mu.Unlock()
+	if fn != nil {
+		return nil, fn(bookID)
+	}
+	return nil, nil
+}
+
+func (f *fakeBookEnricher) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func newTestEnrichmentService(t *testing.T, books []int64, enricher *fakeBookEnricher) (*EnrichmentJobService, *fakeEnrichmentRepo) {
+	t.Helper()
+	repo := newFakeEnrichmentRepo()
+	known := map[int64]bool{}
+	for _, id := range books {
+		known[id] = true
+	}
+	booksRepo := &fakeBookFilterRepo{ids: books, known: known}
+	svc := newEnrichmentJobServiceInternal(
+		repo, enricher, booksRepo, slog.Default(),
+		EnrichmentJobConfig{
+			WorkerLimit:               2,
+			PollInterval:              50 * time.Millisecond,
+			CancellationCheckInterval: 10 * time.Millisecond,
+		},
+	)
+	return svc, repo
+}
+
+func TestEnrichmentJobService_EnqueueRunsToCompletion(t *testing.T) {
+	t.Parallel()
+	enricher := &fakeBookEnricher{}
+	svc, repo := newTestEnrichmentService(t, []int64{1, 2, 3}, enricher)
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = svc.Stop(stopCtx)
+	})
+
+	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, err := repo.GetJob(context.Background(), id)
+		if err != nil {
+			t.Fatalf("GetJob: %v", err)
+		}
+		if j.Status == models.EnrichmentJobStatusCompleted {
+			if j.SucceededBooks != 3 {
+				t.Errorf("succeeded = %d, want 3", j.SucceededBooks)
+			}
+			if enricher.callCount() != 3 {
+				t.Errorf("enricher calls = %d, want 3", enricher.callCount())
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("job did not complete")
+}
+
+func TestEnrichmentJobService_ConcurrentEnqueueRejected(t *testing.T) {
+	t.Parallel()
+	// Hold the worker by blocking the enricher.
+	block := make(chan struct{})
+	enricher := &fakeBookEnricher{fn: func(int64) error {
+		<-block
+		return nil
+	}}
+	svc, _ := newTestEnrichmentService(t, []int64{10, 20}, enricher)
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		close(block)
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = svc.Stop(stopCtx)
+	})
+
+	if _, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{}); err != nil {
+		t.Fatalf("first Enqueue: %v", err)
+	}
+	// Wait for the worker to pick it up.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if enricher.callCount() > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if enricher.callCount() == 0 {
+		t.Fatalf("worker did not start first job")
+	}
+	_, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	if !errors.Is(err, ErrJobInProgress) {
+		t.Fatalf("expected ErrJobInProgress, got %v", err)
+	}
+}
+
+func TestEnrichmentJobService_PanicRecovered(t *testing.T) {
+	t.Parallel()
+	enricher := &fakeBookEnricher{fn: func(id int64) error {
+		if id == 2 {
+			panic("boom")
+		}
+		return nil
+	}}
+	svc, repo := newTestEnrichmentService(t, []int64{1, 2, 3}, enricher)
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = svc.Stop(stopCtx)
+	})
+
+	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, _ := repo.GetJob(context.Background(), id)
+		if j != nil && j.Status == models.EnrichmentJobStatusCompleted {
+			if j.FailedBooks != 1 || j.SucceededBooks != 2 {
+				t.Errorf("counts succ=%d fail=%d, want 2/1", j.SucceededBooks, j.FailedBooks)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("job did not complete")
+}
+
+func TestEnrichmentJobService_StartRepairsOrphans(t *testing.T) {
+	t.Parallel()
+	repo := newFakeEnrichmentRepo()
+	booksRepo := &fakeBookFilterRepo{ids: []int64{1}, known: map[int64]bool{1: true}}
+	enricher := &fakeBookEnricher{}
+	// Seed an orphan running job.
+	job := &models.EnrichmentJob{}
+	if err := repo.CreateJob(context.Background(), job, []int64{1}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := repo.MarkRunning(context.Background(), job.ID); err != nil {
+		t.Fatalf("seed running: %v", err)
+	}
+	svc := newEnrichmentJobServiceInternal(repo, enricher, booksRepo, slog.Default(),
+		EnrichmentJobConfig{PollInterval: time.Second})
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = svc.Stop(stopCtx)
+	})
+	got, _ := repo.GetJob(context.Background(), job.ID)
+	if got.Status != models.EnrichmentJobStatusFailed {
+		t.Fatalf("expected orphan repaired to failed, got %s", got.Status)
+	}
+}
+
+func TestEnrichmentJobService_CancelObservedBetweenBooks(t *testing.T) {
+	t.Parallel()
+	var ctr atomic.Int32
+	enricher := &fakeBookEnricher{fn: func(int64) error {
+		ctr.Add(1)
+		// Slow each book down so cancellation has a chance to land
+		// between books in the worker loop.
+		time.Sleep(30 * time.Millisecond)
+		return nil
+	}}
+	svc, repo := newTestEnrichmentService(t, []int64{1, 2, 3, 4, 5, 6, 7, 8}, enricher)
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = svc.Stop(stopCtx)
+	})
+
+	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	// Wait until the worker actually starts so the cancel goes through the
+	// in-flight code path rather than queued state.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if ctr.Load() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := svc.Cancel(context.Background(), id); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, _ := repo.GetJob(context.Background(), id)
+		if j != nil && j.Status == models.EnrichmentJobStatusCancelled {
+			if j.ProcessedBooks >= int(8) {
+				t.Errorf("expected fewer than 8 processed, got %d", j.ProcessedBooks)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("job did not reach cancelled state")
+}
+
+// TestEnrichmentJobService_StopMidJobMarksAuditRows pins M4: when Stop
+// is called mid-execution, the per-book audit rows MUST land in a
+// terminal status (skipped/failed/succeeded) — the post-Stop write path
+// uses a Background-derived ctx specifically to avoid the
+// cancelled-ctx-leaks-pending-rows failure mode.
+func TestEnrichmentJobService_StopMidJobMarksAuditRows(t *testing.T) {
+	t.Parallel()
+	// Block forever in the enricher so Stop is observed mid-flight.
+	block := make(chan struct{})
+	enricher := &fakeBookEnricher{fn: func(int64) error {
+		<-block
+		return nil
+	}}
+	svc, repo := newTestEnrichmentService(t, []int64{1, 2, 3, 4, 5, 6, 7, 8}, enricher)
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	// Wait until the worker is actually mid-flight.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if enricher.callCount() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if enricher.callCount() == 0 {
+		close(block)
+		t.Fatalf("worker did not start before Stop")
+	}
+	// Unblock the in-flight goroutines so wg.Wait() in runJob can return.
+	close(block)
+	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := svc.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	// Verify no per-book row is left at 'pending'.
+	books, _, err := repo.ListJobBooks(context.Background(), id, 100, 0)
+	if err != nil {
+		t.Fatalf("ListJobBooks: %v", err)
+	}
+	for _, b := range books {
+		if b.Status == models.EnrichmentJobBookStatusPending {
+			t.Errorf("book %d left at pending after Stop", b.BookID)
+		}
+	}
+}
+
+// TestEnrichmentJobService_FilterValidation runs the negative path tests
+// for the filter validator.
+func TestEnrichmentJobService_FilterValidation(t *testing.T) {
+	t.Parallel()
+	enricher := &fakeBookEnricher{}
+	svc, _ := newTestEnrichmentService(t, []int64{1}, enricher)
+	if _, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{
+		Missing: []string{"bogus"},
+	}); err == nil {
+		t.Fatal("expected validation error for unknown missing field")
+	}
+}
+
+// TestEnrichmentJobService_BulkAutoApply pins the bulk-job auto-apply
+// contract — the Major adversarial-review fix. After a successful
+// bulk job run, the books rows MUST reflect the merged metadata
+// (cover, description, etc.). Before the fix, EnrichBook stored
+// per-source rows but never updated the books row, so a "successful"
+// bulk job left the user's library visually unchanged.
+//
+// Wires a real EnrichmentService (with a stub provider) through a
+// real EnrichmentJobService against a real SQLite + migrations, then
+// asserts the bulk run mutates the seeded book.
+func TestEnrichmentJobService_BulkAutoApply(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDB(t)
+	bookRepo := db.NewBookRepository(database)
+	metaRepo := db.NewMetadataRepository(database)
+	authorRepo := db.NewAuthorRepository(database)
+
+	id, err := bookRepo.Create(context.Background(), &models.Book{
+		Title:  "Original Title",
+		Source: "manual",
+	})
+	if err != nil {
+		t.Fatalf("seed book: %v", err)
+	}
+
+	provider := stubMetadataProvider{
+		name: "openlibrary",
+		md: &metadata.BookMetadata{
+			Title:       "Original Title",
+			Description: "A blurb from the provider.",
+			PageCount:   320,
+			CoverURL:    "https://covers.example/12345.jpg",
+		},
+	}
+	enricher := metadata.NewEnricher(provider)
+	enrichSvc := NewEnrichmentService(enricher, metaRepo, bookRepo, authorRepo)
+
+	repo := newFakeEnrichmentRepo()
+	booksFilterRepo := &fakeBookFilterRepo{ids: []int64{id}, known: map[int64]bool{id: true}}
+	jobSvc := newEnrichmentJobServiceInternal(
+		repo,
+		&enrichmentBookEnricherAdapter{svc: enrichSvc},
+		booksFilterRepo,
+		slog.Default(),
+		EnrichmentJobConfig{
+			WorkerLimit:               1,
+			PollInterval:              50 * time.Millisecond,
+			CancellationCheckInterval: 10 * time.Millisecond,
+		},
+	)
+	if err := jobSvc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = jobSvc.Stop(stopCtx)
+	})
+
+	jobID, err := jobSvc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		j, _ := repo.GetJob(context.Background(), jobID)
+		if j != nil && j.Status == models.EnrichmentJobStatusCompleted {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	j, _ := repo.GetJob(context.Background(), jobID)
+	if j == nil || j.Status != models.EnrichmentJobStatusCompleted {
+		t.Fatalf("job did not complete; got %+v", j)
+	}
+	if j.SucceededBooks != 1 {
+		t.Fatalf("succeeded = %d, want 1", j.SucceededBooks)
+	}
+
+	// The whole point: the book row must reflect the merged result.
+	got, err := bookRepo.GetByID(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetByID after bulk apply: %v", err)
+	}
+	if got.Description != "A blurb from the provider." {
+		t.Errorf("Description = %q, want filled from provider", got.Description)
+	}
+	if got.PageCount != 320 {
+		t.Errorf("PageCount = %d, want 320", got.PageCount)
+	}
+	if got.CoverImageURL != "https://covers.example/12345.jpg" {
+		t.Errorf("CoverImageURL = %q, want URL routed off path column", got.CoverImageURL)
+	}
+	if got.CoverImagePath != "" {
+		t.Errorf("CoverImagePath = %q, want empty (URL must not live on path column)", got.CoverImagePath)
+	}
+}
+
+func TestEnrichmentJobService_ResolvesAtEnqueueTime(t *testing.T) {
+	t.Parallel()
+	enricher := &fakeBookEnricher{}
+	svc, _ := newTestEnrichmentService(t, []int64{1, 2}, enricher)
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = svc.Stop(stopCtx)
+	})
+	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	// Jam books the filter would have produced AFTER enqueue. Should NOT
+	// be picked up — total stays at 2.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, _ := svc.GetJob(context.Background(), id)
+		if j != nil && j.Status == models.EnrichmentJobStatusCompleted {
+			if j.TotalBooks != 2 {
+				t.Errorf("total = %d, want 2", j.TotalBooks)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("job did not complete")
+}

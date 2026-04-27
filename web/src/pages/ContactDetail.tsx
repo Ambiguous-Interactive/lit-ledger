@@ -1,20 +1,21 @@
-import { useState } from 'react'
-import { useParams, Link } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Mail, Phone, MapPin, Pencil } from 'lucide-react'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
+import { useState } from "react";
+import { useParams, Link } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Mail, Phone, MapPin, Pencil } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
   CardHeader,
   CardTitle,
   CardDescription,
-} from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Separator } from '@/components/ui/separator'
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Separator } from "@/components/ui/separator";
+import DataErrorState from "@/components/DataErrorState";
 import {
   Table,
   TableHeader,
@@ -22,7 +23,7 @@ import {
   TableRow,
   TableHead,
   TableCell,
-} from '@/components/ui/table'
+} from "@/components/ui/table";
 import {
   Dialog,
   DialogContent,
@@ -30,15 +31,15 @@ import {
   DialogTitle,
   DialogDescription,
   DialogFooter,
-} from '@/components/ui/dialog'
+} from "@/components/ui/dialog";
 import {
   getContact,
   getContactLoans,
   updateContact,
   returnLoan,
-} from '@/lib/api'
-import { formatDate, loanTypeBadgeVariant, isLoanActive } from '@/lib/format'
-import type { CreateContactRequest } from '@/lib/types'
+} from "@/lib/api";
+import { formatDate, loanTypeBadgeVariant, isLoanActive } from "@/lib/format";
+import type { CreateContactRequest } from "@/lib/types";
 
 function ContactDetailSkeleton() {
   return (
@@ -67,118 +68,134 @@ function ContactDetailSkeleton() {
         </CardContent>
       </Card>
     </div>
-  )
+  );
 }
 
 function ContactDetail() {
-  const { id } = useParams<{ id: string }>()
-  const contactId = Number(id)
-  const queryClient = useQueryClient()
-  const [editDialogOpen, setEditDialogOpen] = useState(false)
-  const [returningLoanId, setReturningLoanId] = useState<number | null>(null)
+  const { id } = useParams<{ id: string }>();
+  const contactId = Number(id);
+  const queryClient = useQueryClient();
+  const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [returningLoanId, setReturningLoanId] = useState<number | null>(null);
   const [editForm, setEditForm] = useState<CreateContactRequest>({
-    name: '',
-    email: '',
-    phone: '',
-    address: '',
-    notes: '',
-  })
+    name: "",
+    email: "",
+    phone: "",
+    address: "",
+    notes: "",
+  });
 
   const contactQuery = useQuery({
-    queryKey: ['contacts', contactId],
+    queryKey: ["contacts", contactId],
     queryFn: () => getContact(contactId),
     enabled: !isNaN(contactId),
-  })
+  });
 
   const loansQuery = useQuery({
-    queryKey: ['contacts', contactId, 'loans'],
+    queryKey: ["contacts", contactId, "loans"],
     queryFn: () => getContactLoans(contactId),
     enabled: !isNaN(contactId),
-  })
+  });
 
   const updateMutation = useMutation({
     mutationFn: (data: CreateContactRequest) => updateContact(contactId, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['contacts', contactId] })
-      setEditDialogOpen(false)
+      queryClient.invalidateQueries({ queryKey: ["contacts", contactId] });
+      setEditDialogOpen(false);
     },
-  })
+  });
 
   const returnMutation = useMutation({
     mutationFn: (loanId: number) => returnLoan(loanId),
     onMutate: (loanId) => {
-      setReturningLoanId(loanId)
+      setReturningLoanId(loanId);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['contacts', contactId, 'loans'] })
-      queryClient.invalidateQueries({ queryKey: ['contacts'] })
-      queryClient.invalidateQueries({ queryKey: ['loans'] })
+      queryClient.invalidateQueries({
+        queryKey: ["contacts", contactId, "loans"],
+      });
+      queryClient.invalidateQueries({ queryKey: ["contacts"] });
+      queryClient.invalidateQueries({ queryKey: ["loans"] });
     },
     onSettled: () => {
-      setReturningLoanId(null)
+      setReturningLoanId(null);
     },
-  })
+  });
 
   const openEditDialog = () => {
-    const contact = contactQuery.data?.data
+    const contact = contactQuery.data?.data;
     if (contact) {
       setEditForm({
         name: contact.name,
-        email: contact.email ?? '',
-        phone: contact.phone ?? '',
-        address: contact.address ?? '',
-        notes: contact.notes ?? '',
-      })
+        email: contact.email ?? "",
+        phone: contact.phone ?? "",
+        address: contact.address ?? "",
+        notes: contact.notes ?? "",
+      });
     }
-    setEditDialogOpen(true)
-  }
+    setEditDialogOpen(true);
+  };
 
   const handleEditSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    updateMutation.mutate(editForm)
-  }
+    e.preventDefault();
+    updateMutation.mutate(editForm);
+  };
 
   if (contactQuery.isLoading) {
-    return <ContactDetailSkeleton />
+    return <ContactDetailSkeleton />;
   }
 
   if (contactQuery.isError) {
     return (
       <div className="space-y-4">
-        <Link to="/contacts" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+        <Link
+          to="/contacts"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
+        >
           <ArrowLeft className="h-4 w-4" />
           Back to Contacts
         </Link>
-        <p className="text-sm text-destructive">Failed to load contact details.</p>
+        <DataErrorState
+          message="Couldn't load contact details."
+          onRetry={() => contactQuery.refetch()}
+        />
       </div>
-    )
+    );
   }
 
-  const contact = contactQuery.data?.data
+  const contact = contactQuery.data?.data;
   if (!contact) {
     return (
       <div className="space-y-4">
-        <Link to="/contacts" className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+        <Link
+          to="/contacts"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
+        >
           <ArrowLeft className="h-4 w-4" />
           Back to Contacts
         </Link>
         <p className="text-sm text-muted-foreground">Contact not found.</p>
       </div>
-    )
+    );
   }
 
-  const loans = loansQuery.data?.data ?? []
+  const loans = loansQuery.data?.data ?? [];
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
-          <Link to="/contacts" className={buttonVariants({ variant: 'ghost', size: 'icon' })}>
+          <Link
+            to="/contacts"
+            className={buttonVariants({ variant: "ghost", size: "icon" })}
+          >
             <ArrowLeft className="h-4 w-4" />
           </Link>
           <div>
-            <h1 className="text-3xl font-bold text-foreground">{contact.name}</h1>
+            <h1 className="text-3xl font-bold text-foreground">
+              {contact.name}
+            </h1>
             <div className="mt-1 flex flex-wrap items-center gap-2">
               {contact.email && (
                 <span className="flex items-center gap-1 text-sm text-muted-foreground">
@@ -257,7 +274,10 @@ function ContactDetail() {
                   id="edit-address"
                   value={editForm.address}
                   onChange={(e) =>
-                    setEditForm((prev) => ({ ...prev, address: e.target.value }))
+                    setEditForm((prev) => ({
+                      ...prev,
+                      address: e.target.value,
+                    }))
                   }
                 />
               </div>
@@ -280,7 +300,7 @@ function ContactDetail() {
               )}
               <DialogFooter>
                 <Button type="submit" disabled={updateMutation.isPending}>
-                  {updateMutation.isPending ? 'Saving...' : 'Save Changes'}
+                  {updateMutation.isPending ? "Saving..." : "Save Changes"}
                 </Button>
               </DialogFooter>
             </form>
@@ -301,7 +321,9 @@ function ContactDetail() {
             </div>
             {contact.email && (
               <div>
-                <p className="text-sm font-medium text-muted-foreground">Email</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Email
+                </p>
                 <p className="flex items-center gap-1.5 text-sm">
                   <Mail className="h-3.5 w-3.5 text-muted-foreground" />
                   {contact.email}
@@ -310,7 +332,9 @@ function ContactDetail() {
             )}
             {contact.phone && (
               <div>
-                <p className="text-sm font-medium text-muted-foreground">Phone</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Phone
+                </p>
                 <p className="flex items-center gap-1.5 text-sm">
                   <Phone className="h-3.5 w-3.5 text-muted-foreground" />
                   {contact.phone}
@@ -319,7 +343,9 @@ function ContactDetail() {
             )}
             {contact.address && (
               <div>
-                <p className="text-sm font-medium text-muted-foreground">Address</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Address
+                </p>
                 <p className="flex items-center gap-1.5 text-sm">
                   <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
                   {contact.address}
@@ -331,8 +357,12 @@ function ContactDetail() {
             <>
               <Separator />
               <div>
-                <p className="text-sm font-medium text-muted-foreground">Notes</p>
-                <p className="mt-1 whitespace-pre-wrap text-sm">{contact.notes}</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  Notes
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-sm">
+                  {contact.notes}
+                </p>
               </div>
             </>
           )}
@@ -342,10 +372,18 @@ function ContactDetail() {
       {/* Loans Section */}
       <Card>
         <CardHeader>
-          <CardTitle>Loans</CardTitle>
-          <CardDescription>
-            Loan history for this contact.
-          </CardDescription>
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <CardTitle>Loans</CardTitle>
+              <CardDescription>Loan history for this contact.</CardDescription>
+            </div>
+            <Link
+              to="/loans"
+              className={buttonVariants({ variant: "link", size: "sm" })}
+            >
+              View all loans
+            </Link>
+          </div>
         </CardHeader>
         <CardContent>
           {loansQuery.isLoading ? (
@@ -355,7 +393,11 @@ function ContactDetail() {
               ))}
             </div>
           ) : loansQuery.isError ? (
-            <p className="text-sm text-destructive">Failed to load loans.</p>
+            <DataErrorState
+              message="Couldn't load loans."
+              onRetry={() => loansQuery.refetch()}
+              compact
+            />
           ) : loans.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">
               No loans for this contact.
@@ -374,20 +416,22 @@ function ContactDetail() {
               </TableHeader>
               <TableBody>
                 {loans.map((loan) => {
-                  const active = isLoanActive(loan)
-                  const isReturning = returningLoanId === loan.id
+                  const active = isLoanActive(loan);
+                  const isReturning = returningLoanId === loan.id;
 
                   return (
                     <TableRow key={loan.id}>
                       <TableCell>
-                        <Badge variant={loanTypeBadgeVariant(loan.type)}>{loan.type}</Badge>
+                        <Badge variant={loanTypeBadgeVariant(loan.type)}>
+                          {loan.type}
+                        </Badge>
                       </TableCell>
                       <TableCell>{loan.bookInstanceId}</TableCell>
                       <TableCell>{formatDate(loan.dateOut)}</TableCell>
                       <TableCell>
                         {loan.expectedReturnDate
                           ? formatDate(loan.expectedReturnDate)
-                          : '--'}
+                          : "--"}
                       </TableCell>
                       <TableCell>
                         {active ? (
@@ -406,12 +450,12 @@ function ContactDetail() {
                             disabled={isReturning}
                             onClick={() => returnMutation.mutate(loan.id)}
                           >
-                            {isReturning ? 'Returning...' : 'Return'}
+                            {isReturning ? "Returning..." : "Return"}
                           </Button>
                         )}
                       </TableCell>
                     </TableRow>
-                  )
+                  );
                 })}
               </TableBody>
             </Table>
@@ -424,7 +468,7 @@ function ContactDetail() {
         </CardContent>
       </Card>
     </div>
-  )
+  );
 }
 
-export default ContactDetail
+export default ContactDetail;

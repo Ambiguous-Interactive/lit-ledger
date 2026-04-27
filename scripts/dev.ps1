@@ -39,13 +39,13 @@ function Get-PositiveIntFromEnv(
 }
 
 function Resolve-HealthTimeout {
-    $mode = [Environment]::GetEnvironmentVariable('ALEX_DEV_STARTUP_MODE')
+    $mode = [Environment]::GetEnvironmentVariable('LIT_LEDGER_DEV_STARTUP_MODE')
     if ([string]::IsNullOrWhiteSpace($mode)) {
         $mode = $script:DefaultStartupMode
     }
 
-    $cold = Get-PositiveIntFromEnv -Name 'ALEX_DEV_HEALTH_TIMEOUT_COLD_SEC' -DefaultValue $script:DefaultHealthTimeoutColdSec
-    $warm = Get-PositiveIntFromEnv -Name 'ALEX_DEV_HEALTH_TIMEOUT_WARM_SEC' -DefaultValue $script:DefaultHealthTimeoutWarmSec
+    $cold = Get-PositiveIntFromEnv -Name 'LIT_LEDGER_DEV_HEALTH_TIMEOUT_COLD_SEC' -DefaultValue $script:DefaultHealthTimeoutColdSec
+    $warm = Get-PositiveIntFromEnv -Name 'LIT_LEDGER_DEV_HEALTH_TIMEOUT_WARM_SEC' -DefaultValue $script:DefaultHealthTimeoutWarmSec
 
     switch ($mode.ToLowerInvariant()) {
         'cold' {
@@ -57,7 +57,7 @@ function Resolve-HealthTimeout {
             return $warm
         }
         default {
-            throw "ALEX_DEV_STARTUP_MODE must be 'cold' or 'warm' (received: '$mode')"
+            throw "LIT_LEDGER_DEV_STARTUP_MODE must be 'cold' or 'warm' (received: '$mode')"
         }
     }
 }
@@ -95,7 +95,7 @@ function Ensure-FdLimit {
         return
     }
 
-    $target = Get-PositiveIntFromEnv -Name 'ALEX_DEV_FD_SOFT_TARGET' -DefaultValue $script:DefaultFdSoftTarget
+    $target = Get-PositiveIntFromEnv -Name 'LIT_LEDGER_DEV_FD_SOFT_TARGET' -DefaultValue $script:DefaultFdSoftTarget
 
     $bashCmd = Get-Command bash -ErrorAction SilentlyContinue
     if ($null -eq $bashCmd) {
@@ -419,7 +419,7 @@ function Start-Backend([int]$Port) {
 }
 
 function Start-Frontend([int]$ApiPort, [int]$VitePort) {
-    $env:ALEX_API_PORT = $ApiPort
+    $env:LIT_LEDGER_API_PORT = $ApiPort
     Start-ManagedProcess -FilePath 'npm' `
         -ArgumentList @('run', 'dev', '--', '--port', "$VitePort", '--strictPort', 'false') `
         -WorkingDirectory (Join-Path $PSScriptRoot '..' 'web')

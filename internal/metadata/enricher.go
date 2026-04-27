@@ -9,12 +9,14 @@ import (
 	"sync"
 )
 
-// providerResult holds the outcome of a single provider query.
+// providerResult holds the outcome of a single provider query. ISBN
+// lookups synthesize a one-element candidate slice with confidence 1.0
+// (ISBN is exact); title lookups carry the provider's ranked top-K.
 type providerResult struct {
-	source   string
-	metadata *BookMetadata
-	rawData  string
-	err      error
+	source     string
+	candidates []Candidate
+	rawData    string
+	err        error
 }
 
 // Enricher orchestrates metadata fetching from multiple providers in parallel.
@@ -50,7 +52,6 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 	for _, prov := range e.providers {
 		wg.Add(1)
 		go func(p Provider) {
-			// Keep a fallback source name in case p.Name() itself panics.
 			providerName := "unknown-provider"
 			defer wg.Done()
 			defer func() {
@@ -65,35 +66,16 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 			}()
 
 			providerName = p.Name()
-			var (
-				md      *BookMetadata
-				rawData string
-				err     error
-			)
-			if isbn != "" {
-				md, rawData, err = p.SearchByISBN(ctx, isbn)
-			} else if title != "" {
-				md, rawData, err = p.SearchByTitle(ctx, title, author)
-			} else {
-				return
-			}
-			results <- providerResult{
-				source:   providerName,
-				metadata: md,
-				rawData:  rawData,
-				err:      err,
-			}
+			results <- runProvider(ctx, p, providerName, isbn, title, author)
 		}(prov)
 	}
 
-	// Close channel once all providers finish
 	go func() {
 		wg.Wait()
 		close(results)
 	}()
 
 	var sourceResults []SourceResult
-	// orderedMetadata preserves provider priority order for merging
 	orderedMetadata := make([]*BookMetadata, len(e.providers))
 	providerIndex := make(map[string]int, len(e.providers))
 	for i, p := range e.providers {
@@ -108,10 +90,12 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 		if r.err != nil {
 			sr.Error = r.err.Error()
 		}
-		if r.metadata != nil {
-			sr.Metadata = r.metadata
+		if len(r.candidates) > 0 {
+			sr.Candidates = r.candidates
+			top := r.candidates[0].Metadata
+			sr.Metadata = &top
 			if idx, ok := providerIndex[r.source]; ok {
-				orderedMetadata[idx] = r.metadata
+				orderedMetadata[idx] = &top
 			}
 		}
 		sourceResults = append(sourceResults, sr)
@@ -123,6 +107,30 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 		Merged:  merged,
 		Sources: sourceResults,
 	}, nil
+}
+
+// runProvider invokes the appropriate Provider method based on whether
+// isbn is set and normalises both shapes onto a Candidate slice. ISBN
+// hits are confidence 1.0 by convention because the lookup is exact.
+func runProvider(ctx context.Context, p Provider, name, isbn, title, author string) providerResult {
+	if isbn != "" {
+		md, raw, err := p.SearchByISBN(ctx, isbn)
+		pr := providerResult{source: name, rawData: raw, err: err}
+		if md != nil {
+			pr.candidates = []Candidate{{Metadata: *md, Confidence: 1.0, Reason: ReasonISBN}}
+		}
+		return pr
+	}
+	if title == "" {
+		return providerResult{source: name}
+	}
+	cands, raw, err := p.SearchByTitle(ctx, title, author)
+	return providerResult{
+		source:     name,
+		candidates: cands,
+		rawData:    raw,
+		err:        err,
+	}
 }
 
 // merge combines metadata from multiple providers. Earlier entries in the slice
@@ -174,7 +182,6 @@ func merge(metadatas []*BookMetadata) BookMetadata {
 		if result.GoogleID == "" {
 			result.GoogleID = md.GoogleID
 		}
-		// Slice fields: take the longest
 		if len(md.Authors) > len(result.Authors) {
 			result.Authors = md.Authors
 		}

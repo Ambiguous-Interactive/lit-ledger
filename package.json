@@ -2,7 +2,7 @@
   "name": "lit-ledger",
   "version": "0.1.0",
   "private": true,
-  "description": "Library Management Software for Alex",
+  "description": "Library Management Software",
   "scripts": {
     "hooks:install": "bash scripts/install-hooks.sh",
     "lint:llm": "make lint-llm-instructions",
@@ -11,6 +11,8 @@
     "lint:skill-sizes": "make lint-skill-sizes",
     "lint:skill-sizes:verbose": "bash scripts/run-pwsh.sh -NoProfile -File scripts/lint-skill-sizes.ps1 -VerboseOutput",
     "generate:skills-index": "make generate-skills-index",
+    "generate:settings-registry": "make generate-settings-registry",
+    "preflight:settings-registry": "make lint-settings-registry-mirror",
     "format:markdown": "prettier --write \"**/*.md\"",
     "format:json": "prettier --write \"**/*.json\"",
     "format:yaml": "prettier --write \"**/*.yaml\" \"**/*.yml\"",
@@ -28,7 +30,7 @@
     "check:guardrails": "npm run check:agent-workflow",
     "preflight:dev-reliability": "make check-dev-reliability-deps",
     "preflight:changelog": "bash scripts/check-changelog.sh --working-tree",
-    "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow && npm run preflight:agent-contracts && npm run preflight:shell-lint",
+    "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow && npm run preflight:agent-contracts && npm run preflight:shell-lint && npm run lint:skill-sizes && npm run preflight:settings-registry",
     "stage:safe": "bash scripts/stage-safe.sh",
     "check:dev-reliability": "make dev-reliability",
     "validate:prepush": "make lint-llm-instructions && make lint-skill-sizes"

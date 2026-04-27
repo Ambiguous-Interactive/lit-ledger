@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { PathInputWithBrowser } from "@/components/filesystem";
 import { Select } from "@/components/ui/select";
+import DataErrorState from "@/components/DataErrorState";
 import {
   Table,
   TableHeader,
@@ -421,7 +422,7 @@ const EVENTS_PER_PAGE = 10;
 function SyncEventsSection() {
   const [page, setPage] = useState(0);
 
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["syncEvents", page],
     queryFn: () =>
       getSyncEvents({ limit: EVENTS_PER_PAGE, offset: page * EVENTS_PER_PAGE }),
@@ -445,11 +446,11 @@ function SyncEventsSection() {
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
             </div>
           ) : isError ? (
-            <div className="flex items-center gap-2 p-6 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>
-                Failed to load sync events: {(error as Error).message}
-              </span>
+            <div className="p-6">
+              <DataErrorState
+                message="Couldn't load sync events."
+                onRetry={() => refetch()}
+              />
             </div>
           ) : events.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted-foreground">
@@ -530,7 +531,7 @@ function SyncEventsSection() {
 // ---- Main Page ----
 
 function EbookSync() {
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["syncConfigs"],
     queryFn: getSyncConfigs,
   });
@@ -556,10 +557,10 @@ function EbookSync() {
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
         ) : isError ? (
-          <div className="flex items-center gap-2 text-sm text-destructive">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>Failed to load configs: {(error as Error).message}</span>
-          </div>
+          <DataErrorState
+            message="Couldn't load configs."
+            onRetry={() => refetch()}
+          />
         ) : configs.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center text-sm text-muted-foreground">

@@ -1,0 +1,731 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+// EnrichmentJobsRepository persists bulk metadata enrichment job state.
+//
+// The repository enforces three invariants beyond the SQL CHECK constraints
+// in migration 023_enrichment_jobs.sql:
+//
+//   - Status transitions are validated server-side. Illegal moves
+//     (e.g. completed → running) return a Go-side error rather than
+//     silently mutating the row. Legal transitions are documented on
+//     legalTransition.
+//   - CreateJob is atomic: the parent row + every per-book child row are
+//     inserted in one transaction so a partial create cannot leave a job
+//     with TotalBooks > len(child rows).
+//   - MarkBookProcessed updates the child row AND the parent counters in
+//     a single transaction so processed/succeeded/failed counts always
+//     match the per-book outcomes.
+//
+// RepairOrphans is the boot-time companion to GetActiveJob: it rewrites
+// any 'running' rows to 'failed' so a process restart cannot leave a
+// permanently-stuck active job. See services.EnrichmentJobService.Start.
+type EnrichmentJobsRepository struct {
+	db *DB
+}
+
+// NewEnrichmentJobsRepository returns a repository backed by the given DB.
+func NewEnrichmentJobsRepository(db *DB) *EnrichmentJobsRepository {
+	return &EnrichmentJobsRepository{db: db}
+}
+
+// legalTransition reports whether moving a job from `from` to `to` is
+// permitted. The state machine:
+//
+//	queued    → running, cancelled, failed
+//	running   → completed, failed, cancelled
+//	completed → (terminal)
+//	failed    → (terminal)
+//	cancelled → (terminal)
+//
+// Same-state transitions are rejected: callers that want to refresh a
+// counter without changing status should use MarkBookProcessed (which
+// does not transition the parent's status).
+func legalTransition(from, to models.EnrichmentJobStatus) bool {
+	if from == to {
+		return false
+	}
+	switch from {
+	case models.EnrichmentJobStatusQueued:
+		return to == models.EnrichmentJobStatusRunning ||
+			to == models.EnrichmentJobStatusCancelled ||
+			to == models.EnrichmentJobStatusFailed
+	case models.EnrichmentJobStatusRunning:
+		return to == models.EnrichmentJobStatusCompleted ||
+			to == models.EnrichmentJobStatusFailed ||
+			to == models.EnrichmentJobStatusCancelled
+	}
+	return false
+}
+
+// CreateJob inserts an enrichment_jobs row and one enrichment_job_books
+// child row per id in bookIDs. The whole operation is atomic: either every
+// row is committed or none are.
+//
+// The job's Status is forced to 'queued' regardless of any caller-supplied
+// value — callers that want a job to start immediately rely on the worker's
+// notification channel, not on inserting a 'running' row directly.
+//
+// TotalBooks is set from len(bookIDs); the four counter columns are zeroed.
+// CreatedAt is stamped to models.Now() if the caller did not provide one.
+//
+// Returns ErrInvalidArgument equivalent (a wrapped error) if bookIDs is
+// empty — an enrichment job over zero books has no semantic meaning and
+// would leave a permanently-zero job in the history.
+func (r *EnrichmentJobsRepository) CreateJob(ctx context.Context, job *models.EnrichmentJob, bookIDs []int64) error {
+	if job == nil {
+		return fmt.Errorf("enrichment repo: create job: nil job")
+	}
+	if len(bookIDs) == 0 {
+		return fmt.Errorf("enrichment repo: create job: bookIDs must not be empty")
+	}
+	for _, id := range bookIDs {
+		if id <= 0 {
+			return fmt.Errorf("enrichment repo: create job: bookIDs must be positive")
+		}
+	}
+
+	job.Status = models.EnrichmentJobStatusQueued
+	job.TotalBooks = len(bookIDs)
+	job.ProcessedBooks = 0
+	job.SucceededBooks = 0
+	job.FailedBooks = 0
+	if job.CreatedAt.Time.IsZero() {
+		job.CreatedAt = models.Now()
+	}
+	job.StartedAt = nil
+	job.FinishedAt = nil
+	job.LastError = nil
+
+	filterJSON, err := json.Marshal(job.Filter)
+	if err != nil {
+		return fmt.Errorf("enrichment repo: marshal filter: %w", err)
+	}
+
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("enrichment repo: begin create-job tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO enrichment_jobs (
+			status, filter_json, total_books,
+			processed_books, succeeded_books, failed_books,
+			created_at
+		) VALUES (?, ?, ?, 0, 0, 0, ?)`,
+		string(job.Status),
+		string(filterJSON),
+		job.TotalBooks,
+		job.CreatedAt,
+	)
+	if err != nil {
+		// idx_enrichment_jobs_one_active (migration 024) is a partial
+		// UNIQUE index that closes the GetActiveJob → CreateJob race
+		// window: two goroutines that both observed "no active job"
+		// race to insert, and the second hits the constraint. Surface
+		// ErrDuplicate so the service layer can map it to
+		// ErrJobInProgress with the existing job's id.
+		if IsUniqueConstraintErr(err) {
+			return ErrDuplicate
+		}
+		return fmt.Errorf("enrichment repo: insert job: %w", err)
+	}
+	jobID, err := res.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("enrichment repo: job LastInsertId: %w", err)
+	}
+	job.ID = jobID
+
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO enrichment_job_books (job_id, book_id, status) VALUES (?, ?, 'pending')`)
+	if err != nil {
+		return fmt.Errorf("enrichment repo: prepare child insert: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, id := range bookIDs {
+		if _, err := stmt.ExecContext(ctx, jobID, id); err != nil {
+			return fmt.Errorf("enrichment repo: insert child row for book %d: %w", id, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("enrichment repo: commit create-job tx: %w", err)
+	}
+	job.ComputeProgress()
+	return nil
+}
+
+// MarkRunning transitions a 'queued' job to 'running' and stamps started_at.
+// Returns ErrNotFound if the row does not exist; returns a transition error
+// when the existing status is not 'queued'.
+func (r *EnrichmentJobsRepository) MarkRunning(ctx context.Context, jobID int64) error {
+	current, err := r.statusOf(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if !legalTransition(current, models.EnrichmentJobStatusRunning) {
+		return fmt.Errorf("enrichment repo: cannot transition job %d from %s to running", jobID, current)
+	}
+	startedAt := models.Now()
+	res, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE enrichment_jobs SET status='running', started_at=? WHERE id=? AND status='queued'`,
+		startedAt, jobID,
+	)
+	if err != nil {
+		return fmt.Errorf("enrichment repo: mark running: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("enrichment repo: mark running rows affected: %w", err)
+	}
+	if affected == 0 {
+		// Race: another caller transitioned the row between our status
+		// check and the UPDATE. Surface as a transition error so the
+		// caller can refetch and decide.
+		return fmt.Errorf("enrichment repo: job %d no longer in queued state", jobID)
+	}
+	return nil
+}
+
+// MarkBookProcessed updates one enrichment_job_books row AND the parent
+// counters in a single transaction. status must be one of 'succeeded',
+// 'failed', or 'skipped'; 'pending' is rejected (a processed book has by
+// definition left the pending state).
+//
+// errStr is recorded verbatim on the child row when status='failed'; it
+// is ignored for the other statuses. Operators see this string in the
+// per-book history view in the UI.
+func (r *EnrichmentJobsRepository) MarkBookProcessed(
+	ctx context.Context,
+	jobID, bookID int64,
+	status models.EnrichmentJobBookStatus,
+	errStr string,
+) error {
+	if !status.Valid() {
+		return fmt.Errorf("enrichment repo: invalid book status %q", status)
+	}
+	if status == models.EnrichmentJobBookStatusPending {
+		return fmt.Errorf("enrichment repo: mark-processed status must not be pending")
+	}
+
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("enrichment repo: begin mark-processed tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := models.Now()
+	var errVal sql.NullString
+	if status == models.EnrichmentJobBookStatusFailed && errStr != "" {
+		errVal = sql.NullString{String: errStr, Valid: true}
+	}
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE enrichment_job_books
+		   SET status=?, error=?, processed_at=?
+		 WHERE job_id=? AND book_id=? AND status='pending'`,
+		string(status), errVal, now, jobID, bookID,
+	)
+	if err != nil {
+		return fmt.Errorf("enrichment repo: update child row: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("enrichment repo: child row rows affected: %w", err)
+	}
+	if affected == 0 {
+		// Either the (job, book) pair does not exist or the row already
+		// left pending state. Treat as a no-op; the worker's at-least-once
+		// processing semantics tolerate this. Short-circuit WITHOUT
+		// committing the empty tx — committing here can fail (e.g. the
+		// connection went away) and the caller already discards the
+		// return, so the failure would silently disappear. The deferred
+		// tx.Rollback handles cleanup.
+		return nil
+	}
+
+	var succInc, failInc int
+	switch status {
+	case models.EnrichmentJobBookStatusSucceeded:
+		succInc = 1
+	case models.EnrichmentJobBookStatusFailed:
+		failInc = 1
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE enrichment_jobs
+		    SET processed_books = processed_books + 1,
+		        succeeded_books = succeeded_books + ?,
+		        failed_books    = failed_books    + ?
+		  WHERE id = ?`,
+		succInc, failInc, jobID,
+	); err != nil {
+		return fmt.Errorf("enrichment repo: update parent counters: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("enrichment repo: commit mark-processed tx: %w", err)
+	}
+	return nil
+}
+
+// MarkJobCompleted moves a running or queued job to a terminal state and
+// stamps finished_at. lastErr is persisted into last_error when non-nil
+// (typical use: 'failed' status with a wrap-up error message).
+//
+// status must be one of 'completed', 'failed', or 'cancelled'. Other
+// statuses return a transition error.
+func (r *EnrichmentJobsRepository) MarkJobCompleted(
+	ctx context.Context,
+	jobID int64,
+	status models.EnrichmentJobStatus,
+	lastErr *string,
+) error {
+	if !status.IsTerminal() {
+		return fmt.Errorf("enrichment repo: status %q is not terminal", status)
+	}
+	current, err := r.statusOf(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if !legalTransition(current, status) {
+		return fmt.Errorf("enrichment repo: cannot transition job %d from %s to %s", jobID, current, status)
+	}
+	finishedAt := models.Now()
+	var errVal sql.NullString
+	if lastErr != nil && *lastErr != "" {
+		errVal = sql.NullString{String: *lastErr, Valid: true}
+	}
+	if _, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE enrichment_jobs
+		    SET status=?, finished_at=?, last_error=?
+		  WHERE id=?`,
+		string(status), finishedAt, errVal, jobID,
+	); err != nil {
+		return fmt.Errorf("enrichment repo: mark job completed: %w", err)
+	}
+	return nil
+}
+
+// CancelJob flips a queued or running job to 'cancelled'. Already-terminal
+// jobs return a transition error; callers that want idempotent cancel
+// semantics can ignore that error.
+func (r *EnrichmentJobsRepository) CancelJob(ctx context.Context, jobID int64) error {
+	current, err := r.statusOf(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if !legalTransition(current, models.EnrichmentJobStatusCancelled) {
+		return fmt.Errorf("enrichment repo: cannot cancel job %d in state %s", jobID, current)
+	}
+	finishedAt := models.Now()
+	if _, err := r.db.Writer().ExecContext(ctx,
+		`UPDATE enrichment_jobs SET status='cancelled', finished_at=? WHERE id=?`,
+		finishedAt, jobID,
+	); err != nil {
+		return fmt.Errorf("enrichment repo: cancel job: %w", err)
+	}
+	return nil
+}
+
+// GetActiveJob returns the single queued OR running job, or (nil, nil) when
+// none exists. The single-active-job invariant is enforced at the service
+// layer — Enqueue rejects when this method returns non-nil.
+//
+// If multiple active rows somehow exist (data corruption / out-of-band
+// writes), the lowest-id row wins; the schema does not forbid the shape
+// because the FK from queued+running back to a SINGLE row would require
+// either a partial unique index or a trigger, both of which add cost
+// without buying more than the application-level guard already provides.
+func (r *EnrichmentJobsRepository) GetActiveJob(ctx context.Context) (*models.EnrichmentJob, error) {
+	row := r.db.Reader().QueryRowContext(ctx,
+		`SELECT `+enrichmentJobColumns+`
+		   FROM enrichment_jobs
+		  WHERE status IN ('queued','running')
+		  ORDER BY id ASC
+		  LIMIT 1`,
+	)
+	job, err := scanEnrichmentJob(row)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return job, nil
+}
+
+// GetJob returns the job with the given id. Returns ErrNotFound when the
+// row does not exist.
+func (r *EnrichmentJobsRepository) GetJob(ctx context.Context, jobID int64) (*models.EnrichmentJob, error) {
+	row := r.db.Reader().QueryRowContext(ctx,
+		`SELECT `+enrichmentJobColumns+` FROM enrichment_jobs WHERE id=?`,
+		jobID,
+	)
+	return scanEnrichmentJob(row)
+}
+
+// ListJobs returns a page of jobs ordered by created_at DESC and the total
+// row count. The total count enables the UI's pagination controls without
+// a separate request.
+func (r *EnrichmentJobsRepository) ListJobs(ctx context.Context, limit, offset int) ([]models.EnrichmentJob, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM enrichment_jobs`,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: count jobs: %w", err)
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT `+enrichmentJobColumns+`
+		   FROM enrichment_jobs
+		  ORDER BY created_at DESC, id DESC
+		  LIMIT ? OFFSET ?`,
+		limit, offset,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: list jobs: %w", err)
+	}
+	defer rows.Close()
+
+	var out []models.EnrichmentJob
+	for rows.Next() {
+		job, err := scanEnrichmentJobRows(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, *job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: iterate job rows: %w", err)
+	}
+	if out == nil {
+		out = []models.EnrichmentJob{}
+	}
+	return out, total, nil
+}
+
+// ListJobBooks returns a page of per-book outcome rows for the given job
+// and the total child count for that job. Ordering is by book_id ASC for
+// stable paginate-and-render behavior in the UI.
+func (r *EnrichmentJobsRepository) ListJobBooks(ctx context.Context, jobID int64, limit, offset int) ([]models.EnrichmentJobBook, int, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM enrichment_job_books WHERE job_id=?`,
+		jobID,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: count job books: %w", err)
+	}
+
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT job_id, book_id, status, error, processed_at
+		   FROM enrichment_job_books
+		  WHERE job_id=?
+		  ORDER BY book_id ASC
+		  LIMIT ? OFFSET ?`,
+		jobID, limit, offset,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: list job books: %w", err)
+	}
+	defer rows.Close()
+
+	var out []models.EnrichmentJobBook
+	for rows.Next() {
+		var b models.EnrichmentJobBook
+		var errVal sql.NullString
+		var processedAt sql.NullInt64
+		if err := rows.Scan(&b.JobID, &b.BookID, &b.Status, &errVal, &processedAt); err != nil {
+			return nil, 0, fmt.Errorf("enrichment repo: scan child row: %w", err)
+		}
+		if errVal.Valid {
+			s := errVal.String
+			b.Error = &s
+		}
+		if processedAt.Valid {
+			ut := models.UnixTime{}
+			if err := ut.Scan(processedAt.Int64); err != nil {
+				return nil, 0, fmt.Errorf("enrichment repo: scan child processed_at: %w", err)
+			}
+			b.ProcessedAt = &ut
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: iterate child rows: %w", err)
+	}
+	if out == nil {
+		out = []models.EnrichmentJobBook{}
+	}
+	return out, total, nil
+}
+
+// ListPendingBookIDs returns every enrichment_job_books.book_id whose
+// status is 'pending' for the given job, in book_id ASC order. Used by
+// the worker to pick up the next batch of books at the start of each
+// run (and after a process restart, where some pending rows may already
+// exist on a 'queued' job).
+func (r *EnrichmentJobsRepository) ListPendingBookIDs(ctx context.Context, jobID int64) ([]int64, error) {
+	rows, err := r.db.Reader().QueryContext(ctx,
+		`SELECT book_id FROM enrichment_job_books
+		  WHERE job_id=? AND status='pending'
+		  ORDER BY book_id ASC`,
+		jobID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("enrichment repo: list pending book ids: %w", err)
+	}
+	defer rows.Close()
+
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("enrichment repo: scan pending book id: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("enrichment repo: iterate pending book ids: %w", err)
+	}
+	return out, nil
+}
+
+// RepairOrphans rewrites every 'running' job to 'failed' with a fixed
+// last_error message AND marks every still-pending child row of any
+// orphaned job as 'skipped' so the per-book audit view never shows
+// permanently-pending rows for a job whose process is gone. Returns the
+// number of parent rows fixed. Called from
+// services.EnrichmentJobService.Start at boot so a process restart cannot
+// leave a permanently-stuck active job.
+//
+// 'queued' jobs are intentionally LEFT ALONE: a queued job can be picked
+// up by the worker on the next start, and rewriting it to 'failed' would
+// surprise operators who submitted a job seconds before a restart. The
+// worker will mark it running normally.
+//
+// Both UPDATEs run in a single transaction so the parent and child
+// rows transition atomically — a partial repair would leave the audit
+// view inconsistent with the parent state.
+func (r *EnrichmentJobsRepository) RepairOrphans(ctx context.Context) (int, error) {
+	finishedAt := models.Now()
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("enrichment repo: begin repair tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE enrichment_jobs
+		    SET status='failed',
+		        finished_at=?,
+		        last_error='interrupted by process restart'
+		  WHERE status='running'`,
+		finishedAt,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("enrichment repo: repair orphans: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("enrichment repo: repair orphans rows affected: %w", err)
+	}
+	// Mark child rows of every now-failed job as skipped. We scope the
+	// child UPDATE to jobs that are currently 'failed' AND whose
+	// finished_at matches the sweep timestamp so we only touch the
+	// rows this sweep just transitioned (idempotent across boots: a
+	// previously-repaired job whose finished_at differs is left alone).
+	if affected > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE enrichment_job_books
+			    SET status='skipped', processed_at=?
+			  WHERE status='pending'
+			    AND job_id IN (
+			        SELECT id FROM enrichment_jobs
+			         WHERE status='failed' AND finished_at=?
+			    )`,
+			finishedAt, finishedAt,
+		); err != nil {
+			return 0, fmt.Errorf("enrichment repo: repair orphan child rows: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("enrichment repo: commit repair tx: %w", err)
+	}
+	return int(affected), nil
+}
+
+// MarkRemainingSkipped marks every still-pending child row of jobID as
+// 'skipped' in a single bulk UPDATE and increments the parent's
+// processed_books counter accordingly. Returns the number of child rows
+// transitioned. Called by the service worker after wg.Wait() returns
+// when cancellation was observed: at that point no per-book goroutine
+// is still racing the per-row state, so the bulk write is unambiguous.
+//
+// Atomic: parent counter and child rows transition in one transaction.
+// Idempotent: re-running on a job with no pending rows returns 0 with
+// no side effects.
+func (r *EnrichmentJobsRepository) MarkRemainingSkipped(ctx context.Context, jobID int64) (int, error) {
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("enrichment repo: begin mark-skipped tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := models.Now()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE enrichment_job_books
+		    SET status='skipped', processed_at=?
+		  WHERE job_id=? AND status='pending'`,
+		now, jobID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("enrichment repo: mark remaining skipped: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("enrichment repo: mark-skipped rows affected: %w", err)
+	}
+	if affected == 0 {
+		// Empty no-op: short-circuit without committing the empty tx
+		// so the deferred Rollback handles cleanup. Mirrors the
+		// MarkBookProcessed no-op path.
+		return 0, nil
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE enrichment_jobs
+		    SET processed_books = processed_books + ?
+		  WHERE id = ?`,
+		affected, jobID,
+	); err != nil {
+		return 0, fmt.Errorf("enrichment repo: mark-skipped parent counter: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("enrichment repo: commit mark-skipped tx: %w", err)
+	}
+	return int(affected), nil
+}
+
+// statusOf returns the row's current status. Returns ErrNotFound when the
+// row does not exist.
+func (r *EnrichmentJobsRepository) statusOf(ctx context.Context, jobID int64) (models.EnrichmentJobStatus, error) {
+	var s string
+	err := r.db.Reader().QueryRowContext(ctx,
+		`SELECT status FROM enrichment_jobs WHERE id=?`, jobID,
+	).Scan(&s)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("enrichment repo: lookup status: %w", err)
+	}
+	return models.EnrichmentJobStatus(s), nil
+}
+
+// enrichmentJobColumns is the canonical SELECT projection used by every
+// path that materializes a *models.EnrichmentJob. Adding a column is a
+// three-touchpoint change: this constant, scanEnrichmentJob, and the
+// Create/MarkBook/MarkJob INSERT/UPDATE statements above.
+const enrichmentJobColumns = `id, status, filter_json,
+		total_books, processed_books, succeeded_books, failed_books,
+		created_at, started_at, finished_at, last_error`
+
+// scanRow is the minimal interface satisfied by both *sql.Row and *sql.Rows
+// for shared scan helpers.
+type enrichmentScannable interface {
+	Scan(dest ...any) error
+}
+
+// scanEnrichmentJob materializes a single job row from a *sql.Row. Returns
+// ErrNotFound when the row does not exist.
+func scanEnrichmentJob(row enrichmentScannable) (*models.EnrichmentJob, error) {
+	job, err := scanEnrichmentJobRows(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return job, nil
+}
+
+// scanEnrichmentJobRows is the shared scan helper for *sql.Row and *sql.Rows.
+// Caller is responsible for translating sql.ErrNoRows into ErrNotFound when
+// the source is a *sql.Row.
+func scanEnrichmentJobRows(scanner enrichmentScannable) (*models.EnrichmentJob, error) {
+	var (
+		job        models.EnrichmentJob
+		statusStr  string
+		filterJSON string
+		startedAt  sql.NullInt64
+		finishedAt sql.NullInt64
+		lastErrStr sql.NullString
+	)
+	if err := scanner.Scan(
+		&job.ID,
+		&statusStr,
+		&filterJSON,
+		&job.TotalBooks,
+		&job.ProcessedBooks,
+		&job.SucceededBooks,
+		&job.FailedBooks,
+		&job.CreatedAt,
+		&startedAt,
+		&finishedAt,
+		&lastErrStr,
+	); err != nil {
+		return nil, fmt.Errorf("enrichment repo: scan job row: %w", err)
+	}
+	job.Status = models.EnrichmentJobStatus(statusStr)
+	if startedAt.Valid {
+		ut := models.UnixTime{}
+		if err := ut.Scan(startedAt.Int64); err != nil {
+			return nil, fmt.Errorf("enrichment repo: scan started_at: %w", err)
+		}
+		job.StartedAt = &ut
+	}
+	if finishedAt.Valid {
+		ut := models.UnixTime{}
+		if err := ut.Scan(finishedAt.Int64); err != nil {
+			return nil, fmt.Errorf("enrichment repo: scan finished_at: %w", err)
+		}
+		job.FinishedAt = &ut
+	}
+	if lastErrStr.Valid {
+		s := lastErrStr.String
+		job.LastError = &s
+	}
+	if strings.TrimSpace(filterJSON) != "" {
+		if err := json.Unmarshal([]byte(filterJSON), &job.Filter); err != nil {
+			return nil, fmt.Errorf("enrichment repo: unmarshal filter: %w", err)
+		}
+	}
+	job.ComputeProgress()
+	return &job, nil
+}

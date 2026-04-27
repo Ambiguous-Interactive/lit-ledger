@@ -1,12 +1,20 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { UserPlus, Mail, Phone, Search } from 'lucide-react'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
-import { Skeleton } from '@/components/ui/skeleton'
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { UserPlus, Users, Mail, Phone, Search } from "lucide-react";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Skeleton } from "@/components/ui/skeleton";
+import DataErrorState from "@/components/DataErrorState";
+import EmptyState from "@/components/EmptyState";
 import {
   Dialog,
   DialogTrigger,
@@ -15,19 +23,19 @@ import {
   DialogTitle,
   DialogDescription,
   DialogFooter,
-} from '@/components/ui/dialog'
-import { getContacts, createContact } from '@/lib/api'
-import type { CreateContactRequest } from '@/lib/types'
+} from "@/components/ui/dialog";
+import { getContacts, createContact } from "@/lib/api";
+import type { CreateContactRequest } from "@/lib/types";
 
-const PAGE_LIMIT = 20
+const PAGE_LIMIT = 20;
 
 const emptyForm: CreateContactRequest = {
-  name: '',
-  email: '',
-  phone: '',
-  address: '',
-  notes: '',
-}
+  name: "",
+  email: "",
+  phone: "",
+  address: "",
+  notes: "",
+};
 
 function ContactCardSkeleton() {
   return (
@@ -44,54 +52,66 @@ function ContactCardSkeleton() {
         <Skeleton className="h-9 w-24" />
       </CardFooter>
     </Card>
-  )
+  );
 }
 
 function Contacts() {
-  const queryClient = useQueryClient()
-  const [searchFilter, setSearchFilter] = useState('')
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [page, setPage] = useState(0)
-  const [formData, setFormData] = useState<CreateContactRequest>({ ...emptyForm })
+  const queryClient = useQueryClient();
+  const [searchFilter, setSearchFilter] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [page, setPage] = useState(0);
+  const [formData, setFormData] = useState<CreateContactRequest>({
+    ...emptyForm,
+  });
 
-  const isFiltering = searchFilter.trim().length > 0
-  const offset = page * PAGE_LIMIT
+  const isFiltering = searchFilter.trim().length > 0;
+  const offset = page * PAGE_LIMIT;
 
   const contactsQuery = useQuery({
-    queryKey: ['contacts', { limit: isFiltering ? 100 : PAGE_LIMIT, offset: isFiltering ? 0 : offset }],
-    queryFn: () => getContacts({ limit: isFiltering ? 100 : PAGE_LIMIT, offset: isFiltering ? 0 : offset }),
-  })
+    queryKey: [
+      "contacts",
+      {
+        limit: isFiltering ? 100 : PAGE_LIMIT,
+        offset: isFiltering ? 0 : offset,
+      },
+    ],
+    queryFn: () =>
+      getContacts({
+        limit: isFiltering ? 100 : PAGE_LIMIT,
+        offset: isFiltering ? 0 : offset,
+      }),
+  });
 
   const createMutation = useMutation({
     mutationFn: (data: CreateContactRequest) => createContact(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['contacts'] })
-      setDialogOpen(false)
-      setFormData({ ...emptyForm })
+      queryClient.invalidateQueries({ queryKey: ["contacts"] });
+      setDialogOpen(false);
+      setFormData({ ...emptyForm });
     },
-  })
+  });
 
   const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    createMutation.mutate(formData)
-  }
+    e.preventDefault();
+    createMutation.mutate(formData);
+  };
 
   const handleDialogOpenChange = (open: boolean) => {
-    setDialogOpen(open)
+    setDialogOpen(open);
     if (!open) {
-      setFormData({ ...emptyForm })
-      createMutation.reset()
+      setFormData({ ...emptyForm });
+      createMutation.reset();
     }
-  }
+  };
 
-  const contacts = contactsQuery.data?.data ?? []
-  const total = contactsQuery.data?.meta?.total ?? 0
-  const hasNextPage = offset + PAGE_LIMIT < total
-  const hasPrevPage = page > 0
+  const contacts = contactsQuery.data?.data ?? [];
+  const total = contactsQuery.data?.meta?.total ?? 0;
+  const hasNextPage = offset + PAGE_LIMIT < total;
+  const hasPrevPage = page > 0;
 
   const filteredContacts = contacts.filter((contact) =>
     contact.name.toLowerCase().includes(searchFilter.toLowerCase()),
-  )
+  );
 
   return (
     <div className="space-y-6">
@@ -164,7 +184,10 @@ function Contacts() {
                   placeholder="Street address"
                   value={formData.address}
                   onChange={(e) =>
-                    setFormData((prev) => ({ ...prev, address: e.target.value }))
+                    setFormData((prev) => ({
+                      ...prev,
+                      address: e.target.value,
+                    }))
                   }
                 />
               </div>
@@ -188,7 +211,7 @@ function Contacts() {
               )}
               <DialogFooter>
                 <Button type="submit" disabled={createMutation.isPending}>
-                  {createMutation.isPending ? 'Adding...' : 'Add Contact'}
+                  {createMutation.isPending ? "Adding..." : "Add Contact"}
                 </Button>
               </DialogFooter>
             </form>
@@ -215,22 +238,24 @@ function Contacts() {
           ))}
         </div>
       ) : contactsQuery.isError ? (
-        <p className="text-sm text-destructive">Failed to load contacts.</p>
+        <DataErrorState
+          message="Couldn't load contacts."
+          onRetry={() => contactsQuery.refetch()}
+        />
       ) : contacts.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-16 text-center">
-          <UserPlus className="mb-3 h-10 w-10 text-muted-foreground" />
-          <p className="mb-4 text-sm text-muted-foreground">
-            No contacts yet. Add your first contact to get started!
-          </p>
+        <div className="flex flex-col items-center gap-2">
+          <EmptyState
+            icon={Users}
+            title="No contacts yet"
+            description="Add your first contact to get started."
+          />
           <Button onClick={() => setDialogOpen(true)}>
             <UserPlus className="h-4 w-4" />
             Add Contact
           </Button>
         </div>
       ) : filteredContacts.length === 0 ? (
-        <p className="py-8 text-center text-sm text-muted-foreground">
-          No contacts match your search.
-        </p>
+        <EmptyState icon={Search} title="No contacts match your search" />
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
           {filteredContacts.map((contact) => (
@@ -260,7 +285,7 @@ function Contacts() {
               <CardFooter>
                 <Link
                   to={`/contacts/${contact.id}`}
-                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  className={buttonVariants({ variant: "outline", size: "sm" })}
                 >
                   View Details
                 </Link>
@@ -274,7 +299,8 @@ function Contacts() {
       {!contactsQuery.isLoading && !isFiltering && total > PAGE_LIMIT && (
         <div className="flex items-center justify-between">
           <p className="text-sm text-muted-foreground">
-            Showing {offset + 1}&ndash;{Math.min(offset + PAGE_LIMIT, total)} of {total} contacts
+            Showing {offset + 1}&ndash;{Math.min(offset + PAGE_LIMIT, total)} of{" "}
+            {total} contacts
           </p>
           <div className="flex gap-2">
             <Button
@@ -297,7 +323,7 @@ function Contacts() {
         </div>
       )}
     </div>
-  )
+  );
 }
 
-export default Contacts
+export default Contacts;

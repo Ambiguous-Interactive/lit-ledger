@@ -175,7 +175,7 @@ if [[ ${#SURFACED_IDS[@]} -gt 0 ]]; then
         || violations=$((violations + 1))
     check_surface_marker "web/src/pages/Dashboard.tsx" "useSources" "useSources subscription" \
         || violations=$((violations + 1))
-    check_surface_marker "web/src/pages/Dashboard.tsx" "source-stat-" "Dashboard stat-card testid prefix" \
+    check_surface_marker "web/src/pages/Dashboard.tsx" "stat-card-source-" "Dashboard stat-card testid prefix" \
         || violations=$((violations + 1))
     # Library list/table mode must also carry a SourceBadge somewhere so
     # users filtering by source see a column or inline indicator.

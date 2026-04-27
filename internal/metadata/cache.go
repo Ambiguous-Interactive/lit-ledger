@@ -9,11 +9,30 @@ import (
 	"time"
 )
 
-// cacheEntry stores a cached metadata result with an expiration time.
+// cacheEntryKind discriminates ISBN-result entries from title-search
+// candidate-slice entries. Without it, calling Get on a key that was
+// stored via SetCandidates returned (nil, "", true) — the caller saw
+// a hit but got no metadata, which then masquerades as "this ISBN
+// has no data" downstream. The kind tag closes that hole; cross-type
+// retrieval returns ok=false (P1-5 fix).
+type cacheEntryKind uint8
+
+const (
+	cacheKindMetadata cacheEntryKind = iota + 1
+	cacheKindCandidates
+)
+
+// cacheEntry stores either a cached single-metadata (ISBN result) or a
+// candidate slice (title-search result). Each cache key is keyed on
+// "isbn" or "title" so callers always know which field is populated.
+// The kind field disambiguates at lookup time so a Get against a
+// candidate-shaped entry (or vice versa) returns ok=false.
 type cacheEntry struct {
-	metadata  *BookMetadata
-	rawJSON   string
-	expiresAt time.Time
+	kind       cacheEntryKind
+	metadata   *BookMetadata
+	candidates []Candidate
+	rawJSON    string
+	expiresAt  time.Time
 }
 
 // Cache provides a simple TTL-based in-memory cache for metadata lookups.
@@ -31,8 +50,15 @@ func NewCache(ttl time.Duration) *Cache {
 	}
 }
 
-// Get retrieves cached metadata by key. Returns the metadata, raw JSON, and
-// whether the entry was found and not expired.
+// Get retrieves cached metadata by key. Returns the metadata, raw
+// JSON, and whether the entry was found, not expired, AND of the
+// metadata kind. A cross-type retrieval (Get against a key stored via
+// SetCandidates) returns ok=false so the caller falls through to the
+// upstream provider rather than silently treating an empty metadata
+// as "no result".
+//
+// The returned *BookMetadata is a deep copy of the cached value; the
+// caller may freely mutate it without poisoning the cache (P1-6).
 func (c *Cache) Get(key string) (*BookMetadata, string, bool) {
 	c.mu.RLock()
 	entry, ok := c.entries[key]
@@ -43,17 +69,52 @@ func (c *Cache) Get(key string) (*BookMetadata, string, bool) {
 	if time.Now().After(entry.expiresAt) {
 		c.mu.RUnlock()
 		c.mu.Lock()
-		// Re-check: entry may have been refreshed by another goroutine
 		if e, ok := c.entries[key]; ok && time.Now().After(e.expiresAt) {
 			delete(c.entries, key)
 		}
 		c.mu.Unlock()
 		return nil, "", false
 	}
-	md := entry.metadata
+	if entry.kind != cacheKindMetadata {
+		c.mu.RUnlock()
+		return nil, "", false
+	}
+	md := cloneMetadata(entry.metadata)
 	raw := entry.rawJSON
 	c.mu.RUnlock()
 	return md, raw, true
+}
+
+// GetCandidates retrieves cached candidates by key for title-search
+// results. Returns ok=false on a cross-type retrieval (key stored via
+// Set rather than SetCandidates) — see Get's docstring.
+//
+// The returned slice and its Candidate.Metadata values are deep
+// copies; mutations do not poison the cache (P1-6).
+func (c *Cache) GetCandidates(key string) ([]Candidate, string, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	if !ok {
+		c.mu.RUnlock()
+		return nil, "", false
+	}
+	if time.Now().After(entry.expiresAt) {
+		c.mu.RUnlock()
+		c.mu.Lock()
+		if e, ok := c.entries[key]; ok && time.Now().After(e.expiresAt) {
+			delete(c.entries, key)
+		}
+		c.mu.Unlock()
+		return nil, "", false
+	}
+	if entry.kind != cacheKindCandidates {
+		c.mu.RUnlock()
+		return nil, "", false
+	}
+	cands := cloneCandidates(entry.candidates)
+	raw := entry.rawJSON
+	c.mu.RUnlock()
+	return cands, raw, true
 }
 
 // StartCleanup begins periodic removal of expired entries.
@@ -81,15 +142,74 @@ func (c *Cache) StartCleanup(interval time.Duration) {
 	}()
 }
 
-// Set stores metadata in the cache with the configured TTL.
+// Set stores metadata in the cache with the configured TTL. The
+// stored value is a deep copy of metadata, so a caller that mutates
+// its local copy after Set does not poison the cached entry (P1-6).
 func (c *Cache) Set(key string, metadata *BookMetadata, rawJSON string) {
 	c.mu.Lock()
 	c.entries[key] = &cacheEntry{
-		metadata:  metadata,
+		kind:      cacheKindMetadata,
+		metadata:  cloneMetadata(metadata),
 		rawJSON:   rawJSON,
 		expiresAt: time.Now().Add(c.ttl),
 	}
 	c.mu.Unlock()
+}
+
+// SetCandidates stores a candidate slice in the cache with the
+// configured TTL. The stored slice and its Candidate.Metadata values
+// are deep copies (P1-6).
+func (c *Cache) SetCandidates(key string, candidates []Candidate, rawJSON string) {
+	c.mu.Lock()
+	c.entries[key] = &cacheEntry{
+		kind:       cacheKindCandidates,
+		candidates: cloneCandidates(candidates),
+		rawJSON:    rawJSON,
+		expiresAt:  time.Now().Add(c.ttl),
+	}
+	c.mu.Unlock()
+}
+
+// cloneMetadata returns a deep copy of md. The slice fields
+// (Authors, Publishers, Categories) are duplicated so callers cannot
+// mutate the cached entry by appending or reassigning elements
+// in-place. Returns nil when md is nil so the cache layer can carry a
+// "no result" sentinel without allocating.
+func cloneMetadata(md *BookMetadata) *BookMetadata {
+	if md == nil {
+		return nil
+	}
+	out := *md
+	if md.Authors != nil {
+		out.Authors = append([]string(nil), md.Authors...)
+	}
+	if md.Publishers != nil {
+		out.Publishers = append([]string(nil), md.Publishers...)
+	}
+	if md.Categories != nil {
+		out.Categories = append([]string(nil), md.Categories...)
+	}
+	return &out
+}
+
+// cloneCandidates returns a deep copy of cs, including a deep copy of
+// each Candidate's Metadata slice fields. Returns nil for a nil input
+// so the cache layer round-trips empty cleanly. Field-by-field
+// construction (P2-D) avoids the previous shallow-assign-then-
+// overwrite waste of allocating the embedded Metadata twice.
+func cloneCandidates(cs []Candidate) []Candidate {
+	if cs == nil {
+		return nil
+	}
+	out := make([]Candidate, len(cs))
+	for i, c := range cs {
+		out[i] = Candidate{
+			Metadata:   *cloneMetadata(&c.Metadata),
+			Confidence: c.Confidence,
+			Reason:     c.Reason,
+		}
+	}
+	return out
 }
 
 // CachedProvider wraps a Provider with an in-memory cache.
@@ -110,7 +230,7 @@ func (p *CachedProvider) Name() string {
 
 // SearchByISBN checks the cache first, then falls back to the inner provider.
 func (p *CachedProvider) SearchByISBN(ctx context.Context, isbn string) (*BookMetadata, string, error) {
-	key := fmt.Sprintf("%s\x00isbn\x00%s", p.inner.Name(), isbn)
+	key := isbnCacheKey(p.inner.Name(), isbn)
 
 	if md, raw, ok := p.cache.Get(key); ok {
 		return md, raw, nil
@@ -125,19 +245,46 @@ func (p *CachedProvider) SearchByISBN(ctx context.Context, isbn string) (*BookMe
 	return md, raw, nil
 }
 
-// SearchByTitle checks the cache first, then falls back to the inner provider.
-func (p *CachedProvider) SearchByTitle(ctx context.Context, title, author string) (*BookMetadata, string, error) {
-	key := fmt.Sprintf("%s\x00title\x00%s\x00%s", p.inner.Name(), title, author)
-
-	if md, raw, ok := p.cache.Get(key); ok {
-		return md, raw, nil
+// SearchByTitle checks the cache first, then falls back to the inner
+// provider. The cached value is the full ranked candidate slice from
+// the inner provider — calling this method MUST go through
+// querynorm.Variants in the inner provider; the cache is just a memo.
+//
+// The body conforms to the structural delegation pattern enforced
+// by [title_search_uses_querynorm_contract_test.go]: (a) inner.
+// SearchByTitle's result is forwarded via the final return or via
+// a tracked-and-unmutated assigned name, AND (b) the body does not
+// reference net/http's request surface.
+func (p *CachedProvider) SearchByTitle(ctx context.Context, title, author string) ([]Candidate, string, error) {
+	key := titleCacheKey(p.inner.Name(), title, author)
+	if cands, raw, ok := p.cache.GetCandidates(key); ok {
+		return cands, raw, nil
 	}
 
-	md, raw, err := p.inner.SearchByTitle(ctx, title, author)
+	cands, raw, err := p.inner.SearchByTitle(ctx, title, author)
 	if err != nil {
 		return nil, raw, err
 	}
 
-	p.cache.Set(key, md, raw)
-	return md, raw, nil
+	p.cache.SetCandidates(key, cands, raw)
+	return cands, raw, nil
+}
+
+// titleCacheKey is the per-provider/title/author cache key. Length-
+// prefixed (P1-10 mirror invariant) so embedded NUL bytes or rare
+// unicode boundaries cannot collide two distinct (title, author)
+// pairs into the same key.
+func titleCacheKey(provider, title, author string) string {
+	return fmt.Sprintf("%s|t|%d|%s|%d|%s", provider, len(title), title, len(author), author)
+}
+
+// isbnCacheKey is the per-provider/ISBN cache key. Length-prefixed
+// for symmetry with titleCacheKey (P2-B): even though no current
+// caller emits an ISBN containing a NUL byte or pipe, mirroring the
+// title scheme keeps both shapes future-proof against any caller
+// that ever passes a raw user-supplied identifier through the cache.
+// The kind discriminator (`|i|`) keeps ISBN and title keyspaces
+// disjoint without relying on raw NUL separators.
+func isbnCacheKey(provider, isbn string) string {
+	return fmt.Sprintf("%s|i|%d|%s", provider, len(isbn), isbn)
 }

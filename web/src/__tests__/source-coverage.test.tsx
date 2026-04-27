@@ -17,7 +17,7 @@ import type { Book, Source } from "@/lib/types";
 //
 // For every Surfaced=true entry in the (mocked) `GET /api/sources` registry:
 //   1) FilterPanel renders a checkbox with data-testid="filter-source-<id>".
-//   2) Dashboard renders a StatCard with data-testid="source-stat-<id>"
+//   2) Dashboard renders a StatCard with data-testid="stat-card-source-<id>"
 //      carrying the correct DisplayName.
 //   3) BookCard renders a SourceBadge for a book whose `source` matches.
 //
@@ -162,7 +162,7 @@ describe("media-source coverage invariant", () => {
     });
 
     for (const source of CANONICAL_REGISTRY.filter((s) => s.surfaced)) {
-      const stat = await screen.findByTestId(`source-stat-${source.id}`);
+      const stat = await screen.findByTestId(`stat-card-source-${source.id}`);
       expect(stat).toBeInTheDocument();
       // Label must match the registry DisplayName.
       expect(stat).toHaveTextContent(source.displayName);
@@ -170,7 +170,7 @@ describe("media-source coverage invariant", () => {
 
     // Unsurfaced entries must not have a stat card.
     for (const source of CANONICAL_REGISTRY.filter((s) => !s.surfaced)) {
-      expect(screen.queryByTestId(`source-stat-${source.id}`)).toBeNull();
+      expect(screen.queryByTestId(`stat-card-source-${source.id}`)).toBeNull();
     }
   });
 
@@ -222,7 +222,7 @@ describe("media-source coverage invariant", () => {
       ).toBeInTheDocument();
     });
     expect(
-      await screen.findByTestId("source-stat-audible"),
+      await screen.findByTestId("stat-card-source-audible"),
     ).toHaveTextContent("Audible");
   });
 });

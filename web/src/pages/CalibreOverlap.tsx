@@ -1,18 +1,15 @@
 import { useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueries } from "@tanstack/react-query";
 import { Users, ExternalLink } from "lucide-react";
 
-import {
-  listCalibreOverlap,
-  getBook,
-  getCalibreLibraries,
-} from "@/lib/api";
+import { listCalibreOverlap, getBook, getCalibreLibraries } from "@/lib/api";
 import type { Book, CalibreLibrary, CalibreOverlapRow } from "@/lib/types";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import DataErrorState from "@/components/DataErrorState";
 import {
   Table,
   TableHeader,
@@ -53,10 +50,7 @@ function CalibreOverlap() {
     queryFn: getCalibreLibraries,
   });
 
-  const rows = useMemo(
-    () => overlapQuery.data ?? [],
-    [overlapQuery.data],
-  );
+  const rows = useMemo(() => overlapQuery.data ?? [], [overlapQuery.data]);
 
   const bookQueries = useQueries({
     queries: rows.map((row) => ({
@@ -107,8 +101,8 @@ function CalibreOverlap() {
 
       <p className="text-sm text-muted-foreground">
         Books present in two or more registered Calibre libraries. Each row
-        links to the per-book history, including versions (distinct file
-        hashes) and observations.
+        links to the per-book history, including versions (distinct file hashes)
+        and observations.
       </p>
 
       {overlapQuery.isLoading ? (
@@ -116,19 +110,10 @@ function CalibreOverlap() {
           <Skeleton className="h-48 w-full" />
         </div>
       ) : overlapQuery.isError ? (
-        <div
-          role="alert"
-          className="flex items-center gap-3 text-sm text-destructive"
-        >
-          <span>Failed to load overlap data.</span>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => overlapQuery.refetch()}
-          >
-            Retry
-          </Button>
-        </div>
+        <DataErrorState
+          message="Couldn't load overlap data."
+          onRetry={() => overlapQuery.refetch()}
+        />
       ) : sortedRows.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border py-20 text-center">
           <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted">
@@ -180,16 +165,16 @@ function CalibreOverlap() {
                     </div>
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        navigate(`/calibre/books/${row.bookId}/history`)
-                      }
+                    <Link
+                      to={`/books/${row.bookId}?history=open`}
+                      className={buttonVariants({
+                        variant: "ghost",
+                        size: "sm",
+                      })}
                     >
                       View history
                       <ExternalLink className="ml-1 h-4 w-4" />
-                    </Button>
+                    </Link>
                   </TableCell>
                 </TableRow>
               );

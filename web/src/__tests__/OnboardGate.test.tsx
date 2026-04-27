@@ -1,0 +1,252 @@
+import { describe, it, expect } from "vitest";
+import { http, HttpResponse, delay } from "msw";
+import { useEffect, type ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { render } from "@testing-library/react";
+
+import { makeTestQueryClient, screen, waitFor } from "@/test/test-utils";
+import { server } from "@/test/msw-server";
+import { AppBody } from "@/App";
+
+function mount(initialEntries: string[]) {
+  const queryClient = makeTestQueryClient();
+  const Wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={initialEntries}>{children}</MemoryRouter>
+    </QueryClientProvider>
+  );
+  const utils = render(<AppBody />, { wrapper: Wrapper });
+  return { ...utils, queryClient };
+}
+
+function emptyBooks() {
+  return HttpResponse.json({
+    data: [],
+    meta: { total: 0, limit: 1, offset: 0 },
+  });
+}
+
+function someBooks(total: number) {
+  return HttpResponse.json({
+    data: [
+      {
+        id: 1,
+        title: "Sample Book",
+        source: "manual",
+        createdAt: "2024-01-01T00:00:00Z",
+        updatedAt: "2024-01-01T00:00:00Z",
+      },
+    ],
+    meta: { total, limit: 1, offset: 0 },
+  });
+}
+
+function notFound() {
+  return HttpResponse.json(
+    { error: { code: 404, message: "not found" } },
+    { status: 404 },
+  );
+}
+
+function wizardComplete() {
+  return HttpResponse.json({
+    data: { key: "wizard_completed", value: "true" },
+  });
+}
+
+describe("AppBody onboard gate", () => {
+  it("wizard complete + library_seeded=true: renders Dashboard, no flash to /onboard", async () => {
+    server.use(
+      http.get("/api/config/wizard_completed", () => wizardComplete()),
+      http.get("/api/config/library_seeded", () =>
+        HttpResponse.json({
+          data: { key: "library_seeded", value: "true" },
+        }),
+      ),
+      http.get("/api/books", () => emptyBooks()),
+    );
+
+    mount(["/"]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();
+    // Hold for a beat to confirm the dashboard does not get unmounted.
+    const start = Date.now();
+    while (Date.now() - start < 60) {
+      expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  });
+
+  it("wizard complete + library_seeded 404 + books.total > 0: renders Dashboard (book presence implies seeded)", async () => {
+    server.use(
+      http.get("/api/config/wizard_completed", () => wizardComplete()),
+      http.get("/api/config/library_seeded", () => notFound()),
+      http.get("/api/books", () => someBooks(1)),
+    );
+
+    mount(["/"]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();
+  });
+
+  it("wizard complete + library_seeded 404 + books.total === 0: renders LibrarySeedWizard", async () => {
+    server.use(
+      http.get("/api/config/wizard_completed", () => wizardComplete()),
+      http.get("/api/config/library_seeded", () => notFound()),
+      http.get("/api/books", () => emptyBooks()),
+    );
+
+    mount(["/"]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("library-seed-wizard-root"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("dashboard-root")).toBeNull();
+  });
+
+  it("never flashes Dashboard while books query is still loading", async () => {
+    server.use(
+      http.get("/api/config/wizard_completed", () => wizardComplete()),
+      http.get("/api/config/library_seeded", () => notFound()),
+      http.get("/api/books", async () => {
+        await delay(40);
+        return emptyBooks();
+      }),
+    );
+
+    mount(["/"]);
+
+    const start = Date.now();
+    while (Date.now() - start < 60) {
+      expect(screen.queryByTestId("dashboard-root")).toBeNull();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("library-seed-wizard-root"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("dashboard-root")).toBeNull();
+  });
+
+  it("redirects /library to /onboard in needsSeed state without flashing Library", async () => {
+    server.use(
+      http.get("/api/config/wizard_completed", () => wizardComplete()),
+      http.get("/api/config/library_seeded", () => notFound()),
+      http.get("/api/books", () => emptyBooks()),
+    );
+
+    mount(["/library"]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("library-seed-wizard-root"),
+      ).toBeInTheDocument();
+    });
+    // Library page's primary heading must never render.
+    expect(screen.queryByRole("heading", { name: /^library$/i })).toBeNull();
+    expect(screen.queryByTestId("dashboard-root")).toBeNull();
+  });
+
+  it("post-skip flow: optimistic cache write transitions URL to / exactly once and no wizard re-mount", async () => {
+    server.use(
+      http.get("/api/config/wizard_completed", () => wizardComplete()),
+      http.get("/api/config/library_seeded", () => notFound()),
+      http.get("/api/books", () => emptyBooks()),
+    );
+
+    const pathHistory: string[] = [];
+    function PathRecorder() {
+      const location = useLocation();
+      useEffect(() => {
+        pathHistory.push(location.pathname);
+      }, [location.pathname]);
+      return null;
+    }
+
+    const queryClient = makeTestQueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/onboard"]}>
+          <PathRecorder />
+          <AppBody />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("library-seed-wizard-root"),
+      ).toBeInTheDocument();
+    });
+
+    // Simulate the LibrarySeedWizard skip-mutation onSuccess.
+    queryClient.setQueryData(["config", "library_seeded"], {
+      data: { key: "library_seeded", value: "true" },
+    });
+    queryClient.invalidateQueries({
+      queryKey: ["config", "library_seeded"],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
+    });
+
+    // After landing, the wizard must not reappear.
+    const settleStart = Date.now();
+    while (Date.now() - settleStart < 150) {
+      expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    // Once "/" arrived, no later "/onboard" entries.
+    const firstRootIdx = pathHistory.findIndex((p) => p === "/");
+    expect(firstRootIdx).toBeGreaterThanOrEqual(0);
+    expect(pathHistory.slice(firstRootIdx + 1)).not.toContain("/onboard");
+  });
+
+  it("redirects /onboard to / when already seeded (bookmark case)", async () => {
+    server.use(
+      http.get("/api/config/wizard_completed", () => wizardComplete()),
+      http.get("/api/config/library_seeded", () =>
+        HttpResponse.json({
+          data: { key: "library_seeded", value: "true" },
+        }),
+      ),
+      http.get("/api/books", () => emptyBooks()),
+    );
+
+    mount(["/onboard"]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();
+  });
+
+  it("wizard_completed 404 + library state irrelevant: renders SetupWizard (gates do not interfere)", async () => {
+    server.use(
+      http.get("/api/config/wizard_completed", () => notFound()),
+      http.get("/api/config/library_seeded", () => notFound()),
+      http.get("/api/books", () => emptyBooks()),
+    );
+
+    mount(["/"]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-wizard-root")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();
+    expect(screen.queryByTestId("dashboard-root")).toBeNull();
+  });
+});

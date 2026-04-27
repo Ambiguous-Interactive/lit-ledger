@@ -65,10 +65,10 @@ func TestCategoryRepository_Create_WithParent(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetByID() returned nil, want non-nil")
 	}
-	if got.ParentID == nil {
+	if got != nil && got.ParentID == nil {
 		t.Fatal("got.ParentID is nil, want non-nil")
 	}
-	if *got.ParentID != parentID {
+	if got != nil && got.ParentID != nil && *got.ParentID != parentID {
 		t.Errorf("got.ParentID = %d, want %d", *got.ParentID, parentID)
 	}
 }
@@ -88,13 +88,13 @@ func TestCategoryRepository_GetByID(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetByID(1) returned nil, want non-nil for seeded category")
 	}
-	if got.Name != "Book" {
+	if got != nil && got.Name != "Book" {
 		t.Errorf("got.Name = %q, want %q", got.Name, "Book")
 	}
-	if got.Slug != "book" {
+	if got != nil && got.Slug != "book" {
 		t.Errorf("got.Slug = %q, want %q", got.Slug, "book")
 	}
-	if got.ParentID != nil {
+	if got != nil && got.ParentID != nil {
 		t.Errorf("got.ParentID = %v, want nil for top-level category", got.ParentID)
 	}
 }
@@ -169,10 +169,10 @@ func TestCategoryRepository_GetBySlug(t *testing.T) {
 			if got == nil {
 				t.Fatalf("GetBySlug(%q) returned nil, want non-nil", tc.slug)
 			}
-			if got.Name != tc.wantName {
+			if got != nil && got.Name != tc.wantName {
 				t.Errorf("GetBySlug(%q).Name = %q, want %q", tc.slug, got.Name, tc.wantName)
 			}
-			if got.Slug != tc.slug {
+			if got != nil && got.Slug != tc.slug {
 				t.Errorf("GetBySlug(%q).Slug = %q, want %q", tc.slug, got.Slug, tc.slug)
 			}
 		})

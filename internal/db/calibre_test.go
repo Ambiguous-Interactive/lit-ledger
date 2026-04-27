@@ -101,16 +101,16 @@ func TestCalibreRepository_GetLibrary(t *testing.T) {
 		if got == nil {
 			t.Fatal("GetLibrary() returned nil, want non-nil")
 		}
-		if got.ID != id {
+		if got != nil && got.ID != id {
 			t.Errorf("got.ID = %d, want %d", got.ID, id)
 		}
-		if got.Name != "Test Library" {
+		if got != nil && got.Name != "Test Library" {
 			t.Errorf("got.Name = %q, want %q", got.Name, "Test Library")
 		}
-		if got.LibraryPath != "/test/path" {
+		if got != nil && got.LibraryPath != "/test/path" {
 			t.Errorf("got.LibraryPath = %q, want %q", got.LibraryPath, "/test/path")
 		}
-		if !got.IsActive {
+		if got != nil && !got.IsActive {
 			t.Error("got.IsActive = false, want true")
 		}
 	})
@@ -157,7 +157,7 @@ func TestCalibreRepository_GetLibraryByPath(t *testing.T) {
 		if got == nil {
 			t.Fatal("GetLibraryByPath() returned nil, want non-nil")
 		}
-		if got.Name != "Path Lookup Library" {
+		if got != nil && got.Name != "Path Lookup Library" {
 			t.Errorf("got.Name = %q, want %q", got.Name, "Path Lookup Library")
 		}
 	})

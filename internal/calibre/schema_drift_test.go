@@ -189,7 +189,7 @@ func TestSchemaDrift_GetBookRating_AgainstCanonicalCalibreSchema(t *testing.T) {
 	if got == nil {
 		t.Fatalf("GetBookRating = nil, want 4.0")
 	}
-	if *got != 4.0 {
+	if got != nil && *got != 4.0 {
 		t.Fatalf("GetBookRating = %v, want 4.0", *got)
 	}
 }
@@ -236,10 +236,10 @@ func TestSchemaDrift_GetBookSeries_AgainstCanonicalCalibreSchema(t *testing.T) {
 	if got == nil {
 		t.Fatalf("GetBookSeries = nil, want Foundation")
 	}
-	if got.Name != "Foundation" {
+	if got != nil && got.Name != "Foundation" {
 		t.Errorf("series Name = %q, want %q", got.Name, "Foundation")
 	}
-	if got.SeriesIndex != 1.0 {
+	if got != nil && got.SeriesIndex != 1.0 {
 		t.Errorf("series Index = %v, want 1.0 (canonical default)", got.SeriesIndex)
 	}
 }

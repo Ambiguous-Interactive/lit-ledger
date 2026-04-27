@@ -169,7 +169,7 @@ Two scripts (`scripts/dev.sh` for Bash/Linux/macOS, `scripts/dev.ps1` for PowerS
 
 ### Steps (in priority order)
 
-1. **Parameterize Vite proxy** (`web/vite.config.ts`) — Change `'/api': 'http://localhost:8080'` to use the template literal `` `http://localhost:${process.env.ALEX_API_PORT ?? '8080'}` ``. This is the only required change in the existing codebase. The env var name `ALEX_API_PORT` is project-namespaced to avoid collisions with generic `API_PORT` vars from other tools in the developer's environment.
+1. **Parameterize Vite proxy** (`web/vite.config.ts`) — Change `'/api': 'http://localhost:8080'` to use the template literal `` `http://localhost:${process.env.LIT_LEDGER_API_PORT ?? '8080'}` ``. This is the only required change in the existing codebase. The env var name `LIT_LEDGER_API_PORT` is project-namespaced to avoid collisions with generic `API_PORT` vars from other tools in the developer's environment.
 
 2. **Create `scripts/dev.sh`** (Bash, `set -euo pipefail`, per `shell-scripting` skill). Four focused helper functions:
    - `find_free_port(start)` — Bash `/dev/tcp/127.0.0.1/$port` connect-probe in a `while` loop starting at `$start`, incrementing by 1, up to 100 attempts. Falls back to `python3` socket-bind probe for environments where `/dev/tcp` is disabled. Returns the first unavailable port skipped, i.e., first free port found.
@@ -182,7 +182,7 @@ Two scripts (`scripts/dev.sh` for Bash/Linux/macOS, `scripts/dev.ps1` for PowerS
    - `api_port=$(find_free_port 8080)`
    - If not `--backend-only`: `vite_port=$(find_free_port 5173)`
    - Start Go backend: `PORT=$api_port go run -tags fts5 ./cmd/server &`; append PID to `$CHILD_PIDS`
-   - If not `--backend-only`: Start Vite: `(cd web && ALEX_API_PORT=$api_port npm run dev -- --port "$vite_port" --strictPort false) &`; append PID to `$CHILD_PIDS`
+   - If not `--backend-only`: Start Vite: `(cd web && LIT_LEDGER_API_PORT=$api_port npm run dev -- --port "$vite_port" --strictPort false) &`; append PID to `$CHILD_PIDS`
    - Call `wait_healthy "$api_port"`
    - Print launch URL with `print_clickable_url`:
      - With Vite: `http://localhost:$vite_port`
@@ -224,7 +224,7 @@ Two scripts (`scripts/dev.sh` for Bash/Linux/macOS, `scripts/dev.ps1` for PowerS
    - When to use: developer convenience scripts — **not** CI/CD or production
    - Port-finding idioms: Bash `/dev/tcp` probe vs PowerShell `TcpListener` bind (and why TcpListener is more reliable)
    - OSC-8 clickable URL escape sequence — both the Bash `printf` form and the PowerShell `[char]27` form
-   - `ALEX_API_PORT` / `PORT` env var contract: `PORT` controls where the Go server binds; `ALEX_API_PORT` is the Vite-to-backend handoff var; always project-namespace custom env vars
+   - `LIT_LEDGER_API_PORT` / `PORT` env var contract: `PORT` controls where the Go server binds; `LIT_LEDGER_API_PORT` is the Vite-to-backend handoff var; always project-namespace custom env vars
    - Vite `--strictPort false` flag and why it is used here
    - Health poll pattern: `curl -sf` (Bash) and `Invoke-RestMethod` (PowerShell), 30 × 0.5 s = 15 s max
    - Process cleanup pattern: PID array + `trap cleanup EXIT INT TERM`
@@ -237,7 +237,7 @@ Two scripts (`scripts/dev.sh` for Bash/Linux/macOS, `scripts/dev.ps1` for PowerS
 
 | File                              | Change     | Purpose                                                          |
 | --------------------------------- | ---------- | ---------------------------------------------------------------- |
-| `web/vite.config.ts`              | MODIFY     | `ALEX_API_PORT` env var in Vite proxy target                     |
+| `web/vite.config.ts`              | MODIFY     | `LIT_LEDGER_API_PORT` env var in Vite proxy target               |
 | `scripts/dev.sh`                  | NEW        | Bash quick-launch: auto ports, HMR + backend, OSC-8 URL          |
 | `scripts/dev.ps1`                 | NEW        | PowerShell quick-launch: same behavior on Windows/PS7            |
 | `scripts/dev.test.sh`             | NEW        | 3-case self-contained port-finding test suite                    |
@@ -258,16 +258,16 @@ Two scripts (`scripts/dev.sh` for Bash/Linux/macOS, `scripts/dev.ps1` for PowerS
 
 ### Design Decisions
 
-| Decision                | Choice                   | Rationale                                                                                        |
-| ----------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
-| Start mode              | `go run` (no `go build`) | Zero compile step; sub-second startup for developer iteration                                    |
-| Frontend entry point    | Vite HMR URL             | Matches normal dev workflow; HMR provides instant UI feedback on source change                   |
-| Backend-only mode       | `--backend-only` flag    | Allows pure API / curl testing without Vite overhead                                             |
-| `ALEX_API_PORT` name    | Project-namespaced       | Avoids collision with generic `API_PORT` vars from other tools                                   |
-| `--strictPort false`    | Let Vite self-increment  | If vite_port is raced before Vite binds, Vite finds the next free port without crashing          |
-| OSC-8 without detection | Emit unconditionally     | ECMA-48-compliant terminals silently ignore unrecognized OSC sequences; plain URL always visible |
-| Cleanup strategy        | PID array + `trap EXIT`  | Ensures no orphaned `go run` or `vite` processes after Ctrl+C or shell crash                     |
-| `go run` vs `air`       | `go run` by default      | `air` is not a project dependency; skill documents how to extend once `air` is installed         |
+| Decision                   | Choice                   | Rationale                                                                                        |
+| -------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
+| Start mode                 | `go run` (no `go build`) | Zero compile step; sub-second startup for developer iteration                                    |
+| Frontend entry point       | Vite HMR URL             | Matches normal dev workflow; HMR provides instant UI feedback on source change                   |
+| Backend-only mode          | `--backend-only` flag    | Allows pure API / curl testing without Vite overhead                                             |
+| `LIT_LEDGER_API_PORT` name | Project-namespaced       | Avoids collision with generic `API_PORT` vars from other tools                                   |
+| `--strictPort false`       | Let Vite self-increment  | If vite_port is raced before Vite binds, Vite finds the next free port without crashing          |
+| OSC-8 without detection    | Emit unconditionally     | ECMA-48-compliant terminals silently ignore unrecognized OSC sequences; plain URL always visible |
+| Cleanup strategy           | PID array + `trap EXIT`  | Ensures no orphaned `go run` or `vite` processes after Ctrl+C or shell crash                     |
+| `go run` vs `air`          | `go run` by default      | `air` is not a project dependency; skill documents how to extend once `air` is installed         |
 
 ---
 
@@ -1233,7 +1233,7 @@ To ensure decisions and patterns are enforced long-term:
 1. **Update `.llm/context.md`** — Add project-specific architecture notes, API conventions, frontend patterns
 2. **Create `.llm/skills/library-data-model.md`** — Skill describing the domain model, relationships, and conventions (e.g., "ISBNs are optional, use identifiers table")
 3. **Create `.llm/skills/calibre-integration.md`** — Skill for Calibre-specific patterns (read from metadata.db, write via CLI)
-4. **Create `.llm/skills/quick-launch-dev.md`** — Skill documenting port-finding idioms, OSC-8 hyperlink patterns, ALEX_API_PORT/PORT env var contract, Vite proxy parameterization, health-poll pattern, and process cleanup strategy (see Phase 1b for full spec)
+4. **Create `.llm/skills/quick-launch-dev.md`** — Skill documenting port-finding idioms, OSC-8 hyperlink patterns, LIT_LEDGER_API_PORT/PORT env var contract, Vite proxy parameterization, health-poll pattern, and process cleanup strategy (see Phase 1b for full spec)
 5. **Schema tests** — Go tests that verify migration output matches expected table structure
 6. **API contract tests** — Tests generated from OpenAPI spec, fail if API diverges from spec
 7. **Import round-trip tests** — Export data, reimport, verify equality

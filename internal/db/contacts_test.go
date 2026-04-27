@@ -65,25 +65,25 @@ func TestContactRepository_GetByID(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetByID() returned nil, want non-nil")
 	}
-	if got.ID != id {
+	if got != nil && got.ID != id {
 		t.Errorf("got.ID = %d, want %d", got.ID, id)
 	}
-	if got.Name != original.Name {
+	if got != nil && got.Name != original.Name {
 		t.Errorf("got.Name = %q, want %q", got.Name, original.Name)
 	}
-	if got.Email != original.Email {
+	if got != nil && got.Email != original.Email {
 		t.Errorf("got.Email = %q, want %q", got.Email, original.Email)
 	}
-	if got.Phone != original.Phone {
+	if got != nil && got.Phone != original.Phone {
 		t.Errorf("got.Phone = %q, want %q", got.Phone, original.Phone)
 	}
-	if got.Address != original.Address {
+	if got != nil && got.Address != original.Address {
 		t.Errorf("got.Address = %q, want %q", got.Address, original.Address)
 	}
-	if got.Notes != original.Notes {
+	if got != nil && got.Notes != original.Notes {
 		t.Errorf("got.Notes = %q, want %q", got.Notes, original.Notes)
 	}
-	if got.CreatedAt.Time.IsZero() {
+	if got != nil && got.CreatedAt.Time.IsZero() {
 		t.Error("got.CreatedAt is zero, want non-zero")
 	}
 }
@@ -207,19 +207,19 @@ func TestContactRepository_Update(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetByID() returned nil, want non-nil")
 	}
-	if got.Name != "Updated Contact" {
+	if got != nil && got.Name != "Updated Contact" {
 		t.Errorf("got.Name = %q, want %q", got.Name, "Updated Contact")
 	}
-	if got.Email != "updated@example.com" {
+	if got != nil && got.Email != "updated@example.com" {
 		t.Errorf("got.Email = %q, want %q", got.Email, "updated@example.com")
 	}
-	if got.Phone != "555-9999" {
+	if got != nil && got.Phone != "555-9999" {
 		t.Errorf("got.Phone = %q, want %q", got.Phone, "555-9999")
 	}
-	if got.Address != "789 Pine Rd" {
+	if got != nil && got.Address != "789 Pine Rd" {
 		t.Errorf("got.Address = %q, want %q", got.Address, "789 Pine Rd")
 	}
-	if got.Notes != "Updated notes" {
+	if got != nil && got.Notes != "Updated notes" {
 		t.Errorf("got.Notes = %q, want %q", got.Notes, "Updated notes")
 	}
 }

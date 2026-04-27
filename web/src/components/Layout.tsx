@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -108,24 +108,58 @@ function Layout() {
     ? navItems.filter((item) => !CALIBRE_NAV_PATHS.has(item.to))
     : navItems;
 
-  const handleSearchKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key === "Enter" && searchQuery.trim()) {
-        navigate(`/search?q=${encodeURIComponent(searchQuery.trim())}`);
-        setSearchQuery("");
-      }
-    },
-    [searchQuery, navigate],
-  );
-
   const closeMobileMenu = useCallback(() => {
     setMobileMenuOpen(false);
   }, []);
 
+  // Form submit is the canonical hook for "go" actions — it covers desktop
+  // Enter, mobile IME "go", and assistive-tech submit gestures uniformly.
+  const submitSearch = useCallback(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+    closeMobileMenu();
+    navigate(`/library?q=${encodeURIComponent(trimmed)}`);
+    setSearchQuery("");
+  }, [closeMobileMenu, searchQuery, navigate]);
+
+  const handleSearchSubmit = useCallback(
+    (e: React.FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      submitSearch();
+    },
+    [submitSearch],
+  );
+
+  const handleAddBookClick = useCallback(() => {
+    closeMobileMenu();
+    navigate("/books/new");
+  }, [closeMobileMenu, navigate]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMobileMenu();
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [closeMobileMenu, mobileMenuOpen]);
+
   return (
     <div className="flex min-h-screen bg-background text-foreground">
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar md:block">
+      <aside
+        className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar md:block"
+        aria-label="Desktop sidebar navigation"
+      >
         <div className="sticky top-0 flex h-screen flex-col overflow-y-auto">
           <SidebarContent items={visibleItems} />
         </div>
@@ -139,10 +173,15 @@ function Layout() {
             className="fixed inset-0 z-40 bg-black/50 md:hidden"
             onClick={closeMobileMenu}
             aria-hidden="true"
+            data-testid="mobile-menu-backdrop"
           />
 
           {/* Slide-out Sidebar */}
-          <aside className="fixed inset-y-0 left-0 z-50 w-64 border-r border-sidebar-border bg-sidebar shadow-lg md:hidden">
+          <aside
+            className="fixed inset-y-0 left-0 z-50 w-64 border-r border-sidebar-border bg-sidebar shadow-lg md:hidden"
+            aria-label="Mobile sidebar navigation"
+            id="mobile-sidebar-navigation"
+          >
             <div className="flex h-screen flex-col overflow-y-auto">
               <div className="flex items-center justify-end px-3 pt-4">
                 <Button
@@ -174,31 +213,42 @@ function Layout() {
             className="shrink-0 md:hidden"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="Open menu"
+            aria-expanded={mobileMenuOpen}
+            aria-controls="mobile-sidebar-navigation"
           >
             <Menu className="h-5 w-5" />
           </Button>
 
           {/* Search */}
-          <div className="relative flex-1 md:max-w-sm">
+          <form
+            onSubmit={handleSearchSubmit}
+            className="relative flex-1 md:max-w-sm"
+            role="search"
+          >
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
               placeholder="Search library..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
               className="pl-9"
               aria-label="Search library"
             />
-          </div>
+          </form>
 
           {/* Notifications */}
           <NotificationCenter />
 
           {/* Add Book */}
-          <Button onClick={() => navigate("/books/new")} className="shrink-0">
+          <Button
+            onClick={handleAddBookClick}
+            className="shrink-0"
+            aria-label="Add Book"
+          >
             <Plus className="h-4 w-4" />
-            <span className="hidden sm:inline">Add Book</span>
+            <span aria-hidden="true" className="hidden sm:inline">
+              Add Book
+            </span>
           </Button>
         </header>
 

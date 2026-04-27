@@ -6,7 +6,7 @@ import { defineConfig, devices } from "@playwright/test";
 //
 // NOTE: For now this suite runs against `vite preview` with NO backend. The
 // preview server listens on its own port (4173 by default — overridable via
-// ALEX_PREVIEW_PORT). This deliberately does NOT collide with the Echo backend
+// LIT_LEDGER_PREVIEW_PORT). This deliberately does NOT collide with the Echo backend
 // which defaults to :8080 (see `internal/config/config.go`).
 //
 // A future workstream will add backend mocking / a test-only server mode so
@@ -22,7 +22,7 @@ import { defineConfig, devices } from "@playwright/test";
 //
 // -----------------------------------------------------------------------------
 
-const PREVIEW_PORT = Number(process.env.ALEX_PREVIEW_PORT ?? "4173");
+const PREVIEW_PORT = Number(process.env.LIT_LEDGER_PREVIEW_PORT ?? "4173");
 
 export default defineConfig({
   testDir: "./e2e",

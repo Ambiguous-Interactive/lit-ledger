@@ -173,7 +173,6 @@
         },
         // ---- Spell Checker ----
         "cSpell.words": [
-          "alex",
           "devcontainer",
           "golangci",
           "gopls",

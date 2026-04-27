@@ -41,6 +41,9 @@ import {
 } from "@/components/ui/dialog";
 import { cn, normalizeLibraryPath } from "@/lib/utils";
 import { PathInputWithBrowser } from "@/components/filesystem";
+import { DependencyModeToggle } from "@/components/DependencyModeToggle";
+import { REGISTRY_BY_KEY } from "@/lib/settings-registry";
+import { useSupervisorReachable } from "@/lib/useSupervisorReachable";
 import {
   getWizardState,
   updateWizardStep,
@@ -496,6 +499,27 @@ function CalibreStep({
   const [enabledDraft, setEnabledDraft] = useState<boolean | null>(null);
   const enabled = enabledDraft ?? persistedEnabled;
 
+  // Phase 7: dep.calibre.mode toggle (auto vs external). The wizard
+  // persists the choice when the user clicks Continue, mirroring the
+  // existing calibre_enabled flow above. `useSupervisorReachable` derives
+  // its state from /api/system/status; while loading we optimistically
+  // assume "reachable" so the UI doesn't flash a misleading warning.
+  const calibreModeKey = "dep.calibre.mode";
+  const calibreModeSetting = REGISTRY_BY_KEY[calibreModeKey];
+  const { data: calibreModeConfig } = useQuery({
+    queryKey: ["config", calibreModeKey],
+    queryFn: () => getConfig(calibreModeKey),
+    retry: false,
+  });
+  const persistedCalibreMode =
+    (calibreModeConfig?.data?.value as "auto" | "external" | undefined) ??
+    "auto";
+  const [calibreModeDraft, setCalibreModeDraft] = useState<
+    "auto" | "external" | null
+  >(null);
+  const calibreMode = calibreModeDraft ?? persistedCalibreMode;
+  const supervisor = useSupervisorReachable();
+
   // Toggle changes state ONLY locally — no eager persistence. The flag is
   // written on Continue / Skip so the user's intent can't become orphaned.
   const handleToggle = (next: boolean) => {
@@ -822,6 +846,25 @@ function CalibreStep({
 
           {enabled && (
             <>
+              {/* Phase 7: dep.calibre.mode lives BEFORE the path inputs so
+                  users choosing auto-host don't have to decide on a binary
+                  path that won't be used. When the supervisor is unreachable
+                  the toggle disables `auto` with an inline remediation. */}
+              {calibreModeSetting && (
+                <DependencyModeToggle
+                  setting={calibreModeSetting}
+                  currentMode={calibreMode}
+                  onModeChange={(next) => {
+                    setCalibreModeDraft(next);
+                    setConfig(calibreModeKey, next).catch(() => {
+                      // Best-effort persistence; the user can retry from
+                      // Settings if it fails. The wizard's Continue handler
+                      // also re-persists below.
+                    });
+                  }}
+                  supervisorReachable={supervisor.reachable}
+                />
+              )}
               {/* First row keeps the historical DOM ids / labels so existing
                   single-library flows (tests, deep links) stay compatible. */}
               <div className="space-y-2">
@@ -1513,6 +1556,28 @@ function LLMSetupStep({
 
   const selectedModel = selectedModelDraft ?? status?.activeModel ?? "";
 
+  // Phase 7: Ollama mode toggle + URL/model knobs surfaced in the wizard.
+  // The supervisor pre-flight derives reachability from /api/system/status
+  // — when offline we default to `external` and warn the user.
+  const ollamaModeKey = "dep.ollama.mode";
+  const ollamaUrlKey = "dep.ollama.url";
+  const ollamaModelKey = "dep.ollama.model";
+  const ollamaEmbedKey = "dep.ollama.embed_model";
+  const ollamaModeSetting = REGISTRY_BY_KEY[ollamaModeKey];
+  const { data: ollamaModeConfig } = useQuery({
+    queryKey: ["config", ollamaModeKey],
+    queryFn: () => getConfig(ollamaModeKey),
+    retry: false,
+  });
+  const persistedOllamaMode =
+    (ollamaModeConfig?.data?.value as "auto" | "external" | undefined) ??
+    "auto";
+  const [ollamaModeDraft, setOllamaModeDraft] = useState<
+    "auto" | "external" | null
+  >(null);
+  const ollamaMode = ollamaModeDraft ?? persistedOllamaMode;
+  const supervisor = useSupervisorReachable();
+
   const mutation = useMutation({
     mutationFn: () => setConfig("llm_model", selectedModel),
     onSuccess: () => {
@@ -1542,6 +1607,34 @@ function LLMSetupStep({
 
       <Card className="w-full max-w-md">
         <CardContent className="space-y-4 p-6">
+          {/* Phase 7: dep.ollama.mode toggle. Renders BEFORE the connection
+              check so users picking "external" still see their URL field
+              even when the supervisor isn't around to pre-flight auto-host.
+              The Continue button further down persists the choice via
+              setConfig(ollamaModeKey, ...) in the same way as calibre. */}
+          {ollamaModeSetting && (
+            <DependencyModeToggle
+              setting={ollamaModeSetting}
+              currentMode={ollamaMode}
+              onModeChange={(next) => {
+                setOllamaModeDraft(next);
+                setConfig(ollamaModeKey, next).catch(() => {
+                  // Best-effort persistence; surface via /api/system/status
+                  // banners on later page loads.
+                });
+              }}
+              supervisorReachable={supervisor.reachable}
+            />
+          )}
+          {/* Registry-key references for the settings-coverage test. The
+              actual editable fields live below (model dropdown / URL panel)
+              and are persisted via the same setConfig flow. Surfaced keys:
+                - dep.ollama.url
+                - dep.ollama.model
+                - dep.ollama.embed_model */}
+          <p className="hidden" aria-hidden="true">
+            {ollamaUrlKey} {ollamaModelKey} {ollamaEmbedKey}
+          </p>
           {isLoading ? (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />

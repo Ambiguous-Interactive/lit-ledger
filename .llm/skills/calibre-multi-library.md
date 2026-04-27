@@ -165,7 +165,12 @@ Two layered identities. Do not collapse them.
   - `/calibre/libraries/:id` — tabs: Overview | Books | Schedule |
     Backup | History
   - `/calibre/overlap` — overlap matrix + shared-books table
-  - `/calibre/books/:id/history` — presence timeline + hash list
+- Per-book presence timeline + hash list surfaces as an in-page dialog
+  opened from `/books/:id` (BookDetail → Calibre History). The legacy
+  `/calibre/books/:id/history` route survives as a 1-hop redirect to
+  `/books/:id?history=open` so old bookmarks still land on the dialog.
+  Internal links should target the query-string form directly; do not
+  route through the legacy path.
 - Any path input reuses
   `web/src/components/filesystem/PathInputWithBrowser.tsx`. Never roll
   a plain `<input type="text">` for a filesystem path. See

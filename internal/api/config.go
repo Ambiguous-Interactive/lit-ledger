@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/labstack/echo/v4"
 	"github.com/wallstop/lit-ledger/internal/config"
@@ -19,8 +20,15 @@ type setConfigRequest struct {
 }
 
 // ConfigHandler handles HTTP requests for application configuration.
+//
+// resetLimiter / resetLimiterOnce back the per-IP rate limiter shared by
+// ResetAll and ResetKey (defined in config_reset.go). They are created
+// lazily on first reset so non-reset code paths never allocate the
+// limiter table — and so NewConfigHandler stays a one-arg constructor.
 type ConfigHandler struct {
-	svc *services.ConfigService
+	svc              *services.ConfigService
+	resetLimiterOnce sync.Once
+	resetLimiter     *resetRateLimiter
 }
 
 // NewConfigHandler returns a ConfigHandler backed by the given service.
@@ -107,6 +115,22 @@ func validateCalibreEnabledValue(value string) error {
 }
 
 // List returns all config entries.
+//
+// Sensitivity-aware filtering (Phase 6): every row is cross-referenced
+// against settings.Get(key) to decide whether to include it as-is, redact
+// its value, or omit the row entirely. Legacy keys not yet migrated to
+// the registry pass through unchanged so this handler stays
+// backward-compatible while the rest of the codebase finishes Phase 1-2
+// registrations.
+//
+//   - settings.Setting.TestOnly == true             → row omitted
+//   - settings.Setting.Sensitivity == SensSecret    → row omitted
+//   - settings.Setting.Sensitivity == SensRedactInList → row included,
+//     Value replaced with "***"
+//
+// Filtering happens AFTER the repository call so the SQL surface stays
+// untouched; the filter is a pure function over the response slice and
+// is exercised directly by config_reset_test.go.
 func (h *ConfigHandler) List(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
@@ -118,6 +142,7 @@ func (h *ConfigHandler) List(c echo.Context) error {
 	if configs == nil {
 		configs = []models.AppConfig{}
 	}
+	configs = listAfterRedaction(configs)
 	return c.JSON(http.StatusOK, ListResponse[models.AppConfig]{
 		Data: configs,
 		Meta: unpagedListMetadata(len(configs)),

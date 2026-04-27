@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 
 import BookCover from "@/components/BookCover";
+import { coverBustValue, coverUrlFor } from "@/lib/cover-url";
 import type { Book } from "@/lib/types";
 
 function makeBook(overrides: Partial<Book> = {}): Book {
@@ -19,15 +20,28 @@ afterEach(() => {
   cleanup();
 });
 
+// The cache-bust query value is allowed to be any non-empty token (an
+// ISO timestamp, the book id when updatedAt is missing, etc.). The path
+// segment is always `/api/books/{id}/cover` followed by `?v=<bust>` —
+// asserting on the full string would couple the test to the bust scheme
+// unnecessarily; a regex pins the contract instead.
+function assertCoverSrc(src: string | null, bookID: number): string {
+  expect(src).not.toBeNull();
+  const re = new RegExp(`^/api/books/${bookID}/cover\\?v=([^&]+)$`);
+  const m = src!.match(re);
+  expect(m, `cover src ${src} does not match ${re}`).not.toBeNull();
+  return decodeURIComponent(m![1]);
+}
+
 describe("BookCover", () => {
-  it("requests /api/books/{id}/cover when hasCover=true (size=card)", () => {
+  it("requests /api/books/{id}/cover (with cache-bust) when hasCover=true (size=card)", () => {
     const { container } = render(
       <BookCover book={makeBook({ hasCover: true })} size="card" />,
     );
     const img = container.querySelector("img");
     expect(img).not.toBeNull();
     // Hardened endpoint — never the raw cover URL from the source.
-    expect(img?.getAttribute("src")).toBe("/api/books/7/cover");
+    assertCoverSrc(img?.getAttribute("src") ?? null, 7);
     expect(img?.getAttribute("loading")).toBe("lazy");
     expect(img?.getAttribute("decoding")).toBe("async");
   });
@@ -39,15 +53,13 @@ describe("BookCover", () => {
       />,
     );
     const img = container.querySelector("img");
-    expect(img?.getAttribute("src")).toBe("/api/books/7/cover");
+    assertCoverSrc(img?.getAttribute("src") ?? null, 7);
     // Critical: the raw URL must not reach the DOM.
     expect(img?.getAttribute("src")).not.toContain("evil.example");
   });
 
   it("renders the placeholder with role=img and aria-label when no cover signal", () => {
-    const { container, getByTestId } = render(
-      <BookCover book={makeBook()} />,
-    );
+    const { container, getByTestId } = render(<BookCover book={makeBook()} />);
     expect(container.querySelector("img")).toBeNull();
     const ph = getByTestId("cover-placeholder");
     expect(ph.getAttribute("role")).toBe("img");
@@ -65,10 +77,7 @@ describe("BookCover", () => {
       getByAltText("Frankenstein: The Modern Prometheus"),
     ).toBeInTheDocument();
     rerender(
-      <BookCover
-        book={makeBook()}
-        alt="Frankenstein: The Modern Prometheus"
-      />,
+      <BookCover book={makeBook()} alt="Frankenstein: The Modern Prometheus" />,
     );
     expect(getByTestId("cover-placeholder").getAttribute("aria-label")).toBe(
       "No cover for Frankenstein: The Modern Prometheus",
@@ -97,5 +106,83 @@ describe("BookCover", () => {
     const wrapper = container.firstChild as HTMLElement;
     expect(wrapper.className).toContain("h-72");
     expect(wrapper.className).toContain("rounded-lg");
+  });
+});
+
+// Fix 2: cache-bust contract. The cover endpoint sends
+// `Cache-Control: private, max-age=3600`, so the only way to force the
+// browser to re-fetch after a metadata apply changes the cover is to
+// vary the URL. The query param `?v={updatedAt}` is the agreed bust
+// value; these cases lock in the bust derivation so a refactor (e.g. to
+// a different timestamp source) is a deliberate decision visible in the
+// diff to this file.
+describe("BookCover cache-bust (Fix 2)", () => {
+  it("appends ?v=<encoded updatedAt> to the cover src", () => {
+    const updatedAt = "2024-06-01T12:34:56Z";
+    const { container } = render(
+      <BookCover book={makeBook({ hasCover: true, updatedAt })} />,
+    );
+    const img = container.querySelector("img");
+    const bust = assertCoverSrc(img?.getAttribute("src") ?? null, 7);
+    expect(bust).toBe(updatedAt);
+  });
+
+  it("falls back to book.id when updatedAt is missing/empty", () => {
+    // Force updatedAt to "" to exercise the fallback. The book.id is
+    // a stable bust value — it changes only when the row identity
+    // changes, which is functionally equivalent to "no cache hit".
+    // Using `id` (not a hardcoded "0" or empty string) means the URL
+    // is still well-formed and can never produce a literal `?v=`
+    // segment with no value (which a proxy might collapse to no
+    // query param at all, defeating the bust).
+    const { container } = render(
+      <BookCover book={makeBook({ hasCover: true, updatedAt: "" })} />,
+    );
+    const img = container.querySelector("img");
+    const bust = assertCoverSrc(img?.getAttribute("src") ?? null, 7);
+    expect(bust).toBe("7");
+  });
+
+  it("changes the src between two renders with different updatedAt values", () => {
+    // The whole point of the bust: when the book's updatedAt advances
+    // (post-apply), the next render produces a NEW URL the browser
+    // treats as a fresh resource — sidestepping the 1-hour
+    // Cache-Control on the cover endpoint.
+    const { container, rerender } = render(
+      <BookCover
+        book={makeBook({
+          hasCover: true,
+          updatedAt: "2024-01-01T00:00:00Z",
+        })}
+      />,
+    );
+    const before = container.querySelector("img")?.getAttribute("src");
+    rerender(
+      <BookCover
+        book={makeBook({
+          hasCover: true,
+          updatedAt: "2024-06-15T08:00:00Z",
+        })}
+      />,
+    );
+    const after = container.querySelector("img")?.getAttribute("src");
+    expect(after).not.toBe(before);
+    // Both still point at the same hardened endpoint — the change is
+    // strictly in the bust query param.
+    expect(before).toMatch(/^\/api\/books\/7\/cover\?v=/);
+    expect(after).toMatch(/^\/api\/books\/7\/cover\?v=/);
+  });
+
+  it("URL-encodes ISO timestamps so `:` and `+` are safe in proxies", () => {
+    // ISO 8601 includes `:` (e.g. `12:34:56`) and may include `+` in
+    // timezone offsets — both are reserved sub-delim characters in
+    // RFC 3986 query strings. encodeURIComponent transforms them so
+    // a downstream proxy can't misparse the URL.
+    const updatedAt = "2024-06-01T12:34:56+00:00";
+    expect(coverBustValue(makeBook({ updatedAt }))).toBe(
+      "2024-06-01T12%3A34%3A56%2B00%3A00",
+    );
+    const url = coverUrlFor(makeBook({ updatedAt, hasCover: true }));
+    expect(url).toBe("/api/books/7/cover?v=2024-06-01T12%3A34%3A56%2B00%3A00");
   });
 });

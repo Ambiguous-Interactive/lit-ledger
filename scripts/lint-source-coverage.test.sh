@@ -144,7 +144,7 @@ EOF
 import { useSources } from "@/lib/sources";
 export function Dashboard() {
   const { surfaced } = useSources();
-  return surfaced.map(s => <div data-testid={`source-stat-${s.id}`} />);
+  return surfaced.map(s => <div data-testid={`stat-card-source-${s.id}`} />);
 }
 EOF
     cat > "$dir/web/src/pages/Library.tsx" <<'EOF'
@@ -463,7 +463,7 @@ test_dashboard_missing_usesources() {
     tmp="$(make_fixture_dir)"
     write_clean_baseline "$tmp"
     cat > "$tmp/web/src/pages/Dashboard.tsx" <<'EOF'
-export function Dashboard() { return <div data-testid="source-stat-manual">ok</div>; }
+export function Dashboard() { return <div data-testid="stat-card-source-manual">ok</div>; }
 EOF
     local rc
     rc="$(run_lint "$tmp" 1)"

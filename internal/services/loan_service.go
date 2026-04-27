@@ -46,9 +46,11 @@ func (s *LoanService) ListByContact(ctx context.Context, contactID int64) ([]mod
 	return s.repo.ListByContact(ctx, contactID)
 }
 
-// ListActive retrieves all loans that have not been returned.
-func (s *LoanService) ListActive(ctx context.Context) ([]models.Loan, error) {
-	return s.repo.ListActive(ctx)
+// ListActive retrieves a page of active loans (those without an
+// actual_return_date) along with the total active-loan count. limit / offset
+// are forwarded to the repository, which clamps them to safe bounds.
+func (s *LoanService) ListActive(ctx context.Context, limit, offset int) ([]models.Loan, int, error) {
+	return s.repo.ListActive(ctx, limit, offset)
 }
 
 // Return marks a loan as returned using the current time.

@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
+import { PointerEventsCheckLevel } from "@testing-library/user-event";
+import { Route, Routes, useLocation } from "react-router-dom";
 
 import {
   renderWithProviders,
@@ -24,6 +26,120 @@ function installCalibreFlag(value: "true" | "false") {
       return HttpResponse.json({ data: { key, value: "" } });
     }),
   );
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return (
+    <div data-testid="location-probe">{`${location.pathname}${location.search}`}</div>
+  );
+}
+
+function renderLayoutWithLocationProbe(initialPath = "/"): void {
+  renderWithProviders(
+    <Routes>
+      <Route path="/" element={<Layout />}>
+        <Route index element={<LocationProbe />} />
+        <Route path="library" element={<LocationProbe />} />
+        <Route path="books/new" element={<LocationProbe />} />
+        <Route path="*" element={<LocationProbe />} />
+      </Route>
+    </Routes>,
+    { initialEntries: [initialPath] },
+  );
+}
+
+function sidebarLinkSnapshot(sidebar: HTMLElement): string {
+  const links = within(sidebar).queryAllByRole("link");
+  if (links.length === 0) {
+    return "<no links in sidebar>";
+  }
+  return links
+    .map((link) => {
+      const label =
+        link.textContent?.replace(/\s+/g, " ").trim() || "<empty label>";
+      const href = link.getAttribute("href") ?? "<no href>";
+      const current = link.getAttribute("aria-current") ?? "false";
+      return `${label} => ${href} (current=${current})`;
+    })
+    .join(" | ");
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
+}
+
+function allLinkSnapshot(): string {
+  const links = screen.queryAllByRole("link");
+  if (links.length === 0) {
+    return "<no links rendered>";
+  }
+  return links
+    .map((link) => {
+      const label =
+        link.textContent?.replace(/\s+/g, " ").trim() || "<empty label>";
+      const href = link.getAttribute("href") ?? "<no href>";
+      const current = link.getAttribute("aria-current") ?? "false";
+      return `${label} => ${href} (current=${current})`;
+    })
+    .join(" | ");
+}
+
+async function waitForCalibreLink(path: string): Promise<void> {
+  try {
+    await screen.findByRole("link", { name: /^calibre$/i }, { timeout: 3_000 });
+  } catch (error) {
+    throw new Error(
+      `Calibre nav link did not render for path=${path}; location=${window.location.pathname}; links=${allLinkSnapshot()}; original_error=${errorMessage(error)}`,
+    );
+  }
+}
+
+function getDesktopSidebar(path: string): HTMLElement {
+  try {
+    return screen.getByRole("complementary", {
+      name: /desktop sidebar navigation/i,
+    });
+  } catch (error) {
+    throw new Error(
+      `Desktop sidebar not found for path=${path}; location=${window.location.pathname}; links=${allLinkSnapshot()}; original_error=${errorMessage(error)}`,
+    );
+  }
+}
+
+function getMobileSidebar(path: string): HTMLElement {
+  try {
+    return screen.getByRole("complementary", {
+      name: /mobile sidebar navigation/i,
+    });
+  } catch (error) {
+    throw new Error(
+      `Mobile sidebar not found for path=${path}; location=${window.location.pathname}; links=${allLinkSnapshot()}; original_error=${errorMessage(error)}`,
+    );
+  }
+}
+
+function assertSingleActiveLink(options: {
+  path: string;
+  sidebar: HTMLElement;
+  mode: "desktop" | "mobile";
+}): void {
+  const { path, sidebar, mode } = options;
+  const activeLinks = within(sidebar).queryAllByRole("link", {
+    current: "page",
+  });
+  expect(
+    activeLinks,
+    `expected exactly one active ${mode} nav link for path=${path}; sidebar_links=${sidebarLinkSnapshot(sidebar)}`,
+  ).toHaveLength(1);
+
+  expect(
+    activeLinks[0],
+    `active ${mode} nav href mismatch for path=${path}; sidebar_links=${sidebarLinkSnapshot(sidebar)}`,
+  ).toHaveAttribute("href", path);
 }
 
 describe("Layout Calibre nav gating", () => {
@@ -53,7 +169,7 @@ describe("Layout Calibre nav gating", () => {
 
   it("keeps the Calibre link visible while config is still loading", () => {
     // Never-resolving config request so the flag stays in loading state.
-    server.use(http.get("/api/config/:key", () => new Promise(() => {})));
+    server.use(http.get("/api/config/:key", () => new Promise(() => { })));
     renderWithProviders(<Layout />);
     // Optimistic visibility: show Calibre entry until we know otherwise.
     expect(
@@ -90,6 +206,38 @@ describe("Layout Calibre nav gating", () => {
     const link = screen.getByRole("link", { name: /^sources$/i });
     expect(link).toHaveAttribute("href", "/settings/sources");
   });
+
+  it("keeps the Sources sidebar entry visible when calibre_enabled=false", async () => {
+    installCalibreFlag("false");
+    renderWithProviders(<Layout />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("link", { name: /^sources$/i }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /^calibre$/i })).toBeNull();
+    });
+  });
+
+  it("keeps the Calibre nav visible when config lookup fails", async () => {
+    server.use(
+      http.get("/api/config/:key", ({ params }) => {
+        const key = params.key as string;
+        if (key === "calibre_enabled") {
+          return HttpResponse.json({ error: "boom" }, { status: 500 });
+        }
+        return HttpResponse.json({ data: { key, value: "" } });
+      }),
+    );
+    renderWithProviders(<Layout />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("link", { name: /^calibre$/i }),
+      ).toBeInTheDocument();
+    });
+    const link = screen.getByRole("link", { name: /^calibre$/i });
+    expect(link).toHaveAttribute("href", "/calibre/libraries");
+  });
 });
 
 describe("Layout sidebar active-state", () => {
@@ -100,72 +248,299 @@ describe("Layout sidebar active-state", () => {
   // every entry, not just the two that happened to collide today.
   const allPaths = navItems.map((n) => n.to);
 
+  it("exports at least one sidebar path for active-state coverage", () => {
+    expect(allPaths).not.toHaveLength(0);
+  });
+
+  it("toggles mobile menu accessibility state and closes via close button", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    const openMenuButton = screen.getByRole("button", { name: /open menu/i });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+    expect(openMenuButton).toHaveAttribute(
+      "aria-controls",
+      "mobile-sidebar-navigation",
+    );
+
+    await user.click(openMenuButton);
+
+    const closeMenuButton = await screen.findByRole("button", {
+      name: /close menu/i,
+    });
+    const mobileSidebar = getMobileSidebar("/");
+    expect(mobileSidebar).toHaveAttribute("id", "mobile-sidebar-navigation");
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "true");
+
+    await user.click(closeMenuButton);
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
+    });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes the mobile menu when the backdrop is clicked", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    const openMenuButton = screen.getByRole("button", { name: /open menu/i });
+    await user.click(openMenuButton);
+    await screen.findByRole("button", { name: /close menu/i });
+
+    await user.click(screen.getByTestId("mobile-menu-backdrop"));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
+    });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes the mobile menu when Escape is pressed", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    const openMenuButton = screen.getByRole("button", { name: /open menu/i });
+    await user.click(openMenuButton);
+    await screen.findByRole("button", { name: /close menu/i });
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
+    });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("closes the mobile menu when a mobile nav link is clicked", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderLayoutWithLocationProbe("/");
+
+    await waitForCalibreLink("/");
+
+    const openMenuButton = screen.getByRole("button", { name: /open menu/i });
+    await user.click(openMenuButton);
+    await screen.findByRole("button", { name: /close menu/i });
+
+    const mobileSidebar = getMobileSidebar("/");
+    await user.click(
+      within(mobileSidebar).getByRole("link", { name: /^library$/i }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("location-probe")).toHaveTextContent(
+        /^\/library$/,
+      );
+    });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("renders a desktop nav link for every exported nav item when enabled", async () => {
+    installCalibreFlag("true");
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    const sidebar = getDesktopSidebar("/");
+    const links = within(sidebar).queryAllByRole("link");
+    expect(links).toHaveLength(navItems.length);
+  });
+
+  it("closes the mobile menu when search is submitted", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      // Windows CI can be sensitive to pointer-event checks in large DOM trees.
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderLayoutWithLocationProbe("/");
+
+    await waitForCalibreLink("/");
+
+    const openMenuButton = screen.getByRole("button", { name: /open menu/i });
+    await user.click(openMenuButton);
+    await screen.findByRole("button", { name: /close menu/i });
+
+    const searchInput = screen.getByRole("searchbox", {
+      name: /search library/i,
+    });
+    await user.type(searchInput, "dune{enter}");
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("location-probe")).toHaveTextContent(
+        /^\/library\?q=dune$/,
+      );
+    });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+    expect(searchInput).toHaveValue("");
+  });
+
+  it("URL-encodes reserved characters in submitted search queries", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderLayoutWithLocationProbe("/");
+
+    await waitForCalibreLink("/");
+
+    const searchInput = screen.getByRole("searchbox", {
+      name: /search library/i,
+    });
+    await user.type(searchInput, "a+b & c/d?{enter}");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location-probe")).toHaveTextContent(
+        /^\/library\?q=a%2Bb%20%26%20c%2Fd%3F$/,
+      );
+    });
+    expect(searchInput).toHaveValue("");
+  });
+
+  it("does not navigate or close the menu for whitespace-only search", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderLayoutWithLocationProbe("/");
+
+    await waitForCalibreLink("/");
+
+    const openMenuButton = screen.getByRole("button", { name: /open menu/i });
+    await user.click(openMenuButton);
+    await screen.findByRole("button", { name: /close menu/i });
+
+    const searchInput = screen.getByRole("searchbox", {
+      name: /search library/i,
+    });
+    await user.type(searchInput, "   {enter}");
+
+    expect(screen.queryByRole("button", { name: /close menu/i })).not.toBeNull();
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("location-probe")).toHaveTextContent(/^\/$/);
+    expect(searchInput).toHaveValue("   ");
+  });
+
+  it("navigates to Add Book from desktop when menu is closed", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderLayoutWithLocationProbe("/");
+
+    await waitForCalibreLink("/");
+
+    const openMenuButton = screen.getByRole("button", { name: /open menu/i });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+
+    const addBookButton = screen.getByRole("button", { name: /add book/i });
+
+    await user.click(addBookButton);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location-probe")).toHaveTextContent(
+        /^\/books\/new$/,
+      );
+    });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("renders the notifications trigger in the header", async () => {
+    installCalibreFlag("true");
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+    expect(
+      screen.getByRole("button", { name: /notifications/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("closes the mobile menu when Add Book is clicked", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderLayoutWithLocationProbe("/");
+
+    await waitForCalibreLink("/");
+
+    const openMenuButton = screen.getByRole("button", { name: /open menu/i });
+    await user.click(openMenuButton);
+    await screen.findByRole("button", { name: /close menu/i });
+
+    await user.click(screen.getByRole("button", { name: /add book/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("location-probe")).toHaveTextContent(
+        /^\/books\/new$/,
+      );
+    });
+    expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+  });
+
   for (const path of allPaths) {
     it(`marks exactly one nav link active in the desktop sidebar at ${path}`, async () => {
       installCalibreFlag("true");
       renderWithProviders(<Layout />, { initialEntries: [path] });
 
-      // Wait for Calibre link to appear so the sidebar has rendered all
-      // items (gating query has resolved).
-      await waitFor(() => {
-        expect(
-          screen.getByRole("link", { name: /^calibre$/i }),
-        ).toBeInTheDocument();
-      });
+      await waitForCalibreLink(path);
 
-      // Scope queries to the desktop sidebar so we don't accidentally
-      // double-count links if the mobile overlay is ever open.
-      const desktopSidebar = document.querySelector(
-        "aside.hidden.md\\:block",
-      ) as HTMLElement | null;
-      expect(desktopSidebar).not.toBeNull();
-      const sidebar = desktopSidebar as HTMLElement;
-
-      // NavLink sets aria-current="page" on active links per the a11y
-      // contract (https://reactrouter.com/en/main/components/nav-link).
-      // Selecting on that attribute instead of a Tailwind class keeps
-      // the assertion stable across styling refactors.
-      const activeLinks = within(sidebar).getAllByRole("link", {
-        current: "page",
-      });
-      expect(activeLinks).toHaveLength(1);
-      // This checks the raw href attribute string (not the resolved `.href`
-      // DOM property, which would expand to an absolute URL).
-      expect(activeLinks[0]).toHaveAttribute("href", path);
+      const sidebar = getDesktopSidebar(path);
+      assertSingleActiveLink({ path, sidebar, mode: "desktop" });
     });
   }
 
   for (const path of allPaths) {
     it(`marks exactly one nav link active in the mobile sidebar at ${path}`, async () => {
       installCalibreFlag("true");
-      const user = userEvent.setup();
+      const user = userEvent.setup({
+        pointerEventsCheck: PointerEventsCheckLevel.Never,
+      });
       renderWithProviders(<Layout />, { initialEntries: [path] });
 
-      await waitFor(() => {
-        expect(
-          screen.getByRole("link", { name: /^calibre$/i }),
-        ).toBeInTheDocument();
-      });
+      await waitForCalibreLink(path);
 
       // Open the mobile overlay so its sidebar mounts.
       await user.click(screen.getByRole("button", { name: /open menu/i }));
 
-      // Scope to the mobile sidebar specifically; with the overlay open the
-      // same NavLink is rendered twice (desktop + mobile), so we need to
-      // pick the mobile aside unambiguously.
-      const mobileSidebar = document.querySelector(
-        "aside.fixed.inset-y-0.left-0.z-50",
-      ) as HTMLElement | null;
-      expect(mobileSidebar).not.toBeNull();
-      const sidebar = mobileSidebar as HTMLElement;
-
-      const activeLinks = within(sidebar).getAllByRole("link", {
-        current: "page",
+      // Wait for the close affordance to appear before asserting links so
+      // slower CI runners cannot race sidebar mount state transitions.
+      await waitFor(() => {
+        const closeButton = screen.queryByRole("button", {
+          name: /close menu/i,
+        });
+        expect(
+          closeButton,
+          `mobile menu did not open for path=${path}; location=${window.location.pathname}`,
+        ).not.toBeNull();
       });
-      expect(activeLinks).toHaveLength(1);
-      // This checks the raw href attribute string (not the resolved `.href`
-      // DOM property, which would expand to an absolute URL).
-      expect(activeLinks[0]).toHaveAttribute("href", path);
+
+      const sidebar = getMobileSidebar(path);
+      assertSingleActiveLink({ path, sidebar, mode: "mobile" });
     });
   }
 

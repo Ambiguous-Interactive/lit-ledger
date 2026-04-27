@@ -105,3 +105,4 @@ Expect review pushback. Roll a primitive and remove the exemption in a follow-up
 - [ui-cursor-affordance](./ui-cursor-affordance.md) — the semantic-HTML + global cursor rule that Button primitives already satisfy.
 - [ui-path-inputs](./ui-path-inputs.md) — the original two-layer pattern these skills model.
 - [web-design-systems](./web-design-systems.md) — broader context on primitives and design tokens.
+- See also: [Clickability Contract](./ui-ux-patterns.md#clickability-contract).

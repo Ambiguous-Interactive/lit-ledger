@@ -265,12 +265,15 @@ func TestLoanRepository_ListActive(t *testing.T) {
 		t.Fatalf("Return() returned unexpected error: %v", err)
 	}
 
-	active, err := repo.ListActive(ctx)
+	active, total, err := repo.ListActive(ctx, 20, 0)
 	if err != nil {
 		t.Fatalf("ListActive() returned unexpected error: %v", err)
 	}
 	if len(active) != 2 {
 		t.Errorf("ListActive() returned %d loans, want 2", len(active))
+	}
+	if total != 2 {
+		t.Errorf("ListActive() total = %d, want 2", total)
 	}
 
 	// Verify none of the active loans have an actual return date.
@@ -278,6 +281,68 @@ func TestLoanRepository_ListActive(t *testing.T) {
 		if loan.ActualReturnDate != nil {
 			t.Errorf("active loan %d has ActualReturnDate = %v, want nil", loan.ID, loan.ActualReturnDate)
 		}
+	}
+}
+
+// TestLoanRepository_ListActive_Pagination pins the SQL-level pagination
+// contract: limit + offset clamp at the repo, total reflects the full active
+// set (not the page), and ordering by date_out DESC is stable across pages.
+func TestLoanRepository_ListActive_Pagination(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewLoanRepository(database)
+	ctx := context.Background()
+
+	contactID := createTestContact(t, ctx, database, "Pagination Loan Contact")
+
+	// Create five active loans with monotonically increasing date_out values
+	// so the DESC sort yields a deterministic order (loan 5 first).
+	base := time.Now().UTC()
+	for i := 0; i < 5; i++ {
+		instanceID := createTestBookInstanceForLoan(t, ctx, database)
+		loan := &models.Loan{
+			BookInstanceID: instanceID,
+			ContactID:      contactID,
+			Type:           "lend",
+			DateOut:        models.UnixTime{Time: base.Add(time.Duration(i) * time.Minute)},
+		}
+		if _, err := repo.Create(ctx, loan); err != nil {
+			t.Fatalf("Create active loan %d: %v", i, err)
+		}
+	}
+
+	tests := []struct {
+		name      string
+		limit     int
+		offset    int
+		wantLen   int
+		wantTotal int
+	}{
+		{name: "limit=1 returns first row", limit: 1, offset: 0, wantLen: 1, wantTotal: 5},
+		{name: "limit=2 offset=1 returns middle slice", limit: 2, offset: 1, wantLen: 2, wantTotal: 5},
+		{name: "limit=10 returns full set", limit: 10, offset: 0, wantLen: 5, wantTotal: 5},
+		{name: "offset past end returns empty", limit: 10, offset: 10, wantLen: 0, wantTotal: 5},
+		{name: "negative offset clamps to zero", limit: 2, offset: -3, wantLen: 2, wantTotal: 5},
+		{name: "non-positive limit falls back to default", limit: 0, offset: 0, wantLen: 5, wantTotal: 5},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, total, err := repo.ListActive(ctx, tt.limit, tt.offset)
+			if err != nil {
+				t.Fatalf("ListActive(%d, %d) error = %v", tt.limit, tt.offset, err)
+			}
+			if total != tt.wantTotal {
+				t.Errorf("total = %d, want %d", total, tt.wantTotal)
+			}
+			if len(got) != tt.wantLen {
+				t.Fatalf("len(got) = %d, want %d", len(got), tt.wantLen)
+			}
+		})
 	}
 }
 

@@ -215,7 +215,7 @@ func TestRootsIncludesHomeAutomatically(t *testing.T) {
 	if got == nil {
 		t.Fatalf("HOME root %q missing; got %+v", home, roots)
 	}
-	if got.Label != "$HOME" {
+	if got != nil && got.Label != "$HOME" {
 		t.Fatalf("HOME label = %q, want $HOME", got.Label)
 	}
 }

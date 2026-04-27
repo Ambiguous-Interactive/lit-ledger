@@ -3,7 +3,9 @@ import { http, HttpResponse } from "msw";
 import {
   renderWithProviders,
   screen,
+  userEvent,
   waitFor,
+  within,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import BookDetail from "@/pages/BookDetail";
@@ -55,8 +57,13 @@ describe("BookDetail", () => {
     const img = await screen.findByAltText("Sample Book");
     // BookDetail must route every cover through the hardened backend
     // endpoint so SSRF / scheme validation is enforced. The raw
-    // source-supplied URL must NEVER reach the <img src>.
-    expect(img).toHaveAttribute("src", "/api/books/1/cover");
+    // source-supplied URL must NEVER reach the <img src>. The src
+    // also carries a `?v=<bust>` cache-bust segment (Fix 2) — the
+    // bust derivation itself is covered in BookCover.test.tsx.
+    expect(img.getAttribute("src")).toMatch(
+      /^\/api\/books\/1\/cover\?v=[^&]+$/,
+    );
+    expect(img.getAttribute("src")).not.toContain("example.com");
     expect(img).toHaveAttribute("loading", "lazy");
   });
 
@@ -73,7 +80,9 @@ describe("BookDetail", () => {
       routePath: "/books/:id",
     });
     const img = await screen.findByAltText("Sample Book");
-    expect(img).toHaveAttribute("src", "/api/books/1/cover");
+    expect(img.getAttribute("src")).toMatch(
+      /^\/api\/books\/1\/cover\?v=[^&]+$/,
+    );
   });
 
   it("shows the placeholder when neither cover source is set", async () => {
@@ -233,7 +242,9 @@ describe("BookDetail", () => {
     });
     await screen.findByTestId("available-as-strip");
     expect(screen.getByTestId("edition-row-20")).toBeInTheDocument();
-    expect(screen.queryByTestId("edition-media-digital")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("edition-media-digital"),
+    ).not.toBeInTheDocument();
   });
 
   // L-2: a single-edition LT row must not render redundant labels:
@@ -269,7 +280,7 @@ describe("BookDetail", () => {
       screen.queryByTestId("edition-media-physical"),
     ).not.toBeInTheDocument();
     // No Download button on a physical edition.
-    expect(row.querySelector('a[download]')).toBeNull();
+    expect(row.querySelector("a[download]")).toBeNull();
   });
 
   // M-4: an edition whose format is 'other' must not render a Download
@@ -303,9 +314,99 @@ describe("BookDetail", () => {
     });
     await screen.findByTestId("available-as-strip");
     const row = screen.getByTestId("edition-row-40");
-    expect(row.querySelector('a[download]')).toBeNull();
+    expect(row.querySelector("a[download]")).toBeNull();
     // And format==='other' must hide the format badge itself (M-3).
     expect(row.textContent).not.toMatch(/other/i);
+  });
+
+  it("renders a Loan History card whose header links to /loans", async () => {
+    server.use(
+      http.get("/api/books/:id", () => HttpResponse.json(bookResponse({}))),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    const card = await screen.findByTestId("book-loan-history");
+    const viewAll = within(card).getByRole("link", { name: /View all loans/i });
+    expect(viewAll.getAttribute("href")).toBe("/loans");
+  });
+
+  it("opens the Calibre history dialog when the trigger is clicked on a Calibre-sourced book", async () => {
+    server.use(
+      http.get("/api/books/:id", () => HttpResponse.json(bookResponse({}))),
+      http.get("/api/calibre/books/:bookId/presence", () =>
+        HttpResponse.json({
+          data: { bookId: 1, observations: [], tombstones: [] },
+        }),
+      ),
+      http.get("/api/calibre/books/:bookId/versions", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 0, offset: 0 },
+        }),
+      ),
+      http.get("/api/calibre/libraries", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 0, offset: 0 },
+        }),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    const trigger = await screen.findByTestId("book-calibre-history-trigger");
+    await userEvent.click(trigger);
+    await screen.findByTestId("calibre-book-history-dialog");
+    // Timeline heading renders inside the dialog body.
+    expect(screen.getByText(/^timeline$/i)).toBeInTheDocument();
+  });
+
+  it("auto-opens the Calibre history dialog when ?history=open is present (Phase 3 redirect target)", async () => {
+    server.use(
+      http.get("/api/books/:id", () => HttpResponse.json(bookResponse({}))),
+      http.get("/api/calibre/books/:bookId/presence", () =>
+        HttpResponse.json({
+          data: { bookId: 1, observations: [], tombstones: [] },
+        }),
+      ),
+      http.get("/api/calibre/books/:bookId/versions", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 0, offset: 0 },
+        }),
+      ),
+      http.get("/api/calibre/libraries", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 0, offset: 0 },
+        }),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1?history=open"],
+      routePath: "/books/:id",
+    });
+    await screen.findByTestId("calibre-book-history-dialog");
+  });
+
+  it("hides the Calibre history trigger for non-Calibre books", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(bookResponse({ source: "manual" })),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    // Let the page render fully before asserting absence.
+    await screen.findByText(/Book Details/i);
+    expect(
+      screen.queryByTestId("book-calibre-history-trigger"),
+    ).not.toBeInTheDocument();
   });
 
   it("hides the Available-as strip when editions is empty or missing", async () => {

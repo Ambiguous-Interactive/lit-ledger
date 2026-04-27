@@ -181,13 +181,13 @@ func TestMetadataRepository_GetIdentifierByTypeAndValue(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetIdentifierByTypeAndValue() returned nil, want non-nil")
 	}
-	if got.BookID != bookID {
+	if got != nil && got.BookID != bookID {
 		t.Errorf("got.BookID = %d, want %d", got.BookID, bookID)
 	}
-	if got.Type != "isbn13" {
+	if got != nil && got.Type != "isbn13" {
 		t.Errorf("got.Type = %q, want %q", got.Type, "isbn13")
 	}
-	if got.Value != "9780134190440" {
+	if got != nil && got.Value != "9780134190440" {
 		t.Errorf("got.Value = %q, want %q", got.Value, "9780134190440")
 	}
 }

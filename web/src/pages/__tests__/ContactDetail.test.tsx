@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { renderWithProviders } from "@/test/test-utils";
+import { renderWithProviders, screen } from "@/test/test-utils";
 import ContactDetail from "@/pages/ContactDetail";
 
 describe("ContactDetail", () => {
@@ -17,5 +17,16 @@ describe("ContactDetail", () => {
       routePath: "/contacts/:id",
     });
     expect(container.querySelectorAll("*").length).toBeGreaterThan(0);
+  });
+
+  it("surfaces a 'View all loans' link in the Loan History card header", async () => {
+    renderWithProviders(<ContactDetail />, {
+      initialEntries: ["/contacts/1"],
+      routePath: "/contacts/:id",
+    });
+    const viewAll = await screen.findByRole("link", {
+      name: /View all loans/i,
+    });
+    expect(viewAll.getAttribute("href")).toBe("/loans");
   });
 });

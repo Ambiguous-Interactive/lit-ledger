@@ -39,6 +39,13 @@ export const handlers = [
     if (key === "wizard_completed") {
       return HttpResponse.json(item({ key, value: "true" }));
     }
+    // Stage-2 onboarding gate: default to seeded so the dashboard renders
+    // for every page-under-test by default. Tests that explicitly cover
+    // the empty-library / seed-wizard branch override this with
+    // `server.use(...)` in their setup.
+    if (key === "library_seeded") {
+      return HttpResponse.json(item({ key, value: "true" }));
+    }
     // Calibre integration is opt-in: default to disabled so tests that
     // don't explicitly enable it see the "collapsed" UI state.
     if (key === "calibre_enabled") {
@@ -568,6 +575,77 @@ export const handlers = [
       ),
       http.get("/api/backup/calibre/history", () =>
         HttpResponse.json(emptyList()),
+      ),
+    ];
+  })(),
+
+  // Dependency/system status -----------------------------------------------
+  // Settings and SetupWizard both query these endpoints on mount. Returning
+  // stable defaults here prevents noisy unhandled-request retries in tests
+  // that don't care about dependency state and only assert surrounding UI.
+  ...(() => {
+    const deps = [
+      {
+        id: "calibre",
+        enabledKey: "dep.calibre.enabled",
+        modeKey: "dep.calibre.mode",
+        mode: "auto",
+        health: {
+          reportedMode: "auto",
+          effectiveMode: "auto",
+          healthy: true,
+        },
+        endpoint: {
+          url: "http://lit-ledger-calibre:8080",
+          ready: true,
+        },
+      },
+      {
+        id: "ollama",
+        enabledKey: "dep.ollama.enabled",
+        modeKey: "dep.ollama.mode",
+        mode: "auto",
+        health: {
+          reportedMode: "auto",
+          effectiveMode: "auto",
+          healthy: true,
+        },
+        endpoint: {
+          url: "http://lit-ledger-ollama:11434",
+          ready: true,
+        },
+      },
+    ] as const;
+
+    return [
+      http.get("/api/deps", () =>
+        HttpResponse.json({
+          data: deps,
+          meta: { total: deps.length, limit: deps.length, offset: 0 },
+        }),
+      ),
+      http.get("/api/deps/:id", ({ params }) => {
+        const id = String(params.id ?? "");
+        const dep = deps.find((item) => item.id === id);
+        if (!dep) {
+          return notFound();
+        }
+        return HttpResponse.json(item(dep));
+      }),
+      http.get("/api/system/status", () =>
+        HttpResponse.json({
+          healthy: true,
+          reasons: [],
+          deps: deps.map((dep) => ({
+            id: dep.id,
+            healthy: dep.health.healthy,
+            mode: dep.mode,
+          })),
+          wizard: {
+            completed: true,
+            currentStep: "complete",
+          },
+        }),
       ),
     ];
   })(),

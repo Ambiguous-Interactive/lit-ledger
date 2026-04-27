@@ -17,9 +17,9 @@ If you are developing a production application, we recommend updating the config
 
 ```js
 export default defineConfig([
-  globalIgnores(['dist']),
+  globalIgnores(["dist"]),
   {
-    files: ['**/*.{ts,tsx}'],
+    files: ["**/*.{ts,tsx}"],
     extends: [
       // Other configs...
 
@@ -34,13 +34,13 @@ export default defineConfig([
     ],
     languageOptions: {
       parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
+        project: ["./tsconfig.node.json", "./tsconfig.app.json"],
         tsconfigRootDir: import.meta.dirname,
       },
       // other options...
     },
   },
-])
+]);
 ```
 
 ## Testing
@@ -60,15 +60,15 @@ Coverage sits at ~27% lines / ~18% functions after this baseline. The thresholds
 
 ### Available scripts
 
-| Command | What it does |
-| --- | --- |
-| `npm test` | Run the Vitest suite once. |
-| `npm run test:watch` | Watch mode — reruns affected tests on save. |
-| `npm run test:ui` | Open the Vitest web UI at `http://localhost:51204/__vitest__`. |
-| `npm run test:coverage` | Run the suite with a v8 coverage report and enforce the ratchet thresholds. Use this in CI. |
+| Command                        | What it does                                                                                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm test`                     | Run the Vitest suite once.                                                                                                                      |
+| `npm run test:watch`           | Watch mode — reruns affected tests on save.                                                                                                     |
+| `npm run test:ui`              | Open the Vitest web UI at `http://localhost:51204/__vitest__`.                                                                                  |
+| `npm run test:coverage`        | Run the suite with a v8 coverage report and enforce the ratchet thresholds. Use this in CI.                                                     |
 | `npm run test:coverage:report` | Same as `test:coverage` but with all thresholds set to 0 — informational output only, never fails. Use locally to see coverage while iterating. |
-| `npm run test:e2e` | Run the Playwright suite (chromium only; see `playwright.config.ts`). |
-| `npm run test:e2e:ui` | Open the Playwright UI. |
+| `npm run test:e2e`             | Run the Playwright suite (chromium only; see `playwright.config.ts`).                                                                           |
+| `npm run test:e2e:ui`          | Open the Playwright UI.                                                                                                                         |
 
 ### Writing tests
 
@@ -130,7 +130,7 @@ Unhandled requests fail the test (`onUnhandledRequest: "error"`) — if you see 
 
 ### End-to-end tests
 
-Playwright runs against `vite preview` (see `playwright.config.ts`). The preview server listens on `ALEX_PREVIEW_PORT` (default **4173**, Vite's default) so it never collides with the Echo backend on :8080. Because the backend isn't wired in yet, e2e specs that need real API data are limited; a later workstream will add a test-only backend mode. Until then:
+Playwright runs against `vite preview` (see `playwright.config.ts`). The preview server listens on `LIT_LEDGER_PREVIEW_PORT` (default **4173**, Vite's default) so it never collides with the Echo backend on :8080. Because the backend isn't wired in yet, e2e specs that need real API data are limited; a later workstream will add a test-only backend mode. Until then:
 
 - Install browsers once: `npx playwright install --with-deps chromium` (chromium is installed in CI; install `firefox` / `webkit` locally as needed).
 - Spec files live under `web/e2e/*.spec.ts`.
@@ -142,27 +142,27 @@ You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-re
 
 ```js
 // eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+import reactX from "eslint-plugin-react-x";
+import reactDom from "eslint-plugin-react-dom";
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  globalIgnores(["dist"]),
   {
-    files: ['**/*.{ts,tsx}'],
+    files: ["**/*.{ts,tsx}"],
     extends: [
       // Other configs...
       // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
+      reactX.configs["recommended-typescript"],
       // Enable lint rules for React DOM
       reactDom.configs.recommended,
     ],
     languageOptions: {
       parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
+        project: ["./tsconfig.node.json", "./tsconfig.app.json"],
         tsconfigRootDir: import.meta.dirname,
       },
       // other options...
     },
   },
-])
+]);
 ```

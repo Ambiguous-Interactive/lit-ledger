@@ -220,6 +220,12 @@ matching CHANGELOG entry.
   payload-shape counterpart to this skill: enforces that every
   connector's mapper populates every `models.Book` field the source
   actually provides (or allowlists the omission).
+- [source-query-resilience](./source-query-resilience.md) — the
+  title-search counterpart for connectors that expose
+  `metadata.Provider.SearchByTitle`. Every such provider must run
+  the `querynorm.Variants` cascade and return ranked
+  `[]Candidate`; this connector contract is the transport-shape
+  layer that surrounds that title-search invariant.
 - [media-source-coverage](./media-source-coverage.md) — every surfaced
   source MUST light up filters, dashboards, badges; the connector
   contract is the backend half of that invariant.

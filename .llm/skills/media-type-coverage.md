@@ -1,6 +1,6 @@
 # Skill: Media-Type Coverage Invariant
 
-<!-- trigger: media type, mediaType, digital physical both, MediaTypeBadge, filter-media, media-type-stat, derive media type, new media type | Keep every canonical MediaType value wired through UI filters, dashboards, badges, ingestion derivation, and the books.media_type CHECK list | Feature -->
+<!-- trigger: media type, mediaType, digital physical both, MediaTypeBadge, filter-media, stat-card-media-type, derive media type, new media type | Keep every canonical MediaType value wired through UI filters, dashboards, badges, ingestion derivation, and the books.media_type CHECK list | Feature -->
 
 **Trigger**: When adding, removing, or reshaping a value in the
 canonical MediaType enumeration, touching ingestion code that stamps
@@ -38,8 +38,8 @@ satisfy ALL of the following:
 7. A checkbox with `data-testid="filter-media-<id>"` exists in
    `web/src/components/FilterPanel.tsx` inside the "Media type" group
    (auto-driven from `CANONICAL_MEDIA_TYPES`).
-8. A `StatCard` with `data-testid="media-type-stat-<id>"` exists in
-   `web/src/pages/Dashboard.tsx` inside the "By media type" strip
+8. A `StatCard` with `data-testid="stat-card-media-type-<id>"` exists
+   in `web/src/pages/Dashboard.tsx` inside the "By media type" strip
    (auto-driven from `CANONICAL_MEDIA_TYPES`).
 9. `GET /api/books/media-type-counts` returns a zero-baselined entry
    for the id (the handler explicitly hardcodes all four keys so a

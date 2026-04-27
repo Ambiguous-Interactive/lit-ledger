@@ -677,15 +677,15 @@ func TestJSONRoundTrip(t *testing.T) {
 	if importedChild == nil {
 		t.Fatal("child category 'Dystopia' not found after import")
 	}
-	if importedChild.ParentID == nil {
+	if importedChild != nil && importedChild.ParentID == nil {
 		t.Error("child category ParentID is nil, expected non-nil (parent remapping failed)")
-	} else {
+	} else if importedChild != nil {
 		// Verify the parent actually points to a "Fiction" category.
 		parent, err := categoryRepo2.GetByID(ctx, *importedChild.ParentID)
 		if err != nil {
 			t.Fatalf("GetByID for parent returned unexpected error: %v", err)
 		}
-		if parent.Name != "Fiction" {
+		if parent != nil && parent.Name != "Fiction" {
 			t.Errorf("parent category name = %q, want %q", parent.Name, "Fiction")
 		}
 	}

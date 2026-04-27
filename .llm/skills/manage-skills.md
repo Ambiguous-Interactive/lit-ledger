@@ -87,6 +87,8 @@ make lint-skill-sizes
 make lint-llm-instructions
 ```
 
+`make lint-skill-sizes` is also wired into `npm run preflight:all-early` and the Claude Code `PostToolUse` hook at `.claude/hooks/posttooluse-skill-sizes.sh`, so size overflows surface before staging and immediately after an Edit/Write.
+
 ---
 
 ## Related Skills

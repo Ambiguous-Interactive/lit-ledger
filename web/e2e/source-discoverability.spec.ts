@@ -243,13 +243,13 @@ test.describe("source discoverability", () => {
     await expect(page.getByTestId("dashboard-source-strip")).toBeVisible();
 
     for (const s of REGISTRY.filter((r) => r.surfaced)) {
-      await expect(page.getByTestId(`source-stat-${s.id}`)).toBeVisible();
-      await expect(page.getByTestId(`source-stat-${s.id}`)).toContainText(
+      await expect(page.getByTestId(`stat-card-source-${s.id}`)).toBeVisible();
+      await expect(page.getByTestId(`stat-card-source-${s.id}`)).toContainText(
         s.displayName,
       );
     }
     // csv/json are not surfaced; they must not appear on the strip.
-    await expect(page.getByTestId("source-stat-csv")).toHaveCount(0);
-    await expect(page.getByTestId("source-stat-json")).toHaveCount(0);
+    await expect(page.getByTestId("stat-card-source-csv")).toHaveCount(0);
+    await expect(page.getByTestId("stat-card-source-json")).toHaveCount(0);
   });
 });

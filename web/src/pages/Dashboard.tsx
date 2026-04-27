@@ -16,8 +16,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { buttonVariants } from "@/components/ui/button";
+import { StatCard } from "@/components/StatCard";
+import { LinkedListRow } from "@/components/LinkedListRow";
 import SourceBadge from "@/components/SourceBadge";
 import MediaTypeBadge from "@/components/MediaTypeBadge";
+import EmptyState from "@/components/EmptyState";
+import DataErrorState from "@/components/DataErrorState";
 import {
   getBooks,
   getAuthors,
@@ -37,10 +41,10 @@ import {
 import type { Book, Loan, MediaType } from "@/lib/types";
 import { CANONICAL_MEDIA_TYPES } from "@/lib/types";
 
-// Media-type Dashboard strip metadata. Kept tight to this file because
-// Dashboard is the only place that renders the full strip; the badge
-// component owns its own icon table, and the coverage test asserts the
-// two stay in sync.
+// Dashboard strip metadata (label + icon per MediaType). Parallel to the
+// MEDIA_TYPE_META table in `web/src/components/MediaTypeBadge.tsx`, which
+// owns the badge-side source of truth; `media-type-coverage.test.tsx`
+// asserts the two stay in sync so adding a new type silently drops nothing.
 const MEDIA_TYPE_STRIP: Record<MediaType, { label: string; icon: LucideIcon }> =
   {
     digital: { label: "Digital", icon: Tablet },
@@ -48,41 +52,6 @@ const MEDIA_TYPE_STRIP: Record<MediaType, { label: string; icon: LucideIcon }> =
     both: { label: "Both", icon: LibraryIcon },
     unknown: { label: "Unknown", icon: HelpCircle },
   };
-
-interface StatCardProps {
-  title: string;
-  icon: LucideIcon;
-  count: number | undefined;
-  isLoading: boolean;
-  isError: boolean;
-}
-
-function StatCard({
-  title,
-  icon: Icon,
-  count,
-  isLoading,
-  isError,
-}: StatCardProps) {
-  return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-        <CardTitle className="text-sm font-medium">{title}</CardTitle>
-        <Icon className="h-4 w-4 text-muted-foreground" />
-      </CardHeader>
-      <CardContent>
-        {isLoading ? (
-          <Skeleton className="h-8 w-16" />
-        ) : isError ? (
-          <p className="text-sm text-destructive">Failed to load</p>
-        ) : (
-          <div className="text-3xl font-bold">{count ?? 0}</div>
-        )}
-        <p className="text-sm text-muted-foreground">{title}</p>
-      </CardContent>
-    </Card>
-  );
-}
 
 function RecentBooksSkeleton() {
   return (
@@ -113,34 +82,22 @@ function RecentLoansSkeleton() {
   );
 }
 
-function RecentBookRow({ book }: { book: Book }) {
+function BookShelfRow({ book }: { book: Book }) {
+  const badges =
+    book.source || book.mediaType ? (
+      <>
+        {book.source && <SourceBadge source={book.source} />}
+        {book.mediaType && <MediaTypeBadge mediaType={book.mediaType} />}
+      </>
+    ) : undefined;
   return (
-    <Link to={`/books/${book.id}`} className="block">
-      <div className="flex items-start justify-between gap-4 rounded-md px-2 py-3 transition-colors hover:bg-muted/50">
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-medium leading-snug">{book.title}</p>
-          {book.subtitle && (
-            <p className="truncate text-sm text-muted-foreground">
-              {book.subtitle}
-            </p>
-          )}
-          {/* Badge cluster: SourceBadge + MediaTypeBadge render
-              side-by-side here and in the Currently-Reading / Want-to-Read
-              shelves below. The MediaTypeBadge is omitted on pre-PR-3
-              payloads (book.mediaType undefined) so a stale client that
-              hasn't reloaded after the upgrade doesn't crash. */}
-          {(book.source || book.mediaType) && (
-            <div className="mt-1 flex flex-wrap items-center gap-1">
-              {book.source && <SourceBadge source={book.source} />}
-              {book.mediaType && <MediaTypeBadge mediaType={book.mediaType} />}
-            </div>
-          )}
-        </div>
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {formatRelativeTime(book.createdAt)}
-        </span>
-      </div>
-    </Link>
+    <LinkedListRow
+      to={`/books/${book.id}`}
+      primary={book.title}
+      secondary={book.subtitle}
+      badges={badges}
+      trailing={formatRelativeTime(book.createdAt)}
+    />
   );
 }
 
@@ -160,21 +117,50 @@ function LoanStatusBadge({ loan }: { loan: Loan }) {
 }
 
 function RecentLoanRow({ loan }: { loan: Loan }) {
-  return (
-    <div className="flex items-start justify-between gap-4 rounded-md px-2 py-3 transition-colors hover:bg-muted/50">
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <LoanTypeBadge type={loan.type} />
-          <LoanStatusBadge loan={loan} />
-        </div>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Checked out {formatDate(loan.dateOut)}
-          {loan.expectedReturnDate && (
-            <> &middot; Due {formatDate(loan.expectedReturnDate)}</>
-          )}
-        </p>
-      </div>
+  const primary = (
+    <div className="flex flex-wrap items-center gap-2">
+      <LoanTypeBadge type={loan.type} />
+      <LoanStatusBadge loan={loan} />
     </div>
+  );
+  const secondary = (
+    <>
+      Checked out {formatDate(loan.dateOut)}
+      {loan.expectedReturnDate && (
+        <> &middot; Due {formatDate(loan.expectedReturnDate)}</>
+      )}
+    </>
+  );
+  return (
+    <LinkedListRow
+      to={`/contacts/${loan.contactId}`}
+      primary={primary}
+      secondary={secondary}
+    />
+  );
+}
+
+/**
+ * Wraps a reading-status count `<Badge>` in a `<Link>` so the shelf
+ * header itself becomes navigable. Anchor-wrapping is the affordance;
+ * underline on a pill-shaped badge reads visually wrong, so only the
+ * focus-visible ring is applied here.
+ */
+function CountBadgeLink({
+  to,
+  count,
+}: {
+  to: string;
+  count: number | null | undefined;
+}) {
+  if (count == null) return null;
+  return (
+    <Link
+      to={to}
+      className="ml-auto rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+    >
+      <Badge variant="secondary">{count}</Badge>
+    </Link>
   );
 }
 
@@ -232,85 +218,125 @@ function Dashboard() {
   const sourceCountMap = new Map<string, number>(
     (sourceCountsQuery.data?.data ?? []).map((row) => [row.source, row.count]),
   );
+  const visibleSources = surfacedSources.filter(
+    (s) => (sourceCountMap.get(s.id) ?? 0) > 0,
+  );
+  const showSourceStrip =
+    sourceCountsQuery.isLoading ||
+    sourceCountsQuery.isError ||
+    visibleSources.length > 0;
 
   const mediaTypeCountsQuery = useQuery({
     queryKey: ["books", "media-type-counts"],
     queryFn: getMediaTypeCounts,
   });
 
+  // Only filter zero-count media-types once data resolves; while loading
+  // we still want to render all four canonical slots as skeletons so the
+  // strip's layout doesn't flicker when the response lands.
+  const visibleMediaTypes: readonly MediaType[] =
+    mediaTypeCountsQuery.data != null
+      ? CANONICAL_MEDIA_TYPES.filter(
+          (mt) => (mediaTypeCountsQuery.data?.[mt] ?? 0) > 0,
+        )
+      : CANONICAL_MEDIA_TYPES;
+  const showMediaTypeStrip =
+    mediaTypeCountsQuery.isLoading ||
+    mediaTypeCountsQuery.isError ||
+    visibleMediaTypes.length > 0;
+
   return (
     <div className="space-y-6" data-testid="dashboard-root">
-      <div>
-        <h1 className="text-3xl font-bold text-foreground">Dashboard</h1>
-        <p className="text-muted-foreground">
-          Welcome to Lit Ledger. Here&apos;s an overview of your collection.
-        </p>
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-3xl font-bold text-foreground">Dashboard</h1>
+          <p className="text-muted-foreground">
+            Welcome to Lit Ledger. Here&apos;s an overview of your collection.
+          </p>
+        </div>
+        <Link
+          to="/books/new"
+          data-testid="dashboard-header-add-book"
+          className={buttonVariants()}
+        >
+          Add Book
+        </Link>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Summary strip — every card is a link into the natural destination
+          for that number. There is no authors index yet so Authors falls
+          back to /library (see plan). */}
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <StatCard
+          data-testid="stat-card-books"
+          to="/library"
           title="Total Books"
           icon={BookOpen}
           count={booksCount.data?.meta.total}
           isLoading={booksCount.isLoading}
           isError={booksCount.isError}
+          showWhenZero
         />
         <StatCard
+          data-testid="stat-card-authors"
+          to="/library"
           title="Total Authors"
           icon={Users}
           count={authorsCount.data?.meta.total}
           isLoading={authorsCount.isLoading}
           isError={authorsCount.isError}
+          hideWhenZero
         />
         <StatCard
+          data-testid="stat-card-loans"
+          to="/loans"
           title="Active Loans"
           icon={ArrowLeftRight}
           count={loansCount.data?.meta.total}
           isLoading={loansCount.isLoading}
           isError={loansCount.isError}
+          hideWhenZero
         />
         <StatCard
+          data-testid="stat-card-contacts"
+          to="/contacts"
           title="Contacts"
           icon={UserCheck}
           count={contactsCount.data?.meta.total}
           isLoading={contactsCount.isLoading}
           isError={contactsCount.isError}
+          hideWhenZero
         />
       </div>
 
       {/* By Source Stat Strip --
-          One card per surfaced registry entry. Counts come from
-          /api/books/source-counts, which always returns an entry for every
-          registered source (so zero-count states render as `0`). When the
-          registry is still loading we skip rendering entirely rather than
-          flashing an empty strip. */}
-      {surfacedSources.length > 0 && (
+          Each card hides when its source has zero books, so the strip stays
+          clean on a fresh install. Discoverability for a zero-count source
+          lives in Settings, not the Dashboard. The whole strip collapses
+          when no source has any books AND the query is neither loading nor
+          errored — its header without any cards reads as noise. */}
+      {showSourceStrip && (
         <div data-testid="dashboard-source-strip" className="space-y-2">
           <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
             <Layers className="h-4 w-4" />
             <span>By source</span>
           </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             {surfacedSources.map((source) => {
               const count = sourceCountMap.get(source.id) ?? 0;
               const href = `/library?source=${encodeURIComponent(source.id)}`;
               return (
-                <Link
+                <StatCard
                   key={source.id}
+                  data-testid={`stat-card-source-${source.id}`}
                   to={href}
-                  data-testid={`source-stat-${source.id}`}
-                  data-source={source.id}
-                  className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                >
-                  <StatCard
-                    title={source.displayName}
-                    icon={Layers}
-                    count={count}
-                    isLoading={sourceCountsQuery.isLoading}
-                    isError={sourceCountsQuery.isError}
-                  />
-                </Link>
+                  title={source.displayName}
+                  icon={Layers}
+                  count={count}
+                  isLoading={sourceCountsQuery.isLoading}
+                  isError={sourceCountsQuery.isError}
+                  hideWhenZero
+                />
               );
             })}
           </div>
@@ -318,61 +344,54 @@ function Dashboard() {
       )}
 
       {/* By Media Type Stat Strip --
-          One card per canonical MediaType value, zero-baselined by the
-          backend so the layout is stable even on a fresh install. Each
-          card click-throughs into /library with the corresponding
-          ?mediaType= filter pre-applied.
+          Filters out zero-count categories once the data resolves so empty
+          buckets stop cluttering a fresh-install Dashboard. During the
+          loading window we still render the full canonical set as
+          skeletons so the strip's size doesn't shift when data lands.
 
           Error handling: a counts-query failure collapses the entire
-          strip to a single placeholder rather than repeating the same
-          "Failed to load" message inside each of the four StatCards —
-          repeating it reads as four independent failures. The testids
-          per-card are still emitted so coverage tests can assert the
-          four-value surface exists even when counts resolve to zero
-          (see media-type-coverage.test.tsx). */}
-      <div data-testid="dashboard-media-type-strip" className="space-y-2">
-        <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
-          <Layers className="h-4 w-4" />
-          <span>By media type</span>
-        </div>
-        {mediaTypeCountsQuery.isError ? (
-          <Card data-testid="media-type-strip-error">
-            <CardContent className="py-6">
-              <p className="text-sm text-destructive">
-                Failed to load media-type counts.
-              </p>
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {CANONICAL_MEDIA_TYPES.map((mt) => {
-              const meta = MEDIA_TYPE_STRIP[mt];
-              const count =
-                mediaTypeCountsQuery.data != null
-                  ? mediaTypeCountsQuery.data[mt]
-                  : undefined;
-              const href = `/library?mediaType=${encodeURIComponent(mt)}`;
-              return (
-                <Link
-                  key={mt}
-                  to={href}
-                  data-testid={`media-type-stat-${mt}`}
-                  data-media-type={mt}
-                  className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                >
+          strip to a single DataErrorState rather than repeating the
+          same indicator inside each of the four StatCards — repeating
+          reads as four independent failures. */}
+      {showMediaTypeStrip && (
+        <div data-testid="dashboard-media-type-strip" className="space-y-2">
+          <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+            <Layers className="h-4 w-4" />
+            <span>By media type</span>
+          </div>
+          {mediaTypeCountsQuery.isError ? (
+            <Card data-testid="media-type-strip-error">
+              <CardContent className="py-6">
+                <DataErrorState onRetry={mediaTypeCountsQuery.refetch} />
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+              {visibleMediaTypes.map((mt) => {
+                const meta = MEDIA_TYPE_STRIP[mt];
+                const count =
+                  mediaTypeCountsQuery.data != null
+                    ? mediaTypeCountsQuery.data[mt]
+                    : undefined;
+                const href = `/library?mediaType=${encodeURIComponent(mt)}`;
+                return (
                   <StatCard
+                    key={mt}
+                    data-testid={`stat-card-media-type-${mt}`}
+                    to={href}
                     title={meta.label}
                     icon={meta.icon}
                     count={count}
                     isLoading={mediaTypeCountsQuery.isLoading}
                     isError={false}
+                    hideWhenZero
                   />
-                </Link>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Reading Shelves */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -382,45 +401,30 @@ function Dashboard() {
             <CardTitle className="flex items-center gap-2">
               <BookOpen className="h-4 w-4 text-green-600" />
               Currently Reading
-              {readingStatusCounts.data?.reading != null && (
-                <Badge variant="secondary" className="ml-auto">
-                  {readingStatusCounts.data.reading}
-                </Badge>
-              )}
+              <CountBadgeLink
+                to="/library?readingStatus=reading"
+                count={readingStatusCounts.data?.reading}
+              />
             </CardTitle>
           </CardHeader>
           <CardContent>
             {currentlyReading.isLoading ? (
               <RecentBooksSkeleton />
             ) : currentlyReading.isError ? (
-              <p className="text-sm text-destructive">Failed to load.</p>
+              <DataErrorState onRetry={currentlyReading.refetch} />
             ) : currentlyReading.data &&
               currentlyReading.data.data.length > 0 ? (
               <div className="divide-y divide-border">
                 {currentlyReading.data.data.map((book) => (
-                  <Link
-                    to={`/books/${book.id}`}
-                    className="block"
-                    key={book.id}
-                  >
-                    <div className="flex items-start gap-4 rounded-md px-2 py-3 transition-colors hover:bg-muted/50">
-                      <p className="truncate font-medium leading-snug">
-                        {book.title}
-                      </p>
-                      <div className="ml-auto flex shrink-0 items-center gap-1">
-                        {book.source && <SourceBadge source={book.source} />}
-                        {book.mediaType && (
-                          <MediaTypeBadge mediaType={book.mediaType} />
-                        )}
-                      </div>
-                    </div>
-                  </Link>
+                  <BookShelfRow key={book.id} book={book} />
                 ))}
               </div>
             ) : (
-              <p className="py-4 text-center text-sm text-muted-foreground">
-                No books currently being read.
-              </p>
+              <EmptyState
+                icon={BookOpen}
+                title="No books currently being read"
+                compact
+              />
             )}
           </CardContent>
         </Card>
@@ -431,53 +435,38 @@ function Dashboard() {
             <CardTitle className="flex items-center gap-2">
               <BookMarked className="h-4 w-4 text-blue-600" />
               Want to Read
-              {readingStatusCounts.data?.want_to_read != null && (
-                <Badge variant="secondary" className="ml-auto">
-                  {readingStatusCounts.data.want_to_read}
-                </Badge>
-              )}
+              <CountBadgeLink
+                to="/library?readingStatus=want_to_read"
+                count={readingStatusCounts.data?.want_to_read}
+              />
             </CardTitle>
           </CardHeader>
           <CardContent>
             {wantToRead.isLoading ? (
               <RecentBooksSkeleton />
             ) : wantToRead.isError ? (
-              <p className="text-sm text-destructive">Failed to load.</p>
+              <DataErrorState onRetry={wantToRead.refetch} />
             ) : wantToRead.data && wantToRead.data.data.length > 0 ? (
               <div className="divide-y divide-border">
                 {wantToRead.data.data.map((book) => (
-                  <Link
-                    to={`/books/${book.id}`}
-                    className="block"
-                    key={book.id}
-                  >
-                    <div className="flex items-start gap-4 rounded-md px-2 py-3 transition-colors hover:bg-muted/50">
-                      <p className="truncate font-medium leading-snug">
-                        {book.title}
-                      </p>
-                      <div className="ml-auto flex shrink-0 items-center gap-1">
-                        {book.source && <SourceBadge source={book.source} />}
-                        {book.mediaType && (
-                          <MediaTypeBadge mediaType={book.mediaType} />
-                        )}
-                      </div>
-                    </div>
-                  </Link>
+                  <BookShelfRow key={book.id} book={book} />
                 ))}
               </div>
             ) : (
-              <p className="py-4 text-center text-sm text-muted-foreground">
-                No books in your want-to-read list.
-              </p>
+              <EmptyState
+                icon={BookMarked}
+                title="No books in your want-to-read list"
+                compact
+              />
             )}
           </CardContent>
         </Card>
       </div>
 
-      {/* Recently Added Books & Recent Loans */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Recently Added Books & Recent Loans — symmetric 2-col layout. */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Recently Added Books */}
-        <Card className="lg:col-span-7">
+        <Card>
           <CardHeader>
             <CardTitle>Recently Added</CardTitle>
           </CardHeader>
@@ -485,31 +474,28 @@ function Dashboard() {
             {recentBooks.isLoading ? (
               <RecentBooksSkeleton />
             ) : recentBooks.isError ? (
-              <p className="text-sm text-destructive">
-                Failed to load recent books.
-              </p>
+              <DataErrorState onRetry={recentBooks.refetch} />
             ) : recentBooks.data && recentBooks.data.data.length > 0 ? (
               <div className="divide-y divide-border">
                 {recentBooks.data.data.map((book) => (
-                  <RecentBookRow key={book.id} book={book} />
+                  <BookShelfRow key={book.id} book={book} />
                 ))}
               </div>
             ) : (
-              <div className="flex flex-col items-center justify-center py-8 text-center">
-                <BookOpen className="mb-3 h-10 w-10 text-muted-foreground" />
-                <p className="mb-4 text-sm text-muted-foreground">
-                  No books yet. Add your first book to get started!
-                </p>
-                <Link to="/books/new" className={buttonVariants()}>
-                  Add Book
-                </Link>
-              </div>
+              <EmptyState
+                icon={BookOpen}
+                title="No books yet"
+                description="Add your first book to get started."
+                action={{ label: "Add Book", to: "/books/new" }}
+              />
             )}
           </CardContent>
         </Card>
 
-        {/* Recent Loans */}
-        <Card className="lg:col-span-5">
+        {/* Recent Loans — every row links to the contact who holds the
+            loan; ContactDetail already surfaces per-contact loans + the
+            return action. */}
+        <Card>
           <CardHeader>
             <CardTitle>Recent Loans</CardTitle>
           </CardHeader>
@@ -517,9 +503,7 @@ function Dashboard() {
             {recentLoans.isLoading ? (
               <RecentLoansSkeleton />
             ) : recentLoans.isError ? (
-              <p className="text-sm text-destructive">
-                Failed to load recent loans.
-              </p>
+              <DataErrorState onRetry={recentLoans.refetch} />
             ) : recentLoans.data && recentLoans.data.data.length > 0 ? (
               <div className="divide-y divide-border">
                 {recentLoans.data.data.map((loan) => (
@@ -527,10 +511,7 @@ function Dashboard() {
                 ))}
               </div>
             ) : (
-              <div className="flex flex-col items-center justify-center py-8 text-center">
-                <ArrowLeftRight className="mb-3 h-10 w-10 text-muted-foreground" />
-                <p className="text-sm text-muted-foreground">No loans yet.</p>
-              </div>
+              <EmptyState icon={ArrowLeftRight} title="No loans yet" />
             )}
           </CardContent>
         </Card>

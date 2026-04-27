@@ -1,6 +1,6 @@
-import { useState } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, X, Users, Tag, FolderTree } from 'lucide-react'
+import { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plus, X, Users, Tag, FolderTree } from "lucide-react";
 
 import {
   getBookRelationships,
@@ -9,117 +9,129 @@ import {
   getCategories,
   getTags,
   createAuthor,
-} from '@/lib/api'
-import type { BookRelationships, SetBookRelationshipsRequest } from '@/lib/types'
+} from "@/lib/api";
+import type {
+  BookRelationships,
+  SetBookRelationshipsRequest,
+} from "@/lib/types";
 
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
-import { Input } from '@/components/ui/input'
-import { Select } from '@/components/ui/select'
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import DataErrorState from "@/components/DataErrorState";
 
 interface MetadataEditorProps {
-  bookId: number
+  bookId: number;
 }
 
 function MetadataEditor({ bookId }: MetadataEditorProps) {
-  const queryClient = useQueryClient()
-  const [newAuthorName, setNewAuthorName] = useState('')
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const queryClient = useQueryClient();
+  const [newAuthorName, setNewAuthorName] = useState("");
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  const RELS_KEY = ['books', bookId, 'relationships'] as const
+  const RELS_KEY = ["books", bookId, "relationships"] as const;
 
   const relationshipsQuery = useQuery({
     queryKey: RELS_KEY,
     queryFn: () => getBookRelationships(bookId),
-  })
+  });
 
   const authorsQuery = useQuery({
-    queryKey: ['authors'],
+    queryKey: ["authors"],
     queryFn: () => getAuthors({ limit: 1000 }),
-  })
+  });
 
   const categoriesQuery = useQuery({
-    queryKey: ['categories'],
+    queryKey: ["categories"],
     queryFn: () => getCategories(),
-  })
+  });
 
   const tagsQuery = useQuery({
-    queryKey: ['tags'],
+    queryKey: ["tags"],
     queryFn: () => getTags(),
-  })
+  });
 
   const saveMutation = useMutation({
     mutationFn: (data: SetBookRelationshipsRequest) =>
       setBookRelationships(bookId, data),
     onMutate: async (data) => {
-      setSaveError(null)
-      await queryClient.cancelQueries({ queryKey: [...RELS_KEY] })
-      const previous = queryClient.getQueryData<BookRelationships>([...RELS_KEY])
+      setSaveError(null);
+      await queryClient.cancelQueries({ queryKey: [...RELS_KEY] });
+      const previous = queryClient.getQueryData<BookRelationships>([
+        ...RELS_KEY,
+      ]);
       queryClient.setQueryData<BookRelationships>([...RELS_KEY], {
         authors: data.authorIds.map((authorId) => ({
           bookId,
           authorId,
-          role: 'author',
+          role: "author",
         })),
         categoryIds: data.categoryIds,
         tagIds: data.tagIds,
-      })
-      return { previous }
+      });
+      return { previous };
     },
     onError: (err: Error, _data, context) => {
       if (context?.previous) {
-        queryClient.setQueryData([...RELS_KEY], context.previous)
+        queryClient.setQueryData([...RELS_KEY], context.previous);
       }
-      setSaveError(err.message)
+      setSaveError(err.message);
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: [...RELS_KEY] })
+      queryClient.invalidateQueries({ queryKey: [...RELS_KEY] });
     },
-  })
+  });
 
   const createAuthorMutation = useMutation({
     mutationFn: (name: string) => createAuthor({ name }),
     onSuccess: (response) => {
-      queryClient.invalidateQueries({ queryKey: ['authors'] })
-      setNewAuthorName('')
-      const current = queryClient.getQueryData<BookRelationships>([...RELS_KEY])
+      queryClient.invalidateQueries({ queryKey: ["authors"] });
+      setNewAuthorName("");
+      const current = queryClient.getQueryData<BookRelationships>([
+        ...RELS_KEY,
+      ]);
       if (current) {
         saveRelationships((cur) => ({
           authorIds: [...cur.authors.map((a) => a.authorId), response.data.id],
           categoryIds: [...cur.categoryIds],
           tagIds: [...cur.tagIds],
-        }))
+        }));
       }
     },
     onError: (err: Error) => {
-      setSaveError(err.message)
+      setSaveError(err.message);
     },
-  })
+  });
 
-  const rels = relationshipsQuery.data
-  const allAuthors = authorsQuery.data?.data ?? []
-  const allCategories = categoriesQuery.data?.data ?? []
-  const allTags = tagsQuery.data?.data ?? []
+  const rels = relationshipsQuery.data;
+  const allAuthors = authorsQuery.data?.data ?? [];
+  const allCategories = categoriesQuery.data?.data ?? [];
+  const allTags = tagsQuery.data?.data ?? [];
 
-  const linkedAuthorIds = new Set(rels?.authors.map((a) => a.authorId) ?? [])
-  const linkedCategoryIds = new Set(rels?.categoryIds ?? [])
-  const linkedTagIds = new Set(rels?.tagIds ?? [])
+  const linkedAuthorIds = new Set(rels?.authors.map((a) => a.authorId) ?? []);
+  const linkedCategoryIds = new Set(rels?.categoryIds ?? []);
+  const linkedTagIds = new Set(rels?.tagIds ?? []);
 
-  const availableAuthors = allAuthors.filter((a) => !linkedAuthorIds.has(a.id))
+  const availableAuthors = allAuthors.filter((a) => !linkedAuthorIds.has(a.id));
   const availableCategories = allCategories.filter(
     (c) => !linkedCategoryIds.has(c.id),
-  )
-  const availableTags = allTags.filter((t) => !linkedTagIds.has(t.id))
+  );
+  const availableTags = allTags.filter((t) => !linkedTagIds.has(t.id));
 
-  function saveRelationships(updater: (current: BookRelationships) => SetBookRelationshipsRequest) {
-    const current = queryClient.getQueryData<BookRelationships>([...RELS_KEY]) ?? {
+  function saveRelationships(
+    updater: (current: BookRelationships) => SetBookRelationshipsRequest,
+  ) {
+    const current = queryClient.getQueryData<BookRelationships>([
+      ...RELS_KEY,
+    ]) ?? {
       authors: [],
       categoryIds: [],
       tagIds: [],
-    }
-    const data = updater(current)
-    saveMutation.mutate(data)
+    };
+    const data = updater(current);
+    saveMutation.mutate(data);
   }
 
   function addAuthor(authorId: number) {
@@ -127,7 +139,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
       authorIds: [...current.authors.map((a) => a.authorId), authorId],
       categoryIds: [...current.categoryIds],
       tagIds: [...current.tagIds],
-    }))
+    }));
   }
 
   function removeAuthor(authorId: number) {
@@ -137,7 +149,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
         .filter((id) => id !== authorId),
       categoryIds: [...current.categoryIds],
       tagIds: [...current.tagIds],
-    }))
+    }));
   }
 
   function addCategory(categoryId: number) {
@@ -145,7 +157,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
       authorIds: [...current.authors.map((a) => a.authorId)],
       categoryIds: [...current.categoryIds, categoryId],
       tagIds: [...current.tagIds],
-    }))
+    }));
   }
 
   function removeCategory(categoryId: number) {
@@ -153,7 +165,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
       authorIds: [...current.authors.map((a) => a.authorId)],
       categoryIds: current.categoryIds.filter((id) => id !== categoryId),
       tagIds: [...current.tagIds],
-    }))
+    }));
   }
 
   function addTag(tagId: number) {
@@ -161,7 +173,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
       authorIds: [...current.authors.map((a) => a.authorId)],
       categoryIds: [...current.categoryIds],
       tagIds: [...current.tagIds, tagId],
-    }))
+    }));
   }
 
   function removeTag(tagId: number) {
@@ -169,13 +181,13 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
       authorIds: [...current.authors.map((a) => a.authorId)],
       categoryIds: [...current.categoryIds],
       tagIds: current.tagIds.filter((id) => id !== tagId),
-    }))
+    }));
   }
 
   function handleQuickAddAuthor() {
-    const name = newAuthorName.trim()
-    if (!name) return
-    createAuthorMutation.mutate(name)
+    const name = newAuthorName.trim();
+    if (!name) return;
+    createAuthorMutation.mutate(name);
   }
 
   if (relationshipsQuery.isLoading) {
@@ -185,10 +197,12 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
           <CardTitle>Metadata</CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-muted-foreground">Loading relationships...</p>
+          <p className="text-sm text-muted-foreground">
+            Loading relationships...
+          </p>
         </CardContent>
       </Card>
-    )
+    );
   }
 
   if (relationshipsQuery.isError) {
@@ -198,10 +212,13 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
           <CardTitle>Metadata</CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-destructive">Failed to load relationships.</p>
+          <DataErrorState
+            message="Couldn't load relationships."
+            onRetry={() => relationshipsQuery.refetch()}
+          />
         </CardContent>
       </Card>
-    )
+    );
   }
 
   return (
@@ -210,9 +227,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
         <CardTitle>Metadata</CardTitle>
       </CardHeader>
       <CardContent className="space-y-6">
-        {saveError && (
-          <p className="text-sm text-destructive">{saveError}</p>
-        )}
+        {saveError && <p className="text-sm text-destructive">{saveError}</p>}
 
         {/* Authors Section */}
         <div className="space-y-3">
@@ -223,7 +238,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
 
           <div className="flex flex-wrap gap-2">
             {rels?.authors.map((ba) => {
-              const author = allAuthors.find((a) => a.id === ba.authorId)
+              const author = allAuthors.find((a) => a.id === ba.authorId);
               return (
                 <Badge key={ba.authorId} variant="secondary" className="gap-1">
                   {author?.name ?? `Author #${ba.authorId}`}
@@ -232,15 +247,17 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                     onClick={() => removeAuthor(ba.authorId)}
                     disabled={saveMutation.isPending}
                     className="ml-1 rounded-full hover:bg-foreground/10"
-                    aria-label={`Remove ${author?.name ?? 'author'}`}
+                    aria-label={`Remove ${author?.name ?? "author"}`}
                   >
                     <X className="h-3 w-3" />
                   </button>
                 </Badge>
-              )
+              );
             })}
             {(!rels?.authors || rels.authors.length === 0) && (
-              <p className="text-sm text-muted-foreground">No authors linked.</p>
+              <p className="text-sm text-muted-foreground">
+                No authors linked.
+              </p>
             )}
           </div>
 
@@ -248,8 +265,8 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
             <Select
               value=""
               onChange={(e) => {
-                const val = Number(e.target.value)
-                if (val > 0) addAuthor(val)
+                const val = Number(e.target.value);
+                if (val > 0) addAuthor(val);
               }}
               disabled={saveMutation.isPending}
               className="flex-1"
@@ -269,9 +286,9 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
               value={newAuthorName}
               onChange={(e) => setNewAuthorName(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  handleQuickAddAuthor()
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleQuickAddAuthor();
                 }
               }}
               className="flex-1"
@@ -298,7 +315,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
 
           <div className="flex flex-wrap gap-2">
             {rels?.categoryIds.map((catId) => {
-              const category = allCategories.find((c) => c.id === catId)
+              const category = allCategories.find((c) => c.id === catId);
               return (
                 <Badge key={catId} variant="secondary" className="gap-1">
                   {category?.name ?? `Category #${catId}`}
@@ -307,15 +324,17 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                     onClick={() => removeCategory(catId)}
                     disabled={saveMutation.isPending}
                     className="ml-1 rounded-full hover:bg-foreground/10"
-                    aria-label={`Remove ${category?.name ?? 'category'}`}
+                    aria-label={`Remove ${category?.name ?? "category"}`}
                   >
                     <X className="h-3 w-3" />
                   </button>
                 </Badge>
-              )
+              );
             })}
             {(!rels?.categoryIds || rels.categoryIds.length === 0) && (
-              <p className="text-sm text-muted-foreground">No categories linked.</p>
+              <p className="text-sm text-muted-foreground">
+                No categories linked.
+              </p>
             )}
           </div>
 
@@ -323,8 +342,8 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
             <Select
               value=""
               onChange={(e) => {
-                const val = Number(e.target.value)
-                if (val > 0) addCategory(val)
+                const val = Number(e.target.value);
+                if (val > 0) addCategory(val);
               }}
               disabled={saveMutation.isPending}
               className="flex-1"
@@ -348,7 +367,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
 
           <div className="flex flex-wrap gap-2">
             {rels?.tagIds.map((tagId) => {
-              const tag = allTags.find((t) => t.id === tagId)
+              const tag = allTags.find((t) => t.id === tagId);
               return (
                 <Badge key={tagId} variant="secondary" className="gap-1">
                   {tag?.color && (
@@ -363,12 +382,12 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                     onClick={() => removeTag(tagId)}
                     disabled={saveMutation.isPending}
                     className="ml-1 rounded-full hover:bg-foreground/10"
-                    aria-label={`Remove ${tag?.name ?? 'tag'}`}
+                    aria-label={`Remove ${tag?.name ?? "tag"}`}
                   >
                     <X className="h-3 w-3" />
                   </button>
                 </Badge>
-              )
+              );
             })}
             {(!rels?.tagIds || rels.tagIds.length === 0) && (
               <p className="text-sm text-muted-foreground">No tags linked.</p>
@@ -379,8 +398,8 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
             <Select
               value=""
               onChange={(e) => {
-                const val = Number(e.target.value)
-                if (val > 0) addTag(val)
+                const val = Number(e.target.value);
+                if (val > 0) addTag(val);
               }}
               disabled={saveMutation.isPending}
               className="flex-1"
@@ -396,7 +415,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
         </div>
       </CardContent>
     </Card>
-  )
+  );
 }
 
-export default MetadataEditor
+export default MetadataEditor;

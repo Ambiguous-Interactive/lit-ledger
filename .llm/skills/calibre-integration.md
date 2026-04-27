@@ -6,6 +6,25 @@
 
 ---
 
+## Related: Dependency Auto-Host
+
+Calibre is now one of the auto-hosted dependencies managed by the
+supervisor sidecar. See [dependency-autohost.md](./dependency-autohost.md)
+for the dep-manager contract that the Calibre adapter at
+`internal/deps/calibre/manager.go` honors. Specifically:
+
+- The Calibre adapter uses ModeAuto (Docker) by default; ModeExternal
+  shells out to the local `calibredb` binary (the legacy path).
+- The `dep.calibre.*` settings keys (registered in
+  `internal/settings/calibre.go`) are the single source of truth for
+  Calibre's runtime configuration; do NOT add new env-var-only knobs.
+- The shell-out at `internal/calibre/writer.go` is still the only place
+  that invokes `calibredb` directly. Other code MUST NOT shell out to
+  `calibredb` from outside `internal/calibre/` or
+  `internal/deps/calibre/`.
+
+---
+
 ## When to Use
 
 - Reading book metadata from a Calibre library

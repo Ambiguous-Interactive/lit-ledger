@@ -30,7 +30,7 @@ ALL of the following MUST be true simultaneously:
 4. A checkbox with `data-testid="filter-source-<id>"` exists in
    `web/src/components/FilterPanel.tsx`' "Source" group (auto-driven
    from `useSources().surfaced`).
-5. A `StatCard` with `data-testid="source-stat-<id>"` exists in
+5. A `StatCard` with `data-testid="stat-card-source-<id>"` exists in
    `web/src/pages/Dashboard.tsx`'s "By source" strip (auto-driven
    from `useSources().surfaced`).
 6. `<SourceBadge source={book.source} />` appears in

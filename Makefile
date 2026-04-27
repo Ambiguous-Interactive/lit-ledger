@@ -1,4 +1,4 @@
-.PHONY: build dev test lint docker migrate generate clean help quick-launch test-scripts lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-frontend check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-actionlint-install-contracts test-install-hooks-contracts release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks
+.PHONY: build dev test lint docker migrate generate generate-settings-registry clean help quick-launch test-scripts lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services lint-runtime-gid-shared lint-frontend check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-actionlint-install-contracts test-install-hooks-contracts release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks
 
 # Default target
 help: ## Show this help
@@ -71,7 +71,7 @@ lint-backend: check-backend-lint-deps ## Run Go linters
 	set -- $$backend_targets; \
 	GOLANGCI_LINT_CACHE="$$(pwd)/.cache/golangci-lint" golangci-lint run --timeout=5m "$$@"
 
-lint-frontend: lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage ## Run frontend linters
+lint-frontend: lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-stat-card-link ## Run frontend linters
 	cd web && npm run lint
 
 lint-path-inputs: ## Lint against bare <Input> path fields (use PathInputWithBrowser).
@@ -86,6 +86,9 @@ lint-source-coverage: ## Lint that every surfaced source in the registry is wire
 lint-media-type-coverage: ## Lint that every canonical MediaType is wired through UI + backend + migration.
 	@bash scripts/lint-media-type-coverage.sh
 
+lint-stat-card-link: ## Lint that every <StatCard> has a link wrapper / prop / as="static" opt-out.
+	@bash scripts/lint-stat-card-link.sh
+
 changelog-check: ## Enforce changelog updates for user-visible changes
 	bash scripts/check-changelog.sh
 
@@ -98,6 +101,21 @@ migrate: ## Run database migrations (migrations run automatically on server star
 
 generate: ## Generate TypeScript API client from OpenAPI spec (requires openapi.yaml)
 	@echo "API client generation will be available after OpenAPI spec is created (Phase 3)."
+
+generate-settings-registry: ## Regenerate web/src/lib/settings-registry.ts from internal/settings (Go is the source of truth)
+	go run ./cmd/generate-settings-registry -output web/src/lib/settings-registry.ts
+
+lint-settings-registry-mirror: ## Lint that web/src/lib/settings-registry.ts is byte-equal to a fresh generation.
+	@bash scripts/lint-settings-registry-mirror.sh
+
+lint-no-docker-socket-in-main: ## Verify lit-ledger main image never mounts the Docker socket.
+	@bash scripts/lint-no-docker-socket-in-main.sh
+
+lint-deps-yaml-services: ## Verify every registered Manager has a docker/dependencies.yml service.
+	@bash scripts/lint-deps-yaml-services.sh
+
+lint-runtime-gid-shared: ## Verify both lit-ledger images share the runtime gid used to chown the supervisor socket.
+	@bash scripts/lint-runtime-gid-shared.sh
 
 lint-llm-instructions: ## Validate .llm instruction and skills index contracts
 	bash scripts/run-pwsh.sh -NoProfile -File scripts/lint-llm-instructions.ps1
@@ -131,14 +149,14 @@ check-agent-shell-guardrails-early: ## Run diff-scoped shell lint for staged/uns
 
 check-agent-workflow-preflights: check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early ## Verify guardrail preflight dependencies and early runtime contracts used by agent workflows
 
-agent-workflow-checks: check-agent-workflow-preflights changelog-check lint-llm-instructions lint-skill-sizes lint-workflows test-hook-preflight-contracts lint-backend-after-preflight test-backend-after-preflight dev-reliability-after-preflight test-pwsh-wrapper-contract ## Run guardrail and backend checks that agents should run before handoff
+agent-workflow-checks: check-agent-workflow-preflights changelog-check lint-llm-instructions lint-skill-sizes lint-workflows test-hook-preflight-contracts lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services lint-runtime-gid-shared lint-backend-after-preflight test-backend-after-preflight dev-reliability-after-preflight test-pwsh-wrapper-contract ## Run guardrail and backend checks that agents should run before handoff
 	@echo "Agent workflow checks passed"
 
 quick-launch: ## Start dev servers with auto-port selection (Bash)
 	bash scripts/dev.sh
 
 test-scripts: ## Run shell script self-tests
-	bash scripts/dev.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/byte-size-units-lib.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/dependabot-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/contract-assertions-lib.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh
+	bash scripts/dev.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/byte-size-units-lib.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/dependabot-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/contract-assertions-lib.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh && bash scripts/lint-media-type-coverage.test.sh && bash scripts/lint-stat-card-link.test.sh
 
 test-hook-preflight-contracts: ## Verify hook preflight invariants
 	bash scripts/hook-preflight-contracts.test.sh

@@ -417,6 +417,20 @@ func (h *BookHandler) GetByID(c echo.Context) error {
 		return handleError(c, err)
 	}
 
+	dto := h.buildBookDetailDTO(ctx, book)
+	return c.JSON(http.StatusOK, ItemResponse[bookDetailDTO]{Data: dto})
+}
+
+// buildBookDetailDTO assembles the GET /api/books/{id} response shape from
+// a fetched models.Book, attaching resolved publisher / series objects, the
+// observed format set, and the cross-source edition list when the
+// corresponding repositories are wired and the row carries the relevant
+// FK / observations. Pure read path — no writes. Reused by the Update
+// handler so a successful PUT returns the same shape as initial fetches,
+// which lets React Query mutations populate the cache with `hasCover`,
+// `formats`, `editions`, etc. (otherwise the cache shape diverges and the
+// detail page reverts on the next refetch).
+func (h *BookHandler) buildBookDetailDTO(ctx context.Context, book *models.Book) bookDetailDTO {
 	dto := bookDetailDTO{Book: *book, HasCover: bookHasCover(*book)}
 	if book.PublisherID != nil {
 		if pub, err := h.svc.GetPublisherByID(ctx, *book.PublisherID); err == nil {
@@ -432,17 +446,16 @@ func (h *BookHandler) GetByID(c echo.Context) error {
 		}
 	}
 	if h.formatRepo != nil {
-		if formats, err := h.formatRepo.ListByBook(ctx, id); err == nil && len(formats) > 0 {
+		if formats, err := h.formatRepo.ListByBook(ctx, book.ID); err == nil && len(formats) > 0 {
 			dto.Formats = formats
 		}
 	}
 	if h.editionsRepo != nil {
-		if editions, err := h.editionsRepo.ListByBookID(ctx, id); err == nil && len(editions) > 0 {
+		if editions, err := h.editionsRepo.ListByBookID(ctx, book.ID); err == nil && len(editions) > 0 {
 			dto.Editions = editions
 		}
 	}
-
-	return c.JSON(http.StatusOK, ItemResponse[bookDetailDTO]{Data: dto})
+	return dto
 }
 
 // Cover serves the cover image for a book.
@@ -749,6 +762,33 @@ func sanitizeDownloadFilename(title, ext string) string {
 	return safe + "." + ext
 }
 
+// routeCoverFieldsForUpdate is the backend mirror of the frontend
+// `routeCoverValue` helper (`web/src/lib/cover-routing.ts`). The
+// invariant: a URL-shaped string MUST never end up in the
+// `coverImagePath` column, because the cover handler resolves that
+// column against the Calibre library root and a URL string will
+// silently 404. Defense in depth so any caller that forgets the
+// frontend helper (CLI, scripts, alternate UI) gets the same
+// "URL goes to the URL column" guarantee.
+//
+// The actual routing logic lives in `services.RouteCoverFields` so
+// the bulk-enrichment auto-apply path can reuse it without dragging
+// in the API package. This wrapper only adapts the
+// `updateBookRequest` shape to the package-shared
+// `services.CoverFieldUpdate` carrier and delegates.
+//
+// See `internal/services/cover_routing.go` for the full rule matrix
+// and the URL-validity criteria pinned to the Cover handler's gate.
+func routeCoverFieldsForUpdate(book *models.Book, req *updateBookRequest) {
+	if req == nil {
+		return
+	}
+	services.RouteCoverFields(book, services.CoverFieldUpdate{
+		CoverImageURL:  req.CoverImageURL,
+		CoverImagePath: req.CoverImagePath,
+	})
+}
+
 // Update modifies an existing book and returns the updated version.
 //
 // The handler reads the current row first, then overlays only the fields
@@ -804,6 +844,14 @@ func (h *BookHandler) Update(c echo.Context) error {
 	if req.CoverImageURL != nil {
 		book.CoverImageURL = *req.CoverImageURL
 	}
+	// Defense in depth for clients that route a URL into coverImagePath
+	// (the EnrichmentPanel did this before fix 3; the helper
+	// `routeCoverValue` in `web/src/lib/cover-routing.ts` is the canonical
+	// fix on the frontend, but any future caller — CLI, scripts, alternate
+	// UI — gets the same protection here so the URL-in-path-column class
+	// of bug cannot reappear silently. The reroute only fires when the
+	// caller did NOT also set coverImageUrl; an explicit URL set wins.
+	routeCoverFieldsForUpdate(book, &req)
 	if req.PublisherID != nil {
 		v := *req.PublisherID
 		book.PublisherID = &v
@@ -838,7 +886,8 @@ func (h *BookHandler) Update(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	return c.JSON(http.StatusOK, ItemResponse[models.Book]{Data: *updated})
+	dto := h.buildBookDetailDTO(ctx, updated)
+	return c.JSON(http.StatusOK, ItemResponse[bookDetailDTO]{Data: dto})
 }
 
 // Delete removes a book by ID.

@@ -322,9 +322,29 @@ export interface BookMetadata {
   googleId?: string;
 }
 
+/**
+ * Candidate mirrors `internal/metadata.Candidate`. One ranked
+ * top-K result from a single source's title search (or a one-element
+ * slice from an ISBN lookup). `confidence` is in [0,1]; `reason`
+ * names the variant that produced the hit and is one of the
+ * `Reason*` constants exported from the Go side ("original",
+ * "stripped-decoration", "stripped-subtitle", "no-author", "isbn").
+ */
+export interface Candidate {
+  metadata: BookMetadata;
+  confidence: number;
+  reason?: string;
+}
+
 export interface SourceResult {
   source: string;
   metadata?: BookMetadata;
+  /**
+   * Ranked top-K candidates from this source. Mirrors the Go
+   * `SourceResult.Candidates`. `metadata` is a convenience mirror of
+   * `candidates[0].metadata` for callers that only want the top-1.
+   */
+  candidates?: Candidate[];
   rawData?: string;
   error?: string;
 }
@@ -352,7 +372,23 @@ export interface CreateBookRequest {
   pageCount?: number;
   language?: string;
   publicationDate?: string;
-  coverImagePath?: string;
+  /**
+   * Local Calibre-relative cover path. The backend cover handler resolves
+   * this against the active Calibre library root. URL-shaped values must
+   * NOT be written here — use `coverImageUrl` instead. The
+   * `routeCoverValue` helper in `web/src/lib/cover-routing.ts` does this
+   * split and is the canonical way to set either field from a single
+   * user-picked value (see the EnrichmentPanel apply path). Pass `null`
+   * to explicitly clear; omit (`undefined`) to leave the existing column
+   * untouched on the backend.
+   */
+  coverImagePath?: string | null;
+  /**
+   * Remote http(s) cover URL the backend redirects to. URL-shaped values
+   * picked by enrichment land here. Pass `null` to clear; omit to leave
+   * untouched. See `coverImagePath` for the routing helper.
+   */
+  coverImageUrl?: string | null;
 }
 
 export interface CreateAuthorRequest {
@@ -883,6 +919,71 @@ export interface SourceTestResult {
   message?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Dependency status (Phase 7 frontend, mirrors the Go `deps.DepStatus` body
+// returned by `GET /api/deps`).
+// ---------------------------------------------------------------------------
+//
+// The `mode` field reflects the configured choice; `health.reportedMode` and
+// `health.effectiveMode` may diverge when `auto` falls back to `external`
+// because the supervisor is unreachable. The Settings UI surfaces both
+// values so log/banner copy never silently lies (per Phase 3 design notes).
+export type DependencyMode = "auto" | "external";
+
+export interface DependencyHealth {
+  /** What the user configured. */
+  reportedMode: DependencyMode;
+  /** What the runtime is actually using right now (may differ if the
+   *  supervisor is unreachable and `auto` fell back to `external`). */
+  effectiveMode: DependencyMode;
+  healthy: boolean;
+  /** Free-form English string for unhealthy states; empty when healthy. */
+  reason?: string;
+}
+
+export interface DependencyEndpoint {
+  url: string;
+  /** Whether the endpoint is currently reachable. UI uses this to decide
+   *  whether to surface the URL or the remediation banner. */
+  ready: boolean;
+  /** Optional explanation for `ready=false`. */
+  reason?: string;
+}
+
+export interface DepStatus {
+  id: string;
+  enabledKey: string;
+  modeKey: string;
+  mode: DependencyMode;
+  health: DependencyHealth;
+  endpoint: DependencyEndpoint;
+}
+
+// ---------------------------------------------------------------------------
+// System status (Phase 7 frontend, mirrors `GET /api/system/status`).
+// ---------------------------------------------------------------------------
+//
+// The aggregate health snapshot drives the global Settings banner and the
+// wizard's pre-flight check. `wizard` is populated only during first-run
+// — it carries the current step id so the page can deep-link the user
+// back into setup if they navigate away.
+export interface SystemDepSummary {
+  id: string;
+  healthy: boolean;
+  mode: DependencyMode;
+  reason?: string;
+}
+
+export interface SystemStatus {
+  healthy: boolean;
+  reasons: string[];
+  deps: SystemDepSummary[];
+  wizard?: {
+    completed: boolean;
+    currentStep?: string;
+  };
+}
+
 export interface CreateSourceConfigRequest {
   sourceId: string;
   label: string;
@@ -894,4 +995,91 @@ export interface UpdateSourceConfigRequest {
   label?: string;
   settings?: Record<string, unknown>;
   enabled?: boolean;
+}
+
+// Bulk metadata enrichment jobs ------------------------------------------
+
+/**
+ * EnrichmentJobStatus mirrors `models.EnrichmentJobStatus` in
+ * `internal/models/enrichment_job.go`. The persistent job worker uses the
+ * 'queued' / 'running' states transiently; 'completed', 'failed', and
+ * 'cancelled' are terminal.
+ */
+export type EnrichmentJobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+/**
+ * EnrichmentJobBookStatus mirrors `models.EnrichmentJobBookStatus` — the
+ * per-book outcome surfaced in the progress modal's per-book table.
+ */
+export type EnrichmentJobBookStatus =
+  | "pending"
+  | "succeeded"
+  | "failed"
+  | "skipped";
+
+/**
+ * EnrichmentMissingField is the set of per-field "is empty" tokens accepted
+ * by EnrichmentFilter.missing. Mirrors the `models.EnrichmentMissing*`
+ * constants. Adding a value is a four-touchpoint change (model + SQL filter
+ * + this union + the missing-field skill).
+ */
+export type EnrichmentMissingField =
+  | "cover"
+  | "description"
+  | "pageCount"
+  | "publicationDate";
+
+/**
+ * EnrichmentFilter is the wire payload for POST /api/enrichment/jobs and
+ * /api/enrichment/jobs/preview.
+ *
+ * `bookIds` short-circuits the filter: when non-empty, the worker enriches
+ * exactly those books and ignores every other field. Otherwise the named
+ * fields compose with AND semantics across dimensions and OR semantics
+ * across `missing[]` entries.
+ */
+export interface EnrichmentFilter {
+  bookIds?: number[];
+  mediaType?: MediaType;
+  source?: string;
+  authorContains?: string;
+  titleContains?: string;
+  missing?: EnrichmentMissingField[];
+}
+
+/**
+ * EnrichmentJob is the persistent job state surfaced by every enrichment
+ * endpoint. `progress` is in [0,1] and is recomputed on every read from
+ * `processedBooks` / `totalBooks`.
+ */
+export interface EnrichmentJob {
+  id: number;
+  status: EnrichmentJobStatus;
+  filter: EnrichmentFilter;
+  totalBooks: number;
+  processedBooks: number;
+  succeededBooks: number;
+  failedBooks: number;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  lastError?: string;
+  progress: number;
+}
+
+/**
+ * EnrichmentJobBook is one per-book outcome row from
+ * GET /api/enrichment/jobs/:id (under the paginated `books` envelope).
+ */
+export interface EnrichmentJobBook {
+  jobId: number;
+  bookId: number;
+  status: EnrichmentJobBookStatus;
+  error?: string;
+  processedAt?: string;
 }

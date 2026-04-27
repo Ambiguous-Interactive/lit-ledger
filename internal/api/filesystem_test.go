@@ -557,10 +557,10 @@ func TestFSHandlerSymlinkEscapeRejected(t *testing.T) {
 	if linkEntry == nil {
 		t.Fatal("escape symlink missing from listing")
 	}
-	if linkEntry.SymlinkTarget != services.RedactedSymlinkTarget {
+	if linkEntry != nil && linkEntry.SymlinkTarget != services.RedactedSymlinkTarget {
 		t.Fatalf("escape symlink target must be redacted; got %q", linkEntry.SymlinkTarget)
 	}
-	if linkEntry.Readable {
+	if linkEntry != nil && linkEntry.Readable {
 		t.Fatal("escape symlink must have Readable=false")
 	}
 	if strings.Contains(rec.Body.String(), outside) {

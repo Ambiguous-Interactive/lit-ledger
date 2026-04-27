@@ -13,6 +13,18 @@ describe("CalibreLibraries", () => {
     ).toBeInTheDocument();
   });
 
+  it("renders header links to overlap analysis and settings (global backup config)", async () => {
+    renderWithProviders(<CalibreLibraries />);
+    const overlap = await screen.findByRole("link", {
+      name: /overlap analysis/i,
+    });
+    expect(overlap.getAttribute("href")).toBe("/calibre/overlap");
+    const settings = screen.getByRole("link", {
+      name: /global backup config/i,
+    });
+    expect(settings.getAttribute("href")).toBe("/settings#backups");
+  });
+
   it("renders a library card when one library exists", async () => {
     server.use(
       http.get("/api/calibre/libraries", () =>

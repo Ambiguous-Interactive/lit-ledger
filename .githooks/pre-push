@@ -25,6 +25,8 @@ llm_changed=false
 dev_reliability_changed=false
 path_inputs_changed=false
 source_coverage_changed=false
+settings_registry_mirror_changed=false
+runtime_gid_shared_changed=false
 backend_sensitive_changed=false
 agent_workflow_sensitive_changed=false
 changed_files=()
@@ -59,6 +61,8 @@ else
     dev_reliability_changed=true
     path_inputs_changed=true
     source_coverage_changed=true
+    settings_registry_mirror_changed=true
+    runtime_gid_shared_changed=true
     backend_sensitive_changed=true
 fi
 
@@ -130,6 +134,37 @@ if [[ ${#changed_files[@]} -gt 0 ]]; then
                 ;;
         esac
     done
+    # Local gating for the settings-registry mirror guardrail: any
+    # change to the Go source of truth, the generator, the committed
+    # TS mirror, or the lint script itself should trigger a re-check.
+    # Mirrors the source-coverage gating pattern above.
+    for f in "${changed_files[@]}"; do
+        case "$f" in
+            internal/settings/*|\
+            cmd/generate-settings-registry/*|\
+            web/src/lib/settings-registry.ts|\
+            scripts/lint-settings-registry-mirror.sh)
+                settings_registry_mirror_changed=true
+                break
+                ;;
+        esac
+    done
+    # Local gating for the runtime-gid-shared guardrail: any change to
+    # either Dockerfile, the docker-compose file, or the lint script
+    # itself should trigger a re-check. The lint asserts both images
+    # build with the same RUNTIME_GID so the supervisor socket stays
+    # reachable across the container boundary.
+    for f in "${changed_files[@]}"; do
+        case "$f" in
+            docker/Dockerfile|\
+            docker/Dockerfile.supervisor|\
+            docker/docker-compose.yml|\
+            scripts/lint-runtime-gid-shared.sh)
+                runtime_gid_shared_changed=true
+                break
+                ;;
+        esac
+    done
 elif [[ -n "${range:-}" ]]; then
     step_info "No changed files found in push diff; running all safety gates"
     workflow_changed=true
@@ -137,6 +172,8 @@ elif [[ -n "${range:-}" ]]; then
     dev_reliability_changed=true
     path_inputs_changed=true
     source_coverage_changed=true
+    settings_registry_mirror_changed=true
+    runtime_gid_shared_changed=true
     backend_sensitive_changed=true
 fi
 
@@ -192,6 +229,55 @@ if $source_coverage_changed; then
     fi
 else
     step_info "Skipping media-source coverage guard (no registry/UI changes)"
+fi
+
+# -------------------------------------------------------------------------
+# 6: Settings-registry mirror guard (gated on internal/settings,
+# cmd/generate-settings-registry, the committed TS mirror, or the
+# lint script itself). The Go registry is the source of truth; this
+# lint asserts the committed web/src/lib/settings-registry.ts is byte-
+# equal to a fresh `go run ./cmd/generate-settings-registry` run.
+# Mirrors the source-coverage gating convention above.
+# -------------------------------------------------------------------------
+if $settings_registry_mirror_changed; then
+    step_info "Running settings-registry mirror guard..."
+    if (cd "$REPO_ROOT" && make lint-settings-registry-mirror 2>&1); then
+        step_pass "Settings-registry mirror guard passed"
+    else
+        step_fail "Settings-registry mirror guard failed"
+        echo ""
+        echo "Run \`make generate-settings-registry\` to regenerate the"
+        echo "TS mirror from the Go registry, then commit the result."
+        exit_code=1
+    fi
+else
+    step_info "Skipping settings-registry mirror guard (no internal/settings, cmd/generate-settings-registry, or mirror changes)"
+fi
+
+# -------------------------------------------------------------------------
+# 7: Runtime-gid-shared guard (gated on docker/Dockerfile{,.supervisor},
+# docker/docker-compose.yml, or the lint script itself).
+# Asserts both images build with the same RUNTIME_GID so the supervisor
+# unix socket at /run/lit-ledger/supervisor.sock stays reachable from the
+# main container's appuser. See scripts/lint-runtime-gid-shared.sh and
+# .llm/skills/dependency-autohost.md (invariant #9).
+# -------------------------------------------------------------------------
+if $runtime_gid_shared_changed; then
+    step_info "Running runtime-gid-shared guard..."
+    if (cd "$REPO_ROOT" && make lint-runtime-gid-shared 2>&1); then
+        step_pass "Runtime-gid-shared guard passed"
+    else
+        step_fail "Runtime-gid-shared guard failed"
+        echo ""
+        echo "Both docker/Dockerfile and docker/Dockerfile.supervisor must"
+        echo "declare the same ARG RUNTIME_GID default and consume it via"
+        echo "addgroup -g \"\${RUNTIME_GID}\" runtime; docker-compose.yml must"
+        echo "forward the arg to BOTH services. See"
+        echo ".llm/skills/dependency-autohost.md invariant #9."
+        exit_code=1
+    fi
+else
+    step_info "Skipping runtime-gid-shared guard (no docker/Dockerfile* or compose changes)"
 fi
 
 # -------------------------------------------------------------------------

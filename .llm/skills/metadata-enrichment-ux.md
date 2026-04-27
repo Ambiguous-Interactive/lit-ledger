@@ -37,9 +37,93 @@ The Metadata Enrichment panel MUST expose a per-field source selector with a cur
 
 Every field in `APPLICABLE_FIELD_KEYS` MUST have:
 
-1. A matching `Book` property OR an explicit mapping in `bookFieldForMetadata` (`coverUrl` → `coverImagePath`).
+1. A matching `Book` property OR an explicit mapping. The `coverUrl` field is special — see "Cover routing" below.
 2. Rendering rules in `EnrichmentPanel.ValueCell` covering the field's shape (plain text / SafeHtml / CoverPreview).
 3. A test in `web/src/components/__tests__/EnrichmentPanel.test.tsx` that exercises picking a non-default source for the field and asserts the payload contains the picked value.
+
+### Cover routing (Fix 3)
+
+`coverUrl` is the only metadata field that splits across TWO Book columns
+depending on the value's shape:
+
+- URL-shaped (`http://` / `https://` with a non-empty host) → `coverImageUrl`.
+  The backend cover handler 302-redirects to it.
+- Anything else (Calibre-relative path, filename, opaque, scheme-relative,
+  malformed) → `coverImagePath`. The cover handler resolves it against the
+  active Calibre library root.
+
+The split is performed by `routeCoverValue` in `web/src/lib/cover-routing.ts`,
+which is the canonical helper. `buildApplyPayload` in `EnrichmentPanel.tsx`
+calls it on every apply and writes BOTH `coverImagePath` and `coverImageUrl`
+into the update payload (the non-chosen field is `null`, not `undefined`,
+so the backend interprets the PUT as "drop this column" rather than "leave
+alone"). Without this routing, a URL picked from Open Library / Google Books
+landed in `coverImagePath`, the cover handler tried to resolve it as a local
+path, and `/api/books/:id/cover` 404'd forever.
+
+Defense in depth: the backend `routeCoverFieldsForUpdate` helper (in
+`internal/api/books.go`) mirrors the same rule — any caller that forgets
+the frontend helper (CLI, scripts, alternate UI) gets the same protection.
+The reroute only fires when the caller did NOT also set `coverImageUrl`
+in the same request — an explicit URL set wins.
+
+URL validity criteria are pinned to the Cover handler's URL gate in
+`internal/api/books.go`: scheme is `http`/`https`, host non-empty, no
+`Opaque`. Keep these criteria identical between the helper, the cover
+handler, and the backend reroute — drift would let a URL pass into
+`coverImageUrl` that the cover endpoint subsequently refuses, producing
+the same 404 the original bug caused.
+
+Enforcement layers:
+
+- Vitest `web/src/lib/__tests__/cover-routing.test.ts` — the helper
+  contract.
+- Vitest cases in `EnrichmentPanel.test.tsx` ("Fix 3" describe block) —
+  the EnrichmentPanel writes BOTH fields on apply.
+- Go contract test `internal/api/cover_url_routing_contract_test.go` —
+  the backend reroute fires on PUT and an explicit URL wins.
+
+### Cover image cache bust (Fix 2)
+
+The cover endpoint at `/api/books/:id/cover` sets
+`Cache-Control: private, max-age=3600`. Without further intervention,
+the browser would serve the previous bytes for up to an hour after a
+metadata-apply changes the cover — even though the React Query cache
+holds the post-apply DTO. The fix is a version-busting query param on
+every cover URL:
+
+- The canonical builder is `coverUrlFor(book)` in
+  `web/src/lib/cover-url.ts`. Every `<img src>` that points at the
+  cover endpoint MUST go through this helper.
+- The bust value comes from `book.updatedAt` (an ISO 8601 string).
+  The backend repository layer advances `updatedAt` on every successful
+  Update (`BookRepository.Update` calls `models.Now()`). The `updatedAt`
+  field already lives on both `bookListDTO` (Library grid) and
+  `bookDetailDTO` (BookDetail page) so both surfaces produce a fresh
+  bust value after apply.
+- When `updatedAt` is missing (pre-upgrade clients, fresh fixtures),
+  the helper falls back to `book.id` so the URL never carries a
+  literal `undefined`/`null` segment.
+- The cover endpoint's `Cache-Control` is intentionally NOT weakened —
+  the bust solves the freshness problem without slowing down hot pages.
+- The EnrichmentPanel `applyMutation.onSuccess` invalidates `["books"]`,
+  `["books", bookId]`, and `["books", bookId, "metadata-sources"]` so
+  the React Query cache surfaces the post-apply DTO across every
+  consumer (Library list, BookDetail, metadata-sources side panel).
+
+Enforcement:
+
+- Vitest `web/src/components/__tests__/BookCover.test.tsx`
+  ("cache bust" describe block) — asserts the `?v=` segment, the
+  `updatedAt`-then-`id` fallback, and that the URL changes when
+  `updatedAt` advances.
+- Vitest `web/src/__tests__/cover-cache-bust.test.tsx` — contract
+  test that scans every TSX/JSX/TS/JS file under `web/src` and fails
+  CI if any non-test, non-helper file references `/api/books/{id}/cover`
+  WITHOUT a `?v=` segment in the same expression.
+- Vitest `EnrichmentPanel.test.tsx` ("Fix 2 invalidation" describe
+  block) — asserts the three keys above are invalidated on apply
+  success.
 
 Adding a new applicable field is a 4-step change:
 
@@ -76,18 +160,65 @@ Failing to do any of these will cause the applied value to be silently dropped (
 
 ## Common Mistakes
 
-| Mistake                                                           | Consequence                                                                                                                                                |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Applying `merged` by default on a field the book already has      | Silently overwrites curated values. Default MUST be "Keep current" when the book is already populated.                                                     |
-| Rendering `description` in the proposed cell as plain text        | Users see literal `<p>` tags. Use `<SafeHtml>` — the ESLint rule will reject a raw `dangerouslySetInnerHTML`.                                              |
-| Forgetting to extend `buildApplyPayload` when adding a field      | The UI shows a diff but Apply does nothing for that field. Tests in the playbook catch this.                                                               |
-| Reading/writing `preferredSource` directly through `localStorage` | Bypasses the try/catch in `readPreferredSource`/`writePreferredSource`. Use the helpers so tests running in stripped-down jsdom environments do not throw. |
-| Adding an aria-label-free badge that relies on color alone        | Fails accessibility. Both badges already carry `aria-label`; any new diff variants must, too.                                                              |
+| Mistake                                                                              | Consequence                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Applying `merged` by default on a field the book already has                         | Silently overwrites curated values. Default MUST be "Keep current" when the book is already populated.                                                                                                                                                  |
+| Rendering `description` in the proposed cell as plain text                           | Users see literal `<p>` tags. Use `<SafeHtml>` — the ESLint rule will reject a raw `dangerouslySetInnerHTML`.                                                                                                                                           |
+| Forgetting to extend `buildApplyPayload` when adding a field                         | The UI shows a diff but Apply does nothing for that field. Tests in the playbook catch this.                                                                                                                                                            |
+| Reading/writing `preferredSource` directly through `localStorage`                    | Bypasses the try/catch in `readPreferredSource`/`writePreferredSource`. Use the helpers so tests running in stripped-down jsdom environments do not throw.                                                                                              |
+| Adding an aria-label-free badge that relies on color alone                           | Fails accessibility. Both badges already carry `aria-label`; any new diff variants must, too.                                                                                                                                                           |
+| Writing a URL value into `coverImagePath` instead of routing via `routeCoverValue`   | Cover handler tries the path as a Calibre file, returns 404. Always route through `routeCoverValue` (frontend) or rely on `routeCoverFieldsForUpdate` (backend defense-in-depth).                                                                       |
+| Constructing `/api/books/{id}/cover` URLs by hand instead of via `coverUrlFor(book)` | Browser caches stale art for `max-age=3600` after a metadata apply; the user assumes the apply failed. Always import `coverUrlFor` from `web/src/lib/cover-url.ts`; `web/src/__tests__/cover-cache-bust.test.tsx` is the contract test that catches it. |
+
+---
+
+## Candidate Picker (Phase 1 — shipped)
+
+When a backend `SourceResult.Candidates` slice is non-empty (per
+[source-query-resilience](./source-query-resilience.md), every
+title-search provider returns up to 5 ranked candidates), the
+`EnrichmentPanel` MUST render a Candidate Picker as a _prelude_ to
+the per-field grid. The behaviour is locked in by
+`web/src/components/__tests__/EnrichmentPanel.candidate-picker.test.tsx`
+— that Vitest is the enforcement layer; a regression in any of the
+five rules below fails the test.
+
+1. **Show expanded** when ANY of the following is true:
+   - Any source's top candidate has `confidence < 0.85`, OR
+   - Different sources' top candidates disagree by ISBN-13 OR by
+     normalized-title-author key (`querynorm.NormalizeForCompare`
+     mirrored on the frontend).
+2. **Show collapsed** with an "Other matches (N)" expand link when all
+   sources' top candidates agree above the threshold. The common case
+   stays one click.
+3. **Render one row per unique candidate** (deduped across sources by
+   ISBN-13, then by normalized-title-author key) showing thumbnail,
+   title, author, year, a confidence badge with `aria-label`, and the
+   set of source(s) that returned this candidate.
+4. **Default-select the top-1 across all sources**. Switching the
+   selected card re-derives the per-field grid below — the chosen
+   candidate's `BookMetadata` becomes the basis for the per-source
+   values shown in the existing per-field selector.
+5. **The picker is a prelude, not a replacement.** Every invariant from
+   §"The Invariant" above still applies after a candidate is chosen.
+
+The picker is the natural seam where the backend's recall improvement
+becomes user-visible: the user sees ranked candidates and can correct
+an obvious mismatch BEFORE per-field selection. Without this UI, a
+high-confidence candidate that happens to be the wrong book silently
+overwrites curated data when the user clicks Apply.
 
 ---
 
 ## Related Skills
 
+- [enrichment-jobs](./enrichment-jobs.md) — Bulk enrichment counterpart. The
+  per-book panel documented here is for cherry-picking per-field source values
+  one book at a time; the bulk job's auto-apply path uses the merged result
+  (first non-empty per field) to land the same write across many books.
+- [source-query-resilience](./source-query-resilience.md) — backend
+  contract that produces the ranked `SourceResult.Candidates` this UI
+  consumes.
 - [ui-safe-html](./ui-safe-html.md) — Description rendering funnels through SafeHtml in both the Current and Proposed cells.
 - [ui-button-primitives](./ui-button-primitives.md) — Apply / Dismiss buttons use the shared Button primitive, not styled divs.
 - [source-metadata-coverage](./source-metadata-coverage.md) — New fields a source populates should flow into this panel too.

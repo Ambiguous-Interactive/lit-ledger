@@ -91,10 +91,10 @@ func TestEngine_FanOut_MergeKeepsHigherScore(t *testing.T) {
 	if dune == nil {
 		t.Fatalf("Dune entry missing from merged results: %+v", results)
 	}
-	if dune.Score != 0.9 {
+	if dune != nil && dune.Score != 0.9 {
 		t.Fatalf("merged Dune score = %v, want 0.9", dune.Score)
 	}
-	if dune.Source != "high" {
+	if dune != nil && dune.Source != "high" {
 		t.Fatalf("merged Dune source = %q, want %q", dune.Source, "high")
 	}
 

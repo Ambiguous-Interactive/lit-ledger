@@ -83,7 +83,7 @@ func (e *Engine) CreateBackup(ctx context.Context, db *sql.DB) (filename string,
 	}
 
 	// Create a temporary file for the VACUUM INTO copy.
-	tmpDir, err := os.MkdirTemp("", "alex-backup-*")
+	tmpDir, err := os.MkdirTemp("", "lit-ledger-backup-*")
 	if err != nil {
 		return "", 0, fmt.Errorf("creating temp directory: %w", err)
 	}
@@ -125,7 +125,7 @@ func (e *Engine) RestoreBackup(ctx context.Context, filename string) error {
 	}
 
 	// Extract to a temp directory first.
-	tmpDir, err := os.MkdirTemp("", "alex-restore-*")
+	tmpDir, err := os.MkdirTemp("", "lit-ledger-restore-*")
 	if err != nil {
 		return fmt.Errorf("creating temp directory: %w", err)
 	}
@@ -221,7 +221,7 @@ func (e *Engine) VerifyBackup(ctx context.Context, filename string) error {
 		return fmt.Errorf("backup file not found: %w", err)
 	}
 
-	tmpDir, err := os.MkdirTemp("", "alex-verify-*")
+	tmpDir, err := os.MkdirTemp("", "lit-ledger-verify-*")
 	if err != nil {
 		return fmt.Errorf("creating temp directory: %w", err)
 	}

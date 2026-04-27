@@ -1,6 +1,6 @@
 # lit-ledger
 
-> Library Management Software for Alex
+> Library Management Software
 
 ## Overview
 

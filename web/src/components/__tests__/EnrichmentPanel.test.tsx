@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { http, HttpResponse } from "msw";
+import { QueryClient } from "@tanstack/react-query";
 
 import { server } from "@/test/msw-server";
 import {
+  makeTestQueryClient,
   renderWithProviders,
   screen,
   userEvent,
@@ -102,19 +104,21 @@ describe("EnrichmentPanel per-field selector", () => {
   it("renders one row per applicable field populated across sources/merged", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId("enrichment-row-title")).toBeInTheDocument();
     });
-    expect(screen.getByTestId("enrichment-row-description")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("enrichment-row-description"),
+    ).toBeInTheDocument();
     expect(screen.getByTestId("enrichment-row-coverUrl")).toBeInTheDocument();
     expect(screen.getByTestId("enrichment-row-pageCount")).toBeInTheDocument();
     expect(screen.getByTestId("enrichment-row-language")).toBeInTheDocument();
-    expect(screen.getByTestId("enrichment-row-publicationDate")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("enrichment-row-publicationDate"),
+    ).toBeInTheDocument();
     // subtitle is not populated by any source; no row.
     expect(screen.queryByTestId("enrichment-row-subtitle")).toBeNull();
   });
@@ -122,9 +126,7 @@ describe("EnrichmentPanel per-field selector", () => {
   it("changing the select updates the proposed value column", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
 
     const select = (await screen.findByTestId(
@@ -141,9 +143,9 @@ describe("EnrichmentPanel per-field selector", () => {
     expect(row.textContent).toContain("Google Title");
 
     await user.selectOptions(select, "loc");
-    expect(
-      screen.getByTestId("enrichment-row-title").textContent,
-    ).toContain("LoC Title");
+    expect(screen.getByTestId("enrichment-row-title").textContent).toContain(
+      "LoC Title",
+    );
   });
 
   it("shows Unchanged badge when proposed equals current", async () => {
@@ -151,7 +153,10 @@ describe("EnrichmentPanel per-field selector", () => {
     const user = userEvent.setup();
     // Book's current title exactly matches Google's title.
     renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook({ title: "Google Title" })} />,
+      <EnrichmentPanel
+        bookId={42}
+        book={makeBook({ title: "Google Title" })}
+      />,
     );
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const select = (await screen.findByTestId(
@@ -167,9 +172,7 @@ describe("EnrichmentPanel per-field selector", () => {
   it("shows 'Will change' badge when proposed differs from current", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const select = (await screen.findByTestId(
       "enrichment-select-title",
@@ -212,13 +215,13 @@ describe("EnrichmentPanel per-field selector", () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const captured = captureUpdate();
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
 
     await user.selectOptions(
-      (await screen.findByTestId("enrichment-select-title")) as HTMLSelectElement,
+      (await screen.findByTestId(
+        "enrichment-select-title",
+      )) as HTMLSelectElement,
       "google",
     );
     await user.selectOptions(
@@ -235,7 +238,12 @@ describe("EnrichmentPanel per-field selector", () => {
     const body = captured.body as Record<string, unknown>;
     expect(body.title).toBe("Google Title");
     expect(body.description).toBe("<p>LoC <em>rich</em> description</p>");
-    expect(body.coverImagePath).toBe("https://example.com/openlib.jpg");
+    // Fix 3: a URL-shaped cover value lands on coverImageUrl, NOT
+    // coverImagePath. The Cover-routing helper splits the value and
+    // explicitly clears the other field (null) so the backend doesn't
+    // keep a stale path beating the new URL.
+    expect(body.coverImageUrl).toBe("https://example.com/openlib.jpg");
+    expect(body.coverImagePath).toBeNull();
   });
 
   it("apply error appears when book title is blank and no source populates title", async () => {
@@ -274,16 +282,14 @@ describe("EnrichmentPanel per-field selector", () => {
       )) as HTMLSelectElement,
       "google",
     );
-    expect(
-      window.localStorage.getItem(PREFERRED_SOURCE_STORAGE_KEY),
-    ).toBe("google");
+    expect(window.localStorage.getItem(PREFERRED_SOURCE_STORAGE_KEY)).toBe(
+      "google",
+    );
     unmount();
 
     // Remount — new enrich cycle. Defaults should pre-select "google" on title.
     stubEnrich(THREE_SOURCE_RESULT);
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const select = (await screen.findByTestId(
       "enrichment-select-title",
@@ -312,9 +318,7 @@ describe("EnrichmentPanel per-field selector", () => {
   it("renders a CoverPreview image for the cover field with the selected URL", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const select = (await screen.findByTestId(
       "enrichment-select-coverUrl",
@@ -330,9 +334,7 @@ describe("EnrichmentPanel per-field selector", () => {
   it("each select has an accessible label tied to the field name", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const select = (await screen.findByTestId(
       "enrichment-select-title",
@@ -440,9 +442,9 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     // Now try to pick "google" on publicationDate — but google isn't a
     // listed option for publicationDate, so the H2 hint appears and the
     // select stays at "keep". Apply remains disabled.
-    expect(
-      Array.from(pubSelect.options).map((o) => o.value),
-    ).not.toContain("google");
+    expect(Array.from(pubSelect.options).map((o) => o.value)).not.toContain(
+      "google",
+    );
     const applyBtn = screen.getByTestId(
       "enrichment-apply-button",
     ) as HTMLButtonElement;
@@ -456,16 +458,12 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     // Google does NOT populate publicationDate in THREE_SOURCE_RESULT.
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
 
     await screen.findByTestId("enrichment-row-publicationDate");
     const row = screen.getByTestId("enrichment-row-publicationDate");
-    const hint = row.querySelector(
-      '[data-testid="preferred-source-missing"]',
-    );
+    const hint = row.querySelector('[data-testid="preferred-source-missing"]');
     expect(hint).not.toBeNull();
     expect(hint?.textContent).toMatch(/Google Books/);
     // The title row, where google IS present, does not show the hint.
@@ -480,9 +478,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
   it("M1: re-enrich preserves prior manual source pick when still valid", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const titleSelect = (await screen.findByTestId(
       "enrichment-select-title",
@@ -515,9 +511,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
       }),
     );
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     await user.selectOptions(
       (await screen.findByTestId(
@@ -554,9 +548,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
       ),
     );
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const titleSelect = (await screen.findByTestId(
       "enrichment-select-title",
@@ -582,9 +574,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
   it("M3: Apply after second enrich writes currently-selected values", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     await user.selectOptions(
       (await screen.findByTestId(
@@ -599,24 +589,19 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     // Title pick preserved (M1). Flip it to loc.
     await waitFor(() => {
       expect(
-        (screen.getByTestId(
-          "enrichment-select-title",
-        ) as HTMLSelectElement).value,
+        (screen.getByTestId("enrichment-select-title") as HTMLSelectElement)
+          .value,
       ).toBe("google");
     });
     await user.selectOptions(
-      screen.getByTestId(
-        "enrichment-select-title",
-      ) as HTMLSelectElement,
+      screen.getByTestId("enrichment-select-title") as HTMLSelectElement,
       "loc",
     );
 
     const captured = captureUpdate();
     await user.click(screen.getByTestId("enrichment-apply-button"));
     await waitFor(() => expect(captured.body).not.toBeNull());
-    expect((captured.body as Record<string, unknown>).title).toBe(
-      "LoC Title",
-    );
+    expect((captured.body as Record<string, unknown>).title).toBe("LoC Title");
   });
 
   // M4: a state holding a source no longer present in the new result must
@@ -632,9 +617,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     try {
       stubEnrich(THREE_SOURCE_RESULT);
       const user = userEvent.setup();
-      renderWithProviders(
-        <EnrichmentPanel bookId={42} book={makeBook()} />,
-      );
+      renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
       await user.click(screen.getByRole("button", { name: /enrich/i }));
       const titleSelect = (await screen.findByTestId(
         "enrichment-select-title",
@@ -660,13 +643,10 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
       });
 
       // No React controlled-input warning was logged.
-      const controlledWarning = errors.some((args) =>
-        JSON.stringify(args).includes(
-          "changing an uncontrolled input",
-        ) ||
-        JSON.stringify(args).includes(
-          "value prop on",
-        ),
+      const controlledWarning = errors.some(
+        (args) =>
+          JSON.stringify(args).includes("changing an uncontrolled input") ||
+          JSON.stringify(args).includes("value prop on"),
       );
       expect(controlledWarning).toBe(false);
     } finally {
@@ -700,9 +680,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
   it("M5: sr-only explanation absent when Apply is enabled", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     await user.selectOptions(
       (await screen.findByTestId(
@@ -710,9 +688,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
       )) as HTMLSelectElement,
       "google",
     );
-    expect(
-      screen.queryByTestId("apply-disabled-explanation"),
-    ).toBeNull();
+    expect(screen.queryByTestId("apply-disabled-explanation")).toBeNull();
   });
 
   // L4: explicit "Keep current" / "Merged" picks clear the preferred-source
@@ -721,9 +697,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     window.localStorage.setItem(PREFERRED_SOURCE_STORAGE_KEY, "google");
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const titleSelect = (await screen.findByTestId(
       "enrichment-select-title",
@@ -738,9 +712,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     window.localStorage.setItem(PREFERRED_SOURCE_STORAGE_KEY, "google");
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
-    renderWithProviders(
-      <EnrichmentPanel bookId={42} book={makeBook()} />,
-    );
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
     await user.click(screen.getByRole("button", { name: /enrich/i }));
     const titleSelect = (await screen.findByTestId(
       "enrichment-select-title",
@@ -749,6 +721,184 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     expect(
       window.localStorage.getItem(PREFERRED_SOURCE_STORAGE_KEY),
     ).toBeNull();
+  });
+});
+
+describe("EnrichmentPanel cover routing (Fix 3)", () => {
+  // The bug: a URL picked from a metadata source landed in `coverImagePath`,
+  // which the backend cover handler resolves against the local Calibre
+  // library root → 404 forever. The fix: `routeCoverValue` splits a URL-
+  // shaped pick onto `coverImageUrl` (and clears the stale path) and a
+  // path-shaped pick onto `coverImagePath` (and clears the URL). Apply
+  // MUST send BOTH keys so the backend writes both columns deterministically.
+
+  it("URL-shaped cover pick sends coverImageUrl and clears coverImagePath", async () => {
+    stubEnrich(THREE_SOURCE_RESULT);
+    const captured = captureUpdate();
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+
+    await user.selectOptions(
+      (await screen.findByTestId(
+        "enrichment-select-coverUrl",
+      )) as HTMLSelectElement,
+      "openlibrary",
+    );
+
+    await user.click(screen.getByTestId("enrichment-apply-button"));
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    const body = captured.body as Record<string, unknown>;
+    // URL-shaped → coverImageUrl set, coverImagePath cleared (null, not
+    // undefined — we explicitly clear so the backend treats it as "drop").
+    expect(body.coverImageUrl).toBe("https://example.com/openlib.jpg");
+    expect(body.coverImagePath).toBeNull();
+  });
+
+  it("path-shaped cover pick sends coverImagePath and clears coverImageUrl", async () => {
+    // Build a fixture where one source returns a relative path (Calibre-
+    // style filename) for coverUrl. The router must NOT route this onto
+    // `coverImageUrl`.
+    const result: EnrichmentResult = {
+      merged: { coverUrl: "Smith/Book/cover.jpg" },
+      sources: [
+        {
+          source: "calibre",
+          metadata: { coverUrl: "Smith/Book/cover.jpg" },
+        },
+      ],
+    };
+    stubEnrich(result);
+    const captured = captureUpdate();
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+
+    await user.selectOptions(
+      (await screen.findByTestId(
+        "enrichment-select-coverUrl",
+      )) as HTMLSelectElement,
+      "calibre",
+    );
+
+    await user.click(screen.getByTestId("enrichment-apply-button"));
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    const body = captured.body as Record<string, unknown>;
+    expect(body.coverImagePath).toBe("Smith/Book/cover.jpg");
+    expect(body.coverImageUrl).toBeNull();
+  });
+});
+
+describe("EnrichmentPanel cache invalidation (Fix 2)", () => {
+  // Apply success must invalidate three React Query keys so every cache
+  // surface a successful apply touches refreshes:
+  //
+  //   - ["books"] — the Library list (covers, titles, etc. shown in the grid).
+  //     React Query treats a shorter key as a prefix match, so this also
+  //     covers the single-book detail key, but the panel keeps the explicit
+  //     ["books", bookId] invalidation for clarity.
+  //   - ["books", bookId] — the BookDetail page (also covered by the
+  //     ["books"] prefix invalidation; the explicit call is documentation).
+  //   - ["books", bookId, "metadata-sources"] — the metadata-sources side
+  //     panel, so a re-enrich after apply re-derives against the post-apply
+  //     book state. Previously only `enrich.onSuccess` invalidated this; the
+  //     bug was that an apply-then-re-enrich showed stale source rows.
+  //
+  // Spying on queryClient.invalidateQueries lets us assert the contract
+  // without coupling to the React Query internals.
+
+  function setupApply() {
+    stubEnrich(THREE_SOURCE_RESULT);
+    server.use(
+      http.put("/api/books/:id", () =>
+        HttpResponse.json({
+          data: { id: 42, updatedAt: "2024-06-15T12:00:00Z" },
+        }),
+      ),
+    );
+    const queryClient = makeTestQueryClient();
+    const spy = vi.spyOn(queryClient, "invalidateQueries");
+    return { queryClient, spy };
+  }
+
+  async function triggerApply(
+    queryClient: QueryClient,
+    spy: ReturnType<typeof vi.spyOn>,
+  ) {
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />, {
+      queryClient,
+    });
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+    await user.selectOptions(
+      (await screen.findByTestId(
+        "enrichment-select-title",
+      )) as HTMLSelectElement,
+      "google",
+    );
+    // Reset the spy so subsequent assertions only count the apply path's
+    // invalidations (the enrich path also invalidates `metadata-sources`,
+    // which would otherwise pollute the count).
+    spy.mockClear();
+    await user.click(screen.getByTestId("enrichment-apply-button"));
+  }
+
+  function invalidatedKeys(spy: ReturnType<typeof vi.spyOn>): unknown[][] {
+    // Each invalidateQueries call is `(filter)` where filter is
+    // `{ queryKey: [...] }`. Return only the queryKeys for easy
+    // arrayContains-style assertions.
+    return spy.mock.calls
+      .map(
+        (args) => (args[0] as { queryKey?: unknown[] } | undefined)?.queryKey,
+      )
+      .filter((k): k is unknown[] => Array.isArray(k));
+  }
+
+  it("invalidates ['books'] on apply success (refreshes Library list)", async () => {
+    const { queryClient, spy } = setupApply();
+    await triggerApply(queryClient, spy);
+    await waitFor(() => {
+      const keys = invalidatedKeys(spy);
+      expect(keys).toContainEqual(["books"]);
+    });
+  });
+
+  it("invalidates ['books', bookId] on apply success (refreshes BookDetail)", async () => {
+    const { queryClient, spy } = setupApply();
+    await triggerApply(queryClient, spy);
+    await waitFor(() => {
+      const keys = invalidatedKeys(spy);
+      expect(keys).toContainEqual(["books", 42]);
+    });
+  });
+
+  it("invalidates ['books', bookId, 'metadata-sources'] on apply success", async () => {
+    const { queryClient, spy } = setupApply();
+    await triggerApply(queryClient, spy);
+    await waitFor(() => {
+      const keys = invalidatedKeys(spy);
+      expect(keys).toContainEqual(["books", 42, "metadata-sources"]);
+    });
+  });
+
+  it("invalidates all three keys exactly (no stray invalidations)", async () => {
+    // Lock the surface so a future change that adds an invalidation has
+    // to update this test — keeps the contract from accidentally widening
+    // (which would slow down apply by triggering needless refetches).
+    const { queryClient, spy } = setupApply();
+    await triggerApply(queryClient, spy);
+    await waitFor(() => {
+      const keys = invalidatedKeys(spy);
+      // Use a sorted JSON string for a stable equality check.
+      const sorted = keys.map((k) => JSON.stringify(k)).sort();
+      expect(sorted).toEqual(
+        [
+          JSON.stringify(["books"]),
+          JSON.stringify(["books", 42]),
+          JSON.stringify(["books", 42, "metadata-sources"]),
+        ].sort(),
+      );
+    });
   });
 });
 

@@ -1,0 +1,87 @@
+// Command generate-settings-registry emits a TypeScript mirror of the
+// Go settings registry at internal/settings.
+//
+// The Go registry is the source of truth. This generator serializes a
+// snapshot of settings.All() into a typed TypeScript module that the
+// frontend (web/src/lib/settings-registry.ts) consumes for the Settings
+// UI's search, reset-to-defaults, and modified-vs-default badges.
+//
+// Output is byte-deterministic: entries are sorted by Key, the template
+// has no timestamp or environment leakage, line endings are LF only,
+// and the file always ends in a single trailing newline. The companion
+// scripts/lint-settings-registry-mirror.sh reruns this generator with
+// -check to verify the committed mirror is byte-equal to a fresh run.
+//
+// Flags:
+//
+//	-output PATH   write the generated module to PATH (default: stdout)
+//	-check         compare a fresh generation to the on-disk -output (or
+//	               web/src/lib/settings-registry.ts when -output is empty)
+//	               and exit non-zero if they differ. Implies "do not
+//	               write."
+//
+// Regenerate via: make generate-settings-registry
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/wallstop/lit-ledger/internal/settings"
+)
+
+func main() {
+	output := flag.String("output", "", "write generated TypeScript module to this path (default: stdout)")
+	check := flag.Bool("check", false, "compare a fresh generation against the on-disk file and exit non-zero if they differ")
+	flag.Parse()
+
+	all := settings.All()
+
+	body, err := Generate(all)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "generate-settings-registry: %v\n", err)
+		os.Exit(1)
+	}
+
+	if *check {
+		target := *output
+		if target == "" {
+			target = defaultMirrorPath
+		}
+		existing, err := os.ReadFile(target)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "generate-settings-registry: reading %q for -check: %v\n", target, err)
+			fmt.Fprintf(os.Stderr, "generate-settings-registry: regenerate via: make generate-settings-registry\n")
+			os.Exit(1)
+		}
+		if !bytes.Equal(existing, body) {
+			fmt.Fprintf(os.Stderr, "generate-settings-registry: %q is out of date (%d bytes on disk, %d bytes fresh)\n", target, len(existing), len(body))
+			fmt.Fprintf(os.Stderr, "generate-settings-registry: regenerate via: make generate-settings-registry\n")
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *output == "" {
+		if _, err := os.Stdout.Write(body); err != nil {
+			fmt.Fprintf(os.Stderr, "generate-settings-registry: writing stdout: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if err := os.WriteFile(*output, body, 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "generate-settings-registry: writing %q: %v\n", *output, err)
+		os.Exit(1)
+	}
+}
+
+// defaultMirrorPath is the on-disk location of the generated TS module.
+// Used when -check is invoked without an explicit -output. Path is
+// repo-relative; the generator is intended to be run from the repo
+// root (`make generate-settings-registry` and the lint script both
+// guarantee this), so a relative path is sufficient and avoids the
+// embedded-build-time-path footgun.
+const defaultMirrorPath = "web/src/lib/settings-registry.ts"

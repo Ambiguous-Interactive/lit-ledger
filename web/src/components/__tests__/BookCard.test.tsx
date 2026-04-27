@@ -20,6 +20,13 @@ afterEach(() => {
   cleanup();
 });
 
+// The cover URL carries a `?v=<bust>` cache-bust segment (Fix 2). The
+// path before `?` is the SSRF-hardened endpoint we still want to pin;
+// asserting on the full string with the bust would couple this test to
+// the bust derivation, which has its own dedicated coverage in
+// `BookCover.test.tsx`. A regex pins the contract here.
+const COVER_RE = /^\/api\/books\/42\/cover\?v=[^&]+$/;
+
 describe("BookCard", () => {
   it("renders the /api/books/{id}/cover image when hasCover=true", () => {
     const { container } = renderWithProviders(
@@ -29,7 +36,7 @@ describe("BookCard", () => {
     expect(img).not.toBeNull();
     // Pin the src to the hardened backend endpoint, NOT whatever URL
     // the source handed us. This is the H4/H5 SSRF-hardening assertion.
-    expect(img?.getAttribute("src")).toBe("/api/books/42/cover");
+    expect(img?.getAttribute("src")).toMatch(COVER_RE);
     expect(img?.getAttribute("loading")).toBe("lazy");
     expect(img?.getAttribute("decoding")).toBe("async");
   });
@@ -42,10 +49,10 @@ describe("BookCard", () => {
     );
     const img = container.querySelector("img");
     expect(img).not.toBeNull();
-    expect(img?.getAttribute("src")).toBe("/api/books/42/cover");
+    expect(img?.getAttribute("src")).toMatch(COVER_RE);
     // The raw source URL must not leak into the DOM — the backend
     // endpoint is responsible for redirecting to it after validation.
-    expect(img?.getAttribute("src")).not.toBe("https://example.com/x.jpg");
+    expect(img?.getAttribute("src")).not.toContain("example.com");
   });
 
   it("renders /api/books/{id}/cover when only coverImagePath is set", () => {
@@ -54,7 +61,7 @@ describe("BookCard", () => {
     );
     const img = container.querySelector("img");
     expect(img).not.toBeNull();
-    expect(img?.getAttribute("src")).toBe("/api/books/42/cover");
+    expect(img?.getAttribute("src")).toMatch(COVER_RE);
   });
 
   it("renders the placeholder (with data-testid) when the book has no cover signals", () => {

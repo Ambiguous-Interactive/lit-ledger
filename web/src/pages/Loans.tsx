@@ -1,10 +1,12 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeftRight } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { Skeleton } from '@/components/ui/skeleton'
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeftRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import DataErrorState from "@/components/DataErrorState";
+import EmptyState from "@/components/EmptyState";
 import {
   Table,
   TableHeader,
@@ -12,15 +14,15 @@ import {
   TableRow,
   TableHead,
   TableCell,
-} from '@/components/ui/table'
-import { getLoans, returnLoan } from '@/lib/api'
-import { cn } from '@/lib/utils'
-import { formatDate, loanTypeBadgeVariant, isLoanActive } from '@/lib/format'
-import type { Loan } from '@/lib/types'
+} from "@/components/ui/table";
+import { getLoans, returnLoan } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { formatDate, loanTypeBadgeVariant, isLoanActive } from "@/lib/format";
+import type { Loan } from "@/lib/types";
 
 function isOverdue(loan: Loan): boolean {
-  if (!isLoanActive(loan) || !loan.expectedReturnDate) return false
-  return new Date(loan.expectedReturnDate) < new Date()
+  if (!isLoanActive(loan) || !loan.expectedReturnDate) return false;
+  return new Date(loan.expectedReturnDate) < new Date();
 }
 
 function LoansTableSkeleton() {
@@ -31,32 +33,32 @@ function LoansTableSkeleton() {
         <Skeleton key={i} className="h-12 w-full" />
       ))}
     </div>
-  )
+  );
 }
 
 function Loans() {
-  const queryClient = useQueryClient()
-  const [returningLoanId, setReturningLoanId] = useState<number | null>(null)
+  const queryClient = useQueryClient();
+  const [returningLoanId, setReturningLoanId] = useState<number | null>(null);
 
   const loansQuery = useQuery({
-    queryKey: ['loans'],
+    queryKey: ["loans"],
     queryFn: () => getLoans(),
-  })
+  });
 
   const returnMutation = useMutation({
     mutationFn: (loanId: number) => returnLoan(loanId),
     onMutate: (loanId) => {
-      setReturningLoanId(loanId)
+      setReturningLoanId(loanId);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['loans'] })
+      queryClient.invalidateQueries({ queryKey: ["loans"] });
     },
     onSettled: () => {
-      setReturningLoanId(null)
+      setReturningLoanId(null);
     },
-  })
+  });
 
-  const allLoans = loansQuery.data?.data ?? []
+  const allLoans = loansQuery.data?.data ?? [];
 
   return (
     <div className="space-y-6">
@@ -65,7 +67,7 @@ function Loans() {
         <h1 className="text-3xl font-bold text-foreground">Active Loans</h1>
         {!loansQuery.isLoading && !loansQuery.isError && (
           <p className="mt-1 text-sm text-muted-foreground">
-            {allLoans.length} active {allLoans.length === 1 ? 'loan' : 'loans'}.
+            {allLoans.length} active {allLoans.length === 1 ? "loan" : "loans"}.
             Returned loans can be viewed on individual contact pages.
           </p>
         )}
@@ -75,12 +77,12 @@ function Loans() {
       {loansQuery.isLoading ? (
         <LoansTableSkeleton />
       ) : loansQuery.isError ? (
-        <p className="text-sm text-destructive">Failed to load loans.</p>
+        <DataErrorState
+          message="Couldn't load loans."
+          onRetry={() => loansQuery.refetch()}
+        />
       ) : allLoans.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-16 text-center">
-          <ArrowLeftRight className="mb-3 h-10 w-10 text-muted-foreground" />
-          <p className="text-sm text-muted-foreground">No active loans.</p>
-        </div>
+        <EmptyState icon={ArrowLeftRight} title="No active loans" />
       ) : (
         <Table>
           <TableHeader>
@@ -96,19 +98,20 @@ function Loans() {
           </TableHeader>
           <TableBody>
             {allLoans.map((loan) => {
-              const overdue = isOverdue(loan)
-              const isReturning = returningLoanId === loan.id
+              const overdue = isOverdue(loan);
+              const isReturning = returningLoanId === loan.id;
 
               return (
                 <TableRow
                   key={loan.id}
                   className={cn(
-                    overdue &&
-                      'border-l-2 border-l-orange-500 bg-orange-50/50',
+                    overdue && "border-l-2 border-l-orange-500 bg-orange-50/50",
                   )}
                 >
                   <TableCell>
-                    <Badge variant={loanTypeBadgeVariant(loan.type)}>{loan.type}</Badge>
+                    <Badge variant={loanTypeBadgeVariant(loan.type)}>
+                      {loan.type}
+                    </Badge>
                   </TableCell>
                   <TableCell className="font-mono text-xs">
                     #{loan.bookInstanceId}
@@ -125,7 +128,7 @@ function Loans() {
                   <TableCell>
                     {loan.expectedReturnDate
                       ? formatDate(loan.expectedReturnDate)
-                      : '--'}
+                      : "--"}
                   </TableCell>
                   <TableCell>
                     {overdue ? (
@@ -143,11 +146,11 @@ function Loans() {
                       disabled={isReturning}
                       onClick={() => returnMutation.mutate(loan.id)}
                     >
-                      {isReturning ? 'Returning...' : 'Mark Returned'}
+                      {isReturning ? "Returning..." : "Mark Returned"}
                     </Button>
                   </TableCell>
                 </TableRow>
-              )
+              );
             })}
           </TableBody>
         </Table>
@@ -159,7 +162,7 @@ function Loans() {
         </p>
       )}
     </div>
-  )
+  );
 }
 
-export default Loans
+export default Loans;

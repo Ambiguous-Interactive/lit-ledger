@@ -6,8 +6,15 @@ const Card = React.forwardRef<
   HTMLDivElement,
   React.ComponentPropsWithoutRef<"div">
 >(({ className, ...props }, ref) => (
+  // `data-card-root="true"` is the DOM-level marker that the Dashboard
+  // density Vitest contract uses to count top-level Cards, matching the
+  // AST-level `JSXOpeningElement` counting done by
+  // `lit-ledger/dashboard-density-cap`. Only the outer `<div>` of `Card`
+  // carries this attribute — CardHeader / CardContent / etc. do not. See
+  // `web/eslint-rules/dashboard-density-caps.js` for the shared semantic.
   <div
     ref={ref}
+    data-card-root="true"
     className={cn(
       "rounded-lg border border-border bg-card text-card-foreground shadow-sm",
       className

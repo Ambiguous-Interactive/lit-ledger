@@ -10,7 +10,7 @@ import (
 type fakeProvider struct {
 	name    string
 	byISBN  func(ctx context.Context, isbn string) (*BookMetadata, string, error)
-	byTitle func(ctx context.Context, title, author string) (*BookMetadata, string, error)
+	byTitle func(ctx context.Context, title, author string) ([]Candidate, string, error)
 }
 
 func (p fakeProvider) Name() string { return p.name }
@@ -22,7 +22,7 @@ func (p fakeProvider) SearchByISBN(ctx context.Context, isbn string) (*BookMetad
 	return p.byISBN(ctx, isbn)
 }
 
-func (p fakeProvider) SearchByTitle(ctx context.Context, title, author string) (*BookMetadata, string, error) {
+func (p fakeProvider) SearchByTitle(ctx context.Context, title, author string) ([]Candidate, string, error) {
 	if p.byTitle == nil {
 		return nil, "", nil
 	}
@@ -85,3 +85,101 @@ func TestEnrich_RecoversProviderPanic(t *testing.T) {
 		t.Fatal("Enrich() timed out; provider panic likely blocked completion")
 	}
 }
+
+func TestEnrich_TitleSearchPopulatesCandidates(t *testing.T) {
+	t.Parallel()
+
+	provider := fakeProvider{
+		name: "fake-source",
+		byTitle: func(ctx context.Context, title, author string) ([]Candidate, string, error) {
+			return []Candidate{
+				{Metadata: BookMetadata{Title: "Top Match", ISBN13: "9780000000001"}, Confidence: 0.95, Reason: "original"},
+				{Metadata: BookMetadata{Title: "Second"}, Confidence: 0.5, Reason: "stripped-decoration"},
+			}, `{"raw":"json"}`, nil
+		},
+	}
+
+	enricher := NewEnricher(provider)
+	result, err := enricher.Enrich(context.Background(), "", "Top Match", "")
+	if err != nil {
+		t.Fatalf("Enrich: %v", err)
+	}
+	if len(result.Sources) != 1 {
+		t.Fatalf("got %d sources, want 1", len(result.Sources))
+	}
+	src := result.Sources[0]
+	if len(src.Candidates) != 2 {
+		t.Fatalf("got %d candidates, want 2", len(src.Candidates))
+	}
+	if src.Metadata == nil || src.Metadata.Title != "Top Match" {
+		t.Fatalf("expected SourceResult.Metadata mirrored from candidates[0]; got %+v", src.Metadata)
+	}
+	if result.Merged.Title != "Top Match" {
+		t.Fatalf("Merged.Title = %q, want %q", result.Merged.Title, "Top Match")
+	}
+	if result.Merged.ISBN13 != "9780000000001" {
+		t.Fatalf("Merged.ISBN13 = %q, want %q", result.Merged.ISBN13, "9780000000001")
+	}
+}
+
+func TestEnrich_TitleSearchEmptyCandidatesPropagatesError(t *testing.T) {
+	t.Parallel()
+
+	provider := fakeProvider{
+		name: "fake",
+		byTitle: func(ctx context.Context, title, author string) ([]Candidate, string, error) {
+			return nil, "", &enricherTestError{msg: "no results for \"X\" (tried: original, stripped-decoration)"}
+		},
+	}
+
+	enricher := NewEnricher(provider)
+	result, err := enricher.Enrich(context.Background(), "", "X", "")
+	if err != nil {
+		t.Fatalf("Enrich: %v", err)
+	}
+	if len(result.Sources) != 1 {
+		t.Fatalf("got %d sources, want 1", len(result.Sources))
+	}
+	if result.Sources[0].Error == "" {
+		t.Fatal("expected Source.Error populated for failed title search")
+	}
+	if !strings.Contains(result.Sources[0].Error, "tried:") {
+		t.Errorf("expected error to mention attempted variants, got %q", result.Sources[0].Error)
+	}
+	if len(result.Sources[0].Candidates) != 0 {
+		t.Errorf("expected Candidates empty on failure, got %d", len(result.Sources[0].Candidates))
+	}
+}
+
+func TestEnrich_ISBNSearchSynthesizesUnitCandidate(t *testing.T) {
+	t.Parallel()
+
+	provider := fakeProvider{
+		name: "fake-isbn",
+		byISBN: func(ctx context.Context, isbn string) (*BookMetadata, string, error) {
+			return &BookMetadata{Title: "Exact Match", ISBN13: isbn}, "{}", nil
+		},
+	}
+	enricher := NewEnricher(provider)
+	result, err := enricher.Enrich(context.Background(), "9780000000002", "", "")
+	if err != nil {
+		t.Fatalf("Enrich: %v", err)
+	}
+	src := result.Sources[0]
+	if len(src.Candidates) != 1 {
+		t.Fatalf("expected ISBN to synthesize one candidate, got %d", len(src.Candidates))
+	}
+	if src.Candidates[0].Confidence != 1.0 {
+		t.Errorf("expected ISBN candidate confidence 1.0, got %v", src.Candidates[0].Confidence)
+	}
+	if src.Candidates[0].Reason != "isbn" {
+		t.Errorf("expected ISBN candidate reason \"isbn\", got %q", src.Candidates[0].Reason)
+	}
+	if src.Metadata == nil || src.Metadata.Title != "Exact Match" {
+		t.Errorf("expected Source.Metadata mirrored from ISBN result, got %+v", src.Metadata)
+	}
+}
+
+type enricherTestError struct{ msg string }
+
+func (e *enricherTestError) Error() string { return e.msg }

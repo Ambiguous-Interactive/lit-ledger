@@ -27,12 +27,18 @@ func NewLoanHandler(svc *services.LoanService) *LoanHandler {
 	return &LoanHandler{svc: svc}
 }
 
-// ListActive returns all loans that have not been returned.
+// ListActive returns a paginated page of loans that have not been returned.
+//
+// Accepts the standard `?limit=` and `?offset=` query params (parsed via
+// parsePagination, which clamps to [1, MaxLimit] and [0, ∞)). The dashboard
+// "Active Loans" count card calls this endpoint with `?limit=1` purely to
+// read meta.total without paying for a full payload, and the "Recent Loans"
+// strip uses `?limit=5` to render the most recent active loans — both rely
+// on the SQL-level pagination delivered by the repository.
 func (h *LoanHandler) ListActive(c echo.Context) error {
-	if err := rejectPaginationParams(c); err != nil {
-		return handleError(c, err)
-	}
-	loans, err := h.svc.ListActive(c.Request().Context())
+	limit, offset := parsePagination(c)
+
+	loans, total, err := h.svc.ListActive(c.Request().Context(), limit, offset)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -41,7 +47,11 @@ func (h *LoanHandler) ListActive(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, ListResponse[models.Loan]{
 		Data: loans,
-		Meta: unpagedListMetadata(len(loans)),
+		Meta: ListMetadata{
+			Total:  total,
+			Limit:  limit,
+			Offset: offset,
+		},
 	})
 }
 

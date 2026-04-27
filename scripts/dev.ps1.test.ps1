@@ -41,14 +41,14 @@ function Test-DevPs1FailsFastWithoutSetsidOnUnix {
 
     $repoRoot = Split-Path -Parent $PSScriptRoot
     $devScript = Join-Path $repoRoot 'scripts/dev.ps1'
-    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("alex-dev-ps1-setsid-missing-" + [guid]::NewGuid().ToString('N'))
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("lit-ledger-dev-ps1-setsid-missing-" + [guid]::NewGuid().ToString('N'))
     $fakeGoPath = Join-Path $tempRoot 'go'
     $stdoutPath = Join-Path $tempRoot 'stdout.log'
     $stderrPath = Join-Path $tempRoot 'stderr.log'
     $pwshPath = Get-CurrentPwshPath
 
     $originalPath = $env:PATH
-    $originalFdTarget = $env:ALEX_DEV_FD_SOFT_TARGET
+    $originalFdTarget = $env:LIT_LEDGER_DEV_FD_SOFT_TARGET
 
     try {
         $null = New-Item -ItemType Directory -Path $tempRoot -Force
@@ -61,7 +61,7 @@ exit 0
         chmod +x -- $fakeGoPath
 
         $env:PATH = $tempRoot
-        $env:ALEX_DEV_FD_SOFT_TARGET = '1'
+        $env:LIT_LEDGER_DEV_FD_SOFT_TARGET = '1'
 
         $proc = Start-Process -FilePath $pwshPath `
             -ArgumentList @('-NoProfile', '-File', $devScript, '--BackendOnly') `
@@ -98,7 +98,7 @@ exit 0
     }
     finally {
         $env:PATH = $originalPath
-        $env:ALEX_DEV_FD_SOFT_TARGET = $originalFdTarget
+        $env:LIT_LEDGER_DEV_FD_SOFT_TARGET = $originalFdTarget
 
         if (Test-Path $tempRoot) {
             Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -110,7 +110,7 @@ function Test-DevPs1BackendOnlyWithFakeGo {
     $repoRoot = Split-Path -Parent $PSScriptRoot
     $devScript = Join-Path $repoRoot 'scripts/dev.ps1'
 
-    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("alex-dev-ps1-test-" + [guid]::NewGuid().ToString('N'))
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("lit-ledger-dev-ps1-test-" + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $tempRoot -Force
 
     $fakeGoPath = Join-Path $tempRoot 'go'
@@ -123,11 +123,11 @@ function Test-DevPs1BackendOnlyWithFakeGo {
     $pwshPath = Get-CurrentPwshPath
 
     $originalPath = $env:PATH
-    $originalFdTarget = $env:ALEX_DEV_FD_SOFT_TARGET
-    $originalMode = $env:ALEX_DEV_STARTUP_MODE
-    $originalWarmTimeout = $env:ALEX_DEV_HEALTH_TIMEOUT_WARM_SEC
-    $originalPidFile = $env:ALEX_DEV_PS1_TEST_PID_FILE
-    $originalRootPidFile = $env:ALEX_DEV_PS1_TEST_ROOT_PID_FILE
+    $originalFdTarget = $env:LIT_LEDGER_DEV_FD_SOFT_TARGET
+    $originalMode = $env:LIT_LEDGER_DEV_STARTUP_MODE
+    $originalWarmTimeout = $env:LIT_LEDGER_DEV_HEALTH_TIMEOUT_WARM_SEC
+    $originalPidFile = $env:LIT_LEDGER_DEV_PS1_TEST_PID_FILE
+    $originalRootPidFile = $env:LIT_LEDGER_DEV_PS1_TEST_ROOT_PID_FILE
 
     $launcherProcess = $null
     $devPid = $null
@@ -144,7 +144,7 @@ if [[ "${1:-}" != "run" ]]; then
   exit 97
 fi
 
-echo "$$" > "${ALEX_DEV_PS1_TEST_ROOT_PID_FILE}"
+echo "$$" > "${LIT_LEDGER_DEV_PS1_TEST_ROOT_PID_FILE}"
 
 bash -c '
 python3 -u - <<"PY" &
@@ -152,7 +152,7 @@ import http.server
 import os
 import socketserver
 
-pid_file = os.environ["ALEX_DEV_PS1_TEST_PID_FILE"]
+pid_file = os.environ["LIT_LEDGER_DEV_PS1_TEST_PID_FILE"]
 port = int(os.environ["PORT"])
 
 with open(pid_file, "w", encoding="ascii") as f:
@@ -194,11 +194,11 @@ wait "$!"
         $port = Find-FreePort -StartPort 19080
 
         $env:PATH = "${tempRoot}:$originalPath"
-        $env:ALEX_DEV_FD_SOFT_TARGET = '1'
-        $env:ALEX_DEV_STARTUP_MODE = 'warm'
-        $env:ALEX_DEV_HEALTH_TIMEOUT_WARM_SEC = '10'
-        $env:ALEX_DEV_PS1_TEST_PID_FILE = $workerPidFile
-        $env:ALEX_DEV_PS1_TEST_ROOT_PID_FILE = $backendRootPidFile
+        $env:LIT_LEDGER_DEV_FD_SOFT_TARGET = '1'
+        $env:LIT_LEDGER_DEV_STARTUP_MODE = 'warm'
+        $env:LIT_LEDGER_DEV_HEALTH_TIMEOUT_WARM_SEC = '10'
+        $env:LIT_LEDGER_DEV_PS1_TEST_PID_FILE = $workerPidFile
+        $env:LIT_LEDGER_DEV_PS1_TEST_ROOT_PID_FILE = $backendRootPidFile
 
         $launcherProcess = Start-Process -FilePath $launcherPath `
             -WorkingDirectory $repoRoot `
@@ -335,11 +335,11 @@ wait "$!"
         }
 
         $env:PATH = $originalPath
-        $env:ALEX_DEV_FD_SOFT_TARGET = $originalFdTarget
-        $env:ALEX_DEV_STARTUP_MODE = $originalMode
-        $env:ALEX_DEV_HEALTH_TIMEOUT_WARM_SEC = $originalWarmTimeout
-        $env:ALEX_DEV_PS1_TEST_PID_FILE = $originalPidFile
-        $env:ALEX_DEV_PS1_TEST_ROOT_PID_FILE = $originalRootPidFile
+        $env:LIT_LEDGER_DEV_FD_SOFT_TARGET = $originalFdTarget
+        $env:LIT_LEDGER_DEV_STARTUP_MODE = $originalMode
+        $env:LIT_LEDGER_DEV_HEALTH_TIMEOUT_WARM_SEC = $originalWarmTimeout
+        $env:LIT_LEDGER_DEV_PS1_TEST_PID_FILE = $originalPidFile
+        $env:LIT_LEDGER_DEV_PS1_TEST_ROOT_PID_FILE = $originalRootPidFile
 
         if (Test-Path $tempRoot) {
             Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -347,5 +347,29 @@ wait "$!"
     }
 }
 
+function Test-DevPs1InotifyPreflightNoOp {
+    # Windows uses ReadDirectoryChangesW; the Linux inotify limits do not
+    # apply. dev.ps1 intentionally does not implement the inotify preflight,
+    # so the expected invariant is "dev.ps1 parses/loads without referencing
+    # Linux-only inotify paths" — any Windows-relevant behavior is already
+    # exercised by the full backend-only test above. On non-Windows hosts
+    # this test reports SKIP to keep parity minimal.
+    if (-not $IsWindows) {
+        Write-Host 'SKIP: inotify preflight is Linux-only; dev.ps1 is a no-op here'
+        return
+    }
+
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $devScript = Join-Path $repoRoot 'scripts/dev.ps1'
+    $contents = Get-Content -Path $devScript -Raw
+
+    if ($contents -match 'max_user_instances' -or $contents -match 'max_user_watches') {
+        throw 'dev.ps1 unexpectedly references Linux inotify sysctl keys'
+    }
+
+    Write-Host 'PASS: dev.ps1 does not implement Linux-only inotify preflight'
+}
+
 Test-DevPs1FailsFastWithoutSetsidOnUnix
 Test-DevPs1BackendOnlyWithFakeGo
+Test-DevPs1InotifyPreflightNoOp

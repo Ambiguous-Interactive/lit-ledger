@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
-import { useSearchParams, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { Link, useSearchParams, useNavigate } from "react-router-dom";
+import { useQuery, type Query } from "@tanstack/react-query";
 import {
   Plus,
   Search,
@@ -11,10 +11,18 @@ import {
   ChevronLeft,
   ChevronRight,
   Library as LibraryIcon,
+  Sparkles,
 } from "lucide-react";
 
-import { getBooks, search } from "@/lib/api";
-import type { Book, BookFilters, ListResponse, MediaType } from "@/lib/types";
+import { getActiveEnrichmentJob, getBooks, search } from "@/lib/api";
+import type {
+  Book,
+  BookFilters,
+  EnrichmentJob,
+  ItemResponse,
+  ListResponse,
+  MediaType,
+} from "@/lib/types";
 import { CANONICAL_MEDIA_TYPES } from "@/lib/types";
 import { formatRelativeTime } from "@/lib/format";
 
@@ -23,7 +31,9 @@ import BookGrid from "@/components/BookGrid";
 import FilterPanel from "@/components/FilterPanel";
 import NoSearchResults from "@/components/NoSearchResults";
 import SourceBadge from "@/components/SourceBadge";
-import { Button } from "@/components/ui/button";
+import DataErrorState from "@/components/DataErrorState";
+import EnrichmentFilterDialog from "@/components/EnrichmentFilterDialog";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -66,6 +76,10 @@ function ListSkeleton() {
     <Table>
       <TableHeader>
         <TableRow>
+          {/* Empty header to align with the multi-select checkbox column
+              the live list renders. Keeps skeleton column widths stable
+              when the data resolves. */}
+          <TableHead className="w-8" />
           <TableHead>Title</TableHead>
           <TableHead>Subtitle</TableHead>
           <TableHead>Source</TableHead>
@@ -77,6 +91,9 @@ function ListSkeleton() {
       <TableBody>
         {Array.from({ length: 8 }).map((_, i) => (
           <TableRow key={i}>
+            <TableCell className="w-8">
+              <Skeleton className="h-4 w-4" />
+            </TableCell>
             <TableCell>
               <Skeleton className="h-4 w-40" />
             </TableCell>
@@ -127,26 +144,6 @@ function EmptyLibrary({ onAdd }: { onAdd: () => void }) {
 
 type ViewMode = "grid" | "list";
 
-function buildNonSearchParams(filters: BookFilters): URLSearchParams {
-  const params = new URLSearchParams();
-  if (filters.category) params.set("category", String(filters.category));
-  if (filters.tag) params.set("tag", String(filters.tag));
-  if (filters.language) params.set("language", filters.language);
-  if (filters.sort) params.set("sort", filters.sort);
-  if (filters.readingStatus) params.set("readingStatus", filters.readingStatus);
-  if (filters.sources && filters.sources.length > 0) {
-    for (const s of filters.sources) {
-      params.append("source", s);
-    }
-  }
-  if (filters.mediaTypes && filters.mediaTypes.length > 0) {
-    for (const mt of filters.mediaTypes) {
-      params.append("mediaType", mt);
-    }
-  }
-  return params;
-}
-
 /**
  * Narrows a raw URL-param string to the MediaType union. Unknown values
  * are dropped silently from the user's perspective — the backend rejects
@@ -173,9 +170,75 @@ function Library() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const q = searchParams.get("q") ?? "";
+  // Library absorbs full-text search. When `?q=<term>` is present the page
+  // switches into search mode: FilterPanel is hidden (filters do not stack
+  // meaningfully with FTS relevance ranking) and the view is forced to grid
+  // to match the original SearchPage layout. If `q` and filter params appear
+  // together, `q` wins — filter params remain in the URL (so clearing `q`
+  // restores them) but do not drive the current query.
+  const searchMode = q.length > 0;
 
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [page, setPage] = useState(0);
+
+  // Bulk enrichment affordances. selectedBookIds drives the contextual
+  // action bar that appears when ≥1 grid card is checked; the filter
+  // dialog opens with those ids when "Enrich selected" is clicked, or
+  // with no ids (filter mode) from the toolbar's "Enrich Library" button.
+  const [selectedBookIds, setSelectedBookIds] = useState<Set<number>>(
+    () => new Set(),
+  );
+  const [enrichDialogOpen, setEnrichDialogOpen] = useState(false);
+  const [enrichDialogBookIds, setEnrichDialogBookIds] = useState<
+    number[] | undefined
+  >(undefined);
+  // Conditional polling: only re-poll the active-job endpoint while a
+  // queued/running job exists. When no active job is present the query
+  // pauses entirely so an idle library page doesn't fire 30 hits/min/tab
+  // for nothing. The next user-initiated enrich (the dialog opens an
+  // explicit invalidate via the mutation) wakes the poll back up.
+  const activeEnrichJobQuery = useQuery({
+    queryKey: ["enrichment-jobs", "active"],
+    queryFn: getActiveEnrichmentJob,
+    refetchInterval: (q: Query<ItemResponse<EnrichmentJob | null>>) => {
+      const data = q.state.data?.data;
+      if (!data) return false;
+      if (
+        data.status === "completed" ||
+        data.status === "failed" ||
+        data.status === "cancelled"
+      ) {
+        return false;
+      }
+      return 2000;
+    },
+  });
+  const activeEnrichJob = activeEnrichJobQuery.data?.data ?? null;
+  const enrichDisabled = activeEnrichJob !== null;
+  const enrichTooltip = activeEnrichJob
+    ? `Enrichment running — ${activeEnrichJob.processedBooks} / ${activeEnrichJob.totalBooks} books`
+    : "Run external metadata providers in bulk";
+
+  const toggleSelected = useCallback((bookID: number) => {
+    setSelectedBookIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(bookID)) {
+        next.delete(bookID);
+      } else {
+        next.add(bookID);
+      }
+      return next;
+    });
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedBookIds(new Set());
+  }, []);
+
+  const openEnrichDialog = useCallback((bookIds?: number[]) => {
+    setEnrichDialogBookIds(bookIds);
+    setEnrichDialogOpen(true);
+  }, []);
 
   // Read filters from URL search params. `source` may appear as repeated
   // `?source=a&source=b` OR as a single comma-joined `?source=a,b` — accept
@@ -213,7 +276,10 @@ function Library() {
     (filters.mediaTypes && filters.mediaTypes.length > 0),
   );
 
-  const limit = viewMode === "grid" ? 12 : 20;
+  // In search mode we only render a grid layout, so force the 12-per-page
+  // grid size that the legacy SearchPage used.
+  const effectiveViewMode: ViewMode = searchMode ? "grid" : viewMode;
+  const limit = effectiveViewMode === "grid" ? 12 : 20;
   const offset = page * limit;
 
   // Reset page when search query changes
@@ -259,12 +325,29 @@ function Library() {
   }, []);
 
   // ----- Data fetching -----
-  const { data, isLoading, isError } = useQuery<ListResponse<Book>>({
-    queryKey: ["books", { limit, offset, q, ...filters }],
+  // Split keys by mode so that filter-only param changes (mediaType, source,
+  // sort, ...) preserved in the URL during search mode do not invalidate the
+  // search query — and vice versa. The `mode` discriminator keeps the two
+  // caches in separate buckets even if every other field happens to match.
+  //
+  // Conditional polling: when a bulk enrichment job is running, the worker
+  // mutates books rows in place (cover, description, ...). Without polling
+  // the user sees stale data until they navigate away and back. The poll
+  // activates on `activeEnrichJob != null` and stops the moment the job
+  // reaches a terminal state (the active-job query returns null, which
+  // deactivates this poll on the next tick). 5 s is a balance between
+  // visible-progress latency and worst-case server load on a long
+  // multi-hour bulk job (12 hits/min/tab).
+  const booksPollInterval = activeEnrichJob ? 5000 : false;
+  const { data, isLoading, isError, refetch } = useQuery<ListResponse<Book>>({
+    queryKey: searchMode
+      ? ["books", { q, limit, offset, mode: "search" }]
+      : ["books", { limit, offset, ...filters }],
     queryFn: () =>
-      q
+      searchMode
         ? search(q, { limit, offset })
         : getBooks({ limit, offset, ...filters }),
+    refetchInterval: booksPollInterval,
   });
 
   const books = data?.data ?? [];
@@ -276,34 +359,108 @@ function Library() {
   const hasPrev = page > 0;
 
   // ----- Search handlers -----
+  // Merge `q` into the existing params rather than replacing the whole
+  // search string. Filter params (mediaType, source, sort, ...) stay put
+  // so a user on `/library?mediaType=physical` who submits "foo" lands
+  // on `/library?mediaType=physical&q=foo`; clearing `q` later restores
+  // the filtered view instead of dumping them onto unfiltered Library.
   const handleSearchSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
     const value = (fd.get("q") as string).trim();
     setPage(0);
+    const next = new URLSearchParams(searchParams);
     if (value) {
-      // When searching, only keep the q param (filters are hidden during search)
-      setSearchParams({ q: value });
+      next.set("q", value);
     } else {
-      setSearchParams(buildNonSearchParams(filters));
+      next.delete("q");
     }
+    setSearchParams(next);
   };
 
   const clearSearch = () => {
     setPage(0);
-    setSearchParams(buildNonSearchParams(filters));
+    const next = new URLSearchParams(searchParams);
+    next.delete("q");
+    setSearchParams(next);
   };
+
+  // Pre-built href for the "Back to Library" link — preserves any non-`q`
+  // filter params so the link target restores the user's prior filter view.
+  // Computed at render time so middle-click / right-click "open in new tab"
+  // resolve to the same URL the SPA would navigate to.
+  const backToLibraryHref = (() => {
+    const next = new URLSearchParams(searchParams);
+    next.delete("q");
+    const str = next.toString();
+    return str ? `/library?${str}` : "/library";
+  })();
 
   // ----- Render -----
   return (
     <div className="flex flex-col gap-6">
       {/* Header row */}
       <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold text-foreground">Library</h1>
-        <Button onClick={() => navigate("/books/new")}>
-          <Plus className="mr-1 h-4 w-4" /> Add Book
-        </Button>
+        <h1 className="text-3xl font-bold text-foreground">
+          {searchMode ? (
+            <>
+              Search: <span className="font-semibold">&lsquo;{q}&rsquo;</span>
+            </>
+          ) : (
+            "Library"
+          )}
+        </h1>
+        <div className="flex items-center gap-2">
+          {searchMode && (
+            // Anchor-based navigation so middle-click / right-click /
+            // shift-click behave like ordinary links. Visual parity with
+            // the previous Button comes from `buttonVariants`.
+            <Link
+              to={backToLibraryHref}
+              className={buttonVariants({ variant: "outline" })}
+            >
+              <X className="mr-1 h-4 w-4" /> Back to Library
+            </Link>
+          )}
+          <Button
+            variant="outline"
+            disabled={enrichDisabled}
+            title={enrichTooltip}
+            onClick={() => openEnrichDialog()}
+            data-testid="enrich-library-btn"
+          >
+            <Sparkles className="mr-1 h-4 w-4" /> Enrich Library
+          </Button>
+          <Button onClick={() => navigate("/books/new")}>
+            <Plus className="mr-1 h-4 w-4" /> Add Book
+          </Button>
+        </div>
       </div>
+
+      {/* Multi-select action bar — visible only when ≥1 book is checked. */}
+      {selectedBookIds.size > 0 && (
+        <div
+          className="flex items-center justify-between rounded-md border border-primary/40 bg-primary/5 p-3"
+          data-testid="bulk-action-bar"
+        >
+          <span className="text-sm font-medium text-foreground">
+            {selectedBookIds.size} selected
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={clearSelection}>
+              Clear
+            </Button>
+            <Button
+              size="sm"
+              disabled={enrichDisabled}
+              title={enrichTooltip}
+              onClick={() => openEnrichDialog(Array.from(selectedBookIds))}
+            >
+              <Sparkles className="mr-1 h-4 w-4" /> Enrich selected
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Search bar */}
       <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
@@ -317,7 +474,7 @@ function Library() {
             className="pl-9"
           />
         </div>
-        {q && (
+        {searchMode && (
           <Button
             type="button"
             variant="ghost"
@@ -330,38 +487,35 @@ function Library() {
         )}
       </form>
 
-      {q && (
-        <p className="text-sm text-muted-foreground">
-          Search results for&nbsp;
-          <span className="font-medium text-foreground">&lsquo;{q}&rsquo;</span>
-        </p>
-      )}
-
       {/* Filter panel - hidden when searching via FTS */}
-      {!q && (
+      {!searchMode && (
         <FilterPanel filters={filters} onFiltersChange={handleFiltersChange} />
       )}
 
-      {/* View toggle + pagination info */}
+      {/* View toggle + pagination info — toggle hidden in search mode (grid-only). */}
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
-          <Button
-            variant={viewMode === "grid" ? "secondary" : "ghost"}
-            size="sm"
-            onClick={() => handleViewChange("grid")}
-            aria-label="Grid view"
-          >
-            <Grid3x3 className="h-4 w-4" />
-          </Button>
-          <Button
-            variant={viewMode === "list" ? "secondary" : "ghost"}
-            size="sm"
-            onClick={() => handleViewChange("list")}
-            aria-label="List view"
-          >
-            <List className="h-4 w-4" />
-          </Button>
-        </div>
+        {searchMode ? (
+          <span />
+        ) : (
+          <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
+            <Button
+              variant={viewMode === "grid" ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => handleViewChange("grid")}
+              aria-label="Grid view"
+            >
+              <Grid3x3 className="h-4 w-4" />
+            </Button>
+            <Button
+              variant={viewMode === "list" ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => handleViewChange("list")}
+              aria-label="List view"
+            >
+              <List className="h-4 w-4" />
+            </Button>
+          </div>
+        )}
 
         {!isLoading && total > 0 && (
           <span className="text-sm text-muted-foreground">
@@ -372,16 +526,17 @@ function Library() {
 
       {/* Content area */}
       {isLoading ? (
-        viewMode === "grid" ? (
+        effectiveViewMode === "grid" ? (
           <GridSkeleton />
         ) : (
           <ListSkeleton />
         )
       ) : isError ? (
-        <p className="py-10 text-center text-sm text-destructive">
-          Failed to load books. Please try again later.
-        </p>
-      ) : books.length === 0 && q ? (
+        <DataErrorState
+          message="Couldn't load books."
+          onRetry={() => refetch()}
+        />
+      ) : books.length === 0 && searchMode ? (
         <NoSearchResults query={q} onClear={clearSearch} />
       ) : books.length === 0 && hasActiveFilters ? (
         <div className="flex flex-col items-center justify-center gap-4 rounded-lg border border-dashed border-border py-20 text-center">
@@ -401,16 +556,42 @@ function Library() {
         </div>
       ) : books.length === 0 ? (
         <EmptyLibrary onAdd={() => navigate("/books/new")} />
-      ) : viewMode === "grid" ? (
+      ) : effectiveViewMode === "grid" ? (
         <BookGrid>
           {books.map((book) => (
-            <BookCard key={book.id} book={book} />
+            <div key={book.id} className="relative">
+              <span className="absolute left-2 top-2 z-10 inline-flex items-center gap-1 rounded-md bg-background/80 px-2 py-1 text-xs shadow-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedBookIds.has(book.id)}
+                  onChange={() => toggleSelected(book.id)}
+                  // Stop the click from bubbling to the wrapping <BookCard>
+                  // <Link>, which would otherwise navigate to the detail
+                  // page on every checkbox toggle. This is the "stop-
+                  // propagation container" escape hatch documented in
+                  // .llm/skills/ui-cursor-affordance.md, applied to the
+                  // input itself (interactive element) so the lint rule
+                  // jsx-a11y/no-noninteractive-element-interactions does
+                  // not fire.
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={`Select ${book.title} for bulk action`}
+                  data-testid={`book-select-${book.id}`}
+                />
+              </span>
+              <BookCard book={book} />
+            </div>
           ))}
         </BookGrid>
       ) : (
         <Table>
           <TableHeader>
             <TableRow>
+              {/* Empty header above the checkbox column. The column
+                  exists so list-view users can multi-select for bulk
+                  enrichment with the same affordance the grid offers
+                  — the contextual action bar appears when ≥1 row is
+                  selected regardless of view mode. */}
+              <TableHead className="w-8" />
               <TableHead>Title</TableHead>
               <TableHead>Subtitle</TableHead>
               <TableHead>Source</TableHead>
@@ -426,6 +607,23 @@ function Library() {
                 className="cursor-pointer"
                 onClick={() => navigate(`/books/${book.id}`)}
               >
+                <TableCell
+                  className="w-8"
+                  // Stop the row's navigate-on-click from firing when
+                  // the user clicks the checkbox cell — the checkbox
+                  // owns its own onClick stopPropagation, but the
+                  // surrounding cell whitespace would still bubble.
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedBookIds.has(book.id)}
+                    onChange={() => toggleSelected(book.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={`Select ${book.title} for bulk action`}
+                    data-testid={`book-select-${book.id}`}
+                  />
+                </TableCell>
                 <TableCell className="font-medium">{book.title}</TableCell>
                 <TableCell className="text-muted-foreground">
                   {book.subtitle ?? "\u2014"}
@@ -477,6 +675,16 @@ function Library() {
           </Button>
         </div>
       )}
+
+      <EnrichmentFilterDialog
+        open={enrichDialogOpen}
+        onOpenChange={setEnrichDialogOpen}
+        bookIds={enrichDialogBookIds}
+        onEnqueued={() => {
+          clearSelection();
+          activeEnrichJobQuery.refetch();
+        }}
+      />
     </div>
   );
 }

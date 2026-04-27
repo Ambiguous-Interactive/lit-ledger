@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
@@ -23,12 +23,13 @@ import {
 import type { CalibreLibrary } from "@/lib/types";
 import { formatRelativeTime, formatDate } from "@/lib/format";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PathInputWithBrowser } from "@/components/filesystem";
+import DataErrorState from "@/components/DataErrorState";
 import {
   Dialog,
   DialogContent,
@@ -86,9 +87,7 @@ function NextScheduleLine({ libraryId }: { libraryId: number }) {
     return <span className="text-muted-foreground">All schedules paused</span>;
   }
   const parts = enabled.map((s) => {
-    const when = s.nextRunAt
-      ? formatRelativeTime(s.nextRunAt)
-      : "pending";
+    const when = s.nextRunAt ? formatRelativeTime(s.nextRunAt) : "pending";
     return `${s.kind}: ${when}`;
   });
   return <span>{parts.join(" / ")}</span>;
@@ -167,9 +166,7 @@ function AddLibraryDialog({
           </Button>
           <Button
             onClick={() => mutation.mutate()}
-            disabled={
-              mutation.isPending || !name.trim() || !libraryPath.trim()
-            }
+            disabled={mutation.isPending || !name.trim() || !libraryPath.trim()}
           >
             {mutation.isPending ? (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -313,11 +310,22 @@ function CalibreLibraries() {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold text-foreground">Calibre Libraries</h1>
+        <h1 className="text-3xl font-bold text-foreground">
+          Calibre Libraries
+        </h1>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => navigate("/calibre/overlap")}>
-            View overlap
-          </Button>
+          <Link
+            to="/calibre/overlap"
+            className={buttonVariants({ variant: "ghost", size: "sm" })}
+          >
+            Overlap analysis
+          </Link>
+          <Link
+            to="/settings#backups"
+            className={buttonVariants({ variant: "ghost", size: "sm" })}
+          >
+            Global backup config
+          </Link>
           <Button onClick={() => setAddOpen(true)}>
             <Plus className="mr-1 h-4 w-4" /> Add library
           </Button>
@@ -362,19 +370,10 @@ function CalibreLibraries() {
           ))}
         </div>
       ) : isError ? (
-        <div
-          role="alert"
-          className="flex flex-col items-center gap-3 py-10 text-center text-sm text-destructive"
-        >
-          <p>Failed to load Calibre libraries.</p>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => librariesQuery.refetch()}
-          >
-            Retry
-          </Button>
-        </div>
+        <DataErrorState
+          message="Couldn't load Calibre libraries."
+          onRetry={() => librariesQuery.refetch()}
+        />
       ) : libraries.length === 0 ? (
         <EmptyLibraries onAdd={() => setAddOpen(true)} />
       ) : viewMode === "grid" ? (

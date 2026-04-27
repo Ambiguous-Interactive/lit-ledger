@@ -90,10 +90,10 @@ func TestListRecommendationProviders(t *testing.T) {
 	if llm == nil {
 		t.Fatalf("expected llm provider in response; got %+v", resp.Data)
 	}
-	if llm.DisplayName == "" {
+	if llm != nil && llm.DisplayName == "" {
 		t.Fatalf("llm provider DisplayName is empty")
 	}
-	if len(llm.Capabilities) == 0 {
+	if llm != nil && len(llm.Capabilities) == 0 {
 		t.Fatalf("llm provider Capabilities is empty")
 	}
 }

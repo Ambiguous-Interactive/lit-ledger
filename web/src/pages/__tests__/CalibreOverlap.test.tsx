@@ -70,8 +70,8 @@ describe("CalibreOverlap", () => {
     expect(await screen.findByText("Shared Book")).toBeInTheDocument();
     expect(screen.getByText("Home")).toBeInTheDocument();
     expect(screen.getByText("Backup")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /view history/i }),
-    ).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: /view history/i });
+    expect(link).toBeInTheDocument();
+    expect(link).toHaveAttribute("href", "/books/42?history=open");
   });
 });

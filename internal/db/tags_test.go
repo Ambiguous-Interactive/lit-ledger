@@ -75,13 +75,13 @@ func TestTagRepository_GetByID(t *testing.T) {
 			if got == nil {
 				t.Fatal("GetByID() returned nil, want non-nil")
 			}
-			if got.ID != id {
+			if got != nil && got.ID != id {
 				t.Errorf("got.ID = %d, want %d", got.ID, id)
 			}
-			if got.Name != tc.tag.Name {
+			if got != nil && got.Name != tc.tag.Name {
 				t.Errorf("got.Name = %q, want %q", got.Name, tc.tag.Name)
 			}
-			if got.Color != tc.tag.Color {
+			if got != nil && got.Color != tc.tag.Color {
 				t.Errorf("got.Color = %q, want %q", got.Color, tc.tag.Color)
 			}
 		})
@@ -165,10 +165,10 @@ func TestTagRepository_Update(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetByID() returned nil, want non-nil")
 	}
-	if got.Name != "updated-tag" {
+	if got != nil && got.Name != "updated-tag" {
 		t.Errorf("got.Name = %q, want %q", got.Name, "updated-tag")
 	}
-	if got.Color != "#FFFFFF" {
+	if got != nil && got.Color != "#FFFFFF" {
 		t.Errorf("got.Color = %q, want %q", got.Color, "#FFFFFF")
 	}
 }
@@ -202,7 +202,7 @@ func TestTagRepository_Update_ClearColor(t *testing.T) {
 	if got == nil {
 		t.Fatal("GetByID() returned nil, want non-nil")
 	}
-	if got.Color != "" {
+	if got != nil && got.Color != "" {
 		t.Errorf("got.Color = %q, want empty string", got.Color)
 	}
 }

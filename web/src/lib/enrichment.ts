@@ -7,9 +7,11 @@
  */
 import type {
   BookMetadata,
+  Candidate,
   EnrichmentResult,
   SourceResult,
 } from "@/lib/types";
+import { dedupKeyForCandidate } from "@/lib/candidates";
 
 /**
  * SourceSelection is a discriminated union describing which source the user
@@ -175,9 +177,7 @@ export function compareValues(
   return a === b ? "unchanged" : "changed";
 }
 
-function isEmpty(
-  v: string | string[] | number | null | undefined,
-): boolean {
+function isEmpty(v: string | string[] | number | null | undefined): boolean {
   if (v == null) return true;
   if (Array.isArray(v)) return v.length === 0;
   if (typeof v === "string") return v.trim().length === 0;
@@ -204,11 +204,22 @@ export function formatValue(
 }
 
 /**
- * Maps the metadata field key to the Book model field that holds it. This
- * is intentionally a one-way mapping — the Book model owns the final
- * shape, and `coverUrl` lands on `coverImagePath` (the hardened cover
- * endpoint keys off whichever of `coverImagePath` / `coverImageUrl` is
- * set, so writing to `coverImagePath` is correct for applied enrichments).
+ * Maps the metadata field key to the Book model field used for diff
+ * preview / "current value" display. The actual write path no longer
+ * depends on this mapping — the EnrichmentPanel uses `routeCoverValue`
+ * (in `web/src/lib/cover-routing.ts`) to splice both `coverImagePath`
+ * AND `coverImageUrl` into the update payload depending on whether the
+ * picked value parses as an http(s) URL. For diff comparison we still
+ * need a single stable "current cover value" to compare against; we pick
+ * whichever of the two cover columns is non-empty in `currentBookValue`
+ * (URL preferred since enrichment-supplied covers are always URLs and
+ * the user is most likely diffing against the previously-applied URL).
+ *
+ * This mapping is also used by callers that need to know "which Book
+ * column does this metadata field map to?" for display purposes. For
+ * `coverUrl` we return `coverImagePath` as the historical default so
+ * existing usages keep compiling; new callers should prefer
+ * `routeCoverValue` for the write path.
  */
 export function bookFieldForMetadata(
   key: ApplicableFieldKey,
@@ -217,11 +228,24 @@ export function bookFieldForMetadata(
   return key as keyof import("@/lib/types").Book;
 }
 
-/** Read the current value on the Book for an applicable field key. */
+/**
+ * Read the current value on the Book for an applicable field key. For
+ * `coverUrl` this returns whichever of `coverImageUrl` / `coverImagePath`
+ * is non-empty (URL preferred — enrichment-supplied covers are always
+ * URLs, and the cover handler resolves URL first too) so the diff cell
+ * stays consistent with what the user just saw / applied.
+ */
 export function currentBookValue(
   book: import("@/lib/types").Book,
   key: ApplicableFieldKey,
 ): string | number | null {
+  if (key === "coverUrl") {
+    const url = book.coverImageUrl;
+    if (typeof url === "string" && url.length > 0) return url;
+    const path = book.coverImagePath;
+    if (typeof path === "string" && path.length > 0) return path;
+    return null;
+  }
   const bookKey = bookFieldForMetadata(key);
   const v = book[bookKey];
   if (v == null) return null;
@@ -302,4 +326,53 @@ export function defaultSelectionForField(
   const merged = rawFieldValue(result.merged, fieldKey);
   if (current == null && merged != null) return { kind: "merged" };
   return { kind: "keep" };
+}
+
+/**
+ * deriveEffectiveResult re-derives an EnrichmentResult so that any
+ * source which returned the chosen candidate has its `metadata`
+ * replaced by the chosen candidate's `metadata`. The `merged` field
+ * also rolls up to the chosen candidate. When no override is active
+ * (or no source returned the chosen candidate), the original result
+ * is returned unchanged (same reference, so a downstream `useMemo`
+ * with `[enrichmentResult, selectedCandidateKey]` dependencies stays
+ * referentially stable).
+ *
+ * Lives in `lib/` (not the `EnrichmentPanel.tsx` component file) so
+ * Vite's fast-refresh-only-export-components rule stays satisfied
+ * AND so contract tests can import the helper without dragging the
+ * whole component module in.
+ *
+ * The React Compiler is NOT enabled in this project (no
+ * `babel-plugin-react-compiler` configured in `vite.config.ts`); the
+ * caller MUST wrap the invocation in `useMemo([enrichmentResult,
+ * selectedCandidateKey])` so the fresh-object-per-call doesn't bust
+ * downstream useMemo dependencies for `rows` / `changeCount`.
+ */
+export function deriveEffectiveResult(
+  enrichmentResult: EnrichmentResult | null,
+  selectedCandidateKey: string | null,
+): EnrichmentResult | null {
+  if (!enrichmentResult) return null;
+  if (!selectedCandidateKey) return enrichmentResult;
+  let chosen: Candidate | null = null;
+  const sourcesWithChosen = new Set<string>();
+  for (const s of enrichmentResult.sources) {
+    for (const c of s.candidates ?? []) {
+      if (dedupKeyForCandidate(c) === selectedCandidateKey) {
+        if (!chosen) chosen = c;
+        sourcesWithChosen.add(s.source);
+      }
+    }
+  }
+  if (!chosen) return enrichmentResult;
+  // Capture the chosen metadata in a const to side-step the
+  // narrowing-loss when the closure inside .map() reads `chosen`.
+  const chosenMetadata = chosen.metadata;
+  return {
+    merged: chosenMetadata,
+    sources: enrichmentResult.sources.map((s) =>
+      sourcesWithChosen.has(s.source) ? { ...s, metadata: chosenMetadata } : s,
+    ),
+  };
 }

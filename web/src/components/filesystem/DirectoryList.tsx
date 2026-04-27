@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
-import { AlertCircle, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import DataErrorState from "@/components/DataErrorState";
 import type { FSEntry } from "@/lib/fs-api";
 
 import { EntryRow } from "./EntryRow";
@@ -55,25 +55,11 @@ export function DirectoryList({
 
   if (error) {
     return (
-      <div
-        role="alert"
-        className="m-3 flex flex-col items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
-      >
-        <div className="flex items-center gap-2">
-          <AlertCircle className="h-4 w-4" />
-          <span className="font-medium">Could not load this directory</span>
-        </div>
-        <p className="text-xs text-destructive/80">{error.message}</p>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={onRetry}
-          className="mt-1"
-        >
-          <Loader2 className="h-3.5 w-3.5" />
-          Retry
-        </Button>
+      <div className="m-3">
+        <DataErrorState
+          message="Couldn't load this directory."
+          onRetry={onRetry}
+        />
       </div>
     );
   }

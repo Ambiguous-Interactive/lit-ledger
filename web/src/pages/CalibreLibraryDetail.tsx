@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useParams, useNavigate, Link } from "react-router-dom";
+import { useParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronLeft,
@@ -29,11 +29,12 @@ import type {
 import { formatDate, formatRelativeTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import DataErrorState from "@/components/DataErrorState";
 import {
   Dialog,
   DialogContent,
@@ -112,9 +113,7 @@ function OverviewTab({ libraryId }: { libraryId: number }) {
               </div>
               <div>
                 <span className="text-muted-foreground">Last sync: </span>
-                {lib.lastSyncAt
-                  ? formatRelativeTime(lib.lastSyncAt)
-                  : "Never"}
+                {lib.lastSyncAt ? formatRelativeTime(lib.lastSyncAt) : "Never"}
               </div>
             </>
           ) : (
@@ -361,10 +360,7 @@ function ScheduleEditor({
 
         {state.mode === "interval" ? (
           <div className="space-y-2">
-            <label
-              className="text-sm font-medium"
-              htmlFor={`${kind}-interval`}
-            >
+            <label className="text-sm font-medium" htmlFor={`${kind}-interval`}>
               Every (minutes)
             </label>
             <Input
@@ -402,9 +398,7 @@ function ScheduleEditor({
           <input
             type="checkbox"
             checked={state.enabled}
-            onChange={(e) =>
-              setState({ ...state, enabled: e.target.checked })
-            }
+            onChange={(e) => setState({ ...state, enabled: e.target.checked })}
             className="h-4 w-4 rounded border-border"
           />
           Enabled
@@ -482,10 +476,7 @@ function ScheduleEditor({
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => setConfirmDelete(false)}
-              >
+              <Button variant="outline" onClick={() => setConfirmDelete(false)}>
                 Cancel
               </Button>
               <Button
@@ -520,12 +511,10 @@ function ScheduleTab({ libraryId }: { libraryId: number }) {
     );
   if (isError)
     return (
-      <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
-        <span>Failed to load schedules.</span>
-        <Button size="sm" variant="outline" onClick={() => query.refetch()}>
-          Retry
-        </Button>
-      </div>
+      <DataErrorState
+        message="Couldn't load schedules."
+        onRetry={() => query.refetch()}
+      />
     );
 
   const syncSchedule = data?.find((s) => s.kind === "sync");
@@ -556,12 +545,12 @@ function BackupTab() {
     <Card>
       <CardContent className="space-y-4 p-6 text-sm">
         <p>
-          Full-library backups are configured under the dedicated Calibre
-          Backup page. It supports verification, restore, retention policies,
-          and manual runs across all registered libraries.
+          Full-library backups are configured under the global backup section in
+          Settings. It supports verification, restore, retention policies, and
+          manual runs across all registered libraries.
         </p>
         <Button asChild>
-          <Link to="/backup/calibre">
+          <Link to="/settings#backups">
             <HardDrive className="mr-2 h-4 w-4" />
             Open Calibre Backup
           </Link>
@@ -591,19 +580,10 @@ function HistoryTab({ libraryId }: { libraryId: number }) {
         {isLoading ? (
           <Skeleton className="h-48 w-full" />
         ) : isError ? (
-          <div
-            role="alert"
-            className="flex items-center gap-3 text-sm text-destructive"
-          >
-            <span>Failed to load sync history.</span>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => query.refetch()}
-            >
-              Retry
-            </Button>
-          </div>
+          <DataErrorState
+            message="Couldn't load sync history."
+            onRetry={() => query.refetch()}
+          />
         ) : !data || data.data.length === 0 ? (
           <p className="text-sm text-muted-foreground">No sync runs yet.</p>
         ) : (
@@ -620,7 +600,6 @@ function HistoryTab({ libraryId }: { libraryId: number }) {
 
 function CalibreLibraryDetail() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const libraryId = Number(id);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
@@ -696,14 +675,13 @@ function CalibreLibraryDetail() {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center gap-3">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => navigate("/calibre/libraries")}
+        <Link
+          to="/calibre/libraries"
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
         >
           <ChevronLeft className="mr-1 h-4 w-4" />
-          Back
-        </Button>
+          Back to Calibre libraries
+        </Link>
         <h1 className="text-2xl font-bold text-foreground">
           {library?.data?.name ?? (isLoading ? "Loading..." : "Library")}
         </h1>
@@ -724,21 +702,21 @@ function CalibreLibraryDetail() {
       </div>
 
       {isError && (
-        <div
-          role="alert"
-          className="flex items-center gap-3 text-sm text-destructive"
-        >
-          <span>Failed to load library.</span>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => libraryQuery.refetch()}
-          >
-            Retry
-          </Button>
-        </div>
+        <DataErrorState
+          message="Couldn't load library."
+          onRetry={() => libraryQuery.refetch()}
+        />
       )}
 
+      {/*
+        The tablist container receives onKeyDown to coordinate arrow-key
+        navigation across its tab children, which individually carry the
+        real focus. The container itself is intentionally non-focusable —
+        jsx-a11y insists `tablist` be focusable but the ARIA spec lets
+        the focus live on the active tab (roving tabindex). Disable the
+        rule here and rely on the per-tab tabIndex={active ? 0 : -1}.
+      */}
+      {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus */}
       <div
         className="flex gap-1 border-b border-border"
         role="tablist"

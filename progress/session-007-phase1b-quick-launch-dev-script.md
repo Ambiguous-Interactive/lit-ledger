@@ -16,7 +16,7 @@ Implemented zero-build-step developer scripts that start Vite HMR + Go backend i
 
 ### Step 1: Parameterize Vite Proxy
 
-- Modified `web/vite.config.ts` to read `process.env.ALEX_API_PORT ?? '8080'` instead of hardcoded `'http://localhost:8080'`
+- Modified `web/vite.config.ts` to read `process.env.LIT_LEDGER_API_PORT ?? '8080'` instead of hardcoded `'http://localhost:8080'`
 - Enables dynamic port coordination between the dev script and Vite's API proxy
 
 ### Step 2: Create `scripts/dev.sh`
@@ -67,16 +67,16 @@ Implemented zero-build-step developer scripts that start Vite HMR + Go backend i
 
 ## Files Changed
 
-| File | Action | Purpose |
-|------|--------|---------|
-| `web/vite.config.ts` | Modified | `ALEX_API_PORT` env var in Vite proxy target |
-| `scripts/dev.sh` | Created | Bash quick-launch: auto ports, HMR + backend, OSC-8 URL |
-| `scripts/dev.ps1` | Created | PowerShell quick-launch: same behavior on Windows/PS7 |
-| `scripts/dev.test.sh` | Created | 3-case self-contained port-finding test suite |
-| `Makefile` | Modified | Added `quick-launch`, `test-scripts`; added `test-scripts` to `test` |
-| `package.json` (root) | Modified | Added `"dev:quick": "bash scripts/dev.sh"` |
-| `.llm/skills/quick-launch-dev.md` | Created | LLM skill documenting all patterns |
-| `.llm/skills-index.md` | Regenerated | via `generate-skills-index.ps1` |
+| File                              | Action      | Purpose                                                              |
+| --------------------------------- | ----------- | -------------------------------------------------------------------- |
+| `web/vite.config.ts`              | Modified    | `LIT_LEDGER_API_PORT` env var in Vite proxy target                   |
+| `scripts/dev.sh`                  | Created     | Bash quick-launch: auto ports, HMR + backend, OSC-8 URL              |
+| `scripts/dev.ps1`                 | Created     | PowerShell quick-launch: same behavior on Windows/PS7                |
+| `scripts/dev.test.sh`             | Created     | 3-case self-contained port-finding test suite                        |
+| `Makefile`                        | Modified    | Added `quick-launch`, `test-scripts`; added `test-scripts` to `test` |
+| `package.json` (root)             | Modified    | Added `"dev:quick": "bash scripts/dev.sh"`                           |
+| `.llm/skills/quick-launch-dev.md` | Created     | LLM skill documenting all patterns                                   |
+| `.llm/skills-index.md`            | Regenerated | via `generate-skills-index.ps1`                                      |
 
 ---
 

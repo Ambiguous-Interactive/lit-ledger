@@ -291,10 +291,10 @@ func TestConnector_SyncRateLimitedWrapsSentinel(t *testing.T) {
 	if rep == nil {
 		t.Fatal("expected non-nil SyncReport on rate-limit for scheduler to read RetryAfter")
 	}
-	if rep.RetryAfter == nil {
+	if rep != nil && rep.RetryAfter == nil {
 		t.Fatal("expected non-nil RetryAfter hint on rate-limit")
 	}
-	if *rep.RetryAfter <= 0 {
+	if rep != nil && rep.RetryAfter != nil && *rep.RetryAfter <= 0 {
 		t.Errorf("expected positive RetryAfter, got %v", *rep.RetryAfter)
 	}
 }

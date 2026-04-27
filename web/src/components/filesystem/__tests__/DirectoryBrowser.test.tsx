@@ -204,8 +204,8 @@ describe("DirectoryBrowser", () => {
         onSelect={() => {}}
       />,
     );
-    const alert = await screen.findByRole("alert");
-    expect(within(alert).getByText(/Could not load/i)).toBeInTheDocument();
+    const errorState = await screen.findByText(/Couldn't load this directory/i);
+    expect(errorState).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /retry/i }));
     await waitFor(() => {
       expect(screen.getByText(/This directory is empty/i)).toBeInTheDocument();

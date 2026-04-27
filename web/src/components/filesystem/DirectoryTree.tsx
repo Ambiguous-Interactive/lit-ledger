@@ -1,6 +1,7 @@
-import { AlertCircle, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import DataErrorState from "@/components/DataErrorState";
 import type { RootEntry } from "@/lib/fs-api";
 
 interface DirectoryTreeProps {
@@ -9,6 +10,7 @@ interface DirectoryTreeProps {
   error: Error | null;
   currentPath: string;
   onSelectRoot: (path: string) => void;
+  onRetry?: () => void;
   className?: string;
 }
 
@@ -18,6 +20,7 @@ export function DirectoryTree({
   error,
   currentPath,
   onSelectRoot,
+  onRetry,
   className,
 }: DirectoryTreeProps) {
   return (
@@ -38,13 +41,11 @@ export function DirectoryTree({
         </div>
       )}
       {error && (
-        <div
-          role="alert"
-          className="flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs text-destructive"
-        >
-          <AlertCircle className="h-3.5 w-3.5" />
-          <span>Failed to load roots</span>
-        </div>
+        <DataErrorState
+          message="Couldn't load roots."
+          onRetry={onRetry}
+          compact
+        />
       )}
       <ul className="flex flex-col gap-0.5" role="list">
         {roots?.map((root, index) => {

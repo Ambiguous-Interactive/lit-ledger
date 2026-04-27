@@ -26,12 +26,17 @@ type BookMetadata struct {
 	GoogleID        string   `json:"googleId,omitempty"`
 }
 
-// SourceResult pairs metadata from a single provider with its raw JSON.
+// SourceResult pairs results from a single provider with its raw JSON.
+// Candidates carries the ranked top-K from a title search (or a one-element
+// list from an ISBN search). Metadata mirrors Candidates[0].Metadata for
+// callers that only want the top-1 — keeping the field maintains
+// back-compat with the merge layer and the existing per-field UI.
 type SourceResult struct {
-	Source   string        `json:"source"`
-	Metadata *BookMetadata `json:"metadata,omitempty"`
-	RawData  string        `json:"rawData,omitempty"`
-	Error    string        `json:"error,omitempty"`
+	Source     string        `json:"source"`
+	Metadata   *BookMetadata `json:"metadata,omitempty"`
+	Candidates []Candidate   `json:"candidates,omitempty"`
+	RawData    string        `json:"rawData,omitempty"`
+	Error      string        `json:"error,omitempty"`
 }
 
 // EnrichmentResult aggregates results from all queried providers.
@@ -44,8 +49,15 @@ type EnrichmentResult struct {
 type Provider interface {
 	// Name returns the provider identifier (matches metadata_sources.source CHECK constraint).
 	Name() string
-	// SearchByISBN looks up a book by ISBN (10 or 13).
+	// SearchByISBN looks up a book by ISBN (10 or 13). ISBN is precise
+	// enough that providers return one-result-or-nothing; the candidate
+	// fan-out used by SearchByTitle is unnecessary here.
 	SearchByISBN(ctx context.Context, isbn string) (*BookMetadata, string, error)
-	// SearchByTitle looks up a book by title and optional author.
-	SearchByTitle(ctx context.Context, title, author string) (*BookMetadata, string, error)
+	// SearchByTitle looks up a book by title and optional author and
+	// returns up to MaxCandidates ranked Candidates sorted by
+	// Confidence descending. Implementations MUST run the
+	// querynorm.Variants cascade and call ScoreCandidate to populate
+	// each Candidate's Confidence; on a full miss the returned error
+	// MUST list every variant attempted.
+	SearchByTitle(ctx context.Context, title, author string) ([]Candidate, string, error)
 }

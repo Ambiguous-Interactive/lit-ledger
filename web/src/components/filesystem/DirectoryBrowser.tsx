@@ -142,6 +142,7 @@ export function DirectoryBrowser({
             error={rootsQuery.error as Error | null}
             currentPath={state.path}
             onSelectRoot={navigate}
+            onRetry={() => rootsQuery.refetch()}
             className="hidden sm:flex"
           />
 

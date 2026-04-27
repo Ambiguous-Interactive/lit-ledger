@@ -11,7 +11,7 @@ Procedural skills are in the [skills/](./skills/) directory.
 **Languages**: Go, Python, Shell, SQL, Markdown
 **License**: MIT
 
-**Description**: Library management software for Alex — manages books,
+**Description**: Library management software — manages books,
 digital media, and physical collections.
 
 **Design Principles**: Clean architecture, comprehensive testing,
@@ -32,7 +32,7 @@ comments), DRY patterns.
 scripts/                   # Build, lint, and automation scripts
 ```
 
-**Frontend**: Tailwind CSS-based web UI (skills: ui-ux-patterns, web-design-systems, web-accessibility)
+**Frontend**: Tailwind CSS-based web UI (skills: ui-ux-patterns, ui-empty-error-states, web-design-systems, web-accessibility)
 
 ---
 
@@ -87,32 +87,11 @@ tiered (pre-commit, pre-push, pre-merge, post-deploy) and
 non-negotiable. See [mandatory-gates](./skills/mandatory-gates.md) for
 the full gate definitions and commands.
 
-Before running commit/push workflows for user-visible or reliability-sensitive
-changes, run early preflights first:
+Before commit/push workflows for user-visible or reliability-sensitive changes, run `npm run preflight:all-early`. Required first staging action for agents: `npm run stage:safe -- <paths>` (runs `preflight:all-early` including `preflight:agent-contracts` and `preflight:shell-lint` for staged/unstaged/untracked shell/hook files before invoking `git add`). `preflight:all-early` also runs `lint-skill-sizes` so oversize `.llm/**/*.md` files are caught before staging.
 
-```bash
-npm run preflight:all-early
-```
+Before full reliability checks, run `make check-dev-reliability-deps`.
 
-Required first staging action for agents:
-
-```bash
-npm run stage:safe -- <paths>
-```
-
-`stage:safe` runs `preflight:all-early` (including `preflight:agent-contracts` for diff-scoped guardrail contracts and `preflight:shell-lint` for staged, unstaged, and untracked shell/hook files) before invoking `git add`.
-
-Before running full reliability checks, run this dependency preflight first:
-
-```bash
-make check-dev-reliability-deps
-```
-
-Reliability-sensitive paths include any shell script under `scripts/*.sh` or `.devcontainer/*.sh`,
-plus `scripts/dev.ps1`, `scripts/dev.ps1.test.ps1`, `web/vite.config.ts`,
-`.githooks/pre-commit`, `.githooks/pre-push`, `Makefile`, `package.json`,
-and `.github/workflows/ci.yml`. If the preflight fails, stop and fix the
-environment before continuing.
+Reliability-sensitive paths: any `scripts/*.sh`, `.devcontainer/*.sh`, `scripts/dev.ps1`, `scripts/dev.ps1.test.ps1`, `web/vite.config.ts`, `.githooks/pre-commit`, `.githooks/pre-push`, `Makefile`, `package.json`, `.github/workflows/ci.yml`. If the preflight fails, stop and fix the environment before continuing.
 
 For agent-authored guardrail changes (`.llm/`, `.githooks/`, `Makefile`,
 and reliability/lint scripts), run this before completion:
@@ -177,36 +156,13 @@ Significant changes go through multi-stage review:
 14. Endpoints that use bounded in-memory over-fetch pagination must enforce
     `offset + limit <= windowSize` with a structured validation error instead
     of silently clamping or returning misleading pagination metadata
-15. Validation error messages must not leak server internals (paths, SQL state, hostnames). Put operator diagnostics in `services.ValidationError.Detail` (logged, not serialized). HTTP handlers needing caller-echo in messages wrap with `api.clientSafeMessage(...)`. Service-layer `ValidationError.Message` must be string literals. Contract tests enforce both: `internal/api/validation_error_detail_contract_test.go`, `internal/services/validation_error_message_contract_test.go`.
-16. Formatted runtime logs must not use raw `%s` or non-constant format strings for dynamic values; prefer `%q` (or explicit sanitization) for string fields. Contract tests enforce this in `internal/api/log_format_contract_test.go`.
-17. Source-level contract tests that inspect Go code must use `go/parser` + AST/token positions rather than lexical brace scanning, to remain robust against string-literal and formatting edge cases.
-18. Any helper that calls `sql.Open` with a DSN constructed by `dbpkg.BuildFileURI` MUST first validate the input via `dbpkg.StatLocalDBPath` (or the unexported `statLocalDBPath` within `internal/db`) to guard against modernc.org/sqlite silently creating a 0-byte file. Enforced by `internal/db/stat_before_open_contract_test.go`.
-19. Source-level contract tests that match calls to package-scoped APIs
-    (e.g. `fmt.Sprintf`, `http.StatusForbidden`) must resolve import
-    local names via `testutil.ImportLocalNames` (honor the dotImported
-    flag in addition to the names map) rather than string-matching
-    `ident.Name == "pkg"`. Aliased and dot-imported shapes (`f "fmt"`,
-    `. "fmt"`) otherwise silently bypass the contract. A local function
-    whose name shadows a dot-imported symbol (e.g. `. "fmt"` + local
-    `Sprintf`) will still be flagged; that is an accepted
-    false-positive class because the shape is ill-advised. Enforced by
-    per-contract unit tests covering aliased/dot import regressions.
-20. List endpoints that do not paginate (return the full result set with
-    Meta.Offset=0) MUST reject caller-supplied `offset`/`limit` query
-    params via `rejectOffsetParam` / `rejectLimitParam` /
-    `rejectPaginationParams`, and MUST construct metadata via
-    `unpagedListMetadata`. Author the reject guard at function entry,
-    before any business logic, so control flow cannot bypass it. The
-    contract test is lexical (token-pos preceded-by), not control-flow
-    aware: a guard in a dead branch passes by design — runtime behavior
-    is covered by the handler integration tests in
-    `pagination_reject_integration_test.go`. Enforced by
-    `internal/api/pagination_contract_test.go`.
-21. Lexical path containment (is `child` under `root`?) MUST use
-    `internal/pathutil.HasPathPrefix`, not `filepath.Rel` + `"."`/`".."`
-    inspection. `filepath.Rel` errors on mixed abs/rel pairs and code
-    that treats that error as "not contained" silently returns wrong
-    answers. `HasPathPrefix` Abs-normalizes and case-folds on NTFS/APFS.
+15. Validation error messages must not leak server internals. Operator diagnostics go in `services.ValidationError.Detail` (logged, not serialized); HTTP handlers needing caller-echo wrap via `api.clientSafeMessage(...)`; service-layer `ValidationError.Message` must be string literals. Enforced by `internal/api/validation_error_detail_contract_test.go` and `internal/services/validation_error_message_contract_test.go`.
+16. Formatted runtime logs must not use raw `%s` or non-constant format strings for dynamic values; prefer `%q` for string fields. Enforced by `internal/api/log_format_contract_test.go`.
+17. Source-level contract tests that inspect Go code must use `go/parser` + AST/token positions, not lexical brace scanning.
+18. Any helper that calls `sql.Open` with a DSN from `dbpkg.BuildFileURI` MUST first validate via `dbpkg.StatLocalDBPath` (or `statLocalDBPath` inside `internal/db`) to avoid modernc.org/sqlite silently creating a 0-byte file. Enforced by `internal/db/stat_before_open_contract_test.go`.
+19. Contract tests matching calls to package-scoped APIs (e.g. `fmt.Sprintf`, `http.StatusForbidden`) must resolve import local names via `testutil.ImportLocalNames` (honoring the dotImported flag) rather than string-matching `ident.Name == "pkg"`. Aliased/dot-imported shapes (`f "fmt"`, `. "fmt"`) otherwise bypass the contract. A local function shadowing a dot-imported symbol is still flagged — accepted false-positive. Covered by per-contract unit tests.
+20. List endpoints that don't paginate (full result set, `Meta.Offset=0`) MUST reject caller-supplied `offset`/`limit` via `rejectOffsetParam` / `rejectLimitParam` / `rejectPaginationParams` and construct metadata via `unpagedListMetadata`. Author the guard at function entry. The contract test is lexical; runtime coverage is `pagination_reject_integration_test.go`. Enforced by `internal/api/pagination_contract_test.go`.
+21. Lexical path containment MUST use `internal/pathutil.HasPathPrefix`, not `filepath.Rel` + `"."`/`".."` inspection (Abs-normalizes and case-folds on NTFS/APFS).
 22. PATH-style values MUST use `filepath.SplitList`, not `strings.Split` (Windows quoted-path escapes).
 23. Source-level contract tests MUST walk via `testutil.WalkGoSourceFiles` (canonical skip list + dotfile dirs; non-Go scans pass `Extensions`). Rules 22+23 enforced by `internal/testutil/walker_and_splitlist_contract_test.go`.
 
@@ -225,17 +181,11 @@ Significant changes go through multi-stage review:
 
 ### Changelog Rules
 
-- After every work item, classify whether behavior changed relative to the latest released tag.
-- If any user-visible behavior changed, add or update an entry under `CHANGELOG.md` `## [Unreleased]`.
-- User-visible includes API behavior, UI behavior, schema/migration behavior, runtime configuration semantics, and release/deployment behavior observed by operators.
-- Internal-only changes (tests-only, docs typos, .llm policy updates without runtime impact) usually do not require changelog entries.
-- Mandatory shift-left preflight before staging: run `npm run preflight:all-early` (includes `make check-runtime-contracts-early`) before first `git add` for any potentially user-visible or reliability-sensitive work.
-- Required first staging action for agents: `npm run stage:safe -- <paths>` so preflight is enforced before staging.
-- The `npm run preflight:changelog` working-tree check must pass before staging potentially user-visible changes.
-- Mandatory completion gate: run `make changelog-check`.
-- If auto range detection is ambiguous, override explicitly: `CHANGELOG_DIFF_RANGE="<base>...HEAD" make changelog-check`.
-- Authoritative gate checklist: `.llm/skills/mandatory-gates.md` (keep related skills in sync).
-- Policy reference: `.llm/changelog-policy.md`.
+- Classify every work item vs. the latest released tag. User-visible changes (API, UI, schema/migration, runtime config semantics, release/deployment behavior) MUST get an entry under `CHANGELOG.md` `## [Unreleased]`. Internal-only (tests-only, doc typos, `.llm` policy without runtime impact) usually do not.
+- Mandatory shift-left preflight before staging: `npm run preflight:all-early` (includes `make check-runtime-contracts-early`) before first `git add`.
+- Required first staging action: `npm run stage:safe -- <paths>`. `npm run preflight:changelog` must pass before staging user-visible changes.
+- Completion gate: `make changelog-check` (override ambiguous ranges via `CHANGELOG_DIFF_RANGE="<base>...HEAD"`).
+- Authoritative checklist: `.llm/skills/mandatory-gates.md`. Policy: `.llm/changelog-policy.md`.
 
 ### Formatting & Validation (Run After Each Change)
 
@@ -245,7 +195,7 @@ Run formatters/linters **immediately after each file change**:
 - **Go**: see gofmt/goimports commands in [Build & Development Commands](#build--development-commands)
 - **Python**: `black <file>` and `ruff check --fix <file>`
 - **Markdown/JSON/YAML**: `npx prettier --write -- <file>`
-- **Shell**: `make lint-dev-scripts` for `scripts/`, `.devcontainer/`, or `.githooks/` changes; pair `SC2317`+`SC2329` in one disable directive for trap-invoked cleanup; `npm run preflight:shell-lint` before first `git add`; `shellcheck -x <file>` for one-off checks. Contract-test grep invariant: `grep` exit 2+ MUST be treated as a hard `grep-error` contract failure, never conflated with exit 1 "no match" (enforced by `scripts/contract-assertions-lib.test.sh`; `scripts/lib/contract-assertions.sh` funnels grep through `_contract_run_grep_presence`). Awk regex patterns MUST be passed via `ENVIRON[...]` per-invocation assignment (`VAR=val awk 'BEGIN{pat=ENVIRON["VAR"]} …'`), never `-v`, because gawk strips unrecognised backslash escapes from `-v` variable assignments (e.g. `\[` → `[`, breaking regex literalisation); mawk preserves them, which is why the bug only surfaces on Ubuntu 24.04 CI (gawk 5.2.x).
+- **Shell**: `make lint-dev-scripts` for `scripts/`, `.devcontainer/`, or `.githooks/` changes; pair `SC2317`+`SC2329` in one disable directive for trap-invoked cleanup; `npm run preflight:shell-lint` before first `git add`; `shellcheck -x <file>` for one-off checks. Contract-test grep invariant: `grep` exit 2+ MUST be a hard `grep-error` failure, never conflated with exit 1 "no match" (enforced by `scripts/contract-assertions-lib.test.sh` via `_contract_run_grep_presence`). Awk regex patterns MUST be passed via `ENVIRON[...]` (`VAR=val awk 'BEGIN{pat=ENVIRON["VAR"]} …'`), never `-v` — gawk strips unrecognised backslash escapes from `-v` assignments (breaking regex literalisation on Ubuntu 24.04 CI / gawk 5.2.x).
 - **Skill/context files**: `make lint-skill-sizes` (300-line limit)
 - **LLM instructions**: `make lint-llm-instructions`
 

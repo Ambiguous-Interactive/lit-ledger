@@ -101,15 +101,15 @@ if ! grep -Fq "CANONICAL_MEDIA_TYPES" "$FILTER_FILE"; then
 fi
 
 # -----------------------------------------------------------------------------
-# 5. Dashboard must map each id to a media-type-stat-<id> StatCard.
+# 5. Dashboard must map each id to a stat-card-media-type-<id> StatCard.
 # -----------------------------------------------------------------------------
 DASH_FILE="$REPO_ROOT/web/src/pages/Dashboard.tsx"
 if [[ ! -f "$DASH_FILE" ]]; then
     fail "Dashboard missing: $DASH_FILE"
     exit 1
 fi
-if ! grep -Fq "media-type-stat-" "$DASH_FILE"; then
-    fail "Dashboard.tsx is missing the media-type-stat- testid prefix"
+if ! grep -Fq "stat-card-media-type-" "$DASH_FILE"; then
+    fail "Dashboard.tsx is missing the stat-card-media-type- testid prefix"
     violations=$((violations + 1))
 fi
 if ! grep -Fq "dashboard-media-type-strip" "$DASH_FILE"; then

@@ -17,7 +17,7 @@ import { CANONICAL_MEDIA_TYPES, type MediaType } from "@/lib/types";
 //
 // For every value in CANONICAL_MEDIA_TYPES:
 //   1) FilterPanel renders a checkbox with data-testid="filter-media-<id>".
-//   2) Dashboard renders a StatCard with data-testid="media-type-stat-<id>".
+//   2) Dashboard renders a StatCard with data-testid="stat-card-media-type-<id>".
 //   3) MediaTypeBadge renders with data-testid="media-type-badge-<id>".
 //
 // Adding a new MediaType value to the TypeScript union without wiring it
@@ -66,9 +66,12 @@ describe("media-type coverage invariant", () => {
     });
 
     for (const mt of CANONICAL_MEDIA_TYPES) {
-      const stat = await screen.findByTestId(`media-type-stat-${mt}`);
+      const stat = await screen.findByTestId(`stat-card-media-type-${mt}`);
       expect(stat).toBeInTheDocument();
-      expect(stat).toHaveAttribute("data-media-type", mt);
+      // Card links into /library with the filter preapplied.
+      expect(stat.getAttribute("href")).toContain(
+        `mediaType=${encodeURIComponent(mt)}`,
+      );
     }
   });
 
@@ -136,7 +139,7 @@ describe("media-type coverage invariant", () => {
     // Per-card testids MUST NOT be rendered when the strip is in error
     // state — a single placeholder is the whole story.
     for (const mt of CANONICAL_MEDIA_TYPES) {
-      expect(screen.queryByTestId(`media-type-stat-${mt}`)).toBeNull();
+      expect(screen.queryByTestId(`stat-card-media-type-${mt}`)).toBeNull();
     }
   });
 

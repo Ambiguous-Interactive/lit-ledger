@@ -393,25 +393,25 @@ func TestReader_GetBook(t *testing.T) {
 		if book == nil {
 			t.Fatal("GetBook(1) returned nil, want non-nil")
 		}
-		if book.ID != 1 {
+		if book != nil && book.ID != 1 {
 			t.Errorf("book.ID = %d, want 1", book.ID)
 		}
-		if book.Title != "The Go Programming Language" {
+		if book != nil && book.Title != "The Go Programming Language" {
 			t.Errorf("book.Title = %q, want %q", book.Title, "The Go Programming Language")
 		}
-		if book.Sort != "Go Programming Language, The" {
+		if book != nil && book.Sort != "Go Programming Language, The" {
 			t.Errorf("book.Sort = %q, want %q", book.Sort, "Go Programming Language, The")
 		}
-		if !book.HasCover {
+		if book != nil && !book.HasCover {
 			t.Error("book.HasCover = false, want true")
 		}
-		if book.PubDate.IsZero() {
+		if book != nil && book.PubDate.IsZero() {
 			t.Error("book.PubDate is zero, want non-zero")
 		}
-		if book.LastModified.IsZero() {
+		if book != nil && book.LastModified.IsZero() {
 			t.Error("book.LastModified is zero, want non-zero")
 		}
-		if book.Description != "A comprehensive guide to the Go programming language." {
+		if book != nil && book.Description != "A comprehensive guide to the Go programming language." {
 			t.Errorf("book.Description = %q, want %q", book.Description, "A comprehensive guide to the Go programming language.")
 		}
 	})
@@ -544,7 +544,7 @@ func TestReader_GetBookSeries(t *testing.T) {
 		if series == nil {
 			t.Fatal("GetBookSeries(1) returned nil, want non-nil")
 		}
-		if series.Name != "Addison-Wesley Professional Computing Series" {
+		if series != nil && series.Name != "Addison-Wesley Professional Computing Series" {
 			t.Errorf("series.Name = %q, want %q", series.Name, "Addison-Wesley Professional Computing Series")
 		}
 	})
@@ -742,7 +742,7 @@ func TestReader_GetBookRating_DeterministicWithMultipleLinks(t *testing.T) {
 		if got == nil {
 			t.Fatalf("iter %d: GetBookRating returned nil, want %v", i, wantValue)
 		}
-		if *got != wantValue {
+		if got != nil && *got != wantValue {
 			t.Fatalf("iter %d: GetBookRating = %v, want %v (non-deterministic ORDER BY)", i, *got, wantValue)
 		}
 	}

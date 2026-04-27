@@ -7,8 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
 )
 
 const (
@@ -20,15 +23,59 @@ const (
 // OpenLibraryProvider fetches book metadata from the OpenLibrary API.
 type OpenLibraryProvider struct {
 	client  *http.Client
-	limiter *time.Ticker
+	limiter <-chan time.Time
+	stopper func()
+	// baseURL is overridable in tests; production callers leave it empty
+	// to fall back to openLibraryBaseURL.
+	baseURL string
 }
 
-// NewOpenLibraryProvider returns a new OpenLibraryProvider with rate limiting at 1 request/second.
-func NewOpenLibraryProvider() *OpenLibraryProvider {
-	return &OpenLibraryProvider{
-		client:  &http.Client{Timeout: 10 * time.Second},
-		limiter: time.NewTicker(1 * time.Second),
+// OpenLibraryOption configures an OpenLibraryProvider at construction.
+// Options are pure functional knobs — each one mutates fields on the
+// provider, never side-effects (no goroutines spawned, no I/O). Tests
+// use WithLimiter to inject a deterministic ticker so they can assert
+// the rate-limit contract without sleeping for a real second.
+type OpenLibraryOption func(*OpenLibraryProvider)
+
+// WithLimiter overrides the default 1 rps rate-limiter with the
+// supplied channel. The channel's send cadence is the rate ceiling —
+// every doRequest call blocks on `<-limiter` before issuing the HTTP
+// request. Production callers should leave this unset; tests pass a
+// fast ticker so they can measure the gap between requests.
+//
+// Contract: the OpenLibrary public API is rate-limited per its terms
+// of service to ~1 rps; NewOpenLibraryProvider with no options honors
+// that. A caller that overrides the limiter takes responsibility for
+// honoring the upstream's ToS.
+func WithLimiter(limiter <-chan time.Time) OpenLibraryOption {
+	return func(p *OpenLibraryProvider) {
+		// If a ticker was already set up by NewOpenLibraryProvider,
+		// stop it so we don't leak a goroutine driving an unused
+		// ticker.
+		if p.stopper != nil {
+			p.stopper()
+		}
+		p.limiter = limiter
+		p.stopper = nil
 	}
+}
+
+// NewOpenLibraryProvider returns a new OpenLibraryProvider. By default
+// requests are rate-limited at 1 request/second per OpenLibrary's
+// public-API terms; pass WithLimiter to override (tests use this to
+// inject a deterministic ticker). Always Close the provider when
+// done so the default ticker goroutine is released.
+func NewOpenLibraryProvider(opts ...OpenLibraryOption) *OpenLibraryProvider {
+	t := time.NewTicker(1 * time.Second)
+	p := &OpenLibraryProvider{
+		client:  &http.Client{Timeout: 10 * time.Second},
+		limiter: t.C,
+		stopper: t.Stop,
+	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
 }
 
 // Name returns the provider identifier.
@@ -38,12 +85,21 @@ func (p *OpenLibraryProvider) Name() string {
 
 // Close releases resources held by the provider.
 func (p *OpenLibraryProvider) Close() {
-	p.limiter.Stop()
+	if p.stopper != nil {
+		p.stopper()
+	}
+}
+
+func (p *OpenLibraryProvider) base() string {
+	if p.baseURL != "" {
+		return p.baseURL
+	}
+	return openLibraryBaseURL
 }
 
 // SearchByISBN looks up a book by ISBN on OpenLibrary.
 func (p *OpenLibraryProvider) SearchByISBN(ctx context.Context, isbn string) (*BookMetadata, string, error) {
-	reqURL := fmt.Sprintf("%s/isbn/%s.json", openLibraryBaseURL, url.PathEscape(isbn))
+	reqURL := fmt.Sprintf("%s/isbn/%s.json", p.base(), url.PathEscape(isbn))
 	body, err := p.doRequest(ctx, reqURL)
 	if err != nil {
 		return nil, "", fmt.Errorf("openlibrary isbn lookup: %w", err)
@@ -64,13 +120,9 @@ func (p *OpenLibraryProvider) SearchByISBN(ctx context.Context, isbn string) (*B
 	md.PageCount = jsonInt(raw, "number_of_pages")
 	md.OpenLibraryID = jsonString(raw, "key")
 
-	// Try to extract description directly
 	md.Description = extractDescription(raw)
-
-	// Extract subjects
 	md.Categories = jsonStringArray(raw, "subjects")
 
-	// If there is a works key, follow the first work link for description/subjects
 	if worksRaw, ok := raw["works"]; ok {
 		var works []map[string]json.RawMessage
 		if err := json.Unmarshal(worksRaw, &works); err == nil && len(works) > 0 {
@@ -92,16 +144,67 @@ func (p *OpenLibraryProvider) SearchByISBN(ctx context.Context, isbn string) (*B
 	return md, string(body), nil
 }
 
-// SearchByTitle looks up a book by title and optional author on OpenLibrary.
-func (p *OpenLibraryProvider) SearchByTitle(ctx context.Context, title, author string) (*BookMetadata, string, error) {
+// SearchByTitle looks up a book by title and optional author on
+// OpenLibrary, running the querynorm.Variants cascade and returning up
+// to MaxCandidates ranked Candidates sorted by Confidence descending.
+func (p *OpenLibraryProvider) SearchByTitle(ctx context.Context, title, author string) ([]Candidate, string, error) {
+	variants := querynorm.Variants(title, author)
+	if len(variants) == 0 {
+		return nil, "", fmt.Errorf("openlibrary: empty title query")
+	}
+
+	var (
+		all          []Candidate
+		firstHitRaw  string
+		lastTriedRaw string
+		labels       []string
+	)
+
+	for _, v := range variants {
+		labels = append(labels, v.Label)
+		got, raw, err := p.searchOne(ctx, v.Title, v.Author, title, author, v.Label)
+		lastTriedRaw = raw
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, raw, ctx.Err()
+			}
+			continue
+		}
+		if len(got) == 0 {
+			continue
+		}
+		if firstHitRaw == "" {
+			firstHitRaw = raw
+		}
+		all = append(all, got...)
+		// Stop at the first variant that yields hits — see
+		// googlebooks.SearchByTitle for the rationale.
+		break
+	}
+
+	if len(all) == 0 {
+		return nil, lastTriedRaw, fmt.Errorf("openlibrary: no results for %q (tried: %s)", title, strings.Join(labels, ", "))
+	}
+
+	rankCandidates(all)
+	if len(all) > MaxCandidates {
+		all = all[:MaxCandidates]
+	}
+	return all, firstHitRaw, nil
+}
+
+// searchOne performs a single OpenLibrary /search.json call and parses
+// up to MaxCandidates docs into Candidates. origTitle/origAuthor drive
+// scoring; variantLabel is recorded on each Candidate.Reason.
+func (p *OpenLibraryProvider) searchOne(ctx context.Context, title, author, origTitle, origAuthor, variantLabel string) ([]Candidate, string, error) {
 	params := url.Values{}
 	params.Set("title", title)
 	if author != "" {
 		params.Set("author", author)
 	}
-	params.Set("limit", "1")
+	params.Set("limit", strconv.Itoa(MaxCandidates))
 
-	reqURL := fmt.Sprintf("%s/search.json?%s", openLibraryBaseURL, params.Encode())
+	reqURL := fmt.Sprintf("%s/search.json?%s", p.base(), params.Encode())
 	body, err := p.doRequest(ctx, reqURL)
 	if err != nil {
 		return nil, "", fmt.Errorf("openlibrary title search: %w", err)
@@ -114,15 +217,28 @@ func (p *OpenLibraryProvider) SearchByTitle(ctx context.Context, title, author s
 		return nil, "", fmt.Errorf("openlibrary parsing search response: %w", err)
 	}
 	if len(result.Docs) == 0 {
-		return nil, string(body), fmt.Errorf("openlibrary: no results found for title %q", title)
+		return nil, string(body), nil
 	}
 
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(result.Docs[0], &doc); err != nil {
-		return nil, string(body), fmt.Errorf("openlibrary parsing doc: %w", err)
+	out := make([]Candidate, 0, len(result.Docs))
+	for _, docRaw := range result.Docs {
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(docRaw, &doc); err != nil {
+			continue
+		}
+		md := openLibraryDocToMetadata(doc)
+		out = append(out, Candidate{
+			Metadata:   md,
+			Confidence: ScoreCandidate(origTitle, origAuthor, &md),
+			Reason:     variantLabel,
+		})
 	}
+	return out, string(body), nil
+}
 
-	md := &BookMetadata{}
+// openLibraryDocToMetadata converts a /search.json doc map into BookMetadata.
+func openLibraryDocToMetadata(doc map[string]json.RawMessage) BookMetadata {
+	md := BookMetadata{}
 	md.Title = jsonString(doc, "title")
 	md.Authors = jsonStringArray(doc, "author_name")
 	md.Publishers = jsonStringArray(doc, "publisher")
@@ -130,14 +246,13 @@ func (p *OpenLibraryProvider) SearchByTitle(ctx context.Context, title, author s
 	if yearRaw, ok := doc["first_publish_year"]; ok {
 		var year int
 		if err := json.Unmarshal(yearRaw, &year); err == nil && year > 0 {
-			md.PublicationDate = fmt.Sprintf("%d", year)
+			md.PublicationDate = strconv.Itoa(year)
 		}
 	}
 
 	md.PageCount = jsonInt(doc, "number_of_pages_median")
 	md.Categories = jsonStringArray(doc, "subject")
 
-	// Extract ISBNs
 	isbns := jsonStringArray(doc, "isbn")
 	for _, isbnVal := range isbns {
 		if len(isbnVal) == 10 && md.ISBN10 == "" {
@@ -147,7 +262,6 @@ func (p *OpenLibraryProvider) SearchByTitle(ctx context.Context, title, author s
 		}
 	}
 
-	// Cover URL from cover_i
 	if coverRaw, ok := doc["cover_i"]; ok {
 		var coverID int
 		if err := json.Unmarshal(coverRaw, &coverID); err == nil && coverID > 0 {
@@ -155,12 +269,15 @@ func (p *OpenLibraryProvider) SearchByTitle(ctx context.Context, title, author s
 		}
 	}
 
-	return md, string(body), nil
+	if key := jsonString(doc, "key"); key != "" {
+		md.OpenLibraryID = key
+	}
+	return md
 }
 
 // fetchWork retrieves description and subjects from an OpenLibrary work endpoint.
 func (p *OpenLibraryProvider) fetchWork(ctx context.Context, workKey string) (*BookMetadata, error) {
-	reqURL := fmt.Sprintf("%s%s.json", openLibraryBaseURL, workKey)
+	reqURL := fmt.Sprintf("%s%s.json", p.base(), workKey)
 	body, err := p.doRequest(ctx, reqURL)
 	if err != nil {
 		return nil, fmt.Errorf("openlibrary fetching work: %w", err)
@@ -179,11 +296,12 @@ func (p *OpenLibraryProvider) fetchWork(ctx context.Context, workKey string) (*B
 
 // doRequest performs an HTTP GET with rate limiting and the required User-Agent header.
 func (p *OpenLibraryProvider) doRequest(ctx context.Context, reqURL string) ([]byte, error) {
-	// Rate limit: wait for ticker
-	select {
-	case <-p.limiter.C:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("context cancelled while rate limiting: %w", ctx.Err())
+	if p.limiter != nil {
+		select {
+		case <-p.limiter:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("context cancelled while rate limiting: %w", ctx.Err())
+		}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
@@ -217,13 +335,11 @@ func extractDescription(raw map[string]json.RawMessage) string {
 		return ""
 	}
 
-	// Try as plain string first
 	var desc string
 	if err := json.Unmarshal(descRaw, &desc); err == nil {
 		return desc
 	}
 
-	// Try as object with "value" key
 	var descObj struct {
 		Value string `json:"value"`
 	}

@@ -1,0 +1,84 @@
+# =============================================================================
+# docker/dependencies.yml
+#
+# Auto-hosted dependencies for lit-ledger. NOT used directly by the
+# supervisor binary at runtime — the supervisor talks to the Docker
+# Engine SDK from internal/supervisor/dockerdriver.go and constructs its
+# own ContainerCreate specs (see internal/supervisor/dockerspecs.go).
+#
+# This file is two things:
+#   1. Documentation of the canonical container shape the supervisor
+#      creates. If you change the supervisor's spec, update this file.
+#      The pre-push lint scripts/lint-deps-yaml-services.sh asserts that
+#      every Manager-backed dep listed in internal/deps/contract_test.go
+#      has a service entry here.
+#   2. An alternative deploy path. Operators who do not want the sidecar
+#      supervisor can `docker compose -f docker/dependencies.yml up -d`
+#      manually; lit-ledger will still find the resulting containers via
+#      hostname (lit-ledger-calibre / lit-ledger-ollama) on the shared
+#      lit-ledger-deps network when configured with mode=external.
+#
+# Image tags MUST match the supervisor's defaults
+# (defaultCalibreImage / defaultOllamaImage in
+# internal/supervisor/dockerspecs.go) so the two deploy paths converge.
+# =============================================================================
+
+services:
+  calibre:
+    # linuxserver/calibre 7.16.0 — keep in lockstep with
+    # SUPERVISOR_IMAGE_CALIBRE default in internal/supervisor/dockerspecs.go.
+    image: linuxserver/calibre:7.16.0
+    container_name: lit-ledger-calibre
+    # Labels mirror those produced by the supervisor in
+    # internal/supervisor/dockerspecs.go so a manually-launched container
+    # is discoverable by the supervisor's existing label-filtered List call.
+    labels:
+      managed-by: lit-ledger-supervisor
+      lit-ledger.dep: calibre
+    environment:
+      # linuxserver/* images expect PUID/PGID for owning bind mounts; defaults
+      # match the supervisor user so files written are readable by the host
+      # operator without manual chown.
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "Etc/UTC"
+    volumes:
+      - calibre-library:/config
+    ports:
+      # Web UI; the supervisor exposes the same port internally to lit-ledger
+      # via the shared bridge network. External port mapping is convenience
+      # only — production deployments may delete this stanza. 8081 avoids
+      # clashing with the main lit-ledger app's default host port.
+      - "8081:8080"
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+
+  ollama:
+    # ollama/ollama 0.1.48 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
+    # default in internal/supervisor/dockerspecs.go.
+    image: ollama/ollama:0.1.48
+    container_name: lit-ledger-ollama
+    labels:
+      managed-by: lit-ledger-supervisor
+      lit-ledger.dep: ollama
+    volumes:
+      - ollama-data:/root/.ollama
+    ports:
+      - "11434:11434"
+    networks:
+      - lit-ledger-deps
+    restart: unless-stopped
+
+# Shared bridge network. Marked `external: true` so this file can be brought
+# up alongside docker/docker-compose.yml without colliding on network
+# creation — whichever stack runs `up` first creates the network, the other
+# joins it.
+networks:
+  lit-ledger-deps:
+    external: true
+    name: lit-ledger-deps
+
+volumes:
+  calibre-library:
+  ollama-data:

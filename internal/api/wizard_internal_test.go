@@ -50,7 +50,7 @@ func TestExtractCalibreEnabledFromStepDataStringCases(t *testing.T) {
 			if got == nil {
 				t.Fatalf("extractCalibreEnabledFromStepData(%q) = nil, want %q", tc.enabled, tc.want)
 			}
-			if *got != tc.want {
+			if got != nil && *got != tc.want {
 				t.Fatalf("extractCalibreEnabledFromStepData(%q) = %q, want %q", tc.enabled, *got, tc.want)
 			}
 		})

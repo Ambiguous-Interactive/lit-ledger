@@ -18,7 +18,6 @@ import Dashboard from "@/pages/Dashboard";
 import Library from "@/pages/Library";
 import BookDetail from "@/pages/BookDetail";
 import BookForm from "@/pages/BookForm";
-import SearchPage from "@/pages/SearchPage";
 import Contacts from "@/pages/Contacts";
 import ContactDetail from "@/pages/ContactDetail";
 import Loans from "@/pages/Loans";
@@ -26,16 +25,17 @@ import Settings from "@/pages/Settings";
 import SourcesSettings from "@/pages/settings/Sources";
 import ImportExport from "@/pages/ImportExport";
 import Recommendations from "@/pages/Recommendations";
+import EnrichmentJobs from "@/pages/EnrichmentJobs";
 import EbookSync from "@/pages/EbookSync";
 import CalibreLibraries from "@/pages/CalibreLibraries";
 import CalibreLibraryDetail from "@/pages/CalibreLibraryDetail";
-import CalibreLibraryBackup from "@/pages/CalibreLibraryBackup";
 import CalibreOverlap from "@/pages/CalibreOverlap";
 import CalibreBookHistory from "@/pages/CalibreBookHistory";
 import SetupWizard from "@/pages/SetupWizard";
+import LibrarySeedWizard from "@/pages/LibrarySeedWizard";
 import NotFound from "@/pages/NotFound";
-import { getConfig } from "@/lib/api";
-import type { AppConfig, ItemResponse } from "@/lib/types";
+import { getBooks, getConfig } from "@/lib/api";
+import type { AppConfig, Book, ItemResponse, ListResponse } from "@/lib/types";
 import { applyTheme, getDefaultTheme, parseTheme } from "@/lib/themes";
 import { useAsyncGate } from "@/hooks/useAsyncGate";
 
@@ -150,17 +150,134 @@ function WizardGate({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+/**
+ * Stage-2 onboarding gate, composed inside `WizardGate`. Once initial config
+ * is complete, this gate decides whether the user still needs to seed their
+ * library (Add a book / Connect Calibre / Import) or can proceed to the
+ * dashboard. The decision is `pass` when EITHER the explicit
+ * `library_seeded` flag is `"true"` OR the books count is ≥ 1.
+ *
+ * Invariants mirror `WizardGate`:
+ *   - Both queries must settle before any pass/block decision.
+ *   - The blocked branch renders `<LibrarySeedWizard/>` directly when the
+ *     URL is already `/onboard`; off-path entries get an imperative redirect.
+ *   - The shared `wizard-gate-loading` testid is reused so existing
+ *     flash-regression assertions cover both stages.
+ */
+function OnboardGate({ children }: { children: ReactNode }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const seededQuery = useQuery<ItemResponse<AppConfig>>({
+    queryKey: ["config", "library_seeded"],
+    queryFn: () => getConfig("library_seeded"),
+    retry: false,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
+  const booksQuery = useQuery<ListResponse<Book>>({
+    queryKey: ["books", "count-for-onboard-gate"],
+    queryFn: () => getBooks({ limit: 1 }),
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
+  const seededGate = useAsyncGate<ItemResponse<AppConfig>>({
+    query: seededQuery,
+    predicate: (data) => (data?.data?.value === "true" ? "pass" : "block"),
+  });
+
+  const booksGate = useAsyncGate<ListResponse<Book>>({
+    query: booksQuery,
+    // A failed books query falls back to `block` so the user gets the
+    // wizard (with a Skip escape) rather than hanging on a transient
+    // list error. The wizard's Skip path lets them past regardless.
+    predicate: (data, isError) => {
+      if (isError) return "block";
+      return (data?.meta?.total ?? 0) > 0 ? "pass" : "block";
+    },
+  });
+
+  // Pass-precedence rules (order matters):
+  //   1. If `library_seeded === "true"` we are unconditionally past the
+  //      seed gate — do NOT wait on the books count, otherwise a slow or
+  //      hanging `GET /api/books` would freeze the dashboard for users
+  //      who already explicitly opted past onboarding.
+  //   2. If books returned ≥ 1 we are also past the gate — even without
+  //      an explicit flag, a non-empty library means seeding is moot.
+  //   3. Otherwise we still need the seed query to settle before we can
+  //      block, so only enter `loading` when the seed query has not yet
+  //      produced a value.
+  const overallStatus: "loading" | "pass" | "block" =
+    seededGate.status === "pass"
+      ? "pass"
+      : booksGate.status === "pass"
+        ? "pass"
+        : seededGate.status === "loading"
+          ? "loading"
+          : booksGate.status === "loading"
+            ? "loading"
+            : "block";
+
+  useEffect(() => {
+    if (overallStatus === "pass" && location.pathname === "/onboard") {
+      navigate("/", { replace: true });
+    }
+  }, [overallStatus, location.pathname, navigate]);
+
+  useEffect(() => {
+    if (overallStatus === "block" && location.pathname !== "/onboard") {
+      navigate("/onboard", { replace: true });
+    }
+  }, [overallStatus, location.pathname, navigate]);
+
+  if (overallStatus === "loading") {
+    return <GateLoader />;
+  }
+
+  if (overallStatus === "block") {
+    if (location.pathname === "/onboard") {
+      return <LibrarySeedWizard />;
+    }
+    return <GateLoader />;
+  }
+
+  return <>{children}</>;
+}
+
+/**
+ * Legacy `/search?q=<term>` redirect target. The static `<Navigate to=…>`
+ * helper does not forward the incoming query string, so we read the live
+ * `location.search` and append it to `/library` by hand. A bare `/search`
+ * (no query) resolves to `/library` — the filter-mode home — which keeps
+ * old bookmarks working without landing on an empty search shell. Hash
+ * fragments are dropped; no page in the app reads `location.hash` from
+ * `/search`, and preserving it would require a second explicit append.
+ */
+function SearchRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={`/library${search}`} replace />;
+}
+
 function AppRoutes() {
   return (
     <Routes>
       <Route path="/setup" element={<SetupWizard />} />
+      {/* The OnboardGate renders LibrarySeedWizard inline when the URL is
+          /onboard and the gate is in `block` state, so this Route entry
+          exists primarily for direct-link / refresh symmetry. */}
+      <Route path="/onboard" element={<LibrarySeedWizard />} />
       <Route path="/" element={<Layout />}>
         <Route index element={<Dashboard />} />
         <Route path="library" element={<Library />} />
         <Route path="books/new" element={<BookForm />} />
         <Route path="books/:id" element={<BookDetail />} />
         <Route path="books/:id/edit" element={<BookForm />} />
-        <Route path="search" element={<SearchPage />} />
+        <Route path="search" element={<SearchRedirect />} />
         <Route path="contacts" element={<Contacts />} />
         <Route path="contacts/:id" element={<ContactDetail />} />
         <Route path="loans" element={<Loans />} />
@@ -168,8 +285,17 @@ function AppRoutes() {
         <Route path="settings/sources" element={<SourcesSettings />} />
         <Route path="import-export" element={<ImportExport />} />
         <Route path="recommendations" element={<Recommendations />} />
+        <Route path="enrichment/jobs" element={<EnrichmentJobs />} />
         <Route path="sync" element={<EbookSync />} />
-        <Route path="backup/calibre" element={<CalibreLibraryBackup />} />
+        {/* Phase 4 retired the standalone Calibre backup page; all backup
+            management now lives inside `/settings#backups`. Legacy deep
+            links resolve in one hop; any query string is intentionally
+            dropped because the retiring page had no query-param surface
+            to preserve. */}
+        <Route
+          path="backup/calibre"
+          element={<Navigate to="/settings#backups" replace />}
+        />
         <Route path="calibre/libraries" element={<CalibreLibraries />} />
         <Route
           path="calibre/libraries/:id"
@@ -208,7 +334,9 @@ export function AppBody() {
     <>
       <ThemeInitializer />
       <WizardGate>
-        <AppRoutes />
+        <OnboardGate>
+          <AppRoutes />
+        </OnboardGate>
       </WizardGate>
     </>
   );

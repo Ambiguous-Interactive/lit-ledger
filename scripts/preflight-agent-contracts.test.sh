@@ -37,10 +37,20 @@ assert_pattern_in_file 'scripts/contract-assertions-lib\.test\.sh' "preflight ag
 assert_pattern_in_file 'scripts/lib/contract-assertions\.sh' "preflight agent contracts must dispatch contract-assertions lib self-test when the shared library changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'lint-skill-sizes' "preflight agent contracts must be able to run LLM file size checks" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.llm/\*\.md' "preflight agent contracts must recognize .llm/*.md as LLM size contract paths" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/llm-context-test-refs\.test\.sh' "preflight agent contracts must dispatch the llm-context _test.go reference check" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.llm/context\.md\|scripts/llm-context-test-refs\.test\.sh' "preflight agent contracts must recognize .llm/context.md and its reference-check self-test as triggers" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\*_test\.go' "preflight agent contracts must re-run the reference contract when any Go test file is renamed" "$PREFLIGHT_SCRIPT"
 assert_absent_pattern_in_file '\.llm/\*\.md[[:space:]]*\|[[:space:]]*\.llm/skills/\*\.md' "preflight agent contracts must avoid overlapping .llm case branches that trigger SC2221/SC2222" "$PREFLIGHT_SCRIPT"
 
 assert_pattern_in_file '"preflight:agent-contracts"' "package.json must expose preflight:agent-contracts" "$PACKAGE_JSON"
 assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "preflight:all-early must include preflight:agent-contracts" "$PACKAGE_JSON"
+# Shift-left for oversized .llm/**/*.md files: preflight:all-early must
+# chain lint:skill-sizes so agents catch 300-line overflow before first
+# `git add`, not only at pre-commit. Also keep the peer preflights wired;
+# any future refactor must not silently drop shell-lint or changelog.
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*lint:skill-sizes' "preflight:all-early must include lint:skill-sizes (shift-left overflow check)" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "preflight:all-early must include preflight:shell-lint" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:changelog' "preflight:all-early must include preflight:changelog" "$PACKAGE_JSON"
 
 assert_pattern_in_file '^check-agent-contracts-early:' "Makefile must define check-agent-contracts-early target" "$MAKEFILE"
 assert_pattern_in_file '^check-agent-shell-guardrails-early:' "Makefile must define check-agent-shell-guardrails-early target" "$MAKEFILE"
@@ -133,6 +143,8 @@ stub_contract_script "$tmp_repo/scripts/release-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/hook-preflight-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/dependabot-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/contract-assertions-lib.test.sh"
+stub_contract_script "$tmp_repo/scripts/lint-stat-card-link.test.sh"
+stub_contract_script "$tmp_repo/scripts/llm-context-test-refs.test.sh"
 mkdir -p "$tmp_repo/scripts/lib"
 cat > "$tmp_repo/scripts/lib/contract-assertions.sh" <<'LIBEOF'
 #!/usr/bin/env bash
@@ -192,11 +204,23 @@ EOF
     run_preflight "preflight agent contracts must pass for .llm changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for .llm changes"
     assert_log_contains "$contract_log" "lint-skill-sizes" "preflight agent contracts must run LLM file size checks for .llm changes"
+    assert_log_contains "$contract_log" "llm-context-test-refs.test.sh" "preflight agent contracts must run the llm-context _test.go reference check for .llm/context.md changes"
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for .llm-only changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for .llm-only changes"
     assert_log_not_contains "$contract_log" "hook-preflight-contracts.test.sh" "preflight agent contracts should not run hook preflight contracts for .llm-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
+
+    # Any *_test.go rename/edit must re-run the llm-context reference check
+    # so a renamed contract-test filename surfaces the drift at preflight time.
+    mkdir -p internal/example
+    echo "package example" > internal/example/placeholder_test.go
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for *_test.go changes"
+    assert_log_contains "$contract_log" "llm-context-test-refs.test.sh" "preflight agent contracts must run the llm-context reference check when any *_test.go file changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf internal/example
 
     mkdir -p .llm/skills
     echo "# skill" > .llm/skills/test-skill.md
@@ -285,6 +309,23 @@ EOF
     assert_log_contains "$contract_log" "contract-assertions-lib.test.sh" "preflight agent contracts must run contract-assertions lib self-test for self-test changes"
 
     git reset --hard HEAD >/dev/null 2>&1
+
+    # Stat-card belt-guard dispatch: modifying the belt-guard script must
+    # fire its self-test. The shell lint belt is dispatched even though
+    # the ESLint / Vitest / Playwright halves run via the normal lint
+    # pipelines — see the matcher comment in preflight-agent-contracts.sh.
+    mkdir -p scripts
+    cat > scripts/lint-stat-card-link.sh <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+    chmod +x scripts/lint-stat-card-link.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for stat-card belt-guard changes"
+    assert_log_contains "$contract_log" "lint-stat-card-link.test.sh" "preflight agent contracts must run stat-card belt-guard self-test for scripts/lint-stat-card-link.sh changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -f scripts/lint-stat-card-link.sh
 
     # Negative case: an unrelated path change must NOT fire the
     # dependabot contracts dispatcher. The changelog contracts matcher

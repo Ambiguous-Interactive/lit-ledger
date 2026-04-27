@@ -1,12 +1,12 @@
 # lit-ledger
 
-Library Management Software for Alex!
+Library Management Software!
 
 ## Features
 
 - **First-class Calibre integration**: register a Calibre library during the setup wizard and the app runs an initial sync automatically; every imported ebook appears in the Library with a `Calibre` source badge.
 - **Source-discoverable UI**: every book carries a persisted `source` (Calibre, LibraryThing, Manual, Ebook Sync, CSV, JSON). Filter the Library by source, jump from the Dashboard's "By source" stat strip into a pre-filtered view, and see a per-book badge everywhere a title renders.
-- **Calibre Library Backup**: dedicated `/backup/calibre` page (formerly "Mega Library Backup") with verification, retention, and bandwidth controls; the legacy URL and API prefix keep working for one release.
+- **Calibre Library Backup**: integrated into `/settings#backups` alongside manual database backups, with verification, retention, and bandwidth controls. The legacy `/backup/calibre` URL and `mega-backup` API prefix keep working for one release as redirects.
 - **In-app filesystem picker**: every path input across the wizard, settings, sync, and backup flows uses the allowlisted server-side file browser, so users never hand-type paths.
 
 ## Setup / First Run

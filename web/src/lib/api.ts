@@ -72,6 +72,11 @@ import type {
   SourceTestResult,
   CreateSourceConfigRequest,
   UpdateSourceConfigRequest,
+  DepStatus,
+  SystemStatus,
+  EnrichmentJob,
+  EnrichmentJobBook,
+  EnrichmentFilter,
 } from "./types";
 
 const BASE_URL = "/api";
@@ -215,11 +220,18 @@ export function createBook(
   });
 }
 
+/**
+ * Updates a book and returns the full BookDetail DTO (publisher, series,
+ * formats, editions, hasCover) so React Query mutations populate the
+ * cache with the same shape as `getBook`. Until the Fix-3 cover-routing
+ * change the backend returned a bare `models.Book`; the cache shape
+ * difference caused stale `hasCover` / `formats` after mutations.
+ */
 export function updateBook(
   id: number,
   data: CreateBookRequest,
-): Promise<ItemResponse<Book>> {
-  return fetchApi<ItemResponse<Book>>(`/books/${id}`, {
+): Promise<ItemResponse<BookDetail>> {
+  return fetchApi<ItemResponse<BookDetail>>(`/books/${id}`, {
     method: "PUT",
     body: JSON.stringify(data),
   });
@@ -467,6 +479,78 @@ export function deleteConfig(key: string): Promise<void> {
   return fetchApi<void>(`/config/${encodeURIComponent(key)}`, {
     method: "DELETE",
   });
+}
+
+// ---------------------------------------------------------------------------
+// Config reset (Phase 7 + Phase 6 backend)
+// ---------------------------------------------------------------------------
+//
+// `resetConfig` reverts a list of `app_config` keys to the registry default.
+// Pass `keys: undefined` (or omit) to reset every Resetable=true setting
+// in one shot. `includeSecrets=true` opts in to wiping `KindSecret` keys
+// alongside the public ones — preserved by default per the plan
+// (Reset-to-Defaults, Phase 7 §2).
+//
+// The handler returns the post-reset list of `AppConfig` rows so callers
+// can hydrate the Settings page without a follow-up `listConfig()`.
+
+export interface ResetConfigRequest {
+  keys?: string[];
+  includeSecrets?: boolean;
+}
+
+export function resetConfig(
+  keys?: string[],
+  includeSecrets?: boolean,
+): Promise<ListResponse<AppConfig>> {
+  const body: ResetConfigRequest = {};
+  if (keys !== undefined) body.keys = keys;
+  if (includeSecrets !== undefined) body.includeSecrets = includeSecrets;
+  return fetchApi<ListResponse<AppConfig>>("/config/reset", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+// resetConfigKey posts to the per-key reset endpoint. The credential
+// opt-in is carried via the `?includeSecrets=true` query parameter to
+// match the backend's `c.QueryParam("includeSecrets")` read in
+// `internal/api/config_reset.go`'s `ResetKey`. The wire format is
+// query-param ONLY — the body is empty. Locked in by
+// `TestConfigResetKey_CredentialWithIncludeSecretsTrueResets` and
+// `TestConfigResetKey_CredentialWithoutOptInReturns400` on the Go side
+// and the `resetConfigKey` cases in
+// `web/src/lib/__tests__/api.test.ts` on the TS side.
+export function resetConfigKey(
+  key: string,
+  includeSecrets?: boolean,
+): Promise<ItemResponse<AppConfig>> {
+  const path = `/config/${encodeURIComponent(key)}/reset`;
+  const url = includeSecrets === true ? `${path}?includeSecrets=true` : path;
+  return fetchApi<ItemResponse<AppConfig>>(url, {
+    method: "POST",
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Dependency status (Phase 7 + Phase 6 backend)
+// ---------------------------------------------------------------------------
+//
+// `getDependencies` returns one `DepStatus` per registered `deps.Manager`,
+// surfacing the configured-vs-effective mode, the live health snapshot,
+// and the resolved endpoint URL. The Settings "Dependencies" section and
+// the SetupWizard pre-flight both consume this list; see Phase 7 §7-8.
+
+export function getDependencies(): Promise<ListResponse<DepStatus>> {
+  return fetchApi<ListResponse<DepStatus>>("/deps");
+}
+
+export function getDependency(id: string): Promise<ItemResponse<DepStatus>> {
+  return fetchApi<ItemResponse<DepStatus>>(`/deps/${encodeURIComponent(id)}`);
+}
+
+export function getSystemStatus(): Promise<SystemStatus> {
+  return fetchApi<SystemStatus>("/system/status");
 }
 
 // Backups
@@ -1371,5 +1455,95 @@ export function setSourceSchedule(
 export function clearSourceSchedule(id: number): Promise<void> {
   return fetchApi<void>(`/source-configs/${id}/schedule`, {
     method: "DELETE",
+  });
+}
+
+// Bulk metadata enrichment jobs ------------------------------------------
+
+export interface EnrichmentJobDetail {
+  job: EnrichmentJob;
+  books: ListResponse<EnrichmentJobBook>;
+}
+
+export interface EnqueueEnrichmentJobResponse {
+  jobId: number;
+}
+
+export interface PreviewEnrichmentJobResponse {
+  count: number;
+}
+
+/**
+ * Enqueue a bulk enrichment job. Returns 202 Accepted with the new job id
+ * on success. The caller MUST handle the 409 Conflict response — the
+ * fetchApi wrapper throws an Error whose message starts with "409:" and
+ * whose embedded JSON body carries the existing job's id.
+ */
+export function enqueueEnrichmentJob(
+  filter: EnrichmentFilter,
+): Promise<ItemResponse<EnqueueEnrichmentJobResponse>> {
+  return fetchApi<ItemResponse<EnqueueEnrichmentJobResponse>>(
+    "/enrichment/jobs",
+    { method: "POST", body: JSON.stringify({ filter }) },
+  );
+}
+
+/**
+ * Preview the count of books matched by a filter without enqueuing.
+ * Rate-limited identically to enqueueEnrichmentJob (1 hit / 10 s per IP),
+ * so callers should debounce filter changes before re-firing.
+ */
+export function previewEnrichmentJob(
+  filter: EnrichmentFilter,
+): Promise<ItemResponse<PreviewEnrichmentJobResponse>> {
+  return fetchApi<ItemResponse<PreviewEnrichmentJobResponse>>(
+    "/enrichment/jobs/preview",
+    { method: "POST", body: JSON.stringify({ filter }) },
+  );
+}
+
+/**
+ * Fetch the active (queued or running) job, or null when none exists.
+ * Polled every ~2s by the Library page header to gate the "Enrich" button.
+ */
+export function getActiveEnrichmentJob(): Promise<
+  ItemResponse<EnrichmentJob | null>
+> {
+  return fetchApi<ItemResponse<EnrichmentJob | null>>(
+    "/enrichment/jobs/active",
+  );
+}
+
+/**
+ * List recent enrichment jobs in created_at DESC order.
+ */
+export function listEnrichmentJobs(params?: {
+  limit?: number;
+  offset?: number;
+}): Promise<ListResponse<EnrichmentJob>> {
+  return fetchApi<ListResponse<EnrichmentJob>>(
+    `/enrichment/jobs${buildQueryString(params)}`,
+  );
+}
+
+/**
+ * Fetch one job by id along with a paginated page of per-book outcomes.
+ */
+export function getEnrichmentJob(
+  id: number,
+  params?: { limit?: number; offset?: number },
+): Promise<ItemResponse<EnrichmentJobDetail>> {
+  return fetchApi<ItemResponse<EnrichmentJobDetail>>(
+    `/enrichment/jobs/${id}${buildQueryString(params)}`,
+  );
+}
+
+/**
+ * Cancel an active job. The worker observes the cancellation between
+ * books, typically within one book's enrichment time.
+ */
+export function cancelEnrichmentJob(id: number): Promise<void> {
+  return fetchApi<void>(`/enrichment/jobs/${id}/cancel`, {
+    method: "POST",
   });
 }

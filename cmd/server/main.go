@@ -178,7 +178,8 @@ func run() error {
 		}
 	}()
 
-	sourceSched := api.RegisterRoutes(e, database, cfg, scheduler)
+	routerSvcs := api.RegisterRoutes(e, database, cfg, scheduler)
+	sourceSched := routerSvcs.SourceScheduler
 
 	if err := scheduler.Start(ctx); err != nil {
 		return fmt.Errorf("starting calibre scheduler: %w", err)
@@ -195,11 +196,77 @@ func run() error {
 		}
 	}
 
+	// Bulk metadata enrichment worker. Start runs the orphan-repair sweep
+	// before launching the worker goroutine so a process restart cannot
+	// leave a permanently-stuck active job. Stop is deferred BEFORE
+	// scheduler.Stop's defer to keep the LIFO ordering predictable: Stop
+	// runs first (drains the worker), then the calibre scheduler stops,
+	// then database.Close.
+	if enrichJobs := routerSvcs.EnrichmentJobs; enrichJobs != nil {
+		if err := enrichJobs.Start(ctx); err != nil {
+			log.Printf("warning: starting enrichment job service: %v", err)
+		} else {
+			defer func() {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if stopErr := enrichJobs.Stop(stopCtx); stopErr != nil {
+					log.Printf("warning: stopping enrichment job service: %v", stopErr)
+				}
+			}()
+		}
+	}
+
+	// Phase 6: dep registry lifecycle.
+	//
+	// Each enabled+auto Manager gets its EnsureRunning invoked in a
+	// goroutine with a 30-second deadline. Failure is non-fatal — the
+	// listener is already up, the failure surfaces via /api/system/status
+	// and /api/deps. This matches the plan's "Startup is non-blocking"
+	// rule: a slow Calibre or Ollama container must not delay the HTTP
+	// listener.
+	//
+	// Stop is deferred AFTER the goroutines spawn so it always runs at
+	// shutdown, regardless of whether EnsureRunning completed. The
+	// registry's own stopBudget (30s, configured in router.go) bounds
+	// total wait so a misbehaving Manager cannot block process exit.
+	//
+	// TODO(phase-3.5): once the calibre + ollama deps.Manager
+	// implementations land, register them here (or in router.go) so
+	// EnsureRunning actually launches the supervisor-managed
+	// containers. Today the Registry is empty in production wiring and
+	// this loop is a no-op — the registration site is the only thing
+	// missing.
+	if depsReg := routerSvcs.DepsRegistry; depsReg != nil {
+		defer func() {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := depsReg.Stop(stopCtx); err != nil {
+				log.Printf("supervisor: dep stop returned: %v", err)
+			}
+		}()
+		for _, m := range depsReg.AllEnabled() {
+			m := m
+			go func() {
+				ensureCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := m.EnsureRunning(ensureCtx); err != nil {
+					log.Printf("dep %q EnsureRunning: %v", m.DependencyID(), err)
+				}
+			}()
+		}
+	}
+
 	e.GET("/api/health", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, api.ItemResponse[api.StatusPayload]{
 			Data: api.StatusPayload{Status: "ok"},
 		})
 	})
+
+	// /api/system/status is registered inside RegisterRoutes alongside
+	// every other API route — the only side door retained at this scope
+	// is /api/health, which is the boot-readiness probe. RegisterRoutes
+	// constructs the SyncService and the SystemStatusHandler from the
+	// shared *db.DB, so this scope no longer double-constructs either.
 
 	frontendFS, err := fs.Sub(litledger.FrontendDist, "web/dist")
 	if err != nil {

@@ -20,6 +20,10 @@ playwright-report/
 test-results/
 .vitest-cache/
 
+# Build / guard script reports
+eslint-stack-report.json
+peer-deps-report.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

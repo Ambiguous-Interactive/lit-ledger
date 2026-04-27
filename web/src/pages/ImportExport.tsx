@@ -1,5 +1,5 @@
-import { useState, useCallback, useRef } from 'react'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState, useCallback, useRef } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Upload,
   Download,
@@ -13,11 +13,18 @@ import {
   CheckCircle2,
   History,
   ArrowUpFromLine,
-} from 'lucide-react'
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
-import { Button, buttonVariants } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { Select } from '@/components/ui/select'
+} from "lucide-react";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+} from "@/components/ui/card";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Select } from "@/components/ui/select";
+import DataErrorState from "@/components/DataErrorState";
 import {
   Table,
   TableHeader,
@@ -25,7 +32,7 @@ import {
   TableRow,
   TableHead,
   TableCell,
-} from '@/components/ui/table'
+} from "@/components/ui/table";
 import {
   importCSV,
   importLibraryThing,
@@ -34,150 +41,152 @@ import {
   deleteImportHistory,
   exportJsonUrl,
   exportCsvUrl,
-} from '@/lib/api'
-import { cn } from '@/lib/utils'
-import { formatDate } from '@/lib/format'
-import type { ImportHistory } from '@/lib/types'
+} from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { formatDate } from "@/lib/format";
+import type { ImportHistory } from "@/lib/types";
 
 const INTERNAL_FIELDS = [
-  { value: '', label: 'Skip' },
-  { value: 'title', label: 'Title' },
-  { value: 'author', label: 'Author' },
-  { value: 'isbn', label: 'ISBN' },
-  { value: 'description', label: 'Description' },
-  { value: 'language', label: 'Language' },
-  { value: 'publicationDate', label: 'Publication Date' },
-  { value: 'pageCount', label: 'Page Count' },
-  { value: 'tags', label: 'Tags' },
-  { value: 'categories', label: 'Categories' },
-]
+  { value: "", label: "Skip" },
+  { value: "title", label: "Title" },
+  { value: "author", label: "Author" },
+  { value: "isbn", label: "ISBN" },
+  { value: "description", label: "Description" },
+  { value: "language", label: "Language" },
+  { value: "publicationDate", label: "Publication Date" },
+  { value: "pageCount", label: "Page Count" },
+  { value: "tags", label: "Tags" },
+  { value: "categories", label: "Categories" },
+];
 
 const AUTO_MAP: Record<string, string> = {
-  title: 'title',
-  name: 'title',
-  'book title': 'title',
-  author: 'author',
-  authors: 'author',
-  'author name': 'author',
-  isbn: 'isbn',
-  isbn10: 'isbn',
-  isbn13: 'isbn',
-  description: 'description',
-  summary: 'description',
-  language: 'language',
-  lang: 'language',
-  'publication date': 'publicationDate',
-  'pub date': 'publicationDate',
-  published: 'publicationDate',
-  year: 'publicationDate',
-  'page count': 'pageCount',
-  pages: 'pageCount',
-  'number of pages': 'pageCount',
-  tags: 'tags',
-  tag: 'tags',
-  categories: 'categories',
-  category: 'categories',
-  genre: 'categories',
-  genres: 'categories',
-}
+  title: "title",
+  name: "title",
+  "book title": "title",
+  author: "author",
+  authors: "author",
+  "author name": "author",
+  isbn: "isbn",
+  isbn10: "isbn",
+  isbn13: "isbn",
+  description: "description",
+  summary: "description",
+  language: "language",
+  lang: "language",
+  "publication date": "publicationDate",
+  "pub date": "publicationDate",
+  published: "publicationDate",
+  year: "publicationDate",
+  "page count": "pageCount",
+  pages: "pageCount",
+  "number of pages": "pageCount",
+  tags: "tags",
+  tag: "tags",
+  categories: "categories",
+  category: "categories",
+  genre: "categories",
+  genres: "categories",
+};
 
 function autoDetectMapping(headers: string[]): Record<string, string> {
-  const mapping: Record<string, string> = {}
+  const mapping: Record<string, string> = {};
   for (const header of headers) {
-    const normalized = header.trim().toLowerCase()
+    const normalized = header.trim().toLowerCase();
     if (AUTO_MAP[normalized]) {
-      mapping[header] = AUTO_MAP[normalized]
+      mapping[header] = AUTO_MAP[normalized];
     } else {
-      mapping[header] = ''
+      mapping[header] = "";
     }
   }
-  return mapping
+  return mapping;
 }
 
 function parseCSVHeaders(text: string): string[] {
-  const firstLine = text.split('\n')[0]
-  if (!firstLine) return []
+  const firstLine = text.split("\n")[0];
+  if (!firstLine) return [];
   // Simple CSV header parse - handles quoted and unquoted
-  const headers: string[] = []
-  let current = ''
-  let inQuotes = false
+  const headers: string[] = [];
+  let current = "";
+  let inQuotes = false;
   for (let i = 0; i < firstLine.length; i++) {
-    const ch = firstLine[i]
+    const ch = firstLine[i];
     if (ch === '"') {
-      inQuotes = !inQuotes
-    } else if (ch === ',' && !inQuotes) {
-      headers.push(current.trim())
-      current = ''
+      inQuotes = !inQuotes;
+    } else if (ch === "," && !inQuotes) {
+      headers.push(current.trim());
+      current = "";
     } else {
-      current += ch
+      current += ch;
     }
   }
-  headers.push(current.trim())
-  return headers.filter((h) => h.length > 0)
+  headers.push(current.trim());
+  return headers.filter((h) => h.length > 0);
 }
 
-const HISTORY_PER_PAGE = 10
+const HISTORY_PER_PAGE = 10;
 
-function statusBadgeVariant(status: string): 'default' | 'secondary' | 'destructive' | 'outline' {
+function statusBadgeVariant(
+  status: string,
+): "default" | "secondary" | "destructive" | "outline" {
   switch (status) {
-    case 'completed':
-      return 'default'
-    case 'running':
-      return 'secondary'
-    case 'failed':
-      return 'destructive'
+    case "completed":
+      return "default";
+    case "running":
+      return "secondary";
+    case "failed":
+      return "destructive";
     default:
-      return 'outline'
+      return "outline";
   }
 }
 
 function statusColor(status: string): string {
   switch (status) {
-    case 'completed':
-      return 'bg-green-600 text-white hover:bg-green-600/80'
-    case 'running':
-      return 'bg-yellow-500 text-white hover:bg-yellow-500/80'
-    case 'failed':
-      return 'bg-red-600 text-white hover:bg-red-600/80'
+    case "completed":
+      return "bg-green-600 text-white hover:bg-green-600/80";
+    case "running":
+      return "bg-yellow-500 text-white hover:bg-yellow-500/80";
+    case "failed":
+      return "bg-red-600 text-white hover:bg-red-600/80";
     default:
-      return ''
+      return "";
   }
 }
 
 interface ImportCardResult {
-  result?: ImportHistory
-  error?: string
+  result?: ImportHistory;
+  error?: string;
 }
 
 // ---- LibraryThing Import Card ----
 
 function LibraryThingImportCard() {
-  const queryClient = useQueryClient()
-  const [file, setFile] = useState<File | null>(null)
-  const [outcome, setOutcome] = useState<ImportCardResult>({})
-  const inputRef = useRef<HTMLInputElement>(null)
+  const queryClient = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [outcome, setOutcome] = useState<ImportCardResult>({});
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const mutation = useMutation({
     mutationFn: (f: File) => importLibraryThing(f),
     onSuccess: (data) => {
-      setOutcome({ result: data.data })
-      setFile(null)
-      if (inputRef.current) inputRef.current.value = ''
-      queryClient.invalidateQueries({ queryKey: ['importHistory'] })
+      setOutcome({ result: data.data });
+      setFile(null);
+      if (inputRef.current) inputRef.current.value = "";
+      queryClient.invalidateQueries({ queryKey: ["importHistory"] });
     },
     onError: (err: Error) => {
-      setOutcome({ error: err.message })
+      setOutcome({ error: err.message });
     },
-  })
+  });
 
   const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    const dropped = e.dataTransfer.files[0]
+    e.preventDefault();
+    const dropped = e.dataTransfer.files[0];
     if (dropped) {
-      setFile(dropped)
-      setOutcome({})
+      setFile(dropped);
+      setOutcome({});
     }
-  }, [])
+  }, []);
 
   return (
     <Card>
@@ -186,9 +195,19 @@ function LibraryThingImportCard() {
           <BookOpen className="h-5 w-5 text-primary" />
           <CardTitle>LibraryThing TSV</CardTitle>
         </div>
-        <CardDescription>Import your LibraryThing export file (tab-separated values).</CardDescription>
+        <CardDescription>
+          Import your LibraryThing export file (tab-separated values).
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/*
+          The dropzone div carries only drag-drop handlers to forward file
+          payloads to the real <input type="file"> below. The input IS the
+          interactive element for keyboard users (it receives focus and
+          opens the OS file picker on Enter/Space); the outer div is a
+          visual affordance for mouse drag-drop. See .llm/skills/web-accessibility.md.
+        */}
+        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div
           className="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border p-6 text-sm text-muted-foreground transition-colors hover:border-primary/50"
           onDragOver={(e) => e.preventDefault()}
@@ -201,18 +220,16 @@ function LibraryThingImportCard() {
             type="file"
             accept=".tsv,.txt"
             className="absolute inset-0 cursor-pointer opacity-0"
-            style={{ position: 'relative' }}
+            style={{ position: "relative" }}
             onChange={(e) => {
-              const f = e.target.files?.[0]
+              const f = e.target.files?.[0];
               if (f) {
-                setFile(f)
-                setOutcome({})
+                setFile(f);
+                setOutcome({});
               }
             }}
           />
-          {file && (
-            <p className="font-medium text-foreground">{file.name}</p>
-          )}
+          {file && <p className="font-medium text-foreground">{file.name}</p>}
         </div>
 
         <Button
@@ -236,70 +253,76 @@ function LibraryThingImportCard() {
         <ImportOutcome outcome={outcome} />
       </CardContent>
     </Card>
-  )
+  );
 }
 
 // ---- CSV Import Card ----
 
 function CSVImportCard() {
-  const queryClient = useQueryClient()
-  const [file, setFile] = useState<File | null>(null)
-  const [headers, setHeaders] = useState<string[]>([])
-  const [mapping, setMapping] = useState<Record<string, string>>({})
-  const [outcome, setOutcome] = useState<ImportCardResult>({})
-  const inputRef = useRef<HTMLInputElement>(null)
+  const queryClient = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [headers, setHeaders] = useState<string[]>([]);
+  const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [outcome, setOutcome] = useState<ImportCardResult>({});
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const readHeaders = useCallback((f: File) => {
-    const reader = new FileReader()
+    const reader = new FileReader();
     reader.onload = (e) => {
-      const text = e.target?.result as string
+      const text = e.target?.result as string;
       if (text) {
-        const parsed = parseCSVHeaders(text)
-        setHeaders(parsed)
-        setMapping(autoDetectMapping(parsed))
+        const parsed = parseCSVHeaders(text);
+        setHeaders(parsed);
+        setMapping(autoDetectMapping(parsed));
       }
-    }
+    };
     // Read only the first 4KB to get the header row
-    reader.readAsText(f.slice(0, 4096))
-  }, [])
+    reader.readAsText(f.slice(0, 4096));
+  }, []);
 
-  const handleFile = useCallback((f: File) => {
-    setFile(f)
-    setOutcome({})
-    readHeaders(f)
-  }, [readHeaders])
+  const handleFile = useCallback(
+    (f: File) => {
+      setFile(f);
+      setOutcome({});
+      readHeaders(f);
+    },
+    [readHeaders],
+  );
 
   const mutation = useMutation({
     mutationFn: ({ f, m }: { f: File; m: Record<string, string> }) => {
       // Filter out empty (skipped) mappings
-      const filtered: Record<string, string> = {}
+      const filtered: Record<string, string> = {};
       for (const [k, v] of Object.entries(m)) {
-        if (v) filtered[k] = v
+        if (v) filtered[k] = v;
       }
-      return importCSV(f, filtered)
+      return importCSV(f, filtered);
     },
     onSuccess: (data) => {
-      setOutcome({ result: data.data })
-      setFile(null)
-      setHeaders([])
-      setMapping({})
-      if (inputRef.current) inputRef.current.value = ''
-      queryClient.invalidateQueries({ queryKey: ['importHistory'] })
+      setOutcome({ result: data.data });
+      setFile(null);
+      setHeaders([]);
+      setMapping({});
+      if (inputRef.current) inputRef.current.value = "";
+      queryClient.invalidateQueries({ queryKey: ["importHistory"] });
     },
     onError: (err: Error) => {
-      setOutcome({ error: err.message })
+      setOutcome({ error: err.message });
     },
-  })
+  });
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    const dropped = e.dataTransfer.files[0]
-    if (dropped) handleFile(dropped)
-  }, [handleFile])
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      const dropped = e.dataTransfer.files[0];
+      if (dropped) handleFile(dropped);
+    },
+    [handleFile],
+  );
 
   const updateMapping = useCallback((header: string, value: string) => {
-    setMapping((prev) => ({ ...prev, [header]: value }))
-  }, [])
+    setMapping((prev) => ({ ...prev, [header]: value }));
+  }, []);
 
   return (
     <Card>
@@ -308,9 +331,13 @@ function CSVImportCard() {
           <Table2 className="h-5 w-5 text-primary" />
           <CardTitle>CSV File</CardTitle>
         </div>
-        <CardDescription>Import books from a CSV file with custom column mapping.</CardDescription>
+        <CardDescription>
+          Import books from a CSV file with custom column mapping.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Dropzone div — see the TSV dropzone comment above for rationale. */}
+        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div
           className="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border p-6 text-sm text-muted-foreground transition-colors hover:border-primary/50"
           onDragOver={(e) => e.preventDefault()}
@@ -323,32 +350,34 @@ function CSVImportCard() {
             type="file"
             accept=".csv"
             className="absolute inset-0 cursor-pointer opacity-0"
-            style={{ position: 'relative' }}
+            style={{ position: "relative" }}
             onChange={(e) => {
-              const f = e.target.files?.[0]
-              if (f) handleFile(f)
+              const f = e.target.files?.[0];
+              if (f) handleFile(f);
             }}
           />
-          {file && (
-            <p className="font-medium text-foreground">{file.name}</p>
-          )}
+          {file && <p className="font-medium text-foreground">{file.name}</p>}
         </div>
 
         {headers.length > 0 && (
           <div className="space-y-3">
             <h4 className="text-sm font-medium">Column Mapping</h4>
             <p className="text-xs text-muted-foreground">
-              Map each CSV column to a library field, or skip columns you don't need.
+              Map each CSV column to a library field, or skip columns you don't
+              need.
             </p>
             <div className="space-y-2">
               {headers.map((header) => (
                 <div key={header} className="flex items-center gap-3">
-                  <span className="w-40 shrink-0 truncate text-sm font-medium" title={header}>
+                  <span
+                    className="w-40 shrink-0 truncate text-sm font-medium"
+                    title={header}
+                  >
                     {header}
                   </span>
                   <span className="text-muted-foreground">→</span>
                   <Select
-                    value={mapping[header] || ''}
+                    value={mapping[header] || ""}
                     onChange={(e) => updateMapping(header, e.target.value)}
                     className="flex-1"
                   >
@@ -385,38 +414,38 @@ function CSVImportCard() {
         <ImportOutcome outcome={outcome} />
       </CardContent>
     </Card>
-  )
+  );
 }
 
 // ---- JSON Import Card ----
 
 function JSONImportCard() {
-  const queryClient = useQueryClient()
-  const [file, setFile] = useState<File | null>(null)
-  const [outcome, setOutcome] = useState<ImportCardResult>({})
-  const inputRef = useRef<HTMLInputElement>(null)
+  const queryClient = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const [outcome, setOutcome] = useState<ImportCardResult>({});
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const mutation = useMutation({
     mutationFn: (f: File) => importJSON(f),
     onSuccess: (data) => {
-      setOutcome({ result: data.data })
-      setFile(null)
-      if (inputRef.current) inputRef.current.value = ''
-      queryClient.invalidateQueries({ queryKey: ['importHistory'] })
+      setOutcome({ result: data.data });
+      setFile(null);
+      if (inputRef.current) inputRef.current.value = "";
+      queryClient.invalidateQueries({ queryKey: ["importHistory"] });
     },
     onError: (err: Error) => {
-      setOutcome({ error: err.message })
+      setOutcome({ error: err.message });
     },
-  })
+  });
 
   const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    const dropped = e.dataTransfer.files[0]
+    e.preventDefault();
+    const dropped = e.dataTransfer.files[0];
     if (dropped) {
-      setFile(dropped)
-      setOutcome({})
+      setFile(dropped);
+      setOutcome({});
     }
-  }, [])
+  }, []);
 
   return (
     <Card>
@@ -425,9 +454,13 @@ function JSONImportCard() {
           <FileJson className="h-5 w-5 text-primary" />
           <CardTitle>JSON Backup</CardTitle>
         </div>
-        <CardDescription>Restore books from a previously exported JSON backup file.</CardDescription>
+        <CardDescription>
+          Restore books from a previously exported JSON backup file.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Dropzone div — see the TSV dropzone comment above for rationale. */}
+        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
         <div
           className="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border p-6 text-sm text-muted-foreground transition-colors hover:border-primary/50"
           onDragOver={(e) => e.preventDefault()}
@@ -440,18 +473,16 @@ function JSONImportCard() {
             type="file"
             accept=".json"
             className="absolute inset-0 cursor-pointer opacity-0"
-            style={{ position: 'relative' }}
+            style={{ position: "relative" }}
             onChange={(e) => {
-              const f = e.target.files?.[0]
+              const f = e.target.files?.[0];
               if (f) {
-                setFile(f)
-                setOutcome({})
+                setFile(f);
+                setOutcome({});
               }
             }}
           />
-          {file && (
-            <p className="font-medium text-foreground">{file.name}</p>
-          )}
+          {file && <p className="font-medium text-foreground">{file.name}</p>}
         </div>
 
         <Button
@@ -475,7 +506,7 @@ function JSONImportCard() {
         <ImportOutcome outcome={outcome} />
       </CardContent>
     </Card>
-  )
+  );
 }
 
 // ---- Import Outcome Display ----
@@ -487,29 +518,29 @@ function ImportOutcome({ outcome }: { outcome: ImportCardResult }) {
         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
         <span>{outcome.error}</span>
       </div>
-    )
+    );
   }
 
   if (outcome.result) {
-    const r = outcome.result
+    const r = outcome.result;
     return (
       <div className="flex items-start gap-2 rounded-lg border border-green-600/50 bg-green-600/10 p-3 text-sm text-green-700 dark:text-green-400">
         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
         <div>
           <p className="font-medium">Import {r.status}</p>
           <p className="text-xs opacity-80">
-            {r.recordCount} record{r.recordCount !== 1 ? 's' : ''} imported
-            {r.filename ? ` from ${r.filename}` : ''}
+            {r.recordCount} record{r.recordCount !== 1 ? "s" : ""} imported
+            {r.filename ? ` from ${r.filename}` : ""}
           </p>
           {r.errors && (
             <p className="mt-1 text-xs text-destructive">{r.errors}</p>
           )}
         </div>
       </div>
-    )
+    );
   }
 
-  return null
+  return null;
 }
 
 // ---- Export Section ----
@@ -529,11 +560,16 @@ function ExportSection() {
               <CardTitle>JSON Export</CardTitle>
             </div>
             <CardDescription>
-              Download your entire library as a JSON file. Ideal for backups and restoring data later.
+              Download your entire library as a JSON file. Ideal for backups and
+              restoring data later.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <a href={exportJsonUrl()} download className={cn(buttonVariants(), 'w-full')}>
+            <a
+              href={exportJsonUrl()}
+              download
+              className={cn(buttonVariants(), "w-full")}
+            >
               <Download className="mr-2 h-4 w-4" />
               Download JSON
             </a>
@@ -547,11 +583,16 @@ function ExportSection() {
               <CardTitle>CSV Export</CardTitle>
             </div>
             <CardDescription>
-              Download your library as a CSV file. Useful for spreadsheets and other tools.
+              Download your library as a CSV file. Useful for spreadsheets and
+              other tools.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <a href={exportCsvUrl()} download className={cn(buttonVariants(), 'w-full')}>
+            <a
+              href={exportCsvUrl()}
+              download
+              className={cn(buttonVariants(), "w-full")}
+            >
               <Download className="mr-2 h-4 w-4" />
               Download CSV
             </a>
@@ -559,31 +600,34 @@ function ExportSection() {
         </Card>
       </div>
     </div>
-  )
+  );
 }
 
 // ---- Import History Section ----
 
 function ImportHistorySection() {
-  const queryClient = useQueryClient()
-  const [page, setPage] = useState(0)
+  const queryClient = useQueryClient();
+  const [page, setPage] = useState(0);
 
-  const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['importHistory', page],
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ["importHistory", page],
     queryFn: () =>
-      getImportHistory({ limit: HISTORY_PER_PAGE, offset: page * HISTORY_PER_PAGE }),
-  })
+      getImportHistory({
+        limit: HISTORY_PER_PAGE,
+        offset: page * HISTORY_PER_PAGE,
+      }),
+  });
 
   const deleteMutation = useMutation({
     mutationFn: deleteImportHistory,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['importHistory'] })
+      queryClient.invalidateQueries({ queryKey: ["importHistory"] });
     },
-  })
+  });
 
-  const history = data?.data ?? []
-  const total = data?.meta?.total ?? 0
-  const totalPages = Math.ceil(total / HISTORY_PER_PAGE)
+  const history = data?.data ?? [];
+  const total = data?.meta?.total ?? 0;
+  const totalPages = Math.ceil(total / HISTORY_PER_PAGE);
 
   return (
     <div className="space-y-4">
@@ -599,9 +643,11 @@ function ImportHistorySection() {
               <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
             </div>
           ) : isError ? (
-            <div className="flex items-center gap-2 p-6 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>Failed to load import history: {(error as Error).message}</span>
+            <div className="p-6">
+              <DataErrorState
+                message="Couldn't load import history."
+                onRetry={() => refetch()}
+              />
             </div>
           ) : history.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted-foreground">
@@ -626,11 +672,14 @@ function ImportHistorySection() {
                       {formatDate(item.importedAt)}
                     </TableCell>
                     <TableCell className="capitalize">{item.source}</TableCell>
-                    <TableCell className="max-w-[200px] truncate" title={item.filename}>
-                      {item.filename || '—'}
+                    <TableCell
+                      className="max-w-[200px] truncate"
+                      title={item.filename}
+                    >
+                      {item.filename || "—"}
                     </TableCell>
                     <TableCell className="text-right">
-                      {item.recordCount ?? '—'}
+                      {item.recordCount ?? "—"}
                     </TableCell>
                     <TableCell>
                       <Badge
@@ -683,7 +732,7 @@ function ImportHistorySection() {
         </div>
       )}
     </div>
-  )
+  );
 }
 
 // ---- Main Page ----
@@ -715,7 +764,7 @@ function ImportExport() {
       {/* Import History Section */}
       <ImportHistorySection />
     </div>
-  )
+  );
 }
 
-export default ImportExport
+export default ImportExport;
