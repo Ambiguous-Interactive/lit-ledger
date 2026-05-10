@@ -63,7 +63,7 @@ x-runtime-args: &runtime_args
 
 services:
   lit-ledger-dep-state-init-dev:
-    image: alpine:3.21
+    image: alpine:3.23
     container_name: lit-ledger-dep-state-init-dev
     command: ["/bin/sh", "/host-repo/scripts/dep-state-init.sh"]
     volumes:
