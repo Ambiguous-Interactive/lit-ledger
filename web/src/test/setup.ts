@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { afterAll, afterEach, beforeAll, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { server } from "./msw-server";
 
@@ -7,9 +7,25 @@ import { server } from "./msw-server";
 // MSW lifecycle
 // ---------------------------------------------------------------------------
 
+const unhandledRequests: string[] = [];
+
+function describeUnhandledRequest(request: Request): string {
+  try {
+    const url = new URL(request.url);
+    return `${request.method} ${url.pathname}${url.search}`;
+  } catch {
+    return `${request.method} ${request.url}`;
+  }
+}
+
 beforeAll(() => {
-  // `error` is strict: any request that isn't handled will fail the test.
-  server.listen({ onUnhandledRequest: "error" });
+  server.listen({
+    onUnhandledRequest(request, print) {
+      unhandledRequests.push(describeUnhandledRequest(request));
+      // Keep MSW in strict mode semantics: do not allow passthrough.
+      print.error();
+    },
+  });
 });
 
 afterEach(() => {
@@ -18,10 +34,33 @@ afterEach(() => {
   if (typeof sessionStorage !== "undefined") {
     sessionStorage.clear();
   }
+
+  const leakedRequests = unhandledRequests.splice(0);
+  if (leakedRequests.length > 0) {
+    const testName = expect.getState().currentTestName ?? "unknown test";
+    throw new Error(
+      [
+        `Unhandled MSW requests detected in test: ${testName}`,
+        ...leakedRequests.map((requestLine) => `- ${requestLine}`),
+        "Add handlers in web/src/test/msw-handlers.ts or override with server.use(...) in the failing test.",
+      ].join("\n"),
+    );
+  }
 });
 
 afterAll(() => {
   server.close();
+
+  const leakedRequests = unhandledRequests.splice(0);
+  if (leakedRequests.length > 0) {
+    throw new Error(
+      [
+        "Unhandled MSW requests detected after test teardown:",
+        ...leakedRequests.map((requestLine) => `- ${requestLine}`),
+        "A request escaped afterEach cleanup; add a handler or await async work in the originating test.",
+      ].join("\n"),
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -49,9 +88,9 @@ if (!window.matchMedia) {
 }
 
 class NoopObserver {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
+  observe() { }
+  unobserve() { }
+  disconnect() { }
   takeRecords() {
     return [];
   }
@@ -96,8 +135,8 @@ class StubEventSource {
   constructor(url: string | URL) {
     this.url = url.toString();
   }
-  addEventListener() {}
-  removeEventListener() {}
+  addEventListener() { }
+  removeEventListener() { }
   dispatchEvent() {
     return true;
   }

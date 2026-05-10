@@ -24,8 +24,8 @@ contract_assert_file_exists "$PREFLIGHT_SCRIPT" "preflight-agent-contracts scrip
 contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
 contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
 
-assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMR' "preflight agent contracts must inspect unstaged tracked files" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMR' "preflight agent contracts must inspect staged files" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMRD' "preflight agent contracts must inspect unstaged tracked files including deletions" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMRD' "preflight agent contracts must inspect staged files including deletions" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files --others --exclude-standard -z' "preflight agent contracts must inspect untracked files" "$PREFLIGHT_SCRIPT"
 assert_absent_pattern_in_file '\bmapfile\b' "preflight agent contracts must avoid mapfile for Bash 3.2 compatibility" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/changelog-contracts\.test\.sh' "preflight agent contracts must be able to run changelog contracts" "$PREFLIGHT_SCRIPT"
@@ -33,8 +33,16 @@ assert_pattern_in_file 'scripts/workflow-contracts\.test\.sh' "preflight agent c
 assert_pattern_in_file 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/hook-preflight-contracts\.test\.sh' "preflight agent contracts must be able to run hook preflight contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dependabot-contracts\.test\.sh' "preflight agent contracts must be able to run dependabot contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must be able to run devcontainer contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/contract-assertions-lib\.test\.sh' "preflight agent contracts must be able to run the contract-assertions lib self-test" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/shell-lint-contracts\.test\.sh' "preflight agent contracts must be able to run shell lint contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/dev-deps-otel-required\.test\.sh' "preflight agent contracts must be able to run the dev-deps OTEL wrapper test" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.devcontainer/\*\|scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must dispatch devcontainer contracts for .devcontainer and script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lib/contract-assertions\.sh' "preflight agent contracts must dispatch contract-assertions lib self-test when the shared library changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/lint-shell-files\.sh' "preflight agent contracts must dispatch shell lint contracts when shell lint helper wiring changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/preflight-shell-lint\.sh' "preflight agent contracts must dispatch shell lint contracts when preflight shell lint wiring changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/dev-deps-up\.sh\|scripts/dev-deps\.test\.sh\|scripts/dev-deps-otel-required\.test\.sh' "preflight agent contracts must dispatch focused dev-deps launcher tests for launcher/test changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.llm/skills/dev-launcher-contracts\.md\|\.llm/skills/quick-launch-dev\.md\|\.llm/skills/quick-launch-dev-troubleshooting\.md\|\.llm/skills/dependency-autohost\.md\|\.llm/skills/otel-first-logging\.md' "preflight agent contracts must dispatch focused dev-deps launcher tests for launcher guidance changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'lint-skill-sizes' "preflight agent contracts must be able to run LLM file size checks" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.llm/\*\.md' "preflight agent contracts must recognize .llm/*.md as LLM size contract paths" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/llm-context-test-refs\.test\.sh' "preflight agent contracts must dispatch the llm-context _test.go reference check" "$PREFLIGHT_SCRIPT"
@@ -142,14 +150,45 @@ stub_contract_script "$tmp_repo/scripts/workflow-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/release-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/hook-preflight-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/dependabot-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/devcontainer-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/contract-assertions-lib.test.sh"
+stub_contract_script "$tmp_repo/scripts/shell-lint-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/lint-stat-card-link.test.sh"
 stub_contract_script "$tmp_repo/scripts/llm-context-test-refs.test.sh"
+stub_contract_script "$tmp_repo/scripts/dev-deps-otel-required.test.sh"
 mkdir -p "$tmp_repo/scripts/lib"
 cat > "$tmp_repo/scripts/lib/contract-assertions.sh" <<'LIBEOF'
 #!/usr/bin/env bash
 # stub contract-assertions library for preflight dispatch tests
 LIBEOF
+cat > "$tmp_repo/scripts/lib/dev-deps-runtime.sh" <<'EOF'
+#!/usr/bin/env bash
+# stub dev-deps runtime helper for preflight dispatch tests
+EOF
+cat > "$tmp_repo/scripts/lint-shell-files.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$tmp_repo/scripts/lint-shell-files.sh"
+cat > "$tmp_repo/scripts/preflight-shell-lint.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$tmp_repo/scripts/preflight-shell-lint.sh"
+cat > "$tmp_repo/scripts/dev-deps-up.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$tmp_repo/scripts/dev-deps-up.sh"
+cat > "$tmp_repo/scripts/dep-state-init.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$tmp_repo/scripts/dev-deps-doctor.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$tmp_repo/scripts/dep-state-init.sh" "$tmp_repo/scripts/dev-deps-doctor.sh"
 
 cat > "$tmp_repo/Makefile" <<'MKEOF'
 .PHONY: lint-skill-sizes
@@ -158,6 +197,13 @@ lint-skill-sizes:
 MKEOF
 
 cat > "$tmp_repo/.llm/context.md" <<'EOF'
+# baseline
+EOF
+mkdir -p "$tmp_repo/.llm/skills"
+cat > "$tmp_repo/.llm/skills/dev-launcher-contracts.md" <<'EOF'
+# baseline
+EOF
+cat > "$tmp_repo/.llm/skills/otel-first-logging.md" <<'EOF'
 # baseline
 EOF
 cat > "$tmp_repo/.githooks/pre-commit" <<'EOF'
@@ -180,6 +226,26 @@ cat > "$tmp_repo/.github/dependabot.yml" <<'EOF'
 version: 2
 updates: []
 EOF
+mkdir -p "$tmp_repo/docker"
+cat > "$tmp_repo/docker/docker-compose.dev-deps.yml" <<'EOF'
+services: {}
+EOF
+mkdir -p "$tmp_repo/.devcontainer"
+cat > "$tmp_repo/.devcontainer/devcontainer.json" <<'EOF'
+{}
+EOF
+cat > "$tmp_repo/.devcontainer/Dockerfile" <<'EOF'
+FROM scratch
+EOF
+cat > "$tmp_repo/.devcontainer/on-create.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$tmp_repo/.devcontainer/post-create.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$tmp_repo/.devcontainer/on-create.sh" "$tmp_repo/.devcontainer/post-create.sh"
 mkdir -p "$tmp_repo/web"
 cat > "$tmp_repo/web/package.json" <<'EOF'
 {"name":"web-stub","version":"0.0.0"}
@@ -267,6 +333,58 @@ EOF
     run_preflight "preflight agent contracts must pass for hook changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for hook changes"
     assert_log_contains "$contract_log" "hook-preflight-contracts.test.sh" "preflight agent contracts must run hook preflight contracts for hook changes"
+    assert_log_contains "$contract_log" "shell-lint-contracts.test.sh" "preflight agent contracts must run shell lint contracts for hook changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# shell lint helper edit" >> scripts/lint-shell-files.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for shell lint helper changes"
+    assert_log_contains "$contract_log" "shell-lint-contracts.test.sh" "preflight agent contracts must run shell lint contracts for shell-lint guardrail changes"
+    assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for shell-lint-only guardrail changes"
+    assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for shell-lint-only guardrail changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# dev deps launcher edit" >> scripts/dev-deps-up.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dev-deps launcher changes"
+    assert_log_contains "$contract_log" "dev-deps-otel-required.test.sh" "preflight agent contracts must run focused dev-deps OTEL wrapper test for launcher changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# dev deps runtime edit" >> scripts/lib/dev-deps-runtime.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dev-deps runtime changes"
+    assert_log_contains "$contract_log" "dev-deps-otel-required.test.sh" "preflight agent contracts must run focused dev-deps OTEL wrapper test for shared runtime changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# dev deps compose edit" >> docker/docker-compose.dev-deps.yml
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dev-deps compose changes"
+    assert_log_contains "$contract_log" "dev-deps-otel-required.test.sh" "preflight agent contracts must run focused dev-deps OTEL wrapper test for compose changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# dep state edit" >> scripts/dep-state-init.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dep-state preflight changes"
+    assert_log_contains "$contract_log" "dev-deps-otel-required.test.sh" "preflight agent contracts must run focused dev-deps OTEL wrapper test for dep-state changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# otel guidance edit" >> .llm/skills/otel-first-logging.md
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for OTEL launcher guidance changes"
+    assert_log_contains "$contract_log" "dev-deps-otel-required.test.sh" "preflight agent contracts must run focused dev-deps OTEL wrapper test for OTEL guidance changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    rm scripts/dev-deps-up.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dev-deps launcher deletions"
+    assert_log_contains "$contract_log" "dev-deps-otel-required.test.sh" "preflight agent contracts must run focused dev-deps OTEL wrapper test for launcher deletions"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -285,6 +403,15 @@ EOF
     run_preflight "preflight agent contracts must pass for web/package.json changes"
     assert_log_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts must run dependabot contracts for web/package.json changes"
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for web/package.json-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "// devcontainer update" >> .devcontainer/devcontainer.json
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for .devcontainer changes"
+    assert_log_contains "$contract_log" "devcontainer-contracts.test.sh" "preflight agent contracts must run devcontainer contracts for .devcontainer changes"
+    assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for .devcontainer-only changes"
+    assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts should not run dependabot contracts for .devcontainer-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 

@@ -1,0 +1,83 @@
+# =============================================================================
+# scripts/govulncheck-suppress.yaml
+#
+# Allowlist of govulncheck findings (`called` symbols only) that lit-ledger
+# has explicitly accepted. Every entry is dated and carries a re-check date
+# so the list stays under active operator review instead of decaying into
+# silent suppression. The wrapper at scripts/run-govulncheck.sh fails CI on
+# ANY called finding whose GO-ID is not listed here.
+#
+# Required fields per entry:
+#   id           - GO-YYYY-NNNN identifier (no aliases / CVE numbers).
+#   module       - Module path of the finding's top-frame trace
+#                  (e.g. github.com/docker/docker, stdlib). The wrapper
+#                  rejects the entry if this string is not present in the
+#                  finding's call-graph trace frames — typos and drift
+#                  fail closed.
+#   reason       - Free-text WHY the finding does not apply to lit-ledger
+#                  in its actual deployment shape. Be specific — link to
+#                  code paths or operator constraints.
+#   tracking_url - Upstream advisory or tracking issue (e.g.
+#                  https://pkg.go.dev/vuln/GO-YYYY-NNNN). Required so the
+#                  entry can be audited without grepping change history.
+#   accepted_at  - ISO date (YYYY-MM-DD) the suppression was accepted.
+#                  Wrapper validates as datetime.date — typos like
+#                  "not-a-date" fail closed.
+#   review_by    - ISO date (YYYY-MM-DD) by which someone must re-check
+#                  upstream for a published patched release. Wrapper
+#                  warns on past-due entries and HARD-FAILS when the
+#                  date is more than GOVULNCHECK_STALE_FAIL_DAYS (default
+#                  90) days in the past, so suppressions cannot rot
+#                  forever.
+#
+# Procedure for adding an entry:
+#   1. Run `make check-vuln` and confirm the finding is genuinely called
+#      (not just imported). If govulncheck says "Information" / "Imported"
+#      it is filtered before reaching this file and does NOT need an entry.
+#   2. Audit the call sites the trace points at and confirm the deployment
+#      truly does not exercise the vulnerable code path.
+#   3. Add an entry with a TIGHT reason (no hand-waving). Set review_by
+#      to the smaller of "30 days" or "expected upstream fix window".
+#   4. Open the upstream issue / track it in the entry's reason if there
+#      is no published fix.
+#
+# Procedure for removing an entry:
+#   - When a fixed release IS available, bump the dependency, re-run
+#     `make check-vuln`, and delete the entry. Do NOT leave a stale entry
+#     in place "just in case".
+# =============================================================================
+
+suppressions:
+  - id: GO-2026-4887
+    module: github.com/docker/docker
+    reason: |
+      Moby AuthZ plugin bypass when provided oversized request bodies.
+      lit-ledger does NOT install or use any Docker AuthZ plugin in any
+      deployment. The supervisor sidecar (cmd/supervisor) is the ONLY
+      component that talks to the Docker daemon, and it does so via the
+      official Docker SDK on operator-controlled commands (container
+      create / start / stop / inspect for Calibre + Ollama dep
+      auto-hosting); no AuthZ plugin chain is configured on the
+      daemon side, so the oversized-body bypass cannot be triggered
+      regardless of which version of the SDK we link against. The
+      latest published module version is v28.5.2+incompatible and
+      Fixed-in: N/A — upstream Moby has not yet published a Go-importable
+      patched release.
+    tracking_url: https://pkg.go.dev/vuln/GO-2026-4887
+    accepted_at: 2026-05-01
+    review_by: 2026-08-01
+
+  - id: GO-2026-4883
+    module: github.com/docker/docker
+    reason: |
+      Off-by-one in Moby plugin privilege validation. lit-ledger does
+      not install Docker plugins of any kind in any deployment, and
+      the supervisor never invokes plugin-install or plugin-grant-privilege
+      APIs (cmd/supervisor only uses Container, Image, Network, and
+      Volume APIs). Privilege validation is unreachable from our call
+      graph regardless of the SDK version. Latest published module
+      version is v28.5.2+incompatible and Fixed-in: N/A — track
+      upstream for a published patched release.
+    tracking_url: https://pkg.go.dev/vuln/GO-2026-4883
+    accepted_at: 2026-05-01
+    review_by: 2026-08-01

@@ -272,6 +272,7 @@ func createTarGz(archivePath, sourcePath, nameInArchive string) error {
 		return fmt.Errorf("stat source file: %w", err)
 	}
 
+	//#nosec G304 -- archivePath is built from Engine.backupDir (operator config) + validateFilename-checked filename
 	outFile, err := os.Create(archivePath)
 	if err != nil {
 		return fmt.Errorf("creating archive file: %w", err)
@@ -297,6 +298,7 @@ func createTarGz(archivePath, sourcePath, nameInArchive string) error {
 		return fmt.Errorf("writing tar header: %w", err)
 	}
 
+	//#nosec G304 -- sourcePath is the temp DB path produced by Engine.CreateBackup from project-controlled paths; not request-derived
 	src, err := os.Open(sourcePath)
 	if err != nil {
 		return fmt.Errorf("opening source file: %w", err)
@@ -331,6 +333,7 @@ func createTarGz(archivePath, sourcePath, nameInArchive string) error {
 
 // extractDBFromTarGz extracts the database file from a backup archive.
 func extractDBFromTarGz(archivePath, destPath string) error {
+	//#nosec G304 -- archivePath is built from Engine.backupDir + validateFilename-checked filename in the only callers (RestoreBackup, VerifyBackup)
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return fmt.Errorf("opening archive: %w", err)
@@ -360,6 +363,7 @@ func extractDBFromTarGz(archivePath, destPath string) error {
 		}
 
 		if cleanName == dbFilenameInArchive {
+			//#nosec G304 -- destPath is the temp extraction path passed by RestoreBackup/VerifyBackup, both project-controlled
 			outFile, err := os.Create(destPath)
 			if err != nil {
 				return fmt.Errorf("creating output file: %w", err)
@@ -462,12 +466,14 @@ func checkIntegrity(ctx context.Context, dbPath string) error {
 // copyFile copies src to dst, overwriting dst if it exists. It syncs data to
 // disk before closing to guard against power failure leaving a partial file.
 func copyFile(src, dst string) error {
+	//#nosec G304 -- src/dst are project-controlled (RestoreBackup temp extracts + Engine.dbPath, mega-library snapshot/source dirs); not request-derived
 	in, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("opening source: %w", err)
 	}
 	defer in.Close()
 
+	//#nosec G304 -- src/dst are project-controlled (RestoreBackup temp extracts + Engine.dbPath, mega-library snapshot/source dirs); not request-derived
 	out, err := os.Create(dst)
 	if err != nil {
 		return fmt.Errorf("creating destination: %w", err)

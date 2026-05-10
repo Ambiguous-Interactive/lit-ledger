@@ -32,6 +32,7 @@ import {
   getMediaTypeCounts,
 } from "@/lib/api";
 import { useSources } from "@/lib/sources";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 import {
   formatRelativeTime,
   formatDate,
@@ -165,6 +166,13 @@ function CountBadgeLink({
 }
 
 function Dashboard() {
+  // Realtime invalidation: the dashboard surfaces aggregate stats
+  // pulled from `books`, `loans`, and `jobs` (the active-job affordance
+  // is implicit through the recent-loans / recent-books cards). The hook
+  // invalidates the corresponding query keys whenever the bus emits, so
+  // the page reflects changes from any other tab without polling.
+  useRealtimeInvalidate(["books", "loans", "jobs"]);
+
   const booksCount = useQuery({
     queryKey: ["books", "count"],
     queryFn: () => getBooks({ limit: 1 }),
@@ -237,7 +245,7 @@ function Dashboard() {
   const visibleMediaTypes: readonly MediaType[] =
     mediaTypeCountsQuery.data != null
       ? CANONICAL_MEDIA_TYPES.filter(
-          (mt) => (mediaTypeCountsQuery.data?.[mt] ?? 0) > 0,
+          (mt) => (mediaTypeCountsQuery.data[mt] ?? 0) > 0,
         )
       : CANONICAL_MEDIA_TYPES;
   const showMediaTypeStrip =

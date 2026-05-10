@@ -281,6 +281,7 @@ func (s *FilesystemService) Browse(ctx context.Context, path string, showHidden 
 	// Use Open+Readdirnames with an explicit cap so a hostile directory
 	// (/proc-like or attacker-planted) cannot exhaust memory before we
 	// enforce MaxFSEntriesPerDir.
+	//#nosec G304 -- canon is canonicalizePath-resolved and matched against the allowed FSBrowseRoots above; nothing outside the allowlist reaches this Open
 	f, err := os.Open(canon)
 	if err != nil {
 		if fsErr, ok := classifyFSError("open", err); ok {

@@ -73,6 +73,7 @@ import type {
   CreateSourceConfigRequest,
   UpdateSourceConfigRequest,
   DepStatus,
+  EnsureResponse,
   SystemStatus,
   EnrichmentJob,
   EnrichmentJobBook,
@@ -547,6 +548,81 @@ export function getDependencies(): Promise<ListResponse<DepStatus>> {
 
 export function getDependency(id: string): Promise<ItemResponse<DepStatus>> {
   return fetchApi<ItemResponse<DepStatus>>(`/deps/${encodeURIComponent(id)}`);
+}
+
+/**
+ * Internal helper for the deps lifecycle POST endpoints. Both
+ * `ensureDep` and `restartDep` share the same envelope contract:
+ *
+ *   - 200 → `{data: {phase}}`; return the inner `EnsureResponse`.
+ *   - 4xx / 5xx → backend wraps the failure as either an `ErrorResponse`
+ *     (401, 404, 503) or as `ItemResponse<EnsureResponse>` carrying a
+ *     populated `reason` (409 disabled, 502 supervisor failure). The
+ *     standard `fetchApi` wrapper only inspects `error.message`, so we
+ *     read the body ourselves here and prefer `data.reason` when
+ *     present — that's the operator-actionable string the UI surfaces
+ *     inline next to the failing button.
+ *
+ * On non-2xx the helper throws an `Error` whose `message` is the most
+ * specific available failure string. Callers wrap this in `useMutation`
+ * and surface the message via the mutation's `error` field.
+ */
+async function postDepLifecycle(
+  id: string,
+  segment: "ensure" | "restart",
+): Promise<EnsureResponse> {
+  const response = await fetch(
+    `${BASE_URL}/deps/${encodeURIComponent(id)}/${segment}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    },
+  );
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    // body was empty / not JSON; fall through to a status-line error
+  }
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    if (body && typeof body === "object") {
+      const candidate = body as {
+        error?: { message?: string };
+        data?: { reason?: string };
+      };
+      if (candidate.data?.reason) {
+        message = candidate.data.reason;
+      } else if (candidate.error?.message) {
+        message = candidate.error.message;
+      }
+    }
+    throw new Error(message);
+  }
+  if (!body || typeof body !== "object" || !("data" in body)) {
+    throw new Error("malformed response: missing data envelope");
+  }
+  return (body as ItemResponse<EnsureResponse>).data;
+}
+
+/**
+ * Triggers `POST /api/deps/:id/ensure` — the operator-facing path that
+ * bypasses the reconciler's exponential backoff and synchronously runs
+ * EnsureRunning on the supervisor. Returns the terminal `EnsureResponse`
+ * (`phase: "starting"` on success); throws on non-2xx with the most
+ * specific reason string available.
+ */
+export function ensureDep(id: string): Promise<EnsureResponse> {
+  return postDepLifecycle(id, "ensure");
+}
+
+/**
+ * Triggers `POST /api/deps/:id/restart` — stops the manager (best
+ * effort) and re-runs EnsureRunning. Same response shape as
+ * `ensureDep`.
+ */
+export function restartDep(id: string): Promise<EnsureResponse> {
+  return postDepLifecycle(id, "restart");
 }
 
 export function getSystemStatus(): Promise<SystemStatus> {
@@ -1467,6 +1543,18 @@ export interface EnrichmentJobDetail {
 
 export interface EnqueueEnrichmentJobResponse {
   jobId: number;
+  /** Echoed back when the caller supplied a per-job override OR when the
+   * server resolved a non-default value from the per-process settings. */
+  confidenceFloor?: number;
+  mergeStrategy?: "blank-wins" | "confident-overwrite";
+}
+
+/** Optional per-job overrides for the bulk enrichment apply policy.
+ * Both fields are optional — omitting either tells the server to fall
+ * back to the per-process settings. */
+export interface EnrichmentJobOverrides {
+  confidenceFloor?: number;
+  mergeStrategy?: "blank-wins" | "confident-overwrite";
 }
 
 export interface PreviewEnrichmentJobResponse {
@@ -1481,10 +1569,18 @@ export interface PreviewEnrichmentJobResponse {
  */
 export function enqueueEnrichmentJob(
   filter: EnrichmentFilter,
+  overrides: EnrichmentJobOverrides = {},
 ): Promise<ItemResponse<EnqueueEnrichmentJobResponse>> {
+  const body: Record<string, unknown> = { filter };
+  if (overrides.confidenceFloor !== undefined) {
+    body.confidenceFloor = overrides.confidenceFloor;
+  }
+  if (overrides.mergeStrategy !== undefined) {
+    body.mergeStrategy = overrides.mergeStrategy;
+  }
   return fetchApi<ItemResponse<EnqueueEnrichmentJobResponse>>(
     "/enrichment/jobs",
-    { method: "POST", body: JSON.stringify({ filter }) },
+    { method: "POST", body: JSON.stringify(body) },
   );
 }
 

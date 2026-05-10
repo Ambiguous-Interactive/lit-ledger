@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/wallstop/lit-ledger/internal/backup"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 // megaBackupConfigKey is the app_config key used to store mega backup settings.
@@ -24,15 +26,79 @@ type MegaBackupService struct {
 	repo       *db.MegaBackupRepository
 	engine     *backup.MegaLibraryEngine
 	configRepo *db.ConfigRepository
+	logger     *slog.Logger
+
+	// bus is optional; when non-nil, RunBackup / StartBackup emit
+	// TopicJobs frames (created on enqueue, status on completion). Every
+	// publish is `s.bus != nil` guarded so a nil-bus test does not panic.
+	bus *eventbus.Bus
+}
+
+// setLogger implements loggerSetter so [WithLogger] can wire a logger.
+func (s *MegaBackupService) setLogger(logger *slog.Logger) { s.logger = logger }
+
+// setBus implements busSetter so [WithBus] can wire an [eventbus.Bus].
+func (s *MegaBackupService) setBus(bus *eventbus.Bus) { s.bus = bus }
+
+// megaBackupSubResource is the [eventbus.Resource.Type] value used so the
+// activity aggregator can disambiguate backup progress from other jobs.
+const megaBackupSubResource = "mega_backup"
+
+// megaBackupInvalidate names the canonical TanStack Query keys consumers
+// should re-fetch when a mega backup transitions state.
+func megaBackupInvalidate(backupID int64) [][]string {
+	idStr := strconv.FormatInt(backupID, 10)
+	return [][]string{
+		{"jobs", "active"},
+		{"backups", "calibre", "history"},
+		{"backups", "calibre", "history", idStr},
+		{"backups", "calibre", "status"},
+	}
+}
+
+// publishBackupEvent emits a TopicJobs frame with the mega_backup
+// sub-resource type.
+func (s *MegaBackupService) publishBackupEvent(ctx context.Context, action string, record *models.MegaBackupRecord) {
+	if s == nil || s.bus == nil || record == nil {
+		return
+	}
+	payload, err := json.Marshal(struct {
+		BackupID    int64  `json:"backupId"`
+		Status      string `json:"status"`
+		BackupType  string `json:"backupType"`
+		FilesCopied int64  `json:"filesCopied"`
+		BytesCopied int64  `json:"bytesCopied"`
+		Error       string `json:"error,omitempty"`
+	}{
+		BackupID: record.ID, Status: record.Status, BackupType: record.BackupType,
+		FilesCopied: record.FilesCopied, BytesCopied: record.BytesCopied,
+		Error: record.ErrorMessage,
+	})
+	if err != nil {
+		s.logger.Warn("mega backup: marshal bus payload",
+			"backupID", record.ID, "error", err)
+		return
+	}
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicJobs,
+		action,
+		eventbus.WithResource(megaBackupSubResource, strconv.FormatInt(record.ID, 10)),
+		eventbus.WithInvalidate(megaBackupInvalidate(record.ID)...),
+		eventbus.WithPayload(json.RawMessage(payload)),
+	)
+	s.bus.Publish(ctx, evt)
 }
 
 // NewMegaBackupService returns a MegaBackupService backed by the given dependencies.
-func NewMegaBackupService(repo *db.MegaBackupRepository, engine *backup.MegaLibraryEngine, configRepo *db.ConfigRepository) *MegaBackupService {
-	return &MegaBackupService{
+func NewMegaBackupService(repo *db.MegaBackupRepository, engine *backup.MegaLibraryEngine, configRepo *db.ConfigRepository, opts ...Option) *MegaBackupService {
+	svc := &MegaBackupService{
 		repo:       repo,
 		engine:     engine,
 		configRepo: configRepo,
+		logger:     discardLogger(),
 	}
+	applyOptions(svc, opts)
+	return svc
 }
 
 // validatePath checks that a path is absolute and clean (no traversal components).
@@ -97,6 +163,11 @@ func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*
 		return nil, fmt.Errorf("creating backup history record: %w", err)
 	}
 	record.ID = id
+	// Tag ctx with the activity correlation key so engine.RunBackup +
+	// downstream log/span emissions land on the Activity drill-down
+	// (`/activity/mega_backup/<recordID>`).
+	ctx = WithActivity(ctx, megaBackupSubResource, strconv.FormatInt(record.ID, 10))
+	s.publishBackupEvent(ctx, eventbus.ActionCreated, record)
 
 	// Create timestamped snapshot directory using record ID for uniqueness.
 	snapshotDir := filepath.Join(cfg.DestinationPath, fmt.Sprintf("%s-%d", time.Now().UTC().Format("2006-01-02T15-04-05"), id))
@@ -128,6 +199,7 @@ func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*
 		if updateErr := s.repo.UpdateHistory(ctx, record); updateErr != nil {
 			return nil, fmt.Errorf("updating failed backup record: %w (backup error: %v)", updateErr, backupErr)
 		}
+		s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
 		return record, nil
 	}
 
@@ -190,6 +262,7 @@ func (s *MegaBackupService) RunBackup(ctx context.Context, backupType string) (*
 		}
 	}
 
+	s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
 	return record, nil
 }
 
@@ -237,6 +310,7 @@ func (s *MegaBackupService) StartBackup(ctx context.Context, backupType string) 
 		return nil, fmt.Errorf("creating backup history record: %w", err)
 	}
 	record.ID = id
+	s.publishBackupEvent(ctx, eventbus.ActionCreated, record)
 
 	// Create timestamped snapshot directory using record ID for uniqueness.
 	snapshotDir := filepath.Join(cfg.DestinationPath, fmt.Sprintf("%s-%d", time.Now().UTC().Format("2006-01-02T15-04-05"), id))
@@ -248,7 +322,11 @@ func (s *MegaBackupService) StartBackup(ctx context.Context, backupType string) 
 		return nil, fmt.Errorf("updating backup record with snapshot path: %w", err)
 	}
 
-	// Launch backup in background goroutine.
+	// Launch backup in background goroutine. The runBackupAsync entrypoint
+	// builds its own ctx via WithActivity(context.Background(), ...) — using
+	// the request ctx here would cancel the long-running backup the moment
+	// the HTTP handler returns 202.
+	//#nosec G118 -- fire-and-forget; runBackupAsync owns its activity-tagged context built via WithActivity(context.Background(), ...)
 	go s.runBackupAsync(id, cfg, snapshotDir)
 
 	return record, nil
@@ -265,12 +343,20 @@ func (s *MegaBackupService) runBackupAsync(id int64, cfg *models.MegaBackupConfi
 				record.Status = "failed"
 				record.ErrorMessage = fmt.Sprintf("panic: %v", r)
 				record.CompletedAt = &completedAt
-				s.repo.UpdateHistory(ctx, record)
+				if updateErr := s.repo.UpdateHistory(ctx, record); updateErr != nil {
+					s.logger.Error("mega backup: persisting panic status to history",
+						slog.Int64("backupID", id),
+						slog.Any("err", updateErr),
+					)
+				}
 			}
 		}
 	}()
 
-	ctx := context.Background()
+	// Tag ctx with the activity correlation key so engine.RunBackup +
+	// downstream log/span emissions land on the Activity drill-down
+	// (`/activity/mega_backup/<recordID>`).
+	ctx := WithActivity(context.Background(), megaBackupSubResource, strconv.FormatInt(id, 10))
 
 	record, err := s.repo.GetHistory(ctx, id)
 	if err != nil {
@@ -281,7 +367,9 @@ func (s *MegaBackupService) runBackupAsync(id int64, cfg *models.MegaBackupConfi
 	// backup proceeds as a full (non-incremental) backup.
 	previousManifest, manifestErr := s.repo.GetLatestManifest(ctx)
 	if manifestErr != nil {
-		log.Printf("warning: could not load previous manifest, performing full backup: %v", manifestErr)
+		s.logger.Warn("mega backup: could not load previous manifest, performing full backup",
+			slog.Any("err", manifestErr),
+		)
 		previousManifest = nil
 	}
 
@@ -295,7 +383,13 @@ func (s *MegaBackupService) runBackupAsync(id int64, cfg *models.MegaBackupConfi
 		record.ErrorMessage = backupErr.Error()
 		record.CompletedAt = &completedAt
 		record.DurationMs = durationMs
-		s.repo.UpdateHistory(ctx, record)
+		if updateErr := s.repo.UpdateHistory(ctx, record); updateErr != nil {
+			s.logger.Error("mega backup: persisting backup failure to history",
+				slog.Int64("backupID", id),
+				slog.Any("err", updateErr),
+			)
+		}
+		s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
 		return
 	}
 
@@ -314,7 +408,16 @@ func (s *MegaBackupService) runBackupAsync(id int64, cfg *models.MegaBackupConfi
 		for i := range backupResult.ManifestEntries {
 			backupResult.ManifestEntries[i].BackupID = id
 		}
-		s.repo.CreateManifestEntries(ctx, id, backupResult.ManifestEntries)
+		if mErr := s.repo.CreateManifestEntries(ctx, id, backupResult.ManifestEntries); mErr != nil {
+			// Manifest persistence failure is non-fatal: the backup
+			// itself succeeded and is on disk. Log so operators can
+			// reconstruct the manifest from the snapshot if needed.
+			s.logger.Error("mega backup: persisting manifest entries",
+				slog.Int64("backupID", id),
+				slog.Int("entries", len(backupResult.ManifestEntries)),
+				slog.Any("err", mErr),
+			)
+		}
 	}
 
 	if cfg.VerifyAfterBackup {
@@ -341,10 +444,25 @@ func (s *MegaBackupService) runBackupAsync(id int64, cfg *models.MegaBackupConfi
 		}
 	}
 
-	s.repo.UpdateHistory(ctx, record)
+	if updateErr := s.repo.UpdateHistory(ctx, record); updateErr != nil {
+		s.logger.Error("mega backup: persisting completion to history",
+			slog.Int64("backupID", id),
+			slog.Any("err", updateErr),
+		)
+	}
+	s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
 
 	if cfg.RetentionCount > 0 {
-		s.applyRetention(ctx, cfg.RetentionCount)
+		if rErr := s.applyRetention(ctx, cfg.RetentionCount); rErr != nil {
+			// Retention failure is non-fatal: the backup itself
+			// succeeded. Older backups stay on disk until the next
+			// retention pass cleans them up.
+			s.logger.Warn("mega backup: applying retention",
+				slog.Int64("backupID", id),
+				slog.Int("retainCount", cfg.RetentionCount),
+				slog.Any("err", rErr),
+			)
+		}
 	}
 }
 
@@ -395,7 +513,28 @@ func (s *MegaBackupService) SaveConfig(ctx context.Context, cfg *models.MegaBack
 	if err := s.configRepo.Set(ctx, megaBackupConfigKey, string(data)); err != nil {
 		return fmt.Errorf("saving mega backup config: %w", err)
 	}
+	s.publishConfigSaved(ctx)
 	return nil
+}
+
+// publishConfigSaved emits a [eventbus.TopicConfig] update event after
+// a successful SaveConfig so the Settings page's mega backup card
+// invalidates without polling.
+func (s *MegaBackupService) publishConfigSaved(ctx context.Context) {
+	if s == nil || s.bus == nil {
+		return
+	}
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicConfig,
+		eventbus.ActionUpdated,
+		eventbus.WithResource("mega_backup_config", megaBackupConfigKey),
+		eventbus.WithInvalidate(
+			[]string{"backups", "calibre", "config"},
+			[]string{"backups", "calibre", "status"},
+			[]string{"config", megaBackupConfigKey},
+		),
+	)
+	s.bus.Publish(ctx, evt)
 }
 
 // ListHistory returns mega backup history records with pagination.
@@ -410,7 +549,31 @@ func (s *MegaBackupService) GetHistory(ctx context.Context, id int64) (*models.M
 
 // DeleteHistory removes a mega backup history record by ID.
 func (s *MegaBackupService) DeleteHistory(ctx context.Context, id int64) error {
-	return s.repo.DeleteHistory(ctx, id)
+	if err := s.repo.DeleteHistory(ctx, id); err != nil {
+		return err
+	}
+	s.publishHistoryDeleted(ctx, id)
+	return nil
+}
+
+// publishHistoryDeleted emits a [eventbus.TopicJobs] delete event for a
+// removed mega-backup history record so the Settings history list
+// invalidates promptly.
+func (s *MegaBackupService) publishHistoryDeleted(ctx context.Context, id int64) {
+	if s == nil || s.bus == nil {
+		return
+	}
+	idStr := strconv.FormatInt(id, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicJobs,
+		eventbus.ActionDeleted,
+		eventbus.WithResource("mega_backup_history", idStr),
+		eventbus.WithInvalidate(
+			[]string{"backups", "calibre", "history"},
+			[]string{"backups", "calibre", "history", idStr},
+		),
+	)
+	s.bus.Publish(ctx, evt)
 }
 
 // Verify runs verification on a specific backup by ID.
@@ -453,6 +616,7 @@ func (s *MegaBackupService) Verify(ctx context.Context, id int64) (*models.MegaB
 	if err := s.repo.UpdateHistory(ctx, record); err != nil {
 		return nil, fmt.Errorf("updating verification results: %w", err)
 	}
+	s.publishBackupEvent(ctx, eventbus.ActionStatus, record)
 
 	return result, nil
 }

@@ -200,6 +200,11 @@ func TestSettingsRegistryContract(t *testing.T) {
 		// CapNeedsAPIKey is a recommendation-provider Capability flag,
 		// not an app_config key.
 		"CapNeedsAPIKey": {},
+
+		// TopicConfig is an eventbus topic name (string "config" used as
+		// a pub/sub channel for app_config mutations), not an app_config
+		// row key. See internal/services/eventbus/topics.go.
+		"TopicConfig": {},
 	}
 	for ident, value := range credentialShaped {
 		if _, ok := credentialShapedAllowlist[ident]; ok {
@@ -277,7 +282,7 @@ func frozenSettingViolation(s settings.Setting) string {
 	if s.Key == "" {
 		return "registered Setting has empty Key (impossible via Register; check for a bypassed registration)"
 	}
-	if s.Kind < settings.KindString || s.Kind > settings.KindDependency {
+	if s.Kind < settings.KindString || s.Kind > settings.KindRatio {
 		return "setting " + strconv.Quote(s.Key) + ": Kind " + strconv.Itoa(int(s.Kind)) + " is out of range"
 	}
 	if s.Kind == settings.KindDependency && s.Resetable {

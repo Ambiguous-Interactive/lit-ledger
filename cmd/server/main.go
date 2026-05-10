@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,17 +18,20 @@ import (
 	"syscall"
 	"time"
 
-	"log/slog"
-
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/labstack/echo/otelecho"
+
 	litledger "github.com/wallstop/lit-ledger"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/backup"
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/observability"
+	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
 	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 const defaultBodyLimitBytes = 1 * 1024 * 1024 // 1 MiB
@@ -36,7 +39,8 @@ const defaultBodyLimitBytes = 1 * 1024 * 1024 // 1 MiB
 // main starts the HTTP server with graceful shutdown support.
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 
@@ -45,6 +49,11 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
+
+	// Bootstrap logger used until [observability.Init] returns the
+	// OTEL-bridged logger. Keeps pre-init diagnostics on stderr without
+	// reaching for the global slog default.
+	bootLogger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	// Graceful-shutdown context used both for the override peek and for the
 	// HTTP server lifecycle below. Derive the override peek with its own
@@ -75,25 +84,41 @@ func run() error {
 	oldDBPath := cfg.DBPath
 	peekCtx, peekCancel := context.WithTimeout(ctx, 10*time.Second)
 	if err := applyPersistedDataDirOverride(peekCtx, cfg); err != nil {
-		log.Printf("warning: applying persisted data_directory_override: %v", err)
+		bootLogger.Warn("applying persisted data_directory_override", slog.Any("err", err))
 	}
 	peekCancel()
 
 	if cfg.DBPath != oldDBPath {
 		if info, err := os.Stat(oldDBPath); err == nil && !info.IsDir() {
-			log.Printf(
-				"warning: data_directory_override applied: active DB path is now %q; previous DB file at %q has been left in place — move or delete it manually to complete migration",
-				cfg.DBPath,
-				oldDBPath,
+			bootLogger.Warn("data_directory_override applied: previous DB file left in place; move or delete it manually to complete migration",
+				slog.String("active_db_path", cfg.DBPath),
+				slog.String("previous_db_path", oldDBPath),
 			)
 		}
 		if _, err := os.Stat(cfg.DBPath); errors.Is(err, os.ErrNotExist) {
-			log.Printf(
-				"data_directory_override applied: a new DB will be created at %q on this startup",
-				cfg.DBPath,
+			bootLogger.Info("data_directory_override applied: a new DB will be created on this startup",
+				slog.String("db_path", cfg.DBPath),
 			)
 		}
 	}
+
+	// Initialize OpenTelemetry providers BEFORE constructing the database
+	// or the router so every downstream component sees a fully-wired
+	// pipeline. Init never panics; it returns a usable shutdown closure on
+	// any partial-init failure path. Defer ordering is critical: the
+	// shutdown defer is registered BEFORE database.Close so Go's LIFO
+	// guarantee runs OTEL flush AFTER database.Close completes.
+	otelProviders, otelShutdown, err := observability.Init(ctx, observability.NewConfigFromEnv())
+	if err != nil {
+		return fmt.Errorf("initializing observability: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if shutdownErr := otelShutdown(shutdownCtx); shutdownErr != nil {
+			otelProviders.Slog.Warn("shutting down observability", slog.Any("err", shutdownErr))
+		}
+	}()
 
 	database, err := db.NewDB(cfg.DBPath, cfg.DBReaders)
 	if err != nil {
@@ -105,26 +130,64 @@ func run() error {
 		return fmt.Errorf("running migrations: %w", err)
 	}
 
+	// Construct the in-process eventbus spine. The ringer adapter wires
+	// the bus into the OTEL ring buffer so every published event also
+	// shows up under /api/otel/events. main.go owns the bus lifetime so
+	// shutdown drains every subscriber's channel.
+	bus := eventbus.New(
+		eventbus.WithLogger(otelProviders.Slog),
+		eventbus.WithRing(eventBusRingAdapter{ring: otelProviders.Ring}),
+	)
+	defer func() {
+		// Best-effort TopicSystem stopping event so the dashboard's
+		// system panel surfaces the transition before the bus drains.
+		// Ignore publish failures — Close() is the next call regardless.
+		bus.Publish(context.Background(), eventbus.MustNewEvent(
+			eventbus.TopicSystem,
+			eventbus.ActionStatus,
+			eventbus.WithPayload(map[string]any{"event": "server.stopping"}),
+			eventbus.WithInvalidate([]string{"system", "status"}),
+		))
+		bus.Close()
+	}()
+	// Announce a startup event on TopicSystem after observability has
+	// initialized so dashboard subscribers learn the process came up.
+	bus.Publish(ctx, eventbus.MustNewEvent(
+		eventbus.TopicSystem,
+		eventbus.ActionStatus,
+		eventbus.WithPayload(map[string]any{"event": "server.started"}),
+		eventbus.WithInvalidate([]string{"system", "status"}),
+	))
+	// Emit a parallel TopicOTEL frame so the observability dashboard's
+	// otel-topic subscribers (the in-app event tail) observe pipeline
+	// startup. The OTEL ring sink already replays bus events into
+	// /api/otel/events; this addition gives the otel topic a first-class
+	// producer for pipeline-level state changes.
+	bus.Publish(ctx, eventbus.MustNewEvent(
+		eventbus.TopicOTEL,
+		eventbus.ActionStatus,
+		eventbus.WithPayload(map[string]any{"event": "otel.pipeline.started"}),
+		eventbus.WithInvalidate([]string{"otel"}),
+	))
+
 	e := echo.New()
 	e.HideBanner = true
 	e.HTTPErrorHandler = api.ErrorHandler
 
 	e.Use(api.RequestID())
-	e.Use(middleware.RequestLoggerWithConfig(middleware.RequestLoggerConfig{
-		LogStatus:  true,
-		LogURI:     true,
-		LogMethod:  true,
-		LogLatency: true,
-		LogError:   true,
-		LogValuesFunc: func(c echo.Context, v middleware.RequestLoggerValues) error {
-			errStr := ""
-			if v.Error != nil {
-				errStr = v.Error.Error()
-			}
-			log.Printf("%q %q %d %v %q", v.Method, v.URI, v.Status, v.Latency, errStr)
-			return nil
-		},
-	}))
+	// Replace the legacy log.Printf request logger with the OTEL semantic-
+	// convention echo middleware. otelecho records the canonical
+	// `http.server.request.duration` histogram (with `http.route`,
+	// `http.request.method`, and `http.response.status_code` attributes)
+	// and starts a server span per request, plumbed through to the OTLP
+	// exporter and the in-app ring buffer. The histogram's `_count` doubles
+	// as the request counter so no separate counter is needed; running a
+	// second middleware that recorded the same histogram would double-count
+	// every request and break dashboard `_count` math.
+	e.Use(otelecho.Middleware(observability.DefaultServiceName,
+		otelecho.WithTracerProvider(otelProviders.Tracer),
+		otelecho.WithMeterProvider(otelProviders.Meter),
+	))
 	e.Use(middleware.Recover())
 	applyBodyLimitMiddleware(e)
 	e.Use(middleware.CORSWithConfig(newCORSConfig()))
@@ -138,8 +201,9 @@ func run() error {
 	// shapes. The scheduler must be constructed BEFORE RegisterRoutes so the
 	// schedule CRUD handlers can call into it; it is Start()ed AFTER so
 	// handlers do not receive traffic before the in-process runner is ready.
-	logger := slog.Default()
+	logger := otelProviders.Slog
 	calibreRepo := db.NewCalibreRepository(database)
+	mainOpts := []services.Option{services.WithBus(bus), services.WithLogger(logger)}
 	calibreSvc := services.NewCalibreSyncService(
 		calibreRepo,
 		db.NewBookRepository(database),
@@ -147,11 +211,12 @@ func run() error {
 		db.NewTagRepository(database),
 		db.NewBookFormatRepository(database),
 		calibre.NewHasher(),
+		mainOpts...,
 	).WithEditions(db.NewEditionsRepository(database))
 	megaBackupRepo := db.NewMegaBackupRepository(database)
 	megaBackupEngine := backup.NewMegaLibraryEngine()
 	configRepo := db.NewConfigRepository(database)
-	megaBackupSvc := services.NewMegaBackupService(megaBackupRepo, megaBackupEngine, configRepo)
+	megaBackupSvc := services.NewMegaBackupService(megaBackupRepo, megaBackupEngine, configRepo, mainOpts...)
 
 	// Lifecycle invariant: scheduler.Stop MUST run before database.Close
 	// (deferred above). Deferred functions execute in LIFO order, so as
@@ -172,13 +237,20 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("creating calibre scheduler: %w", err)
 	}
+	// Wire the eventbus into the scheduler so schedule create/update/
+	// delete + tick state changes publish on TopicSchedules. The
+	// scheduler does not accept ...Option in its constructor; the
+	// shared services.WithBus option still applies via the setter.
+	for _, opt := range mainOpts {
+		opt(scheduler)
+	}
 	defer func() {
 		if stopErr := scheduler.Stop(); stopErr != nil {
-			log.Printf("warning: stopping calibre scheduler: %v", stopErr)
+			logger.Warn("stopping calibre scheduler", slog.Any("err", stopErr))
 		}
 	}()
 
-	routerSvcs := api.RegisterRoutes(e, database, cfg, scheduler)
+	routerSvcs := api.RegisterRoutes(e, database, cfg, scheduler, bus, otelProviders)
 	sourceSched := routerSvcs.SourceScheduler
 
 	if err := scheduler.Start(ctx); err != nil {
@@ -186,11 +258,11 @@ func run() error {
 	}
 	if sourceSched != nil {
 		if err := sourceSched.Start(ctx); err != nil {
-			log.Printf("warning: starting source scheduler: %v", err)
+			logger.Warn("starting source scheduler", slog.Any("err", err))
 		} else {
 			defer func() {
 				if stopErr := sourceSched.Stop(); stopErr != nil {
-					log.Printf("warning: stopping source scheduler: %v", stopErr)
+					logger.Warn("stopping source scheduler", slog.Any("err", stopErr))
 				}
 			}()
 		}
@@ -204,53 +276,47 @@ func run() error {
 	// then database.Close.
 	if enrichJobs := routerSvcs.EnrichmentJobs; enrichJobs != nil {
 		if err := enrichJobs.Start(ctx); err != nil {
-			log.Printf("warning: starting enrichment job service: %v", err)
+			logger.Warn("starting enrichment job service", slog.Any("err", err))
 		} else {
 			defer func() {
 				stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				if stopErr := enrichJobs.Stop(stopCtx); stopErr != nil {
-					log.Printf("warning: stopping enrichment job service: %v", stopErr)
+					logger.Warn("stopping enrichment job service", slog.Any("err", stopErr))
 				}
 			}()
 		}
 	}
 
-	// Phase 6: dep registry lifecycle.
+	// Dep registry + reconciler lifecycle.
 	//
-	// Each enabled+auto Manager gets its EnsureRunning invoked in a
-	// goroutine with a 30-second deadline. Failure is non-fatal — the
-	// listener is already up, the failure surfaces via /api/system/status
-	// and /api/deps. This matches the plan's "Startup is non-blocking"
-	// rule: a slow Calibre or Ollama container must not delay the HTTP
-	// listener.
+	// The reconciler is the SOLE production caller of Manager.EnsureRunning:
+	// the boot-time goroutine fan-out that previously lived here was a
+	// fire-and-forget retry-less loop, and a transient image-pull blip or
+	// supervisor warmup race left the dep stuck in "not running" until the
+	// process restarted. The reconciler ticks every 30s, retries with
+	// exponential backoff, publishes phase transitions, and exposes a
+	// synchronous TriggerEnsure path for the operator-facing
+	// POST /api/deps/:id/ensure route.
 	//
-	// Stop is deferred AFTER the goroutines spawn so it always runs at
-	// shutdown, regardless of whether EnsureRunning completed. The
-	// registry's own stopBudget (30s, configured in router.go) bounds
-	// total wait so a misbehaving Manager cannot block process exit.
-	//
-	// TODO(phase-3.5): once the calibre + ollama deps.Manager
-	// implementations land, register them here (or in router.go) so
-	// EnsureRunning actually launches the supervisor-managed
-	// containers. Today the Registry is empty in production wiring and
-	// this loop is a no-op — the registration site is the only thing
-	// missing.
+	// Defer order matters (LIFO): the reconciler's Stop runs first so the
+	// supervising goroutine exits before the registry's Stop begins
+	// running each Manager.Stop. See
+	// .llm/skills/dependency-autohost.md "Lifecycle invariant" for the
+	// regression context and load-bearing test.
 	if depsReg := routerSvcs.DepsRegistry; depsReg != nil {
 		defer func() {
 			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if err := depsReg.Stop(stopCtx); err != nil {
-				log.Printf("supervisor: dep stop returned: %v", err)
+				logger.Warn("supervisor: dep stop returned", slog.Any("err", err))
 			}
 		}()
-		for _, m := range depsReg.AllEnabled() {
-			m := m
+		if rec := routerSvcs.Reconciler; rec != nil {
+			defer rec.Stop()
 			go func() {
-				ensureCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if err := m.EnsureRunning(ensureCtx); err != nil {
-					log.Printf("dep %q EnsureRunning: %v", m.DependencyID(), err)
+				if err := rec.Start(ctx); err != nil {
+					logger.Warn("deps reconciler exited", slog.Any("err", err))
 				}
 			}()
 		}
@@ -475,7 +541,10 @@ func applyPersistedDataDirOverride(ctx context.Context, cfg *config.Config) erro
 	if err := config.ApplyDataDirOverride(cfg, override); err != nil {
 		return fmt.Errorf("applying data_directory_override %q: %w", override, err)
 	}
-	log.Printf("data_directory_override applied: DataDir=%q DBPath=%q", cfg.DataDir, cfg.DBPath)
+	slog.New(slog.NewTextHandler(os.Stderr, nil)).Info("data_directory_override applied",
+		slog.String("data_dir", cfg.DataDir),
+		slog.String("db_path", cfg.DBPath),
+	)
 	return nil
 }
 
@@ -505,13 +574,41 @@ func readPersistedOverrideFromConn(ctx context.Context, conn *sql.DB) (string, e
 	return strings.TrimSpace(value), nil
 }
 
+// eventBusRingAdapter bridges the [eventbus.Bus]'s Ringer interface to the
+// observability ring buffer without dragging the ring import into the
+// eventbus package (which would create an import cycle).
+type eventBusRingAdapter struct {
+	ring *ringbuf.Ring
+}
+
+// RecordEvent forwards the bus's slim record into the per-process ring
+// buffer so /api/otel/events serves the latest realtime events alongside
+// spans / metrics / logs.
+func (a eventBusRingAdapter) RecordEvent(rec eventbus.EventRecord) {
+	if a.ring == nil {
+		return
+	}
+	a.ring.RecordEvent(rec)
+}
+
+// newCORSConfig builds the Echo CORS configuration shared by every API
+// route. AllowCredentials is enabled because the dashboard opens
+// `EventSource(url, { withCredentials: true })` and the dev split-origin
+// case (Vite on :5173 → API on :8080) sends cookies cross-origin. The
+// browser refuses credentialed requests against `Access-Control-Allow-
+// Origin: *`, so the existing AllowOriginFunc — which echoes the caller
+// origin verbatim only after isAllowedLocalDevOrigin passes — must
+// continue to drive the response. We deliberately do NOT set
+// AllowOrigins:["*"] here; AllowOriginFunc never returns "*", so the
+// AllowCredentials + specific-origin pairing is well-formed.
 func newCORSConfig() middleware.CORSConfig {
 	return middleware.CORSConfig{
 		AllowOriginFunc: func(origin string) (bool, error) {
 			// Allow localhost and 127.0.0.1 origins over HTTP or HTTPS (any port).
 			return isAllowedLocalDevOrigin(origin), nil
 		},
-		AllowMethods: []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodOptions},
+		AllowCredentials: true,
+		AllowMethods:     []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodOptions},
 		AllowHeaders: []string{
 			echo.HeaderContentType,
 			echo.HeaderAccept,

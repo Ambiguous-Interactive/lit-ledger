@@ -117,17 +117,19 @@ describe("BookCover", () => {
 // a different timestamp source) is a deliberate decision visible in the
 // diff to this file.
 describe("BookCover cache-bust (Fix 2)", () => {
-  it("appends ?v=<encoded updatedAt> to the cover src", () => {
+  it("appends ?v=<encoded updatedAt>.<gen> to the cover src", () => {
     const updatedAt = "2024-06-01T12:34:56Z";
     const { container } = render(
       <BookCover book={makeBook({ hasCover: true, updatedAt })} />,
     );
     const img = container.querySelector("img");
     const bust = assertCoverSrc(img?.getAttribute("src") ?? null, 7);
-    expect(bust).toBe(updatedAt);
+    // Generation defaults to 0 when omitted; the bust value composes
+    // both signals so a future no-op apply still varies the URL.
+    expect(bust).toBe(`${updatedAt}.0`);
   });
 
-  it("falls back to book.id when updatedAt is missing/empty", () => {
+  it("falls back to book.id when updatedAt is missing/empty and gen is 0", () => {
     // Force updatedAt to "" to exercise the fallback. The book.id is
     // a stable bust value — it changes only when the row identity
     // changes, which is functionally equivalent to "no cache hit".
@@ -177,12 +179,50 @@ describe("BookCover cache-bust (Fix 2)", () => {
     // ISO 8601 includes `:` (e.g. `12:34:56`) and may include `+` in
     // timezone offsets — both are reserved sub-delim characters in
     // RFC 3986 query strings. encodeURIComponent transforms them so
-    // a downstream proxy can't misparse the URL.
+    // a downstream proxy can't misparse the URL. The generation
+    // suffix `.0` rides along inside the encoded value.
     const updatedAt = "2024-06-01T12:34:56+00:00";
     expect(coverBustValue(makeBook({ updatedAt }))).toBe(
-      "2024-06-01T12%3A34%3A56%2B00%3A00",
+      "2024-06-01T12%3A34%3A56%2B00%3A00.0",
     );
     const url = coverUrlFor(makeBook({ updatedAt, hasCover: true }));
-    expect(url).toBe("/api/books/7/cover?v=2024-06-01T12%3A34%3A56%2B00%3A00");
+    expect(url).toBe(
+      "/api/books/7/cover?v=2024-06-01T12%3A34%3A56%2B00%3A00.0",
+    );
+  });
+
+  // Migration 026 contract: the additive `coverGeneration` counter is
+  // the no-op-apply cache-bust signal. Two renders with the SAME
+  // updatedAt but different generations MUST produce different URLs.
+  it("no-op apply still rotates URL via coverGeneration bump", () => {
+    const updatedAt = "2024-06-01T12:34:56Z";
+    const { container, rerender } = render(
+      <BookCover
+        book={makeBook({ hasCover: true, updatedAt, coverGeneration: 1 })}
+      />,
+    );
+    const before = container.querySelector("img")?.getAttribute("src");
+    rerender(
+      <BookCover
+        book={makeBook({ hasCover: true, updatedAt, coverGeneration: 2 })}
+      />,
+    );
+    const after = container.querySelector("img")?.getAttribute("src");
+    expect(after).not.toBe(before);
+    // Same id, same updatedAt — only the bust suffix moved.
+    expect(before).toMatch(/\.1$/);
+    expect(after).toMatch(/\.2$/);
+  });
+
+  // Backward-compat with pre-migration-026 wire responses: when the
+  // server omits coverGeneration, the helper MUST fall back to `.0`.
+  it("missing coverGeneration falls back to .0 in the bust value", () => {
+    const updatedAt = "2024-06-01T12:34:56Z";
+    const bust = coverBustValue(
+      makeBook({ updatedAt, coverGeneration: undefined }),
+    );
+    // The encoded form ends with `.0` (the literal dot is unreserved
+    // and survives encodeURIComponent without transformation).
+    expect(bust.endsWith(".0")).toBe(true);
   });
 });

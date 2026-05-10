@@ -194,7 +194,7 @@ describe("AppBody onboard gate", () => {
     queryClient.setQueryData(["config", "library_seeded"], {
       data: { key: "library_seeded", value: "true" },
     });
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ["config", "library_seeded"],
     });
 

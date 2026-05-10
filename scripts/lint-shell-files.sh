@@ -23,24 +23,37 @@ validate_shellcheck_disable_pairs() {
     local function_line=""
     local function_pattern=""
     local preceding_line=""
-
-    # Test scripts frequently embed shell fixtures in heredocs; enforce this
-    # contract on runtime scripts/hooks where trap cleanup semantics matter.
-    if [[ "$file" == *.test.sh ]]; then
-        return 0
-    fi
+    local disable_codes=""
+    local disable_csv=""
+    local has_sc2317=false
+    local has_sc2329=false
 
     while IFS=: read -r line_num directive; do
         [[ -z "$line_num" ]] && continue
 
-        if [[ "$directive" == *SC2317* || "$directive" == *SC2329* ]]; then
-            if [[ "$directive" != *SC2317* || "$directive" != *SC2329* ]]; then
-                echo "lint-shell-files: $file:$line_num shellcheck disables for trap-invoked functions must pair SC2317 and SC2329" >&2
+        disable_codes="${directive#*disable=}"
+        disable_codes="${disable_codes%%#*}"
+        disable_codes="${disable_codes//[[:space:]]/}"
+        disable_csv=",${disable_codes},"
+        has_sc2317=false
+        has_sc2329=false
+        [[ "$disable_csv" == *,SC2317,* ]] && has_sc2317=true
+        [[ "$disable_csv" == *,SC2329,* ]] && has_sc2329=true
+
+        if [[ "$has_sc2317" == true || "$has_sc2329" == true ]]; then
+            if [[ "$has_sc2317" != "$has_sc2329" ]]; then
+                echo "lint-shell-files: $file:$line_num shellcheck disables for indirect-invocation suppressions must pair SC2317 and SC2329" >&2
                 echo "lint-shell-files: use '# shellcheck disable=SC2317,SC2329'" >&2
                 return 1
             fi
         fi
     done < <(grep -nE '^[[:space:]]*#[[:space:]]*shellcheck[[:space:]]+disable=' "$file" || true)
+
+    # Test scripts frequently embed shell fixtures in heredocs. Keep
+    # directive pairing enforced, but skip trap-target adjacency checks.
+    if [[ "$file" == *.test.sh ]]; then
+        return 0
+    fi
 
     # Trap-invoked functions need a paired disable directly above the
     # function definition because shellcheck can report either SC2317 or

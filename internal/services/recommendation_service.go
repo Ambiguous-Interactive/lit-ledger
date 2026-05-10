@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -36,7 +36,11 @@ type RecommendationService struct {
 	llm       *recommendations.LLMProvider
 	embedMu   sync.Mutex
 	embedding bool
+	logger    *slog.Logger
 }
+
+// setLogger implements loggerSetter so [WithLogger] can wire a logger.
+func (s *RecommendationService) setLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewRecommendationService constructs the service. The engine argument is
 // the shared *recommendations.Engine owned by the router; the built-in
@@ -54,6 +58,7 @@ func NewRecommendationService(
 	authorRepo *db.AuthorRepository,
 	tagRepo *db.TagRepository,
 	llmClient *llm.Client,
+	opts ...Option,
 ) *RecommendationService {
 	llmProvider := recommendations.NewLLMProvider(embRepo, bookRepo, authorRepo, tagRepo, llmClient)
 	if _, already := engine.GetProvider(recommendations.LLMProviderID); !already {
@@ -64,11 +69,14 @@ func NewRecommendationService(
 			panic(fmt.Errorf("registering builtin llm provider: %w", err))
 		}
 	}
-	return &RecommendationService{
+	svc := &RecommendationService{
 		recRepo: recRepo,
 		engine:  engine,
 		llm:     llmProvider,
+		logger:  discardLogger(),
 	}
+	applyOptions(svc, opts)
+	return svc
 }
 
 // RegisterProvider adds a custom provider to the shared engine. Mostly
@@ -148,7 +156,10 @@ func (s *RecommendationService) EmbedAllBooks(ctx context.Context) (int, error) 
 				continue
 			}
 			if err := s.llm.EmbedBook(ctx, book.ID); err != nil {
-				log.Printf("warning: failed to embed book %d: %v", book.ID, err)
+				s.logger.Warn("recommendation: failed to embed book",
+					slog.Int64("book_id", book.ID),
+					slog.Any("err", err),
+				)
 				continue
 			}
 			embedded++

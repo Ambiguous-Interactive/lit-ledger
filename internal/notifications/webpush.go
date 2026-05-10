@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"sync"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -24,6 +25,7 @@ type WebPushService struct {
 	subRepo    *db.PushSubscriptionRepository
 	configRepo *db.ConfigRepository
 	vapidMu    sync.Mutex
+	logger     *slog.Logger
 }
 
 // NewWebPushService creates a new WebPushService.
@@ -31,6 +33,15 @@ func NewWebPushService(subRepo *db.PushSubscriptionRepository, configRepo *db.Co
 	return &WebPushService{
 		subRepo:    subRepo,
 		configRepo: configRepo,
+		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+// SetLogger overrides the default no-op logger. Pass nil to leave the
+// existing logger in place.
+func (s *WebPushService) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		s.logger = logger
 	}
 }
 
@@ -156,7 +167,10 @@ func (s *WebPushService) SendNotification(ctx context.Context, payload *PushPayl
 
 		// If endpoint returns 404 or 410 (Gone), the subscription is stale.
 		if resp.StatusCode == 404 || resp.StatusCode == 410 {
-			log.Printf("removing stale push subscription: %q (status %d)", sub.Endpoint, resp.StatusCode)
+			s.logger.Info("removing stale push subscription",
+				slog.String("endpoint", sub.Endpoint),
+				slog.Int("status", resp.StatusCode),
+			)
 			_ = s.subRepo.DeleteByEndpoint(ctx, sub.Endpoint)
 		}
 		if err := resp.Body.Close(); err != nil {

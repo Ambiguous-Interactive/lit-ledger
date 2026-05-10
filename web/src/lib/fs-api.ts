@@ -158,7 +158,7 @@ export function useFSMkdir(): UseMutationResult<FSEntry, Error, MkdirRequest> {
   return useMutation({
     mutationFn: ({ path, name }: MkdirRequest) => mkdirPath(path, name),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({
+      void qc.invalidateQueries({
         predicate: (q) => {
           const key = q.queryKey;
           if (!Array.isArray(key)) return false;

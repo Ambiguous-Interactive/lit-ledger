@@ -95,6 +95,10 @@ sidecar was built to contain:
    token-based authn — process boundaries are the trust boundary). This
    is the ONLY cross-container access path; a gid mismatch surfaces as
    `dial unix /run/lit-ledger/supervisor.sock: no such file or directory`.
+   Parent-dir chmod policy is strict by default. A dev-only relaxed mode
+   (`SUPERVISOR_SOCKET_DIR_CHMOD_POLICY=relaxed`) may continue on parent-dir
+   chmod permission errors for bind-mounted paths, but socket-file chmod
+   failures remain fatal.
    Enforced by
    [`scripts/lint-runtime-gid-shared.sh`](../../scripts/lint-runtime-gid-shared.sh)
    (matching defaults + `addgroup -g` consumption + compose
@@ -185,13 +189,20 @@ gate exists to make widening a deliberate, audited act:
 | Mistake                                                                                                   | Consequence                                                                                                                                                                                        |
 | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Removing or moving the `DisallowUnknownFields()` call in `handleRPC`                                      | Contract test fails (AST scan); if you bypass the test by renaming the call, smuggled fields silently ride request bodies and become exploitable on the next server-side read                      |
-| Adding a `Request` field "for future use" without an allowlist entry                                      | Contract test fails: "Request field <name> is not in the canonical {Action, DepID} set"; merge blocked until CHANGELOG + allowlist + security review are added                                     |
+| Adding a `Request` field "for future use" without an allowlist entry                                      | Contract test fails: "Request field (name) is not in the canonical {Action, DepID} set"; merge blocked until CHANGELOG + allowlist + security review are added                                     |
 | Adding an `Action` constant without appending to `AllActions`                                             | `AllActions ↔ constant` cross-check in the contract test fails; runtime would still accept the new action but Validate would reject it                                                             |
 | Echoing the raw `json.Decode` error in the response body                                                  | Reflected-disclosure of request body fragments; security regression. Always log raw, return `"request body could not be parsed"`                                                                   |
 | Mounting the docker socket on the `lit-ledger` service in `docker-compose.yml`                            | `lint-no-docker-socket-in-main.sh` fails on pre-push; the entire reason for the supervisor sidecar collapses                                                                                       |
 | `USER root` in `docker/Dockerfile.supervisor` runtime stage                                               | Expands blast radius of any docker-daemon CVE; the supervisor MUST run as a non-root user with the docker gid added                                                                                |
 | Letting a DepID through that contains `/`, `..`, or shell metacharacters                                  | `proto.Validate`'s regex catches it, but bypass attempts (e.g., by hand-crafting a Request without `Validate`) would reach the driver. Never bypass `Validate` — every server entry point calls it |
 | Shrinking the `MaxBytesReader` cap is fine; raising it requires the same five-step gate as adding a field | Memory-exhaustion attack surface widens; CHANGELOG + security review                                                                                                                               |
+
+- Calling `Status` without ever having called `Ensure`. `Status` only
+  inspects existing containers; the supervisor will not create them on
+  demand. The reconciler in
+  [`internal/deps/reconciler.go`](../../internal/deps/reconciler.go) is
+  the canonical caller; UI-triggered `POST /api/deps/:id/ensure` is the
+  operator path.
 
 ---
 

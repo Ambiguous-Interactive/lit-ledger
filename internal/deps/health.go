@@ -46,6 +46,13 @@ type healthCache struct {
 	// deterministically. Production callers leave it nil and the cache
 	// uses time.Now.
 	now func() time.Time
+	// onChange is invoked from getOrFetch ONLY when a fresh fetch result
+	// differs from the previously-cached snapshot. The hook receives the
+	// dep id, the previous-cached entry presence flag, the previous
+	// Health value (zero when no prior entry), and the new Health value.
+	// The hook MUST NOT block; callers wire it to a non-blocking
+	// publisher.
+	onChange func(depID string, hadPrev bool, prev, next Health)
 }
 
 type healthEntry struct {
@@ -138,11 +145,37 @@ func (c *healthCache) getOrFetch(ctx context.Context, depID string, fetch func(c
 		got.CheckedAt = stamp
 
 		c.mu.Lock()
+		prevEntry, hadPrev := c.entries[depID]
 		c.entries[depID] = healthEntry{value: got, at: stamp}
+		hook := c.onChange
 		c.mu.Unlock()
+
+		if hook != nil && healthChanged(hadPrev, prevEntry.value, got) {
+			hook(depID, hadPrev, prevEntry.value, got)
+		}
 		return got, nil
 	})
 	return v.(Health)
+}
+
+// healthChanged reports whether a new Health snapshot differs in a way
+// the change-hook should publish. We compare on Healthy + Reason +
+// Effective so a CheckedAt-only refresh does not trigger a publish (the
+// cache refresh runs every TTL even when nothing changed).
+func healthChanged(hadPrev bool, prev, next Health) bool {
+	if !hadPrev {
+		return true
+	}
+	if prev.Healthy != next.Healthy {
+		return true
+	}
+	if prev.Reason != next.Reason {
+		return true
+	}
+	if prev.Effective != next.Effective {
+		return true
+	}
+	return false
 }
 
 // invalidate drops a single key, forcing the next getOrFetch to call
@@ -227,4 +260,23 @@ func (c *HealthCache) InvalidateAll() {
 		return
 	}
 	c.inner.invalidateAll()
+}
+
+// SetOnChange installs a hook invoked when a fresh HealthCheck result
+// differs from the previously-cached snapshot for the same dep id. The
+// hook is called from inside the cache's singleflight callback; it MUST
+// NOT block. Pass nil to clear the hook.
+//
+// The hook is the seam Phase 2 wires to the eventbus: a state flip
+// publishes a [eventbus.TopicDeps] frame, and the activity service
+// observes the change without polling. The hook fires only on real
+// changes (Healthy / Reason / Effective) — a TTL-driven re-fetch that
+// returns the same shape is silently absorbed.
+func (c *HealthCache) SetOnChange(hook func(depID string, hadPrev bool, prev, next Health)) {
+	if c == nil || c.inner == nil {
+		return
+	}
+	c.inner.mu.Lock()
+	c.inner.onChange = hook
+	c.inner.mu.Unlock()
 }

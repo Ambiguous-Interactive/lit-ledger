@@ -904,6 +904,7 @@ func TestSeededRandomBrowseStatConsistency(t *testing.T) {
 		}
 	}
 	svc := newTestService(t, root)
+	//#nosec G404 -- deterministic test fixture seed for reproducible Browse iteration order
 	rng := rand.New(rand.NewSource(42))
 
 	resp, err := svc.Browse(context.Background(), root, false)

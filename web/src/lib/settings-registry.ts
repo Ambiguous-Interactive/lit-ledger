@@ -35,7 +35,7 @@
 //      (validateRegistration in internal/settings/validate.go).
 
 export type Sensitivity = "public" | "redactInList" | "secret";
-export type Kind = "string" | "bool" | "int" | "url" | "path" | "enum" | "json" | "dependency";
+export type Kind = "string" | "bool" | "int" | "url" | "path" | "enum" | "json" | "dependency" | "ratio";
 export type WizardStep = "" | "welcome" | "data_directory" | "calibre" | "import" | "external_apis" | "llm" | "theme" | "complete";
 
 export interface EnumOption {
@@ -213,6 +213,34 @@ export const REGISTRY: ReadonlyArray<Setting> = Object.freeze([
     sensitivity: "public",
   }),
   Object.freeze({
+    key: "enrichment.bulk.confidence_floor",
+    kind: "ratio",
+    group: "Enrichment",
+    label: "Bulk enrichment confidence floor",
+    description: "Books whose best matching candidate scores below this floor are skipped during bulk enrichment (audited as low-confidence). 0.0 disables the check.",
+    default: "0.85",
+    required: false,
+    wizardStep: "",
+    options: Object.freeze([]),
+    surfaced: true,
+    resetable: true,
+    sensitivity: "public",
+  }),
+  Object.freeze({
+    key: "enrichment.bulk.merge_strategy",
+    kind: "enum",
+    group: "Enrichment",
+    label: "Bulk enrichment merge strategy",
+    description: "How the bulk apply path writes enrichment values to existing book rows. `blank-wins` only fills empty fields; `confident-overwrite` replaces curated values when the contributor's confidence is at or above the floor.",
+    default: "blank-wins",
+    required: false,
+    wizardStep: "",
+    options: Object.freeze([{"value":"blank-wins","label":"Fill empty fields only (safe)"},{"value":"confident-overwrite","label":"Overwrite curated values when score \u003e= floor"}]),
+    surfaced: true,
+    resetable: true,
+    sensitivity: "public",
+  }),
+  Object.freeze({
     key: "google_books_api_key",
     kind: "string",
     group: "External APIs",
@@ -336,6 +364,13 @@ export const REGISTRY_BY_GROUP: ReadonlyArray<{
       REGISTRY_BY_KEY["dep.calibre.binary_path"],
       REGISTRY_BY_KEY["dep.calibre.enabled"],
       REGISTRY_BY_KEY["dep.calibre.mode"],
+    ]),
+  }),
+  Object.freeze({
+    group: "Enrichment",
+    settings: Object.freeze([
+      REGISTRY_BY_KEY["enrichment.bulk.confidence_floor"],
+      REGISTRY_BY_KEY["enrichment.bulk.merge_strategy"],
     ]),
   }),
   Object.freeze({

@@ -169,10 +169,10 @@ func TestServer_DispatchesEachAction(t *testing.T) {
 	driver := &fakeDriver{
 		ensureRunning:  true,
 		ensureVersion:  "v1",
-		ensureEndpoint: "http://lit-ledger-calibre:8080",
+		ensureEndpoint: "https://lit-ledger-calibre:8181",
 		statusRunning:  true,
 		statusVersion:  "v1",
-		statusEndpoint: "http://lit-ledger-calibre:8080",
+		statusEndpoint: "https://lit-ledger-calibre:8181",
 	}
 	socket, teardown := startTestServer(t, driver, []string{"calibre", "ollama"})
 	defer teardown()

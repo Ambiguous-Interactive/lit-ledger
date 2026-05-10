@@ -2,22 +2,35 @@ package services
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/sources"
 )
 
 // BookService provides business logic for book operations.
 type BookService struct {
 	repo *db.BookRepository
+	// bus is optional; when non-nil, mutating methods publish a generic
+	// event on [eventbus.TopicBooks] so the universal /api/events SSE
+	// endpoint and the realtime invalidation hooks pick the change up.
+	bus *eventbus.Bus
 }
 
 // NewBookService returns a BookService backed by the given repository.
-func NewBookService(repo *db.BookRepository) *BookService {
-	return &BookService{repo: repo}
+// Optional functional options (currently [WithBus]) wire the in-process
+// event bus so create/update/delete emit realtime events.
+func NewBookService(repo *db.BookRepository, opts ...Option) *BookService {
+	svc := &BookService{repo: repo}
+	applyOptions(svc, opts)
+	return svc
 }
+
+// setBus implements busSetter so [WithBus] can attach an event bus.
+func (s *BookService) setBus(bus *eventbus.Bus) { s.bus = bus }
 
 // Create validates the book and inserts it, returning the new ID.
 func (s *BookService) Create(ctx context.Context, book *models.Book) (int64, error) {
@@ -27,7 +40,12 @@ func (s *BookService) Create(ctx context.Context, book *models.Book) (int64, err
 	if err := validateBookSource(book); err != nil {
 		return 0, err
 	}
-	return s.repo.Create(ctx, book)
+	id, err := s.repo.Create(ctx, book)
+	if err != nil {
+		return 0, err
+	}
+	s.publishBookEvent(ctx, eventbus.ActionCreated, id)
+	return id, nil
 }
 
 // GetByID retrieves a single book by ID.
@@ -61,7 +79,11 @@ func (s *BookService) Update(ctx context.Context, book *models.Book) error {
 	if err := validateBookSource(book); err != nil {
 		return err
 	}
-	return s.repo.Update(ctx, book)
+	if err := s.repo.Update(ctx, book); err != nil {
+		return err
+	}
+	s.publishBookEvent(ctx, eventbus.ActionUpdated, book.ID)
+	return nil
 }
 
 // validateBookSource enforces that any non-empty Source on the incoming book
@@ -83,7 +105,11 @@ func validateBookSource(book *models.Book) error {
 
 // Delete removes a book by ID.
 func (s *BookService) Delete(ctx context.Context, id int64) error {
-	return s.repo.Delete(ctx, id)
+	if err := s.repo.Delete(ctx, id); err != nil {
+		return err
+	}
+	s.publishBookEvent(ctx, eventbus.ActionDeleted, id)
+	return nil
 }
 
 // Search performs full-text search for books matching the given query.
@@ -101,7 +127,11 @@ func (s *BookService) GetBookAuthors(ctx context.Context, bookID int64) ([]model
 
 // SetBookAuthors replaces all author links for a book.
 func (s *BookService) SetBookAuthors(ctx context.Context, bookID int64, authorIDs []int64) error {
-	return s.repo.SetBookAuthors(ctx, bookID, authorIDs)
+	if err := s.repo.SetBookAuthors(ctx, bookID, authorIDs); err != nil {
+		return err
+	}
+	s.publishBookEvent(ctx, eventbus.ActionUpdated, bookID)
+	return nil
 }
 
 // GetBookCategories returns all category IDs linked to a book.
@@ -111,7 +141,11 @@ func (s *BookService) GetBookCategories(ctx context.Context, bookID int64) ([]in
 
 // SetBookCategories replaces all category links for a book.
 func (s *BookService) SetBookCategories(ctx context.Context, bookID int64, categoryIDs []int64) error {
-	return s.repo.SetBookCategories(ctx, bookID, categoryIDs)
+	if err := s.repo.SetBookCategories(ctx, bookID, categoryIDs); err != nil {
+		return err
+	}
+	s.publishBookEvent(ctx, eventbus.ActionUpdated, bookID)
+	return nil
 }
 
 // GetBookTags returns all tag IDs linked to a book.
@@ -121,12 +155,20 @@ func (s *BookService) GetBookTags(ctx context.Context, bookID int64) ([]int64, e
 
 // SetBookTags replaces all tag links for a book.
 func (s *BookService) SetBookTags(ctx context.Context, bookID int64, tagIDs []int64) error {
-	return s.repo.SetBookTags(ctx, bookID, tagIDs)
+	if err := s.repo.SetBookTags(ctx, bookID, tagIDs); err != nil {
+		return err
+	}
+	s.publishBookEvent(ctx, eventbus.ActionUpdated, bookID)
+	return nil
 }
 
 // SetBookRelationships atomically replaces all relationships for a book.
 func (s *BookService) SetBookRelationships(ctx context.Context, bookID int64, authorIDs, categoryIDs, tagIDs []int64) error {
-	return s.repo.SetBookRelationships(ctx, bookID, authorIDs, categoryIDs, tagIDs)
+	if err := s.repo.SetBookRelationships(ctx, bookID, authorIDs, categoryIDs, tagIDs); err != nil {
+		return err
+	}
+	s.publishBookEvent(ctx, eventbus.ActionUpdated, bookID)
+	return nil
 }
 
 // CountBySource returns the number of books per registered source.
@@ -159,5 +201,60 @@ func (s *BookService) ReattributeManualSource(ctx context.Context, target string
 	if fromMs > toMs {
 		return 0, &ValidationError{Field: "range", Message: "fromDate must be <= toDate"}
 	}
-	return s.repo.ReattributeManualSource(ctx, target, fromMs, toMs)
+	rows, err := s.repo.ReattributeManualSource(ctx, target, fromMs, toMs)
+	if err != nil {
+		return 0, err
+	}
+	if rows > 0 {
+		// Bulk reattribution is a list-level mutation; emit a list-only
+		// invalidate without a specific resource id so consumers refresh
+		// the books index. Detail caches stay valid (per-row content
+		// outside the source field is unchanged).
+		s.publishBookListEvent(ctx, eventbus.ActionUpdated)
+	}
+	return rows, nil
+}
+
+// publishBookEvent emits a per-resource book event with both list and
+// detail TanStack Query cache keys for invalidation. The bus pointer is
+// nil-checked so tests that construct the service without [WithBus]
+// continue to work.
+func (s *BookService) publishBookEvent(ctx context.Context, action string, id int64) {
+	if s.bus == nil {
+		return
+	}
+	idStr := strconv.FormatInt(id, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicBooks,
+		action,
+		eventbus.WithResource("book", idStr),
+		eventbus.WithInvalidate(
+			[]string{"books"},
+			[]string{"books", idStr},
+			// Dashboard reads from ["readingStatus","counts"]; partial-key
+			// matching against ["readingStatus"] invalidates that branch
+			// whenever a book is created / updated / deleted, so the
+			// reading-status dashboard card stays fresh without polling.
+			[]string{"readingStatus"},
+		),
+	)
+	s.bus.Publish(ctx, evt)
+}
+
+// publishBookListEvent emits a list-only book event (no resource and no
+// detail key) used by bulk operations such as
+// [BookService.ReattributeManualSource].
+func (s *BookService) publishBookListEvent(ctx context.Context, action string) {
+	if s.bus == nil {
+		return
+	}
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicBooks,
+		action,
+		eventbus.WithInvalidate(
+			[]string{"books"},
+			[]string{"readingStatus"},
+		),
+	)
+	s.bus.Publish(ctx, evt)
 }

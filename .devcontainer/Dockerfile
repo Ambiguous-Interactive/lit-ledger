@@ -24,11 +24,14 @@
 # clean the apt lists cache so every subsequent `apt-get update` starts from
 # a known-good state.
 #
-# Node.js (which includes Yarn/npm) is installed by a devcontainer feature
-# (ghcr.io/devcontainers/features/node:1) so removing the Yarn apt source
+# Node.js (which includes Yarn/npm) is installed by the devcontainer Node feature
+# declared in devcontainer.json, so removing the Yarn apt source
 # has no functional impact.
 # =============================================================================
 
+# Keep the Go version segment in major.minor form (for example 1.26):
+# mcr devcontainer Go tags like 2-1.26-bookworm exist, while patch variants
+# like 2-1.26.2-bookworm may not.
 FROM mcr.microsoft.com/devcontainers/go:2-1.26-bookworm
 
 # Remove the broken Yarn apt repository that ships inside the base image via

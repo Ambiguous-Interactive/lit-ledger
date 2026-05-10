@@ -157,6 +157,7 @@ func TestHasherHashReaderBufferBoundary(t *testing.T) {
 		n := n
 		t.Run(fmt.Sprintf("size=%d", n), func(t *testing.T) {
 			t.Parallel()
+			//#nosec G115 -- test fixture: n is bounded by the sizes table; truncation to byte is intentional payload-fill
 			payload := bytes.Repeat([]byte{byte(n)}, n)
 			got, err := h.HashReader(context.Background(), bytes.NewReader(payload))
 			if err != nil {
@@ -284,6 +285,7 @@ func TestHasherConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
+			//#nosec G115 -- test fixture: idx is the worker index (0..workers-1); truncation to byte is intentional payload-fill
 			payload := bytes.Repeat([]byte{byte(idx)}, 1024*(idx+1))
 			want := sha256.Sum256(payload)
 			wantHex := hex.EncodeToString(want[:])

@@ -30,13 +30,22 @@ scripts/list-backend-packages\.sh|ci workflow must use shared backend package li
 go-version-file:[[:space:]]*go\.mod|ci workflow must source Go version from go.mod via setup-go
 go install github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2\.11\.4|ci workflow must install golangci-lint via pinned go install
 golangci-lint run --timeout=5m|ci workflow must run golangci-lint in backend lint job
+GOLANGCI_LINT_CACHE=.*\.cache/golangci-lint|ci workflow backend lint must pin golangci-lint cache path for deterministic runner behavior
 go install honnef\.co/go/tools/cmd/staticcheck@v0\.7\.0|ci workflow must install staticcheck v0.7.0 for Go 1.26 support
+XDG_CACHE_HOME=.*\.cache/staticcheck|ci workflow backend lint must pin staticcheck cache path for deterministic runner behavior
+staticcheck_rc=\$\{PIPESTATUS\[0\]\}|ci workflow staticcheck step must capture staticcheck pipeline exit status
+tee_rc=\$\{PIPESTATUS\[1\]\}|ci workflow staticcheck step must capture diagnostics tee pipeline exit status
 ^[[:space:]]*name:[[:space:]]+Test Backend \(\$\{\{ matrix\.os \}\}\)[[:space:]]*$|backend test job name must include matrix os interpolation
 ^[[:space:]]*name:[[:space:]]+Test Frontend \(\$\{\{ matrix\.os \}\}\)[[:space:]]*$|frontend test job name must include matrix os interpolation
 Backend matrix diagnostics: matrix\.os=\$\{\{ matrix\.os \}\}|backend matrix tests must emit matrix diagnostics
+lint-workflows\.result=\$\{\{ needs\.lint-workflows\.result \}\}|backend matrix diagnostics must include lint-workflows result
+changelog-gate\.result=\$\{\{ needs\.changelog-gate\.result \}\}|backend matrix diagnostics must include changelog-gate result
 Frontend matrix diagnostics: matrix\.os=\$\{\{ matrix\.os \}\}|frontend matrix tests must emit matrix diagnostics
 needs\.lint-backend\.result|backend tests must gate on lint-backend result diagnostics
 needs\.lint-frontend\.result|frontend tests must gate on lint-frontend result diagnostics
+lint-backend was skipped; inspect lint-workflows/changelog-gate|backend matrix gate must explain skipped-lint upstream dependency failures
+^[[:space:]]*echo "-[[:space:]]lint-workflows\.result=\$\{\{ needs\.lint-workflows\.result \}\}"[[:space:]]*$|backend gate summary must include lint-workflows result
+^[[:space:]]*echo "-[[:space:]]changelog-gate\.result=\$\{\{ needs\.changelog-gate\.result \}\}"[[:space:]]*$|backend gate summary must include changelog-gate result
 always\(\) && \(github\.event_name != 'pull_request'|matrix test jobs must use always() guard for consistent expansion diagnostics
 web/peer-deps-report\.json|frontend lint artifact upload must include peer dependency diagnostics
 web/eslint-stack-report\.json|frontend lint artifact upload must include eslint stack diagnostics
@@ -60,6 +69,95 @@ assert_absent_pattern_in_file 'curl.*(&&|;).*(bash|sh)' \
     "workflow must not chain curl downloads into shell execution" "$CI_WORKFLOW"
 assert_absent_pattern_in_file '^[[:space:]]*PATH:[[:space:]]*\$\{\{[[:space:]]*env\.PATH[[:space:]]*\}\}:' \
     "workflow must not prepend undefined env.PATH when setting PATH" "$CI_WORKFLOW"
+
+# The staticcheck step uses PIPESTATUS and must run under bash. A global
+# grep for `shell: bash` is insufficient because many unrelated steps
+# legitimately use bash; this scanner binds the requirement to the specific
+# `Run staticcheck` step.
+if [[ -f "$CI_WORKFLOW" ]]; then
+    staticcheck_shell_bash_missing="$(awk '
+        BEGIN { in_step=0; seen_shell=0 }
+        { sub(/\r$/, "", $0) }
+        /^[[:space:]]*-[[:space:]]*name:[[:space:]]+Run staticcheck[[:space:]]*$/ {
+            in_step=1
+            next
+        }
+        in_step == 1 && /^[[:space:]]*-[[:space:]]*name:/ {
+            in_step=0
+        }
+        in_step == 1 && /^[[:space:]]*shell:[[:space:]]*bash[[:space:]]*$/ {
+            seen_shell=1
+        }
+        END {
+            if (seen_shell == 0) {
+                print "MISSING:staticcheck-shell-bash"
+            }
+        }
+    ' "$CI_WORKFLOW")"
+    if [[ "$staticcheck_shell_bash_missing" == "MISSING:staticcheck-shell-bash" ]]; then
+        contract_record_failure \
+            "Run staticcheck step must pin shell: bash (PIPESTATUS is bash-specific)" \
+            "$CI_WORKFLOW" \
+            "staticcheck-step-shell" \
+            "name: Run staticcheck"
+    fi
+fi
+
+# Both matrix gate steps (`Verify lint prerequisite`) use bash-specific
+# syntax (`[[ ... ]]` and grouped redirection). Pin shell: bash for each
+# instance so failure-path diagnostics stay portable on windows-latest.
+if [[ -f "$CI_WORKFLOW" ]]; then
+    lint_gate_shell_status="$(awk '
+        BEGIN { in_step=0; seen_shell=0; saw_step=0; missing_shell=0 }
+        { sub(/\r$/, "", $0) }
+        /^[[:space:]]*-[[:space:]]*name:[[:space:]]+Verify lint prerequisite[[:space:]]*$/ {
+            if (in_step == 1 && seen_shell == 0) {
+                missing_shell=1
+            }
+            in_step=1
+            seen_shell=0
+            saw_step=1
+            next
+        }
+        in_step == 1 && /^[[:space:]]*-[[:space:]]*name:/ {
+            if (seen_shell == 0) {
+                missing_shell=1
+            }
+            in_step=0
+            next
+        }
+        in_step == 1 && /^[[:space:]]*shell:[[:space:]]*bash[[:space:]]*$/ {
+            seen_shell=1
+        }
+        END {
+            if (in_step == 1 && seen_shell == 0) {
+                missing_shell=1
+            }
+            if (saw_step == 0) {
+                print "MISSING:verify-lint-step"
+            } else if (missing_shell == 1) {
+                print "MISSING:verify-lint-shell-bash"
+            }
+        }
+    ' "$CI_WORKFLOW")"
+
+    case "$lint_gate_shell_status" in
+        MISSING:verify-lint-step)
+            contract_record_failure \
+                "CI workflow must define Verify lint prerequisite guard steps" \
+                "$CI_WORKFLOW" \
+                "verify-lint-step" \
+                "name: Verify lint prerequisite"
+            ;;
+        MISSING:verify-lint-shell-bash)
+            contract_record_failure \
+                "Verify lint prerequisite steps must pin shell: bash for cross-platform guard reliability" \
+                "$CI_WORKFLOW" \
+                "verify-lint-step-shell" \
+                "shell: bash"
+            ;;
+    esac
+fi
 
 # Awk-based cross-line check for continuation-line curl-to-shell installs; this
 # one cannot be expressed as a single grep pattern, so it runs as an inline

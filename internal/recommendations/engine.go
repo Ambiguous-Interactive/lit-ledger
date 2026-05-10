@@ -3,7 +3,8 @@ package recommendations
 import (
 	"context"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -58,9 +59,23 @@ type Engine struct {
 	cacheRepo  *db.RecommendationCacheRepository
 	bookRepo   *db.BookRepository
 	authorRepo *db.AuthorRepository
+	logger     *slog.Logger
 
 	mu        sync.RWMutex
 	providers map[string]Provider
+}
+
+// EngineOption configures optional Engine behavior.
+type EngineOption func(*Engine)
+
+// WithLogger wires a [*slog.Logger] into the Engine. Nil leaves the
+// engine's default no-op logger in place.
+func WithLogger(logger *slog.Logger) EngineOption {
+	return func(e *Engine) {
+		if logger != nil {
+			e.logger = logger
+		}
+	}
 }
 
 // NewEngine creates a new recommendation engine.
@@ -69,14 +84,22 @@ func NewEngine(
 	cacheRepo *db.RecommendationCacheRepository,
 	bookRepo *db.BookRepository,
 	authorRepo *db.AuthorRepository,
+	opts ...EngineOption,
 ) *Engine {
-	return &Engine{
+	e := &Engine{
 		tasteDive:  tasteDive,
 		cacheRepo:  cacheRepo,
 		bookRepo:   bookRepo,
 		authorRepo: authorRepo,
+		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		providers:  map[string]Provider{},
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(e)
+		}
+	}
+	return e
 }
 
 // RegisterProvider adds p to the engine's registry, keyed by p.ID().
@@ -236,7 +259,10 @@ func (e *Engine) suggestAll(ctx context.Context, req SuggestRequest) ([]Result, 
 		if err != nil {
 			// ErrUnsupported is a normal opt-out; other errors are
 			// degraded sources that should not block the rest.
-			log.Printf("provider %q Suggest error: %v", p.ID(), err)
+			e.logger.Warn("recommendations: provider Suggest error",
+				slog.String("provider", p.ID()),
+				slog.Any("err", err),
+			)
 			continue
 		}
 		merged = append(merged, results...)
@@ -331,7 +357,7 @@ func (e *Engine) Recommend(ctx context.Context, bookID int64, source Source, lim
 		if recs, err := e.fromTasteDive(ctx, book); err == nil {
 			results = append(results, recs...)
 		} else {
-			log.Printf("TasteDive recommendation error: %v", err)
+			e.logger.Warn("recommendations: TasteDive error", slog.Any("err", err))
 		}
 		results = append(results, e.fromAwards(ownedTitles, limit)...)
 		// Include registered providers (LLM, etc.) so the "all" surface
@@ -339,7 +365,7 @@ func (e *Engine) Recommend(ctx context.Context, bookID int64, source Source, lim
 		if recs, err := e.fromAllProviders(ctx, bookID, limit); err == nil {
 			results = append(results, recs...)
 		} else {
-			log.Printf("Provider fan-out error: %v", err)
+			e.logger.Warn("recommendations: provider fan-out error", slog.Any("err", err))
 		}
 		// Also include cached results from other sources.
 		if cached, _, err := e.fromCache(ctx, bookID, limit, 0); err == nil {
@@ -376,7 +402,7 @@ func (e *Engine) Recommend(ctx context.Context, bookID int64, source Source, lim
 			FetchedAt:         models.Now(),
 		}
 		if err := e.cacheRepo.Upsert(ctx, entry); err != nil {
-			log.Printf("caching recommendation: %v", err)
+			e.logger.Warn("recommendations: caching", slog.Any("err", err))
 		}
 	}
 

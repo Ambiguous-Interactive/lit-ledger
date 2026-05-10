@@ -1,5 +1,5 @@
 # =============================================================================
-# docker/dependencies.yml
+# docker/docker-compose.dependencies.yml
 #
 # Auto-hosted dependencies for lit-ledger. NOT used directly by the
 # supervisor binary at runtime — the supervisor talks to the Docker
@@ -13,10 +13,14 @@
 #      every Manager-backed dep listed in internal/deps/contract_test.go
 #      has a service entry here.
 #   2. An alternative deploy path. Operators who do not want the sidecar
-#      supervisor can `docker compose -f docker/dependencies.yml up -d`
+#      supervisor can `docker compose -f docker/docker-compose.dependencies.yml up -d`
 #      manually; lit-ledger will still find the resulting containers via
 #      hostname (lit-ledger-calibre / lit-ledger-ollama) on the shared
 #      lit-ledger-deps network when configured with mode=external.
+#
+# The `docker-compose.` prefix is required so Dependabot's `docker`
+# ecosystem watcher recognises the file as a compose file (it scans
+# `Dockerfile*` and `docker-compose*.yml` / `compose*.yml` only).
 #
 # Image tags MUST match the supervisor's defaults
 # (defaultCalibreImage / defaultOllamaImage in
@@ -24,10 +28,25 @@
 # =============================================================================
 
 services:
+  dep-state-init:
+    image: alpine:3.21
+    container_name: lit-ledger-dep-state-init-standalone
+    command: ["/bin/sh", "/host-repo/scripts/dep-state-init.sh"]
+    environment:
+      LIT_LEDGER_REPO_ROOT: /host-repo
+      SUPERVISOR_OLLAMA_STORAGE_MODE: volume
+      LIT_LEDGER_OLLAMA_VOLUME_MOUNT: /ollama-data
+    volumes:
+      - ${PWD}:/host-repo
+      - ollama-data:/ollama-data
+    networks:
+      - lit-ledger-deps
+    restart: "no"
+
   calibre:
-    # linuxserver/calibre 7.16.0 — keep in lockstep with
+    # linuxserver/calibre 9.7.0 — keep in lockstep with
     # SUPERVISOR_IMAGE_CALIBRE default in internal/supervisor/dockerspecs.go.
-    image: linuxserver/calibre:7.16.0
+    image: linuxserver/calibre:9.7.0
     container_name: lit-ledger-calibre
     # Labels mirror those produced by the supervisor in
     # internal/supervisor/dockerspecs.go so a manually-launched container
@@ -42,43 +61,67 @@ services:
       PUID: "1000"
       PGID: "1000"
       TZ: "Etc/UTC"
+    security_opt:
+      - seccomp:unconfined
     volumes:
-      - calibre-library:/config
+      - ${PWD}/data/calibre-config:/config
     ports:
-      # Web UI; the supervisor exposes the same port internally to lit-ledger
-      # via the shared bridge network. External port mapping is convenience
-      # only — production deployments may delete this stanza. 8081 avoids
-      # clashing with the main lit-ledger app's default host port.
-      - "8081:8080"
+      # The documented LinuxServer GUI surface is HTTPS on 8181. External
+      # port mapping is convenience only — production deployments may delete
+      # this stanza if the service stays bridge-local.
+      - "8181:8181"
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -kfsS https://localhost:8181/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      dep-state-init:
+        condition: service_completed_successfully
     networks:
       - lit-ledger-deps
     restart: unless-stopped
 
   ollama:
-    # ollama/ollama 0.1.48 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
+    # ollama/ollama 0.22.1 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
     # default in internal/supervisor/dockerspecs.go.
-    image: ollama/ollama:0.1.48
+    image: ollama/ollama:0.22.1
     container_name: lit-ledger-ollama
     labels:
       managed-by: lit-ledger-supervisor
       lit-ledger.dep: ollama
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=128m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ollama-data:/root/.ollama
     ports:
       - "11434:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama --version >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      dep-state-init:
+        condition: service_completed_successfully
     networks:
       - lit-ledger-deps
     restart: unless-stopped
 
-# Shared bridge network. Marked `external: true` so this file can be brought
-# up alongside docker/docker-compose.yml without colliding on network
-# creation — whichever stack runs `up` first creates the network, the other
-# joins it.
+# Shared bridge network. Kept on the canonical `lit-ledger-deps` name so a
+# fresh `docker compose -f docker/docker-compose.dependencies.yml up -d` can
+# create it on an empty host, while supervisor-managed stacks reuse the same
+# bridge by name when it already exists.
 networks:
   lit-ledger-deps:
-    external: true
+    driver: bridge
     name: lit-ledger-deps
 
 volumes:
-  calibre-library:
   ollama-data:

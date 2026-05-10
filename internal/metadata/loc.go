@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+	"github.com/wallstop/lit-ledger/internal/observability"
 )
 
 const locBaseURL = "https://www.loc.gov/books/"
@@ -23,9 +24,12 @@ type LOCProvider struct {
 }
 
 // NewLOCProvider returns a new Library of Congress metadata provider.
+//
+// The HTTP client is built via observability.NewProviderClient so every
+// outbound span carries `provider="loc"`.
 func NewLOCProvider() *LOCProvider {
 	return &LOCProvider{
-		client: &http.Client{Timeout: 15 * time.Second},
+		client: observability.NewProviderClientWithTimeout("loc", nil, 15*time.Second),
 	}
 }
 

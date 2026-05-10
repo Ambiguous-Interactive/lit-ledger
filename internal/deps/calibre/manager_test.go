@@ -346,6 +346,38 @@ func TestManager_HealthCheck(t *testing.T) {
 	}
 }
 
+// TestManager_HealthCheck_AutoDialUnixWrapped pins the auto-host wrapper:
+// when the supervisor RPC fails with a "dial unix" transport error
+// (the dev-no-supervisor pitfall this whole scaffold exists to fix),
+// the reason MUST start with the operator-facing prefix the API surface
+// (`internal/api/deps.go::remediationForHealth`) keys off so the dev
+// remediation banner fires. A non-dial transport error must NOT carry
+// the prefix — the existing "auto/supervisor-unreachable" subcase pins
+// that side of the contract.
+func TestManager_HealthCheck_AutoDialUnixWrapped(t *testing.T) {
+	t.Parallel()
+	// Non-existent socket path: the client's Dial fails with the exact
+	// "dial unix … no such file or directory" shape we need to assert.
+	dir := t.TempDir()
+	missingSocket := dir + "/missing.sock"
+	sup := supervisor.NewClient(missingSocket, 200*time.Millisecond)
+	m := calibre.New(
+		newFakeConfig(map[string]string{"dep.calibre.mode": "auto"}),
+		sup,
+		&fakeBinary{},
+	)
+	h := m.HealthCheck(context.Background())
+	if h.Healthy {
+		t.Fatalf("Healthy = true, want false (reason=%q)", h.Reason)
+	}
+	if !strings.Contains(h.Reason, "auto-host enabled but supervisor RPC unreachable") {
+		t.Errorf("Reason = %q, want auto-host wrapper prefix", h.Reason)
+	}
+	if !strings.Contains(h.Reason, "dial unix") {
+		t.Errorf("Reason = %q, want inner dial unix detail preserved", h.Reason)
+	}
+}
+
 func TestManager_Endpoint(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -396,6 +428,27 @@ func TestManager_Endpoint(t *testing.T) {
 				t.Errorf("reason = %q, want substring %q", reason, tc.wantSubs)
 			}
 		})
+	}
+}
+
+func TestManager_EndpointUsesSupervisorReportedAutoEndpoint(t *testing.T) {
+	t.Parallel()
+	fs, socket := newFakeSupervisor(t)
+	fs.setResponse(proto.Response{Running: true, Endpoint: "http://127.0.0.1:18083"}, http.StatusOK)
+	m := calibre.New(
+		newFakeConfig(map[string]string{"dep.calibre.mode": "auto"}),
+		supervisor.NewClient(socket, 2*time.Second),
+		&fakeBinary{},
+	)
+	if err := m.EnsureRunning(context.Background()); err != nil {
+		t.Fatalf("EnsureRunning: %v", err)
+	}
+	url, ready, reason := m.Endpoint()
+	if !ready {
+		t.Fatalf("Endpoint ready=false reason=%q", reason)
+	}
+	if url != "http://127.0.0.1:18083" {
+		t.Fatalf("Endpoint url=%q, want supervisor-reported host endpoint", url)
 	}
 }
 

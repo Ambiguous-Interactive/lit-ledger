@@ -26,6 +26,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -39,15 +40,28 @@ import (
 // enqueueRequest is the JSON body accepted by POST /api/enrichment/jobs and
 // POST /api/enrichment/jobs/preview. The filter shape lives on the model
 // type so the wire format mirrors the persisted filter_json verbatim.
+//
+// ConfidenceFloor / MergeStrategy are optional per-job overrides for
+// the bulk apply policy. Omitting either field falls back to the
+// process-wide settings (and ultimately the package defaults). Both
+// are validated by [EnrichmentJobsHandler.Enqueue] before the job is
+// persisted; rejection surfaces a structured services.ValidationError
+// (literal Message, dynamic context in Detail).
 type enqueueRequest struct {
-	Filter models.EnrichmentFilter `json:"filter"`
+	Filter          models.EnrichmentFilter `json:"filter"`
+	ConfidenceFloor *float64                `json:"confidenceFloor,omitempty"`
+	MergeStrategy   *string                 `json:"mergeStrategy,omitempty"`
 }
 
 // enqueueResponse is returned on a successful 202 Accepted Enqueue and on
 // the 409 Conflict path so the UI can surface the active job's id either
-// way.
+// way. The resolved (effective) policy is echoed on success so the
+// frontend can render the values the worker will use without a
+// follow-up GetJob.
 type enqueueResponse struct {
-	JobID int64 `json:"jobId"`
+	JobID           int64    `json:"jobId"`
+	ConfidenceFloor *float64 `json:"confidenceFloor,omitempty"`
+	MergeStrategy   *string  `json:"mergeStrategy,omitempty"`
 }
 
 // previewResponse is returned by POST /api/enrichment/jobs/preview. The
@@ -145,6 +159,12 @@ func (h *EnrichmentJobsHandler) rejectIfRateLimited(c echo.Context) bool {
 //   - 409 Conflict with the existing job id when an active job already exists.
 //   - 400 Bad Request on filter validation failure.
 //   - 429 Too Many Requests when the per-IP cooldown is active.
+//
+// The 202 response always echoes the RESOLVED bulk-apply policy
+// (per-process settings + per-job overrides). Callers that omitted
+// confidenceFloor / mergeStrategy still see the effective values the
+// worker will use, so the UI doesn't need a follow-up GetJob to render
+// "this job will run with floor=X, strategy=Y".
 func (h *EnrichmentJobsHandler) Enqueue(c echo.Context) error {
 	if h.rejectIfRateLimited(c) {
 		return nil
@@ -153,7 +173,14 @@ func (h *EnrichmentJobsHandler) Enqueue(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
-	jobID, err := h.svc.Enqueue(c.Request().Context(), req.Filter)
+	if err := validateEnqueuePolicyOverrides(req); err != nil {
+		return handleError(c, err)
+	}
+	jobID, resolved, err := h.svc.Enqueue(c.Request().Context(), services.EnqueueRequest{
+		Filter:          req.Filter,
+		ConfidenceFloor: req.ConfidenceFloor,
+		MergeStrategy:   req.MergeStrategy,
+	})
 	if err != nil {
 		if errors.Is(err, services.ErrJobInProgress) {
 			return c.JSON(http.StatusConflict, ItemResponse[enqueueResponse]{
@@ -162,9 +189,81 @@ func (h *EnrichmentJobsHandler) Enqueue(c echo.Context) error {
 		}
 		return handleError(c, err)
 	}
+	// Echo the resolved (effective) policy unconditionally so callers
+	// who omitted overrides still see the values the worker will use.
+	resolvedFloor := resolved.Floor
+	resolvedStrategy := resolved.Strategy
 	return c.JSON(http.StatusAccepted, ItemResponse[enqueueResponse]{
-		Data: enqueueResponse{JobID: jobID},
+		Data: enqueueResponse{
+			JobID:           jobID,
+			ConfidenceFloor: &resolvedFloor,
+			MergeStrategy:   &resolvedStrategy,
+		},
 	})
+}
+
+// EnqueuePolicyValidationFloorRange is the literal Message returned
+// when the caller's confidenceFloor is outside [0.0, 1.0]. Pinned as a
+// constant so tests can assert against the exact wire string and a
+// future copy-edit surfaces as a CI-visible drift in both files.
+const EnqueuePolicyValidationFloorRange = "must be in [0.0, 1.0]"
+
+// EnqueuePolicyValidationStrategyEnum is the literal Message returned
+// when the caller's mergeStrategy is outside the closed enum.
+const EnqueuePolicyValidationStrategyEnum = "is not a recognized merge strategy"
+
+// EnqueuePolicyValidationConfidentOverwriteRequiresFloor is the
+// literal Message returned when the caller pairs floor=0 with
+// confident-overwrite. Floor=0 disables the per-field overwrite gate
+// (`fieldConfident` short-circuits when policy.Floor <= 0), so this
+// combination silently degrades confident-overwrite to a no-op
+// blank-wins. Reject upfront so operators cannot stumble into the
+// "I asked for overwrite and nothing happened" trap.
+const EnqueuePolicyValidationConfidentOverwriteRequiresFloor = "confident-overwrite requires a positive confidence floor"
+
+// validateEnqueuePolicyOverrides enforces the [0.0, 1.0] range on
+// ConfidenceFloor, the closed enum on MergeStrategy, and the cross-
+// field "confident-overwrite needs a positive floor" rule. Both
+// individual values are optional — nil pointers fall through to the
+// per-process settings resolved at job start. Operator-facing
+// diagnostics flow into Detail (logged but not serialized); the
+// wire-visible Message is the corresponding `EnqueuePolicyValidation*`
+// literal per CLAUDE.md rule 15.
+func validateEnqueuePolicyOverrides(req enqueueRequest) error {
+	if req.ConfidenceFloor != nil {
+		v := *req.ConfidenceFloor
+		if v < 0.0 || v > 1.0 {
+			return &services.ValidationError{
+				Field:   "confidenceFloor",
+				Message: EnqueuePolicyValidationFloorRange,
+				Detail:  fmt.Sprintf("rejected confidenceFloor=%v (must be in [0.0, 1.0])", v),
+			}
+		}
+	}
+	if req.MergeStrategy != nil {
+		switch *req.MergeStrategy {
+		case services.MergeStrategyBlankWins, services.MergeStrategyConfidentOverwrite:
+		default:
+			return &services.ValidationError{
+				Field:   "mergeStrategy",
+				Message: EnqueuePolicyValidationStrategyEnum,
+				Detail:  fmt.Sprintf("rejected mergeStrategy=%q (allowed: %q, %q)", *req.MergeStrategy, services.MergeStrategyBlankWins, services.MergeStrategyConfidentOverwrite),
+			}
+		}
+	}
+	// Cross-field rule: confident-overwrite + floor=0 is a silent no-op
+	// (the apply path's fieldConfident gate short-circuits when
+	// policy.Floor <= 0). Reject upfront so the operator's intent is
+	// not silently degraded to blank-wins.
+	if req.MergeStrategy != nil && *req.MergeStrategy == services.MergeStrategyConfidentOverwrite &&
+		req.ConfidenceFloor != nil && *req.ConfidenceFloor == 0.0 {
+		return &services.ValidationError{
+			Field:   "confidenceFloor",
+			Message: EnqueuePolicyValidationConfidentOverwriteRequiresFloor,
+			Detail:  fmt.Sprintf("rejected confidenceFloor=0 with mergeStrategy=%q (overwrite gate is disabled when floor<=0)", services.MergeStrategyConfidentOverwrite),
+		}
+	}
+	return nil
 }
 
 // Preview handles POST /api/enrichment/jobs/preview. Returns the count of

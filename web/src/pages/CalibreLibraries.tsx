@@ -22,6 +22,7 @@ import {
 } from "@/lib/api";
 import type { CalibreLibrary } from "@/lib/types";
 import { formatRelativeTime, formatDate } from "@/lib/format";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -110,7 +111,7 @@ function AddLibraryDialog({
   const mutation = useMutation({
     mutationFn: () => createCalibreLibrary({ name, libraryPath }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
       setName("");
       setLibraryPath("");
       setError(null);
@@ -273,6 +274,12 @@ function LibraryCard({
 function CalibreLibraries() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  // Realtime invalidation: library state changes (created / inactive /
+  // path edited) ride the `calibre_libraries` topic, while sync schedule
+  // bookkeeping (next-run timestamp, paused/enabled flips) rides the
+  // `schedules` topic. Both feed cards on this page; an event on either
+  // refreshes the queries below without polling.
+  useRealtimeInvalidate(["calibre_libraries", "schedules"]);
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [addOpen, setAddOpen] = useState(false);
   const [syncingId, setSyncingId] = useState<number | null>(null);
@@ -280,8 +287,6 @@ function CalibreLibraries() {
   const librariesQuery = useQuery({
     queryKey: ["calibre-libraries"],
     queryFn: getCalibreLibraries,
-    refetchInterval: addOpen ? false : 30_000,
-    refetchIntervalInBackground: false,
   });
   const { data, isLoading, isError } = librariesQuery;
 

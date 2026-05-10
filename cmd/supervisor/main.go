@@ -12,14 +12,28 @@
 //   - There is no token-based authn — process boundaries plus filesystem
 //     permissions are the auth surface.
 //
-// Required environment variables (Phase 8 / docker-compose.yml will set):
+// Required environment variables (production docker-compose.yml /
+// docker-compose.dev-deps.yml set these):
 //
-//   - SUPERVISOR_SOCKET_PATH           (default: /run/lit-ledger/supervisor.sock)
-//   - SUPERVISOR_IMAGE_CALIBRE         (default: linuxserver/calibre:7.16.0)
-//   - SUPERVISOR_IMAGE_OLLAMA          (default: ollama/ollama:0.1.48)
-//   - SUPERVISOR_CALIBRE_LIBRARY_PATH  (default: /var/lib/lit-ledger/calibre-libraries)
-//   - SUPERVISOR_OLLAMA_DATA_PATH      (default: /var/lib/lit-ledger/ollama)
-//   - SUPERVISOR_NETWORK_NAME          (default: lit-ledger-deps)
+//   - SUPERVISOR_SOCKET_PATH               (default: /run/lit-ledger/supervisor.sock)
+//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.7.0)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.22.1)
+//   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path the
+//     calibre dep container should bind-mount; the supervisor forwards this
+//     to the host docker daemon, never reads it itself)
+//   - SUPERVISOR_OLLAMA_STORAGE_MODE       (default: bind; bind|volume)
+//   - SUPERVISOR_OLLAMA_DATA_HOST_PATH     (REQUIRED in bind mode — host
+//     filesystem path the ollama dep container should bind-mount; same semantics)
+//   - SUPERVISOR_OLLAMA_DATA_VOLUME_NAME   (default: ollama-data; used in volume mode)
+//   - SUPERVISOR_NETWORK_NAME              (default: lit-ledger-deps)
+//   - SUPERVISOR_SOCKET_DIR_CHMOD_POLICY (default: strict; strict|relaxed)
+//
+// HARD CUTOVER: the *_HOST_PATH variants are the only accepted form. The
+// previous SUPERVISOR_CALIBRE_LIBRARY_PATH / SUPERVISOR_OLLAMA_DATA_PATH
+// names referenced the supervisor's in-container view, which the host
+// docker daemon could not resolve; they are no longer recognised. The
+// supervisor will fail at startup with a remediation hint if either
+// *_HOST_PATH env is unset or points at /var/lib/lit-ledger/.
 //
 // Security invariant: docker/Dockerfile.supervisor runs this binary as a
 // non-root `supervisor` user in the host docker gid plus shared runtime
@@ -30,10 +44,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -41,8 +58,9 @@ import (
 )
 
 const (
-	defaultSocketPath = "/run/lit-ledger/supervisor.sock"
-	shutdownTimeout   = 10 * time.Second
+	defaultSocketPath       = "/run/lit-ledger/supervisor.sock"
+	shutdownTimeout         = 10 * time.Second
+	socketDirChmodPolicyEnv = "SUPERVISOR_SOCKET_DIR_CHMOD_POLICY"
 	// pingTimeout bounds the startup ping so a wedged daemon doesn't keep
 	// the supervisor stuck in "starting up" forever. 1s is generous; the
 	// docker SDK ping is a single round trip on a unix socket.
@@ -55,10 +73,68 @@ func main() {
 	}
 }
 
+func parseSocketDirChmodPolicy(raw string) (supervisor.SocketDirChmodPolicy, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "strict":
+		return supervisor.SocketDirChmodPolicyStrict, nil
+	case "relaxed":
+		return supervisor.SocketDirChmodPolicyRelaxed, nil
+	default:
+		return supervisor.SocketDirChmodPolicyStrict, fmt.Errorf(
+			"invalid %s=%q: must be strict or relaxed",
+			socketDirChmodPolicyEnv,
+			raw,
+		)
+	}
+}
+
+// supervisorEnvKeys enumerates every SUPERVISOR_* env var the supervisor
+// honours at startup. Logging the resolved values up front makes a
+// misconfigured operator's life easier: a single grep of the container
+// logs reveals whether the env reached the binary, and whether it points
+// at the path the operator intended. The HOST_PATH variants are
+// load-bearing post-cutover (defaultServiceSpecs refuses to start when
+// they are unset) so an "unset" line in this log is the actionable
+// signal. Keep this list in sync with defaultServiceSpecs and
+// parseSocketDirChmodPolicy.
+var supervisorEnvKeys = []string{
+	"SUPERVISOR_SOCKET_PATH",
+	"SUPERVISOR_SOCKET_DIR_CHMOD_POLICY",
+	"SUPERVISOR_NETWORK_NAME",
+	"SUPERVISOR_IMAGE_CALIBRE",
+	"SUPERVISOR_IMAGE_OLLAMA",
+	"SUPERVISOR_CALIBRE_CONFIG_HOST_PATH",
+	"SUPERVISOR_OLLAMA_STORAGE_MODE",
+	"SUPERVISOR_OLLAMA_DATA_HOST_PATH",
+	"SUPERVISOR_OLLAMA_DATA_VOLUME_NAME",
+}
+
+// logSupervisorEnv emits one structured log line per env var the
+// supervisor honours, prefixed with "supervisor.env" so an operator can
+// filter container logs cleanly. Empty values are surfaced as "<unset>"
+// rather than the zero string so a missing required var is unambiguous.
+func logSupervisorEnv(logger *slog.Logger) {
+	for _, key := range supervisorEnvKeys {
+		val := os.Getenv(key)
+		if val == "" {
+			val = "<unset>"
+		}
+		logger.Info("supervisor.env", slog.String("key", key), slog.String("value", val))
+	}
+}
+
 func run() error {
+	startupLogger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logSupervisorEnv(startupLogger)
+
 	socketPath := defaultSocketPath
 	if v := os.Getenv("SUPERVISOR_SOCKET_PATH"); v != "" {
 		socketPath = v
+	}
+
+	socketDirChmodPolicy, err := parseSocketDirChmodPolicy(os.Getenv(socketDirChmodPolicyEnv))
+	if err != nil {
+		return err
 	}
 
 	driver, err := supervisor.NewDockerDriver()
@@ -86,7 +162,10 @@ func run() error {
 	}
 
 	allowed := driver.AllowedDepIDs()
-	server := supervisor.NewServer(driver, allowed)
+	server := supervisor.NewServerWithConfig(driver, allowed, supervisor.ServerConfig{
+		SocketDirChmodPolicy: socketDirChmodPolicy,
+	})
+	server.SetLogger(startupLogger)
 
 	if err := server.Listen(socketPath); err != nil {
 		return err

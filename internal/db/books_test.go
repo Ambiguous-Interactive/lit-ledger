@@ -401,6 +401,23 @@ func TestBookRepository_Delete_NotFound(t *testing.T) {
 	}
 }
 
+// TestBumpCoverGeneration_ReturnsErrNotFoundOnMissingRow pins the
+// rule-3 wrapping symmetry with Update/Delete: when the target row
+// does not exist, BumpCoverGeneration must surface ErrNotFound (not
+// silently succeed, which would mask deleted-mid-enrichment races).
+func TestBumpCoverGeneration_ReturnsErrNotFoundOnMissingRow(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewBookRepository(database)
+	ctx := context.Background()
+
+	err := repo.BumpCoverGeneration(ctx, nil, 99999)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("BumpCoverGeneration() error = %v, want ErrNotFound", err)
+	}
+}
+
 // TestBookRepository_EnrichmentRoundTrip is the mechanical guardrail that the
 // Wave-2 new fields are not silently dropped by Create/GetByID/Update. Every
 // enrichment column (publisher_id, series_id, series_position, summary,

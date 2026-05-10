@@ -69,7 +69,8 @@ type sourceScheduledJob struct {
 }
 
 // NewSourceSchedulerService constructs a source-config scheduler. A nil
-// logger defaults to slog.Default().
+// logger defaults to a no-op slog.Logger so the scheduler can run inside
+// tests without leaking output to stderr.
 func NewSourceSchedulerService(
 	repo *db.SourceConfigRepository,
 	registry *connector.Registry,
@@ -82,7 +83,7 @@ func NewSourceSchedulerService(
 		return nil, errors.New("source scheduler: registry must not be nil")
 	}
 	if logger == nil {
-		logger = slog.Default()
+		logger = discardLogger()
 	}
 	cfg := SchedulerConfig{}.withDefaults()
 	sched, err := gocron.NewScheduler(

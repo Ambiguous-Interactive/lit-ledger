@@ -3,6 +3,7 @@ import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import jsxA11y from "eslint-plugin-jsx-a11y";
+import security from "eslint-plugin-security";
 import tseslint from "typescript-eslint";
 import { defineConfig, globalIgnores } from "eslint/config";
 import litLedgerPlugin from "./eslint-rules/index.js";
@@ -45,6 +46,23 @@ export default defineConfig([
     languageOptions: {
       ecmaVersion: 2023,
       globals: globals.browser,
+      // Type-aware lint rules (no-floating-promises, await-thenable,
+      // no-unnecessary-condition) need the TypeScript parser to consult
+      // the project's program. We list every tsconfig that includes lintable
+      // files so each file resolves to a program: tsconfig.app.json (src,
+      // production), tsconfig.test.json (src tests + test utilities — the
+      // app config explicitly excludes *.test.tsx and src/test/**),
+      // tsconfig.node.json (vite/vitest/playwright config), and
+      // e2e/tsconfig.json (Playwright specs).
+      parserOptions: {
+        project: [
+          "./tsconfig.app.json",
+          "./tsconfig.test.json",
+          "./tsconfig.node.json",
+          "./e2e/tsconfig.json",
+        ],
+        tsconfigRootDir: import.meta.dirname,
+      },
     },
     rules: {
       "lit-ledger/no-bare-path-input": "error",
@@ -64,6 +82,60 @@ export default defineConfig([
       "jsx-a11y/no-static-element-interactions": "error",
       "jsx-a11y/interactive-supports-focus": "error",
       "jsx-a11y/anchor-is-valid": "error",
+      // Type-aware correctness rules. These rely on parserOptions.project
+      // (set in languageOptions above) and catch latent bugs that the
+      // syntactic ruleset cannot see: forgotten awaits on Promise-returning
+      // calls and awaits on non-thenable values.
+      //
+      // We trialed @typescript-eslint/no-unnecessary-condition alongside
+      // these and auto-applied the safe `?.` -> `.` suggestions (60 sites
+      // across 15 files), but ~40 residual warnings remain in production
+      // code. The remaining cases are largely defensive narrowing where
+      // the static type is more permissive than runtime invariants suggest
+      // (API responses, optional config fields) plus `??` fallbacks the
+      // rule deems unreachable but which guard against API drift. With
+      // `--max-warnings=0` in effect, the rule is all-or-nothing — it
+      // should land in a follow-up PR with a coordinated audit of each
+      // remaining site (fix vs. eslint-disable-next-line with WHY).
+      "@typescript-eslint/no-floating-promises": "error",
+      "@typescript-eslint/await-thenable": "error",
+    },
+  },
+  {
+    // eslint-plugin-security: recommended set covers eval, child_process,
+    // unsafe regexes, non-literal fs/require/regexp, timing attacks, and
+    // bidi characters. Scoped to src/** so config files (vite/vitest/eslint
+    // configs themselves), scripts/, and eslint-rules/ — which legitimately
+    // use child_process, dynamic require, and fs APIs — are not flagged.
+    files: ["src/**/*.{ts,tsx}"],
+    extends: [security.configs.recommended],
+    rules: {
+      // detect-object-injection has a high false-positive rate in TypeScript
+      // codebases: it flags any computed property access (`obj[key]`) without
+      // type-awareness, including legitimate Record<string, T> lookups,
+      // typed enum/lookup tables, and array indexing. TypeScript's own type
+      // checker plus our ESLint rules already prevent the prototype-pollution
+      // class of bug this rule targets. Keeping it on adds noise without
+      // catching real issues. See eslint-plugin-security GH issues #21, #154.
+      "security/detect-object-injection": "off",
+    },
+  },
+  {
+    // Test files routinely read fixture files (path computed from
+    // __dirname/import.meta.url) and build dynamic regexes for matchers.
+    // The security plugin cannot distinguish a controlled test fixture path
+    // from an attacker-controlled path. no-unnecessary-condition is also
+    // noisy in tests, where defensive narrowing on optional fixture data is
+    // intentional. Disable these in test files only.
+    files: [
+      "src/**/*.{test,spec}.{ts,tsx}",
+      "src/**/__tests__/**/*.{ts,tsx}",
+      "src/test/**/*.{ts,tsx}",
+      "e2e/**/*.{ts,tsx}",
+    ],
+    rules: {
+      "security/detect-non-literal-fs-filename": "off",
+      "security/detect-non-literal-regexp": "off",
     },
   },
   // ---------------------------------------------------------------------------

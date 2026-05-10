@@ -105,25 +105,41 @@ Cancellation is observed BETWEEN books (see
 call. Post-loop bulk skip handles audit cleanup — see "Cancellation &
 Stop Audit Semantics" below.
 
-## Auto-Apply
+## Bulk Apply Policy (two-mode model)
 
 The per-book worker calls
 `EnrichmentService.EnrichBookAndApply`, which runs `EnrichBook`
 (persists per-source `metadata_sources` rows) AND immediately invokes
 `EnrichmentService.ApplyMergedToBook` so the books row reflects the
 merged metadata when the job completes. Without auto-apply, a
-"successful" bulk run leaves the user's library visually unchanged —
-they would have to open every book and click Apply on the
-EnrichmentPanel. The trade-off vs the per-book UI is covered in the
-companion [metadata-enrichment-ux](./metadata-enrichment-ux.md) skill:
+"successful" bulk run leaves the user's library visually unchanged.
 
-- **Bulk apply** uses the merged result (first non-empty per field —
-  same default the EnrichmentPanel pre-selects) AND only fills BLANK
-  fields on the book. Curated values are preserved.
-- **Per-book apply** (EnrichmentPanel) lets the user pick a specific
-  source per field and overwrite curated values. Operators who need
-  per-field control should run individual enrichments after the bulk
-  pass.
+Two operator-tunable knobs live on a single `services.BulkApplyPolicy`
+struct:
+
+- **Confidence floor** (`policy.Floor`). Reads from the
+  `enrichment.bulk.confidence_floor` setting (default `0.85`, mirrors
+  the frontend `CANDIDATE_CONFIDENCE_THRESHOLD` constant). The bulk
+  worker compares `result.TopConfidence` (set by
+  `mergeBestCandidate`) to the floor BEFORE writing the book row;
+  below-floor results return `services.ErrBelowConfidenceFloor` and
+  the per-book audit row records `Skipped` with a reason prefixed by
+  `LowConfidenceSkipReasonPrefix` (`"low-confidence:"`).
+- **Merge strategy** (`policy.Strategy`). Reads from the
+  `enrichment.bulk.merge_strategy` setting (default `blank-wins`).
+  - `blank-wins`: only fill empty fields on the book. Curated values
+    are preserved exactly (same as EnrichmentPanel "Keep current").
+  - `confident-overwrite`: per field, replace a non-empty book value
+    with the enrichment value when the contributing candidate's
+    per-field confidence (tracked in
+    `result.ContributingByField`) is at or above the floor.
+
+Per-job overrides (`POST /api/enrichment/jobs` request body fields
+`confidenceFloor` / `mergeStrategy`) land on the new
+`enrichment_jobs.confidence_floor` / `merge_strategy` columns added by
+migration 025; the worker resolves the effective policy ONCE per job
+(NOT per book) so an operator editing the setting mid-run cannot
+flip the policy halfway through.
 
 Cover routing follows the same `services.RouteCoverFields` helper the
 API Update handler uses, so a URL-shaped cover lands on

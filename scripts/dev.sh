@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Sourced helper exposes is_truthy_bool / is_falsy_bool with a
+# truthy/falsy alias set kept in lockstep with the Go-side parser at
+# internal/observability/otel.go::parseLitLedgerBool. Centralised so a
+# wrapper-vs-runtime divergence (shell skips collector but Go defaults
+# to true) cannot recur.
+# shellcheck source=scripts/lib/otel-bundled-env.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/otel-bundled-env.sh"
+# shellcheck source=scripts/lib/dev-deps-runtime.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/dev-deps-runtime.sh"
+
 readonly DEFAULT_FD_SOFT_TARGET=8192
 readonly DEFAULT_HEALTH_TIMEOUT_COLD_SEC=60
 readonly DEFAULT_HEALTH_TIMEOUT_WARM_SEC=20
@@ -19,6 +29,25 @@ INOTIFY_CONSTRAINED=0
 INOTIFY_REASON=""
 FRONTEND_LOG=""
 FRONTEND_RESTARTS_USED=0
+# Globals consumed by start_deps_stack / stop_deps_stack / cleanup. Declared
+# at file scope so the trap-invoked cleanup() can read them after main()
+# returns.
+# shellcheck disable=SC2034  # Read by start_deps_stack/main; assignments live in main.
+DEPS_MODE="off"
+# shellcheck disable=SC2034  # Read by run_dev_deps_doctor to avoid duplicate dumps.
+DEV_DEPS_DOCTOR_RAN=0
+# shellcheck disable=SC2034  # Read by cleanup() to gate stop_deps_stack.
+DEPS_STACK_STARTED=0
+# shellcheck disable=SC2034  # Used by start_deps_stack/stop_deps_stack helpers.
+DEPS_COMPOSE_FILE="docker/docker-compose.dev-deps.yml"
+# shellcheck disable=SC2034  # Resolved by main(); consumed by start_deps_stack/stop_deps_stack.
+DEV_REPO_ROOT=""
+# shellcheck disable=SC2034  # Read by cleanup() to gate stop_bundled_otel.
+OTEL_STACK_STARTED=0
+# shellcheck disable=SC2034  # Used by ensure_bundled_otel/stop_bundled_otel helpers.
+OTEL_COMPOSE_FILE="docker/docker-compose.yml"
+# shellcheck disable=SC2034  # Used by ensure_bundled_otel/stop_bundled_otel helpers.
+OTEL_SERVICE_NAME="lit-ledger-otel"
 
 set_state() {
   STARTUP_STATE="$1"
@@ -29,11 +58,24 @@ is_positive_int() {
   [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -gt 0 ]
 }
 
+is_tcp_port() {
+  is_positive_int "$1" && [ "$1" -le 65535 ]
+}
+
 require_positive_int() {
   local value="$1"
   local name="$2"
   if ! is_positive_int "$value"; then
     echo "ERROR: $name must be a positive integer (received: '$value')" >&2
+    return 1
+  fi
+}
+
+require_tcp_port() {
+  local value="$1"
+  local name="$2"
+  if ! is_tcp_port "$value"; then
+    echo "ERROR: $name must be a TCP port between 1 and 65535 (received: '$value')" >&2
     return 1
   fi
 }
@@ -459,32 +501,50 @@ frontend_log_has_emfile() {
 
 find_free_port() {
   local start="${1:?start port required}"
+  local host="${2:-127.0.0.1}"
   local port="$start"
   local attempts=0
+  local loopback=false
+  if [ "$host" = "127.0.0.1" ] || [ "$host" = "localhost" ]; then
+    loopback=true
+  fi
 
   while [ "$attempts" -lt 100 ]; do
     if [ "$port" -gt 65535 ]; then
       echo "ERROR: port search exceeded valid range (65535)" >&2
       return 1
     fi
-    if (echo >/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
+    if [ "$loopback" = true ] && (echo >/dev/tcp/"$host"/"$port") 2>/dev/null; then
       port=$((port + 1))
       attempts=$((attempts + 1))
       continue
     fi
 
-    if command -v python3 >/dev/null 2>&1; then
+    if ! command -v python3 >/dev/null 2>&1; then
+      if [ "$loopback" = false ]; then
+        echo "ERROR: port probing for non-loopback host '$host' requires python3; refusing to guess when python3 is unavailable" >&2
+        return 1
+      fi
+      echo "$port"
+      return 0
+    fi
+
+    if [ "$loopback" = true ]; then
       if python3 -c "
 import socket, sys
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-try:
-    s.bind(('127.0.0.1', int(sys.argv[1])))
-    s.close()
-    sys.exit(0)
-except OSError:
-    s.close()
-    sys.exit(1)
-" "$port" 2>/dev/null; then
+host = sys.argv[1]
+port = int(sys.argv[2])
+for family, socktype, proto, _, sockaddr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+    s = socket.socket(family, socktype, proto)
+    try:
+        s.bind(sockaddr)
+        sys.exit(0)
+    except OSError:
+        pass
+    finally:
+        s.close()
+sys.exit(1)
+" "$host" "$port" 2>/dev/null; then
         echo "$port"
         return 0
       else
@@ -493,13 +553,72 @@ except OSError:
         continue
       fi
     fi
-
-    echo "$port"
-    return 0
+    if python3 -c "
+import socket, sys
+host = sys.argv[1]
+port = int(sys.argv[2])
+occupied = False
+for family, socktype, proto, _, sockaddr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+    s = socket.socket(family, socktype, proto)
+    s.settimeout(0.2)
+    try:
+        if s.connect_ex(sockaddr) == 0:
+            occupied = True
+            break
+    except OSError:
+        pass
+    finally:
+        s.close()
+sys.exit(1 if occupied else 0)
+" "$host" "$port" 2>/dev/null; then
+      echo "$port"
+      return 0
+    else
+      port=$((port + 1))
+      attempts=$((attempts + 1))
+      continue
+    fi
   done
 
   echo "ERROR: could not find a free port after 100 attempts starting at $start" >&2
   return 1
+}
+
+format_url_host() {
+  local host="${1:?host required}"
+  case "$host" in
+    \[*\]) printf '%s\n' "$host" ;;
+    *:*) printf '[%s]\n' "$host" ;;
+    *) printf '%s\n' "$host" ;;
+  esac
+}
+
+select_free_port_env() {
+  local env_name="${1:?env name required}"
+  local default_port="${2:?default port required}"
+  local label="${3:-$env_name}"
+  local probe_host="${4:-127.0.0.1}"
+  local existing_value="${!env_name:-}"
+
+  require_tcp_port "$default_port" "$label default port" || return 1
+
+  if [ -n "$existing_value" ]; then
+    require_tcp_port "$existing_value" "$env_name" || return 1
+    return 0
+  fi
+
+  local selected
+  selected="$(find_free_port "$default_port" "$probe_host")" || return 1
+  export "$env_name=$selected"
+  if [ "$selected" != "$default_port" ]; then
+    echo "[dev.sh] $label default port $default_port is unavailable on $probe_host; using $selected" >&2
+  fi
+}
+
+select_dev_dep_host_ports() {
+  local probe_host="${SUPERVISOR_ENDPOINT_HOST:-127.0.0.1}"
+  select_free_port_env SUPERVISOR_CALIBRE_HOST_PORT 8181 "Calibre" "$probe_host" || return 1
+  select_free_port_env SUPERVISOR_OLLAMA_HOST_PORT 11434 "Ollama" "$probe_host" || return 1
 }
 
 wait_healthy() {
@@ -532,6 +651,9 @@ wait_healthy() {
 
       printf " FAILED\n" >&2
       echo "ERROR: backend process exited before becoming healthy (pid=$backend_pid, exit=$backend_exit, state=$STARTUP_STATE)" >&2
+      if [ "${DEPS_MODE:-off}" = "on" ]; then
+        run_dev_deps_doctor "backend-exited-before-healthy"
+      fi
       return 1
     fi
 
@@ -543,6 +665,9 @@ wait_healthy() {
     if [ $((SECONDS - started_at)) -ge "$timeout_sec" ]; then
       printf " TIMEOUT\n" >&2
       echo "ERROR: API server did not become healthy within ${timeout_sec}s (profile=$STARTUP_PROFILE, state=$STARTUP_STATE)" >&2
+      if [ "${DEPS_MODE:-off}" = "on" ]; then
+        run_dev_deps_doctor "backend-health-timeout"
+      fi
       return 1
     fi
 
@@ -586,6 +711,709 @@ cleanup() {
   if [ -n "$FRONTEND_LOG" ] && [ -f "$FRONTEND_LOG" ]; then
     rm -f "$FRONTEND_LOG"
   fi
+  # Tear down script-owned compose services. stop_deps_stack and
+  # stop_bundled_otel short-circuit when this process didn't start them,
+  # so calling both unconditionally is safe.
+  stop_deps_stack
+  stop_bundled_otel
+}
+
+# resolve_deps_mode
+# Resolves the deps mode given the parsed CLI flag preference and the
+# LIT_LEDGER_DEV_WITH_DEPS env var. Resolution precedence (highest first):
+#   1. Explicit CLI flag (--with-deps / --no-deps): always wins.
+#   2. LIT_LEDGER_DEV_WITH_DEPS env var: honored as a fallback when no CLI
+#      flag was passed. Truthy (1|true|yes, case-insensitive) means on;
+#      any other value means off.
+#   3. Auto-detect: if `docker info` succeeds, mode=on; otherwise off.
+#
+# Sets the global DEPS_MODE to "on" or "off". Caller is expected to act
+# on DEPS_MODE next.
+resolve_deps_mode() {
+  local cli_pref="${1:-}"
+  if [ "$cli_pref" = "on" ] || [ "$cli_pref" = "off" ]; then
+    DEPS_MODE="$cli_pref"
+    return 0
+  fi
+  if [ -n "${LIT_LEDGER_DEV_WITH_DEPS:-}" ]; then
+    if _is_truthy_env LIT_LEDGER_DEV_WITH_DEPS; then
+      DEPS_MODE="on"
+    else
+      DEPS_MODE="off"
+    fi
+    return 0
+  fi
+  # Auto-detect: only pick "on" when Docker is both installed AND reachable.
+  # `docker info` exits non-zero when the daemon socket is unreachable
+  # (rootless misconfig, daemon down, no perms), so it is the right two-step
+  # check. Both stdout and stderr go to /dev/null because operators see the
+  # resolved mode line below.
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    DEPS_MODE="on"
+  else
+    # shellcheck disable=SC2034  # Read by main() after resolve_deps_mode returns.
+    DEPS_MODE="off"
+  fi
+}
+
+# ensure_bundled_otel
+# Bootstraps the bundled OTLP collector for host-native dev runs. When
+# Docker is reachable and the bundled collector service isn't already
+# running, starts `lit-ledger-otel` from docker/docker-compose.yml before
+# backend launch.
+#
+# Failure semantics are fail-loud by default: a `docker compose up`
+# failure is fatal because silently disabling exporters at backend startup
+# produces a single warn line and then weeks of missing telemetry. The
+# only recovery path is a narrow false-negative check: compose reported
+# unhealthy, the container is running, and `/tmp/ready` exists.
+# Operators who legitimately want to run dev.sh without the collector pass
+# --no-otel (sets OTEL_OPT_OUT=1) OR export LIT_LEDGER_OTEL_BUNDLED=false
+# (matches the in-process default toggle in NewConfigFromEnv), either of
+# which short-circuits this function to a silent no-op. The "no Docker on
+# host" branch stays a soft return because dev.sh on a laptop without
+# Docker is a normal workflow; there is no compose stack to fail.
+ensure_bundled_otel() {
+  # Opt-out precedence: OTEL_OPT_OUT (set by --no-otel) is checked BEFORE
+  # LIT_LEDGER_OTEL_BUNDLED so the flag wins outright -- an operator who
+  # passed --no-otel does NOT need to also unset a stale env. Either
+  # signal alone is sufficient to skip the collector; conjunction
+  # behaviour is "skip" (any opt-out wins).
+  if [ "${OTEL_OPT_OUT:-0}" = "1" ]; then
+    return 0
+  fi
+  # LIT_LEDGER_OTEL_BUNDLED=false (or any falsy alias) is the documented
+  # in-process opt-out env var; the truthy/falsy alias set is shared with
+  # the Go-side parser via scripts/lib/otel-bundled-env.sh so the
+  # launcher contract stays aligned with the runtime.
+  if is_falsy_bool "${LIT_LEDGER_OTEL_BUNDLED-}"; then
+    echo "[dev.sh] LIT_LEDGER_OTEL_BUNDLED opt-out detected (=${LIT_LEDGER_OTEL_BUNDLED-}); skipping bundled OTEL bring-up"
+    return 0
+  fi
+  if ! command -v docker >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "[dev.sh] WARN: docker daemon unreachable; skipping bundled OTEL bring-up (re-run with --no-otel to acknowledge)" >&2
+    return 0
+  fi
+
+  local repo_root="${DEV_REPO_ROOT:-}"
+  if [ -z "$repo_root" ]; then
+    return 0
+  fi
+  local compose_file="$repo_root/$OTEL_COMPOSE_FILE"
+  if [ ! -f "$compose_file" ]; then
+    echo "[dev.sh] WARN: bundled OTEL compose file missing: $compose_file (continuing without auto-start)" >&2
+    return 0
+  fi
+
+  local running
+  running="$(docker compose -f "$compose_file" ps --status=running --quiet "$OTEL_SERVICE_NAME" 2>/dev/null || true)"
+  if [ -n "$running" ]; then
+    echo "[dev.sh] bundled OTEL already running; keeping existing ownership"
+    OTEL_STACK_STARTED=0
+    return 0
+  fi
+
+  echo "[dev.sh] starting bundled OTEL collector ($OTEL_SERVICE_NAME)"
+  # Capture the docker compose exit code in a local that survives the
+  # if-branch — `$?` after `if cmd; then ...; fi` reflects the if
+  # construct's exit, not cmd's, so a literal `$?` here would always
+  # report 0 when the up call failed (regression caught by
+  # test_ensure_bundled_otel_failloud_when_compose_fails).
+  local rc=0 otel_wait_output_file otel_wait_output had_errexit=0
+  if [[ $- == *e* ]]; then
+    had_errexit=1
+  fi
+  otel_wait_output_file="$(mktemp)"
+  set +e
+  docker compose -f "$compose_file" up -d --wait "$OTEL_SERVICE_NAME" >"$otel_wait_output_file" 2>&1
+  rc=$?
+  if [ "$had_errexit" -eq 1 ]; then
+    set -e
+  fi
+  otel_wait_output="$(cat "$otel_wait_output_file")"
+  rm -f "$otel_wait_output_file"
+  if [ "$rc" -eq 0 ]; then
+    OTEL_STACK_STARTED=1
+    return 0
+  fi
+  # docker compose --wait can occasionally return `unhealthy` even after
+  # grafana/otel-lgtm has completed startup. Recover only when the
+  # container is definitely running, health reports unhealthy, the wait
+  # output confirms that unhealthy state, and the upstream readiness marker
+  # exists.
+  local otel_state otel_health
+  otel_state="$(docker inspect --format '{{.State.Status}}' "$OTEL_SERVICE_NAME" 2>/dev/null || true)"
+  otel_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$OTEL_SERVICE_NAME" 2>/dev/null || true)"
+  if [ "$otel_state" = "running" ] \
+    && [ "$otel_health" = "unhealthy" ] \
+    && [[ "$otel_wait_output" == *"unhealthy"* ]] \
+    && docker exec "$OTEL_SERVICE_NAME" test -f /tmp/ready >/dev/null 2>&1; then
+    echo "[dev.sh] WARN: bundled OTEL collector reported unhealthy (docker compose exited $rc), but container is running and /tmp/ready exists; continuing" >&2
+    if [[ -n "$otel_wait_output" ]]; then
+      echo "       --- compose wait output (last 30 lines) ---" >&2
+      printf '%s\n' "$otel_wait_output" | tail -n 30 >&2 || true
+      echo "       --- end compose wait output ---" >&2
+    fi
+    echo "       --- otel container diagnostics ---" >&2
+    echo "       compose ps:" >&2
+    docker compose -f "$compose_file" ps "$OTEL_SERVICE_NAME" >&2 2>&1 || true
+    echo "       inspect status/health:" >&2
+    docker inspect --format 'status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} started={{.State.StartedAt}}' "$OTEL_SERVICE_NAME" >&2 2>&1 || true
+    echo "       healthcheck log (last 6):" >&2
+    docker inspect --format '{{if .State.Health}}{{range .State.Health.Log}}{{println .Start " exit=" .ExitCode " output=" .Output}}{{end}}{{else}}<no healthcheck data>{{end}}' "$OTEL_SERVICE_NAME" 2>&1 | tail -n 6 >&2 || true
+    echo "       --- end otel container diagnostics ---" >&2
+    OTEL_STACK_STARTED=1
+    return 0
+  fi
+  # Fail-loud banner: spell out the compose file, surface the last log
+  # window, and tell the operator how to acknowledge the degradation.
+  # The non-zero return propagates through main() so backend startup is
+  # aborted instead of silently coming up without telemetry.
+  echo "ERROR: bundled OTEL collector failed to start (docker compose exited $rc)" >&2
+  echo "       compose file: $compose_file" >&2
+  echo "       service: $OTEL_SERVICE_NAME" >&2
+  if [[ -n "$otel_wait_output" ]]; then
+    echo "       --- compose wait output (last 30 lines) ---" >&2
+    printf '%s\n' "$otel_wait_output" | tail -n 30 >&2 || true
+    echo "       --- end compose wait output ---" >&2
+  fi
+  echo "       --- otel container diagnostics ---" >&2
+  echo "       compose ps:" >&2
+  docker compose -f "$compose_file" ps "$OTEL_SERVICE_NAME" >&2 2>&1 || true
+  echo "       inspect status/health:" >&2
+  docker inspect --format 'status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} started={{.State.StartedAt}}' "$OTEL_SERVICE_NAME" >&2 2>&1 || true
+  echo "       healthcheck log (last 6):" >&2
+  docker inspect --format '{{if .State.Health}}{{range .State.Health.Log}}{{println .Start " exit=" .ExitCode " output=" .Output}}{{end}}{{else}}<no healthcheck data>{{end}}' "$OTEL_SERVICE_NAME" 2>&1 | tail -n 6 >&2 || true
+  echo "       --- end otel container diagnostics ---" >&2
+  echo "       --- last 50 log lines ---" >&2
+  docker compose -f "$compose_file" logs --no-color --tail=50 "$OTEL_SERVICE_NAME" >&2 2>&1 || true
+  echo "       --- end log lines ---" >&2
+  echo "       Remediation: investigate the log lines above; rerun with --no-otel (or export LIT_LEDGER_OTEL_BUNDLED=false) to acknowledge degraded observability and continue." >&2
+  OTEL_STACK_STARTED=0
+  return 1
+}
+
+dev_running_in_container() {
+  case "${LIT_LEDGER_DEV_DOCKER_TOPOLOGY:-}" in
+    container) return 0 ;;
+    native) return 1 ;;
+    "") ;;
+    *) return 1 ;;
+  esac
+  if [ -f "/.dockerenv" ] || [ -f "/run/.containerenv" ]; then
+    return 0
+  fi
+  if [ -r "/proc/1/cgroup" ] && grep -Eq '(docker|containerd|kubepods|libpod)' /proc/1/cgroup 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+dev_default_host_gateway() {
+  local gateway=""
+  if command -v ip >/dev/null 2>&1; then
+    gateway="$(ip route show default 2>/dev/null | awk 'NR == 1 { print $3 }' || true)"
+  fi
+  if [ -n "$gateway" ]; then
+    printf '%s\n' "$gateway"
+    return 0
+  fi
+  printf 'host.docker.internal\n'
+}
+
+dev_host_bind_ip_for_endpoint() {
+  local endpoint_host="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c "import ipaddress, sys; ipaddress.ip_address(sys.argv[1])" "$endpoint_host" >/dev/null 2>&1 || return 1
+    printf '%s\n' "$endpoint_host"
+    return 0
+  fi
+  case "$endpoint_host" in
+    *[!0-9.]*)
+      # Docker HostIP bindings must be IP literals. A DNS-shaped endpoint
+      # host is not enough to choose a safe bind address.
+      return 1
+      ;;
+    *)
+      printf '%s\n' "$endpoint_host"
+      ;;
+  esac
+}
+
+run_dev_deps_doctor() {
+  local reason="${1:-unspecified}"
+  if [ "${DEV_DEPS_DOCTOR_RAN:-0}" = "1" ]; then
+    return 0
+  fi
+  DEV_DEPS_DOCTOR_RAN=1
+
+  local repo_root="${DEV_REPO_ROOT:-}"
+  if [ -z "$repo_root" ]; then
+    repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+  fi
+  local doctor_script="${LIT_LEDGER_DEV_DEPS_DOCTOR_SCRIPT:-$repo_root/scripts/dev-deps-doctor.sh}"
+  if [ ! -f "$doctor_script" ]; then
+    echo "[dev.sh] WARN: dev deps doctor script missing: $doctor_script" >&2
+    return 0
+  fi
+
+  echo "[dev.sh] dev deps doctor follows (reason=$reason)" >&2
+  local had_errexit=0 rc=0
+  if [[ $- == *e* ]]; then
+    had_errexit=1
+  fi
+  set +e
+  LIT_LEDGER_DEV_DEPS_DOCTOR_REASON="$reason" \
+    LIT_LEDGER_DEV_DEP_STATE_AUTOHEAL_PATH="${DEV_DEP_STATE_PREFLIGHT_PATH:-}" \
+    bash "$doctor_script" >&2
+  rc=$?
+  if [ "$had_errexit" -eq 1 ]; then
+    set -e
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo "[dev.sh] WARN: dev deps doctor exited non-zero (exit=$rc)" >&2
+  fi
+  echo "[dev.sh] end dev deps doctor" >&2
+  return 0
+}
+
+supervisor_socket_ready() {
+  local socket_path="${1:?socket path required}"
+  [ -S "$socket_path" ] || return 1
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "ERROR: curl is required to verify supervisor readiness over $socket_path" >&2
+    return 1
+  fi
+  curl --silent --show-error --fail --max-time 1 \
+    --unix-socket "$socket_path" \
+    http://supervisor/health >/dev/null 2>&1
+}
+
+# start_deps_stack
+# Brings up the dev dependency supervisor stack via docker compose. The
+# stack uses a host-bind volume at $REPO_ROOT/.dev/run so the natively-
+# running Go server can dial the supervisor unix socket. Polls for the
+# socket to appear (the compose --wait flag does not gate on socket
+# creation, only container readiness). On success exports
+# SUPERVISOR_SOCKET_PATH so the backend wiring picks up the dev path; on
+# failure (compose errored, socket never appeared) returns non-zero so
+# main() can fail-fast.
+#
+# DEPS_STACK_STARTED is set to 1 BEFORE the compose call so cleanup can
+# attempt teardown even when the up step partially succeeds and leaves
+# containers behind.
+#
+# UID/GID-matching rationale (paired with the docker-compose.dev-deps.yml
+# x-runtime-args anchor):
+#   - The supervisor container user is created with uid `RUNTIME_UID`
+#     and primary group `runtime` at gid `RUNTIME_GID` at image build time.
+#     In dev-deps mode we pass host values (`id -u`, `id -g`) so writes
+#     into the bind-mounted $REPO/.dev/run directory do not trip host
+#     ownership mismatches.
+#   - The supervisor inside the container chowns /run/lit-ledger to
+#     `supervisor:runtime` mode 0o770, where `runtime` is created with
+#     gid `RUNTIME_GID` at image build time.
+#   - The natively-running Go server outside the container needs to dial
+#     the host-bound socket. With `chmod 0775` on the host bind dir AND
+#     `RUNTIME_GID=$(id -g)` baked into the supervisor image, the host
+#     operator's primary gid IS the runtime group, so the dial succeeds
+#     regardless of which uid the supervisor runs as inside the container.
+#   - DOCKER_GID similarly defaults to the host docker group's gid so the
+#     supervisor can talk to /var/run/docker.sock without sudo.
+#   - We export all three as env vars before invoking compose; the YAML's
+#     x-runtime-args anchor pipes them into both `build.args` blocks so
+#     the image is rebuilt with matching uid/gids on first run.
+#
+# REPO_ROOT rationale: every bind path in the compose file uses
+# `${LIT_LEDGER_REPO_ROOT}` (NOT `${PWD}`) so the stack works regardless
+# of which directory the operator invoked the launcher from. We export it
+# explicitly here from the resolved $DEV_REPO_ROOT.
+start_deps_stack() {
+  local repo_root="${DEV_REPO_ROOT:?DEV_REPO_ROOT required}"
+  local compose_file="$repo_root/$DEPS_COMPOSE_FILE"
+  local socket_dir="$repo_root/.dev/run"
+  local socket_path="$socket_dir/supervisor.sock"
+  local container_topology=0
+  local host_repo_root="$repo_root"
+
+  if [ ! -f "$compose_file" ]; then
+    echo "ERROR: dev deps compose file missing: $compose_file" >&2
+    return 1
+  fi
+
+  if dev_running_in_container; then
+    container_topology=1
+    host_repo_root="${LIT_LEDGER_DOCKER_HOST_REPO_ROOT:-}"
+    if [ -z "$host_repo_root" ]; then
+      echo "ERROR: container dev dependency startup requires LIT_LEDGER_DOCKER_HOST_REPO_ROOT" >&2
+      echo "       The supervisor talks to the host Docker daemon, so compose bind sources must be host filesystem paths, not this container's $repo_root path." >&2
+      echo "       Remediation: set LIT_LEDGER_DOCKER_HOST_REPO_ROOT to the host path that is mounted at $repo_root in this container." >&2
+      return 1
+    fi
+  fi
+
+  if [ "$container_topology" -eq 0 ]; then
+    # Pre-create every native-dev bind target so docker does NOT auto-create
+    # them as root-owned (which would lock the host operator out of writing
+    # into data/calibre-config / .dev/state/ollama on the next manual cleanup).
+    mkdir -p \
+      "$socket_dir" \
+      "$repo_root/data/calibre-config"
+    if dev_dep_state_should_prepare_native_repo_ollama_bind_path "$repo_root"; then
+      mkdir -p "$repo_root/.dev/state/ollama"
+    fi
+    # 0775 (group write) so the in-container supervisor running as gid
+    # RUNTIME_GID can create the socket file regardless of its uid.
+    if ! chmod 0775 "$socket_dir"; then
+      echo "WARN: unable to chmod 0775 $socket_dir (continuing with existing permissions)" >&2
+      echo "      Remediation: if ownership drifted, run: chown $(id -u):$(id -g) \"$socket_dir\" && chmod 0775 \"$socket_dir\"" >&2
+    fi
+  fi
+
+  # Export the runtime uid/gids and host repo root so docker compose
+  # substitutes them into the YAML. Preserve caller overrides when
+  # provided (mirrors scripts/dev-deps-up.sh); otherwise default to host
+  # operator uid/gid so bind-mounted socket-dir writes align on host and
+  # in-container identities.
+  # RUNTIME_GID = host operator's primary gid so the
+  # supervisor's `runtime` group inside the container is the same numeric
+  # group as the host process; DOCKER_GID = host docker group so the
+  # supervisor can talk to /var/run/docker.sock.
+  export LIT_LEDGER_REPO_ROOT="$host_repo_root"
+  export RUNTIME_UID="${RUNTIME_UID:-$(id -u)}"
+  export RUNTIME_GID="${RUNTIME_GID:-$(id -g)}"
+  export DOCKER_GID="${DOCKER_GID:-$(getent group docker 2>/dev/null | cut -d: -f3 || echo 999)}"
+  # Host filesystem paths the supervisor forwards to the host docker
+  # daemon as bind sources for the calibre and ollama dep containers.
+  # In native-dev they match the pre-created repo paths above; in
+  # containerized-dev they resolve to the mounted host checkout path.
+  # Pre-exporting them removes the "did the operator set this in their
+  # shell?" guesswork and lets the post-compose-config drift check below
+  # assert the YAML resolved to the expected host paths.
+  export SUPERVISOR_CALIBRE_CONFIG_HOST_PATH="${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-$host_repo_root/data/calibre-config}"
+  export SUPERVISOR_OLLAMA_STORAGE_MODE="${SUPERVISOR_OLLAMA_STORAGE_MODE:-bind}"
+  export SUPERVISOR_OLLAMA_DATA_HOST_PATH="${SUPERVISOR_OLLAMA_DATA_HOST_PATH:-$host_repo_root/.dev/state/ollama}"
+  export SUPERVISOR_ENDPOINT_MODE="${SUPERVISOR_ENDPOINT_MODE:-host}"
+  case "${LIT_LEDGER_DEV_DOCKER_TOPOLOGY:-}" in
+    ""|native|container) ;;
+    *)
+      echo "ERROR: LIT_LEDGER_DEV_DOCKER_TOPOLOGY must be 'native' or 'container' when set" >&2
+      return 1
+      ;;
+  esac
+  if [ "$container_topology" -eq 1 ]; then
+    local endpoint_host
+    endpoint_host="$(dev_default_host_gateway)"
+    export SUPERVISOR_ENDPOINT_HOST="${SUPERVISOR_ENDPOINT_HOST:-$endpoint_host}"
+    if [ -z "${SUPERVISOR_HOST_BIND_IP:-}" ]; then
+      local bind_ip=""
+      if ! bind_ip="$(dev_host_bind_ip_for_endpoint "$SUPERVISOR_ENDPOINT_HOST")"; then
+        echo "ERROR: container dev dependency endpoint host '$SUPERVISOR_ENDPOINT_HOST' is not an IP literal, so scripts/dev.sh cannot derive a safe Docker HostIP binding" >&2
+        echo "       Remediation: set SUPERVISOR_HOST_BIND_IP to the Docker host-gateway IP reachable from this container." >&2
+        return 1
+      fi
+      export SUPERVISOR_HOST_BIND_IP="$bind_ip"
+    fi
+    if [ "$SUPERVISOR_HOST_BIND_IP" = "0.0.0.0" ]; then
+      echo "WARN: container dev dependency ports are bound on all host interfaces because SUPERVISOR_HOST_BIND_IP=0.0.0.0 was set explicitly" >&2
+      echo "      Remediation: set SUPERVISOR_HOST_BIND_IP to the Docker host-gateway IP to narrow exposure." >&2
+    fi
+  else
+    export SUPERVISOR_HOST_BIND_IP="${SUPERVISOR_HOST_BIND_IP:-127.0.0.1}"
+    export SUPERVISOR_ENDPOINT_HOST="${SUPERVISOR_ENDPOINT_HOST:-127.0.0.1}"
+  fi
+  select_dev_dep_host_ports || return 1
+  local endpoint_url_host
+  endpoint_url_host="$(format_url_host "$SUPERVISOR_ENDPOINT_HOST")"
+  export OLLAMA_URL="${OLLAMA_URL:-http://${endpoint_url_host}:${SUPERVISOR_OLLAMA_HOST_PORT:-11434}}"
+  echo "[dev.sh] dev deps endpoints: calibre=https://${endpoint_url_host}:${SUPERVISOR_CALIBRE_HOST_PORT} ollama=${OLLAMA_URL}"
+  if ! remove_stale_managed_dev_dep_containers "dev launch preflight"; then
+    run_dev_deps_doctor "stale-managed-dep-cleanup-failed"
+    return 1
+  fi
+  if ! run_dev_dep_state_preflight "$repo_root" "${LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dep-state-init.sh}"; then
+    run_dev_deps_doctor "${DEV_DEP_STATE_PREFLIGHT_REASON:-dep-state-preflight-failed}"
+    return 1
+  fi
+
+  # Native-dev only: warn when the socket bind dir no longer matches the
+  # runtime uid/gid contract expected by the sidecar image build args.
+  if [ "$container_topology" -eq 0 ]; then
+    local socket_uid="" socket_gid="" socket_mode=""
+    if socket_uid="$(stat -c '%u' "$socket_dir" 2>/dev/null)" \
+      && socket_gid="$(stat -c '%g' "$socket_dir" 2>/dev/null)" \
+      && socket_mode="$(stat -c '%a' "$socket_dir" 2>/dev/null)"; then
+      :
+    elif socket_uid="$(stat -f '%u' "$socket_dir" 2>/dev/null)" \
+      && socket_gid="$(stat -f '%g' "$socket_dir" 2>/dev/null)" \
+      && socket_mode="$(stat -f '%Lp' "$socket_dir" 2>/dev/null)"; then
+      :
+    else
+      echo "WARN: unable to stat $socket_dir for pre-compose uid/gid diagnostics" >&2
+    fi
+    if [ -n "$socket_uid" ] && { [ "$socket_uid" != "$RUNTIME_UID" ] || [ "$socket_gid" != "$RUNTIME_GID" ] || [ "$socket_mode" != "775" ]; }; then
+      echo "WARN: dev deps socket-dir mismatch before compose: path=$socket_dir actual=${socket_uid}:${socket_gid} mode=$socket_mode expected=${RUNTIME_UID}:${RUNTIME_GID} mode=775" >&2
+      echo "      Remediation: chown ${RUNTIME_UID}:${RUNTIME_GID} \"$socket_dir\" && chmod 0775 \"$socket_dir\"" >&2
+      echo "      If this is a shared checkout, re-run with host identity exports: RUNTIME_UID=$(id -u) RUNTIME_GID=$(id -g)" >&2
+    fi
+  fi
+
+  # Drift check: render the resolved compose config and assert the
+  # SUPERVISOR_*_HOST_PATH envs landed on the directories dev.sh just
+  # created. If a future edit to docker-compose.dev-deps.yml drops
+  # ${LIT_LEDGER_REPO_ROOT} or reverts to the legacy in-container
+  # /var/lib/lit-ledger paths, the supervisor would forward bogus bind
+  # sources to the host docker daemon and every dep would fail with
+  # "bind source path does not exist" — exactly the failure mode the
+  # *_HOST_PATH cutover exists to prevent. Catching it here turns a
+  # silent late-startup misconfig into a loud refusal at the launcher.
+  #
+  # Tolerance: this check is intentionally tolerant of `docker compose
+  # config` failing or not surfacing the SUPERVISOR_*_HOST_PATH lines at
+  # all. Two cases are non-fatal:
+  #
+  #   (1) compose-config rendering itself errors out (compose stubs in
+  #       tests, transient docker-daemon hiccup, future YAML refactors).
+  #       We log a WARN and skip — the subsequent `docker compose up`
+  #       call will surface any real misconfig with its own error. This
+  #       keeps the drift check from blocking dev startup whenever
+  #       compose tooling is flaky.
+  #   (2) the rendered config does not include the SUPERVISOR_*_HOST_PATH
+  #       lines (e.g. compose moves the envs into a top-level x-env
+  #       anchor compose-config doesn't expand). We treat the absence as
+  #       "nothing to check" rather than as drift.
+  #
+  # When tolerance kicks in, the user-visible failure mode of a real
+  # drifted YAML degrades to: containers come up, the supervisor's
+  # forwarded bind source 404s on the host docker daemon, and the dep
+  # appears in /api/deps with the host-bind-missing remediation hint
+  # (yellow banner, runbook link). That is still a loud failure, just
+  # one round-trip later than the launcher-time refusal.
+  #
+  # When the rendered values ARE present, we require an EXACT match
+  # against the expected host path (after whitespace trim). The previous
+  # implementation used a substring "*expected*" match, which silently
+  # passed when LIT_LEDGER_REPO_ROOT interpolated to the empty string
+  # (so the YAML resolved to `/data/calibre-config` and the
+  # substring "/data/calibre-config" matched the expected
+  # "${repo_root}/data/calibre-config" inside it). The exact-match
+  # form below catches every shape of misinterpolation including the
+  # empty-prefix case.
+  if [ -z "$repo_root" ]; then
+    # Defense in depth: ${DEV_REPO_ROOT:?...} above already guarantees
+    # this, but we re-assert here so a future refactor that drops the
+    # parameter expansion guard does not regress the empty-interpolation
+    # bypass class.
+    echo "ERROR: start_deps_stack: repo_root is empty before drift check" >&2
+    return 1
+  fi
+  local expected_calibre_host="$SUPERVISOR_CALIBRE_CONFIG_HOST_PATH"
+  local expected_ollama_host="$SUPERVISOR_OLLAMA_DATA_HOST_PATH"
+  local resolved_config drift_calibre_line="" drift_ollama_line=""
+  local drift_calibre_value="" drift_ollama_value=""
+  if resolved_config="$(docker compose -f "$compose_file" config 2>/dev/null)"; then
+    # Match both compose env shapes:
+    #   environment:                 (mapping form)
+    #     SUPERVISOR_..._HOST_PATH: <value>
+    # AND
+    #   environment:                 (list form)
+    #     - SUPERVISOR_..._HOST_PATH=<value>
+    #     - SUPERVISOR_..._HOST_PATH: <value>
+    # The leading `-` in list form is treated as whitespace by the
+    # shell-style class `[[:space:]]`, so a single regex covers both.
+    drift_calibre_line="$(printf '%s\n' "$resolved_config" \
+      | grep -E '^[[:space:]-]*SUPERVISOR_CALIBRE_CONFIG_HOST_PATH[[:space:]]*[:=]' \
+      | head -n1 || true)"
+    drift_ollama_line="$(printf '%s\n' "$resolved_config" \
+      | grep -E '^[[:space:]-]*SUPERVISOR_OLLAMA_DATA_HOST_PATH[[:space:]]*[:=]' \
+      | head -n1 || true)"
+    # Extract the value AFTER the `:` or `=` and trim leading +
+    # trailing whitespace AND surrounding quotes. We compare the
+    # extracted VALUE against the expected absolute path EXACTLY.
+    if [ -n "$drift_calibre_line" ]; then
+      drift_calibre_value="${drift_calibre_line#*[:=]}"
+      drift_calibre_value="${drift_calibre_value#"${drift_calibre_value%%[![:space:]]*}"}"
+      drift_calibre_value="${drift_calibre_value%"${drift_calibre_value##*[![:space:]]}"}"
+      drift_calibre_value="${drift_calibre_value%\"}"
+      drift_calibre_value="${drift_calibre_value#\"}"
+      drift_calibre_value="${drift_calibre_value%\'}"
+      drift_calibre_value="${drift_calibre_value#\'}"
+    fi
+    if [ -n "$drift_ollama_line" ]; then
+      drift_ollama_value="${drift_ollama_line#*[:=]}"
+      drift_ollama_value="${drift_ollama_value#"${drift_ollama_value%%[![:space:]]*}"}"
+      drift_ollama_value="${drift_ollama_value%"${drift_ollama_value##*[![:space:]]}"}"
+      drift_ollama_value="${drift_ollama_value%\"}"
+      drift_ollama_value="${drift_ollama_value#\"}"
+      drift_ollama_value="${drift_ollama_value%\'}"
+      drift_ollama_value="${drift_ollama_value#\'}"
+    fi
+    local drift_failed=0
+    # Empty extracted value while the line WAS present (i.e., a literal
+    # empty `KEY: ""` or `KEY=` shape) is itself drift — it means
+    # interpolation failed (probably because LIT_LEDGER_REPO_ROOT was
+    # not exported into compose's env). Refuse loudly.
+    if [ -n "$drift_calibre_line" ] && [ -z "$drift_calibre_value" ]; then
+      drift_failed=1
+    fi
+    if [ -n "$drift_ollama_line" ] && [ -z "$drift_ollama_value" ]; then
+      drift_failed=1
+    fi
+    # Exact-match comparison. We also reject any value that still
+    # contains a literal "$" followed by "{" — that signals compose did
+    # not expand the variable (rare, but possible if the YAML escaped
+    # the `$` or compose's `--no-interpolate` flag was set elsewhere).
+    # We build the two-character marker via printf rather than literal
+    # `${` so shellcheck SC2016 (which would correctly flag the literal
+    # form as a likely accidental non-expansion) stays clean.
+    local unexpanded_marker
+    unexpanded_marker="$(printf '%s%s' '$' '{')"
+    if [ -n "$drift_calibre_value" ] && { [ "$drift_calibre_value" != "$expected_calibre_host" ] || [[ "$drift_calibre_value" == *"$unexpanded_marker"* ]]; }; then
+      drift_failed=1
+    fi
+    if [ -n "$drift_ollama_value" ] && { [ "$drift_ollama_value" != "$expected_ollama_host" ] || [[ "$drift_ollama_value" == *"$unexpanded_marker"* ]]; }; then
+      drift_failed=1
+    fi
+    if [ "$drift_failed" -eq 1 ]; then
+      echo "ERROR: dev deps compose env drift detected before bring-up" >&2
+      echo "       compose file: $compose_file" >&2
+      echo "       expected SUPERVISOR_CALIBRE_CONFIG_HOST_PATH=$expected_calibre_host" >&2
+      echo "       expected SUPERVISOR_OLLAMA_DATA_HOST_PATH=$expected_ollama_host" >&2
+      echo "       resolved env block:" >&2
+      [ -n "$drift_calibre_line" ] && echo "         $drift_calibre_line" >&2
+      [ -n "$drift_ollama_line" ] && echo "         $drift_ollama_line" >&2
+      echo "       Remediation: ensure docker-compose.dev-deps.yml sets each var to" >&2
+      echo "                    \${LIT_LEDGER_REPO_ROOT}/data/calibre-config and" >&2
+      echo "                    \${LIT_LEDGER_REPO_ROOT}/.dev/state/ollama; do NOT use the" >&2
+      echo "                    in-container /var/lib/lit-ledger/* paths (those are" >&2
+      echo "                    the supervisor's own view, not host filesystem)." >&2
+      return 1
+    fi
+  else
+    echo "ERROR: docker compose config rendering failed; refusing to skip host-path drift check" >&2
+    echo "       Remediation: fix docker compose config rendering before retrying startup." >&2
+    return 1
+  fi
+  if [ -z "$drift_calibre_line" ] || [ -z "$drift_ollama_line" ]; then
+    echo "ERROR: docker compose config did not surface the required SUPERVISOR_* host-path env lines" >&2
+    echo "       Remediation: ensure docker-compose.dev-deps.yml renders SUPERVISOR_CALIBRE_CONFIG_HOST_PATH and SUPERVISOR_OLLAMA_DATA_HOST_PATH explicitly." >&2
+    return 1
+  fi
+
+  echo "[dev.sh] starting dev deps stack via $DEPS_COMPOSE_FILE (RUNTIME_UID=$RUNTIME_UID RUNTIME_GID=$RUNTIME_GID DOCKER_GID=$DOCKER_GID)"
+  DEPS_STACK_STARTED=1
+  # Force an image rebuild before bring-up so stale local images cannot
+  # keep old supervisor chmod behavior after script/code upgrades.
+  if ! docker compose -f "$compose_file" up -d --wait --build; then
+    echo "ERROR: docker compose up failed for $compose_file" >&2
+    docker compose -f "$compose_file" logs --no-color --tail=50 lit-ledger-dep-state-init-dev lit-ledger-supervisor-dev >&2 2>&1 || true
+    run_dev_deps_doctor "compose-up-failed"
+    return 1
+  fi
+
+  # Poll the socket for up to 30s. The supervisor sometimes finishes
+  # listening a second or two after the container reports healthy, and
+  # the Go server's first /api/deps poll happens within seconds of
+  # backend boot -- a missed socket here surfaces as the same opaque
+  # "dial unix" error this fix is supposed to eliminate.
+  #
+  # Early-exit guard: after the first 5 seconds of polling, also check
+  # whether the supervisor container has already exited. If it crashed
+  # (image build issue, missing env var, permission failure on the bind
+  # mount) we surface its logs and bail immediately instead of stalling
+  # for the full 30s timeout window.
+  local attempts=0
+  until supervisor_socket_ready "$socket_path" || [ "$attempts" -ge 30 ]; do
+    sleep 1
+    attempts=$((attempts + 1))
+    if [ "$attempts" -ge 5 ]; then
+      local exited
+      exited="$(docker compose -f "$compose_file" ps --status=exited --quiet 2>/dev/null || true)"
+      if [ -n "$exited" ]; then
+        echo "ERROR: supervisor container exited before socket appeared (after ${attempts}s)" >&2
+        docker compose -f "$compose_file" ps >&2 || true
+        docker compose -f "$compose_file" logs --no-color --tail=50 lit-ledger-supervisor-dev >&2 2>&1 || true
+        run_dev_deps_doctor "supervisor-exited-before-socket"
+        return 1
+      fi
+    fi
+  done
+  if ! supervisor_socket_ready "$socket_path"; then
+    echo "ERROR: supervisor socket did not become healthy at $socket_path within 30s" >&2
+    docker compose -f "$compose_file" ps >&2 || true
+    docker compose -f "$compose_file" logs --no-color --tail=50 lit-ledger-supervisor-dev >&2 2>&1 || true
+    run_dev_deps_doctor "supervisor-socket-timeout"
+    return 1
+  fi
+
+  export SUPERVISOR_SOCKET_PATH="$socket_path"
+  echo "[dev.sh] supervisor socket ready: $socket_path"
+}
+
+# stop_deps_stack
+# Tears down the compose stack started by start_deps_stack. Idempotent:
+# only acts when DEPS_STACK_STARTED=1, so a cleanup invoked before the
+# stack ever ran is a no-op. The down command is best-effort -- failures
+# during shutdown surface a one-line WARN to stderr but do not propagate,
+# because the trap context calls this from a path where the operator
+# already has bigger problems and a teardown error would mask the original
+# cause. The non-zero rc is reported (not swallowed silently) so an
+# operator with leftover containers sees a hint to investigate.
+# shellcheck disable=SC2317,SC2329  # Invoked from trap-cleanup chain.
+stop_deps_stack() {
+  if [ "${DEPS_STACK_STARTED:-0}" != "1" ]; then
+    return 0
+  fi
+  local repo_root="${DEV_REPO_ROOT:-}"
+  if [ -z "$repo_root" ]; then
+    return 0
+  fi
+  local compose_file="$repo_root/$DEPS_COMPOSE_FILE"
+  if [ ! -f "$compose_file" ]; then
+    return 0
+  fi
+  echo "[dev.sh] stopping dev deps stack"
+  remove_stale_managed_dev_dep_containers_best_effort "dev launcher cleanup" || true
+  # Capture rc explicitly: a non-zero exit from `docker compose down` is
+  # informational (something to investigate) but must NOT abort the rest
+  # of the cleanup chain. Surface it to stderr so operators see leftover
+  # state hints instead of having the failure swallowed.
+  local rc=0
+  docker compose -f "$compose_file" down || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "[dev.sh] WARN: docker compose down exited with $rc (containers may need manual cleanup: docker compose -f $compose_file down)" >&2
+  fi
+  DEPS_STACK_STARTED=0
+}
+
+# stop_bundled_otel
+# Stops the bundled OTEL service only when this script started it. If OTEL
+# was already running before startup, ownership stays with the pre-existing
+# stack and cleanup leaves it untouched.
+# shellcheck disable=SC2317,SC2329  # Invoked from trap-cleanup chain.
+stop_bundled_otel() {
+  if [ "${OTEL_STACK_STARTED:-0}" != "1" ]; then
+    return 0
+  fi
+  local repo_root="${DEV_REPO_ROOT:-}"
+  if [ -z "$repo_root" ]; then
+    return 0
+  fi
+  local compose_file="$repo_root/$OTEL_COMPOSE_FILE"
+  if [ ! -f "$compose_file" ]; then
+    return 0
+  fi
+
+  echo "[dev.sh] stopping bundled OTEL collector"
+  local rc=0
+  docker compose -f "$compose_file" stop "$OTEL_SERVICE_NAME" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "[dev.sh] WARN: docker compose stop $OTEL_SERVICE_NAME exited with $rc (service may need manual cleanup: docker compose -f $compose_file stop $OTEL_SERVICE_NAME)" >&2
+  fi
+  OTEL_STACK_STARTED=0
 }
 
 start_backend() {
@@ -754,15 +1582,64 @@ monitor_children() {
 
 main() {
   local backend_only=false
+  # deps_cli_pref is "on" (--with-deps), "off" (--no-deps), or "" (no
+  # explicit flag). Only the explicit flag wins over the env var; an
+  # empty string means resolve_deps_mode falls through to the env var
+  # then to auto-detect.
+  local deps_cli_pref=""
 
   while [ $# -gt 0 ]; do
     case "$1" in
       --backend-only) backend_only=true; shift ;;
-      *) echo "Unknown option: $1" >&2; exit 1 ;;
+      --with-deps) deps_cli_pref="on"; shift ;;
+      --no-deps) deps_cli_pref="off"; shift ;;
+      # OTEL_OPT_OUT acknowledges the operator wants to skip the bundled
+      # OTLP collector. ensure_bundled_otel short-circuits when set; the
+      # backend then runs without telemetry export. Required because
+      # ensure_bundled_otel is now fail-loud on compose-up errors.
+      --no-otel) export OTEL_OPT_OUT=1; shift ;;
+      -h|--help)
+        cat <<'USAGE'
+Usage: scripts/dev.sh [flags]
+
+Launches the lit-ledger backend (and frontend, unless --backend-only) for
+local development. Resolves API+Vite ports, supervises children, and
+gracefully tears everything down on Ctrl-C.
+
+Flags:
+  --backend-only   Skip the Vite frontend; run only the Go backend.
+  --with-deps      Force the dev deps stack (compose) to come up.
+  --no-deps        Force LIT_LEDGER_DEPS_DEV_FALLBACK=1; do NOT bring up
+                   the supervisor compose stack. Auto-host deps will be
+                   reported as external for this process.
+  --no-otel        Skip the bundled OTLP collector startup. Acknowledges
+                   degraded observability (the backend still runs but
+                   emits no telemetry to the bundled Grafana LGTM
+                   stack). Equivalent to exporting
+                   LIT_LEDGER_OTEL_BUNDLED=false. Without either, a
+                   failed collector startup aborts the launcher. The
+                   flag (OTEL_OPT_OUT=1) takes precedence over
+                   LIT_LEDGER_OTEL_BUNDLED -- either signal alone skips
+                   the collector, so passing --no-otel with a stale
+                   LIT_LEDGER_OTEL_BUNDLED=true env still opts out.
+  -h, --help       Print this help and exit.
+USAGE
+        exit 0
+        ;;
+      *)
+        echo "Unknown option: $1" >&2
+        echo "Accepted flags: --backend-only, --with-deps, --no-deps, --no-otel, -h, --help" >&2
+        echo "Run 'scripts/dev.sh --help' for the full description." >&2
+        exit 1
+        ;;
     esac
   done
 
   trap cleanup EXIT INT TERM
+
+  # Resolve repo root once and store it globally so start_deps_stack /
+  # stop_deps_stack can reach it from the trap context.
+  DEV_REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
   set_state "preflight"
   ensure_required_commands "$backend_only"
@@ -773,6 +1650,25 @@ main() {
   resolve_health_timeout
   local health_timeout="$HEALTH_TIMEOUT_SEC"
   echo "Startup timeout policy: profile=$STARTUP_PROFILE timeout=${health_timeout}s"
+
+  resolve_deps_mode "$deps_cli_pref"
+  if [ "$DEPS_MODE" = "on" ]; then
+    echo "[dev.sh] deps mode = on (compose stack), supervisor sock = $DEV_REPO_ROOT/.dev/run/supervisor.sock"
+    set_state "start_deps_stack"
+    if ! start_deps_stack; then
+      echo "ERROR: dev deps stack failed to start; aborting" >&2
+      return 1
+    fi
+  else
+    echo "[dev.sh] deps mode = off (LIT_LEDGER_DEPS_DEV_FALLBACK=1, calibre/ollama mode forced to external for this process)"
+    export LIT_LEDGER_DEPS_DEV_FALLBACK=1
+  fi
+
+  set_state "ensure_otel"
+  if ! ensure_bundled_otel; then
+    echo "ERROR: bundled OTEL collector did not start; aborting (rerun with --no-otel or export LIT_LEDGER_OTEL_BUNDLED=false to acknowledge degraded observability)" >&2
+    return 1
+  fi
 
   set_state "select_ports"
   local api_port

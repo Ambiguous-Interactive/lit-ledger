@@ -80,10 +80,10 @@ function LibrarySeedWizard() {
       queryClient.setQueryData(["config", "library_seeded"], {
         data: { key: "library_seeded", value: "true" },
       });
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["config", "library_seeded"],
       });
-      navigate(target, { replace: true });
+      void navigate(target, { replace: true });
     },
     onError: (err: Error) => {
       console.error("Failed to mark library seeded:", err.message);

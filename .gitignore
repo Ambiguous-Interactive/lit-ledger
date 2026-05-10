@@ -55,9 +55,19 @@ lint.log
 
 logs_*.zip
 dev.txt
+dev-launch-failures*.txt
 .tmp/
 .cache/
 ModuleAnalysisCache-*
+
+# Dev deps stack runtime state (supervisor unix socket created by
+# docker/docker-compose.dev-deps.yml when scripts/dev.sh runs in
+# `--with-deps` mode). The directory is recreated on every dev launch.
+.dev/run/
+.dev/state/ollama/
+/data/ollama/
+/data/calibre-config/**
+!/data/calibre-config/.gitkeep
 # Track shared Claude Code harness config (settings.json + hooks/) but keep
 # per-dev and ephemeral state out of git. Git's cascading ignore rule
 # requires that a parent directory not be ignored before its children can
@@ -71,3 +81,4 @@ ModuleAnalysisCache-*
 .claude/scheduled_tasks.lock
 .claude/projects/
 .claude/history/
+logs-*

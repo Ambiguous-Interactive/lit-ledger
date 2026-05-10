@@ -8,7 +8,11 @@ COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build Go backend with embedded frontend
-FROM golang:1.26-alpine AS backend-builder
+# Pinned to 1.26.2 (matches `toolchain go1.26.2` in go.mod) so the runtime
+# image is built with the patched stdlib (crypto/tls / crypto/x509 /
+# html/template / archive/tar fixes vs. 1.26.1). Bump in lockstep with
+# go.mod's toolchain directive and docker/Dockerfile.supervisor.
+FROM golang:1.26.2-alpine AS backend-builder
 
 WORKDIR /app
 COPY go.mod go.sum ./
@@ -33,7 +37,17 @@ FROM alpine:3.21
 # scripts/lint-runtime-gid-shared.sh.
 ARG RUNTIME_GID=1100
 
-RUN apk add --no-cache ca-certificates
+# curl is required at runtime for two operator-facing flows:
+#   - the supervisor connect probe in scripts/supervisor-doctor.sh, which
+#     dials /run/lit-ledger/supervisor.sock with `curl --unix-socket` to
+#     prove reachability (stat alone does not, see the doctor's header
+#     comment), and
+#   - the docker-compose integration test
+#     (internal/supervisor/compose_socket_integration_test.go) which uses
+#     the same curl binary to exercise the supervisor /health endpoint.
+# The alpine package is ~1MB; the cost is small relative to the operator
+# debugging value.
+RUN apk add --no-cache ca-certificates curl
 
 # Order matters: create appgroup/appuser first (legacy primary group), THEN
 # create the explicit-gid 'runtime' group, THEN add appuser to it as a

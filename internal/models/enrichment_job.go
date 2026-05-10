@@ -185,6 +185,18 @@ type EnrichmentJob struct {
 	FinishedAt     *UnixTime           `json:"finishedAt,omitempty"`
 	LastError      *string             `json:"lastError,omitempty"`
 	Progress       float64             `json:"progress"`
+	// ConfidenceFloor is the per-job override for the bulk apply
+	// confidence floor. Nil means "fall back to the registered
+	// settings.enrichment.bulk.confidence_floor value (and ultimately
+	// metadata.DefaultBulkConfidenceFloor)". Mirrors the
+	// confidence_floor column added by migration
+	// 025_enrichment_jobs_policy_columns.sql.
+	ConfidenceFloor *float64 `json:"confidenceFloor,omitempty"`
+	// MergeStrategy is the per-job override for the bulk apply merge
+	// strategy. Nil means "fall back to settings". Allowed values are
+	// `blank-wins` and `confident-overwrite` — services.MergeStrategy*
+	// constants are the canonical definition.
+	MergeStrategy *string `json:"mergeStrategy,omitempty"`
 }
 
 // ComputeProgress sets Progress to ProcessedBooks/TotalBooks (or 0 when

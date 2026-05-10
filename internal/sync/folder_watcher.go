@@ -3,11 +3,11 @@ package sync
 
 import (
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,15 +34,29 @@ type FolderWatcher struct {
 	callback   FileCallback
 	fsWatcher  *fsnotify.Watcher
 	done       chan struct{}
+	logger     *slog.Logger
 	stopOnce   sync.Once
 	wg         sync.WaitGroup
 	callbackWg sync.WaitGroup
 }
 
+// FolderWatcherOption configures optional FolderWatcher behavior.
+type FolderWatcherOption func(*FolderWatcher)
+
+// WithLogger wires a [*slog.Logger] into the FolderWatcher. Nil leaves
+// the default no-op logger in place.
+func WithLogger(logger *slog.Logger) FolderWatcherOption {
+	return func(w *FolderWatcher) {
+		if logger != nil {
+			w.logger = logger
+		}
+	}
+}
+
 // NewFolderWatcher creates a FolderWatcher that monitors the configured directory
 // for new ebook files. The callback is invoked for each new matching file after
 // debouncing. Returns an error if the folder path does not exist.
-func NewFolderWatcher(config FolderWatcherConfig, callback FileCallback) (*FolderWatcher, error) {
+func NewFolderWatcher(config FolderWatcherConfig, callback FileCallback, opts ...FolderWatcherOption) (*FolderWatcher, error) {
 	if config.Debounce == 0 {
 		config.Debounce = DefaultDebounce
 	}
@@ -71,12 +85,19 @@ func NewFolderWatcher(config FolderWatcherConfig, callback FileCallback) (*Folde
 		return nil, fmt.Errorf("folder watcher: watching %q: %w", config.FolderPath, err)
 	}
 
-	return &FolderWatcher{
+	w := &FolderWatcher{
 		config:    config,
 		callback:  callback,
 		fsWatcher: fsw,
 		done:      make(chan struct{}),
-	}, nil
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(w)
+		}
+	}
+	return w, nil
 }
 
 // Start begins watching for new ebook files in a background goroutine.
@@ -137,7 +158,9 @@ func (w *FolderWatcher) loop() {
 				continue
 			}
 
-			log.Printf("folder watcher: detected new file %q", filepath.Base(event.Name))
+			w.logger.Debug("folder watcher: detected new file",
+				slog.String("name", filepath.Base(event.Name)),
+			)
 
 			if !seen[event.Name] {
 				seen[event.Name] = true
@@ -153,7 +176,9 @@ func (w *FolderWatcher) loop() {
 
 		case <-debounceCh:
 			for _, filePath := range pendingFiles {
-				log.Printf("folder watcher: debounce elapsed, processing %q", filepath.Base(filePath))
+				w.logger.Debug("folder watcher: debounce elapsed, processing",
+					slog.String("name", filepath.Base(filePath)),
+				)
 				w.dispatchCallback(filePath)
 			}
 			pendingFiles = nil
@@ -165,7 +190,7 @@ func (w *FolderWatcher) loop() {
 			if !ok {
 				return
 			}
-			log.Printf("folder watcher: error: %v", err)
+			w.logger.Warn("folder watcher: error", slog.Any("err", err))
 		}
 	}
 }
@@ -183,13 +208,20 @@ func (w *FolderWatcher) invokeCallbackSafely(filePath string) {
 	defer func() {
 		if r := recover(); r != nil {
 			stack := debug.Stack()
-			log.Print("folder watcher: callback panic recovered for ", strconv.Quote(filepath.Base(filePath)), ": ", r, "\n", string(stack))
+			w.logger.Error("folder watcher: callback panic recovered",
+				slog.String("name", filepath.Base(filePath)),
+				slog.Any("panic", r),
+				slog.String("stack", string(stack)),
+			)
 			return
 		}
 
 		duration := time.Since(start)
 		if duration > 5*time.Second {
-			log.Printf("folder watcher: callback for %q completed in %v", filepath.Base(filePath), duration)
+			w.logger.Debug("folder watcher: callback completed",
+				slog.String("name", filepath.Base(filePath)),
+				slog.Duration("duration", duration),
+			)
 		}
 	}()
 
@@ -207,7 +239,10 @@ func (w *FolderWatcher) matchesPattern(name string) bool {
 		}
 		matched, err := filepath.Match(pattern, base)
 		if err != nil {
-			log.Printf("folder watcher: invalid pattern %q: %v", pattern, err)
+			w.logger.Warn("folder watcher: invalid pattern",
+				slog.String("pattern", pattern),
+				slog.Any("err", err),
+			)
 			continue
 		}
 		if matched {

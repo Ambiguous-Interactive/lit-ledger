@@ -62,7 +62,7 @@ func setupTestServerWithScheduler(t *testing.T) (*echo.Echo, *db.DB) {
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),
 	}
-	api.RegisterRoutes(e, database, cfg, scheduler)
+	api.RegisterRoutes(e, database, cfg, scheduler, nil, nil)
 	return e, database
 }
 

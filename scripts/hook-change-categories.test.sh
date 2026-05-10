@@ -57,6 +57,15 @@ assert_flags "$dev" "$llm" "$workflow" true false false "any shell script is rel
 classify_hook_files dev llm workflow ".devcontainer/on-create.sh"
 assert_flags "$dev" "$llm" "$workflow" true false false "devcontainer shell script is reliability-sensitive"
 
+classify_hook_files dev llm workflow ".devcontainer/devcontainer.json"
+assert_flags "$dev" "$llm" "$workflow" true false false "devcontainer config is reliability-sensitive"
+
+classify_hook_files dev llm workflow ".devcontainer/devcontainer-lock.json"
+assert_flags "$dev" "$llm" "$workflow" true false false "devcontainer lockfile is reliability-sensitive"
+
+classify_hook_files dev llm workflow ".devcontainer/Dockerfile"
+assert_flags "$dev" "$llm" "$workflow" true false false "devcontainer Dockerfile is reliability-sensitive"
+
 classify_hook_files dev llm workflow "README.md"
 assert_flags "$dev" "$llm" "$workflow" false false false "unrelated file"
 

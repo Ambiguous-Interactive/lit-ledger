@@ -70,6 +70,16 @@ export interface Book {
   mediaType?: MediaType;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Additive cache-bust counter the backend bumps on every metadata
+   * enrichment apply, including no-op merges where no other field
+   * changed. The cover URL helper bakes this into `?v=${updatedAt}.${gen}`
+   * so the browser refetches the cover image even when the row's
+   * persisted columns are otherwise unchanged. Optional for backward
+   * compat with pre-migration-026 wire responses; readers MUST treat
+   * undefined as 0.
+   */
+  coverGeneration?: number;
 }
 
 /**
@@ -352,6 +362,27 @@ export interface SourceResult {
 export interface EnrichmentResult {
   merged: BookMetadata;
   sources: SourceResult[];
+  /**
+   * Confidence of the top winning candidate across every provider's
+   * Candidates list, after the cross-provider dedup + ranking applied
+   * by `internal/metadata/merge_best.go::mergeBestCandidate`. The
+   * bulk-apply path compares this against the per-job confidence
+   * floor; the per-book picker reads it for the auto-expand heuristic.
+   */
+  topConfidence?: number;
+  /**
+   * Source names whose candidate values appear in `merged`, in
+   * first-appearance order (top winner first). Mirrors the Go
+   * `EnrichmentResult.ContributingSources`.
+   */
+  contributingSources?: string[];
+  /**
+   * Maps a `BookMetadata` JSON tag (`title`, `coverUrl`, `authors`,
+   * etc.) to the confidence of the candidate whose value landed in
+   * that field of `merged`. The bulk-apply `confident-overwrite`
+   * gate consults this to decide whether to replace a curated value.
+   */
+  contributingByField?: Record<string, number>;
 }
 
 export interface MetadataSource {
@@ -930,6 +961,22 @@ export interface SourceTestResult {
 // values so log/banner copy never silently lies (per Phase 3 design notes).
 export type DependencyMode = "auto" | "external";
 
+/**
+ * DependencyPhase mirrors the Go `deps.Phase` constants. The reconciler
+ * (introduced alongside the Wave 2 deps lifecycle work) drives this value
+ * through a state machine surfaced on `DependencyHealth.phase`. The zero
+ * value (empty string or undefined) is interpreted as `idle` for UI
+ * purposes — older clients pre-reconciler simply will not see this key
+ * on the wire and should fall back to the binary `healthy` flag.
+ */
+export type DependencyPhase =
+  | "disabled"
+  | "idle"
+  | "pulling"
+  | "starting"
+  | "running"
+  | "failed";
+
 export interface DependencyHealth {
   /** What the user configured. */
   reportedMode: DependencyMode;
@@ -938,6 +985,29 @@ export interface DependencyHealth {
   effectiveMode: DependencyMode;
   healthy: boolean;
   /** Free-form English string for unhealthy states; empty when healthy. */
+  reason?: string;
+  /**
+   * Lifecycle phase reported by the deps reconciler. Absent from
+   * pre-Wave-2 servers; renderers MUST treat undefined / "" as `idle`.
+   * Drives the phase pill in <DependencyStatusCard>.
+   */
+  phase?: DependencyPhase;
+  /**
+   * Wall-clock time the most recent EnsureRunning attempt was kicked off,
+   * RFC3339 (Go time.Time JSON encoding). Optional — only populated while
+   * the reconciler has driven at least one attempt for this dep.
+   */
+  attemptStartedAt?: string;
+}
+
+/**
+ * EnsureResponse mirrors the Go `api.EnsureResponse` body returned by
+ * `POST /api/deps/:id/ensure` and `POST /api/deps/:id/restart`. Wrapped
+ * in `ItemResponse<EnsureResponse>` on the wire. `reason` is populated
+ * for non-2xx status responses (and for 200 responses it is omitted).
+ */
+export interface EnsureResponse {
+  phase: DependencyPhase;
   reason?: string;
 }
 
@@ -950,6 +1020,46 @@ export interface DependencyEndpoint {
   reason?: string;
 }
 
+/**
+ * Structured remediation hint attached to a `DepStatus` when the backend
+ * recognises a known failure mode it can suggest a one-line fix for.
+ *
+ * `kind` is a stable discriminator -- the UI keys its rendering off this
+ * value so new remediations can be added without breaking older clients.
+ * Recognised kinds today:
+ *   - `"dev-no-supervisor"`: auto-mode dep failed because the supervisor
+ *     sidecar is not running (surfaced when `health.reason` mentions
+ *     `dial unix`); the backend ships a copy-able `command`.
+ *   - `"host-bind-missing"`: the supervisor passed a bind source the host
+ *     docker daemon could not resolve (surfaced when `health.reason`
+ *     mentions `bind source path does not exist`); the backend ships a
+ *     `doc` link because the fix requires editing compose config rather
+ *     than running a shell one-liner.
+ *   - `"dep-runtime-spec-incompatible"`: the dependency image is not
+ *     compatible with the current supervisor runtime profile; the backend
+ *     ships a runbook URL.
+ *   - `"dep-data-dir-unwritable"`: the dependency could not write required
+ *     bootstrap state into its persistent data directory; the backend ships
+ *     a runbook URL.
+ *   - `"dep-restart-loop"`: the dependency is stuck in a restart loop and
+ *     the backend ships a runbook URL for diagnostics.
+ *
+ * `command` is the suggested shell command operators can copy verbatim;
+ * `doc` is the URL of a runbook or help page for kinds whose remediation
+ * is config-side rather than command-line.
+ */
+export interface DependencyRemediation {
+  kind:
+    | "dev-no-supervisor"
+    | "host-bind-missing"
+    | "dep-runtime-spec-incompatible"
+    | "dep-data-dir-unwritable"
+    | "dep-restart-loop"
+    | (string & {});
+  command?: string;
+  doc?: string;
+}
+
 export interface DepStatus {
   id: string;
   enabledKey: string;
@@ -957,6 +1067,10 @@ export interface DepStatus {
   mode: DependencyMode;
   health: DependencyHealth;
   endpoint: DependencyEndpoint;
+  /** Optional actionable remediation surfaced when the backend recognises
+   *  a known failure shape. Absent when no hint applies (the wire payload
+   *  uses `omitempty`). */
+  remediation?: DependencyRemediation;
 }
 
 // ---------------------------------------------------------------------------

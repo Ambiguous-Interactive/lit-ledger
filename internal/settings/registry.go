@@ -64,6 +64,15 @@ const (
 	// KindDependency default — callers must consult the dependency
 	// manager (deps.Manager.SettingKeys) for those values.
 	KindDependency
+	// KindRatio is a normalized [0.0, 1.0] floating-point value stored
+	// as its 2-decimal canonical string form (e.g. "0.85"). The frontend
+	// renders these settings as a slider + numeric override pair; the
+	// 2-decimal canonicalization keeps storage idempotent across a
+	// slider drag and a typed entry. The validator runs as a built-in
+	// (no per-Setting Validator wiring required); the canonicalizer
+	// runs from Normalize so the API handler's pre-persist Normalize
+	// step pins the stored form.
+	KindRatio
 )
 
 // EnumOption is one selectable value for a KindEnum Setting.

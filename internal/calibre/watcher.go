@@ -3,7 +3,8 @@ package calibre
 
 import (
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -28,16 +29,30 @@ type Watcher struct {
 	callback    ChangeCallback
 	fsWatcher   *fsnotify.Watcher
 	done        chan struct{}
+	logger      *slog.Logger
 	startMu     sync.Mutex
 	started     bool
 	stopped     bool
 	stopOnce    sync.Once
 }
 
+// WatcherOption configures optional Watcher behavior.
+type WatcherOption func(*Watcher)
+
+// WithLogger wires a [*slog.Logger] into the Watcher. Nil leaves the
+// default no-op logger in place.
+func WithLogger(logger *slog.Logger) WatcherOption {
+	return func(w *Watcher) {
+		if logger != nil {
+			w.logger = logger
+		}
+	}
+}
+
 // NewWatcher creates a Watcher that monitors libraryPath for metadata.db
 // changes. The callback is invoked after debounce elapses with no new relevant
 // events. Returns an error if the library path does not exist.
-func NewWatcher(libraryPath string, debounce time.Duration, callback ChangeCallback) (*Watcher, error) {
+func NewWatcher(libraryPath string, debounce time.Duration, callback ChangeCallback, opts ...WatcherOption) (*Watcher, error) {
 	if callback == nil {
 		return nil, fmt.Errorf("calibre watcher: callback must not be nil")
 	}
@@ -65,13 +80,20 @@ func NewWatcher(libraryPath string, debounce time.Duration, callback ChangeCallb
 		return nil, fmt.Errorf("calibre watcher: watching %q: %w", libraryPath, err)
 	}
 
-	return &Watcher{
+	w := &Watcher{
 		libraryPath: libraryPath,
 		debounce:    debounce,
 		callback:    callback,
 		fsWatcher:   fsw,
 		done:        make(chan struct{}),
-	}, nil
+		logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(w)
+		}
+	}
+	return w, nil
 }
 
 // Start begins watching for metadata.db changes in a background goroutine. It
@@ -136,7 +158,10 @@ func (w *Watcher) loop() {
 				continue
 			}
 
-			log.Printf("calibre watcher: detected %q on %q", event.Op.String(), filepath.Base(event.Name))
+			w.logger.Debug("calibre watcher: detected event",
+				slog.String("op", event.Op.String()),
+				slog.String("name", filepath.Base(event.Name)),
+			)
 
 			if debounceTimer == nil {
 				debounceTimer = time.NewTimer(w.debounce)
@@ -152,7 +177,7 @@ func (w *Watcher) loop() {
 			}
 
 		case <-timerC:
-			log.Printf("calibre watcher: debounce elapsed, firing callback")
+			w.logger.Debug("calibre watcher: debounce elapsed, firing callback")
 			w.invokeCallbackSafely()
 			debounceTimer = nil
 			timerC = nil
@@ -161,7 +186,7 @@ func (w *Watcher) loop() {
 			if !ok {
 				return
 			}
-			log.Printf("calibre watcher: error: %v", err)
+			w.logger.Warn("calibre watcher: error", slog.Any("err", err))
 		}
 	}
 }
@@ -170,7 +195,10 @@ func (w *Watcher) invokeCallbackSafely() {
 	defer func() {
 		if r := recover(); r != nil {
 			stack := debug.Stack()
-			log.Print("calibre watcher: callback panic recovered: ", r, "\n", string(stack))
+			w.logger.Error("calibre watcher: callback panic recovered",
+				slog.Any("panic", r),
+				slog.String("stack", string(stack)),
+			)
 		}
 	}()
 

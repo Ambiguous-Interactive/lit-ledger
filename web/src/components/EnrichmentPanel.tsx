@@ -302,7 +302,7 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
       // the default). null = "use default" — the picker treats null
       // as "first group selected" so we don't need to pre-compute.
       setSelectedCandidateKey(null);
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["books", bookId, "metadata-sources"],
       });
     },
@@ -341,9 +341,9 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
       // gets written into the cache via setQueryData, and the next render
       // produces a fresh src URL — bypassing the browser's
       // `Cache-Control: private, max-age=3600` for the cover endpoint.
-      queryClient.invalidateQueries({ queryKey: ["books"] });
-      queryClient.invalidateQueries({ queryKey: ["books", bookId] });
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({ queryKey: ["books"] });
+      void queryClient.invalidateQueries({ queryKey: ["books", bookId] });
+      void queryClient.invalidateQueries({
         queryKey: ["books", bookId, "metadata-sources"],
       });
       setEnrichmentResult(null);

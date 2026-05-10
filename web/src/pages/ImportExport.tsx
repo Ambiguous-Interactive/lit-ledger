@@ -45,6 +45,7 @@ import {
 import { cn } from "@/lib/utils";
 import { formatDate } from "@/lib/format";
 import type { ImportHistory } from "@/lib/types";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 const INTERNAL_FIELDS = [
   { value: "", label: "Skip" },
@@ -172,7 +173,7 @@ function LibraryThingImportCard() {
       setOutcome({ result: data.data });
       setFile(null);
       if (inputRef.current) inputRef.current.value = "";
-      queryClient.invalidateQueries({ queryKey: ["importHistory"] });
+      void queryClient.invalidateQueries({ queryKey: ["importHistory"] });
     },
     onError: (err: Error) => {
       setOutcome({ error: err.message });
@@ -304,7 +305,7 @@ function CSVImportCard() {
       setHeaders([]);
       setMapping({});
       if (inputRef.current) inputRef.current.value = "";
-      queryClient.invalidateQueries({ queryKey: ["importHistory"] });
+      void queryClient.invalidateQueries({ queryKey: ["importHistory"] });
     },
     onError: (err: Error) => {
       setOutcome({ error: err.message });
@@ -431,7 +432,7 @@ function JSONImportCard() {
       setOutcome({ result: data.data });
       setFile(null);
       if (inputRef.current) inputRef.current.value = "";
-      queryClient.invalidateQueries({ queryKey: ["importHistory"] });
+      void queryClient.invalidateQueries({ queryKey: ["importHistory"] });
     },
     onError: (err: Error) => {
       setOutcome({ error: err.message });
@@ -621,12 +622,12 @@ function ImportHistorySection() {
   const deleteMutation = useMutation({
     mutationFn: deleteImportHistory,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["importHistory"] });
+      void queryClient.invalidateQueries({ queryKey: ["importHistory"] });
     },
   });
 
   const history = data?.data ?? [];
-  const total = data?.meta?.total ?? 0;
+  const total = data?.meta.total ?? 0;
   const totalPages = Math.ceil(total / HISTORY_PER_PAGE);
 
   return (
@@ -738,6 +739,12 @@ function ImportHistorySection() {
 // ---- Main Page ----
 
 function ImportExport() {
+  // Import jobs publish on the `jobs` topic; the bulk-import worker
+  // emits per-row `books` updates as records land. Invalidating both
+  // keeps the import-history table and any embedded book counts fresh
+  // while a job runs without burning a polling budget.
+  useRealtimeInvalidate(["jobs", "books"]);
+
   return (
     <div className="space-y-8">
       <div className="flex items-center gap-3">

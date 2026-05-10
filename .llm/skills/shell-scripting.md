@@ -51,8 +51,9 @@ main "$@"
 8. **Handle signals** for cleanup: `trap cleanup EXIT`
 9. **Use source-aware `shellcheck`** to lint: `shellcheck -x script.sh`
 10. **Never use `((var++))` with `set -e`** — use `var=$((var + 1))`
-11. **Pair trap-cleanup suppressions**: If a function is invoked indirectly via
-    `trap`, use `# shellcheck disable=SC2317,SC2329` (both codes together)
+11. **Pair indirect-invocation suppressions**: If a function is invoked
+    indirectly (for example via `trap`, test harness stub, or shim-only
+    helper), use `# shellcheck disable=SC2317,SC2329` (both codes together)
     so lint behavior is stable across shellcheck versions
 
 ## Portable Patterns

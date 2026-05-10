@@ -6,7 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -367,6 +368,15 @@ func buildDSN(dbPath string, queryOnly bool) string {
 type DB struct {
 	writer *sql.DB
 	reader *sql.DB
+	logger *slog.Logger
+}
+
+// SetLogger overrides the default no-op logger. Pass nil to leave the
+// existing logger in place.
+func (db *DB) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		db.logger = logger
+	}
 }
 
 // NewDB opens a SQLite database at dbPath with a single-connection writer pool
@@ -404,7 +414,7 @@ func NewDB(dbPath string, readers int) (*DB, error) {
 		return nil, fmt.Errorf("pinging reader db: %w", errors.Join(err, closeErr))
 	}
 
-	return &DB{writer: writer, reader: reader}, nil
+	return &DB{writer: writer, reader: reader, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, nil
 }
 
 // Writer returns the single-connection writer pool.
@@ -420,7 +430,7 @@ func (db *DB) Reader() *sql.DB {
 // Close runs PRAGMA optimize on the writer and closes both connection pools.
 func (db *DB) Close() error {
 	if _, err := db.writer.Exec("PRAGMA optimize"); err != nil {
-		log.Printf("warning: PRAGMA optimize failed: %v", err)
+		db.logger.Warn("db: PRAGMA optimize failed", slog.Any("err", err))
 	}
 	return errors.Join(db.writer.Close(), db.reader.Close())
 }

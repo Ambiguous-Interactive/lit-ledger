@@ -3,12 +3,14 @@ package services
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 // IngestMetadata contains optional metadata for a file being ingested.
@@ -22,15 +24,79 @@ type IngestService struct {
 	syncRepo   *db.SyncRepository
 	bookRepo   *db.BookRepository
 	authorRepo *db.AuthorRepository
+	logger     *slog.Logger
+
+	// bus is optional; when non-nil, ingestBook publishes a
+	// [eventbus.TopicBooks] create event after a successful book write
+	// and an [eventbus.TopicEbookSync] status event after the sync event
+	// transitions. Every publish is `s.bus != nil` guarded so nil-bus
+	// tests do not panic.
+	bus *eventbus.Bus
+}
+
+// setLogger implements loggerSetter so [WithLogger] can wire a logger.
+func (s *IngestService) setLogger(logger *slog.Logger) { s.logger = logger }
+
+// setBus implements busSetter so [WithBus] can wire an [eventbus.Bus].
+func (s *IngestService) setBus(bus *eventbus.Bus) { s.bus = bus }
+
+// publishBookCreated emits a [eventbus.TopicBooks] create event after a
+// successful webhook / file ingest book insert. Mirrors the shape used
+// by [BookService.publishBookEvent] so consumers do not need to special-
+// case the ingest path.
+func (s *IngestService) publishBookCreated(ctx context.Context, bookID int64) {
+	if s.bus == nil {
+		return
+	}
+	idStr := strconv.FormatInt(bookID, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicBooks,
+		eventbus.ActionCreated,
+		eventbus.WithResource("book", idStr),
+		eventbus.WithInvalidate(
+			[]string{"books"},
+			[]string{"books", idStr},
+			[]string{"readingStatus"},
+		),
+	)
+	s.bus.Publish(ctx, evt)
+}
+
+// publishSyncEventStatus emits a [eventbus.TopicEbookSync] status event
+// after the sync event row transitions (e.g. processing → completed /
+// failed). The payload carries the sync event id so consumers can target
+// /api/sync/events/:id queries directly.
+func (s *IngestService) publishSyncEventStatus(ctx context.Context, evt *models.EbookSyncEvent) {
+	if s.bus == nil || evt == nil {
+		return
+	}
+	idStr := strconv.FormatInt(evt.ID, 10)
+	busEvt := eventbus.MustNewEvent(
+		eventbus.TopicEbookSync,
+		eventbus.ActionStatus,
+		eventbus.WithResource("sync_event", idStr),
+		eventbus.WithInvalidate(
+			[]string{"ebook_sync", "events"},
+			[]string{"ebook_sync", "events", idStr},
+		),
+		eventbus.WithPayload(map[string]any{
+			"id":     evt.ID,
+			"status": evt.Status,
+		}),
+	)
+	s.bus.Publish(ctx, busEvt)
 }
 
 // NewIngestService returns an IngestService backed by the given repositories.
-func NewIngestService(syncRepo *db.SyncRepository, bookRepo *db.BookRepository, authorRepo *db.AuthorRepository) *IngestService {
-	return &IngestService{
+func NewIngestService(syncRepo *db.SyncRepository, bookRepo *db.BookRepository, authorRepo *db.AuthorRepository, opts ...Option) *IngestService {
+	svc := &IngestService{
 		syncRepo:   syncRepo,
 		bookRepo:   bookRepo,
 		authorRepo: authorRepo,
+		logger:     discardLogger(),
 	}
+	applyOptions(svc, opts)
+	return svc
 }
 
 // IngestFile creates a book record and sync event for the given file path.
@@ -79,6 +145,7 @@ func (s *IngestService) IngestFile(ctx context.Context, filePath string, meta *I
 		return nil, fmt.Errorf("creating sync event: %w", err)
 	}
 	evt.ID = evtID
+	s.publishSyncEventStatus(ctx, evt)
 
 	return s.ingestBook(ctx, evt, title, author)
 }
@@ -128,6 +195,7 @@ func (s *IngestService) ProcessWebhook(ctx context.Context, configID int64, titl
 		return nil, fmt.Errorf("creating sync event: %w", err)
 	}
 	evt.ID = evtID
+	s.publishSyncEventStatus(ctx, evt)
 
 	return s.ingestBook(ctx, evt, title, author)
 }
@@ -149,18 +217,20 @@ func (s *IngestService) ingestBook(ctx context.Context, evt *models.EbookSyncEve
 		if updateErr != nil {
 			return evt, fmt.Errorf("creating book: %w (also failed to update event: %v)", err, updateErr)
 		}
+		s.publishSyncEventStatus(ctx, evt)
 		return evt, fmt.Errorf("creating book: %w", err)
 	}
+	s.publishBookCreated(ctx, bookID)
 
 	if author != "" {
 		authorModel := &models.Author{Name: author}
 		authorID, authorErr := s.authorRepo.Create(ctx, authorModel)
 		if authorErr != nil {
-			log.Printf("warning: creating author: %v", authorErr)
+			s.logger.Warn("ingest: creating author", slog.Any("err", authorErr))
 		} else {
 			linkErr := s.bookRepo.SetBookAuthors(ctx, bookID, []int64{authorID})
 			if linkErr != nil {
-				log.Printf("warning: failed to link author to book: %v", linkErr)
+				s.logger.Warn("ingest: linking author to book", slog.Any("err", linkErr))
 			}
 		}
 	}
@@ -174,6 +244,7 @@ func (s *IngestService) ingestBook(ctx context.Context, evt *models.EbookSyncEve
 	if err != nil {
 		return evt, fmt.Errorf("updating sync event: %w", err)
 	}
+	s.publishSyncEventStatus(ctx, evt)
 
 	return evt, nil
 }

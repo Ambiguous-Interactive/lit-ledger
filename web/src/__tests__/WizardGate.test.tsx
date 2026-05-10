@@ -162,7 +162,7 @@ describe("AppBody wizard gate", () => {
     queryClient.setQueryData(["config", "wizard_completed"], {
       data: { key: "wizard_completed", value: "true" },
     });
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ["config", "wizard_completed"],
     });
 
@@ -227,7 +227,7 @@ describe("AppBody wizard gate", () => {
     queryClient.setQueryData(["config", "wizard_completed"], {
       data: { key: "wizard_completed", value: "true" },
     });
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ["config", "wizard_completed"],
     });
 

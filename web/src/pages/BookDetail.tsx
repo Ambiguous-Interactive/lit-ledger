@@ -57,6 +57,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { CalibreBookHistoryDialog } from "@/components/CalibreBookHistoryDialog";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 function BookDetailSkeleton() {
   return (
@@ -88,6 +89,11 @@ function BookDetail() {
   const bookId = Number(id);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  // Realtime invalidation: a `books` event (created / updated /
+  // deleted, or an enrichment-driven rewrite) re-runs the queries
+  // backing this detail view, so cover / description / metadata
+  // refresh as soon as the worker emits.
+  useRealtimeInvalidate(["books"]);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   // `?history=open` is produced by the Phase 3 redirect from the retired
   // `/calibre/books/:bookId/history` route so old bookmarks still surface
@@ -116,8 +122,8 @@ function BookDetail() {
   const deleteMutation = useMutation({
     mutationFn: () => deleteBook(bookId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["books"] });
-      navigate("/library");
+      void queryClient.invalidateQueries({ queryKey: ["books"] });
+      void navigate("/library");
     },
   });
 
@@ -131,21 +137,21 @@ function BookDetail() {
     queryKey: ["authors"],
     queryFn: () => getAuthors({ limit: 1000 }),
     enabled:
-      !isNaN(bookId) && (relationshipsQuery.data?.authors?.length ?? 0) > 0,
+      !isNaN(bookId) && (relationshipsQuery.data?.authors.length ?? 0) > 0,
   });
 
   const categoriesQuery = useQuery({
     queryKey: ["categories"],
     queryFn: () => getCategories(),
     enabled:
-      !isNaN(bookId) && (relationshipsQuery.data?.categoryIds?.length ?? 0) > 0,
+      !isNaN(bookId) && (relationshipsQuery.data?.categoryIds.length ?? 0) > 0,
   });
 
   const tagsQuery = useQuery({
     queryKey: ["tags"],
     queryFn: () => getTags(),
     enabled:
-      !isNaN(bookId) && (relationshipsQuery.data?.tagIds?.length ?? 0) > 0,
+      !isNaN(bookId) && (relationshipsQuery.data?.tagIds.length ?? 0) > 0,
   });
 
   if (isNaN(bookId)) {

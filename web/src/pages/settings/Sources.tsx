@@ -87,7 +87,7 @@ export default function Sources() {
   const deleteMut = useMutation({
     mutationFn: (id: number) => deleteSourceConfig(id),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["source-configs"] });
+      void qc.invalidateQueries({ queryKey: ["source-configs"] });
     },
   });
   const testMut = useMutation({
@@ -104,7 +104,7 @@ export default function Sources() {
       setToastMsg(
         `Synced: +${res.data.added} added, ~${res.data.updated} updated`,
       );
-      qc.invalidateQueries({ queryKey: ["source-configs"] });
+      void qc.invalidateQueries({ queryKey: ["source-configs"] });
     },
   });
   const importMut = useMutation({
@@ -112,14 +112,14 @@ export default function Sources() {
       importToSourceConfig(id, file),
     onSuccess: (res) => {
       setToastMsg(`Imported: +${res.data.added}`);
-      qc.invalidateQueries({ queryKey: ["source-configs"] });
+      void qc.invalidateQueries({ queryKey: ["source-configs"] });
     },
   });
 
   function handleAddChoice(conn: SourceConnectorDescriptor) {
     setAddDialog(false);
     if (conn.id === CALIBRE_SOURCE_ID) {
-      navigate("/calibre/libraries");
+      void navigate("/calibre/libraries");
       return;
     }
     setSelectedConnector(conn);
@@ -298,7 +298,7 @@ export default function Sources() {
                   enabled: true,
                 });
                 setSelectedConnector(null);
-                qc.invalidateQueries({ queryKey: ["source-configs"] });
+                void qc.invalidateQueries({ queryKey: ["source-configs"] });
               }}
             />
           </DialogContent>

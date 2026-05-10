@@ -1,5 +1,6 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
+import { act } from "@testing-library/react";
 
 import { server } from "@/test/msw-server";
 import {
@@ -10,6 +11,7 @@ import {
 } from "@/test/test-utils";
 import Library from "@/pages/Library";
 import type { Book, EnrichmentJob, ListResponse } from "@/lib/types";
+import realtimeManager from "@/lib/realtime";
 
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
@@ -102,10 +104,7 @@ describe("Library bulk enrichment affordances", () => {
     await waitFor(() => {
       expect(btn).toBeDisabled();
     });
-    expect(btn).toHaveAttribute(
-      "title",
-      expect.stringContaining("2 / 4"),
-    );
+    expect(btn).toHaveAttribute("title", expect.stringContaining("2 / 4"));
   });
 
   it("surfaces the contextual action bar when a book is selected", async () => {
@@ -140,91 +139,250 @@ describe("Library bulk enrichment affordances", () => {
     expect(screen.getByText("1 selected")).toBeInTheDocument();
   });
 
-  // --- Books-list polling on active job ---
+  // --- Books-list realtime invalidation on active job ---
   // When a bulk job is running the worker mutates books server-side.
-  // The Library page MUST re-fetch the books list so the user sees
-  // the changes without navigating away. The poll activates only
-  // while a job is active and shuts off when it completes.
+  // Phase 1B replaced the previous 5 s `refetchInterval` poll with a
+  // realtime subscription on the `books` topic: the worker emits a
+  // `books` event for every row it rewrites and `useRealtimeInvalidate`
+  // turns that into a react-query invalidate, which refetches every
+  // active `["books", ...]` query.
   //
-  // The test pins both halves of the contract: (1) while a "running"
-  // active job is reported, /api/books fires at least one additional
-  // fetch beyond the initial render call (poll on); (2) once the
-  // active-job endpoint returns null, /api/books stops re-fetching
-  // (poll off). The active-job query polls every 2 s on its own; we
-  // hold the running response for several ticks before flipping to
-  // null so the books-list poll has unambiguous time to activate.
-  it("polls /api/books while a bulk job is running and stops when idle", async () => {
-    let booksCalls = 0;
-    let activeJobCalls = 0;
-    const runningBody = {
-      data: {
-        id: 7,
-        status: "running" as const,
-        filter: {},
-        totalBooks: 4,
-        processedBooks: 2,
-        succeededBooks: 1,
-        failedBooks: 1,
-        progress: 0.5,
-        createdAt: "2026-04-26T00:00:00Z",
-      },
-    };
-    server.use(
-      http.get("/api/books", () => {
-        booksCalls++;
-        return HttpResponse.json(TWO_BOOKS);
-      }),
-      http.get("/api/books/source-counts", () =>
-        HttpResponse.json({
-          data: [],
-          meta: { total: 0, limit: 0, offset: 0 },
-          totalBooks: 2,
-          sum: 0,
-        }),
-      ),
-      http.get("/api/books/media-type-counts", () =>
-        HttpResponse.json({
-          digital: 0,
-          physical: 0,
-          both: 0,
-          unknown: 2,
-          totalBooks: 2,
-        }),
-      ),
-      http.get("/api/sources", () =>
-        HttpResponse.json({ data: [], meta: { total: 0, limit: 0, offset: 0 } }),
-      ),
-      http.get("/api/categories", () =>
-        HttpResponse.json({ data: [], meta: { total: 0, limit: 0, offset: 0 } }),
-      ),
-      http.get("/api/tags", () =>
-        HttpResponse.json({ data: [], meta: { total: 0, limit: 0, offset: 0 } }),
-      ),
-      http.get("/api/enrichment/jobs/active", () => {
-        activeJobCalls++;
-        // Hold "running" for the first several active-job ticks so
-        // the books-list poll's 5 s refetchInterval has unambiguous
-        // time to fire at least once. Then flip to null so a
-        // follow-on assertion could pin the deactivation arm too.
-        if (activeJobCalls <= 4) {
-          return HttpResponse.json(runningBody);
-        }
-        return HttpResponse.json({ data: null });
-      }),
-    );
+  // The test mocks EventSource so we can publish a `books` event
+  // deterministically and assert the books call counter ticks up.
+  // The bulk-job state itself is handled separately on the `jobs`
+  // topic (Phase 2); this test only pins the books-side contract.
+  describe("books invalidation while a bulk job runs", () => {
+    interface MockEventSource {
+      url: string;
+      onopen: ((this: EventSource, ev: Event) => unknown) | null;
+      onmessage: ((this: EventSource, ev: MessageEvent) => unknown) | null;
+      onerror: ((this: EventSource, ev: Event) => unknown) | null;
+      listeners: Map<string, Set<(ev: Event) => void>>;
+      closed: boolean;
+      readyState: number;
+      close: () => void;
+      addEventListener: (type: string, handler: (ev: Event) => void) => void;
+      removeEventListener: (type: string, handler: (ev: Event) => void) => void;
+      dispatchEvent: () => boolean;
+      fireOpen: () => void;
+      fireMessage: (type: string, data: unknown) => void;
+    }
 
-    renderWithProviders(<Library />);
-    await screen.findByText("Book One");
-    const initialBooksCalls = booksCalls;
-    // While the active job is reported, the books query MUST re-fetch
-    // beyond its initial render call. Wait long enough for a single
-    // refetch tick at the 5 s interval, plus headroom for jsdom
-    // scheduling jitter.
-    await waitFor(
-      () => {
+    const mockEventSources: MockEventSource[] = [];
+
+    function makeMockEventSource(url: string | URL): MockEventSource {
+      const listeners = new Map<string, Set<(ev: Event) => void>>();
+      const es: MockEventSource = {
+        url: url.toString(),
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        listeners,
+        closed: false,
+        readyState: 0,
+        close() {
+          this.closed = true;
+          this.readyState = 2;
+        },
+        addEventListener(type, handler) {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(handler);
+        },
+        removeEventListener(type, handler) {
+          listeners.get(type)?.delete(handler);
+        },
+        dispatchEvent() {
+          return true;
+        },
+        fireOpen() {
+          this.readyState = 1;
+          this.onopen?.call(this as unknown as EventSource, new Event("open"));
+        },
+        fireMessage(type, data) {
+          const payload =
+            typeof data === "string" ? data : JSON.stringify(data);
+          const ev = new MessageEvent(type, { data: payload });
+          if (type === "message") {
+            this.onmessage?.call(this as unknown as EventSource, ev);
+            return;
+          }
+          const set = listeners.get(type);
+          if (!set) return;
+          for (const handler of set) {
+            handler(ev);
+          }
+        },
+      };
+      return es;
+    }
+
+    class MockEventSourceCtor {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSED = 2;
+      constructor(url: string | URL, init?: EventSourceInit) {
+        void init;
+        const es = makeMockEventSource(url);
+        mockEventSources.push(es);
+        return es as unknown as MockEventSourceCtor;
+      }
+    }
+
+    beforeEach(() => {
+      mockEventSources.length = 0;
+      vi.stubGlobal("EventSource", MockEventSourceCtor);
+      realtimeManager.__resetForTests();
+    });
+
+    afterEach(() => {
+      realtimeManager.__resetForTests();
+      vi.unstubAllGlobals();
+    });
+
+    it("refetches /api/books on every published `books` event", async () => {
+      let booksCalls = 0;
+      const runningBody = {
+        data: {
+          id: 7,
+          status: "running" as const,
+          filter: {},
+          totalBooks: 4,
+          processedBooks: 2,
+          succeededBooks: 1,
+          failedBooks: 1,
+          progress: 0.5,
+          createdAt: "2026-04-26T00:00:00Z",
+        },
+      };
+      server.use(
+        http.get("/api/books", () => {
+          booksCalls++;
+          return HttpResponse.json(TWO_BOOKS);
+        }),
+        http.get("/api/books/source-counts", () =>
+          HttpResponse.json({
+            data: [],
+            meta: { total: 0, limit: 0, offset: 0 },
+            totalBooks: 2,
+            sum: 0,
+          }),
+        ),
+        http.get("/api/books/media-type-counts", () =>
+          HttpResponse.json({
+            digital: 0,
+            physical: 0,
+            both: 0,
+            unknown: 2,
+            totalBooks: 2,
+          }),
+        ),
+        http.get("/api/sources", () =>
+          HttpResponse.json({
+            data: [],
+            meta: { total: 0, limit: 0, offset: 0 },
+          }),
+        ),
+        http.get("/api/categories", () =>
+          HttpResponse.json({
+            data: [],
+            meta: { total: 0, limit: 0, offset: 0 },
+          }),
+        ),
+        http.get("/api/tags", () =>
+          HttpResponse.json({
+            data: [],
+            meta: { total: 0, limit: 0, offset: 0 },
+          }),
+        ),
+        http.get("/api/enrichment/jobs/active", () =>
+          HttpResponse.json(runningBody),
+        ),
+      );
+
+      renderWithProviders(<Library />);
+      await screen.findByText("Book One");
+      // Mount-time effect builds the EventSource with both topics on the
+      // query string. Library subscribes to `books` AND `jobs` so the
+      // bulk-enrich workflow's two distinct invalidation surfaces (per-row
+      // book rewrites + active-job state transitions) both arrive over
+      // the bus.
+      await waitFor(() => {
+        expect(mockEventSources.length).toBeGreaterThan(0);
+      });
+      const es = mockEventSources[mockEventSources.length - 1];
+      const topics =
+        new URL(es.url).searchParams.get("topics")?.split(",").sort() ?? [];
+      expect(topics).toEqual(["books", "jobs"]);
+
+      const initialBooksCalls = booksCalls;
+      // Publish a `books` event — the hook turns this into
+      // `queryClient.invalidateQueries({ queryKey: ["books"] })`.
+      act(() => {
+        es.fireOpen();
+        es.fireMessage("books", {
+          v: 1,
+          topic: "books",
+          action: "updated",
+          invalidate: [["books"]],
+          ts: "2026-04-29T00:00:00Z",
+          seq: 1,
+        });
+      });
+
+      // The active books query refetches on invalidation.
+      await waitFor(() => {
         expect(booksCalls).toBeGreaterThan(initialBooksCalls);
-      },
-      { timeout: 9000, interval: 200 },
-    );
-  }, 15000);
+      });
+    });
+
+    // The active-job query is subscribed to BOTH paths: the bus topic
+    // `jobs` (primary) and a SHORT 2 s `refetchInterval` belt-and-
+    // suspenders that only ticks while `status === "running"`. The bus
+    // path is asserted here; the polling fallback is asserted by the
+    // disabled-state assertion at the top of the file plus the typed
+    // `refetchInterval` callback (a regression to a constant interval
+    // would burn the active-job endpoint when no job is running and
+    // would be caught by `tsc` on the callback signature).
+    it("refetches the active-job query on every published `jobs` event", async () => {
+      let activeJobCalls = 0;
+      server.use(
+        http.get("/api/enrichment/jobs/active", () => {
+          activeJobCalls += 1;
+          return HttpResponse.json({ data: null });
+        }),
+      );
+
+      renderWithProviders(<Library />);
+      await waitFor(() => {
+        expect(mockEventSources.length).toBeGreaterThan(0);
+      });
+      const es = mockEventSources[mockEventSources.length - 1];
+      // Wait for the initial active-job fetch to settle so the assertion
+      // below measures the bus-driven refetch, not the mount-time fetch.
+      await waitFor(() => {
+        expect(activeJobCalls).toBeGreaterThanOrEqual(1);
+      });
+      const before = activeJobCalls;
+
+      act(() => {
+        es.fireOpen();
+        es.fireMessage("jobs", {
+          v: 1,
+          topic: "jobs",
+          action: "status",
+          invalidate: [["enrichment-jobs", "active"]],
+          ts: "2026-04-29T00:00:00Z",
+          seq: 2,
+        });
+      });
+
+      await waitFor(() => {
+        expect(activeJobCalls).toBeGreaterThan(before);
+      });
+    });
+  });
 });

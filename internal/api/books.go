@@ -155,6 +155,12 @@ type bookListDTO struct {
 	CreatedAt       models.UnixTime `json:"createdAt"`
 	UpdatedAt       models.UnixTime `json:"updatedAt"`
 	HasCover        bool            `json:"hasCover"`
+	// CoverGeneration is the additive cache-bust counter the
+	// frontend cover URL bakes into `?v=${updatedAt}.${gen}` so the
+	// browser refetches the cover image even on no-op apply paths.
+	// Surfaced on the list DTO so the library grid does not need a
+	// detail round-trip to bust stale covers.
+	CoverGeneration int64 `json:"coverGeneration"`
 }
 
 // toListDTO converts a Book row into the list wire format, deliberately
@@ -179,6 +185,7 @@ func toListDTO(b models.Book) bookListDTO {
 		CreatedAt:       b.CreatedAt,
 		UpdatedAt:       b.UpdatedAt,
 		HasCover:        bookHasCover(b),
+		CoverGeneration: b.CoverGeneration,
 	}
 }
 
@@ -526,6 +533,7 @@ func (h *BookHandler) Cover(c echo.Context) error {
 		})
 	}
 
+	//#nosec G304 -- absPath is the return of resolveSafeLibraryFile which Abs-normalizes, applies SafeRelativeLibraryPath, and verifies symlink containment under libraryRoot
 	f, err := os.Open(absPath)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, ErrorResponse{
@@ -622,6 +630,7 @@ func (h *BookHandler) DownloadFormat(c echo.Context) error {
 			Error: ErrorDetail{Code: http.StatusNotFound, Message: "format not found"},
 		})
 	}
+	//#nosec G304 -- absPath is the return of resolveSafeLibraryFile which Abs-normalizes, applies SafeRelativeLibraryPath, and verifies symlink containment under libraryRoot
 	f, err := os.Open(absPath)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, ErrorResponse{

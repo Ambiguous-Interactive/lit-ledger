@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import {
   enqueueEnrichmentJob,
+  getConfig,
   getSources,
   previewEnrichmentJob,
 } from "@/lib/api";
@@ -20,6 +21,18 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 // typing settles to a single preview request without feeling laggy.
 const PREVIEW_DEBOUNCE_MS = 400;
 
+// Defaults mirror the Go-side `metadata.DefaultBulkConfidenceFloor`
+// and `services.MergeStrategyBlankWins` constants. The dialog falls
+// back to these only when /api/config does not return per-process
+// overrides — operators who edited the settings page see THEIR values
+// reflected, not the literals here.
+const DEFAULT_CONFIDENCE_FLOOR = 0.85;
+const DEFAULT_MERGE_STRATEGY: "blank-wins" | "confident-overwrite" =
+  "blank-wins";
+
+const CONFIDENCE_FLOOR_KEY = "enrichment.bulk.confidence_floor";
+const MERGE_STRATEGY_KEY = "enrichment.bulk.merge_strategy";
+
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -31,6 +44,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { SliderWithInput } from "@/components/ui/slider-with-input";
 
 const MISSING_FIELDS: { value: EnrichmentMissingField; label: string }[] = [
   { value: "cover", label: "Cover image" },
@@ -63,12 +77,55 @@ function EnrichmentFilterDialog({
   const [missing, setMissing] = useState<EnrichmentMissingField[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Per-job policy overrides. The dialog seeds these from /api/config
+  // (per-process settings) on first open; the user-changed sentinel
+  // (initialized null until the user touches the control) is what
+  // gates whether the override flows into the POST body — unchanged
+  // values are omitted so the server falls back to the registered
+  // settings.
+  const [floor, setFloor] = useState<number | null>(null);
+  const [strategy, setStrategy] = useState<
+    "blank-wins" | "confident-overwrite" | null
+  >(null);
 
   const sourcesQuery = useQuery({
     queryKey: ["sources"],
     queryFn: getSources,
     enabled: open,
   });
+
+  // Seed the policy controls from the per-process settings. Keys are
+  // read individually (not via /api/config list) so each query can
+  // resolve independently and an unrelated /api/config error does not
+  // break the dialog.
+  const floorConfigQuery = useQuery({
+    queryKey: ["app-config", CONFIDENCE_FLOOR_KEY],
+    queryFn: () => getConfig(CONFIDENCE_FLOOR_KEY),
+    enabled: open,
+    retry: false,
+  });
+  const strategyConfigQuery = useQuery({
+    queryKey: ["app-config", MERGE_STRATEGY_KEY],
+    queryFn: () => getConfig(MERGE_STRATEGY_KEY),
+    enabled: open,
+    retry: false,
+  });
+
+  const resolvedFloor = (() => {
+    const raw = floorConfigQuery.data?.data.value;
+    if (typeof raw !== "string") return DEFAULT_CONFIDENCE_FLOOR;
+    const parsed = parseFloat(raw);
+    return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1
+      ? parsed
+      : DEFAULT_CONFIDENCE_FLOOR;
+  })();
+  const resolvedStrategy: "blank-wins" | "confident-overwrite" = (() => {
+    const raw = strategyConfigQuery.data?.data.value;
+    if (raw === "blank-wins" || raw === "confident-overwrite") return raw;
+    return DEFAULT_MERGE_STRATEGY;
+  })();
+  const displayFloor = floor ?? resolvedFloor;
+  const displayStrategy = strategy ?? resolvedStrategy;
 
   const filter: EnrichmentFilter =
     bookIds && bookIds.length > 0
@@ -118,7 +175,18 @@ function EnrichmentFilterDialog({
     setSubmitting(true);
     setError(null);
     try {
-      const res = await enqueueEnrichmentJob(filter);
+      // Only send per-job overrides when the user actually changed
+      // the control from the resolved default. Omitting the field
+      // tells the server to fall back to the per-process setting,
+      // which is the friendlier default (an admin can move the floor
+      // for everyone without touching the dialog).
+      const overrides: {
+        confidenceFloor?: number;
+        mergeStrategy?: "blank-wins" | "confident-overwrite";
+      } = {};
+      if (floor !== null) overrides.confidenceFloor = floor;
+      if (strategy !== null) overrides.mergeStrategy = strategy;
+      const res = await enqueueEnrichmentJob(filter, overrides);
       onEnqueued?.(res.data.jobId);
       onOpenChange(false);
     } catch (err) {
@@ -219,6 +287,56 @@ function EnrichmentFilterDialog({
             </fieldset>
           </div>
         )}
+
+        <fieldset className="flex flex-col gap-3 border-t pt-4 text-sm">
+          <legend className="font-medium text-foreground">Quality</legend>
+          <label className="flex flex-col gap-1">
+            <span>Confidence floor</span>
+            <SliderWithInput
+              value={displayFloor}
+              onValueChange={setFloor}
+              onReset={() => setFloor(null)}
+              min={0}
+              max={1}
+              step={0.01}
+              decimals={2}
+              aria-label="Confidence floor"
+              data-testid="confidence-floor-control"
+              inputTestId="confidence-floor-input"
+              resetLabel="Reset to default"
+            />
+            <span className="text-xs text-muted-foreground">
+              Books whose best match scores below this floor are skipped
+              (audited as low-confidence). 0.0 disables the check.
+            </span>
+          </label>
+          <fieldset
+            className="flex flex-col gap-2"
+            data-testid="merge-strategy-fieldset"
+          >
+            <legend className="font-medium">Merge strategy</legend>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="mergeStrategy"
+                value="blank-wins"
+                checked={displayStrategy === "blank-wins"}
+                onChange={() => setStrategy("blank-wins")}
+              />
+              Fill empty fields only (safe)
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="radio"
+                name="mergeStrategy"
+                value="confident-overwrite"
+                checked={displayStrategy === "confident-overwrite"}
+                onChange={() => setStrategy("confident-overwrite")}
+              />
+              Overwrite curated values when score &ge; floor
+            </label>
+          </fieldset>
+        </fieldset>
 
         <div
           className="text-sm text-muted-foreground"

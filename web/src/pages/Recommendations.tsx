@@ -38,6 +38,7 @@ import type {
   AwardSummary,
   RecommendationProvider,
 } from "@/lib/types";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 function StatusCard({
   status,
@@ -130,7 +131,7 @@ function EmbeddingStatsCard() {
   const embedMutation = useMutation({
     mutationFn: embedAllBooks,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["llm", "stats"] });
+      void queryClient.invalidateQueries({ queryKey: ["llm", "stats"] });
     },
   });
 
@@ -150,11 +151,11 @@ function EmbeddingStatsCard() {
             <>
               <div className="text-sm">
                 <span className="font-semibold">
-                  {stats?.data?.embeddedBooks ?? 0}
+                  {stats?.data.embeddedBooks ?? 0}
                 </span>{" "}
                 books embedded
               </div>
-              {stats?.data?.model && (
+              {stats?.data.model && (
                 <div className="text-sm text-muted-foreground">
                   Model: {stats.data.model}
                 </div>
@@ -453,6 +454,12 @@ type TabKey = "ai" | "awards" | "friend";
 const ALL_ENGINES = "all";
 
 function Recommendations() {
+  // Recommendations derive from books (similar-to / award winners are
+  // generated against the live library). When a `books` event arrives we
+  // invalidate the recommendation queries so newly-added or newly-enriched
+  // books surface in the LLM and award panels without polling.
+  useRealtimeInvalidate(["books"]);
+
   const [tab, setTab] = useState<TabKey>("ai");
   const [engine, setEngine] = useState<string>(ALL_ENGINES);
   const [page, setPage] = useState(0);
@@ -486,12 +493,12 @@ function Recommendations() {
   const dismissMutation = useMutation({
     mutationFn: dismissRecommendation,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["recommendations"] });
+      void queryClient.invalidateQueries({ queryKey: ["recommendations"] });
     },
   });
 
   const recs = recsData?.data ?? [];
-  const total = recsData?.meta?.total ?? 0;
+  const total = recsData?.meta.total ?? 0;
   const totalPages = Math.ceil(total / limit);
 
   return (

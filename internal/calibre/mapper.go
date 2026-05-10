@@ -279,3 +279,85 @@ func normalizeRelativeCalibrePath(path string) (string, bool) {
 func isASCIILetter(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
+
+// reservedWindowsDeviceNames is the case-insensitive set of legacy Win32
+// device basenames that, when handed to OpenFile on Windows, transparently
+// resolve to the device rather than a regular file. Defensive entry for
+// SafeFilenameSegment so a poisoned Calibre format.name like "CON" cannot
+// be silently accepted on cross-platform builds.
+var reservedWindowsDeviceNames = map[string]struct{}{
+	"con": {}, "prn": {}, "aux": {}, "nul": {},
+	"com1": {}, "com2": {}, "com3": {}, "com4": {}, "com5": {},
+	"com6": {}, "com7": {}, "com8": {}, "com9": {},
+	"lpt1": {}, "lpt2": {}, "lpt3": {}, "lpt4": {}, "lpt5": {},
+	"lpt6": {}, "lpt7": {}, "lpt8": {}, "lpt9": {},
+}
+
+// SafeFilenameSegment validates that s is a single filesystem path segment
+// safe to join under a trusted directory root. It exists so callers building
+// on-disk paths from Calibre-supplied format.name strings (which are
+// untrusted because the metadata.db can be operator- or attacker-controlled)
+// have a single chokepoint instead of duplicating ad-hoc checks.
+//
+// Rejected inputs:
+//   - empty / whitespace-only strings
+//   - segments containing the path separators `/` or `\`
+//   - segments equal to ".." or containing a `..` parent-traversal token
+//   - segments containing a NUL byte
+//   - absolute path shapes (leading `/`, `\`, or Windows drive prefix `X:`)
+//   - reserved Win32 device basenames (CON, AUX, NUL, COM1..9, LPT1..9, PRN),
+//     case-insensitive — defensive for cross-platform builds even on Unix
+//
+// Returns nil on acceptance.
+func SafeFilenameSegment(s string) error {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return errEmptyFilenameSegment
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return errFilenameSegmentNUL
+	}
+	if strings.ContainsAny(trimmed, `/\`) {
+		return errFilenameSegmentSeparator
+	}
+	if trimmed == ".." {
+		return errFilenameSegmentParent
+	}
+	for _, part := range strings.Split(trimmed, "/") {
+		if part == ".." {
+			return errFilenameSegmentParent
+		}
+	}
+	if filepath.IsAbs(trimmed) {
+		return errFilenameSegmentAbsolute
+	}
+	if len(trimmed) >= 2 && isASCIILetter(trimmed[0]) && trimmed[1] == ':' {
+		return errFilenameSegmentAbsolute
+	}
+	// Windows reserved device basenames — match on the part before the
+	// first `.` so e.g. "CON.epub" is also rejected (Win32 resolves it to
+	// the CON device too).
+	base := trimmed
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	if _, reserved := reservedWindowsDeviceNames[strings.ToLower(base)]; reserved {
+		return errFilenameSegmentReserved
+	}
+	return nil
+}
+
+// Sentinel errors so callers can errors.Is-classify rejection reasons in
+// log lines without string-matching message bodies.
+var (
+	errEmptyFilenameSegment     = filenameSegmentError("filename segment must not be empty")
+	errFilenameSegmentNUL       = filenameSegmentError("filename segment contains NUL byte")
+	errFilenameSegmentSeparator = filenameSegmentError("filename segment contains path separator")
+	errFilenameSegmentParent    = filenameSegmentError("filename segment is or contains parent-traversal token \"..\"")
+	errFilenameSegmentAbsolute  = filenameSegmentError("filename segment is an absolute path")
+	errFilenameSegmentReserved  = filenameSegmentError("filename segment is a reserved Windows device name")
+)
+
+type filenameSegmentError string
+
+func (e filenameSegmentError) Error() string { return string(e) }

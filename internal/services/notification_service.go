@@ -2,7 +2,8 @@ package services
 
 import (
 	"context"
-	"log"
+	"encoding/json"
+	"log/slog"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/notifications"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 // validCategories lists the allowed notification category values.
@@ -42,18 +44,49 @@ type NotificationService struct {
 	mu           sync.RWMutex
 	clients      map[int64]chan *models.Notification
 	nextClientID atomic.Int64
+	// bus is optional; when non-nil, broadcast also publishes a generic
+	// event on [eventbus.TopicNotifications] so the universal /api/events
+	// SSE endpoint and the realtime invalidation hooks pick the change up
+	// without bespoke wiring on each consumer page.
+	bus    *eventbus.Bus
+	logger *slog.Logger
+}
+
+// NotificationServiceOption is retained as a type alias of the shared
+// [Option] for source compatibility with callers that still reference
+// the original notification-specific type. New code SHOULD use [Option]
+// directly so the same option slice can be threaded through every
+// service constructor.
+type NotificationServiceOption = Option
+
+// setBus implements the package-private busSetter interface so the
+// shared [WithBus] option can wire an [eventbus.Bus] into the service
+// at construction time.
+func (s *NotificationService) setBus(bus *eventbus.Bus) {
+	s.bus = bus
+}
+
+// setLogger implements the package-private loggerSetter interface so
+// the shared [WithLogger] option can wire a [*slog.Logger] into the
+// service at construction time. The default is a no-op logger so call
+// sites can rely on a non-nil receiver without nil checks.
+func (s *NotificationService) setLogger(logger *slog.Logger) {
+	s.logger = logger
 }
 
 // NewNotificationService returns a NotificationService backed by the given repository.
 // The optional webPush and snsPush parameters, when non-nil, cause newly created
 // notifications to also be delivered via Web Push and AWS SNS respectively.
-func NewNotificationService(repo *db.NotificationRepository, webPush *notifications.WebPushService, snsPush *notifications.SNSService) *NotificationService {
-	return &NotificationService{
+func NewNotificationService(repo *db.NotificationRepository, webPush *notifications.WebPushService, snsPush *notifications.SNSService, opts ...Option) *NotificationService {
+	svc := &NotificationService{
 		repo:    repo,
 		webPush: webPush,
 		snsPush: snsPush,
 		clients: make(map[int64]chan *models.Notification),
+		logger:  discardLogger(),
 	}
+	applyOptions(svc, opts)
+	return svc
 }
 
 // Create validates and persists a notification, then broadcasts it to all SSE clients.
@@ -76,13 +109,13 @@ func (s *NotificationService) Create(ctx context.Context, notification *models.N
 	s.broadcast(notification)
 
 	if s.webPush != nil {
-		runAsyncNotificationSend("web push", func() error {
+		runAsyncNotificationSend(s.logger, "web push", func() error {
 			return s.webPush.SendNotificationFromModel(context.Background(), notification)
 		})
 	}
 
 	if s.snsPush != nil {
-		runAsyncNotificationSend("sns push", func() error {
+		runAsyncNotificationSend(s.logger, "sns push", func() error {
 			return s.snsPush.SendNotificationFromModel(context.Background(), notification)
 		})
 	}
@@ -107,22 +140,66 @@ func (s *NotificationService) UnreadCount(ctx context.Context) (int, error) {
 
 // MarkAsRead marks a single notification as read.
 func (s *NotificationService) MarkAsRead(ctx context.Context, id int64) error {
-	return s.repo.MarkAsRead(ctx, id)
+	if err := s.repo.MarkAsRead(ctx, id); err != nil {
+		return err
+	}
+	s.publishNotificationLifecycle(ctx, eventbus.ActionUpdated, &id, nil)
+	return nil
 }
 
 // MarkAllAsRead marks all unread notifications as read.
 func (s *NotificationService) MarkAllAsRead(ctx context.Context) error {
-	return s.repo.MarkAllAsRead(ctx)
+	if err := s.repo.MarkAllAsRead(ctx); err != nil {
+		return err
+	}
+	s.publishNotificationLifecycle(ctx, eventbus.ActionUpdated, nil, nil)
+	return nil
 }
 
 // Delete removes a notification by ID.
 func (s *NotificationService) Delete(ctx context.Context, id int64) error {
-	return s.repo.Delete(ctx, id)
+	if err := s.repo.Delete(ctx, id); err != nil {
+		return err
+	}
+	s.publishNotificationLifecycle(ctx, eventbus.ActionDeleted, &id, nil)
+	return nil
 }
 
 // DeleteOlderThan removes notifications created before the given time.
 func (s *NotificationService) DeleteOlderThan(ctx context.Context, before models.UnixTime) (int64, error) {
-	return s.repo.DeleteOlderThan(ctx, before)
+	count, err := s.repo.DeleteOlderThan(ctx, before)
+	if err != nil {
+		return 0, err
+	}
+	s.publishNotificationLifecycle(ctx, eventbus.ActionDeleted, nil, &count)
+	return count, nil
+}
+
+// publishNotificationLifecycle emits a [eventbus.TopicNotifications]
+// event for non-Create lifecycle transitions (MarkAsRead, MarkAllAsRead,
+// Delete, DeleteOlderThan). When id is non-nil the event carries a
+// resource pointer; when count is non-nil the payload includes a
+// `{count: n}` summary so consumers can surface how many rows were
+// affected by a bulk operation.
+func (s *NotificationService) publishNotificationLifecycle(ctx context.Context, action string, id *int64, count *int64) {
+	if s.bus == nil {
+		return
+	}
+	opts := []eventbus.Option{
+		eventbus.WithInvalidate(
+			[]string{"notifications"},
+			[]string{"notifications", "unread-count"},
+			[]string{"notifications", "list"},
+		),
+	}
+	if id != nil {
+		opts = append(opts, eventbus.WithResource("notification", strconv.FormatInt(*id, 10)))
+	}
+	if count != nil {
+		opts = append(opts, eventbus.WithPayload(map[string]any{"count": *count}))
+	}
+	evt := eventbus.MustNewEvent(eventbus.TopicNotifications, action, opts...)
+	s.bus.Publish(ctx, evt)
 }
 
 // Subscribe registers a new SSE client and returns its ID and a read-only
@@ -150,6 +227,12 @@ func (s *NotificationService) Unsubscribe(clientID int64) {
 
 // broadcast sends a notification to all connected SSE clients. Slow clients
 // that cannot receive immediately are skipped to prevent blocking.
+//
+// When the service has been wired with [WithBus], broadcast ALSO publishes
+// a generic event on [eventbus.TopicNotifications] so the universal SSE
+// endpoint and realtime-invalidation hooks observe the change. The legacy
+// in-process subscriber channels keep working unchanged so
+// /api/notifications/stream continues to function.
 func (s *NotificationService) broadcast(notification *models.Notification) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -161,19 +244,72 @@ func (s *NotificationService) broadcast(notification *models.Notification) {
 			// Skip slow clients to avoid blocking.
 		}
 	}
+
+	if s.bus != nil {
+		s.publishToBus(notification)
+	}
 }
 
-func runAsyncNotificationSend(channel string, send func() error) {
+// publishToBus emits a small notification-summary event so external
+// consumers (the universal /api/events stream, ring-buffer dashboard, and
+// query-cache invalidator) can react without depending on the legacy
+// per-service SSE plumbing. The payload is intentionally slim — id, kind,
+// and read state — so unbounded-size notification bodies do not bloat
+// every fan-out frame.
+func (s *NotificationService) publishToBus(notification *models.Notification) {
+	if notification == nil {
+		return
+	}
+	payload := struct {
+		ID       int64  `json:"id"`
+		Type     string `json:"type"`
+		Category string `json:"category"`
+		Read     bool   `json:"read"`
+	}{
+		ID:       notification.ID,
+		Type:     notification.Type,
+		Category: notification.Category,
+		Read:     notification.IsRead,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		s.logger.Error("notification_service: marshal bus payload",
+			slog.Int64("id", notification.ID),
+			slog.Any("err", err),
+		)
+		return
+	}
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicNotifications,
+		eventbus.ActionCreated,
+		eventbus.WithResource("notification", strconv.FormatInt(notification.ID, 10)),
+		eventbus.WithInvalidate(
+			[]string{"notifications"},
+			[]string{"notifications", "unread-count"},
+		),
+		eventbus.WithPayload(json.RawMessage(raw)),
+	)
+	s.bus.Publish(context.Background(), evt)
+}
+
+func runAsyncNotificationSend(logger *slog.Logger, channel string, send func() error) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				stack := debug.Stack()
-				log.Print(strconv.Quote(channel), " panic recovered: ", r, "\n", string(stack))
+				logger.Error("notification channel panic recovered",
+					slog.String("channel", channel),
+					slog.Any("panic", r),
+					slog.String("stack", string(stack)),
+				)
 			}
 		}()
 
 		if err := send(); err != nil {
-			log.Printf("%q send error: %v", channel, err)
+			logger.Error("notification channel send error",
+				slog.String("channel", channel),
+				slog.Any("err", err),
+			)
 		}
 	}()
 }

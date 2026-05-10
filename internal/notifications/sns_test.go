@@ -2,7 +2,10 @@ package notifications
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/wallstop/lit-ledger/internal/models"
 )
@@ -38,6 +41,42 @@ func TestNewSNSServiceReturnsInstanceWhenEnabled(t *testing.T) {
 	}
 	if svc.region != cfg.Region {
 		t.Errorf("svc.region = %q, want %q", svc.region, cfg.Region)
+	}
+}
+
+// TestNewSNSService_HTTPClientGoesThroughObservability pins the
+// adoption-site contract: SNS outbound traffic is provider-tagged via
+// observability.NewProviderClient so SNS push spans show up in the
+// dashboard's per-provider drill-down. A regression to a bare
+// `&http.Client{Timeout: 30s}` would lose the `provider="aws_sns"` span
+// attribute and is silently invisible in the linter (the SNS region URL
+// is built from cfg.Region at call time, not via a const grep target).
+//
+// We assert two observable consequences of the adoption: (1) the
+// Client.Timeout matches the historic 30s semantics, and (2) the
+// Transport's type comes from the otelhttp instrumentation (proving we
+// went through NewProviderClient* — a bare http.Client would expose
+// http.DefaultTransport, NOT a wrapper).
+func TestNewSNSService_HTTPClientGoesThroughObservability(t *testing.T) {
+	t.Parallel()
+
+	cfg := SNSConfig{
+		Enabled: true,
+		Region:  "us-east-1",
+	}
+	svc := NewSNSService(cfg, nil)
+	if svc == nil {
+		t.Fatal("NewSNSService() should return non-nil when enabled")
+	}
+	if svc.httpClient == nil {
+		t.Fatal("svc.httpClient is nil")
+	}
+	if svc.httpClient.Timeout != 30*time.Second {
+		t.Errorf("svc.httpClient.Timeout = %v, want 30s (matching the pre-adoption semantics)", svc.httpClient.Timeout)
+	}
+	transportType := reflect.TypeOf(svc.httpClient.Transport).String()
+	if !strings.Contains(transportType, "otelhttp") {
+		t.Fatalf("svc.httpClient.Transport type = %q, want a type from otelhttp; SNS must go through observability.NewProviderClient", transportType)
 	}
 }
 

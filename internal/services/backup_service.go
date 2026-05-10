@@ -3,7 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,16 +18,23 @@ type BackupService struct {
 	repo   *db.BackupRepository
 	engine *backup.Engine
 	dbConn *db.DB
+	logger *slog.Logger
 }
+
+// setLogger implements loggerSetter so [WithLogger] can wire a logger.
+func (s *BackupService) setLogger(logger *slog.Logger) { s.logger = logger }
 
 // NewBackupService returns a BackupService backed by the given repository,
 // backup engine, and database connection.
-func NewBackupService(repo *db.BackupRepository, engine *backup.Engine, dbConn *db.DB) *BackupService {
-	return &BackupService{
+func NewBackupService(repo *db.BackupRepository, engine *backup.Engine, dbConn *db.DB, opts ...Option) *BackupService {
+	svc := &BackupService{
 		repo:   repo,
 		engine: engine,
 		dbConn: dbConn,
+		logger: discardLogger(),
 	}
+	applyOptions(svc, opts)
+	return svc
 }
 
 // CreateBackup triggers a new backup and records it in history.
@@ -102,7 +109,11 @@ func (s *BackupService) DeleteBackup(ctx context.Context, id int64) error {
 		if delErr := s.engine.DeleteBackup(record.Filename); delErr != nil {
 			// Log but don't fail — the record should still be cleaned up.
 			// If the file doesn't match the pattern or doesn't exist, continue.
-			log.Printf("backup service: unable to delete backup file %q for record %d: %v", record.Filename, record.ID, delErr)
+			s.logger.Warn("backup service: unable to delete backup file",
+				slog.String("filename", record.Filename),
+				slog.Int64("record_id", record.ID),
+				slog.Any("err", delErr),
+			)
 		}
 	}
 

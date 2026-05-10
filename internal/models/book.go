@@ -44,6 +44,12 @@ const (
 // embodied (digital/physical/both/unknown) independent of Source; it is
 // derived at ingest time from the per-book format set and the connector's
 // DefaultMediaType (see internal/services/mediatype.go).
+//
+// CoverGeneration is the additive cache-bust counter the enrichment
+// apply path bumps on every invocation (even no-op merges) so the
+// frontend cover URL — `${updatedAt}.${coverGeneration}` — varies
+// even when the row content does not. See migration
+// `026_book_cover_generation.sql` for the column rationale.
 type Book struct {
 	ID              int64    `json:"id"`
 	Title           string   `json:"title"`
@@ -63,6 +69,7 @@ type Book struct {
 	MediaType       string   `json:"mediaType"`
 	CreatedAt       UnixTime `json:"createdAt"`
 	UpdatedAt       UnixTime `json:"updatedAt"`
+	CoverGeneration int64    `json:"coverGeneration"`
 }
 
 // Author represents a person who contributed to a book.

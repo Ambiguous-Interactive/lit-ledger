@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { getContacts, createContact } from "@/lib/api";
 import type { CreateContactRequest } from "@/lib/types";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 const PAGE_LIMIT = 20;
 
@@ -57,6 +58,11 @@ function ContactCardSkeleton() {
 
 function Contacts() {
   const queryClient = useQueryClient();
+  // Realtime invalidation: contact rows refresh when a contact changes
+  // OR when a loan changes (each contact card shows derived loan info via
+  // its detail page; surfacing changes promptly avoids stale counts when
+  // a user returns a loan in another tab). No polling.
+  useRealtimeInvalidate(["contacts", "loans"]);
   const [searchFilter, setSearchFilter] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [page, setPage] = useState(0);
@@ -85,7 +91,7 @@ function Contacts() {
   const createMutation = useMutation({
     mutationFn: (data: CreateContactRequest) => createContact(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["contacts"] });
+      void queryClient.invalidateQueries({ queryKey: ["contacts"] });
       setDialogOpen(false);
       setFormData({ ...emptyForm });
     },
@@ -105,7 +111,7 @@ function Contacts() {
   };
 
   const contacts = contactsQuery.data?.data ?? [];
-  const total = contactsQuery.data?.meta?.total ?? 0;
+  const total = contactsQuery.data?.meta.total ?? 0;
   const hasNextPage = offset + PAGE_LIMIT < total;
   const hasPrevPage = page > 0;
 

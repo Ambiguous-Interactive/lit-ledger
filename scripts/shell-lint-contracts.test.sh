@@ -193,6 +193,70 @@ if bash "$LINT_HELPER" "$directive_contract_dir/lone-sc2329.sh" >/dev/null 2>&1;
     fail "shared shell lint helper must fail when SC2329 is disabled without SC2317"
 fi
 
+cat > "$directive_contract_dir/lone-sc2317-trailing-comment-bypass.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+__DIRECTIVE__
+echo "ok"
+EOF
+sed -i 's|__DIRECTIVE__|# shellcheck disable=SC2317 # SC2329 in trailing comment text is not a valid pair.|' "$directive_contract_dir/lone-sc2317-trailing-comment-bypass.sh"
+# Expected-failure assertion: see above.
+if bash "$LINT_HELPER" "$directive_contract_dir/lone-sc2317-trailing-comment-bypass.sh" >/dev/null 2>&1; then
+    fail "shared shell lint helper must fail when SC2317/SC2329 pairing is satisfied only by trailing comment text"
+fi
+
+cat > "$directive_contract_dir/lone-sc2329-trailing-comment-bypass.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+__DIRECTIVE__
+echo "ok"
+EOF
+sed -i 's|__DIRECTIVE__|# shellcheck disable=SC2329 # SC2317 in trailing comment text is not a valid pair.|' "$directive_contract_dir/lone-sc2329-trailing-comment-bypass.sh"
+# Expected-failure assertion: see above.
+if bash "$LINT_HELPER" "$directive_contract_dir/lone-sc2329-trailing-comment-bypass.sh" >/dev/null 2>&1; then
+    fail "shared shell lint helper must fail when SC2329/SC2317 pairing is satisfied only by trailing comment text"
+fi
+
+cat > "$directive_contract_dir/lone-sc2317.test.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+__DIRECTIVE__
+echo "ok"
+EOF
+sed -i 's|__DIRECTIVE__|# shellcheck disable=SC2317|' "$directive_contract_dir/lone-sc2317.test.sh"
+# Expected-failure assertion: see above.
+if bash "$LINT_HELPER" "$directive_contract_dir/lone-sc2317.test.sh" >/dev/null 2>&1; then
+    fail "shared shell lint helper must enforce SC2317/SC2329 pairing for .test.sh files"
+fi
+
+cat > "$directive_contract_dir/trap-adjacency-skipped.test.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+# shellcheck disable=SC2317,SC2329
+noop() {
+    :
+}
+
+cleanup() {
+    :
+}
+trap cleanup EXIT
+echo "ok"
+EOF
+adjacency_skipped_log="$(mktemp)"
+if ! bash "$LINT_HELPER" "$directive_contract_dir/trap-adjacency-skipped.test.sh" >"$adjacency_skipped_log" 2>&1; then
+    echo "--- lint helper output (test fixture trap adjacency skip) ---" >&2
+    sed 's/^/    /' "$adjacency_skipped_log" >&2
+    echo "--- end ---" >&2
+    rm -f "$adjacency_skipped_log"
+    fail "shared shell lint helper must skip trap-adjacency checks for .test.sh fixtures"
+fi
+rm -f "$adjacency_skipped_log"
+
 cat > "$directive_contract_dir/missing-directive.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail

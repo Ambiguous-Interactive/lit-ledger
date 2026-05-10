@@ -3,7 +3,8 @@ package metadata
 import (
 	"context"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -40,6 +41,7 @@ type Cache struct {
 	mu      sync.RWMutex
 	entries map[string]*cacheEntry
 	ttl     time.Duration
+	logger  *slog.Logger
 }
 
 // NewCache returns a new Cache with the given TTL for entries.
@@ -47,6 +49,15 @@ func NewCache(ttl time.Duration) *Cache {
 	return &Cache{
 		entries: make(map[string]*cacheEntry),
 		ttl:     ttl,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+// SetLogger overrides the default no-op logger. Pass nil to leave the
+// existing logger in place.
+func (c *Cache) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		c.logger = logger
 	}
 }
 
@@ -123,7 +134,10 @@ func (c *Cache) StartCleanup(interval time.Duration) {
 		defer func() {
 			if r := recover(); r != nil {
 				stack := debug.Stack()
-				log.Print("metadata cache cleanup panic recovered: ", r, "\n", string(stack))
+				c.logger.Error("metadata cache cleanup panic recovered",
+					slog.Any("panic", r),
+					slog.String("stack", string(stack)),
+				)
 			}
 		}()
 

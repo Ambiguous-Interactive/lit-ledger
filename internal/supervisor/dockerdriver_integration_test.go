@@ -1,52 +1,58 @@
 //go:build supervisor_integration
 
-// Integration test for the production DockerDriver. Skipped by default;
-// runs only when the build tag supervisor_integration is set AND a Docker
-// daemon is reachable. Recommended invocation:
-//
-//	go test -tags supervisor_integration ./internal/supervisor/...
-//
-// The test substitutes alpine:latest for the production images via the
-// SUPERVISOR_IMAGE_CALIBRE / SUPERVISOR_IMAGE_OLLAMA env vars, sets a
-// disposable tmpfs path for mounts, and exercises Ensure → Status →
-// Restart → Stop. Each call may take seconds because it pulls images;
-// the test sets a 2-minute deadline to keep CI sensible.
 package supervisor
 
 import (
 	"context"
+	"fmt"
 	"os"
-	"strings"
+	"path/filepath"
 	"testing"
 	"time"
 
+	networktypes "github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
 )
 
-func dockerReachable(t *testing.T) {
+func dockerReachable(t *testing.T) *client.Client {
 	t.Helper()
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		t.Skipf("docker SDK not constructible: %v", err)
 	}
-	defer func() { _ = cli.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if _, err := cli.Ping(ctx); err != nil {
+		_ = cli.Close()
 		t.Skipf("docker daemon not reachable: %v", err)
 	}
+	return cli
 }
 
-func TestDockerDriver_Integration_LifecycleAlpine(t *testing.T) {
-	dockerReachable(t)
+func TestDockerDriver_Integration_CalibrePinnedImageSpec(t *testing.T) {
+	cli := dockerReachable(t)
+	defer func() { _ = cli.Close() }()
 
-	// Replace the Calibre spec's image with alpine:latest+sleep so we
-	// don't need the real linuxserver image. Mounts are also redirected
-	// into a tmpdir to avoid clobbering host paths.
-	tmp := t.TempDir()
-	t.Setenv("SUPERVISOR_IMAGE_CALIBRE", "alpine:latest")
-	t.Setenv("SUPERVISOR_CALIBRE_LIBRARY_PATH", tmp)
-	t.Setenv("SUPERVISOR_NETWORK_NAME", "lit-ledger-supervisor-it")
+	calibreConfigDir := t.TempDir()
+	networkName := fmt.Sprintf("lit-ledger-supervisor-it-%d", time.Now().UnixNano())
+	ollamaVolumeName := fmt.Sprintf("lit-ledger-ollama-it-%d", time.Now().UnixNano())
+
+	t.Setenv("SUPERVISOR_CALIBRE_CONFIG_HOST_PATH", calibreConfigDir)
+	t.Setenv("SUPERVISOR_OLLAMA_STORAGE_MODE", ollamaStorageModeVolume)
+	t.Setenv("SUPERVISOR_OLLAMA_DATA_VOLUME_NAME", ollamaVolumeName)
+	t.Setenv("SUPERVISOR_NETWORK_NAME", networkName)
+
+	networkCtx, networkCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer networkCancel()
+	if _, err := cli.NetworkCreate(networkCtx, networkName, networktypes.CreateOptions{Driver: "bridge"}); err != nil {
+		t.Fatalf("NetworkCreate(%q): %v", networkName, err)
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = cli.VolumeRemove(cleanupCtx, ollamaVolumeName, true)
+		_ = cli.NetworkRemove(cleanupCtx, networkName)
+	}()
 
 	driver, err := NewDockerDriver()
 	if err != nil {
@@ -57,36 +63,78 @@ func TestDockerDriver_Integration_LifecycleAlpine(t *testing.T) {
 		_ = driver.Close()
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
-	// Override the container's command so alpine doesn't exit immediately.
-	// We do this via a label hack: the create code path doesn't expose
-	// Cmd, so the integration test just checks that the API calls work
-	// even if the container exits and we observe State != "running".
-	running, _, _, err := driver.Ensure(ctx, CalibreDepID)
-	if err != nil && !strings.Contains(err.Error(), "alpine") {
-		t.Fatalf("Ensure: %v", err)
-	}
-	t.Logf("Ensure: running=%v err=%v", running, err)
-
-	if _, _, _, err := driver.Status(ctx, CalibreDepID); err != nil {
-		t.Logf("Status: %v", err)
-	}
-
-	if err := driver.Stop(ctx, CalibreDepID); err != nil {
-		t.Logf("Stop: %v", err)
-	}
-
-	// Sanity: the container should be gone-or-stopped.
-	running, _, _, err = driver.Status(ctx, CalibreDepID)
+	running, _, endpoint, err := driver.Ensure(ctx, CalibreDepID)
 	if err != nil {
-		t.Logf("post-Stop Status: %v", err)
+		t.Fatalf("Ensure(calibre): %v", err)
 	}
-	if running {
-		t.Errorf("container still running after Stop")
+	if !running {
+		t.Fatal("Ensure(calibre) returned running=false")
+	}
+	if endpoint != "https://lit-ledger-calibre:8181" {
+		t.Fatalf("Ensure(calibre) endpoint = %q, want https://lit-ledger-calibre:8181", endpoint)
 	}
 
-	// Quiet "imported but unused" if other test envs vary.
-	_ = os.Getenv
+	if err := waitForCalibreHealthy(ctx, driver); err != nil {
+		t.Fatal(err)
+	}
+
+	inspect, err := cli.ContainerInspect(ctx, "lit-ledger-calibre")
+	if err != nil {
+		t.Fatalf("ContainerInspect(calibre): %v", err)
+	}
+	if len(inspect.Mounts) != 1 {
+		t.Fatalf("calibre mounts = %#v, want exactly one /config bind mount", inspect.Mounts)
+	}
+	mount := inspect.Mounts[0]
+	if mount.Source != calibreConfigDir || mount.Destination != "/config" {
+		t.Fatalf("calibre mount = %s -> %s, want %s -> /config", mount.Source, mount.Destination, calibreConfigDir)
+	}
+	if inspect.Config == nil || inspect.Config.Healthcheck == nil || len(inspect.Config.Healthcheck.Test) != 2 {
+		t.Fatalf("calibre healthcheck = %#v, want CMD-SHELL curl probe", inspect.Config)
+	}
+	if got := inspect.Config.Healthcheck.Test[1]; got != "curl -kfsS https://localhost:8181/ || exit 1" {
+		t.Fatalf("calibre healthcheck probe = %q, want curl -kfsS https://localhost:8181/ || exit 1", got)
+	}
+	if inspect.HostConfig == nil {
+		t.Fatal("calibre host config missing from inspect")
+	}
+	if inspect.HostConfig.ReadonlyRootfs {
+		t.Fatal("calibre host config unexpectedly kept read-only rootfs")
+	}
+	if inspect.HostConfig.ShmSize != 1<<30 {
+		t.Fatalf("calibre shm size = %d, want %d", inspect.HostConfig.ShmSize, 1<<30)
+	}
+	if len(inspect.HostConfig.SecurityOpt) != 1 || inspect.HostConfig.SecurityOpt[0] != "seccomp=unconfined" {
+		t.Fatalf("calibre security opt = %v, want [seccomp=unconfined]", inspect.HostConfig.SecurityOpt)
+	}
+
+	if _, err := os.Stat(filepath.Join(calibreConfigDir, "Calibre Library")); err != nil {
+		t.Fatalf("expected Calibre runtime to materialize %q: %v", filepath.Join(calibreConfigDir, "Calibre Library"), err)
+	}
+}
+
+func waitForCalibreHealthy(ctx context.Context, driver *DockerDriver) error {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		running, _, endpoint, err := driver.Status(ctx, CalibreDepID)
+		if err == nil && running && endpoint == "https://lit-ledger-calibre:8181" {
+			return nil
+		}
+		if ctx.Err() != nil {
+			if err != nil {
+				return fmt.Errorf("waiting for calibre healthy timed out: last status error: %w", err)
+			}
+			return fmt.Errorf("waiting for calibre healthy timed out before endpoint became ready")
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
 }

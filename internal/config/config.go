@@ -213,6 +213,7 @@ func Load() (*Config, error) {
 	if err := ensureDirectorySettingPath(cfg.DataDir, "DATA_DIR", cfg.DataDir); err != nil {
 		return nil, err
 	}
+	//#nosec G703 -- DATA_DIR is operator-supplied config; ensureDirectorySettingPath above validates the path exists or has a directory ancestor before we MkdirAll
 	if err := os.MkdirAll(cfg.DataDir, ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating data directory %q with mode %04o: %w", cfg.DataDir, ownerOnlyDirPerm, err)
 	}
@@ -227,6 +228,7 @@ func Load() (*Config, error) {
 	if err := ensureDirectorySettingPath(dbDir, "DB_PATH", cfg.DBPath); err != nil {
 		return nil, err
 	}
+	//#nosec G703 -- DB_PATH is operator-supplied config; ensureDirectorySettingPath above validates the parent path before we MkdirAll
 	if err := os.MkdirAll(dbDir, ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating database directory %q for DB_PATH %q with mode %04o: %w", dbDir, cfg.DBPath, ownerOnlyDirPerm, err)
 	}
@@ -274,6 +276,7 @@ func ensureWritableDir(dir, settingName, settingValue string) error {
 }
 
 func ensureDirectorySettingPath(path, settingName, settingValue string) error {
+	//#nosec G703 -- this Stat IS the validator for operator-supplied DATA_DIR/DB_PATH; we classify the result and reject non-directory shapes
 	info, err := os.Stat(path)
 	if err == nil {
 		if info.IsDir() {
@@ -315,6 +318,7 @@ func ensureDirectorySettingPath(path, settingName, settingValue string) error {
 func ensureNoNonDirectoryPathComponents(path, settingName, settingValue string) error {
 	current := filepath.Dir(path)
 	for {
+		//#nosec G703 -- ancestor traversal validator for operator-supplied DATA_DIR/DB_PATH; rejects non-directory components before MkdirAll
 		info, err := os.Stat(current)
 		if err == nil {
 			if info.IsDir() {

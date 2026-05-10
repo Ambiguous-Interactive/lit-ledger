@@ -272,7 +272,7 @@ func TestRunAsyncNotificationSendRecoversPanic(t *testing.T) {
 	t.Parallel()
 
 	invoked := make(chan struct{})
-	runAsyncNotificationSend("test channel", func() error {
+	runAsyncNotificationSend(discardLogger(), "test channel", func() error {
 		close(invoked)
 		panic("intentional panic")
 	})

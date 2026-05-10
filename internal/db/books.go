@@ -56,7 +56,7 @@ func validateOrDefaultSource(book *models.Book) error {
 const bookSelectColumns = `id, title, subtitle, description, page_count, language, publication_date,
 		cover_image_path, summary, rating, cover_image_url,
 		publisher_id, series_id, series_position,
-		source, media_type, created_at, updated_at`
+		source, media_type, created_at, updated_at, cover_generation`
 
 // bookSelectColumnsAliased is bookSelectColumns with the `b.` alias applied,
 // for queries that need to disambiguate against joined tables. Derived at
@@ -405,6 +405,21 @@ func (r *BookRepository) ReattributeManualSource(ctx context.Context, target str
 
 // Update modifies an existing book.
 func (r *BookRepository) Update(ctx context.Context, book *models.Book) error {
+	return r.updateWith(ctx, nil, book)
+}
+
+// UpdateInTx modifies an existing book using the supplied transaction.
+// Used by composite write paths that need the per-column update and a
+// sibling write (e.g. cover_generation bump) to commit or roll back as
+// one unit. Passing nil delegates to the writer pool — callers without
+// transactional needs should call Update for clarity.
+func (r *BookRepository) UpdateInTx(ctx context.Context, tx *sql.Tx, book *models.Book) error {
+	return r.updateWith(ctx, tx, book)
+}
+
+// updateWith is the shared update path behind Update and UpdateInTx.
+// The tx may be nil; in that case writes route through the writer pool.
+func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *models.Book) error {
 	book.UpdatedAt = models.Now()
 	if err := validateOrDefaultSource(book); err != nil {
 		return err
@@ -414,7 +429,8 @@ func (r *BookRepository) Update(ctx context.Context, book *models.Book) error {
 		book.MediaType = models.MediaTypeUnknown
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	ex := r.pickExecer(tx)
+	result, err := ex.ExecContext(ctx,
 		`UPDATE books SET
 			title = ?, subtitle = ?, description = ?, page_count = ?, language = ?,
 			publication_date = ?, cover_image_path = ?, summary = ?, rating = ?,
@@ -449,6 +465,27 @@ func (r *BookRepository) Update(ctx context.Context, book *models.Book) error {
 	}
 	if affected == 0 {
 		return fmt.Errorf("book %d: %w", book.ID, ErrNotFound)
+	}
+	return nil
+}
+
+// WithTxWriter runs fn against the writer pool inside a transaction.
+// On any error returned by fn (or by Commit), the tx rolls back. Used
+// by service callers that need to compose multiple writes atomically
+// without exposing the *sql.DB pool directly.
+func (r *BookRepository) WithTxWriter(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
 }
@@ -671,6 +708,36 @@ func (r *BookRepository) SetWorkKey(ctx context.Context, bookID int64, workKey s
 	return nil
 }
 
+// BumpCoverGeneration increments `books.cover_generation` for the given
+// book by exactly 1 in a single SQL statement. The bump is the cache-bust
+// signal the frontend cover URL bakes into `?v=${updatedAt}.${gen}` so
+// even no-op merges (apply where every field would be a wash) force the
+// browser to re-fetch the cover image. Called by
+// `internal/services/enrichment_apply.go::ApplyMergedToBook` on every
+// invocation regardless of whether the row's other columns changed.
+//
+// The tx parameter is optional: pass a non-nil *sql.Tx to participate in
+// a larger transaction (so a tx rollback rolls the bump back too), or
+// nil to use the writer pool. Returns wrap-formatted errors so callers
+// can `errors.Is(...)` the underlying SQL failure if needed.
+func (r *BookRepository) BumpCoverGeneration(ctx context.Context, tx *sql.Tx, bookID int64) error {
+	ex := r.pickExecer(tx)
+	result, err := ex.ExecContext(ctx,
+		`UPDATE books SET cover_generation = cover_generation + 1 WHERE id = ?`,
+		bookID)
+	if err != nil {
+		return fmt.Errorf("bumping cover_generation on book %d: %w", bookID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("book %d: %w", bookID, ErrNotFound)
+	}
+	return nil
+}
+
 // UpdateMediaType rewrites the media_type column on a book without
 // touching updated_at. Used by the cross-source dedupe path to reflect an
 // edition-set change (digital-only book gained a physical edition ⇒ both).
@@ -777,9 +844,9 @@ type bookScanBuffer struct {
 }
 
 // targets returns the Scan argument list in the exact order declared by
-// bookSelectColumns. Non-nullable fields (id, title, source, timestamps) are
-// written directly into the destination Book; nullable fields are unwrapped
-// by applyTo.
+// bookSelectColumns. Non-nullable fields (id, title, source, timestamps,
+// cover_generation) are written directly into the destination Book;
+// nullable fields are unwrapped by applyTo.
 func (buf *bookScanBuffer) targets(b *models.Book) []any {
 	return []any{
 		&b.ID, &b.Title, &buf.subtitle, &buf.description, &buf.pageCount,
@@ -787,6 +854,7 @@ func (buf *bookScanBuffer) targets(b *models.Book) []any {
 		&buf.summary, &buf.rating, &buf.coverURL,
 		&buf.publisherID, &buf.seriesID, &buf.seriesPosition,
 		&b.Source, &b.MediaType, &b.CreatedAt, &b.UpdatedAt,
+		&b.CoverGeneration,
 	}
 }
 

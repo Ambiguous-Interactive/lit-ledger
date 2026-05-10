@@ -304,7 +304,7 @@ function ScheduleEditor({
     },
     onSuccess: () => {
       setError(null);
-      invalidate();
+      void invalidate();
     },
     onError: (err: Error) => {
       if (err.message !== "invalid") {
@@ -683,7 +683,7 @@ function CalibreLibraryDetail() {
           Back to Calibre libraries
         </Link>
         <h1 className="text-2xl font-bold text-foreground">
-          {library?.data?.name ?? (isLoading ? "Loading..." : "Library")}
+          {library?.data.name ?? (isLoading ? "Loading..." : "Library")}
         </h1>
         <Button
           size="sm"

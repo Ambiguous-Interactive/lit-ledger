@@ -393,6 +393,7 @@ func vacuumInto(ctx context.Context, srcDBPath, destDBPath string) error {
 
 // hashFile computes the SHA-256 hash of a file and returns it as a hex string.
 func hashFile(path string) (string, error) {
+	//#nosec G304 -- path is project-controlled (mega-library walks under operator-configured snapshot/source dirs); not derived from request input
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("opening file: %w", err)

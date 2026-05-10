@@ -83,6 +83,11 @@ export const handlers = [
     ),
   ),
 
+  // Enrichment jobs ---------------------------------------------------------
+  // Library polls this endpoint every ~2s to gate the bulk-enrich controls.
+  // Default to "no active job" so generic page-mount tests remain stable.
+  http.get("/api/enrichment/jobs/active", () => HttpResponse.json(item(null))),
+
   // Sources registry --------------------------------------------------------
   // Default: mirror the canonical registry shape so `useSources()` has
   // something to render without each test having to stub it. Tests that
@@ -596,7 +601,7 @@ export const handlers = [
           healthy: true,
         },
         endpoint: {
-          url: "http://lit-ledger-calibre:8080",
+          url: "https://lit-ledger-calibre:8181",
           ready: true,
         },
       },

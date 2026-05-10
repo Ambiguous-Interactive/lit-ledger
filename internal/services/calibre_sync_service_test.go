@@ -1924,3 +1924,152 @@ func TestCalibreSyncService_SeriesPositionZeroIsPersisted(t *testing.T) {
 		t.Errorf("SeriesPosition = %v, want 0.0", *book.SeriesPosition)
 	}
 }
+
+// TestCalibreSyncService_RejectsFormatNameTraversal asserts that a poisoned
+// Calibre data.name carrying a `..` parent-traversal token is REJECTED at
+// the calibre.SafeFilenameSegment chokepoint inside hashFormatsForBook /
+// buildBookFormatRows (CRITICAL-2 in PR-C2 review).
+//
+// We seed the metadata.db with a legitimate book entry but rewrite its
+// data.name column to "../../etc/passwd" via a direct SQL UPDATE. We also
+// place a sentinel file at the path the malicious join would resolve to —
+// outside the library root — so that if the validator is removed and the
+// hasher actually opens that file, the resulting digital_files row would
+// carry the sentinel hash. The assertion is two-fold: (1) book_formats
+// MUST land with a NULL/empty relative_path (no malicious join leaked),
+// and (2) no digital_files row exists with the sentinel hash for the book.
+func TestCalibreSyncService_RejectsFormatNameTraversal(t *testing.T) {
+	t.Parallel()
+
+	database := setupTestDB(t)
+	svc := newSyncService(t, database)
+	ctx := context.Background()
+
+	libRoot := t.TempDir()
+	createTestCalibreDBWithFormats(t, libRoot, []seedBookWithFormats{
+		{
+			id:      1,
+			title:   "Poisoned",
+			relPath: "Author/Poisoned (1)",
+			formats: []seedFormat{
+				// Seed with a benign name first so the on-disk file is
+				// written under bookDir; we'll mutate the metadata.db to
+				// substitute the malicious name post-seed.
+				{format: "epub", name: "Poisoned - Author", content: "epub-bytes"},
+			},
+		},
+	})
+
+	// Plant a sentinel file outside libRoot at the location the malicious
+	// `../../<malicious>.epub` join WOULD resolve to. If the validator is
+	// removed and the hasher follows the traversal, the resulting hash
+	// will match this sentinel's content.
+	sentinelDir := filepath.Dir(libRoot)
+	sentinelName := "lit-ledger-evil-sentinel"
+	sentinelPath := filepath.Join(sentinelDir, sentinelName+".epub")
+	if err := os.WriteFile(sentinelPath, []byte("evil-sentinel-bytes"), 0o600); err != nil {
+		t.Fatalf("planting sentinel: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(sentinelPath) })
+
+	// Mutate metadata.db: rewrite data.name on the seed row so the next
+	// sync sees the poisoned name. cb.Path is "Author/Poisoned (1)"
+	// (depth 2 under libRoot), so three `..` segments escape libRoot
+	// entirely and resolve into sentinelDir, where the sentinel lives.
+	maliciousName := "../../../" + sentinelName
+	cdb, err := sql.Open(db.DriverName(), filepath.Join(libRoot, "metadata.db"))
+	if err != nil {
+		t.Fatalf("open poisoned metadata.db: %v", err)
+	}
+	if _, err := cdb.Exec(`UPDATE data SET name = ? WHERE book = 1 AND format = 'EPUB'`, maliciousName); err != nil {
+		cdb.Close()
+		t.Fatalf("poisoning data.name: %v", err)
+	}
+	cdb.Close()
+
+	lib, err := svc.AddLibrary(ctx, "Traversal Library", libRoot)
+	if err != nil {
+		t.Fatalf("AddLibrary: %v", err)
+	}
+	if _, err := svc.Sync(ctx, lib.ID); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+
+	calibreRepo := db.NewCalibreRepository(database)
+	mappings, err := calibreRepo.ListBookMappings(ctx, lib.ID)
+	if err != nil {
+		t.Fatalf("ListBookMappings: %v", err)
+	}
+	if len(mappings) != 1 {
+		t.Fatalf("mappings = %d, want 1", len(mappings))
+	}
+	bookID := mappings[0].BookID
+
+	// (1) book_formats MUST NOT have built a relative_path from the
+	//     poisoned name. The format row is allowed (the FORMAT itself is
+	//     valid metadata); only the path must be sanitized away.
+	bookFormatRepo := db.NewBookFormatRepository(database)
+	formats, err := bookFormatRepo.ListByBook(ctx, bookID)
+	if err != nil {
+		t.Fatalf("ListByBook: %v", err)
+	}
+	for _, f := range formats {
+		if f.RelativePath == "" {
+			continue
+		}
+		if strings.Contains(f.RelativePath, "..") {
+			t.Errorf("book_formats relative_path %q contains parent-traversal token; validator failed to reject malicious name", f.RelativePath)
+		}
+		if strings.Contains(f.RelativePath, sentinelName) {
+			t.Errorf("book_formats relative_path %q references sentinel %q; malicious name leaked into persisted path", f.RelativePath, sentinelName)
+		}
+	}
+
+	// (2) No digital_files row should carry the sentinel's SHA-256.
+	//     If the validator is removed, hashFormatsForBook would open and
+	//     digest the sentinel and persist its hash here.
+	// SHA-256 of literal "evil-sentinel-bytes" (matches the file written
+	// above). If the validator allows traversal, hashFormatsForBook would
+	// open the sentinel and persist this digest.
+	const sentinelHash = "5f2ff81dbab7b97021d9bfe3043f44b58d22e0334aa971f96bd4e0832d0e82c3"
+	row := database.Reader().QueryRow(
+		`SELECT COUNT(1) FROM digital_files df
+		 INNER JOIN editions e ON df.edition_id = e.id
+		 WHERE e.book_id = ? AND df.file_hash = ?`,
+		bookID, sentinelHash,
+	)
+	var n int
+	if err := row.Scan(&n); err != nil {
+		// Schema-level failure (column rename, etc.) — surface loudly so
+		// a future migration drift does not silently neuter this guard.
+		t.Fatalf("query digital_files for sentinel hash: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("digital_files contains %d rows whose hash matches the sentinel; the traversal escaped libRoot", n)
+	}
+
+	// Defense in depth: also assert no digital_files row references a
+	// path containing `..`. This catches any traversal that landed on a
+	// different on-disk file than the sentinel (different content => the
+	// hash check above would not fire, but the persisted path WOULD show
+	// the traversal token).
+	rows, err := database.Reader().Query(
+		`SELECT df.file_path FROM digital_files df
+		 INNER JOIN editions e ON df.edition_id = e.id
+		 WHERE e.book_id = ?`,
+		bookID,
+	)
+	if err != nil {
+		t.Fatalf("query digital_files paths: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rp string
+		if err := rows.Scan(&rp); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if strings.Contains(rp, "..") || strings.Contains(rp, sentinelName) {
+			t.Errorf("digital_files relative_path %q indicates traversal leaked through the validator", rp)
+		}
+	}
+}

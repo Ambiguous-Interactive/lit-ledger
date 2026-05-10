@@ -9,8 +9,10 @@ package supervisor
 
 import (
 	"context"
+	"io"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/image"
 	networktypes "github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -46,6 +48,18 @@ func (a sdkAdapter) ContainerRestart(ctx context.Context, id string, opts contai
 
 func (a sdkAdapter) ContainerRemove(ctx context.Context, id string, opts container.RemoveOptions) error {
 	return a.cli.ContainerRemove(ctx, id, opts)
+}
+
+func (a sdkAdapter) ContainerLogs(ctx context.Context, id string, opts container.LogsOptions) (io.ReadCloser, error) {
+	return a.cli.ContainerLogs(ctx, id, opts)
+}
+
+func (a sdkAdapter) ImageInspect(ctx context.Context, imageID string) (image.InspectResponse, error) {
+	return a.cli.ImageInspect(ctx, imageID)
+}
+
+func (a sdkAdapter) ImagePull(ctx context.Context, refStr string, opts image.PullOptions) (io.ReadCloser, error) {
+	return a.cli.ImagePull(ctx, refStr, opts)
 }
 
 // Ping discards the SDK Ping body. The supervisor only consumes the

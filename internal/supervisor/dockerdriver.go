@@ -8,9 +8,15 @@ package supervisor
 // otherwise have to defend against.
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -18,9 +24,11 @@ import (
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/mount"
 	networktypes "github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/client"
+	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/docker/go-connections/nat"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -40,12 +48,41 @@ type dockerAPI interface {
 	ContainerStop(ctx context.Context, containerID string, options container.StopOptions) error
 	ContainerRestart(ctx context.Context, containerID string, options container.StopOptions) error
 	ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error
+	ContainerLogs(ctx context.Context, containerID string, options container.LogsOptions) (io.ReadCloser, error)
+	// ImageInspect probes whether an image already exists in the local
+	// docker store. Returning a not-found error (cerrdefs.IsNotFound) is
+	// the prePullImage signal to invoke ImagePull. The variadic option
+	// shape mirrors the SDK; the supervisor never passes options.
+	ImageInspect(ctx context.Context, imageID string) (image.InspectResponse, error)
+	// ImagePull streams a pull progress body. Callers MUST drain (and
+	// close) the returned ReadCloser; the docker daemon does not finish
+	// the pull until the stream is consumed end-to-end.
+	ImagePull(ctx context.Context, refStr string, options image.PullOptions) (io.ReadCloser, error)
 	// Ping is the cheapest "is the daemon alive" probe the SDK exposes;
 	// /health uses it to refuse 200 when docker is unreachable. Tests that
 	// stub dockerAPI must implement it (the in-memory fake just returns nil).
 	Ping(ctx context.Context) error
 	Close() error
 }
+
+type imagePullMessage struct {
+	Status      string `json:"status"`
+	ID          string `json:"id"`
+	Progress    string `json:"progress"`
+	Error       string `json:"error"`
+	ErrorDetail *struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+}
+
+const (
+	FailureKindRestartLoop                    = "restart-loop"
+	FailureKindRuntimeSpecIncompatible        = "runtime-spec-incompatible"
+	FailureKindDataDirUnwritable              = "data-dir-unwritable"
+	supervisorLogTailLabel                    = "lit-ledger.last-log-tail"
+	defaultContainerLogTailLines       string = "20"
+	diagnosticRestartCountToken        string = "restartCount="
+)
 
 // DockerDriver is the production Driver, talking to the host Docker daemon
 // over /var/run/docker.sock (mounted only into the supervisor container —
@@ -54,6 +91,7 @@ type dockerAPI interface {
 type DockerDriver struct {
 	cli      dockerAPI
 	services map[string]ServiceSpec
+	logger   *slog.Logger
 
 	// depLocksMu guards depLocks itself (the map). Each per-DepID *sync.Mutex
 	// inside the map serializes Ensure/Stop/Restart/Status calls for that
@@ -62,17 +100,58 @@ type DockerDriver struct {
 	// the second create to fail with a name-conflict and an inconsistent
 	// state. We hold the per-DepID lock for the duration of the SDK calls.
 	depLocksMu sync.Mutex
-	depLocks   map[string]*sync.Mutex
+	depLocks   map[string]*depLock
+}
+
+type depLock struct {
+	ch chan struct{}
+}
+
+func newDepLock() *depLock {
+	ch := make(chan struct{}, 1)
+	ch <- struct{}{}
+	return &depLock{ch: ch}
+}
+
+func (l *depLock) Lock(ctx context.Context) error {
+	if l == nil {
+		return nil
+	}
+	select {
+	case <-l.ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *depLock) Unlock() {
+	if l == nil {
+		return
+	}
+	select {
+	case l.ch <- struct{}{}:
+	default:
+		panic("supervisor: dep lock unlocked while not held")
+	}
+}
+
+// SetLogger overrides the default no-op logger. Pass nil to leave the
+// existing logger in place.
+func (d *DockerDriver) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		d.logger = logger
+	}
 }
 
 // lockFor returns the per-DepID mutex, creating it lazily on first use.
 // Locks are never deleted; the map is at most |services| entries.
-func (d *DockerDriver) lockFor(depID string) *sync.Mutex {
+func (d *DockerDriver) lockFor(depID string) *depLock {
 	d.depLocksMu.Lock()
 	defer d.depLocksMu.Unlock()
 	mu, ok := d.depLocks[depID]
 	if !ok {
-		mu = &sync.Mutex{}
+		mu = newDepLock()
 		d.depLocks[depID] = mu
 	}
 	return mu
@@ -84,16 +163,22 @@ func (d *DockerDriver) lockFor(depID string) *sync.Mutex {
 // bindings are pinned in this file, and nothing on the RPC surface can
 // influence what container gets launched.
 //
-// Required environment variables (Phase 8 / docker-compose.yml will set
-// these on the supervisor container):
+// Required environment variables (production docker-compose.yml /
+// docker-compose.dev-deps.yml set these on the supervisor container):
 //
-//   - SUPERVISOR_IMAGE_CALIBRE         (default: linuxserver/calibre:7.16.0)
-//   - SUPERVISOR_IMAGE_OLLAMA          (default: ollama/ollama:0.1.48)
-//   - SUPERVISOR_CALIBRE_LIBRARY_PATH  (default: /var/lib/lit-ledger/calibre-libraries)
-//     Bind-mounted into /config/library on the Calibre container.
-//   - SUPERVISOR_OLLAMA_DATA_PATH      (default: /var/lib/lit-ledger/ollama)
-//     Bind-mounted into /root/.ollama on the Ollama container.
-//   - SUPERVISOR_NETWORK_NAME          (default: lit-ledger-deps)
+//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.7.0)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.22.1)
+//   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path
+//     bind-mounted into /config on the Calibre container; the
+//     supervisor forwards this to the host docker daemon, never reads it
+//     itself)
+//   - SUPERVISOR_OLLAMA_STORAGE_MODE       (default: bind; bind|volume)
+//   - SUPERVISOR_OLLAMA_DATA_HOST_PATH     (REQUIRED in bind mode — host
+//     filesystem path bind-mounted into /root/.ollama on the Ollama
+//     container; same semantics)
+//   - SUPERVISOR_OLLAMA_DATA_VOLUME_NAME   (default: ollama-data; used in
+//     volume mode)
+//   - SUPERVISOR_NETWORK_NAME              (default: lit-ledger-deps)
 //     Shared docker bridge. Must be pre-created by docker-compose; the
 //     driver does NOT create networks.
 //
@@ -120,7 +205,8 @@ func newDockerDriverWithClient(cli dockerAPI) (*DockerDriver, error) {
 	return &DockerDriver{
 		cli:      cli,
 		services: specs,
-		depLocks: make(map[string]*sync.Mutex),
+		depLocks: make(map[string]*depLock),
+		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}, nil
 }
 
@@ -142,7 +228,9 @@ func (d *DockerDriver) Ensure(ctx context.Context, depID string) (bool, string, 
 	}
 
 	mu := d.lockFor(depID)
-	mu.Lock()
+	if err := mu.Lock(ctx); err != nil {
+		return false, "", "", fmt.Errorf("supervisor: acquiring lock for %q: %w", depID, err)
+	}
 	defer mu.Unlock()
 
 	existing, err := d.findContainer(ctx, spec)
@@ -151,19 +239,151 @@ func (d *DockerDriver) Ensure(ctx context.Context, depID string) (bool, string, 
 	}
 
 	if existing != nil {
+		needsRecreate, err := d.needsRecreate(ctx, existing.ID, spec)
+		if err != nil {
+			return false, "", "", err
+		}
+		if needsRecreate {
+			d.logger.Info(
+				"supervisor: recreating managed dependency container to apply immutable docker spec changes",
+				slog.String("container_name", spec.ContainerName),
+			)
+			if err := d.recreate(ctx, existing.ID, spec); err != nil {
+				return false, "", "", fmt.Errorf("supervisor: recreating container %q: %w", spec.ContainerName, err)
+			}
+			return true, spec.Image, endpointFor(spec), nil
+		}
 		if existing.State == "running" {
 			return true, spec.Image, endpointFor(spec), nil
 		}
 		if err := d.cli.ContainerStart(ctx, existing.ID, container.StartOptions{}); err != nil {
+			if isStaleNetworkErr(err) {
+				d.logger.Warn(
+					"supervisor: recreating managed dependency container after stale docker network attachment",
+					slog.String("container_name", spec.ContainerName),
+					slog.Any("err", err),
+				)
+				if rerr := d.recreate(ctx, existing.ID, spec); rerr != nil {
+					return false, "", "", fmt.Errorf(
+						"supervisor: starting existing container %q failed due to stale docker network and recreate failed: %w",
+						spec.ContainerName,
+						rerr,
+					)
+				}
+				return true, spec.Image, endpointFor(spec), nil
+			}
 			return false, "", "", fmt.Errorf("supervisor: starting existing container %q: %w", spec.ContainerName, err)
 		}
 		return true, spec.Image, endpointFor(spec), nil
 	}
 
+	// Pre-pull before create so a missing/typo'd image tag surfaces as an
+	// actionable "not pullable" error instead of the generic
+	// `No such image: <tag>` returned by ContainerCreate. Upper-level
+	// backoff handles transient pull failures (network blips); this path
+	// only differentiates "tag does not exist" vs "image already present".
+	if err := d.prePullImage(ctx, spec.Image); err != nil {
+		return false, "", "", err
+	}
 	if err := d.create(ctx, spec); err != nil {
 		return false, "", "", err
 	}
 	return true, spec.Image, endpointFor(spec), nil
+}
+
+// prePullImage ensures the image is present in the local docker store
+// before ContainerCreate runs. imageRef is a Docker image reference
+// (e.g. "linuxserver/calibre:9.7.0") — same shape ImagePull's refStr
+// expects. A successful ImageInspect short-circuits (image already
+// cached); a not-found error triggers a streaming ImagePull whose
+// progress body is fully drained before return so the daemon finishes
+// the pull operation. Any other ImageInspect error or a pull failure
+// is wrapped into an actionable error naming the image reference. The
+// single retry budget is intentionally absent here: transient pull
+// failures are the upper-level backoff caller's problem, while a 404
+// on the tag itself is permanent and demands operator action.
+func (d *DockerDriver) prePullImage(ctx context.Context, imageRef string) error {
+	// Pre-canceled ctx must short-circuit so an aborted reconciler tick
+	// does not bill an inspect or pull call to the daemon.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := d.cli.ImageInspect(ctx, imageRef); err == nil {
+		return nil
+	} else if !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("supervisor: image %q not pullable: %w", imageRef, err)
+	}
+
+	rc, err := d.cli.ImagePull(ctx, imageRef, image.PullOptions{})
+	if err != nil {
+		return fmt.Errorf("supervisor: image %q not pullable: %w", imageRef, err)
+	}
+	d.logger.Info("supervisor: pulling image", slog.String("image", imageRef))
+	// Drain and parse the progress stream so the daemon completes the
+	// pull and operators can see the current layer/status in supervisor
+	// logs instead of a silent 5-minute wait.
+	scanner := bufio.NewScanner(rc)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	var streamErr error
+	for scanner.Scan() {
+		var msg imagePullMessage
+		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil {
+			d.logger.Debug("supervisor: image pull emitted non-json progress line",
+				slog.String("image", imageRef),
+				slog.String("line", string(scanner.Bytes())),
+				slog.Any("err", err),
+			)
+			continue
+		}
+		if msg.Error != "" {
+			streamErr = fmt.Errorf("supervisor: image %q not pullable: %s", imageRef, imagePullErrorMessage(msg))
+			break
+		}
+		if msg.Status == "" {
+			continue
+		}
+		attrs := []slog.Attr{
+			slog.String("image", imageRef),
+			slog.String("status", msg.Status),
+		}
+		if msg.ID != "" {
+			attrs = append(attrs, slog.String("layer", msg.ID))
+		}
+		if msg.Progress != "" {
+			attrs = append(attrs, slog.String("progress", msg.Progress))
+		}
+		d.logger.Info("supervisor: image pull progress", attrsToArgs(attrs)...)
+	}
+	if scanErr := scanner.Err(); scanErr != nil && streamErr == nil {
+		streamErr = scanErr
+	}
+	closeErr := rc.Close()
+	if err := errors.Join(streamErr, closeErr); err != nil {
+		// If the ctx was canceled mid-drain, return the canonical
+		// ctx.Err() so callers (reconciler backoff) can distinguish
+		// cancellation from a real "not pullable" outcome.
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		return fmt.Errorf("supervisor: image %q not pullable: %w", imageRef, err)
+	}
+	d.logger.Info("supervisor: image pulled", slog.String("image", imageRef))
+	return nil
+}
+
+func imagePullErrorMessage(msg imagePullMessage) string {
+	if msg.ErrorDetail != nil && strings.TrimSpace(msg.ErrorDetail.Message) != "" {
+		return strings.TrimSpace(msg.ErrorDetail.Message)
+	}
+	return strings.TrimSpace(msg.Error)
+}
+
+func attrsToArgs(attrs []slog.Attr) []any {
+	out := make([]any, 0, len(attrs))
+	for _, attr := range attrs {
+		out = append(out, attr)
+	}
+	return out
 }
 
 // Stop gracefully stops the dep. No-op if not running. Serializes on the
@@ -175,7 +395,9 @@ func (d *DockerDriver) Stop(ctx context.Context, depID string) error {
 	}
 
 	mu := d.lockFor(depID)
-	mu.Lock()
+	if err := mu.Lock(ctx); err != nil {
+		return fmt.Errorf("supervisor: acquiring lock for %q: %w", depID, err)
+	}
 	defer mu.Unlock()
 
 	existing, err := d.findContainer(ctx, spec)
@@ -209,7 +431,9 @@ func (d *DockerDriver) Restart(ctx context.Context, depID string) error {
 	}
 
 	mu := d.lockFor(depID)
-	mu.Lock()
+	if err := mu.Lock(ctx); err != nil {
+		return fmt.Errorf("supervisor: acquiring lock for %q: %w", depID, err)
+	}
 	defer mu.Unlock()
 
 	existing, err := d.findContainer(ctx, spec)
@@ -217,6 +441,9 @@ func (d *DockerDriver) Restart(ctx context.Context, depID string) error {
 		return err
 	}
 	if existing == nil {
+		if err := d.prePullImage(ctx, spec.Image); err != nil {
+			return err
+		}
 		return d.create(ctx, spec)
 	}
 	timeout := defaultStopTimeoutSeconds
@@ -240,7 +467,9 @@ func (d *DockerDriver) Status(ctx context.Context, depID string) (bool, string, 
 	}
 
 	mu := d.lockFor(depID)
-	mu.Lock()
+	if err := mu.Lock(ctx); err != nil {
+		return false, "", "", fmt.Errorf("supervisor: acquiring lock for %q: %w", depID, err)
+	}
 	defer mu.Unlock()
 
 	existing, err := d.findContainer(ctx, spec)
@@ -250,12 +479,21 @@ func (d *DockerDriver) Status(ctx context.Context, depID string) (bool, string, 
 	if existing == nil {
 		return false, "", "", nil
 	}
-	running := existing.State == "running"
-	endpoint := ""
-	if running {
-		endpoint = endpointFor(spec)
+	inspect, err := d.inspectContainer(ctx, existing.ID, spec)
+	if err != nil {
+		return false, spec.Image, "", err
 	}
-	return running, spec.Image, endpoint, nil
+	version := spec.Image
+	if inspect.Config != nil && strings.TrimSpace(inspect.Config.Image) != "" {
+		version = inspect.Config.Image
+	}
+	if err := statusErrorForInspect(spec, inspect); err != nil {
+		return false, version, "", err
+	}
+	if inspect.State != nil && (inspect.State.Status == "running" || inspect.State.Running) {
+		return true, version, endpointFor(spec), nil
+	}
+	return false, version, "", nil
 }
 
 // Ping reports whether the underlying docker daemon is reachable. The
@@ -324,18 +562,13 @@ func (d *DockerDriver) create(ctx context.Context, spec ServiceSpec) error {
 
 	hostCfg := &container.HostConfig{
 		Mounts:         append([]mount.Mount(nil), spec.Mounts...),
+		PortBindings:   clonePortMap(spec.PortBindings),
 		ReadonlyRootfs: spec.ReadOnlyRootFS,
 		Tmpfs:          cloneStringMap(spec.Tmpfs),
-		// Defense in depth:
-		//  - Privileged stays false. We do not need privileged for
-		//    Calibre or Ollama; if a future dep claims to need it,
-		//    that is a security review gate.
-		//  - CapDrop ALL strips ambient capabilities; CapAdd only what
-		//    the workload actually needs (none for these two deps).
-		//  - SecurityOpt no-new-privileges blocks suid escalation.
-		Privileged:  false,
-		CapDrop:     []string{"ALL"},
-		SecurityOpt: []string{"no-new-privileges"},
+		Privileged:     spec.Privileged,
+		CapDrop:        append([]string(nil), spec.CapDrop...),
+		SecurityOpt:    append([]string(nil), spec.SecurityOpt...),
+		ShmSize:        spec.ShmSize,
 		// Use the supervisor-managed shared bridge by name; never host
 		// networking, never the default bridge (which would collide with
 		// other docker-compose stacks on the same host).
@@ -361,7 +594,9 @@ func (d *DockerDriver) create(ctx context.Context, spec ServiceSpec) error {
 		// container (it has no managed-by label), so the operator must
 		// inspect manually.
 		if isNameConflictErr(err) {
-			log.Printf("supervisor: SECURITY EVENT: container name %q is taken by a non-managed container; refusing to act", spec.ContainerName)
+			d.logger.Error("supervisor: SECURITY EVENT: container name is taken by a non-managed container; refusing to act",
+				slog.String("container_name", spec.ContainerName),
+			)
 			return fmt.Errorf("supervisor: a foreign container named %q is blocking auto-host; investigate manually: %w", spec.ContainerName, err)
 		}
 		return fmt.Errorf("supervisor: creating container %q: %w", spec.ContainerName, err)
@@ -372,6 +607,318 @@ func (d *DockerDriver) create(ctx context.Context, spec ServiceSpec) error {
 		return fmt.Errorf("supervisor: starting container %q: %w", spec.ContainerName, err)
 	}
 	return nil
+}
+
+func (d *DockerDriver) recreate(ctx context.Context, containerID string, spec ServiceSpec) error {
+	// Pull the replacement image before destroying the old container. If
+	// the configured tag is typoed, rate-limited, or otherwise unavailable,
+	// the currently-working dep should remain available for operator
+	// rollback rather than being deleted first.
+	if err := d.prePullImage(ctx, spec.Image); err != nil {
+		return err
+	}
+	if err := d.cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true}); err != nil {
+		return fmt.Errorf("supervisor: removing stale container %q: %w", spec.ContainerName, err)
+	}
+	if err := d.create(ctx, spec); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (d *DockerDriver) needsRecreate(ctx context.Context, containerID string, spec ServiceSpec) (bool, error) {
+	inspect, err := d.cli.ContainerInspect(ctx, containerID)
+	if err != nil {
+		return false, fmt.Errorf("supervisor: inspecting container %q: %w", spec.ContainerName, err)
+	}
+	if inspect.HostConfig == nil {
+		return true, nil
+	}
+	if inspect.Config != nil && strings.TrimSpace(inspect.Config.Image) != "" && inspect.Config.Image != spec.Image {
+		return true, nil
+	}
+	if inspect.Config == nil {
+		return true, nil
+	}
+	expectedNetwork := networkName()
+	if inspect.HostConfig.NetworkMode != container.NetworkMode(expectedNetwork) {
+		return true, nil
+	}
+	if inspect.HostConfig.ReadonlyRootfs != spec.ReadOnlyRootFS {
+		return true, nil
+	}
+	if !portMapsEqual(inspect.HostConfig.PortBindings, spec.PortBindings) {
+		return true, nil
+	}
+	if !mountsEqual(inspect.HostConfig.Mounts, spec.Mounts) {
+		return true, nil
+	}
+	if !stringMapsEqual(inspect.HostConfig.Tmpfs, spec.Tmpfs) {
+		return true, nil
+	}
+	if !envContainsRequiredEntries(inspect.Config.Env, spec.Env) {
+		return true, nil
+	}
+	if !stringMapContainsAll(inspect.Config.Labels, spec.Labels) {
+		return true, nil
+	}
+	if !portSetsEqual(inspect.Config.ExposedPorts, spec.ExposedPorts) {
+		return true, nil
+	}
+	if !healthchecksEqual(inspect.Config.Healthcheck, spec.HealthCheck) {
+		return true, nil
+	}
+	if !stringSlicesEqual(inspect.HostConfig.SecurityOpt, spec.SecurityOpt) {
+		return true, nil
+	}
+	if !stringSlicesEqual(inspect.HostConfig.CapDrop, spec.CapDrop) {
+		return true, nil
+	}
+	if inspect.HostConfig.Privileged != spec.Privileged {
+		return true, nil
+	}
+	if inspect.HostConfig.ShmSize != spec.ShmSize {
+		return true, nil
+	}
+	if !restartPoliciesEqual(inspect.HostConfig.RestartPolicy, container.RestartPolicy{Name: container.RestartPolicyUnlessStopped}) {
+		return true, nil
+	}
+	if inspect.NetworkSettings == nil {
+		return true, nil
+	}
+	attachment, attached := inspect.NetworkSettings.Networks[expectedNetwork]
+	if !attached {
+		return true, nil
+	}
+	return !endpointAliasesContain(attachment, spec.ContainerName), nil
+}
+
+func (d *DockerDriver) inspectContainer(ctx context.Context, containerID string, spec ServiceSpec) (container.InspectResponse, error) {
+	inspect, err := d.cli.ContainerInspect(ctx, containerID)
+	if err != nil {
+		return container.InspectResponse{}, fmt.Errorf("supervisor: inspecting container %q: %w", spec.ContainerName, err)
+	}
+	logTail := d.fetchContainerLogTail(ctx, containerID)
+	if logTail != "" {
+		if inspect.Config == nil {
+			inspect.Config = &container.Config{}
+		}
+		if inspect.Config.Labels == nil {
+			inspect.Config.Labels = map[string]string{}
+		}
+		inspect.Config.Labels[supervisorLogTailLabel] = logTail
+	}
+	return inspect, nil
+}
+
+func assertInspectHealthy(inspect container.InspectResponse, spec ServiceSpec) error {
+	if inspect.State == nil {
+		return fmt.Errorf("supervisor: container %q has no docker state%s", spec.ContainerName, formatInspectDiagnostic(inspect))
+	}
+	if inspect.State.Health == nil || inspect.State.Health.Status == container.NoHealthcheck || inspect.State.Health.Status == "" {
+		return nil
+	}
+	if inspect.State.Health.Status == container.Healthy {
+		return nil
+	}
+	return fmt.Errorf("supervisor: container %q health is %s%s%s",
+		spec.ContainerName,
+		inspect.State.Health.Status,
+		formatInspectDiagnostic(inspect),
+		formatHealthTail(inspect.State.Health),
+	)
+}
+
+func statusErrorForInspect(spec ServiceSpec, inspect container.InspectResponse) error {
+	if inspect.State == nil {
+		return fmt.Errorf("supervisor: container %q has no docker state%s", spec.ContainerName, formatInspectDiagnostic(inspect))
+	}
+	if inspect.State.Status == "running" || inspect.State.Running {
+		return assertInspectHealthy(inspect, spec)
+	}
+	if inspect.State.Status == "restarting" || inspect.State.Restarting {
+		return fmt.Errorf("supervisor: container %q is restarting%s", spec.ContainerName, formatInspectDiagnostic(inspect))
+	}
+	return fmt.Errorf("supervisor: container %q is not running%s", spec.ContainerName, formatInspectDiagnostic(inspect))
+}
+
+// FormatStatusErrorForInspect formats the same operator-facing diagnostic that
+// DockerDriver.Status returns for a non-healthy inspected container. It exists
+// so API remediation tests can pin to the real supervisor error shape without
+// depending on an unexported DockerDriver test seam.
+func FormatStatusErrorForInspect(spec ServiceSpec, inspect container.InspectResponse) error {
+	return statusErrorForInspect(spec, inspect)
+}
+
+func formatHealthTail(health *container.Health) string {
+	if health == nil || len(health.Log) == 0 {
+		return ""
+	}
+	last := health.Log[len(health.Log)-1]
+	if last == nil {
+		return ""
+	}
+	output := strings.TrimSpace(last.Output)
+	if output == "" {
+		return fmt.Sprintf(" (last probe exit=%d)", last.ExitCode)
+	}
+	output = strings.Join(strings.Fields(output), " ")
+	if len(output) > 240 {
+		output = output[:240] + "..."
+	}
+	return fmt.Sprintf(" (last probe exit=%d output=%q)", last.ExitCode, output)
+}
+
+func formatInspectDiagnostic(inspect container.InspectResponse) string {
+	parts := make([]string, 0, 7)
+	if kind, ok := classifyInspectFailure(inspect); ok {
+		parts = append(parts, fmt.Sprintf("kind=%s", kind))
+	}
+	if inspect.State != nil {
+		parts = append(parts, fmt.Sprintf("state=%s", inspect.State.Status))
+		parts = append(parts, fmt.Sprintf("%s%d", diagnosticRestartCountToken, inspect.RestartCount))
+		parts = append(parts, fmt.Sprintf("exitCode=%d", inspect.State.ExitCode))
+		if msg := strings.TrimSpace(inspect.State.Error); msg != "" {
+			parts = append(parts, fmt.Sprintf("error=%q", msg))
+		}
+		if ts := strings.TrimSpace(inspect.State.StartedAt); ts != "" {
+			parts = append(parts, fmt.Sprintf("startedAt=%s", ts))
+		}
+		if ts := strings.TrimSpace(inspect.State.FinishedAt); ts != "" {
+			parts = append(parts, fmt.Sprintf("finishedAt=%s", ts))
+		}
+	}
+	if mounts := formatMountSummary(inspect.Mounts); mounts != "" {
+		parts = append(parts, fmt.Sprintf("mounts=%s", mounts))
+	}
+	if logTail := strings.TrimSpace(containerLogTail(inspect)); logTail != "" {
+		parts = append(parts, fmt.Sprintf("logTail=%q", logTail))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, " ") + ")"
+}
+
+func classifyInspectFailure(inspect container.InspectResponse) (string, bool) {
+	logTail := strings.TrimSpace(containerLogTail(inspect))
+	if logTail != "" {
+		if strings.Contains(logTail, "/run/s6/basedir/bin/init: Permission denied") ||
+			strings.Contains(logTail, "Read-only file system") ||
+			strings.Contains(logTail, "s6-applyuidgid") ||
+			strings.Contains(logTail, "set supplementary group list") ||
+			strings.Contains(logTail, "chown failed") ||
+			strings.Contains(logTail, "/run/dbus") ||
+			strings.Contains(logTail, "dbus-daemon") {
+			return FailureKindRuntimeSpecIncompatible, true
+		}
+		if strings.Contains(logTail, "open /root/.ollama/id_ed25519: permission denied") ||
+			strings.Contains(logTail, "open /config/") {
+			return FailureKindDataDirUnwritable, true
+		}
+	}
+	if inspect.State != nil && (inspect.State.Status == "restarting" || inspect.State.Restarting || inspect.RestartCount > 0) {
+		return FailureKindRestartLoop, true
+	}
+	return "", false
+}
+
+func containerLogTail(inspect container.InspectResponse) string {
+	if inspect.Config == nil || inspect.Config.Labels == nil {
+		return ""
+	}
+	return strings.TrimSpace(inspect.Config.Labels[supervisorLogTailLabel])
+}
+
+func (d *DockerDriver) fetchContainerLogTail(ctx context.Context, containerID string) string {
+	rc, err := d.cli.ContainerLogs(ctx, containerID, container.LogsOptions{
+		ShowStdout: true,
+		ShowStderr: true,
+		Tail:       defaultContainerLogTailLines,
+	})
+	if err != nil {
+		return ""
+	}
+	defer func() {
+		_ = rc.Close()
+	}()
+	raw, err := io.ReadAll(rc)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	if _, err := stdcopy.StdCopy(&stdout, &stderr, bytes.NewReader(raw)); err == nil {
+		raw = append(stdout.Bytes(), stderr.Bytes()...)
+	}
+	return formatLogTail(string(raw))
+}
+
+func formatLogTail(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	lines := strings.Split(raw, "\n")
+	trimmed := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		trimmed = append(trimmed, line)
+	}
+	if len(trimmed) == 0 {
+		return ""
+	}
+	if len(trimmed) > 4 {
+		trimmed = trimmed[len(trimmed)-4:]
+	}
+	out := strings.Join(trimmed, " | ")
+	if len(out) > 240 {
+		out = out[:240] + "..."
+	}
+	return out
+}
+
+func formatMountSummary(mounts []container.MountPoint) string {
+	if len(mounts) == 0 {
+		return ""
+	}
+	entries := make([]string, 0, len(mounts))
+	for _, mountPoint := range mounts {
+		mountType := strings.TrimSpace(string(mountPoint.Type))
+		if mountType == "" {
+			mountType = "mount"
+		}
+		mode := "rw"
+		if !mountPoint.RW {
+			mode = "ro"
+		}
+		source := strings.TrimSpace(mountPoint.Source)
+		dest := strings.TrimSpace(mountPoint.Destination)
+		switch {
+		case source != "" && dest != "":
+			entries = append(entries, fmt.Sprintf("%s:%s->%s(%s)", mountType, source, dest, mode))
+		case dest != "":
+			entries = append(entries, fmt.Sprintf("%s:%s(%s)", mountType, dest, mode))
+		default:
+			entries = append(entries, fmt.Sprintf("%s(%s)", mountType, mode))
+		}
+	}
+	sort.Strings(entries)
+	return "[" + strings.Join(entries, ", ") + "]"
+}
+
+func endpointAliasesContain(endpoint *networktypes.EndpointSettings, alias string) bool {
+	if endpoint == nil {
+		return false
+	}
+	for _, candidate := range endpoint.Aliases {
+		if candidate == alias {
+			return true
+		}
+	}
+	return false
 }
 
 // isNameConflictErr reports whether err looks like a docker SDK
@@ -390,19 +937,51 @@ func isNameConflictErr(err error) bool {
 	return strings.Contains(msg, "is already in use") || strings.Contains(msg, "Conflict.")
 }
 
+func isStaleNetworkErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "failed to set up container networking") &&
+		strings.Contains(msg, "network ") &&
+		strings.Contains(msg, " not found")
+}
+
 func networkName() string {
 	return envOr("SUPERVISOR_NETWORK_NAME", supervisorNetworkName)
 }
 
 // endpointFor returns the in-network address lit-ledger should use to reach
 // the dep. Container DNS gives us hostname == container name on the shared
-// bridge. We pick the first exposed TCP port deterministically.
+// bridge. EndpointScheme/EndpointPort let a service pin a non-default public
+// surface (for example Calibre's documented HTTPS GUI on 8181) without tying
+// the response shape to the first exposed port.
 func endpointFor(spec ServiceSpec) string {
-	port := firstTCPPort(spec.ExposedPorts)
+	port := strings.TrimSpace(spec.EndpointPort)
+	if port == "" {
+		port = firstTCPPort(spec.ExposedPorts)
+	}
 	if port == "" {
 		return ""
 	}
-	scheme := "http"
+	scheme := strings.TrimSpace(spec.EndpointScheme)
+	if scheme == "" {
+		scheme = "http"
+	}
+	if spec.EndpointMode == endpointModeHost {
+		bindings := spec.PortBindings[nat.Port(port+"/tcp")]
+		if len(bindings) == 0 || strings.TrimSpace(bindings[0].HostPort) == "" {
+			return ""
+		}
+		host := strings.TrimSpace(spec.EndpointHost)
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			host = "127.0.0.1"
+		}
+		if ip := net.ParseIP(host); ip != nil && strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return fmt.Sprintf("%s://%s:%s", scheme, host, bindings[0].HostPort)
+	}
 	return fmt.Sprintf("%s://%s:%s", scheme, spec.ContainerName, port)
 }
 
@@ -446,4 +1025,143 @@ func cloneStringMap(in map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+func clonePortMap(in nat.PortMap) nat.PortMap {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(nat.PortMap, len(in))
+	for port, bindings := range in {
+		out[port] = append([]nat.PortBinding(nil), bindings...)
+	}
+	return out
+}
+
+func stringMapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, av := range a {
+		if bv, ok := b[k]; !ok || av != bv {
+			return false
+		}
+	}
+	return true
+}
+
+func stringMapContainsAll(have, want map[string]string) bool {
+	for key, value := range want {
+		if have == nil {
+			return false
+		}
+		if got, ok := have[key]; !ok || got != value {
+			return false
+		}
+	}
+	return true
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func envContainsRequiredEntries(have, want []string) bool {
+	if len(want) == 0 {
+		return true
+	}
+
+	actualKV := make(map[string]string, len(have))
+	actualBare := make(map[string]struct{}, len(have))
+	for _, entry := range have {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			actualBare[entry] = struct{}{}
+			continue
+		}
+		actualKV[key] = value
+	}
+
+	for _, entry := range want {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			if _, exists := actualBare[entry]; !exists {
+				return false
+			}
+			continue
+		}
+		if got, exists := actualKV[key]; !exists || got != value {
+			return false
+		}
+	}
+	return true
+}
+
+func portSetsEqual(a, b nat.PortSet) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for port := range a {
+		if _, ok := b[port]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func healthchecksEqual(a, b *container.HealthConfig) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return stringSlicesEqual(a.Test, b.Test) &&
+		a.Interval == b.Interval &&
+		a.Timeout == b.Timeout &&
+		a.StartPeriod == b.StartPeriod &&
+		a.Retries == b.Retries
+}
+
+func restartPoliciesEqual(a, b container.RestartPolicy) bool {
+	return a.Name == b.Name && a.MaximumRetryCount == b.MaximumRetryCount
+}
+
+func mountsEqual(a, b []mount.Mount) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Type != b[i].Type ||
+			a[i].Source != b[i].Source ||
+			a[i].Target != b[i].Target ||
+			a[i].ReadOnly != b[i].ReadOnly ||
+			a[i].Consistency != b[i].Consistency {
+			return false
+		}
+	}
+	return true
+}
+
+func portMapsEqual(a, b nat.PortMap) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for port, aBindings := range a {
+		bBindings, ok := b[port]
+		if !ok || len(aBindings) != len(bBindings) {
+			return false
+		}
+		for i := range aBindings {
+			if aBindings[i].HostIP != bBindings[i].HostIP || aBindings[i].HostPort != bBindings[i].HostPort {
+				return false
+			}
+		}
+	}
+	return true
 }

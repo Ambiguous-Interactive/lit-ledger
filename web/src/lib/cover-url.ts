@@ -24,18 +24,34 @@
 import type { Book } from "@/lib/types";
 
 /**
- * Returns the version-busting query value for the cover URL. Prefers
- * `book.updatedAt` (an ISO 8601 string per `models.UnixTime.MarshalJSON`),
- * falling back to `book.id` so the URL never carries a literal
- * `undefined`/`null` segment when an upstream caller hands us a Book
- * shape pre-dating the `updatedAt` wire field. The value is encoded with
+ * Returns the version-busting query value for the cover URL. Composed as
+ * `${updatedAt}.${coverGeneration}` so two independent signals can
+ * advance the bust:
+ *
+ *   - `updatedAt` advances on any persisted column change
+ *     (`BookRepository.Update` stamps it). Captures the common case of
+ *     a metadata apply that mutates fields.
+ *   - `coverGeneration` is the additive counter the backend
+ *     `ApplyMergedToBook` bumps on EVERY apply invocation, including
+ *     no-op merges where nothing else changed. Captures the case where
+ *     the operator re-ran enrichment and expects the cover to refresh
+ *     even when no field actually flipped.
+ *
+ * Falls back to `book.id` only when BOTH inputs are absent (the
+ * pre-Wave-N upstream caller case). Empty-string fallbacks for the
+ * individual components keep the URL well-formed (no literal
+ * `?v=undefined.0` segments). The value is encoded with
  * `encodeURIComponent` so an ISO timestamp's `:` and `+` characters do
  * not break URL parsing in proxies / referrer logs.
  */
 export function coverBustValue(book: Book): string {
   const raw = book.updatedAt;
+  const gen = book.coverGeneration ?? 0;
   if (typeof raw === "string" && raw.trim() !== "") {
-    return encodeURIComponent(raw);
+    return encodeURIComponent(`${raw}.${gen}`);
+  }
+  if (gen > 0) {
+    return encodeURIComponent(`.${gen}`);
   }
   return String(book.id);
 }

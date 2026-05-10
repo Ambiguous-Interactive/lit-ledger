@@ -115,6 +115,7 @@ import type {
   MegaBackupVerifyResult,
   MegaBackupRestoreResult,
 } from "@/lib/types";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 const THEME_KEY = "theme";
 
@@ -241,6 +242,13 @@ function isValidHex(value: string): boolean {
 
 function Settings() {
   const queryClient = useQueryClient();
+  // Realtime invalidation: `config` events fire on every setting write
+  // (theme, backup config, calibre/ollama toggles, ...) and `deps` events
+  // fire on dependency-health transitions surfaced by the
+  // <DependencyStatusCard>. Subscribing here keeps the live config
+  // snapshot, dependency badges, and the reset-to-defaults diff in sync
+  // across browser tabs without polling.
+  useRealtimeInvalidate(["config", "deps"]);
   const [themeDraft, setThemeDraft] = useState<ThemeDefinition | null>(null);
   const [customColorsDraft, setCustomColorsDraft] =
     useState<ThemeColors | null>(null);
@@ -366,7 +374,7 @@ function Settings() {
       // the previous bulk-reset's `includeSecrets=true` carried over
       // and the next dialog opened with credentials silently included.
       setResetIncludeSecrets(false);
-      queryClient.invalidateQueries({ queryKey: ["config"] });
+      void queryClient.invalidateQueries({ queryKey: ["config"] });
     },
   });
 
@@ -383,7 +391,7 @@ function Settings() {
       includeSecrets?: boolean;
     }) => resetConfigKey(key, includeSecrets),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["config"] });
+      void queryClient.invalidateQueries({ queryKey: ["config"] });
       setSingleResetTarget(null);
       setResetIncludeSecrets(false);
     },
@@ -413,7 +421,7 @@ function Settings() {
   const handleSettingChange = (setting: Setting, next: string) => {
     setConfig(setting.key, next)
       .then(() => {
-        queryClient.invalidateQueries({ queryKey: ["config"] });
+        void queryClient.invalidateQueries({ queryKey: ["config"] });
       })
       .catch(() => {
         // Errors are surfaced via the query layer; intentionally
@@ -430,7 +438,7 @@ function Settings() {
 
   const [defaultTheme] = useState<ThemeDefinition>(() => getDefaultTheme());
   const persistedTheme = (() => {
-    if (savedConfig?.data?.value) {
+    if (savedConfig?.data.value) {
       const parsed = parseTheme(savedConfig.data.value);
       if (parsed) {
         return parsed;
@@ -451,7 +459,7 @@ function Settings() {
     mutationFn: (theme: ThemeDefinition) =>
       setConfig(THEME_KEY, JSON.stringify(theme)),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["config", THEME_KEY] });
+      void queryClient.invalidateQueries({ queryKey: ["config", THEME_KEY] });
     },
   });
 
@@ -510,13 +518,13 @@ function Settings() {
   });
 
   const hasRunningBackup =
-    backupsQuery.data?.data?.some((b) => b.status === "running") ?? false;
+    backupsQuery.data?.data.some((b) => b.status === "running") ?? false;
 
   // Poll while a backup is running
   useEffect(() => {
     if (!hasRunningBackup) return;
     const interval = setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: ["backups"] });
+      void queryClient.invalidateQueries({ queryKey: ["backups"] });
     }, 2000);
     return () => clearInterval(interval);
   }, [hasRunningBackup, queryClient]);
@@ -524,14 +532,14 @@ function Settings() {
   const createBackupMutation = useMutation({
     mutationFn: createBackup,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["backups"] });
+      void queryClient.invalidateQueries({ queryKey: ["backups"] });
     },
   });
 
   const deleteBackupMutation = useMutation({
     mutationFn: (id: number) => deleteBackup(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["backups"] });
+      void queryClient.invalidateQueries({ queryKey: ["backups"] });
       setDeleteTarget(null);
     },
   });
@@ -539,7 +547,7 @@ function Settings() {
   const verifyBackupMutation = useMutation({
     mutationFn: (id: number) => verifyBackup(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["backups"] });
+      void queryClient.invalidateQueries({ queryKey: ["backups"] });
       setVerifyingId(null);
     },
     onError: () => {
@@ -597,15 +605,15 @@ function Settings() {
   });
 
   const calibreHasRunningBackup =
-    calibreBackupHistoryQuery.data?.data?.some(
+    calibreBackupHistoryQuery.data?.data.some(
       (b) => b.status === "running" || b.status === "pending",
     ) ?? false;
 
   useEffect(() => {
     if (!calibreHasRunningBackup) return;
     const interval = setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
     }, 2000);
     return () => clearInterval(interval);
   }, [calibreHasRunningBackup, queryClient]);
@@ -613,8 +621,8 @@ function Settings() {
   const saveCalibreConfigMutation = useMutation({
     mutationFn: (config: MegaBackupConfig) => saveCalibreBackupConfig(config),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-config"] });
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-config"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
       setCalibreConfigDraft(null);
     },
   });
@@ -622,16 +630,16 @@ function Settings() {
   const runCalibreBackupMutation = useMutation({
     mutationFn: runCalibreBackup,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
     },
   });
 
   const deleteCalibreHistoryMutation = useMutation({
     mutationFn: (id: number) => deleteCalibreBackupHistory(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
       setCalibreDeleteTarget(null);
     },
   });
@@ -639,7 +647,7 @@ function Settings() {
   const verifyCalibreMutation = useMutation({
     mutationFn: (id: number) => verifyCalibreBackup(id),
     onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
       setCalibreVerifyingId(null);
       setCalibreVerifyResult(data.data);
     },
@@ -708,8 +716,8 @@ function Settings() {
   };
 
   const calibreIsConfigured = Boolean(
-    calibreBackupStatus?.config?.sourcePath &&
-    calibreBackupStatus?.config?.destinationPath,
+    calibreBackupStatus?.config.sourcePath &&
+    calibreBackupStatus.config.destinationPath,
   );
 
   // Scroll the #backups section into view when the URL hash targets it.
@@ -747,14 +755,14 @@ function Settings() {
     queryFn: () => getConfig("calibre_enabled"),
     retry: false,
   });
-  const calibreEnabled = calibreEnabledQuery.data?.data?.value === "true";
+  const calibreEnabled = calibreEnabledQuery.data?.data.value === "true";
 
   const calibreEnabledMutation = useMutation({
     mutationFn: (next: boolean) =>
       setConfig("calibre_enabled", next ? "true" : "false"),
     onSuccess: () => {
       setCalibreToggleError(null);
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["config", "calibre_enabled"],
       });
     },
@@ -775,8 +783,8 @@ function Settings() {
     retry: false,
   });
 
-  const activeDataDir = dataDirActiveQuery.data?.data?.value ?? "";
-  const persistedOverride = dataDirOverrideQuery.data?.data?.value ?? "";
+  const activeDataDir = dataDirActiveQuery.data?.data.value ?? "";
+  const persistedOverride = dataDirOverrideQuery.data?.data.value ?? "";
 
   const [dataDirDraft, setDataDirDraft] = useState<string | null>(null);
   const dataDirValue = dataDirDraft ?? persistedOverride;
@@ -790,7 +798,7 @@ function Settings() {
       setDataDirSavedAt(Date.now());
       setDataDirClearedAt(null);
       setDataDirError(null);
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["config", "data_directory_override"],
       });
     },
@@ -807,7 +815,7 @@ function Settings() {
       setDataDirSavedAt(Date.now());
       setDataDirClearedAt(Date.now());
       setDataDirError(null);
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["config", "data_directory_override"],
       });
     },
@@ -849,7 +857,7 @@ function Settings() {
     () => syncHistoryQuery.data?.data ?? [],
     [syncHistoryQuery.data?.data],
   );
-  const latestTrackedSync = activeSyncHistoryQuery.data?.data?.[0] ?? null;
+  const latestTrackedSync = activeSyncHistoryQuery.data?.data[0] ?? null;
   const isTrackedSyncComplete =
     latestTrackedSync?.status === "completed" ||
     latestTrackedSync?.status === "failed";
@@ -861,11 +869,11 @@ function Settings() {
   useEffect(() => {
     if (!effectiveSyncingLibraryId) return;
     const interval = setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
+      void queryClient.invalidateQueries({
         queryKey: ["calibre-sync-history", effectiveSyncingLibraryId],
       });
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["calibre-sync-history-active", effectiveSyncingLibraryId],
       });
     }, 2000);
@@ -879,7 +887,7 @@ function Settings() {
         libraryPath: newLibraryPath,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
       setShowAddLibrary(false);
       setNewLibraryName("");
       setNewLibraryPath("");
@@ -889,7 +897,7 @@ function Settings() {
   const deleteLibraryMutation = useMutation({
     mutationFn: (id: number) => deleteCalibreLibrary(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
       setDeleteLibraryTarget(null);
     },
   });
@@ -900,9 +908,9 @@ function Settings() {
       setSyncRunToken((prev) => prev + 1);
       setSyncingLibraryId(id);
       setExpandedSyncHistory(id);
-      queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
-      queryClient.invalidateQueries({ queryKey: ["calibre-sync-history", id] });
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
+      void queryClient.invalidateQueries({ queryKey: ["calibre-sync-history", id] });
+      void queryClient.invalidateQueries({
         queryKey: ["calibre-sync-history-active", id],
       });
     },
@@ -977,6 +985,11 @@ function Settings() {
             - dep.calibre.enabled
             - dep.ollama.enabled
             - tastedive_api_key
+
+          Surfaced elsewhere (registry-resident process-wide defaults,
+          rendered via per-job override dialogs rather than this page):
+            - enrichment.bulk.confidence_floor (EnrichmentFilterDialog)
+            - enrichment.bulk.merge_strategy   (EnrichmentFilterDialog)
        */}
       <Card>
         <CardHeader>
@@ -1008,7 +1021,7 @@ function Settings() {
                   key={dep.id}
                   dep={dep}
                   displayLabel={
-                    REGISTRY_BY_KEY[dep.modeKey]?.group ?? undefined
+                    REGISTRY_BY_KEY[dep.modeKey].group ?? undefined
                   }
                 />
               ))}
@@ -1328,7 +1341,7 @@ function Settings() {
               <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                 <AlertCircle className="h-4 w-4 flex-shrink-0" />
                 Failed to create backup:{" "}
-                {createBackupMutation.error?.message ?? "Unknown error"}
+                {createBackupMutation.error.message ?? "Unknown error"}
               </div>
             )}
 
@@ -1336,7 +1349,7 @@ function Settings() {
               <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                 <AlertCircle className="h-4 w-4 flex-shrink-0" />
                 Backup verification failed:{" "}
-                {verifyBackupMutation.error?.message ?? "Unknown error"}
+                {verifyBackupMutation.error.message ?? "Unknown error"}
               </div>
             )}
 
@@ -1515,7 +1528,7 @@ function Settings() {
               <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                 <AlertCircle className="h-4 w-4 flex-shrink-0" />
                 Failed to start backup:{" "}
-                {runCalibreBackupMutation.error?.message ?? "Unknown error"}
+                {runCalibreBackupMutation.error.message ?? "Unknown error"}
               </div>
             )}
 
@@ -1545,17 +1558,17 @@ function Settings() {
                   <div className="flex items-center gap-2">
                     <Badge
                       variant={
-                        calibreBackupStatus?.config?.enabled
+                        calibreBackupStatus?.config.enabled
                           ? "default"
                           : "secondary"
                       }
                     >
-                      {calibreBackupStatus?.config?.enabled
+                      {calibreBackupStatus?.config.enabled
                         ? "Enabled"
                         : "Disabled"}
                     </Badge>
                     <span className="text-sm text-muted-foreground capitalize">
-                      {calibreBackupStatus?.config?.frequency}
+                      {calibreBackupStatus?.config.frequency}
                     </span>
                   </div>
                 </div>
@@ -1565,9 +1578,9 @@ function Settings() {
                   </p>
                   <p
                     className="text-sm font-mono truncate"
-                    title={calibreBackupStatus?.config?.sourcePath}
+                    title={calibreBackupStatus?.config.sourcePath}
                   >
-                    {calibreBackupStatus?.config?.sourcePath}
+                    {calibreBackupStatus?.config.sourcePath}
                   </p>
                 </div>
                 <div className="space-y-1">
@@ -1576,9 +1589,9 @@ function Settings() {
                   </p>
                   <p
                     className="text-sm font-mono truncate"
-                    title={calibreBackupStatus?.config?.destinationPath}
+                    title={calibreBackupStatus?.config.destinationPath}
                   >
-                    {calibreBackupStatus?.config?.destinationPath}
+                    {calibreBackupStatus?.config.destinationPath}
                   </p>
                 </div>
                 <div className="space-y-1">
@@ -1991,7 +2004,7 @@ function Settings() {
                     <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                       <AlertCircle className="h-4 w-4 flex-shrink-0" />
                       Failed to save configuration:{" "}
-                      {saveCalibreConfigMutation.error?.message ??
+                      {saveCalibreConfigMutation.error.message ??
                         "Unknown error"}
                     </div>
                   )}
@@ -2009,7 +2022,7 @@ function Settings() {
                 <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   Verification failed:{" "}
-                  {verifyCalibreMutation.error?.message ?? "Unknown error"}
+                  {verifyCalibreMutation.error.message ?? "Unknown error"}
                 </div>
               )}
 
@@ -2495,7 +2508,7 @@ function Settings() {
                 <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   Failed to add library:{" "}
-                  {createLibraryMutation.error?.message ?? "Unknown error"}
+                  {createLibraryMutation.error.message ?? "Unknown error"}
                 </div>
               )}
 
@@ -2503,7 +2516,7 @@ function Settings() {
                 <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   Failed to trigger sync:{" "}
-                  {triggerSyncMutation.error?.message ?? "Unknown error"}
+                  {triggerSyncMutation.error.message ?? "Unknown error"}
                 </div>
               )}
 
@@ -3023,7 +3036,7 @@ function Settings() {
                 <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
                   <AlertCircle className="h-4 w-4 flex-shrink-0" />
                   Restore failed:{" "}
-                  {restoreCalibreMutation.error?.message ?? "Unknown error"}
+                  {restoreCalibreMutation.error.message ?? "Unknown error"}
                 </div>
               )}
             </div>

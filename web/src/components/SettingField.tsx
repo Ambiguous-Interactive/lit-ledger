@@ -3,11 +3,25 @@ import { RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { SliderWithInput } from "@/components/ui/slider-with-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { PathInputWithBrowser } from "@/components/filesystem";
 import type { Setting } from "@/lib/settings-registry";
+
+// clampRatio coerces an unbounded numeric input into the [0.0, 1.0]
+// range KindRatio enforces server-side. NaN / Infinity / non-finite
+// inputs collapse to 0; this matches the backend's validateRatio
+// rejection of the same shapes (the slider control prevents typing
+// such values, but the paired numeric override input does NOT, so the
+// clamp is the second line of defense before persistence).
+function clampRatio(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  if (n < 0) return 0;
+  if (n > 1) return 1;
+  return n;
+}
 
 // -----------------------------------------------------------------------------
 // SettingField — generic renderer for one entry from the settings registry
@@ -72,10 +86,7 @@ export function SettingField({
   // Header: label + Modified badge + (when applicable) inline reset button.
   const header = (
     <div className="flex items-center justify-between gap-2">
-      <label
-        htmlFor={fieldId}
-        className="text-sm font-medium text-foreground"
-      >
+      <label htmlFor={fieldId} className="text-sm font-medium text-foreground">
         {setting.label}
         {isModified && (
           <Badge variant="secondary" className="ml-2 align-middle">
@@ -111,7 +122,10 @@ export function SettingField({
   // "Test connection" affordance will live alongside this branch.
   if (setting.sensitivity === "secret") {
     return (
-      <div className="flex flex-col gap-1.5" data-testid={`field-${setting.key}`}>
+      <div
+        className="flex flex-col gap-1.5"
+        data-testid={`field-${setting.key}`}
+      >
         {header}
         {description}
         <Input
@@ -160,6 +174,36 @@ export function SettingField({
         />
       );
       break;
+    case "ratio": {
+      // KindRatio renders as the canonical SliderWithInput composite
+      // (slider + numeric override + commit-on-blur semantics). The
+      // backend stores the value as a 2-decimal string ("0.85") so we
+      // serialize back to that shape via `toFixed(2)` in the
+      // onValueChange handler — the parent's dirty-tracking and Reset
+      // button logic stays unchanged regardless of which control the
+      // user touched. The composite's aria-label is suffixed with
+      // " value" by SliderWithInput on the inner <input>, so the
+      // legacy "<label> numeric override" SR text becomes
+      // "<label> numeric override value" — still distinct from the
+      // slider's accessible name and still findable via the
+      // /numeric override/ matcher in tests.
+      const parsed = clampRatio(parseFloat(currentValue ?? "") || 0);
+      control = (
+        <SliderWithInput
+          id={fieldId}
+          value={parsed}
+          onValueChange={(next) => onChange(clampRatio(next).toFixed(2))}
+          min={0}
+          max={1}
+          step={0.01}
+          decimals={2}
+          disabled={disabled}
+          aria-label={setting.label}
+          aria-describedby={description ? descriptionId : undefined}
+        />
+      );
+      break;
+    }
     case "url":
       control = (
         <Input

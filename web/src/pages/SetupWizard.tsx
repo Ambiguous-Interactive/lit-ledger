@@ -230,8 +230,8 @@ function DataDirectoryStep({
 
   const isLoading = overrideLoading || activeLoading;
 
-  const activeValue = activeData?.data?.value ?? "";
-  const persistedOverride = overrideData?.data?.value ?? "";
+  const activeValue = activeData?.data.value ?? "";
+  const persistedOverride = overrideData?.data.value ?? "";
   const [draft, setDraft] = useState<string | null>(null);
   const value = draft ?? persistedOverride;
   const [savedAt, setSavedAt] = useState<number | null>(null);
@@ -245,7 +245,7 @@ function DataDirectoryStep({
       setSavedAt(Date.now());
       setLastSavedEmpty(variables === "");
       setSaveError(null);
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["config", "data_directory_override"],
       });
     },
@@ -262,7 +262,7 @@ function DataDirectoryStep({
       setSavedAt(Date.now());
       setLastSavedEmpty(true);
       setSaveError(null);
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["config", "data_directory_override"],
       });
     },
@@ -495,7 +495,7 @@ function CalibreStep({
     retry: false,
   });
 
-  const persistedEnabled = enabledConfig?.data?.value === "true";
+  const persistedEnabled = enabledConfig?.data.value === "true";
   const [enabledDraft, setEnabledDraft] = useState<boolean | null>(null);
   const enabled = enabledDraft ?? persistedEnabled;
 
@@ -512,7 +512,7 @@ function CalibreStep({
     retry: false,
   });
   const persistedCalibreMode =
-    (calibreModeConfig?.data?.value as "auto" | "external" | undefined) ??
+    (calibreModeConfig?.data.value as "auto" | "external" | undefined) ??
     "auto";
   const [calibreModeDraft, setCalibreModeDraft] = useState<
     "auto" | "external" | null
@@ -542,7 +542,7 @@ function CalibreStep({
   const persistEnabledFlag = async (value: boolean) => {
     try {
       await setConfig("calibre_enabled", value ? "true" : "false");
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["config", "calibre_enabled"],
       });
     } catch (err) {
@@ -601,7 +601,7 @@ function CalibreStep({
     }
     try {
       const resp = await createCalibreLibrary({ name: nm, libraryPath: pth });
-      const libraryId = resp?.data?.id ?? null;
+      const libraryId = resp.data.id ?? null;
       if (libraryId) {
         triggerCalibreSync(libraryId).catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
@@ -1426,7 +1426,7 @@ function ExternalAPIsStep({
     retry: false,
   });
 
-  const apiKey = apiKeyDraft ?? existing?.data?.value ?? "";
+  const apiKey = apiKeyDraft ?? existing?.data.value ?? "";
 
   const mutation = useMutation({
     mutationFn: () => setConfig("google_books_api_key", apiKey),
@@ -1570,7 +1570,7 @@ function LLMSetupStep({
     retry: false,
   });
   const persistedOllamaMode =
-    (ollamaModeConfig?.data?.value as "auto" | "external" | undefined) ??
+    (ollamaModeConfig?.data.value as "auto" | "external" | undefined) ??
     "auto";
   const [ollamaModeDraft, setOllamaModeDraft] = useState<
     "auto" | "external" | null
@@ -1791,7 +1791,7 @@ function ThemeStep({
     useState<ThemeDefinition | null>(null);
   const [saved, setSaved] = useState(false);
   const persistedTheme = (() => {
-    if (currentThemeData?.data?.value) {
+    if (currentThemeData?.data.value) {
       const parsed = parseTheme(currentThemeData.data.value);
       if (parsed) {
         return parsed;
@@ -1805,7 +1805,7 @@ function ThemeStep({
     mutationFn: () => setConfig("theme", JSON.stringify(selectedTheme)),
     onSuccess: () => {
       setSaved(true);
-      queryClient.invalidateQueries({ queryKey: ["config", "theme"] });
+      void queryClient.invalidateQueries({ queryKey: ["config", "theme"] });
       setTimeout(onNext, 400);
     },
   });
@@ -2083,7 +2083,7 @@ function SetupWizard() {
       stepData: Record<string, unknown>;
     }) => updateWizardStep(step, stepData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["config", "wizard"] });
+      void queryClient.invalidateQueries({ queryKey: ["config", "wizard"] });
     },
     onError: (err: Error) => {
       console.error("Failed to save wizard step:", err.message);
@@ -2119,10 +2119,10 @@ function SetupWizard() {
           stepData,
         },
       });
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["config", "wizard_completed"],
       });
-      navigate("/", { replace: true });
+      void navigate("/", { replace: true });
     },
     onError: (err: Error) => {
       console.error("Failed to complete wizard:", err.message);

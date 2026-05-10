@@ -100,7 +100,7 @@ function ContactDetail() {
   const updateMutation = useMutation({
     mutationFn: (data: CreateContactRequest) => updateContact(contactId, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["contacts", contactId] });
+      void queryClient.invalidateQueries({ queryKey: ["contacts", contactId] });
       setEditDialogOpen(false);
     },
   });
@@ -111,11 +111,11 @@ function ContactDetail() {
       setReturningLoanId(loanId);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({
+      void queryClient.invalidateQueries({
         queryKey: ["contacts", contactId, "loans"],
       });
-      queryClient.invalidateQueries({ queryKey: ["contacts"] });
-      queryClient.invalidateQueries({ queryKey: ["loans"] });
+      void queryClient.invalidateQueries({ queryKey: ["contacts"] });
+      void queryClient.invalidateQueries({ queryKey: ["loans"] });
     },
     onSettled: () => {
       setReturningLoanId(null);

@@ -736,7 +736,7 @@ _assert_eq 0 "${#CONTRACT_FAILURES[@]}" "escape-heavy anchor+follow patterns mus
 # no longer silently change which helper branch the shim exercises.
 awk_error_fixture="$tmp_root/awk-error-fixture.sh"
 printf 'placeholder content for awk-error shim scenario\n' > "$awk_error_fixture"
-# shellcheck disable=SC2317  # invoked indirectly via export -f inside subshells.
+# shellcheck disable=SC2317,SC2329  # invoked indirectly via export -f inside subshells.
 _define_awk_error_shim() {
     awk() { printf 'fatal: invalid regexp: simulated\n' >&2; return 2; }
     export -f awk

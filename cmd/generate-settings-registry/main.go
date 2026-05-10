@@ -50,6 +50,7 @@ func main() {
 		if target == "" {
 			target = defaultMirrorPath
 		}
+		//#nosec G304 -- developer-facing code generator; target is a CLI -output flag (or repo-relative defaultMirrorPath) supplied by the build
 		existing, err := os.ReadFile(target)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "generate-settings-registry: reading %q for -check: %v\n", target, err)
@@ -72,6 +73,7 @@ func main() {
 		return
 	}
 
+	//#nosec G306 -- generated TS source mirror is checked into the repo and read by every developer/CI; world-readable mode matches the rest of the tree
 	if err := os.WriteFile(*output, body, 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "generate-settings-registry: writing %q: %v\n", *output, err)
 		os.Exit(1)

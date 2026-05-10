@@ -35,7 +35,7 @@ classify_hook_files() {
         esac
 
         case "$f" in
-            scripts/*.sh|.devcontainer/*.sh|scripts/dev.ps1|scripts/dev.ps1.test.ps1|web/vite.config.ts|.githooks/pre-commit|.githooks/pre-push|Makefile|package.json|.github/workflows/ci.yml)
+            scripts/*.sh|.devcontainer/*|scripts/dev.ps1|scripts/dev.ps1.test.ps1|web/vite.config.ts|.githooks/pre-commit|.githooks/pre-push|Makefile|package.json|.github/workflows/ci.yml)
                 changed_dev=true
                 ;;
         esac

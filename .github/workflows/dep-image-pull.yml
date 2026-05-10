@@ -1,0 +1,42 @@
+name: Dep Image Pull Reachability
+
+on:
+  schedule:
+    # Nightly at 04:00 UTC. Picked to land after the dependabot bumps
+    # land (Wednesday 02:00 UTC for the docker watcher) so a freshly
+    # proposed tag is probed within a few hours.
+    - cron: "0 4 * * *"
+  pull_request:
+    paths:
+      - "docker/**"
+      - "internal/supervisor/dockerspecs.go"
+      - "scripts/check-dep-images.sh"
+      - ".github/workflows/dep-image-pull.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: dep-image-pull-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  probe-dep-images:
+    name: Probe Docker Hub for pinned dep image tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Verify curl is available
+        run: |
+          command -v curl >/dev/null 2>&1
+          curl --version | head -n1
+
+      - name: Probe pinned dep image tags
+        run: bash scripts/check-dep-images.sh

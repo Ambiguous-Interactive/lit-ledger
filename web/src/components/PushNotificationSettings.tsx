@@ -31,7 +31,7 @@ export default function PushNotificationSettings() {
     queryFn: getPushSubscriptions,
   });
 
-  const isSubscribed = (subscriptions?.data?.length ?? 0) > 0;
+  const isSubscribed = (subscriptions?.data.length ?? 0) > 0;
 
   const subscribeMutation = useMutation({
     mutationFn: async () => {
@@ -62,7 +62,7 @@ export default function PushNotificationSettings() {
       });
 
       const json = pushSubscription.toJSON();
-      if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+      if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
         throw new Error("Invalid push subscription");
       }
 
@@ -74,7 +74,7 @@ export default function PushNotificationSettings() {
       });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["pushSubscriptions"] });
+      void queryClient.invalidateQueries({ queryKey: ["pushSubscriptions"] });
       setIsSubscribing(false);
     },
     onError: (err: Error) => {
@@ -96,7 +96,7 @@ export default function PushNotificationSettings() {
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["pushSubscriptions"] });
+      void queryClient.invalidateQueries({ queryKey: ["pushSubscriptions"] });
     },
     onError: (err: Error) => {
       setError(err.message);
@@ -133,7 +133,7 @@ export default function PushNotificationSettings() {
               </p>
               <p className="text-xs text-gray-500 dark:text-gray-400">
                 {isSubscribed
-                  ? `Subscribed (${subscriptions?.data?.length ?? 0} device${(subscriptions?.data?.length ?? 0) !== 1 ? "s" : ""})`
+                  ? `Subscribed (${subscriptions?.data.length ?? 0} device${(subscriptions?.data.length ?? 0) !== 1 ? "s" : ""})`
                   : "Not subscribed"}
               </p>
             </div>

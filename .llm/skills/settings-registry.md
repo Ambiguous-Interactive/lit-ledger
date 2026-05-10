@@ -94,6 +94,9 @@ notifications,backups,ollama}.go`). The contract test AST-walks the
    scheme allowlist of `{http, https}`; `KindEnum` is case-sensitive
    against `Options`. `Normalize` MUST be called before persisting so
    storage stays case-stable.
+   - `KindRatio`: stored as string-formatted float in `[0.0, 1.0]`;
+     canonical form is two-decimal (`'0.85'`). UI renders as
+     Slider+numeric input — see [metadata-enrichment-ux](./metadata-enrichment-ux.md).
 
 8. **WizardStep alignment**. Settings with non-empty `WizardStep` MUST
    be rendered in the corresponding wizard-step component. Enforced by

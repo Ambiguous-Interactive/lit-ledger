@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/wallstop/lit-ledger/internal/observability"
 )
 
 const tasteDiveBaseURL = "https://tastedive.com/api/similar"
@@ -35,10 +37,15 @@ type TasteDiveClient struct {
 
 // NewTasteDiveClient creates a new TasteDive API client. If apiKey is empty,
 // the client uses the free (keyless) tier with stricter rate limits.
+//
+// The underlying HTTP client is built via observability.NewProviderClient
+// so every outbound span carries `provider="tastedive"`, feeding the
+// Latency dashboard's per-provider drill-down and the
+// /api/otel/spans?scope=external filter.
 func NewTasteDiveClient(apiKey string) *TasteDiveClient {
 	return &TasteDiveClient{
 		apiKey:     apiKey,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
+		httpClient: observability.NewProviderClientWithTimeout("tastedive", nil, 15*time.Second),
 	}
 }
 

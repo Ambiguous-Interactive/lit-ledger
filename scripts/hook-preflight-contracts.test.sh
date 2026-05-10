@@ -88,10 +88,12 @@ contract_assert_file_exists "$CATEGORY_SCRIPT" "hook-change-categories script mu
 assert_pattern_in_file 'classify_hook_files\(\)' "hook category classifier function missing" "$CATEGORY_SCRIPT"
 assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint' "workflow category patterns missing" "$CATEGORY_SCRIPT"
 assert_pattern_in_file '\.llm/\*\|scripts/lint-llm-instructions\.ps1' "LLM category patterns missing" "$CATEGORY_SCRIPT"
-assert_pattern_in_file 'scripts/\*\.sh\|\.devcontainer/\*\.sh\|scripts/dev\.ps1\|scripts/dev\.ps1\.test\.ps1\|web/vite\.config\.ts\|\.githooks/pre-commit' "dev reliability category patterns missing" "$CATEGORY_SCRIPT"
+assert_pattern_in_file 'scripts/\*\.sh\|\.devcontainer/\*\|scripts/dev\.ps1\|scripts/dev\.ps1\.test\.ps1\|web/vite\.config\.ts\|\.githooks/pre-commit' "dev reliability category patterns missing" "$CATEGORY_SCRIPT"
 
 assert_pattern_in_file 'source "[$]REPO_ROOT/scripts/hook-change-categories\.sh"' "pre-commit must source shared hook category classifier" "$PRE_COMMIT"
 assert_pattern_in_file 'source "[$]REPO_ROOT/scripts/hook-change-categories\.sh"' "pre-push must source shared hook category classifier" "$PRE_PUSH"
+assert_pattern_in_file 'diff --cached --name-only -z --diff-filter=ACMD' "pre-commit must inspect staged deletions so deletion-only commits do not bypass hooks" "$PRE_COMMIT"
+assert_pattern_in_file 'staged_existing_files=\(\)' "pre-commit must separate existing staged files before file-format/lint commands" "$PRE_COMMIT"
 
 assert_pattern_in_file 'Step 0: Preflighting dev startup reliability dependencies' "pre-commit missing Step 0 dev reliability preflight" "$PRE_COMMIT"
 assert_pattern_in_file 'Step 0b: Preflighting LLM lint dependencies' "pre-commit missing Step 0b LLM preflight" "$PRE_COMMIT"

@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,8 +22,10 @@ import (
 	"github.com/wallstop/lit-ledger/internal/llm"
 	"github.com/wallstop/lit-ledger/internal/metadata"
 	webpushpkg "github.com/wallstop/lit-ledger/internal/notifications"
+	"github.com/wallstop/lit-ledger/internal/observability"
 	"github.com/wallstop/lit-ledger/internal/recommendations"
 	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/sources/connector"
 	connectorprod "github.com/wallstop/lit-ledger/internal/sources/connector/production"
 	sourceslt "github.com/wallstop/lit-ledger/internal/sources/librarything"
@@ -49,11 +53,28 @@ type RouterServices struct {
 	SourceScheduler *services.SourceSchedulerService
 	DepsRegistry    *deps.Registry
 	HealthCache     *deps.HealthCache
+	// Reconciler is the dep lifecycle reconciler. main.go calls
+	// Start(ctx) in a goroutine and defers Stop. The reconciler is the
+	// SOLE production caller of Manager.EnsureRunning — see
+	// .llm/skills/dependency-autohost.md "Lifecycle invariant" and the
+	// load-bearing test
+	// internal/api/router_deps_lifecycle_test.go::TestRouterServices_DepsReconcilerInvokesEnsure.
+	// May be nil when DepsRegistry is nil (router constructed without
+	// dep wiring); tests can substitute a fake by zeroing this field.
+	Reconciler *deps.Reconciler
 	// EnrichmentJobs runs the persistent bulk metadata enrichment worker
 	// loop. main.go owns its lifecycle (Start at boot — runs the orphan
 	// repair sweep — Stop at shutdown so any in-flight book finishes
 	// without abandoning per-book audit rows).
 	EnrichmentJobs *services.EnrichmentJobService
+	// Bus is the in-process pub/sub spine wired into every realtime
+	// service. May be nil for legacy callers that constructed the router
+	// without observability; new code paths SHOULD always pass a non-nil
+	// bus through [RegisterRoutes].
+	Bus *eventbus.Bus
+	// Providers exposes the OpenTelemetry providers + ring buffer wired
+	// into the router. May be nil for tests that boot a minimal router.
+	Providers *observability.Providers
 }
 
 // RegisterRoutes creates all repositories, services, and handlers, then
@@ -79,7 +100,7 @@ type RouterServices struct {
 // router_contract_test.go performs an AST audit on this function's
 // body, so the route-registration logic stays inline rather than
 // being delegated to a helper.
-func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler *services.SchedulerService) *RouterServices {
+func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler *services.SchedulerService, bus *eventbus.Bus, providers *observability.Providers) *RouterServices {
 	// Repositories
 	bookRepo := db.NewBookRepository(database)
 	authorRepo := db.NewAuthorRepository(database)
@@ -89,14 +110,23 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	tagRepo := db.NewTagRepository(database)
 	configRepo := db.NewConfigRepository(database)
 
-	// Services
-	bookSvc := services.NewBookService(bookRepo)
-	authorSvc := services.NewAuthorService(authorRepo)
-	contactSvc := services.NewContactService(contactRepo)
-	loanSvc := services.NewLoanService(loanRepo, contactRepo)
-	categorySvc := services.NewCategoryService(categoryRepo)
-	tagSvc := services.NewTagService(tagRepo)
-	configSvc := services.NewConfigService(configRepo)
+	// Services. The shared `services.WithBus(bus)` option wires every
+	// entity-CRUD service into the in-process event bus so create/update/
+	// delete emit realtime events. The option is a no-op when bus is nil
+	// (legacy test routers) and is silently skipped by services that have
+	// no bus hook, so the same slice is safe to thread through every
+	// constructor below.
+	commonOpts := []services.Option{}
+	if bus != nil {
+		commonOpts = append(commonOpts, services.WithBus(bus))
+	}
+	bookSvc := services.NewBookService(bookRepo, commonOpts...)
+	authorSvc := services.NewAuthorService(authorRepo, commonOpts...)
+	contactSvc := services.NewContactService(contactRepo, commonOpts...)
+	loanSvc := services.NewLoanService(loanRepo, contactRepo, commonOpts...)
+	categorySvc := services.NewCategoryService(categoryRepo, commonOpts...)
+	tagSvc := services.NewTagService(tagRepo, commonOpts...)
+	configSvc := services.NewConfigService(configRepo, commonOpts...)
 
 	const configReadTimeout = 2 * time.Second
 	readConfigValue := func(key string) (string, bool) {
@@ -218,7 +248,13 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	cachedLOC := metadata.NewCachedProvider(locProvider, metadataCache)
 
 	enricher := metadata.NewEnricher(cachedOL, cachedGB, cachedLOC)
-	enrichmentSvc := services.NewEnrichmentService(enricher, metadataRepo, bookRepo, authorRepo)
+	// EnrichmentService gets the common opts (event bus) plus a
+	// dedicated config-repo wiring so BulkApplyPolicy can read the
+	// per-process overrides for the bulk apply confidence floor and
+	// merge strategy.
+	enrichmentSvcOpts := append([]services.Option{}, commonOpts...)
+	enrichmentSvcOpts = append(enrichmentSvcOpts, services.WithConfigRepo(configRepo))
+	enrichmentSvc := services.NewEnrichmentService(enricher, metadataRepo, bookRepo, authorRepo, enrichmentSvcOpts...)
 	metadataHandler := NewMetadataHandler(enrichmentSvc)
 
 	e.POST("/api/books/:id/enrich", metadataHandler.EnrichBook)
@@ -230,7 +266,18 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// worker goroutine and the orphan-repair sweep run inside the
 	// process's request boundary.
 	enrichmentJobsRepo := db.NewEnrichmentJobsRepository(database)
-	enrichmentJobsSvc := services.NewEnrichmentJobService(enrichmentJobsRepo, enrichmentSvc, bookRepo, slog.Default())
+	// providers may be nil for legacy/test routers that boot without an
+	// observability stack; fall back to a no-op slog.Logger so the bulk
+	// worker always has a non-nil logger receiver without leaking output.
+	enrichmentJobsLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if providers != nil && providers.Slog != nil {
+		enrichmentJobsLogger = providers.Slog
+	}
+	enrichmentJobsOpts := []services.Option{}
+	if bus != nil {
+		enrichmentJobsOpts = append(enrichmentJobsOpts, services.WithBus(bus))
+	}
+	enrichmentJobsSvc := services.NewEnrichmentJobService(enrichmentJobsRepo, enrichmentSvc, bookRepo, enrichmentJobsLogger, enrichmentJobsOpts...)
 	enrichmentJobsHandler := NewEnrichmentJobsHandler(enrichmentJobsSvc, cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
 
 	e.POST("/api/enrichment/jobs", enrichmentJobsHandler.Enqueue)
@@ -255,7 +302,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 
 	// Import/Export routes
 	importHistoryRepo := db.NewImportHistoryRepository(database)
-	importSvc := services.NewImportService(importHistoryRepo, bookRepo, authorRepo, tagRepo, categoryRepo, metadataRepo).WithEditions(editionsRepo)
+	importSvc := services.NewImportService(importHistoryRepo, bookRepo, authorRepo, tagRepo, categoryRepo, metadataRepo, commonOpts...).WithEditions(editionsRepo)
 	importExport := NewImportExportHandler(importSvc)
 
 	// Source connector registry — populated after calibre & import services are
@@ -278,7 +325,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// Calibre integration routes
 	calibreRepo := db.NewCalibreRepository(database)
 	calibreHasher := calibre.NewHasher()
-	calibreSvc := services.NewCalibreSyncService(calibreRepo, bookRepo, authorRepo, tagRepo, bookFormatRepo, calibreHasher).WithEditions(editionsRepo)
+	calibreSvc := services.NewCalibreSyncService(calibreRepo, bookRepo, authorRepo, tagRepo, bookFormatRepo, calibreHasher, commonOpts...).WithEditions(editionsRepo)
 	calibreHandler := NewCalibreHandler(calibreSvc)
 
 	// Wire the BookHandler's cover/formats/download endpoints now that
@@ -413,7 +460,12 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	embRepo := db.NewEmbeddingRepository(database)
 	recRepo := db.NewRecommendationRepository(database)
 	recCacheRepo := db.NewRecommendationCacheRepository(database)
-	llmClient := llm.NewClient(cfg.OllamaURL, cfg.OllamaModel, cfg.OllamaEmbedModel)
+	llmClient := llm.NewClientWithBaseURLResolver(
+		cfg.OllamaURL,
+		cfg.OllamaModel,
+		cfg.OllamaEmbedModel,
+		ollamaBaseURLResolver(cfg.OllamaURL, readConfigValue),
+	)
 	var tasteDiveAPIKey string
 	if value, ok := readConfigValue("tastedive_api_key"); ok {
 		tasteDiveAPIKey = value
@@ -453,7 +505,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// wire response without breaking.
 	megaBackupRepo := db.NewMegaBackupRepository(database)
 	megaBackupEngine := backup.NewMegaLibraryEngine()
-	megaBackupSvc := services.NewMegaBackupService(megaBackupRepo, megaBackupEngine, configRepo)
+	megaBackupSvc := services.NewMegaBackupService(megaBackupRepo, megaBackupEngine, configRepo, commonOpts...)
 	megaBackupHandler := NewMegaBackupHandler(megaBackupSvc)
 
 	calibreBackupRoutes := []struct {
@@ -484,8 +536,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 
 	// Ebook sync routes
 	syncRepo := db.NewSyncRepository(database)
-	syncSvc := services.NewSyncService(syncRepo)
-	ingestSvc := services.NewIngestService(syncRepo, bookRepo, authorRepo)
+	syncSvc := services.NewSyncService(syncRepo, commonOpts...)
+	ingestSvc := services.NewIngestService(syncRepo, bookRepo, authorRepo, commonOpts...)
 	syncHandler := NewSyncHandler(ingestSvc, syncSvc, e.Logger)
 	webhookHandler := NewWebhookHandler(ingestSvc, syncSvc)
 	feedHandler := NewFeedHandler(bookRepo, cfg.TrustProxyHeaders)
@@ -526,6 +578,39 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		deps.WithStopBudget(30*time.Second),
 	)
 	healthCache := deps.NewHealthCache(0)
+	// Wire the dep-health change hook into the bus so a flip in any
+	// Manager.HealthCheck snapshot publishes a TopicDeps frame. The hook
+	// is a no-op when bus is nil (test routers without observability).
+	if bus != nil {
+		healthCache.SetOnChange(func(depID string, hadPrev bool, prev, next deps.Health) {
+			payload := map[string]any{
+				"depId":         depID,
+				"healthy":       next.Healthy,
+				"reason":        next.Reason,
+				"reported":      string(next.Reported),
+				"effective":     string(next.Effective),
+				"reportedMode":  string(next.Reported),
+				"effectiveMode": string(next.Effective),
+			}
+			data, mErr := json.Marshal(payload)
+			if mErr != nil {
+				return
+			}
+			evt := eventbus.MustNewEvent(
+				eventbus.TopicDeps,
+				eventbus.ActionStatus,
+				eventbus.WithResource("dep", depID),
+				eventbus.WithInvalidate(
+					[]string{"deps"},
+					[]string{"deps", depID},
+					[]string{"activity"},
+					[]string{"system", "status"},
+				),
+				eventbus.WithPayload(json.RawMessage(data)),
+			)
+			bus.Publish(context.Background(), evt)
+		})
+	}
 	// Register the concrete Calibre + Ollama managers. Failure to register
 	// is logged but non-fatal — a misconfigured dep must not abort boot.
 	// /api/deps and /api/system/status surface the empty registry as
@@ -534,6 +619,23 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	for _, depErr := range registerDependencyManagers(depsRegistry, configRepo) {
 		slog.Error("failed to register dep manager", "error", depErr)
 	}
+
+	// Lifecycle reconciler. The reconciler is the SOLE production caller
+	// of Manager.EnsureRunning (the boot-time goroutine fan-out in
+	// cmd/server/main.go was deleted in favor of this path). Start /
+	// Stop are owned by main.go so the lifecycle nests correctly with
+	// the registry's Stop fan-out (LIFO: reconciler stops first, then
+	// registry's Stop runs the per-dep Stop). See
+	// .llm/skills/dependency-autohost.md "Lifecycle invariant".
+	reconcilerLogger := slog.New(slog.DiscardHandler)
+	if providers != nil && providers.Slog != nil {
+		reconcilerLogger = providers.Slog
+	}
+	var reconcilerBus deps.ReconcilerPublisher
+	if bus != nil {
+		reconcilerBus = bus
+	}
+	depsReconciler := deps.NewReconciler(depsRegistry, healthCache, reconcilerBus, reconcilerLogger, nil)
 
 	// System status: per-subsystem availability for the dashboard's
 	// fresh-install affordances. Wired after both calibreSvc and syncSvc
@@ -547,9 +649,11 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// endpoint) for the Settings UI and operator dashboards. Health is
 	// computed via the shared HealthCache so concurrent requests are
 	// coalesced.
-	depsHandler := NewDepsHandler(depsRegistry, healthCache)
+	depsHandler := NewDepsHandler(depsRegistry, healthCache).WithReconciler(depsReconciler)
 	e.GET("/api/deps", depsHandler.List)
 	e.GET("/api/deps/:id", depsHandler.Get)
+	e.POST("/api/deps/:id/ensure", depsHandler.Ensure)
+	e.POST("/api/deps/:id/restart", depsHandler.Restart)
 
 	// Web Push routes (created before notification service so it can be injected)
 	pushSubRepo := db.NewPushSubscriptionRepository(database)
@@ -616,7 +720,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 
 	// Notification routes
 	notificationRepo := db.NewNotificationRepository(database)
-	notificationSvc := services.NewNotificationService(notificationRepo, webPushSvc, snsSvc)
+	notificationSvc := services.NewNotificationService(notificationRepo, webPushSvc, snsSvc, commonOpts...)
 	notifications := NewNotificationHandler(notificationSvc)
 
 	e.GET("/api/notifications", notifications.List)
@@ -626,6 +730,42 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.PUT("/api/notifications/:id/read", notifications.MarkAsRead)
 	e.PUT("/api/notifications/read-all", notifications.MarkAllAsRead)
 	e.DELETE("/api/notifications/:id", notifications.Delete)
+
+	// Universal realtime SSE + OpenTelemetry ring views. Both are
+	// registered only when the corresponding dependency is present so
+	// minimal test routers (no bus, no providers) keep booting; in
+	// production main.go always wires both.
+	if bus != nil {
+		eventsHandler := NewEventsHandler(bus)
+		e.GET("/api/events", eventsHandler.Stream)
+
+		// Activity aggregator: pre-shaped /activity snapshot + SSE
+		// stream so the new top-level /activity page renders in-flight
+		// jobs without joining the raw event stream client-side.
+		activitySvc := services.NewActivityService(
+			enrichmentJobsSvc,
+			calibreSvc,
+			megaBackupSvc,
+			depsRegistry,
+			healthCache,
+			depsReconciler,
+			bus,
+		)
+		activityHandler := NewActivityHandler(activitySvc)
+		e.GET("/api/activity", activityHandler.List)
+		e.GET("/api/activity/stream", activityHandler.Stream)
+	}
+	if providers != nil && providers.Ring != nil {
+		otelHandler := NewOTELHandler(providers.Ring)
+		e.GET("/api/otel/spans", otelHandler.Spans)
+		e.GET("/api/otel/spans/export", otelHandler.ExportSpans)
+		e.GET("/api/otel/metrics", otelHandler.Metrics)
+		e.GET("/api/otel/metrics/export", otelHandler.ExportMetrics)
+		e.GET("/api/otel/logs", otelHandler.Logs)
+		e.GET("/api/otel/logs/export", otelHandler.ExportLogs)
+		e.GET("/api/otel/events", otelHandler.Events)
+		e.GET("/api/otel/events/export", otelHandler.ExportEvents)
+	}
 
 	// User content routes (ratings, reviews, reading status, personal recommendations)
 	ratingRepo := db.NewUserRatingRepository(database)
@@ -702,7 +842,14 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// handler must exist before we register routes -- stay simple). Now
 	// that the scheduler exists, inject it so SetSchedule / ClearSchedule
 	// can push mutations into the live runner without a restart.
-	sourceSched, err := services.NewSourceSchedulerService(sourceConfigRepo, connectorRegistry, slog.Default())
+	// providers may be nil for legacy/test routers; fall back to a
+	// no-op slog.Logger to keep the scheduler logger non-nil without
+	// leaking output.
+	sourceSchedLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if providers != nil && providers.Slog != nil {
+		sourceSchedLogger = providers.Slog
+	}
+	sourceSched, err := services.NewSourceSchedulerService(sourceConfigRepo, connectorRegistry, sourceSchedLogger)
 	if err != nil {
 		e.Logger.Errorf("constructing source scheduler: %v", err)
 		// Even on a scheduler construction failure, the deps registry
@@ -713,7 +860,10 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 			SourceScheduler: nil,
 			DepsRegistry:    depsRegistry,
 			HealthCache:     healthCache,
+			Reconciler:      depsReconciler,
 			EnrichmentJobs:  enrichmentJobsSvc,
+			Bus:             bus,
+			Providers:       providers,
 		}
 	}
 	sourcesV2Handler.SetReloader(sourceSched)
@@ -721,6 +871,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		SourceScheduler: sourceSched,
 		DepsRegistry:    depsRegistry,
 		HealthCache:     healthCache,
+		Reconciler:      depsReconciler,
 		EnrichmentJobs:  enrichmentJobsSvc,
+		Bus:             bus,
+		Providers:       providers,
 	}
 }

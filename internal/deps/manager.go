@@ -92,6 +92,43 @@ func ParseMode(s string) (Mode, error) {
 	}
 }
 
+// Phase is the lifecycle phase the reconciler reports for a dependency.
+// The zero value ("") is interpreted by callers as PhaseIdle — a
+// just-registered dep that the reconciler has not yet observed. The
+// canonical lowercase string forms are stable across releases; both Go
+// and TypeScript consumers compare on the constants below.
+type Phase string
+
+// Phase constants. The reconciler drives Health.Phase through the
+// transitions Idle → Pulling → Starting → Running on success, and
+// (Pulling | Running) → Failed → Idle on transient failure. Disabled is
+// a steady state used for managers the registry's EnabledFunc rejects.
+const (
+	// PhaseDisabled marks a manager whose registry-level enable toggle
+	// is false. Reported only by the snapshot path; the reconciler
+	// never advances a disabled dep.
+	PhaseDisabled Phase = "disabled"
+	// PhaseIdle is the default zero-value. Either the dep has never
+	// been reconciled, or it transitioned out of Failed back into the
+	// "waiting for next attempt" gap.
+	PhaseIdle Phase = "idle"
+	// PhasePulling is set immediately before EnsureRunning runs. The UI
+	// renders this with a yellow + spinner pill; activity feed surfaces
+	// it as in-flight work.
+	PhasePulling Phase = "pulling"
+	// PhaseStarting is the brief window between a successful
+	// EnsureRunning and the first healthy probe. The UI keeps the
+	// yellow pill but drops the spinner.
+	PhaseStarting Phase = "starting"
+	// PhaseRunning is the steady-state success phase: the most recent
+	// HealthCheck reported Healthy=true.
+	PhaseRunning Phase = "running"
+	// PhaseFailed is the most recent EnsureRunning attempt returned an
+	// error. Backoff bookkeeping is internal to the reconciler; this
+	// constant is what the UI renders as red.
+	PhaseFailed Phase = "failed"
+)
+
 // Health is the snapshot a Manager returns from HealthCheck. It is
 // JSON-marshallable for /api/system/status and /api/deps. Reported is
 // the configured Mode; Effective is the Mode actually in force after
@@ -102,11 +139,11 @@ func ParseMode(s string) (Mode, error) {
 type Health struct {
 	// Reported is the Mode the user configured. It MUST equal one of
 	// SupportedModes for the Manager.
-	Reported Mode `json:"reported"`
+	Reported Mode `json:"reportedMode"`
 	// Effective is the Mode actually in force. Differs from Reported
 	// when a fallback rule kicks in (supervisor unreachable, configured
 	// URL invalid, etc.). Always one of SupportedModes.
-	Effective Mode `json:"effective"`
+	Effective Mode `json:"effectiveMode"`
 	// Healthy is true when the dependency is reachable and ready to
 	// serve requests in its Effective mode.
 	Healthy bool `json:"healthy"`
@@ -125,6 +162,20 @@ type Health struct {
 	// in this snapshot. Used by healthCache to compute TTL freshness; a
 	// zero value means "not yet stamped".
 	CheckedAt time.Time `json:"checkedAt"`
+	// Phase is the lifecycle phase the reconciler set for this dep. The
+	// zero value ("") is interpreted by callers as [PhaseIdle]; the
+	// JSON `omitempty` tag drops the field when no reconciler has yet
+	// observed the dep. Managers themselves do not populate Phase —
+	// the reconciler stamps it on every reconcile pass and on
+	// TriggerEnsure transitions.
+	Phase Phase `json:"phase,omitempty"`
+	// AttemptStartedAt is the wall-clock time the most recent EnsureRunning
+	// attempt began (set by the reconciler on the [PhaseIdle] →
+	// [PhasePulling] transition). Zero when no attempt has run. The
+	// activity feed reads this to compute "elapsed since pull started"
+	// for the in-flight progress bar; never used by Manager
+	// implementations directly.
+	AttemptStartedAt time.Time `json:"attemptStartedAt,omitempty"`
 }
 
 // ManagedKeys describes which app_config keys a Manager owns. The

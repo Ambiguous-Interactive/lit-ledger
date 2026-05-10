@@ -2,12 +2,28 @@ package services
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/metadata"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
+
+// ErrBelowConfidenceFloor is returned by [EnrichmentService.ApplyMergedToBook]
+// when the result's TopConfidence is below the policy floor (and the
+// floor is greater than zero). The bulk job worker maps this sentinel
+// to a Skipped per-book audit row so operators see "this book was
+// reached but the candidate quality did not meet the floor" rather
+// than a misleading generic failure.
+var ErrBelowConfidenceFloor = errors.New("enrichment: top candidate confidence below configured floor")
+
+// LowConfidenceSkipReasonPrefix is the literal prefix the bulk job
+// worker uses when recording a per-book skip caused by
+// [ErrBelowConfidenceFloor]. Tests assert on this prefix; production
+// log scrapers can also key off it.
+const LowConfidenceSkipReasonPrefix = "low-confidence:"
 
 // ApplyMergedToBook applies the merged metadata from the most recent
 // enrichment of `bookID` onto the book row, mirroring the field-merge
@@ -18,30 +34,29 @@ import (
 // (first non-empty per field), which is also the EnrichmentPanel's
 // default selection.
 //
+// Policy controls the per-job behavior. policy.Floor (when > 0) is the
+// confidence floor below which the apply is rejected with
+// [ErrBelowConfidenceFloor] before any book mutation; policy.Strategy
+// is one of [MergeStrategyBlankWins] (fill blanks only) or
+// [MergeStrategyConfidentOverwrite] (replace curated values when the
+// per-field contributor's confidence is at or above the floor).
+//
 // Auto-apply trade-off (documented in
 // `.llm/skills/enrichment-jobs.md`): bulk apply uses merged defaults;
 // the per-book EnrichmentPanel still lets users cherry-pick per-field
 // sources. Operators who need per-field control should run individual
 // enrichments after the bulk pass.
 //
-// Field merge rules — mirror `defaultSelectionForField` in
-// `web/src/lib/enrichment.ts`:
-//
-//   - Skip if the book already has a value for the field. The merged
-//     result is a fallback, not an overwrite. This preserves curated
-//     values exactly as the per-book panel's "Keep current" default
-//     does.
-//   - Skip if the merged value is empty / zero / whitespace.
-//   - For coverUrl, route through services.RouteCoverFields so a URL
-//     value lands on coverImageUrl and a path value on coverImagePath
-//     (mirror of the frontend `routeCoverValue` helper used by the
-//     per-book apply path; see services/cover_routing.go).
-//
 // Returns changed=true when the book row was actually mutated, false
 // (no error) when no merged result exists OR every field is a no-op.
-func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64, result *metadata.EnrichmentResult) (bool, error) {
+// Returns (false, ErrBelowConfidenceFloor) when the policy floor
+// rejects the apply.
+func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64, result *metadata.EnrichmentResult, policy BulkApplyPolicy) (bool, error) {
 	if result == nil {
 		return false, nil
+	}
+	if policy.Floor > 0 && result.TopConfidence < policy.Floor {
+		return false, ErrBelowConfidenceFloor
 	}
 	book, err := s.bookRepo.GetByID(ctx, bookID)
 	if err != nil {
@@ -51,49 +66,82 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 	merged := result.Merged
 	changed := false
 
-	// Scalar string fields. The "blank wins" rule (skip when the book
-	// already has a value) preserves curated data — exactly the
-	// EnrichmentPanel's "Keep current" default for already-populated
-	// fields.
-	if strings.TrimSpace(book.Title) == "" && strings.TrimSpace(merged.Title) != "" {
-		book.Title = merged.Title
-		changed = true
+	// fieldConfident reports whether policy.Strategy permits overwriting
+	// a non-empty book value for fieldTag. Under blank-wins this is
+	// always false; under confident-overwrite it requires the
+	// contributing candidate's per-field confidence (tracked in
+	// result.ContributingByField) to meet the policy floor. Floor=0
+	// disables both the upfront skip AND per-field overwrites because
+	// "any candidate is good enough" implicitly removes the quality
+	// bar that distinguishes "trust this enrichment" from "fall back
+	// to fill-blanks".
+	fieldConfident := func(fieldTag string) bool {
+		if policy.Strategy != MergeStrategyConfidentOverwrite {
+			return false
+		}
+		if policy.Floor <= 0 {
+			return false
+		}
+		conf, ok := result.ContributingByField[fieldTag]
+		return ok && conf >= policy.Floor
 	}
-	if strings.TrimSpace(book.Subtitle) == "" && strings.TrimSpace(merged.Subtitle) != "" {
-		book.Subtitle = merged.Subtitle
-		changed = true
+
+	// applyString consolidates the "blank wins, with optional confident
+	// overwrite" pattern for scalar string fields.
+	applyString := func(dst *string, src, fieldTag string) {
+		if strings.TrimSpace(src) == "" {
+			return
+		}
+		if strings.TrimSpace(*dst) == "" {
+			*dst = src
+			changed = true
+			return
+		}
+		if fieldConfident(fieldTag) && *dst != src {
+			*dst = src
+			changed = true
+		}
 	}
-	if strings.TrimSpace(book.Description) == "" && strings.TrimSpace(merged.Description) != "" {
-		book.Description = merged.Description
-		changed = true
-	}
-	if strings.TrimSpace(book.Language) == "" && strings.TrimSpace(merged.Language) != "" {
-		book.Language = merged.Language
-		changed = true
-	}
-	if strings.TrimSpace(book.PublicationDate) == "" && strings.TrimSpace(merged.PublicationDate) != "" {
-		book.PublicationDate = merged.PublicationDate
-		changed = true
-	}
-	if book.PageCount == 0 && merged.PageCount > 0 {
-		book.PageCount = merged.PageCount
-		changed = true
+
+	applyString(&book.Title, merged.Title, "title")
+	applyString(&book.Subtitle, merged.Subtitle, "subtitle")
+	applyString(&book.Description, merged.Description, "description")
+	applyString(&book.Language, merged.Language, "language")
+	applyString(&book.PublicationDate, merged.PublicationDate, "publicationDate")
+
+	if merged.PageCount > 0 {
+		switch {
+		case book.PageCount == 0:
+			book.PageCount = merged.PageCount
+			changed = true
+		case fieldConfident("pageCount") && book.PageCount != merged.PageCount:
+			book.PageCount = merged.PageCount
+			changed = true
+		}
 	}
 
 	// Cover routing mirrors the EnrichmentPanel apply: a single
 	// `coverUrl` metadata field splits across coverImageUrl (URL-shaped)
-	// vs coverImagePath (everything else). Skip when the book already
-	// has either column populated — same "blank wins" rule.
-	if strings.TrimSpace(book.CoverImageURL) == "" &&
-		strings.TrimSpace(book.CoverImagePath) == "" &&
-		strings.TrimSpace(merged.CoverURL) != "" {
-		// Stage the candidate on the path column and let RouteCoverFields
-		// promote it to the URL column when URL-shaped. Pass both update
-		// pointers so the helper takes its non-nil branch — the same
-		// shape the API handler uses on the explicit "user picked a
-		// cover" branch.
+	// vs coverImagePath (everything else). Confident-overwrite extends
+	// the rule from "no cover at all" to "no cover at all OR contributor
+	// is high-confidence" — the route helper handles the URL-vs-path
+	// split identically in both branches.
+	hasCover := strings.TrimSpace(book.CoverImageURL) != "" ||
+		strings.TrimSpace(book.CoverImagePath) != ""
+	mergedHasCover := strings.TrimSpace(merged.CoverURL) != ""
+	if mergedHasCover && (!hasCover || fieldConfident("coverUrl")) {
 		coverValue := merged.CoverURL
 		emptyURL := ""
+		// Clear `book.CoverImageURL` ONLY when the merged value is
+		// URL-shaped — otherwise a path-shaped merged value (e.g. a
+		// Calibre-style relative path) would silently wipe a curated
+		// remote URL even though the helper is about to land the new
+		// value on the path column. The shape detector here MUST be
+		// the same predicate RouteCoverFields uses internally
+		// (isURLShapedForCover) so the two decisions cannot drift.
+		if isURLShapedForCover(coverValue) {
+			book.CoverImageURL = ""
+		}
 		book.CoverImagePath = coverValue
 		RouteCoverFields(book, CoverFieldUpdate{
 			CoverImageURL:  &emptyURL,
@@ -102,40 +150,59 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 		changed = true
 	}
 
+	// Cover generation is bumped UNCONDITIONALLY — even on no-op
+	// merges where every field would be a wash. The bump is the
+	// cache-bust signal the frontend cover URL bakes into
+	// `?v=${updatedAt}.${gen}`. Without it a no-op apply leaves the
+	// browser serving the stale cover for up to an hour
+	// (`Cache-Control: private, max-age=3600` on /api/books/{id}/cover).
+	// When the row also changed, the bump shares a transaction with the
+	// row update so a tx rollback rolls both back. When the row did not
+	// change, the bump runs as a single statement against the writer
+	// pool — it is the only write we want to land in that case.
 	if !changed {
+		if err := s.bookRepo.BumpCoverGeneration(ctx, nil, bookID); err != nil {
+			return false, fmt.Errorf("apply merged to book %d: bump cover_generation: %w", bookID, err)
+		}
 		return false, nil
 	}
-	if err := s.bookRepo.Update(ctx, book); err != nil {
-		return false, fmt.Errorf("apply merged to book %d: update: %w", bookID, err)
+	if err := s.bookRepo.WithTxWriter(ctx, func(tx *sql.Tx) error {
+		if err := s.bookRepo.UpdateInTx(ctx, tx, book); err != nil {
+			return fmt.Errorf("update: %w", err)
+		}
+		if err := s.bookRepo.BumpCoverGeneration(ctx, tx, bookID); err != nil {
+			return fmt.Errorf("bump cover_generation: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("apply merged to book %d: %w", bookID, err)
 	}
+	s.publishBookUpdated(ctx, bookID)
 	return true, nil
 }
 
-// EnrichBookAndApply runs the per-book enrichment AND then applies
-// the merged result to the book row. Used by the bulk job worker so a
-// successful bulk enrichment actually updates the books rows
-// (otherwise users see "succeeded" in the job audit but their library
-// is unchanged). Returns the inner enrichment error verbatim when
-// EnrichBook fails; an apply-step failure is wrapped distinctly so
-// the job's per-book row reflects "fetch succeeded but apply failed"
-// rather than masking the apply error as an enrichment error.
+// EnrichBookAndApply runs the per-book enrichment AND then applies the
+// merged result to the book row using the supplied policy. Used by the
+// bulk job worker so a successful bulk enrichment actually updates the
+// books rows (otherwise users see "succeeded" in the job audit but
+// their library is unchanged). Returns the inner enrichment error
+// verbatim when EnrichBook fails; an apply-step failure surfaces
+// distinctly so the job's per-book row reflects "fetch succeeded but
+// apply failed" rather than masking the apply error as an enrichment
+// error.
 //
-// Lives on the service so the wiring goes through one entry point —
-// the bulk job's per-book goroutine calls this and records
-// success/failure based on the single returned error. The
-// metadata.EnrichmentResult is dropped after apply (the per-source
-// raw_data rows already landed during EnrichBook); we only need it
-// in-memory long enough to merge and write the book row.
-//
-// `_ = result` is unused at the caller, but exposing it via the
-// signature is deliberate — a future refactor that surfaces per-job
-// merge stats can read the in-memory result without re-fetching.
-func (s *EnrichmentService) EnrichBookAndApply(ctx context.Context, bookID int64) (*metadata.EnrichmentResult, bool, error) {
+// The policy is supplied by the caller (cached at job start by the
+// worker) so a single bulk job uses one consistent policy across every
+// book even when an operator edits the underlying setting mid-run.
+// Callers that previously relied on the implicit "blank-wins, no
+// floor" defaults can pass the zero value [BulkApplyPolicy]{} —
+// Floor=0 disables the floor check.
+func (s *EnrichmentService) EnrichBookAndApply(ctx context.Context, bookID int64, policy BulkApplyPolicy) (*metadata.EnrichmentResult, bool, error) {
 	result, err := s.EnrichBook(ctx, bookID)
 	if err != nil {
 		return nil, false, err
 	}
-	changed, applyErr := s.ApplyMergedToBook(ctx, bookID, result)
+	changed, applyErr := s.ApplyMergedToBook(ctx, bookID, result, policy)
 	if applyErr != nil {
 		return result, false, applyErr
 	}

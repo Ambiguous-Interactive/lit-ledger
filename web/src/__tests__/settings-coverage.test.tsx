@@ -136,7 +136,9 @@ describe("settings coverage contract", () => {
     // Keep the allowlists honest: every entry must still match a
     // surfaced registry setting. If the registry ever drops a key,
     // this test forces a cleanup of the rationale list.
-    const surfacedKeys = new Set(REGISTRY.filter((s) => s.surfaced).map((s) => s.key));
+    const surfacedKeys = new Set(
+      REGISTRY.filter((s) => s.surfaced).map((s) => s.key),
+    );
     const stale = [
       ...SETTINGS_LEGACY_ALLOWLIST.map((e) => e.key),
       ...WIZARD_LEGACY_ALLOWLIST.map((e) => e.key),

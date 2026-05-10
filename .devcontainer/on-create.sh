@@ -7,6 +7,38 @@ set -uo pipefail
 
 FAILED=()
 
+install_npm_cli_latest() {
+  local package_name="$1"
+  local binary_name="$2"
+  local label="$3"
+  local version=""
+
+  echo ">> Installing ${label}..."
+
+  if ! command -v npm &>/dev/null; then
+    echo "   ${label} install FAILED (npm not found)."
+    FAILED+=("${label} (npm not found)")
+    return 0
+  fi
+
+  if npm install -g "${package_name}@latest"; then
+    if command -v "$binary_name" &>/dev/null; then
+      version="$($binary_name --version 2>/dev/null | head -n1 || true)"
+      if [[ -n "$version" ]]; then
+        echo "   ${label} done (${version})."
+      else
+        echo "   ${label} done."
+      fi
+    else
+      echo "   ${label} install FAILED (${binary_name} binary not on PATH after install)."
+      FAILED+=("${label} (${binary_name} missing after install)")
+    fi
+  else
+    echo "   ${label} install FAILED (non-fatal)."
+    FAILED+=("${label}")
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # System packages (consolidated single apt-get update)
 # ---------------------------------------------------------------------------
@@ -89,14 +121,14 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Claude Code CLI
+# AI coding CLIs
 # ---------------------------------------------------------------------------
-echo ">> Installing Claude Code CLI..."
 # @latest is intentional: Claude Code ships frequent capability updates; a newer version
 # is always a safe upgrade and ensures access to the latest model interactions.
-npm install -g @anthropic-ai/claude-code@latest \
-  || FAILED+=("claude-code CLI")
-echo "   Claude Code CLI done."
+install_npm_cli_latest "@anthropic-ai/claude-code" "claude" "Claude Code CLI"
+
+# @latest is intentional per Codex CLI guidance for frequent releases.
+install_npm_cli_latest "@openai/codex" "codex" "Codex CLI"
 
 # ---------------------------------------------------------------------------
 # Report failures (non-fatal)

@@ -42,7 +42,7 @@ func setupTestServer(t *testing.T) (*echo.Echo, *db.DB) {
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),
 	}
-	api.RegisterRoutes(e, database, cfg, nil)
+	api.RegisterRoutes(e, database, cfg, nil, nil, nil)
 	return e, database
 }
 

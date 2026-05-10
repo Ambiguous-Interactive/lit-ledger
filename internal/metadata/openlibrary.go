@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+	"github.com/wallstop/lit-ledger/internal/observability"
 )
 
 const (
@@ -68,7 +69,9 @@ func WithLimiter(limiter <-chan time.Time) OpenLibraryOption {
 func NewOpenLibraryProvider(opts ...OpenLibraryOption) *OpenLibraryProvider {
 	t := time.NewTicker(1 * time.Second)
 	p := &OpenLibraryProvider{
-		client:  &http.Client{Timeout: 10 * time.Second},
+		// The HTTP client is built via observability.NewProviderClient so
+		// every outbound span carries `provider="open_library"`.
+		client:  observability.NewProviderClientWithTimeout("open_library", nil, 10*time.Second),
 		limiter: t.C,
 		stopper: t.Stop,
 	}

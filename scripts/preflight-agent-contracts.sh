@@ -11,9 +11,12 @@ readonly RELEASE_CONTRACT_SCRIPT="$REPO_ROOT/scripts/release-contracts.test.sh"
 readonly CHANGELOG_CONTRACT_SCRIPT="$REPO_ROOT/scripts/changelog-contracts.test.sh"
 readonly HOOK_PREFLIGHT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/hook-preflight-contracts.test.sh"
 readonly DEPENDABOT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/dependabot-contracts.test.sh"
+readonly DEVCONTAINER_CONTRACT_SCRIPT="$REPO_ROOT/scripts/devcontainer-contracts.test.sh"
 readonly CONTRACT_ASSERTIONS_LIB_SCRIPT="$REPO_ROOT/scripts/contract-assertions-lib.test.sh"
+readonly SHELL_LINT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/shell-lint-contracts.test.sh"
 readonly STAT_CARD_LINT_SELF_TEST_SCRIPT="$REPO_ROOT/scripts/lint-stat-card-link.test.sh"
 readonly LLM_CONTEXT_TEST_REFS_SCRIPT="$REPO_ROOT/scripts/llm-context-test-refs.test.sh"
+readonly DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT="$REPO_ROOT/scripts/dev-deps-otel-required.test.sh"
 
 append_unique_path() {
     local candidate="$1"
@@ -33,11 +36,11 @@ collect_changed_paths() {
 
     while IFS= read -r -d '' path; do
         append_unique_path "$path"
-    done < <(git -C "$REPO_ROOT" diff --name-only -z --diff-filter=ACMR)
+    done < <(git -C "$REPO_ROOT" diff --name-only -z --diff-filter=ACMRD)
 
     while IFS= read -r -d '' path; do
         append_unique_path "$path"
-    done < <(git -C "$REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMR)
+    done < <(git -C "$REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMRD)
 
     while IFS= read -r -d '' path; do
         append_unique_path "$path"
@@ -98,6 +101,33 @@ is_dependabot_contract_path() {
     local path="$1"
     case "$path" in
         .github/dependabot.yml|web/package.json|package.json|scripts/dependabot-contracts.test.sh)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_devcontainer_contract_path() {
+    local path="$1"
+    case "$path" in
+        .devcontainer/*|scripts/devcontainer-contracts.test.sh)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_shell_lint_contract_path() {
+    local path="$1"
+    # Any change to shell-lint guardrails or their wiring should re-run
+    # shell-lint contracts before staging so parser/wiring regressions
+    # surface during preflight instead of at hook-time.
+    case "$path" in
+        scripts/lint-shell-files.sh|scripts/preflight-shell-lint.sh|scripts/shell-lint-contracts.test.sh|scripts/hook-change-categories.test.sh|.githooks/pre-commit|.githooks/pre-push|Makefile|package.json)
             return 0
             ;;
         *)
@@ -193,6 +223,33 @@ is_stat_card_lint_path() {
     esac
 }
 
+is_dev_deps_launcher_contract_path() {
+    local path="$1"
+    # Dev-deps launcher changes have several mocked-docker test paths. Run the
+    # focused OTEL hard-prereq wrapper test during early agent preflight so
+    # stale launcher shims surface before the full pre-commit reliability gate.
+    case "$path" in
+        scripts/dev.sh|scripts/dev.test.sh|scripts/dev-deps-up.sh|scripts/dev-deps.test.sh|scripts/dev-deps-otel-required.test.sh)
+            return 0
+            ;;
+        scripts/lib/dev-deps-runtime.sh|scripts/lib/otel-bundled-env.sh)
+            return 0
+            ;;
+        scripts/dep-state-init.sh|scripts/dep-state-init.test.sh|scripts/dev-deps-doctor.sh)
+            return 0
+            ;;
+        docker/docker-compose.yml|docker/docker-compose.dev-deps.yml|docker/docker-compose.dependencies.yml)
+            return 0
+            ;;
+        .llm/skills/dev-launcher-contracts.md|.llm/skills/quick-launch-dev.md|.llm/skills/quick-launch-dev-troubleshooting.md|.llm/skills/dependency-autohost.md|.llm/skills/otel-first-logging.md)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 run_contract_if_needed() {
     local enabled="$1"
     local script_path="$2"
@@ -218,10 +275,13 @@ main() {
     local run_release_contracts=false
     local run_hook_preflight_contracts=false
     local run_dependabot_contracts=false
+    local run_devcontainer_contracts=false
     local run_contract_assertions_lib=false
+    local run_shell_lint_contracts=false
     local run_llm_size_contracts=false
     local run_stat_card_lint_self_test=false
     local run_llm_context_test_refs=false
+    local run_dev_deps_otel_required_test=false
 
     changed_paths=()
     collect_changed_paths
@@ -247,8 +307,14 @@ main() {
         if is_dependabot_contract_path "$changed_path"; then
             run_dependabot_contracts=true
         fi
+        if is_devcontainer_contract_path "$changed_path"; then
+            run_devcontainer_contracts=true
+        fi
         if is_contract_assertions_lib_path "$changed_path"; then
             run_contract_assertions_lib=true
+        fi
+        if is_shell_lint_contract_path "$changed_path"; then
+            run_shell_lint_contracts=true
         fi
         if is_llm_size_contract_path "$changed_path"; then
             run_llm_size_contracts=true
@@ -259,9 +325,12 @@ main() {
         if is_llm_context_test_refs_path "$changed_path"; then
             run_llm_context_test_refs=true
         fi
+        if is_dev_deps_launcher_contract_path "$changed_path"; then
+            run_dev_deps_otel_required_test=true
+        fi
     done
 
-    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_contract_assertions_lib" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false ]]; then
+    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false ]]; then
         echo "No guardrail contract-sensitive file changes detected for preflight"
         return 0
     fi
@@ -271,9 +340,12 @@ main() {
     run_contract_if_needed "$run_release_contracts" "$RELEASE_CONTRACT_SCRIPT" "release contracts"
     run_contract_if_needed "$run_hook_preflight_contracts" "$HOOK_PREFLIGHT_CONTRACT_SCRIPT" "hook preflight contracts"
     run_contract_if_needed "$run_dependabot_contracts" "$DEPENDABOT_CONTRACT_SCRIPT" "dependabot contracts"
+    run_contract_if_needed "$run_devcontainer_contracts" "$DEVCONTAINER_CONTRACT_SCRIPT" "devcontainer contracts"
     run_contract_if_needed "$run_contract_assertions_lib" "$CONTRACT_ASSERTIONS_LIB_SCRIPT" "contract-assertions lib self-test"
+    run_contract_if_needed "$run_shell_lint_contracts" "$SHELL_LINT_CONTRACT_SCRIPT" "shell lint contracts"
     run_contract_if_needed "$run_stat_card_lint_self_test" "$STAT_CARD_LINT_SELF_TEST_SCRIPT" "stat-card link belt-guard self-test"
     run_contract_if_needed "$run_llm_context_test_refs" "$LLM_CONTEXT_TEST_REFS_SCRIPT" "llm-context _test.go reference contract"
+    run_contract_if_needed "$run_dev_deps_otel_required_test" "$DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT" "dev-deps OTEL hard-prereq wrapper test"
 
     if [[ "$run_llm_size_contracts" == "true" ]]; then
         echo "Running LLM file size contracts..."

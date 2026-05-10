@@ -1,0 +1,196 @@
+import { describe, expect, it, vi } from "vitest";
+import { http, HttpResponse } from "msw";
+
+import {
+  renderWithProviders,
+  screen,
+  userEvent,
+  waitFor,
+} from "@/test/test-utils";
+import { server } from "@/test/msw-server";
+import Activity from "@/pages/Activity";
+
+interface MockEventSource {
+  url: string;
+  onmessage: ((this: EventSource, ev: MessageEvent) => unknown) | null;
+  close: () => void;
+  addEventListener: (type: string, listener: EventListener) => void;
+  emit: (type: string, payload: unknown) => void;
+}
+
+function installMockEventSource(): MockEventSource[] {
+  const sources: MockEventSource[] = [];
+  class MockEventSourceCtor {
+    constructor(url: string | URL) {
+      const listeners = new Map<string, EventListener[]>();
+      const source: MockEventSource = {
+        url: String(url),
+        onmessage: null,
+        close: vi.fn(),
+        addEventListener: (type, listener) => {
+          listeners.set(type, [...(listeners.get(type) ?? []), listener]);
+        },
+        emit: (type, payload) => {
+          const ev = new MessageEvent(type, { data: JSON.stringify(payload) });
+          for (const listener of listeners.get(type) ?? []) {
+            listener.call(source as unknown as EventSource, ev);
+          }
+          if (type === "message") {
+            source.onmessage?.call(source as unknown as EventSource, ev);
+          }
+        },
+      };
+      sources.push(source);
+      return source as unknown as MockEventSourceCtor;
+    }
+  }
+  vi.stubGlobal("EventSource", MockEventSourceCtor);
+  return sources;
+}
+
+describe("Activity page", () => {
+  it("renders the loading state while the snapshot is in flight", async () => {
+    let resolve: ((value: Response) => void) | undefined;
+    const pending = new Promise<Response>((r) => {
+      resolve = r;
+    });
+    server.use(
+      http.get("/api/activity", async () => {
+        await pending;
+        return HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 20, offset: 0 },
+        });
+      }),
+    );
+    renderWithProviders(<Activity />);
+    expect(
+      await screen.findByTestId("activity-loading"),
+    ).toBeInTheDocument();
+    resolve?.(
+      HttpResponse.json({
+        data: [],
+        meta: { total: 0, limit: 20, offset: 0 },
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("activity-loading")).toBeNull();
+    });
+  });
+
+  it("renders the empty state when no jobs are active", async () => {
+    server.use(
+      http.get("/api/activity", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 20, offset: 0 },
+        }),
+      ),
+    );
+    renderWithProviders(<Activity />);
+    expect(
+      await screen.findByText(/No active jobs right now/i),
+    ).toBeInTheDocument();
+  });
+
+  it("renders one row per active entry", async () => {
+    server.use(
+      http.get("/api/activity", () =>
+        HttpResponse.json({
+          data: [
+            {
+              type: "enrichment_job",
+              id: "42",
+              title: "Enrichment job #42",
+              status: "running",
+              progress: 0.25,
+              startedAt: "2026-04-29T00:00:00Z",
+              detail: { jobId: 42 },
+            },
+            {
+              type: "calibre_sync",
+              id: "7",
+              title: "Calibre sync: Books",
+              status: "running",
+              progress: 0.5,
+              startedAt: "2026-04-29T00:00:00Z",
+              detail: { libraryId: 1 },
+            },
+          ],
+          meta: { total: 2, limit: 20, offset: 0 },
+        }),
+      ),
+    );
+    renderWithProviders(<Activity />);
+    await waitFor(() => {
+      expect(screen.getAllByTestId("jobs-panel-row")).toHaveLength(2);
+    });
+    expect(screen.getByText("Enrichment job #42")).toBeInTheDocument();
+    expect(screen.getByText("Calibre sync: Books")).toBeInTheDocument();
+  });
+
+  it("removes dependency rows when stream reports running", async () => {
+    const sources = installMockEventSource();
+    server.use(
+      http.get("/api/activity", () =>
+        HttpResponse.json({
+          data: [
+            {
+              type: "dep",
+              id: "ollama",
+              title: "Dependency: ollama",
+              status: "pulling",
+              progress: 0.1,
+              startedAt: "2026-04-29T00:00:00Z",
+              detail: { depId: "ollama", phase: "pulling" },
+            },
+          ],
+          meta: { total: 1, limit: 20, offset: 0 },
+        }),
+      ),
+    );
+    renderWithProviders(<Activity />);
+    expect(await screen.findByText("Dependency: ollama")).toBeInTheDocument();
+    const stream = await waitFor(() => {
+      const found = sources.find((source) =>
+        source.url.includes("/api/activity/stream"),
+      );
+      if (!found) throw new Error("activity stream was not opened");
+      return found;
+    });
+    stream.emit("activity", {
+      type: "dep",
+      id: "ollama",
+      title: "Dependency: ollama",
+      status: "running",
+      progress: 1,
+      startedAt: "2026-04-29T00:00:00Z",
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Dependency: ollama")).toBeNull();
+    });
+  });
+
+  it("shows DataErrorState with a retry when the snapshot fetch fails", async () => {
+    let attempts = 0;
+    server.use(
+      http.get("/api/activity", () => {
+        attempts += 1;
+        return HttpResponse.json(
+          { error: { code: 500, message: "boom" } },
+          { status: 500 },
+        );
+      }),
+    );
+    renderWithProviders(<Activity />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /retry/i }),
+      ).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByRole("button", { name: /retry/i }));
+    await waitFor(() => {
+      expect(attempts).toBeGreaterThan(1);
+    });
+  });
+});

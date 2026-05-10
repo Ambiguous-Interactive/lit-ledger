@@ -221,7 +221,7 @@ export function DirectoryBrowser({
                   parent={state.path}
                   onCreated={() => {
                     state.setNewFolderOpen(false);
-                    browseQuery.refetch();
+                    void browseQuery.refetch();
                   }}
                   onCancel={() => state.setNewFolderOpen(false)}
                 />

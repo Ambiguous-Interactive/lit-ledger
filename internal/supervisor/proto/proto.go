@@ -106,7 +106,7 @@ type Response struct {
 	// observability (e.g. an image tag or container label). Empty if unknown.
 	Version string `json:"version,omitempty"`
 	// Endpoint is the in-cluster address lit-ledger should reach the dep at,
-	// e.g. "http://lit-ledger-calibre:8080". Empty when not applicable
+	// e.g. "https://lit-ledger-calibre:8181". Empty when not applicable
 	// (Stop, certain Status responses).
 	Endpoint string `json:"endpoint,omitempty"`
 	// Error is a non-empty human-readable message when the supervisor could

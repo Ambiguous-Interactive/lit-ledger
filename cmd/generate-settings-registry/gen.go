@@ -26,6 +26,7 @@ var kindNames = map[settings.Kind]string{
 	settings.KindEnum:       "enum",
 	settings.KindJSON:       "json",
 	settings.KindDependency: "dependency",
+	settings.KindRatio:      "ratio",
 }
 
 // kindTSOrder is the canonical order the Kind union literal is emitted
@@ -40,6 +41,7 @@ var kindTSOrder = []string{
 	"enum",
 	"json",
 	"dependency",
+	"ratio",
 }
 
 // sensitivityNames maps each Sensitivity constant to its TypeScript

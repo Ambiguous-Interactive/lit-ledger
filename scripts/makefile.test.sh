@@ -96,6 +96,10 @@ _golangci_needle='$(MAKE) check-golangci-lint-deps'
 # shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
 _golangci_pattern='\$\(MAKE\)[[:space:]]+check-golangci-lint-deps'
 # shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
+_staticcheck_needle='$(MAKE) check-staticcheck-deps'
+# shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
+_staticcheck_pattern='\$\(MAKE\)[[:space:]]+check-staticcheck-deps'
+# shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
 _goimports_needle='$(MAKE) check-goimports-deps'
 # shellcheck disable=SC2016 # literal Makefile $(MAKE) token for source-text match.
 _goimports_pattern='\$\(MAKE\)[[:space:]]+check-goimports-deps'
@@ -113,10 +117,14 @@ contract_check_pattern_in_block "$check_backend_lint_block" "$_golangci_pattern"
     "check-backend-lint-deps must invoke check-golangci-lint-deps" \
     "$MAKEFILE" "$_golangci_needle" || true
 
+contract_check_pattern_in_block "$check_backend_lint_block" "$_staticcheck_pattern" \
+  "check-backend-lint-deps must invoke check-staticcheck-deps" \
+  "$MAKEFILE" "$_staticcheck_needle" || true
+
 contract_check_pattern_in_block "$check_backend_lint_block" "$_goimports_pattern" \
     "check-backend-lint-deps must invoke check-goimports-deps" \
     "$MAKEFILE" "$_goimports_needle" || true
-unset _golangci_needle _golangci_pattern _goimports_needle _goimports_pattern
+unset _golangci_needle _golangci_pattern _staticcheck_needle _staticcheck_pattern _goimports_needle _goimports_pattern
 
 agent_preflight_deps="$(extract_deps "check-agent-workflow-preflights")"
 
@@ -207,12 +215,28 @@ assert_pattern_in_file 'go env GOCACHE' \
 assert_pattern_in_file '^[[:space:]]*GOLANGCI_LINT_CACHE=.*golangci-lint run --timeout=5m' \
     "lint-backend target must run golangci-lint with explicit cache path" "$MAKEFILE"
 
+assert_pattern_in_file 'staticcheck -tags fts5' \
+  "lint-backend target must run standalone staticcheck for CI parity" "$MAKEFILE"
+
+assert_pattern_in_file 'staticcheck -tags fts5.*\|\| exit' \
+  "lint-backend target must fail fast when standalone staticcheck reports findings" "$MAKEFILE"
+
 migrate_block="$(awk '
   BEGIN { in_target=0 }
   /^migrate:[[:space:]]/ { in_target=1 }
   /^[^[:space:]#].*:/ && $0 !~ /^migrate:[[:space:]]/ { if (in_target) exit; in_target=0 }
   in_target { print }
 ' "$MAKEFILE")"
+
+dev_block="$(extract_target_block "dev")"
+if [[ -z "$dev_block" ]]; then
+  contract_record_failure "could not locate dev target in Makefile" \
+      "$MAKEFILE" "pattern" '^dev:[[:space:]]'
+else
+  contract_check_pattern_in_block "$dev_block" 'bash[[:space:]]+scripts/dev\.sh[[:space:]]+--backend-only' \
+      "dev target must use scripts/dev.sh --backend-only unified launcher" \
+      "$MAKEFILE" 'bash scripts/dev.sh --backend-only' || true
+fi
 
 if [[ -z "$migrate_block" ]]; then
   contract_record_failure "could not locate migrate target in Makefile" \

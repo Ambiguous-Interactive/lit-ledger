@@ -34,6 +34,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/wallstop/lit-ledger/internal/observability"
 )
 
 // Version is embedded in the User-Agent on every outbound request so
@@ -120,7 +122,12 @@ func WithUserAgent(ua string) ClientOption {
 // the connector during startup before user credentials are known.
 func NewClient(apiKey string, opts ...ClientOption) *Client {
 	c := &Client{
-		httpClient: &http.Client{Timeout: DefaultTimeout},
+		// Outbound LibraryThing traffic is provider-tagged so the
+		// resulting OTel spans carry `provider="library_thing"` and the
+		// dashboard's per-provider drill-down picks them up alongside
+		// the other source connectors. Locked in by
+		// scripts/lint-provider-tagged-clients.sh.
+		httpClient: observability.NewProviderClientWithTimeout("library_thing", nil, DefaultTimeout),
 		apiKey:     apiKey,
 		userAgent:  fmt.Sprintf("lit-ledger/%s (+https://github.com/wallstop/lit-ledger)", Version),
 		restBase:   DefaultRestBase,

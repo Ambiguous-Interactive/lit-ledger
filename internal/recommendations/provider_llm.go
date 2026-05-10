@@ -279,7 +279,7 @@ func (p *LLMProvider) FindSimilarBooks(ctx context.Context, bookID int64, limit 
 // Status returns the LLM connection status.
 func (p *LLMProvider) Status(ctx context.Context) models.LLMStatus {
 	status := models.LLMStatus{
-		URL:         p.llmClient.BaseURL(),
+		URL:         p.llmClient.BaseURLWithContext(ctx),
 		ActiveModel: p.llmClient.Model(),
 		EmbedModel:  p.llmClient.EmbedModel(),
 	}

@@ -3,6 +3,9 @@
 
 param(
     [switch]$BackendOnly,
+    [switch]$WithDeps,
+    [switch]$NoDeps,
+    [switch]$NoOtel,
     [int]$ApiStartPort = 8080,
     [int]$ViteStartPort = 5173
 )
@@ -87,6 +90,38 @@ Remediation:
             throw "Required command not found: $cmd"
         }
     }
+}
+
+function Resolve-DependencyMode {
+    if ($NoOtel) {
+        $env:OTEL_OPT_OUT = '1'
+    }
+
+    if ($WithDeps -and $NoDeps) {
+        throw 'Use only one of -WithDeps or -NoDeps'
+    }
+
+    if ($NoDeps) {
+        $env:LIT_LEDGER_DEPS_DEV_FALLBACK = '1'
+        Write-Host 'Dependency mode: external fallback (-NoDeps)'
+        return
+    }
+
+    if ($IsWindows) {
+        if ($WithDeps) {
+            throw 'Windows native -WithDeps is not supported yet because the supervisor RPC uses a Unix socket. Use -NoDeps with an external Ollama/Calibre setup.'
+        }
+        $env:LIT_LEDGER_DEPS_DEV_FALLBACK = '1'
+        Write-Host 'Dependency mode: external fallback (Windows native)'
+        return
+    }
+
+    if ($WithDeps) {
+        throw 'PowerShell -WithDeps is not implemented on Unix yet; use scripts/dev.sh --with-deps for supervisor-managed dependencies.'
+    }
+
+    $env:LIT_LEDGER_DEPS_DEV_FALLBACK = '1'
+    Write-Host 'Dependency mode: external fallback (PowerShell default)'
 }
 
 function Ensure-FdLimit {
@@ -451,6 +486,7 @@ Register-EngineEvent PowerShell.Exiting -Action {
 try {
     Set-StartupState 'preflight'
     Assert-RequiredCommands -BackendOnlyMode $BackendOnly.IsPresent
+    Resolve-DependencyMode
     Ensure-FdLimit
 
     $healthTimeoutSec = Resolve-HealthTimeout

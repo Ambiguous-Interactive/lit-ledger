@@ -8,13 +8,95 @@ run:
 linters:
   default: none
   enable:
+    - errcheck
+    - gosec
     - govet
     - ineffassign
     - staticcheck
     - unused
   settings:
+    gosec:
+      # PR-C2: Security linter scoped to medium+ severity. Per-finding
+      # `//#nosec <RULE> -- <WHY>` annotations live next to the call sites
+      # rather than being globally suppressed so future regressions are
+      # caught at the new call site.
+      severity: medium
+      confidence: medium
+      excludes:
+        # G104 (errcheck) is already covered by the dedicated errcheck
+        # linter above (with its curated read-side exclude list); enabling
+        # both produces duplicate diagnostics with two different opinions
+        # about which discards are acceptable.
+        - G104
     staticcheck:
       checks:
         - all
         - -ST*
         - -QF*
+    errcheck:
+      # Project policy: idiomatic discards on read-side cleanup are allowed
+      # (the operation already succeeded; close errors on the read path are
+      # not actionable and would only obscure the real failure). Each entry
+      # below documents WHY the discard is acceptable. Anything not on this
+      # list MUST check the error.
+      exclude-functions:
+        # Generic io.Closer / read-closer cleanup. After read or response
+        # body consumption, Close errors only signal best-effort flush
+        # cleanup and do not affect correctness.
+        - (io.Closer).Close
+        - (io.ReadCloser).Close
+        # *os.File.Close on the read path; for write paths we still check
+        # the error explicitly via Sync()+Close in copyFile, etc.
+        - (*os.File).Close
+        # database/sql cleanup. Rows/Stmt Close after iteration is the
+        # canonical idiom; Tx Rollback in defer returns ErrTxDone after a
+        # successful Commit, which is intentionally swallowed.
+        - (*database/sql.Rows).Close
+        - (*database/sql.Stmt).Close
+        - (*database/sql.DB).Close
+        - (*database/sql.Tx).Rollback
+        # Idempotent filesystem cleanup: tempdirs we created and want gone,
+        # or sidecar files (SQLite -wal/-shm) that may not exist.
+        - os.Remove
+        - os.RemoveAll
+        # Archive writer cleanup in test fixture builders. Any write error
+        # would have surfaced earlier from the write call itself.
+        - (*archive/tar.Writer).Close
+        - (*compress/gzip.Writer).Close
+        # multipart.Writer.Close in test fixture builders writes the
+        # trailing boundary; failure here would surface from subsequent
+        # buffer reads.
+        - (*mime/multipart.Writer).Close
+        # gzip.Reader.Close on the read path: the Read calls already
+        # surface stream errors; Close only releases the inflater.
+        - (*compress/gzip.Reader).Close
+        # Project wrappers around io.Closer. These types implement
+        # Close() error and the same idiomatic-discard policy applies on
+        # the read/cleanup side as for the underlying *sql.DB / *os.File.
+        - (*github.com/wallstop/lit-ledger/internal/db.DB).Close
+        - (*github.com/wallstop/lit-ledger/internal/calibre.Reader).Close
+        - (*github.com/wallstop/lit-ledger/internal/calibre.Writer).Close
+        # Internal calibreReader interface in services pkg wraps a
+        # *calibre.Reader for test injection; same read-side discard.
+        - (github.com/wallstop/lit-ledger/internal/services.calibreReader).Close
+        # SourceSchedulerService.Stop() returns the scheduler shutdown
+        # error which is also logged internally; defer-Stop in tests is
+        # cleanup with no recovery action.
+        - (*github.com/wallstop/lit-ledger/internal/services.SourceSchedulerService).Stop
+  exclusions:
+    rules:
+      # gosec rules for filesystem permissions and file inclusion are
+      # routinely tripped in test fixtures: tests use 0o644/0o755 to
+      # create scratch files/dirs under t.TempDir(), and read fixtures
+      # via paths built from t.TempDir() or testdata. Tightening test
+      # perms or annotating every fixture site adds noise without
+      # security value (the test process owns the temp tree).
+      #
+      # G404 (math/rand) is excluded for tests because property/fuzz tests
+      # MUST use deterministic seeds (math/rand.NewSource(<const>)) so
+      # failures reproduce — crypto/rand would defeat the purpose. The
+      # production-code variants of all these rules remain enforced.
+      - path: _test\.go
+        linters:
+          - gosec
+        text: "G(301|302|304|306|404):"

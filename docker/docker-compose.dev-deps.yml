@@ -1,0 +1,149 @@
+# =============================================================================
+# docker/docker-compose.dev-deps.yml
+#
+# Trimmed mirror of docker/docker-compose.yml that brings up ONLY the
+# auto-host supervisor sidecar for local development. The main lit-ledger
+# backend is NOT included here -- it runs natively via `scripts/dev.sh`
+# so a developer's hot-reload loop stays unimpaired.
+#
+# The key difference from the production compose file is the supervisor
+# socket: production uses a named volume ("supervisor-socket") so the
+# socket is invisible to the host; dev binds ${LIT_LEDGER_REPO_ROOT}/.dev/run
+# to the supervisor's /run/lit-ledger so the natively-running Go server can
+# dial $REPO/.dev/run/supervisor.sock from outside any container.
+#
+# Network and container names carry a `-dev` suffix so this stack can
+# coexist with a co-running production stack (operators occasionally run
+# both side-by-side to compare behavior). Image tags MUST stay in lockstep
+# with docker/docker-compose.yml's defaults so the dev path exercises the
+# same surface production does -- this is enforced by the
+# scripts/lint-runtime-gid-shared.sh contract; see also
+# `.llm/skills/dependency-autohost.md` rule 9.
+#
+# IMPORTANT: this file lists ONLY the supervisor service. The supervisor
+# itself owns the lifecycle of the dep containers (calibre, ollama) — see
+# internal/supervisor/dockerspecs.go. Pre-launching dep containers from
+# this compose file would duplicate the supervisor's job, conflict on
+# names/volumes, and leave idle replicas around. The supervisor creates
+# them lazily on first auto-mode access via the host docker socket.
+#
+# IMPORTANT: bind paths use `${LIT_LEDGER_REPO_ROOT}` (NOT `${PWD}`) so the
+# stack works regardless of which directory the operator invoked from.
+# `scripts/dev.sh start_deps_stack` exports `LIT_LEDGER_REPO_ROOT` to the
+# resolved repository root before invoking `docker compose`. The standalone
+# `scripts/dev-deps-up.sh` wrapper does the same.
+# =============================================================================
+
+# Pin the compose project name so a co-running production stack
+# (`name: lit-ledger`) does not collide on volume / default container
+# prefixes.
+name: lit-ledger-dev-deps
+
+# Build-arg defaults shared by every service that runs as the supervisor's
+# `runtime` group. See docker/docker-compose.yml for the production-side
+# pattern this mirrors and scripts/lint-runtime-gid-shared.sh for the
+# enforcement contract that keeps the gid consistent across images.
+#
+# RUNTIME_GID rationale: the supervisor chowns its socket dir
+# (/run/lit-ledger inside the container, $REPO/.dev/run on the host) to
+# `supervisor:runtime` mode 0o770. The natively-running Go server outside
+# the container needs to be in the SAME numeric gid to dial the socket.
+# RUNTIME_UID rationale: in dev-deps mode the socket directory is a host bind
+# mount. Matching the container runtime uid to the host uid avoids accidental
+# ownership mismatches when the sidecar writes /run/lit-ledger/supervisor.sock.
+# `scripts/dev.sh start_deps_stack` exports `RUNTIME_GID=$(id -g)` so the
+# in-container `runtime` group matches the host operator's primary gid;
+# combined with `chmod 0775` on the host bind dir, the host process can
+# both read the socket and create files under the dir regardless of which
+# uid the supervisor runs as inside the container.
+x-runtime-args: &runtime_args
+  DOCKER_GID: "${DOCKER_GID:-999}"
+  RUNTIME_UID: "${RUNTIME_UID:-1100}"
+  RUNTIME_GID: "${RUNTIME_GID:-1100}"
+
+services:
+  lit-ledger-dep-state-init-dev:
+    image: alpine:3.21
+    container_name: lit-ledger-dep-state-init-dev
+    command: ["/bin/sh", "/host-repo/scripts/dep-state-init.sh"]
+    volumes:
+      - ${LIT_LEDGER_REPO_ROOT}:/host-repo
+    environment:
+      LIT_LEDGER_REPO_ROOT: /host-repo
+      SUPERVISOR_OLLAMA_STORAGE_MODE: bind
+    networks:
+      - lit-ledger-deps-dev
+    restart: "no"
+
+  lit-ledger-supervisor-dev:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.supervisor
+      args:
+        <<: *runtime_args
+    container_name: lit-ledger-supervisor-dev
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Host-bind the socket dir so the natively-running Go server outside
+      # any container can dial it. ${LIT_LEDGER_REPO_ROOT} is exported by
+      # scripts/dev.sh / scripts/dev-deps-up.sh after resolving the repo
+      # root; never use ${PWD} here because the operator may invoke from
+      # any subdirectory.
+      - ${LIT_LEDGER_REPO_ROOT}/.dev/run:/run/lit-ledger
+      # IMPORTANT: do NOT bind-mount ${LIT_LEDGER_REPO_ROOT}/data/calibre-config
+      # or .../.dev/state/ollama into the supervisor container. The supervisor
+      # never reads those bytes; it only forwards their HOST path to the
+      # host docker daemon as the bind source for the dep containers it
+      # creates. Mounting them here historically tricked operators into
+      # passing the in-container path back into SUPERVISOR_*_HOST_PATH
+      # (previously misconfigured as SUPERVISOR_*_PATH — see CHANGELOG),
+      # which the host docker daemon could not resolve. See the
+      # SUPERVISOR_*_HOST_PATH env settings below.
+    environment:
+      SUPERVISOR_SOCKET_PATH: /run/lit-ledger/supervisor.sock
+      SUPERVISOR_SOCKET_DIR_CHMOD_POLICY: relaxed
+      SUPERVISOR_NETWORK_NAME: lit-ledger-deps-dev
+      # Native dev runs the Go process on the host, outside Docker DNS.
+      # Publish managed dep ports on loopback and return localhost
+      # endpoints from supervisor RPC. Production compose omits this and
+      # keeps Docker-network endpoints.
+      SUPERVISOR_ENDPOINT_MODE: ${SUPERVISOR_ENDPOINT_MODE:-host}
+      SUPERVISOR_HOST_BIND_IP: ${SUPERVISOR_HOST_BIND_IP:-127.0.0.1}
+      SUPERVISOR_ENDPOINT_HOST: ${SUPERVISOR_ENDPOINT_HOST:-127.0.0.1}
+      SUPERVISOR_CALIBRE_HOST_PORT: ${SUPERVISOR_CALIBRE_HOST_PORT:-8181}
+      SUPERVISOR_OLLAMA_HOST_PORT: ${SUPERVISOR_OLLAMA_HOST_PORT:-11434}
+      SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:9.7.0}
+      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.22.1}
+      # Host filesystem paths the supervisor will forward to the host
+      # docker daemon as bind sources for the calibre and ollama dep
+      # containers. These MUST resolve on the host filesystem (the
+      # supervisor never reads them itself). scripts/dev.sh exports
+      # LIT_LEDGER_REPO_ROOT to the resolved repo root before invoking
+      # compose; the validateHostBindPath check in the supervisor refuses
+      # any value under /var/lib/lit-ledger/ at startup.
+      SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: ${LIT_LEDGER_REPO_ROOT}/data/calibre-config
+      SUPERVISOR_OLLAMA_STORAGE_MODE: bind
+      SUPERVISOR_OLLAMA_DATA_HOST_PATH: ${LIT_LEDGER_REPO_ROOT}/.dev/state/ollama
+    depends_on:
+      lit-ledger-dep-state-init-dev:
+        condition: service_completed_successfully
+    healthcheck:
+      # Gate dependent services (and `docker compose --wait`) on the
+      # supervisor's unix socket actually existing inside the container.
+      # The socket lives under the same /run/lit-ledger bind mount the
+      # host watches; once it shows up here, scripts/dev.sh's host-side
+      # poll for $REPO_ROOT/.dev/run/supervisor.sock will see it within
+      # one filesystem-sync tick.
+      test: ["CMD-SHELL", "test -S /run/lit-ledger/supervisor.sock"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 5s
+    networks:
+      - lit-ledger-deps-dev
+    restart: unless-stopped
+
+networks:
+  lit-ledger-deps-dev:
+    driver: bridge
+    name: lit-ledger-deps-dev

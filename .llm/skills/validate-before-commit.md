@@ -72,7 +72,7 @@ npm run preflight:shell-lint
 Run this before commit/push when touching reliability-sensitive files:
 
 - `scripts/*.sh`
-- `.devcontainer/*.sh`
+- `.devcontainer/*`
 - `scripts/dev.ps1`
 - `scripts/dev.ps1.test.ps1`
 - `web/vite.config.ts`
@@ -142,7 +142,14 @@ git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' 
 git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w
 go vet ./...
 go test ./...
+make check-coverage  # gate on backend coverage ratchet (mirrors frontend floor)
 ```
+
+`golangci-lint run ./...` plus `make check-vuln` (govulncheck) and the
+gosec-via-golangci gate also block lint failures. `make check-nil`
+(nilaway) is an opt-in advisory pass for risky refactors. Full policy,
+exclusion lists, and triage guidance live in
+[static-analysis-gates](./static-analysis-gates.md).
 
 ### Python Code Changed
 
@@ -157,6 +164,19 @@ python -m pytest
 ```bash
 npx prettier --write -- <files>
 ```
+
+### Frontend (TypeScript/React) Changed
+
+```bash
+cd web && npm run lint
+cd web && npm run test
+cd web && npx tsc --noEmit -p tsconfig.app.json
+```
+
+`npm run lint` chains `guard:eslint-major` + `guard:peer-deps` then
+`eslint . --max-warnings=0`. The security plugin scope, type-aware rule
+set, parser-project list, and the perf budget rationale live in
+[static-analysis-gates](./static-analysis-gates.md).
 
 ### Shell Scripts Changed
 
@@ -220,4 +240,7 @@ files are staged, so dependency checks are not duplicated in the same hook run.
 ## Related Skills
 
 - [formatting](./formatting.md)
+- [static-analysis-gates](./static-analysis-gates.md) — Go and frontend
+  static-analysis lint gates (`errcheck`, `gosec`, `govulncheck`,
+  `nilaway`, ESLint security + type-aware rules).
 - [manage-skills](./manage-skills.md)

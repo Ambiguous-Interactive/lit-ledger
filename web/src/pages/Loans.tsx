@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import DataErrorState from "@/components/DataErrorState";
 import EmptyState from "@/components/EmptyState";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 import {
   Table,
   TableHeader,
@@ -38,6 +39,11 @@ function LoansTableSkeleton() {
 
 function Loans() {
   const queryClient = useQueryClient();
+  // Realtime invalidation: `loans` events fire on check-out / return /
+  // edit; `books` events matter because each row links to a book and the
+  // page surfaces book identity through the loan record. Either topic's
+  // event causes the active-loans list to refetch — no polling.
+  useRealtimeInvalidate(["loans", "books"]);
   const [returningLoanId, setReturningLoanId] = useState<number | null>(null);
 
   const loansQuery = useQuery({
@@ -51,7 +57,7 @@ function Loans() {
       setReturningLoanId(loanId);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["loans"] });
+      void queryClient.invalidateQueries({ queryKey: ["loans"] });
     },
     onSettled: () => {
       setReturningLoanId(null);

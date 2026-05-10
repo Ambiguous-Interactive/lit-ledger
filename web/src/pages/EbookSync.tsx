@@ -46,6 +46,7 @@ import {
 } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import type { EbookSyncConfig, CreateSyncConfigRequest } from "@/lib/types";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 function generateSecret(): string {
   const array = new Uint8Array(32);
@@ -94,7 +95,7 @@ function CreateConfigSection() {
   const mutation = useMutation({
     mutationFn: (data: CreateSyncConfigRequest) => createSyncConfig(data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
+      void queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
       setShowForm(false);
       setName("");
       setMethod("folder_watch");
@@ -221,29 +222,34 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
   const deleteMut = useMutation({
     mutationFn: () => deleteSyncConfig(config.id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
+      void queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
     },
   });
 
   const startMut = useMutation({
     mutationFn: () => startSyncWatcher(config.id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
+      void queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
     },
   });
 
   const stopMut = useMutation({
     mutationFn: () => stopSyncWatcher(config.id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
+      void queryClient.invalidateQueries({ queryKey: ["syncConfigs"] });
     },
   });
 
   const copyToClipboard = useCallback((text: string, label: string) => {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(label);
-      setTimeout(() => setCopied(null), 2000);
-    });
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(label);
+        setTimeout(() => setCopied(null), 2000);
+      })
+      .catch(() => {
+        setCopied(null);
+      });
   }, []);
 
   const webhookUrl = `${window.location.origin}/api/webhooks/ebook-ready`;
@@ -380,10 +386,15 @@ function FeedSection() {
   const feedUrl = `${window.location.origin}/api/feeds/recent.xml`;
 
   const copyToClipboard = useCallback(() => {
-    navigator.clipboard.writeText(feedUrl).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+    navigator.clipboard
+      .writeText(feedUrl)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {
+        setCopied(false);
+      });
   }, [feedUrl]);
 
   return (
@@ -429,7 +440,7 @@ function SyncEventsSection() {
   });
 
   const events = data?.data ?? [];
-  const total = data?.meta?.total ?? 0;
+  const total = data?.meta.total ?? 0;
   const totalPages = Math.ceil(total / EVENTS_PER_PAGE);
 
   return (
@@ -531,6 +542,12 @@ function SyncEventsSection() {
 // ---- Main Page ----
 
 function EbookSync() {
+  // Realtime invalidation: sync watcher state transitions land on the
+  // `ebook_sync` topic; in-flight ingestion progress (per-file rows)
+  // arrives as `jobs` events. Both feed the configurations list, the
+  // running indicator, and the events history.
+  useRealtimeInvalidate(["jobs", "ebook_sync"]);
+
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["syncConfigs"],
     queryFn: getSyncConfigs,

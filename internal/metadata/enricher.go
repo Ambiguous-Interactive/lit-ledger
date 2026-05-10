@@ -3,9 +3,10 @@ package metadata
 import (
 	"context"
 	"fmt"
-	"log"
+	"io"
+	"log/slog"
 	"runtime/debug"
-	"strconv"
+	"sort"
 	"sync"
 )
 
@@ -22,6 +23,20 @@ type providerResult struct {
 // Enricher orchestrates metadata fetching from multiple providers in parallel.
 type Enricher struct {
 	providers []Provider
+	logger    *slog.Logger
+}
+
+// EnricherOption configures optional Enricher behavior.
+type EnricherOption func(*Enricher)
+
+// WithLogger wires a [*slog.Logger] into the Enricher. Nil leaves the
+// default no-op logger in place.
+func WithLogger(logger *slog.Logger) EnricherOption {
+	return func(e *Enricher) {
+		if logger != nil {
+			e.logger = logger
+		}
+	}
 }
 
 // NewEnricher returns an Enricher that queries the given providers in the order
@@ -35,7 +50,20 @@ func NewEnricher(providers ...Provider) *Enricher {
 		}
 		seen[p.Name()] = true
 	}
-	return &Enricher{providers: providers}
+	return &Enricher{
+		providers: providers,
+		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+// SetLogger overrides the default no-op logger. Pass nil to leave the
+// existing logger in place. Exported so callers that constructed an
+// Enricher via the variadic [NewEnricher] can still install a
+// structured logger after construction.
+func (e *Enricher) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		e.logger = logger
+	}
 }
 
 // Enrich queries all providers in parallel using isbn, title, and author.
@@ -57,7 +85,11 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 			defer func() {
 				if r := recover(); r != nil {
 					stack := debug.Stack()
-					log.Print("metadata enricher: recovered panic from provider ", strconv.Quote(providerName), ": ", r, "\n", string(stack))
+					e.logger.Error("metadata enricher: recovered panic from provider",
+						slog.String("provider", providerName),
+						slog.Any("panic", r),
+						slog.String("stack", string(stack)),
+					)
 					results <- providerResult{
 						source: providerName,
 						err:    fmt.Errorf("provider panic: %v", r),
@@ -76,12 +108,6 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 	}()
 
 	var sourceResults []SourceResult
-	orderedMetadata := make([]*BookMetadata, len(e.providers))
-	providerIndex := make(map[string]int, len(e.providers))
-	for i, p := range e.providers {
-		providerIndex[p.Name()] = i
-	}
-
 	for r := range results {
 		sr := SourceResult{
 			Source:  r.source,
@@ -94,18 +120,30 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 			sr.Candidates = r.candidates
 			top := r.candidates[0].Metadata
 			sr.Metadata = &top
-			if idx, ok := providerIndex[r.source]; ok {
-				orderedMetadata[idx] = &top
-			}
 		}
 		sourceResults = append(sourceResults, sr)
 	}
 
-	merged := merge(orderedMetadata)
+	// Sort source results by provider registration order so the response
+	// shape is stable across runs and tests can index into it
+	// deterministically. The merge below is order-independent (it ranks
+	// by Confidence), so this only affects the on-the-wire ordering.
+	providerIndex := make(map[string]int, len(e.providers))
+	for i, p := range e.providers {
+		providerIndex[p.Name()] = i
+	}
+	sort.SliceStable(sourceResults, func(i, j int) bool {
+		return providerIndex[sourceResults[i].Source] < providerIndex[sourceResults[j].Source]
+	})
+
+	merged, topConf, contribSources, contribByField := mergeBestCandidate(sourceResults)
 
 	return &EnrichmentResult{
-		Merged:  merged,
-		Sources: sourceResults,
+		Merged:              merged,
+		Sources:             sourceResults,
+		TopConfidence:       topConf,
+		ContributingSources: contribSources,
+		ContributingByField: contribByField,
 	}, nil
 }
 
@@ -131,67 +169,4 @@ func runProvider(ctx context.Context, p Provider, name, isbn, title, author stri
 		rawData:    raw,
 		err:        err,
 	}
-}
-
-// merge combines metadata from multiple providers. Earlier entries in the slice
-// have higher priority. For scalar fields, the first non-empty value wins.
-// For slice fields, the longest slice wins.
-func merge(metadatas []*BookMetadata) BookMetadata {
-	var result BookMetadata
-
-	for _, md := range metadatas {
-		if md == nil {
-			continue
-		}
-		if result.Title == "" {
-			result.Title = md.Title
-		}
-		if result.Subtitle == "" {
-			result.Subtitle = md.Subtitle
-		}
-		if result.Description == "" {
-			result.Description = md.Description
-		}
-		if result.PublicationDate == "" {
-			result.PublicationDate = md.PublicationDate
-		}
-		if result.Language == "" {
-			result.Language = md.Language
-		}
-		if result.PageCount == 0 {
-			result.PageCount = md.PageCount
-		}
-		if result.CoverURL == "" {
-			result.CoverURL = md.CoverURL
-		}
-		if result.ISBN10 == "" {
-			result.ISBN10 = md.ISBN10
-		}
-		if result.ISBN13 == "" {
-			result.ISBN13 = md.ISBN13
-		}
-		if result.LCCN == "" {
-			result.LCCN = md.LCCN
-		}
-		if result.OCLC == "" {
-			result.OCLC = md.OCLC
-		}
-		if result.OpenLibraryID == "" {
-			result.OpenLibraryID = md.OpenLibraryID
-		}
-		if result.GoogleID == "" {
-			result.GoogleID = md.GoogleID
-		}
-		if len(md.Authors) > len(result.Authors) {
-			result.Authors = md.Authors
-		}
-		if len(md.Publishers) > len(result.Publishers) {
-			result.Publishers = md.Publishers
-		}
-		if len(md.Categories) > len(result.Categories) {
-			result.Categories = md.Categories
-		}
-	}
-
-	return result
 }

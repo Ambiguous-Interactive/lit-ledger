@@ -15,34 +15,49 @@ contract_assert_file_exists "$DEPENDABOT_CONFIG" "dependabot config must exist"
 contract_assert_file_exists "$WEB_PACKAGE_JSON" "web/package.json must exist"
 contract_assert_file_exists "$ROOT_PACKAGE_JSON" "root package.json must exist"
 
-# Pre-release ignore globs: every ecosystem `ignore:` block must reject
-# canary / alpha / beta / rc / next / dev / pre / experimental version
-# strings so Dependabot cannot propose a pre-release that later rebases
-# to a stable version mid-PR (the title/body/package.json drift flagged
-# on a prior Dependabot PR where the PR metadata referenced
-# `7.1.0-canary-52684925-20251110` but the committed change was to
-# `7.1.1` stable).
-while IFS='|' read -r literal description; do
-    assert_fixed_string_in_file "$literal" "$description" "$DEPENDABOT_CONFIG"
-done <<'EOF'
-"*-canary*"|dependabot config must ignore canary pre-release versions
-"*-alpha*"|dependabot config must ignore alpha pre-release versions
-"*-beta*"|dependabot config must ignore beta pre-release versions
-"*-rc*"|dependabot config must ignore rc pre-release versions
-"*-next*"|dependabot config must ignore next pre-release versions
-"*-dev*"|dependabot config must ignore dev pre-release versions
-"*-pre*"|dependabot config must ignore pre pre-release versions
-"*-experimental*"|dependabot config must ignore experimental pre-release versions
-EOF
+# Dependabot schema guard: wildcard requirements inside `ignore.versions`
+# are invalid for multiple ecosystems and can disable Dependabot entirely.
+# Parse the versions lists directly so quote style cannot bypass this check.
+if [[ -f "$DEPENDABOT_CONFIG" ]]; then
+    invalid_version_wildcards="$(awk '
+        BEGIN { in_versions = 0 }
+        /^[[:space:]]*versions:[[:space:]]*$/ {
+            in_versions = 1
+            next
+        }
+        in_versions && /^[[:space:]]*-[[:space:]]*/ {
+            entry = $0
+            sub(/^[[:space:]]*-[[:space:]]*/, "", entry)
+            sub(/[[:space:]]*#.*/, "", entry)
+            gsub(/["\047]/, "", entry)
+            if (index(entry, "*") > 0) {
+                print entry
+            }
+            next
+        }
+        in_versions {
+            in_versions = 0
+        }
+    ' "$DEPENDABOT_CONFIG")"
+    if [[ -n "$invalid_version_wildcards" ]]; then
+        first_invalid="$(printf '%s\n' "$invalid_version_wildcards" | head -n 1)"
+        contract_record_failure \
+            "dependabot config must not use wildcard version requirements inside ignore.versions (schema-invalid across ecosystems)" \
+            "$DEPENDABOT_CONFIG" \
+            "invalid-version-requirement" \
+            "first_invalid=${first_invalid}"
+    fi
+fi
 
-# Count ecosystems and ignore blocks and confirm policy coverage is
-# repo-wide (one ignore block per ecosystem, all six ecosystems present).
+# Count ecosystems and confirm policy coverage is repo-wide (all seven
+# ecosystems present: gomod, root npm, web npm, github-actions, docker
+# devcontainer, docker-compose /docker (all compose files), devcontainers).
 #
 # `_count_pattern_hits` wraps `grep -c` with explicit exit-code handling:
 # grep returns 0 for ≥1 match (counted), 1 for zero matches (counted as 0),
 # and 2+ for errors (invalid regex, I/O). The previous `grep -c ... || true`
 # idiom silently conflated exit 2 with "no match", which let an invalid
-# pattern pass the count check on this file as `found=0 expected=6`. We
+# pattern pass the count check on this file as `found=0 expected=7`. We
 # capture stderr and, on error, record a structured `grep-error` failure
 # so an investigator sees the real cause rather than a misleading count.
 _count_pattern_hits() {
@@ -84,8 +99,7 @@ _count_pattern_hits() {
 }
 
 if [[ -f "$DEPENDABOT_CONFIG" ]]; then
-    ecosystem_count="$(_count_pattern_hits '^[[:space:]]*-[[:space:]]*package-ecosystem:' "$DEPENDABOT_CONFIG" "count of package-ecosystem entries in dependabot config must use a valid regex")"
-    ignore_count="$(_count_pattern_hits '^[[:space:]]*ignore:[[:space:]]*$' "$DEPENDABOT_CONFIG" "count of ignore blocks in dependabot config must use a valid regex")"
+    ecosystem_count="$(_count_pattern_hits '^[[:space:]]*-[[:space:]]*package-ecosystem:' "$DEPENDABOT_CONFIG" "count of package-ecosystem entries in dependabot config must use a valid regex")" || ecosystem_count="ERROR"
     # Integer guard: `_count_pattern_hits` prints either a non-negative
     # integer (happy path) or the literal `ERROR` sentinel (grep error
     # already recorded). Anything else — whitespace leaked from a
@@ -102,38 +116,51 @@ if [[ -f "$DEPENDABOT_CONFIG" ]]; then
                 "$DEPENDABOT_CONFIG" \
                 "integer-guard" \
                 "ecosystem_count=${ecosystem_count}"
-        elif [[ "$ecosystem_count" -ne 6 ]]; then
+        elif [[ "$ecosystem_count" -ne 7 ]]; then
             contract_record_failure \
-                "dependabot config must declare exactly 6 package-ecosystem entries (gomod, root npm, web npm, github-actions, docker, devcontainers)" \
+                "dependabot config must declare exactly 7 package-ecosystem entries (gomod, root npm, web npm, github-actions, docker devcontainer, docker-compose /docker (all compose files), devcontainers)" \
                 "$DEPENDABOT_CONFIG" \
                 "count" \
-                "found=${ecosystem_count} expected=6"
+                "found=${ecosystem_count} expected=7"
         fi
     fi
-    if [[ "$ignore_count" != "ERROR" ]]; then
-        if [[ ! "$ignore_count" =~ ^[0-9]+$ ]]; then
-            contract_record_failure \
-                "_count_pattern_hits returned non-integer for ignore block count — refactor guard" \
-                "$DEPENDABOT_CONFIG" \
-                "integer-guard" \
-                "ignore_count=${ignore_count}"
-        elif [[ "$ignore_count" -lt 6 ]]; then
-            contract_record_failure \
-                "dependabot config must carry at least one ignore block per ecosystem (6 total)" \
-                "$DEPENDABOT_CONFIG" \
-                "count" \
-                "found=${ignore_count} expected>=6"
-        fi
+fi
+
+# Compose image-tag updates must be handled via the dedicated
+# docker-compose ecosystem on /docker (not folded into the generic docker
+# updater block). Keep this explicit so Dependabot coverage matches the
+# current GitHub ecosystem model.
+while IFS='|' read -r literal description; do
+    assert_fixed_string_in_file "$literal" "$description" "$DEPENDABOT_CONFIG"
+done <<'EOF'
+package-ecosystem: "docker-compose"|dependabot config must define a docker-compose ecosystem updater
+directory: "/docker"|dependabot config must target /docker for compose image tag updates
+EOF
+
+# Ensure docker-compose and /docker belong to the same update block,
+# not two unrelated entries that would otherwise satisfy global
+# fixed-string checks independently.
+if [[ -f "$DEPENDABOT_CONFIG" ]]; then
+    if ! awk '
+        /^[[:space:]]*-[[:space:]]*package-ecosystem:[[:space:]]*"docker-compose"[[:space:]]*$/ { in_docker_compose=1; next }
+        in_docker_compose && /^[[:space:]]*-[[:space:]]*package-ecosystem:/ { in_docker_compose=0 }
+        in_docker_compose && /^[[:space:]]*directory:[[:space:]]*"\/docker"[[:space:]]*$/ { found=1; exit }
+        END { exit(found ? 0 : 1) }
+    ' "$DEPENDABOT_CONFIG"; then
+        contract_record_failure \
+            "dependabot config must define package-ecosystem=\"docker-compose\" and directory=\"/docker\" in the same updates entry" \
+            "$DEPENDABOT_CONFIG" \
+            "block-scope" \
+            "docker-compose updater missing directory=/docker within its own block"
     fi
 fi
 
 # Counterpart invariant: the declared web/package.json (and root
 # package.json) deps must not themselves carry any pre-release version
 # token in `dependencies`, `devDependencies`, `peerDependencies`,
-# `optionalDependencies`, npm `overrides`, or yarn `resolutions`. If a
-# human wants to pin a pre-release they can still do it in a different
-# manifest layer, but the canonical package.json files must not drift
-# into a shape that Dependabot itself would now refuse to propose.
+# `optionalDependencies`, npm `overrides`, or yarn `resolutions`.
+# This keeps the canonical manifests on stable versions and prevents
+# churn where prerelease pins drift unexpectedly during update cycles.
 #
 # Scan uses jq (already a repo-wide dependency used by workflows and
 # other contract scripts). jq inherently understands JSON structure so
@@ -190,7 +217,7 @@ assert_no_prerelease_in_deps() {
         for marker in $markers; do
             if [[ "$version_lc" == *"$marker"* ]]; then
                 contract_record_failure \
-                    "package.json must not declare pre-release version tokens in dependencies/devDependencies/peerDependencies/optionalDependencies/overrides/resolutions (Dependabot ignore-rules would now reject this shape)" \
+                    "package.json must not declare pre-release version tokens in dependencies/devDependencies/peerDependencies/optionalDependencies/overrides/resolutions" \
                     "$file" \
                     "pre-release-token" \
                     "$pair"

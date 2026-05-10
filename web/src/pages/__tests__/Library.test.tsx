@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { http, HttpResponse } from "msw";
 import { useEffect, type ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 
 import {
   renderWithProviders,
@@ -15,6 +15,7 @@ import {
 import { server } from "@/test/msw-server";
 import Library from "@/pages/Library";
 import { AppBody } from "@/App";
+import realtimeManager from "@/lib/realtime";
 
 // Probes the current router location onto `document.body` so tests can
 // assert on URL changes without wiring a context. Defined at top level
@@ -162,9 +163,7 @@ describe("Library", () => {
     expect(booksURLs).toHaveLength(0);
     // FilterPanel's defining affordance is the "Clear Filters" button /
     // filter chips; neither should appear in search mode.
-    expect(
-      screen.queryByRole("button", { name: /clear filters/i }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: /clear filters/i })).toBeNull();
     // The grid/list view-toggle buttons are hidden in search mode.
     expect(screen.queryByRole("button", { name: /grid view/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /list view/i })).toBeNull();
@@ -210,10 +209,14 @@ describe("Library", () => {
     });
     expect(searchURLs).toHaveLength(0);
     // Library heading (not Search heading).
-    expect(screen.getByRole("heading", { name: "Library" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Library" }),
+    ).toBeInTheDocument();
     // Grid/list toggle visible — we're in filter mode.
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /grid view/i })).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: /grid view/i }),
+      ).toBeInTheDocument();
     });
   });
 
@@ -450,5 +453,218 @@ describe("Library redirect contract", () => {
         "/library?q=foo",
       );
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 1B: realtime invalidation contract for the Library page.
+//
+// The Library page subscribes to the `books` topic via
+// `useRealtimeInvalidate(["books"])`. Whenever a `books` event arrives, the
+// React Query cache for `["books", ...]` keys must be invalidated so the
+// page refetches without polling. We drive the singleton manager with a
+// fully controllable mock EventSource (mirroring the lib-level test mock)
+// and assert that a published event triggers a fresh GET /api/books.
+// ---------------------------------------------------------------------------
+
+interface MockEventSource {
+  url: string;
+  onopen: ((this: EventSource, ev: Event) => unknown) | null;
+  onmessage: ((this: EventSource, ev: MessageEvent) => unknown) | null;
+  onerror: ((this: EventSource, ev: Event) => unknown) | null;
+  listeners: Map<string, Set<(ev: Event) => void>>;
+  closed: boolean;
+  readyState: number;
+  close: () => void;
+  addEventListener: (type: string, handler: (ev: Event) => void) => void;
+  removeEventListener: (type: string, handler: (ev: Event) => void) => void;
+  dispatchEvent: () => boolean;
+  fireOpen: () => void;
+  fireMessage: (type: string, data: unknown) => void;
+}
+
+const realtimeMockEventSources: MockEventSource[] = [];
+
+function makeRealtimeMockEventSource(url: string | URL): MockEventSource {
+  const listeners = new Map<string, Set<(ev: Event) => void>>();
+  const es: MockEventSource = {
+    url: url.toString(),
+    onopen: null,
+    onmessage: null,
+    onerror: null,
+    listeners,
+    closed: false,
+    readyState: 0,
+    close() {
+      this.closed = true;
+      this.readyState = 2;
+    },
+    addEventListener(type, handler) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(handler);
+    },
+    removeEventListener(type, handler) {
+      listeners.get(type)?.delete(handler);
+    },
+    dispatchEvent() {
+      return true;
+    },
+    fireOpen() {
+      this.readyState = 1;
+      this.onopen?.call(this as unknown as EventSource, new Event("open"));
+    },
+    fireMessage(type, data) {
+      const payload = typeof data === "string" ? data : JSON.stringify(data);
+      const ev = new MessageEvent(type, { data: payload });
+      if (type === "message") {
+        this.onmessage?.call(this as unknown as EventSource, ev);
+        return;
+      }
+      const set = listeners.get(type);
+      if (!set) return;
+      for (const handler of set) {
+        handler(ev);
+      }
+    },
+  };
+  return es;
+}
+
+class RealtimeMockEventSourceCtor {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  constructor(url: string | URL, init?: EventSourceInit) {
+    void init; // accepted but ignored at this layer.
+    const es = makeRealtimeMockEventSource(url);
+    realtimeMockEventSources.push(es);
+    return es as unknown as RealtimeMockEventSourceCtor;
+  }
+}
+
+function lastRealtimeEs(): MockEventSource {
+  const es = realtimeMockEventSources[realtimeMockEventSources.length - 1];
+  if (!es) throw new Error("no realtime mock EventSource was constructed");
+  return es;
+}
+
+describe("Library realtime invalidation", () => {
+  beforeEach(() => {
+    realtimeMockEventSources.length = 0;
+    vi.stubGlobal("EventSource", RealtimeMockEventSourceCtor);
+    realtimeManager.__resetForTests();
+  });
+
+  afterEach(() => {
+    realtimeManager.__resetForTests();
+    vi.unstubAllGlobals();
+    server.resetHandlers();
+  });
+
+  it("subscribes to the `books` topic and refetches on a published event", async () => {
+    let booksCalls = 0;
+    server.use(
+      http.get("/api/books", () => {
+        booksCalls += 1;
+        return HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 12, offset: 0 },
+        });
+      }),
+    );
+
+    renderWithProviders(<Library />, {
+      initialEntries: ["/library"],
+      routePath: "/library",
+    });
+
+    // The mount-time effect in `useRealtimeInvalidate` opens the EventSource
+    // with the `books` topic filter; await the construction.
+    await waitFor(() => {
+      expect(realtimeMockEventSources.length).toBeGreaterThan(0);
+    });
+    const es = lastRealtimeEs();
+    expect(new URL(es.url).pathname).toBe("/api/events");
+    // Library subscribes to BOTH `books` and `jobs` so the bulk-enrich
+    // workflow's two invalidation surfaces (per-row rewrites + active-job
+    // status transitions) arrive over the bus. Sort the query-string
+    // value so the test does not pin a topic-ordering invariant the
+    // realtime manager does not promise.
+    const topics =
+      new URL(es.url).searchParams.get("topics")?.split(",").sort() ?? [];
+    expect(topics).toEqual(["books", "jobs"]);
+
+    // Initial fetch resolves first.
+    await waitFor(() => {
+      expect(booksCalls).toBeGreaterThanOrEqual(1);
+    });
+    const before = booksCalls;
+
+    // Publish a `books` event with an explicit invalidate target. The hook
+    // turns this into `queryClient.invalidateQueries({ queryKey: ["books"] })`
+    // which matches the page's `["books", { ... }]` keys via prefix.
+    act(() => {
+      es.fireOpen();
+      es.fireMessage("books", {
+        v: 1,
+        topic: "books",
+        action: "updated",
+        invalidate: [["books"]],
+        ts: "2026-04-29T00:00:00Z",
+        seq: 1,
+      });
+    });
+
+    // Invalidation triggers a refetch of every matching books query.
+    await waitFor(() => {
+      expect(booksCalls).toBeGreaterThan(before);
+    });
+  });
+
+  it("ignores events on unrelated topics (no extra books fetches)", async () => {
+    let booksCalls = 0;
+    server.use(
+      http.get("/api/books", () => {
+        booksCalls += 1;
+        return HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 12, offset: 0 },
+        });
+      }),
+    );
+
+    renderWithProviders(<Library />, {
+      initialEntries: ["/library"],
+      routePath: "/library",
+    });
+    await waitFor(() => {
+      expect(realtimeMockEventSources.length).toBeGreaterThan(0);
+    });
+    await waitFor(() => {
+      expect(booksCalls).toBeGreaterThanOrEqual(1);
+    });
+    const before = booksCalls;
+    const es = lastRealtimeEs();
+
+    // A `loans` event is published. The Library subscriber's filter excludes
+    // it, so no `books` key is invalidated and the call counter stays put.
+    act(() => {
+      es.fireOpen();
+      es.fireMessage("loans", {
+        v: 1,
+        topic: "loans",
+        action: "updated",
+        ts: "2026-04-29T00:00:00Z",
+        seq: 2,
+      });
+    });
+
+    // Give react-query a tick to potentially schedule a refetch (it shouldn't).
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(booksCalls).toBe(before);
   });
 });

@@ -89,6 +89,7 @@ func (h *Hasher) HashFile(ctx context.Context, path string) (string, error) {
 	if h == nil {
 		return "", fmt.Errorf("calibre: hash file %q: nil *Hasher receiver", path)
 	}
+	//#nosec G304 -- callers (calibre_sync_service.hashFormatsForBook) construct the absolute path as filepath.Join(libraryPath, rel, name+"."+ext) where libraryPath is operator-controlled, `rel` is the Calibre books.path validated by calibre.SafeRelativeLibraryPath, and `name` is the Calibre format.name validated as a single segment by calibre.SafeFilenameSegment (CRITICAL-2 in PR-C2 review). Both validators reject parent-traversal, NUL bytes, absolute shapes, and (for the segment validator) reserved Win32 device basenames.
 	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("calibre: hash file %q: %w", path, err)

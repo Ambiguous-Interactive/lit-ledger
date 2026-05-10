@@ -9,7 +9,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/observability"
 )
 
 // SNSConfig holds configuration for the AWS SNS push notification service.
@@ -38,6 +39,7 @@ type SNSService struct {
 	platformARNAndroid string
 	platformARNiOS     string
 	deviceRepo         *db.DeviceRegistrationRepository
+	logger             *slog.Logger
 }
 
 // NewSNSService creates a new SNSService. Returns nil if SNS is not enabled.
@@ -47,12 +49,27 @@ func NewSNSService(cfg SNSConfig, deviceRepo *db.DeviceRegistrationRepository) *
 	}
 
 	return &SNSService{
-		httpClient:         &http.Client{Timeout: 30 * time.Second},
+		// All outbound HTTP to AWS SNS regional endpoints flows through
+		// observability.NewProviderClientWithTimeout so the resulting
+		// OTel span carries provider="aws_sns" and the dashboard's
+		// per-provider drill-down picks up SNS pushes alongside other
+		// external integrations. The 30s timeout matches the prior
+		// `&http.Client{Timeout: 30s}` semantics verbatim.
+		httpClient:         observability.NewProviderClientWithTimeout("aws_sns", nil, 30*time.Second),
 		region:             cfg.Region,
 		topicARN:           cfg.TopicARN,
 		platformARNAndroid: cfg.PlatformARNAndroid,
 		platformARNiOS:     cfg.PlatformARNiOS,
 		deviceRepo:         deviceRepo,
+		logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+}
+
+// SetLogger overrides the default no-op logger. Pass nil to leave the
+// existing logger in place.
+func (s *SNSService) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		s.logger = logger
 	}
 }
 
@@ -174,7 +191,10 @@ func (s *SNSService) DeleteDevice(ctx context.Context, id int64) error {
 			"EndpointArn": {reg.SNSEndpointARN},
 		}
 		if _, err := s.callSNS(ctx, params); err != nil {
-			log.Printf("warning: failed to delete SNS endpoint %q: %v", reg.SNSEndpointARN, err)
+			s.logger.Warn("sns: failed to delete endpoint",
+				slog.String("endpoint_arn", reg.SNSEndpointARN),
+				slog.Any("err", err),
+			)
 		}
 	}
 

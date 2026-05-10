@@ -134,13 +134,30 @@ func init() {
 // testable — deleting any one inner pattern fails CI on the
 // per-keyword positive tests in querynorm_test.go.
 func StripDecoration(title string) (cleaned string, removed []string) {
+	current := title
+	for {
+		stripped, took := stripOneDecoration(current)
+		if took == "" {
+			break
+		}
+		removed = append(removed, took)
+		current = stripped
+	}
+	return current, removed
+}
+
+// stripOneDecoration removes at most one trailing decoration and returns
+// the cleaned head plus the literal decoration that was stripped (or "").
+// Looping in StripDecoration is what gives that function its idempotence
+// invariant: "Foo (Book 1) (2nd ed)" strips both pairs in one call so a
+// second call has nothing left to strip.
+func stripOneDecoration(title string) (cleaned string, decoration string) {
 	trimmed := strings.TrimRight(title, " \t")
 	for _, outer := range trailingDecorationPatterns {
 		match := outer.FindStringSubmatchIndex(trimmed)
 		if match == nil {
 			continue
 		}
-		// match[0:2] = full match, match[2:4] = group 1 (inner substring).
 		fullStart, fullEnd := match[0], match[1]
 		innerStart, innerEnd := match[2], match[3]
 		inner := trimmed[innerStart:innerEnd]
@@ -152,12 +169,11 @@ func StripDecoration(title string) (cleaned string, removed []string) {
 		full := trimmed[fullStart:fullEnd]
 		head := strings.TrimRight(trimmed[:fullStart], " \t")
 		if head == "" {
-			// Stripping would leave nothing useful; reject the match.
 			continue
 		}
-		return head, []string{full}
+		return head, full
 	}
-	return title, nil
+	return title, ""
 }
 
 // innerLooksLikeDecoration reports whether the substring inside a

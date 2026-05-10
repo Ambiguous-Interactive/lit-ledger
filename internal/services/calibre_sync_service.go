@@ -2,19 +2,22 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/sources"
 )
 
@@ -124,6 +127,12 @@ type CalibreSyncService struct {
 	bookFormatRepo *db.BookFormatRepository
 	editionsRepo   *db.EditionsRepository
 	hasher         *calibre.Hasher
+	logger         *slog.Logger
+
+	// bus is optional; when non-nil, sync emits TopicJobs frames at start,
+	// on per-book progress ticks, and on completion. Every publish is
+	// `s.bus != nil` guarded so a nil-bus test does not panic.
+	bus *eventbus.Bus
 
 	// readerOpener is an injection seam for tests. The production value is
 	// defaultCalibreReaderOpener; tests override it to inject panics or
@@ -148,6 +157,56 @@ func (s *CalibreSyncService) WithEditions(repo *db.EditionsRepository) *CalibreS
 	return s
 }
 
+// setLogger implements loggerSetter so [WithLogger] can wire a logger.
+func (s *CalibreSyncService) setLogger(logger *slog.Logger) { s.logger = logger }
+
+// setBus implements busSetter so [WithBus] can wire an [eventbus.Bus].
+func (s *CalibreSyncService) setBus(bus *eventbus.Bus) { s.bus = bus }
+
+// calibreSyncSubResource is the [eventbus.Resource.Type] value used by the
+// calibre sync service so the activity aggregator can disambiguate progress
+// streams from other long-running jobs that share TopicJobs.
+const calibreSyncSubResource = "calibre_sync"
+
+// calibreSyncInvalidate names the canonical TanStack Query keys consumers
+// should re-fetch on a calibre sync state transition.
+func calibreSyncInvalidate(libraryID, syncLogID int64) [][]string {
+	return [][]string{
+		{"jobs", "active"},
+		{"calibre", "libraries"},
+		{"calibre", "libraries", strconv.FormatInt(libraryID, 10), "sync"},
+		{"calibre", "sync", strconv.FormatInt(syncLogID, 10)},
+	}
+}
+
+// publishSyncEvent emits a TopicJobs frame with the calibre_sync sub-
+// resource type. action is one of [eventbus.ActionCreated],
+// [eventbus.ActionProgress], [eventbus.ActionStatus]. payload is JSON-
+// marshaled inline; nil is allowed.
+func (s *CalibreSyncService) publishSyncEvent(ctx context.Context, action string, libraryID, syncLogID int64, payload any) {
+	if s == nil || s.bus == nil {
+		return
+	}
+	var raw json.RawMessage
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			s.logger.Warn("calibre sync: marshal bus payload",
+				"libraryID", libraryID, "syncLogID", syncLogID, "error", err)
+			return
+		}
+		raw = data
+	}
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicJobs,
+		action,
+		eventbus.WithResource(calibreSyncSubResource, strconv.FormatInt(syncLogID, 10)),
+		eventbus.WithInvalidate(calibreSyncInvalidate(libraryID, syncLogID)...),
+		eventbus.WithPayload(raw),
+	)
+	s.bus.Publish(ctx, evt)
+}
+
 // NewCalibreSyncService returns a CalibreSyncService backed by the given
 // repositories and hasher. The hasher must be non-nil; passing nil triggers
 // an explicit panic at construction time rather than a surprise nil
@@ -165,20 +224,24 @@ func NewCalibreSyncService(
 	tagRepo *db.TagRepository,
 	bookFormatRepo *db.BookFormatRepository,
 	hasher *calibre.Hasher,
+	opts ...Option,
 ) *CalibreSyncService {
 	if hasher == nil {
 		panic("services.NewCalibreSyncService: hasher must not be nil")
 	}
-	return &CalibreSyncService{
+	svc := &CalibreSyncService{
 		calibreRepo:    calibreRepo,
 		bookRepo:       bookRepo,
 		authorRepo:     authorRepo,
 		tagRepo:        tagRepo,
 		bookFormatRepo: bookFormatRepo,
 		hasher:         hasher,
+		logger:         discardLogger(),
 		readerOpener:   defaultCalibreReaderOpener,
 		syncRunning:    make(map[int64]bool),
 	}
+	applyOptions(svc, opts)
+	return svc
 }
 
 // AddLibrary validates the inputs, checks that the library path contains a Calibre
@@ -201,6 +264,7 @@ func (s *CalibreSyncService) AddLibrary(ctx context.Context, name, libraryPath s
 	if err != nil {
 		return nil, fmt.Errorf("creating calibre library: %w", err)
 	}
+	s.publishLibraryEvent(ctx, eventbus.ActionCreated, id)
 
 	return s.calibreRepo.GetLibrary(ctx, id)
 }
@@ -223,12 +287,42 @@ func (s *CalibreSyncService) UpdateLibrary(ctx context.Context, lib *models.Cali
 	if err := validateLibraryPath(lib.LibraryPath); err != nil {
 		return err
 	}
-	return s.calibreRepo.UpdateLibrary(ctx, lib)
+	if err := s.calibreRepo.UpdateLibrary(ctx, lib); err != nil {
+		return err
+	}
+	s.publishLibraryEvent(ctx, eventbus.ActionUpdated, lib.ID)
+	return nil
 }
 
 // DeleteLibrary removes a Calibre library by ID.
 func (s *CalibreSyncService) DeleteLibrary(ctx context.Context, id int64) error {
-	return s.calibreRepo.DeleteLibrary(ctx, id)
+	if err := s.calibreRepo.DeleteLibrary(ctx, id); err != nil {
+		return err
+	}
+	s.publishLibraryEvent(ctx, eventbus.ActionDeleted, id)
+	return nil
+}
+
+// publishLibraryEvent emits a [eventbus.TopicCalibreLibraries] event for
+// a library resource transition. Used by AddLibrary / UpdateLibrary /
+// DeleteLibrary so the front-end Calibre Libraries page invalidates its
+// `["calibre_libraries"]` query without polling.
+func (s *CalibreSyncService) publishLibraryEvent(ctx context.Context, action string, id int64) {
+	if s == nil || s.bus == nil {
+		return
+	}
+	idStr := strconv.FormatInt(id, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicCalibreLibraries,
+		action,
+		eventbus.WithResource("calibre_library", idStr),
+		eventbus.WithInvalidate(
+			[]string{"calibre_libraries"},
+			[]string{"calibre", "libraries"},
+			[]string{"calibre", "libraries", idStr},
+		),
+	)
+	s.bus.Publish(ctx, evt)
 }
 
 // GetSyncHistory returns paginated sync history for a library with total count.
@@ -288,23 +382,37 @@ func (s *CalibreSyncService) SyncAsync(ctx context.Context, libraryID int64) (*m
 		return nil, fmt.Errorf("creating sync log: %w", err)
 	}
 
+	s.publishSyncEvent(ctx, eventbus.ActionCreated, libraryID, syncLog.ID, map[string]any{
+		"libraryId": libraryID,
+		"syncLogId": syncLog.ID,
+		"status":    "running",
+	})
+
+	//#nosec G118 -- fire-and-forget; runSync owns its activity-tagged context built via WithActivity(context.Background(), ...) so the sync survives request return
 	go s.runSync(lib, syncLog)
 
 	return syncLog, nil
 }
 
 // runSync executes the sync in the background and updates the sync log when done.
+//
+// The background ctx is wrapped with [WithActivity] so every log/span
+// emitted by [doSync] (and downstream Calibre client calls) is tagged
+// with the canonical `lit_ledger.activity.{kind,id}` attributes
+// pointing at this sync log row. The Activity drill-down route
+// `/activity/calibre_sync/<syncLogID>` filters its log+span tabs by
+// these attributes.
 func (s *CalibreSyncService) runSync(lib *models.CalibreLibrary, syncLog *models.CalibreSyncLog) {
 	defer s.releaseSync(lib.ID)
 
-	ctx := context.Background()
+	ctx := WithActivity(context.Background(), calibreSyncSubResource, strconv.FormatInt(syncLog.ID, 10))
 	var syncErr error
 
 	defer func() {
 		if r := recover(); r != nil {
 			syncErr = fmt.Errorf("panic: %v", r)
 			stack := debug.Stack()
-			log.Print("calibre sync: recovered panic for library ", lib.ID, " sync log ", syncLog.ID, ": ", r, "\n", string(stack))
+			s.logger.Error("calibre sync: recovered panic", "libraryID", lib.ID, "syncLogID", syncLog.ID, "panic", r, "stack", string(stack))
 		}
 
 		now := models.Now()
@@ -318,15 +426,31 @@ func (s *CalibreSyncService) runSync(lib *models.CalibreLibrary, syncLog *models
 		}
 
 		if updateErr := s.calibreRepo.UpdateSyncLog(ctx, syncLog); updateErr != nil {
-			log.Printf("failed to update sync log %d: %v", syncLog.ID, errors.Join(syncErr, updateErr))
+			s.logger.Error("calibre sync: failed to update sync log", "syncLogID", syncLog.ID, "error", errors.Join(syncErr, updateErr))
 			return
 		}
 
 		if syncErr == nil {
 			if updateErr := s.calibreRepo.UpdateLastSyncAt(ctx, lib.ID, now); updateErr != nil {
-				log.Printf("failed to update library %d last_sync_at: %v", lib.ID, updateErr)
+				s.logger.Error("calibre sync: failed to update last_sync_at", "libraryID", lib.ID, "error", updateErr)
 			}
 		}
+
+		// Publish the terminal status frame so subscribers drop the
+		// active-sync card and surface success/failure UI.
+		errStr := ""
+		if syncErr != nil {
+			errStr = syncErr.Error()
+		}
+		s.publishSyncEvent(ctx, eventbus.ActionStatus, lib.ID, syncLog.ID, map[string]any{
+			"libraryId":    lib.ID,
+			"syncLogId":    syncLog.ID,
+			"status":       syncLog.Status,
+			"booksAdded":   syncLog.BooksAdded,
+			"booksUpdated": syncLog.BooksUpdated,
+			"booksSkipped": syncLog.BooksSkipped,
+			"error":        errStr,
+		})
 	}()
 
 	syncErr = s.doSync(ctx, lib, syncLog)
@@ -353,6 +477,12 @@ func (s *CalibreSyncService) Sync(ctx context.Context, libraryID int64) (syncLog
 		return nil, fmt.Errorf("creating sync log: %w", err)
 	}
 
+	s.publishSyncEvent(ctx, eventbus.ActionCreated, libraryID, syncLog.ID, map[string]any{
+		"libraryId": libraryID,
+		"syncLogId": syncLog.ID,
+		"status":    "running",
+	})
+
 	// Outer panic guard. If anything (including a paniccing repo mock)
 	// escapes doSync's recover, convert to an error and ensure the sync_log
 	// lands with status='failed' before this function returns. The deferred
@@ -361,7 +491,7 @@ func (s *CalibreSyncService) Sync(ctx context.Context, libraryID int64) (syncLog
 	defer func() {
 		if r := recover(); r != nil {
 			retErr = fmt.Errorf("panic in Sync: %v\n%s", r, debug.Stack())
-			log.Printf("calibre sync: recovered outer panic for library %d sync log %d: %v", libraryID, syncLog.ID, r)
+			s.logger.Error("calibre sync: recovered outer panic", "libraryID", libraryID, "syncLogID", syncLog.ID, "panic", r)
 		}
 
 		now := models.Now()
@@ -384,6 +514,20 @@ func (s *CalibreSyncService) Sync(ctx context.Context, libraryID int64) (syncLog
 				retErr = fmt.Errorf("updating library last_sync_at: %w", updateErr)
 			}
 		}
+
+		errStr := ""
+		if retErr != nil {
+			errStr = retErr.Error()
+		}
+		s.publishSyncEvent(ctx, eventbus.ActionStatus, libraryID, syncLog.ID, map[string]any{
+			"libraryId":    libraryID,
+			"syncLogId":    syncLog.ID,
+			"status":       syncLog.Status,
+			"booksAdded":   syncLog.BooksAdded,
+			"booksUpdated": syncLog.BooksUpdated,
+			"booksSkipped": syncLog.BooksSkipped,
+			"error":        errStr,
+		})
 	}()
 
 	retErr = s.doSync(ctx, lib, syncLog)
@@ -436,10 +580,28 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 	// libraries with thousands of books.
 	presenceBatch := make([]*models.CalibreBookPresence, 0, len(calibreBooks))
 
+	// progressTickEvery throttles per-book progress events so a 10k-book
+	// library does not spam every subscriber with a frame per book. Every
+	// 25 books is a reasonable resolution for the activity panel.
+	const progressTickEvery = 25
+	totalBooks := len(calibreBooks)
+
 	var importErrors []string
 	for i := range calibreBooks {
 		cb := &calibreBooks[i]
 		currentCalibreIDs[cb.ID] = struct{}{}
+
+		if s.bus != nil && (i%progressTickEvery == 0 || i == totalBooks-1) {
+			s.publishSyncEvent(ctx, eventbus.ActionProgress, lib.ID, syncLog.ID, map[string]any{
+				"libraryId":    lib.ID,
+				"syncLogId":    syncLog.ID,
+				"processed":    i,
+				"total":        totalBooks,
+				"booksAdded":   syncLog.BooksAdded,
+				"booksSkipped": syncLog.BooksSkipped,
+				"booksUpdated": syncLog.BooksUpdated,
+			})
+		}
 
 		// Hash every format up front. A missing file is logged and skipped
 		// but does not fail the whole book; the presence row still lands
@@ -460,7 +622,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 			importedMapping, importErr := s.importBook(ctx, lib.ID, cb, reader, formatHashes)
 			if importErr != nil {
 				errMsg := fmt.Sprintf("calibre book %d (%s): %v", cb.ID, cb.Title, importErr)
-				log.Printf("sync: skipping import: %q", errMsg)
+				s.logger.Warn("calibre sync: skipping import", "error", errMsg)
 				importErrors = append(importErrors, errMsg)
 				continue
 			}
@@ -560,7 +722,7 @@ func (s *CalibreSyncService) hashFormatsForBook(
 
 	relBookPath, ok := calibre.SafeRelativeLibraryPath(cb.Path)
 	if !ok {
-		log.Printf("sync: rejecting unsafe relative path %q for calibre book %d", cb.Path, cb.ID)
+		s.logger.Warn("calibre sync: rejecting unsafe relative path", "path", cb.Path, "calibreBookID", cb.ID)
 		return nil, nil
 	}
 	bookDir := filepath.Join(libraryPath, relBookPath)
@@ -572,14 +734,27 @@ func (s *CalibreSyncService) hashFormatsForBook(
 		if lowerFmt == "" || f.Name == "" {
 			continue
 		}
+		// CRITICAL-2 (PR-C2): Calibre's data.name column is untrusted —
+		// a poisoned metadata.db can carry "../etc/passwd" or a Windows
+		// reserved device name. Validate it as a single path segment
+		// BEFORE filepath.Join so the on-disk hash + the digital_files
+		// rel-path written downstream cannot escape bookDir / libraryRoot.
+		// Skip with a Warn (the surrounding loop logs and continues for
+		// per-format failures; surfacing an error here would abort the
+		// whole sync over one bad row).
+		if err := calibre.SafeFilenameSegment(f.Name); err != nil {
+			s.logger.Warn("calibre sync: rejecting unsafe format filename segment",
+				"path", cb.Path, "calibreBookID", cb.ID, "format", lowerFmt, "name", f.Name, "error", err)
+			continue
+		}
 		absPath := filepath.Join(bookDir, f.Name+"."+lowerFmt)
 		hash, err := s.hasher.HashFile(ctx, absPath)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			log.Printf("sync: warn: cannot hash %q for calibre book %d format %q: %v",
-				absPath, cb.ID, lowerFmt, err)
+			s.logger.Warn("calibre sync: cannot hash format file",
+				"path", absPath, "calibreBookID", cb.ID, "format", lowerFmt, "error", err)
 			continue
 		}
 		out[lowerFmt] = calibreFormatRecord{Name: f.Name, Hash: hash}
@@ -725,8 +900,8 @@ func (s *CalibreSyncService) importBook(
 		var bfErr error
 		preBookFormats, bfErr = s.buildBookFormatRows(ctx, 0, cb, reader)
 		if bfErr != nil {
-			log.Printf("sync: warn: building book_formats for calibre book %d: %v",
-				cb.ID, bfErr)
+			s.logger.Warn("calibre sync: building book_formats",
+				"calibreBookID", cb.ID, "error", bfErr)
 			preBookFormats = nil
 		}
 	}
@@ -776,7 +951,7 @@ func (s *CalibreSyncService) importBook(
 		// An identifier-lookup failure is not fatal for the import —
 		// we simply forfeit the cross-source dedupe fast-path for this
 		// book. The title+author fallback in WorkKey still fires.
-		log.Printf("sync: warn: reading calibre identifiers for book %d: %v", cb.ID, idErr)
+		s.logger.Warn("calibre sync: reading calibre identifiers", "calibreBookID", cb.ID, "error", idErr)
 		calibreIdentifiers = nil
 	}
 	var isbn13, isbn10, primaryAuthor string
@@ -840,7 +1015,7 @@ func (s *CalibreSyncService) importBook(
 		merged := *existing
 		if MergeBlankFields(&merged, book) {
 			if updErr := s.bookRepo.Update(ctx, &merged); updErr != nil {
-				log.Printf("sync: warn: merging metadata for book %d: %v", bookID, updErr)
+				s.logger.Warn("calibre sync: merging metadata", "bookID", bookID, "error", updErr)
 			}
 		}
 	}
@@ -857,7 +1032,7 @@ func (s *CalibreSyncService) importBook(
 			if created == nil {
 				return nil, fmt.Errorf("creating book: %w", err)
 			}
-			log.Printf("sync: warn: %v", err)
+			s.logger.Warn("calibre sync: warn", "error", err)
 		}
 		bookID = created.ID
 		if !wasCreated {
@@ -869,7 +1044,7 @@ func (s *CalibreSyncService) importBook(
 			merged := *created
 			if MergeBlankFields(&merged, book) {
 				if updErr := s.bookRepo.Update(ctx, &merged); updErr != nil {
-					log.Printf("sync: warn: merging metadata for book %d after race: %v", bookID, updErr)
+					s.logger.Warn("calibre sync: merging metadata after race", "bookID", bookID, "error", updErr)
 				}
 			}
 		}
@@ -929,8 +1104,8 @@ func (s *CalibreSyncService) importBook(
 			preBookFormats[i].BookID = bookID
 		}
 		if err := s.bookFormatRepo.Replace(ctx, bookID, preBookFormats); err != nil {
-			log.Printf("sync: warn: replacing book_formats for calibre book %d (book %d): %v",
-				cb.ID, bookID, err)
+			s.logger.Warn("calibre sync: replacing book_formats",
+				"calibreBookID", cb.ID, "bookID", bookID, "error", err)
 		}
 	}
 
@@ -965,8 +1140,8 @@ func (s *CalibreSyncService) importBook(
 			}
 			editionID, err := s.editionsRepo.UpsertByBookSourceFormat(ctx, edition)
 			if err != nil {
-				log.Printf("sync: warn: upserting edition for book %d format %q: %v",
-					bookID, preBookFormats[i].Format, err)
+				s.logger.Warn("calibre sync: upserting edition",
+					"bookID", bookID, "format", preBookFormats[i].Format, "error", err)
 				continue
 			}
 			// preBookFormats[i].Format is already lowercase per
@@ -1001,7 +1176,7 @@ func (s *CalibreSyncService) importBook(
 			}
 			catchAllID, err := s.editionsRepo.UpsertByBookSourceFormat(ctx, edition)
 			if err != nil {
-				log.Printf("sync: warn: upserting catch-all edition for book %d: %v", bookID, err)
+				s.logger.Warn("calibre sync: upserting catch-all edition", "bookID", bookID, "error", err)
 			} else {
 				for formatKey := range formatHashes {
 					editionIDByFormat[formatKey] = catchAllID
@@ -1014,12 +1189,12 @@ func (s *CalibreSyncService) importBook(
 		// Digital-file write failures are logged but not fatal: the book
 		// mapping and presence snapshot are still useful, and a subsequent
 		// sync can fill the hash in.
-		log.Printf("sync: warn: writing digital_files for calibre book %d (book %d): %v",
-			cb.ID, bookID, err)
+		s.logger.Warn("calibre sync: writing digital_files",
+			"calibreBookID", cb.ID, "bookID", bookID, "error", err)
 	}
 
 	if err := RecomputeMediaTypeFromEditions(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, bookID); err != nil {
-		log.Printf("sync: warn: recomputing media_type for book %d: %v", bookID, err)
+		s.logger.Warn("calibre sync: recomputing media_type", "bookID", bookID, "error", err)
 	}
 
 	mapping := &models.CalibreBookMapping{
@@ -1092,8 +1267,8 @@ func (s *CalibreSyncService) writeDigitalFilesForFormats(
 
 	relBookPath, ok := calibre.SafeRelativeLibraryPath(cb.Path)
 	if !ok {
-		log.Printf("sync: warn: skipping digital_files writes for calibre book %d: unsafe relative path %q",
-			cb.ID, cb.Path)
+		s.logger.Warn("calibre sync: skipping digital_files writes (unsafe relative path)",
+			"calibreBookID", cb.ID, "path", cb.Path)
 		return nil
 	}
 
@@ -1113,8 +1288,8 @@ func (s *CalibreSyncService) writeDigitalFilesForFormats(
 			// falling back to a legacy NULL-source insert that
 			// would re-seed the dedup bug migration 021 guards
 			// against.
-			log.Printf("sync: warn: skipping digital_files write for calibre book %d format %q: no resolved edition id",
-				cb.ID, formatKey)
+			s.logger.Warn("calibre sync: skipping digital_files write (no resolved edition id)",
+				"calibreBookID", cb.ID, "format", formatKey)
 			continue
 		}
 		filePath := filepath.Join(relBookPath, rec.Name+"."+strings.ToLower(formatKey))
@@ -1174,7 +1349,16 @@ func (s *CalibreSyncService) buildBookFormatRows(
 
 		var relPath string
 		if relBookPath != "" && f.Name != "" {
-			relPath = filepath.Join(relBookPath, f.Name+"."+lowerFmt)
+			// CRITICAL-2 (PR-C2): same chokepoint as hashFormatsForBook —
+			// reject f.Name shapes that would escape relBookPath when
+			// joined. On rejection leave relPath empty (the download
+			// endpoint refuses to serve empty-relpath rows).
+			if err := calibre.SafeFilenameSegment(f.Name); err != nil {
+				s.logger.Warn("calibre sync: rejecting unsafe format filename segment in book_formats",
+					"calibreBookID", cb.ID, "format", lowerFmt, "name", f.Name, "error", err)
+			} else {
+				relPath = filepath.Join(relBookPath, f.Name+"."+lowerFmt)
+			}
 		}
 		out = append(out, models.BookFormat{
 			BookID:       bookID,

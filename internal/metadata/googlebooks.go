@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wallstop/lit-ledger/internal/metadata/querynorm"
+	"github.com/wallstop/lit-ledger/internal/observability"
 )
 
 const googleBooksBaseURL = "https://www.googleapis.com/books/v1/volumes"
@@ -28,9 +29,12 @@ type GoogleBooksProvider struct {
 
 // NewGoogleBooksProvider returns a new GoogleBooksProvider. If apiKey is empty,
 // requests are made without authentication (lower quota).
+//
+// The HTTP client is built via observability.NewProviderClient so every
+// outbound span carries `provider="google_books"`.
 func NewGoogleBooksProvider(apiKey string) *GoogleBooksProvider {
 	return &GoogleBooksProvider{
-		client: &http.Client{Timeout: 10 * time.Second},
+		client: observability.NewProviderClientWithTimeout("google_books", nil, 10*time.Second),
 		apiKey: apiKey,
 	}
 }

@@ -120,6 +120,7 @@ function Test-DevPs1BackendOnlyWithFakeGo {
     $stderrPath = Join-Path $tempRoot 'dev.stderr.log'
     $backendRootPidFile = Join-Path $tempRoot 'backend-root.pid'
     $workerPidFile = Join-Path $tempRoot 'worker.pid'
+    $backendEnvFile = Join-Path $tempRoot 'backend-env.txt'
     $pwshPath = Get-CurrentPwshPath
 
     $originalPath = $env:PATH
@@ -128,6 +129,7 @@ function Test-DevPs1BackendOnlyWithFakeGo {
     $originalWarmTimeout = $env:LIT_LEDGER_DEV_HEALTH_TIMEOUT_WARM_SEC
     $originalPidFile = $env:LIT_LEDGER_DEV_PS1_TEST_PID_FILE
     $originalRootPidFile = $env:LIT_LEDGER_DEV_PS1_TEST_ROOT_PID_FILE
+    $originalEnvFile = $env:LIT_LEDGER_DEV_PS1_TEST_ENV_FILE
 
     $launcherProcess = $null
     $devPid = $null
@@ -143,6 +145,11 @@ if [[ "${1:-}" != "run" ]]; then
   echo "unexpected go args: $*" >&2
   exit 97
 fi
+
+{
+  printf 'LIT_LEDGER_DEPS_DEV_FALLBACK=%s\n' "${LIT_LEDGER_DEPS_DEV_FALLBACK:-}"
+  printf 'OTEL_OPT_OUT=%s\n' "${OTEL_OPT_OUT:-}"
+} > "${LIT_LEDGER_DEV_PS1_TEST_ENV_FILE}"
 
 echo "$$" > "${LIT_LEDGER_DEV_PS1_TEST_ROOT_PID_FILE}"
 
@@ -184,7 +191,7 @@ wait
 #!/usr/bin/env bash
 set -euo pipefail
 
-'{0}' -NoProfile -File "$1" --BackendOnly -ApiStartPort "$2" >"$3" 2>"$4" &
+'{0}' -NoProfile -File "$1" --BackendOnly --NoOtel -ApiStartPort "$2" >"$3" 2>"$4" &
 echo "$!" >"$5"
 wait "$!"
 '@ -f $pwshPath
@@ -199,6 +206,7 @@ wait "$!"
         $env:LIT_LEDGER_DEV_HEALTH_TIMEOUT_WARM_SEC = '10'
         $env:LIT_LEDGER_DEV_PS1_TEST_PID_FILE = $workerPidFile
         $env:LIT_LEDGER_DEV_PS1_TEST_ROOT_PID_FILE = $backendRootPidFile
+        $env:LIT_LEDGER_DEV_PS1_TEST_ENV_FILE = $backendEnvFile
 
         $launcherProcess = Start-Process -FilePath $launcherPath `
             -WorkingDirectory $repoRoot `
@@ -263,6 +271,19 @@ wait "$!"
 
         if (-not (Test-Path $backendRootPidFile)) {
             throw 'Fake backend root pid file was not created'
+        }
+
+        if (-not (Test-Path $backendEnvFile)) {
+            throw 'Fake backend env file was not created'
+        }
+
+        $backendEnv = Get-Content -Path $backendEnvFile -Raw
+        if ($backendEnv -notmatch 'LIT_LEDGER_DEPS_DEV_FALLBACK=1') {
+            throw "Expected -NoDeps to set LIT_LEDGER_DEPS_DEV_FALLBACK=1 for backend`nENV:`n$backendEnv"
+        }
+
+        if ($backendEnv -notmatch 'OTEL_OPT_OUT=1') {
+            throw "Expected -NoOtel to set OTEL_OPT_OUT=1 for backend`nENV:`n$backendEnv"
         }
 
         $workerPidRaw = (Get-Content -Path $workerPidFile -Raw).Trim()
@@ -340,6 +361,7 @@ wait "$!"
         $env:LIT_LEDGER_DEV_HEALTH_TIMEOUT_WARM_SEC = $originalWarmTimeout
         $env:LIT_LEDGER_DEV_PS1_TEST_PID_FILE = $originalPidFile
         $env:LIT_LEDGER_DEV_PS1_TEST_ROOT_PID_FILE = $originalRootPidFile
+        $env:LIT_LEDGER_DEV_PS1_TEST_ENV_FILE = $originalEnvFile
 
         if (Test-Path $tempRoot) {
             Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

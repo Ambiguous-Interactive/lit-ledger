@@ -80,14 +80,14 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
       setSaveError(err.message);
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: [...RELS_KEY] });
+      void queryClient.invalidateQueries({ queryKey: [...RELS_KEY] });
     },
   });
 
   const createAuthorMutation = useMutation({
     mutationFn: (name: string) => createAuthor({ name }),
     onSuccess: (response) => {
-      queryClient.invalidateQueries({ queryKey: ["authors"] });
+      void queryClient.invalidateQueries({ queryKey: ["authors"] });
       setNewAuthorName("");
       const current = queryClient.getQueryData<BookRelationships>([
         ...RELS_KEY,

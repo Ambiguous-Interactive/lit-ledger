@@ -1,0 +1,102 @@
+# Skill: Static Analysis Gates
+
+<!-- trigger: errcheck, gosec, govulncheck, nilaway, eslint security, no-floating-promises, await-thenable, golangci-lint, lint gate, static analysis | Project linter / static-analysis gate policy: errcheck, gosec, govulncheck, nilaway (Go) and security/type-aware ESLint (frontend) | Core -->
+
+**Trigger**: Touching lint configuration, adding a `//#nosec` /
+`exclude-functions` entry, debugging a CI lint failure, or extending the
+ESLint flat config.
+
+---
+
+## When to Use
+
+- Adding or relaxing a Go linter rule (`golangci-lint`, `errcheck`,
+  `gosec`, `govulncheck`)
+- Triaging a `nilaway` finding before a risky refactor
+- Touching `web/eslint.config.js` (security plugin, type-aware rules,
+  parser project list)
+- Reviewing a PR that bypasses one of these gates
+
+## When NOT to Use
+
+- General "did I run the linter?" check — see
+  [validate-before-commit](./validate-before-commit.md).
+- Formatting (`gofmt`/`goimports`/`prettier`) — see
+  [formatting](./formatting.md).
+
+---
+
+## Go: errcheck
+
+`golangci-lint run ./...` enforces `errcheck`; new unchecked errors fail
+the lint gate. Whitelisted idiomatic discards (deferred Close on read-side
+resources, defer Tx.Rollback after Commit-or-fail, idempotent os.Remove)
+are documented in `.golangci.yml` under `linters.settings.errcheck`. The
+same list is mirrored to `.errcheck-excludes` so standalone
+`errcheck -exclude .errcheck-excludes ./...` matches the lint gate.
+
+## Go: govulncheck (`make check-vuln`)
+
+`make check-vuln` is part of the gate: it runs `govulncheck` against the
+backend (with `GOTOOLCHAIN=auto` so the patched stdlib pinned in `go.mod` is
+used) and fails on any called vulnerability not listed in
+`scripts/govulncheck-suppress.yaml`. Escape hatch: set
+`GOTOOLCHAIN_OVERRIDE=1` to scan against the host runtime stdlib instead;
+`GOVULNCHECK_STALE_FAIL_DAYS=<N>` (default 90) tunes the review_by
+hard-fail window for emergencies.
+
+## Go: gosec
+
+`gosec` is enforced via golangci-lint at medium+ severity; new findings
+fail the lint gate. Per-finding `//#nosec <RULE> -- <WHY>` annotations
+must include the `--` separator and a justification phrase.
+
+## Go: nilaway (advisory only — `make check-nil`)
+
+`make check-nil` runs `nilaway` over `./internal/...` and `./cmd/...`
+(production code only — `-test=false` skips `_test.go` files). It is NOT
+CI-gated and the make target's exit code is always 0 (`|| true`). Run
+before risky changes only — large refactors, new error-handling paths,
+code touching `interface{}`, type assertions, or new pointer flows.
+
+Triage policy: most findings on a healthy codebase are false positives
+(e.g. `req, _ := http.NewRequest(...)` then `req.Header.Set(...)` —
+nilaway does not model that `NewRequest` only returns nil on parse
+error). Do NOT add nil-checks for impossible-nil values — that
+violates CLAUDE.md "Don't add error handling for scenarios that can't
+happen". Treat output as a manual-review prompt; only act on a finding
+when the nil path is genuinely reachable.
+
+Install: `go install go.uber.org/nilaway/cmd/nilaway@latest`.
+
+## Frontend: ESLint security + type-aware rules
+
+`npm run lint` runs `guard:eslint-major` and `guard:peer-deps` before
+`eslint . --max-warnings=0`. The flat config (`web/eslint.config.js`)
+adds `eslint-plugin-security` (recommended set, scoped to `src/**`;
+`detect-object-injection` is off due to false positives on typed
+`Record<...>` lookups; `detect-non-literal-fs-filename` and
+`detect-non-literal-regexp` are off in tests where fixture paths and
+matcher regexes are project-controlled), plus type-aware
+`@typescript-eslint/no-floating-promises` and `await-thenable` (errors).
+Type-aware rules need `parserOptions.project` pointing at every real
+tsconfig (`tsconfig.app.json`, `tsconfig.test.json`, `tsconfig.node.json`,
+`e2e/tsconfig.json`) so the parser has type info per file.
+
+`--max-warnings=0` means warnings block the gate; new rule additions
+must land with findings already fixed. `no-unnecessary-condition` is
+intentionally NOT enabled — it produces ~40 residual semantic warnings
+(defensive narrowing on API responses, `??` fallbacks the rule deems
+unreachable). Lint wall-time after the type-aware additions is ~13.6s
+vs ~10.5s before (1.29x), well under the 2x perf budget.
+
+---
+
+## Related Skills
+
+- [validate-before-commit](./validate-before-commit.md) — parent skill
+  that lists the full pre-commit gate stack and per-language workflows.
+- [formatting](./formatting.md) — `gofmt`/`goimports`/`prettier`
+  formatters that run before these analyzers.
+- [security-review](./security-review.md) — when a `gosec` finding maps
+  to a real OWASP risk.

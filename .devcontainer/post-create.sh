@@ -51,7 +51,32 @@ echo "║                                              ║"
 echo "║  Tools:                                      ║"
 echo "║    gopls, dlv, staticcheck, golangci-lint    ║"
 echo "║    ruff, mypy, pytest, shfmt                 ║"
-echo "║    claude, gh, sqlite3, shellcheck, pwsh     ║"
+available_ai_tools=()
+if command -v claude &>/dev/null; then
+  available_ai_tools+=(claude)
+fi
+if command -v codex &>/dev/null; then
+  available_ai_tools+=(codex)
+fi
+
+ai_tools_label="none"
+if (( ${#available_ai_tools[@]} > 0 )); then
+  joined_ai_tools=""
+  for tool in "${available_ai_tools[@]}"; do
+    if [[ -n "$joined_ai_tools" ]]; then
+      joined_ai_tools+=", "
+    fi
+    joined_ai_tools+="$tool"
+  done
+  ai_tools_label="$joined_ai_tools"
+fi
+printf "║    %-41s ║\n" "AI CLIs: ${ai_tools_label}"
+printf "║    %-41s ║\n" "gh, sqlite3, shellcheck, pwsh"
 echo "║                                              ║"
 echo "║  Theme: Catppuccin Mocha                     ║"
 echo "╚══════════════════════════════════════════════╝"
+
+if command -v codex &>/dev/null; then
+  echo ""
+  echo ">> Codex first run: execute 'codex' and choose 'Sign in with ChatGPT'."
+fi

@@ -4,6 +4,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode"
+
+	"pgregory.net/rapid"
 )
 
 func TestStripDecoration(t *testing.T) {
@@ -567,4 +570,71 @@ func TestNormalizeForCompare(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNormalizeForCompare_RapidProperties is the PR-D3 rapid pilot.
+// It pins the invariants that the scoring layer relies on for every
+// possible input — properties that table-driven cases can only hint
+// at:
+//
+//  1. Token shape: every emitted token is non-empty, contains only
+//     ASCII-or-non-ASCII letters/digits (no spaces, punctuation,
+//     symbols, or Mn combining marks), and is fully lowercase.
+//  2. Idempotence-via-rejoin: re-normalizing the space-joined token
+//     list yields the original token list. The function is a
+//     projection: applying it twice (with a space-rejoin in between,
+//     since it returns a slice) is identical to applying it once.
+//     This is the property the scoring layer assumes when it caches
+//     normalized strings.
+//
+// rapid generators produce arbitrary unicode strings including the
+// adversarial categories (combining marks, fullwidth, RTL, control
+// runes) that the table cases name explicitly — proving the
+// invariants over a much wider input space than seeded fuzz can
+// reach in 5–10s.
+func TestNormalizeForCompare_RapidProperties(t *testing.T) {
+	t.Parallel()
+	rapid.Check(t, func(t *rapid.T) {
+		input := rapid.String().Draw(t, "input")
+		tokens := NormalizeForCompare(input)
+
+		for i, tok := range tokens {
+			if tok == "" {
+				t.Fatalf("token[%d] is empty for input=%q tokens=%v", i, input, tokens)
+			}
+			if strings.ToLower(tok) != tok {
+				t.Fatalf("token[%d]=%q is not lowercase for input=%q", i, tok, input)
+			}
+			for _, r := range tok {
+				if unicode.Is(unicode.Mn, r) {
+					t.Fatalf("token[%d]=%q contains combining mark %U for input=%q", i, tok, r, input)
+				}
+				if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+					t.Fatalf("token[%d]=%q contains non-letter/digit rune %U for input=%q", i, tok, r, input)
+				}
+			}
+		}
+
+		// Idempotence: rejoining the tokens with a single space and
+		// re-normalizing must yield the same token list. Any rule that
+		// would alter an already-normalized string (e.g. a future
+		// stemmer slipped in below the tokenizer) breaks this here.
+		// Element-wise compare so nil vs []string{} (both length 0)
+		// is treated as equivalent — the function returns nil for
+		// pre-trim-empty input and []string{} for post-collapse-empty
+		// input ("?"), and both shapes are semantically the same to
+		// callers.
+		rejoined := strings.Join(tokens, " ")
+		again := NormalizeForCompare(rejoined)
+		if len(again) != len(tokens) {
+			t.Fatalf("not idempotent: input=%q first=%v (len=%d) rejoin=%q second=%v (len=%d)",
+				input, tokens, len(tokens), rejoined, again, len(again))
+		}
+		for i := range tokens {
+			if again[i] != tokens[i] {
+				t.Fatalf("not idempotent at %d: input=%q first=%v rejoin=%q second=%v",
+					i, input, tokens, rejoined, again)
+			}
+		}
+	})
 }

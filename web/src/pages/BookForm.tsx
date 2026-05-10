@@ -85,8 +85,8 @@ function BookForm() {
   const createMutation = useMutation({
     mutationFn: createBook,
     onSuccess: (response) => {
-      queryClient.invalidateQueries({ queryKey: ["books"] });
-      navigate(`/books/${response.data.id}`);
+      void queryClient.invalidateQueries({ queryKey: ["books"] });
+      void navigate(`/books/${response.data.id}`);
     },
     onError: (err: Error) => {
       setFormError(err.message);
@@ -96,9 +96,9 @@ function BookForm() {
   const updateMutation = useMutation({
     mutationFn: (data: CreateBookRequest) => updateBook(bookId, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["books"] });
-      queryClient.invalidateQueries({ queryKey: ["books", bookId] });
-      navigate(`/books/${bookId}`);
+      void queryClient.invalidateQueries({ queryKey: ["books"] });
+      void queryClient.invalidateQueries({ queryKey: ["books", bookId] });
+      void navigate(`/books/${bookId}`);
     },
     onError: (err: Error) => {
       setFormError(err.message);

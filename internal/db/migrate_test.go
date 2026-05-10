@@ -10,7 +10,7 @@ import (
 // expectedMigrationCount is the total number of SQL files under
 // internal/db/migrations/ that RunMigrations must apply. Keep this in sync
 // when adding a new migration.
-const expectedMigrationCount = 24
+const expectedMigrationCount = 26
 
 // newTestDB is a test helper that creates a fresh SQLite database for testing.
 func newTestDB(t *testing.T) *DB {
@@ -751,6 +751,8 @@ func TestRunMigrationsRecordsMigrations(t *testing.T) {
 		"022_editions_canonical_format.sql",
 		"023_enrichment_jobs.sql",
 		"024_enrichment_jobs_unique_active.sql",
+		"025_enrichment_jobs_policy_columns.sql",
+		"026_book_cover_generation.sql",
 	}
 	for _, name := range expectedMigrations {
 		if !applied[name] {

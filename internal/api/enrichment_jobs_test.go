@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,7 +17,9 @@ import (
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/metadata"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // seedEnrichmentBook inserts one minimal book row directly via SQL so the
@@ -188,7 +191,7 @@ func setupTestServerForProxyTest(t *testing.T) (*echo.Echo, *db.DB) {
 		TrustProxyHeaders: true,
 		TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
 	}
-	api.RegisterRoutes(e, database, cfg, nil)
+	api.RegisterRoutes(e, database, cfg, nil, nil, nil)
 	return e, database
 }
 
@@ -325,5 +328,158 @@ func TestEnrichmentJobsValidationRejectsBadMissing(t *testing.T) {
 		`{"filter":{"missing":["nope"]}}`, "10.0.0.1:1234")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestCreateEnrichmentJob_AcceptsConfidenceFloor pins the new
+// per-job override path: a POST /api/enrichment/jobs body that carries
+// a confidenceFloor MUST persist the value on the new column AND echo
+// it on the 202 response so the UI can render the resolved policy
+// without a follow-up GetJob.
+func TestCreateEnrichmentJob_AcceptsConfidenceFloor(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+	id := seedEnrichmentBook(t, database, "FloorOverride")
+
+	body := fmt.Sprintf(`{"filter":{"bookIds":[%d]},"confidenceFloor":0.95}`, id)
+	rec := doRequestRemote(t, e, http.MethodPost, "/api/enrichment/jobs", body, "10.0.7.1:1234")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			JobID           int64    `json:"jobId"`
+			ConfidenceFloor *float64 `json:"confidenceFloor"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &resp)
+	if resp.Data.ConfidenceFloor == nil || *resp.Data.ConfidenceFloor != 0.95 {
+		t.Fatalf("response confidenceFloor = %v, want 0.95 echoed", resp.Data.ConfidenceFloor)
+	}
+
+	var stored sql.NullFloat64
+	if err := database.Reader().QueryRowContext(context.Background(),
+		`SELECT confidence_floor FROM enrichment_jobs WHERE id=?`, resp.Data.JobID).Scan(&stored); err != nil {
+		t.Fatalf("readback: %v", err)
+	}
+	if !stored.Valid || stored.Float64 != 0.95 {
+		t.Fatalf("stored confidence_floor = %+v, want 0.95", stored)
+	}
+}
+
+// decodeAPIError parses the standard error envelope returned by the
+// API handler. Tests use this to assert on the wire-visible Message
+// (which the validator builds from a `EnqueuePolicyValidation*`
+// constant + the failing field name) so a copy-edit surfaces in CI.
+func decodeAPIError(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var env struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	parseJSON(t, rec.Body, &env)
+	return env.Error.Message
+}
+
+// TestCreateEnrichmentJob_RejectsInvalidFloor locks the API range
+// guard: confidenceFloor outside [0.0, 1.0] MUST be rejected with a
+// 400 before any DB write. Asserts the literal Message so a copy-edit
+// of the validator's reason string lands as a CI failure.
+func TestCreateEnrichmentJob_RejectsInvalidFloor(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+	id := seedEnrichmentBook(t, database, "FloorReject")
+	body := fmt.Sprintf(`{"filter":{"bookIds":[%d]},"confidenceFloor":1.5}`, id)
+	rec := doRequestRemote(t, e, http.MethodPost, "/api/enrichment/jobs", body, "10.0.7.2:1234")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	want := "confidenceFloor: " + api.EnqueuePolicyValidationFloorRange
+	if got := decodeAPIError(t, rec); got != want {
+		t.Fatalf("error message = %q, want %q", got, want)
+	}
+}
+
+// TestCreateEnrichmentJob_RejectsInvalidStrategy locks the API enum
+// guard: a mergeStrategy outside the allowed set MUST 400 before any
+// DB write. Asserts the literal Message; the constant in api/
+// supplies the exact string so drift is caught at compile time.
+func TestCreateEnrichmentJob_RejectsInvalidStrategy(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+	id := seedEnrichmentBook(t, database, "StrategyReject")
+	body := fmt.Sprintf(`{"filter":{"bookIds":[%d]},"mergeStrategy":"banana"}`, id)
+	rec := doRequestRemote(t, e, http.MethodPost, "/api/enrichment/jobs", body, "10.0.7.3:1234")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	want := "mergeStrategy: " + api.EnqueuePolicyValidationStrategyEnum
+	if got := decodeAPIError(t, rec); got != want {
+		t.Fatalf("error message = %q, want %q", got, want)
+	}
+}
+
+// TestCreateEnrichmentJob_RejectsZeroFloorWithConfidentOverwrite
+// pins the cross-field guard: confidenceFloor=0 paired with
+// confident-overwrite would silently degrade to a no-op (the
+// per-field overwrite gate short-circuits when policy.Floor <= 0), so
+// the validator must reject the combination upfront with the literal
+// Message that explains the constraint.
+func TestCreateEnrichmentJob_RejectsZeroFloorWithConfidentOverwrite(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+	id := seedEnrichmentBook(t, database, "ZeroFloorOverwrite")
+	body := fmt.Sprintf(
+		`{"filter":{"bookIds":[%d]},"confidenceFloor":0.0,"mergeStrategy":"confident-overwrite"}`, id)
+	rec := doRequestRemote(t, e, http.MethodPost, "/api/enrichment/jobs", body, "10.0.7.4:1234")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	want := "confidenceFloor: " + api.EnqueuePolicyValidationConfidentOverwriteRequiresFloor
+	if got := decodeAPIError(t, rec); got != want {
+		t.Fatalf("error message = %q, want %q", got, want)
+	}
+}
+
+// TestCreateEnrichmentJob_EchoesResolvedDefaults pins the M1 fix: a
+// caller that omits both confidenceFloor and mergeStrategy MUST still
+// see the RESOLVED policy on the 202 response (process-wide settings
+// or, when absent, the package defaults from
+// metadata.DefaultBulkConfidenceFloor + MergeStrategyBlankWins). The
+// frontend relies on this echo to render "this job will run with
+// floor=X, strategy=Y" without a follow-up GetJob.
+func TestCreateEnrichmentJob_EchoesResolvedDefaults(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+	id := seedEnrichmentBook(t, database, "DefaultEcho")
+
+	body := fmt.Sprintf(`{"filter":{"bookIds":[%d]}}`, id)
+	rec := doRequestRemote(t, e, http.MethodPost, "/api/enrichment/jobs", body, "10.0.7.5:1234")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			JobID           int64    `json:"jobId"`
+			ConfidenceFloor *float64 `json:"confidenceFloor"`
+			MergeStrategy   *string  `json:"mergeStrategy"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &resp)
+	if resp.Data.ConfidenceFloor == nil {
+		t.Fatalf("confidenceFloor = nil, want resolved default echoed")
+	}
+	if *resp.Data.ConfidenceFloor != metadata.DefaultBulkConfidenceFloor {
+		t.Fatalf("confidenceFloor = %v, want %v (DefaultBulkConfidenceFloor)",
+			*resp.Data.ConfidenceFloor, metadata.DefaultBulkConfidenceFloor)
+	}
+	if resp.Data.MergeStrategy == nil {
+		t.Fatalf("mergeStrategy = nil, want resolved default echoed")
+	}
+	if *resp.Data.MergeStrategy != services.MergeStrategyBlankWins {
+		t.Fatalf("mergeStrategy = %q, want %q (MergeStrategyBlankWins)",
+			*resp.Data.MergeStrategy, services.MergeStrategyBlankWins)
 	}
 }

@@ -17,11 +17,14 @@ import {
   Plus,
   Menu,
   X,
+  Activity,
+  Gauge,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NotificationCenter } from "./NotificationCenter";
+import { RealtimeStatusBadge } from "./RealtimeStatusBadge";
 import { getConfig } from "@/lib/api";
 
 // Exported so tests can derive their parametrized path lists from the single
@@ -36,6 +39,8 @@ export const navItems = [
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/settings/sources", label: "Sources", icon: Cable },
   { to: "/recommendations", label: "Recommendations", icon: Sparkles },
+  { to: "/activity", label: "Activity", icon: Activity },
+  { to: "/admin/observability", label: "Observability", icon: Gauge },
   { to: "/import-export", label: "Import / Export", icon: ArrowUpFromLine },
   { to: "/sync", label: "Ebook Sync", icon: RefreshCw },
   { to: "/calibre/libraries", label: "Calibre", icon: BookMarked },
@@ -103,7 +108,7 @@ function Layout() {
   });
   const calibreDisabled =
     calibreEnabledQuery.isSuccess &&
-    calibreEnabledQuery.data?.data?.value === "false";
+    calibreEnabledQuery.data.data.value === "false";
   const visibleItems = calibreDisabled
     ? navItems.filter((item) => !CALIBRE_NAV_PATHS.has(item.to))
     : navItems;
@@ -118,7 +123,7 @@ function Layout() {
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
     closeMobileMenu();
-    navigate(`/library?q=${encodeURIComponent(trimmed)}`);
+    void navigate(`/library?q=${encodeURIComponent(trimmed)}`);
     setSearchQuery("");
   }, [closeMobileMenu, searchQuery, navigate]);
 
@@ -132,7 +137,7 @@ function Layout() {
 
   const handleAddBookClick = useCallback(() => {
     closeMobileMenu();
-    navigate("/books/new");
+    void navigate("/books/new");
   }, [closeMobileMenu, navigate]);
 
   useEffect(() => {
@@ -235,6 +240,12 @@ function Layout() {
               aria-label="Search library"
             />
           </form>
+
+          {/* Realtime bus status — purely presentational; the connect()
+              lifecycle lives in <RealtimeBootstrap/> at the App root. The
+              badge sits next to NotificationCenter so the two SSE-backed
+              affordances share visual real estate. */}
+          <RealtimeStatusBadge className="hidden sm:inline-flex" />
 
           {/* Notifications */}
           <NotificationCenter />

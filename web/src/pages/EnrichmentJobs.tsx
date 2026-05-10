@@ -1,20 +1,16 @@
 import { useState } from "react";
-import {
-  useQuery,
-  useMutation,
-  useQueryClient,
-  type Query,
-} from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import {
   cancelEnrichmentJob,
   getActiveEnrichmentJob,
   getEnrichmentJob,
   listEnrichmentJobs,
-  type EnrichmentJobDetail,
 } from "@/lib/api";
-import type { EnrichmentJob, ItemResponse } from "@/lib/types";
+import type { EnrichmentJob } from "@/lib/types";
+import type { ActivityEntry } from "@/lib/activity-api";
 import { formatRelativeTime } from "@/lib/format";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -27,41 +23,52 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import JobProgress from "@/components/JobProgress";
+import JobsPanel from "@/components/JobsPanel";
+
+/**
+ * Project an [EnrichmentJob] into the [ActivityEntry] shape so the
+ * shared [JobsPanel] renders the active card identically to the global
+ * `/activity` feed. The page still owns the per-job detail view (with
+ * per-book outcomes) and the history table — those are
+ * enrichment-specific.
+ */
+function enrichmentToActivityEntry(job: EnrichmentJob): ActivityEntry {
+  return {
+    type: "enrichment_job",
+    id: String(job.id),
+    title: `Enrichment job #${job.id}`,
+    status: job.status,
+    progress: job.progress,
+    startedAt: job.createdAt,
+    detail: {
+      jobId: job.id,
+      totalBooks: job.totalBooks,
+      processedBooks: job.processedBooks,
+      succeededBooks: job.succeededBooks,
+      failedBooks: job.failedBooks,
+    },
+  };
+}
 
 function EnrichmentJobs() {
   const queryClient = useQueryClient();
+  // Realtime invalidation: every status / progress transition for an
+  // enrichment job (queued → running → succeeded / failed / cancelled,
+  // and per-row processedBooks tick) is published on the `jobs` topic.
+  // The hook drives `queryClient.invalidateQueries(["enrichment-jobs",
+  // ...])` so the active card, the detail panel, and the recent-jobs
+  // list refresh on every event without polling.
+  useRealtimeInvalidate(["jobs"]);
   const [selectedJobID, setSelectedJobID] = useState<number | null>(null);
 
-  // Conditional polling: when no active job exists, the active-job query
-  // pauses entirely. When a job IS active, we poll every 2s while it's
-  // queued/running and stop the moment it transitions to a terminal
-  // status. The recent-jobs list still polls so newly-completed jobs
-  // surface promptly, but slows from 5s to 15s when nothing is active.
   const activeJobQuery = useQuery({
     queryKey: ["enrichment-jobs", "active"],
     queryFn: getActiveEnrichmentJob,
-    refetchInterval: (q: Query<ItemResponse<EnrichmentJob | null>>) => {
-      const data = q.state.data?.data;
-      if (!data) return false;
-      if (
-        data.status === "completed" ||
-        data.status === "failed" ||
-        data.status === "cancelled"
-      ) {
-        return false;
-      }
-      return 2000;
-    },
   });
 
-  const hasActiveJob = activeJobQuery.data?.data != null;
   const recentJobsQuery = useQuery({
     queryKey: ["enrichment-jobs", "list"],
     queryFn: () => listEnrichmentJobs({ limit: 20, offset: 0 }),
-    // Poll the history aggressively while a job is in flight so the
-    // newly-finished row shows up promptly; otherwise back off so an idle
-    // tab doesn't burn 12 hits/min on a stable page.
-    refetchInterval: hasActiveJob ? 5000 : 15000,
   });
 
   const detailJobID = selectedJobID ?? activeJobQuery.data?.data?.id ?? null;
@@ -72,28 +79,12 @@ function EnrichmentJobs() {
         ? Promise.reject(new Error("no job selected"))
         : getEnrichmentJob(detailJobID, { limit: 50, offset: 0 }),
     enabled: detailJobID !== null,
-    // Stop polling once the SELECTED job is terminal — viewing a completed
-    // job in the history view should not hit /api/enrichment/jobs/:id every
-    // 2s indefinitely.
-    refetchInterval: (q: Query<ItemResponse<EnrichmentJobDetail>>) => {
-      if (detailJobID === null) return false;
-      const job = q.state.data?.data?.job;
-      if (!job) return 2000;
-      if (
-        job.status === "completed" ||
-        job.status === "failed" ||
-        job.status === "cancelled"
-      ) {
-        return false;
-      }
-      return 2000;
-    },
   });
 
   const cancelMutation = useMutation({
     mutationFn: (id: number) => cancelEnrichmentJob(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["enrichment-jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["enrichment-jobs"] });
     },
   });
 
@@ -118,8 +109,31 @@ function EnrichmentJobs() {
     <div className="flex flex-col gap-6">
       <h1 className="text-3xl font-bold text-foreground">Enrichment Jobs</h1>
 
+      {/* Active-job summary card uses the shared <JobsPanel> projection
+          so the enrichment page renders the active card identically to
+          the global /activity feed. The per-book detail JobProgress
+          stays below — it carries the failure-row list which is
+          enrichment-specific and not part of the global panel. */}
+      <section
+        aria-labelledby="enrichment-active-heading"
+        className="flex flex-col gap-3"
+      >
+        <h2 id="enrichment-active-heading" className="text-xl font-semibold">
+          Active job
+        </h2>
+        <JobsPanel
+          entries={
+            activeJobQuery.data?.data
+              ? [enrichmentToActivityEntry(activeJobQuery.data.data)]
+              : []
+          }
+          isLoading={activeJobQuery.isLoading}
+          isError={activeJobQuery.isError}
+        />
+      </section>
+
       <Card className="p-4">
-        <h2 className="mb-3 text-xl font-semibold">Active job</h2>
+        <h2 className="mb-3 text-xl font-semibold">Job detail</h2>
         {detailQuery.isLoading ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : !detailQuery.data ? (

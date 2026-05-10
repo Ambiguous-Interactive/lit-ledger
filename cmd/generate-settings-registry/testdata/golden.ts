@@ -35,7 +35,7 @@
 //      (validateRegistration in internal/settings/validate.go).
 
 export type Sensitivity = "public" | "redactInList" | "secret";
-export type Kind = "string" | "bool" | "int" | "url" | "path" | "enum" | "json" | "dependency";
+export type Kind = "string" | "bool" | "int" | "url" | "path" | "enum" | "json" | "dependency" | "ratio";
 export type WizardStep = "" | "welcome" | "data_directory" | "calibre" | "import" | "external_apis" | "llm" | "theme" | "complete";
 
 export interface EnumOption {
@@ -157,6 +157,20 @@ export const REGISTRY: ReadonlyArray<Setting> = Object.freeze([
     sensitivity: "public",
   }),
   Object.freeze({
+    key: "fixture.ratio",
+    kind: "ratio",
+    group: "Fixture",
+    label: "Ratio fixture",
+    description: "A KindRatio entry; the canonical 2-decimal stored form means \"0.850\" round-trips as \"0.85\".",
+    default: "0.85",
+    required: false,
+    wizardStep: "",
+    options: Object.freeze([]),
+    surfaced: true,
+    resetable: true,
+    sensitivity: "public",
+  }),
+  Object.freeze({
     key: "fixture.required_no_default",
     kind: "string",
     group: "Other",
@@ -219,6 +233,7 @@ export const REGISTRY_BY_GROUP: ReadonlyArray<{
       REGISTRY_BY_KEY["fixture.enum"],
       REGISTRY_BY_KEY["fixture.int"],
       REGISTRY_BY_KEY["fixture.json"],
+      REGISTRY_BY_KEY["fixture.ratio"],
       REGISTRY_BY_KEY["fixture.url"],
     ]),
   }),

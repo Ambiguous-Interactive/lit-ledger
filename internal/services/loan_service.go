@@ -2,21 +2,33 @@ package services
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 // LoanService provides business logic for loan operations.
 type LoanService struct {
 	repo     *db.LoanRepository
 	contacts *db.ContactRepository
+	// bus is optional; when non-nil, mutating methods publish a generic
+	// event on [eventbus.TopicLoans].
+	bus *eventbus.Bus
 }
 
 // NewLoanService returns a LoanService backed by the given repositories.
-func NewLoanService(repo *db.LoanRepository, contacts *db.ContactRepository) *LoanService {
-	return &LoanService{repo: repo, contacts: contacts}
+// Optional functional options (currently [WithBus]) wire the in-process
+// event bus so create/update/return emit realtime events.
+func NewLoanService(repo *db.LoanRepository, contacts *db.ContactRepository, opts ...Option) *LoanService {
+	svc := &LoanService{repo: repo, contacts: contacts}
+	applyOptions(svc, opts)
+	return svc
 }
+
+// setBus implements busSetter so [WithBus] can attach an event bus.
+func (s *LoanService) setBus(bus *eventbus.Bus) { s.bus = bus }
 
 // Create validates the loan and inserts it, returning the new ID.
 func (s *LoanService) Create(ctx context.Context, loan *models.Loan) (int64, error) {
@@ -29,7 +41,12 @@ func (s *LoanService) Create(ctx context.Context, loan *models.Loan) (int64, err
 	if loan.Type != "lend" && loan.Type != "give" && loan.Type != "borrow" {
 		return 0, &ValidationError{Field: "Type", Message: "must be one of: lend, give, borrow"}
 	}
-	return s.repo.Create(ctx, loan)
+	id, err := s.repo.Create(ctx, loan)
+	if err != nil {
+		return 0, err
+	}
+	s.publishLoanEvent(ctx, eventbus.ActionCreated, id)
+	return id, nil
 }
 
 // GetByID retrieves a single loan by ID.
@@ -55,5 +72,33 @@ func (s *LoanService) ListActive(ctx context.Context, limit, offset int) ([]mode
 
 // Return marks a loan as returned using the current time.
 func (s *LoanService) Return(ctx context.Context, id int64) error {
-	return s.repo.Return(ctx, id, models.Now())
+	if err := s.repo.Return(ctx, id, models.Now()); err != nil {
+		return err
+	}
+	// A successful Return is a state transition, not a new resource;
+	// surface it as ActionUpdated so consumers re-fetch the row and see
+	// the populated actual_return_date. Loans that close via Return
+	// continue to live in the database (history), so deletion semantics
+	// would be misleading.
+	s.publishLoanEvent(ctx, eventbus.ActionUpdated, id)
+	return nil
+}
+
+// publishLoanEvent emits a per-resource loan event with both list and
+// detail TanStack Query cache keys for invalidation.
+func (s *LoanService) publishLoanEvent(ctx context.Context, action string, id int64) {
+	if s.bus == nil {
+		return
+	}
+	idStr := strconv.FormatInt(id, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicLoans,
+		action,
+		eventbus.WithResource("loan", idStr),
+		eventbus.WithInvalidate(
+			[]string{"loans"},
+			[]string{"loans", idStr},
+		),
+	)
+	s.bus.Publish(ctx, evt)
 }

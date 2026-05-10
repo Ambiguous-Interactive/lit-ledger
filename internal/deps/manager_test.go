@@ -82,8 +82,8 @@ func TestHealthJSONRoundtrip(t *testing.T) {
 		t.Fatalf("Marshal: %v", err)
 	}
 	wantSubstrings := []string{
-		`"reported":"auto"`,
-		`"effective":"external"`,
+		`"reportedMode":"auto"`,
+		`"effectiveMode":"external"`,
 		`"healthy":false`,
 		`"reason":"supervisor unreachable"`,
 		`"checkedAt":`,

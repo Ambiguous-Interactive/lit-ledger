@@ -19,22 +19,6 @@ updates:
     commit-message:
       prefix: "chore(gomod)"
       include: "scope"
-    # Pre-release ignore globs are applied uniformly to every ecosystem
-    # below for defense-in-depth. They are primarily load-bearing for
-    # npm and gomod (where canary / beta / rc tags are routine);
-    # github-actions, docker, and devcontainers rarely publish
-    # pre-release tags, so this is a cheap regression fence there.
-    ignore:
-      - dependency-name: "*"
-        versions:
-          - "*-canary*"
-          - "*-alpha*"
-          - "*-beta*"
-          - "*-rc*"
-          - "*-next*"
-          - "*-dev*"
-          - "*-pre*"
-          - "*-experimental*"
     groups:
       gomod-backend-all-updates:
         patterns:
@@ -63,17 +47,6 @@ updates:
     commit-message:
       prefix: "chore(npm)"
       include: "scope"
-    ignore:
-      - dependency-name: "*"
-        versions:
-          - "*-canary*"
-          - "*-alpha*"
-          - "*-beta*"
-          - "*-rc*"
-          - "*-next*"
-          - "*-dev*"
-          - "*-pre*"
-          - "*-experimental*"
     groups:
       npm-root-all-updates:
         patterns:
@@ -102,17 +75,6 @@ updates:
     commit-message:
       prefix: "chore(npm-web)"
       include: "scope"
-    ignore:
-      - dependency-name: "*"
-        versions:
-          - "*-canary*"
-          - "*-alpha*"
-          - "*-beta*"
-          - "*-rc*"
-          - "*-next*"
-          - "*-dev*"
-          - "*-pre*"
-          - "*-experimental*"
     groups:
       npm-web-eslint-ecosystem:
         patterns:
@@ -156,17 +118,6 @@ updates:
     commit-message:
       prefix: "chore(ci)"
       include: "scope"
-    ignore:
-      - dependency-name: "*"
-        versions:
-          - "*-canary*"
-          - "*-alpha*"
-          - "*-beta*"
-          - "*-rc*"
-          - "*-next*"
-          - "*-dev*"
-          - "*-pre*"
-          - "*-experimental*"
     groups:
       github-actions-all-updates:
         patterns:
@@ -195,19 +146,45 @@ updates:
     commit-message:
       prefix: "chore(devcontainer)"
       include: "scope"
-    ignore:
-      - dependency-name: "*"
-        versions:
-          - "*-canary*"
-          - "*-alpha*"
-          - "*-beta*"
-          - "*-rc*"
-          - "*-next*"
-          - "*-dev*"
-          - "*-pre*"
-          - "*-experimental*"
     groups:
       docker-devcontainer-all-updates:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+          - "minor"
+          - "patch"
+
+  # Docker image tags pinned under docker/ (all compose files, including
+  # docker-compose.dependencies.yml).
+  # One weekly bundled PR for runtime dep image base updates (calibre,
+  # ollama, otel-lgtm). Wednesday cadence so it lands separate from the
+  # Friday devcontainer bump and the Monday gomod bump. This block uses
+  # Dependabot's dedicated `docker-compose` ecosystem for compose-managed
+  # image tags under /docker.
+  # Dependabot proposes the tag bump, the new check-dep-images CI gate
+  # proves Docker Hub serves the proposed tag, and the
+  # image_tag_consistency_contract_test asserts the bump landed in every
+  # pinned location atomically.
+  - package-ecosystem: "docker-compose"
+    directory: "/docker"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "02:00"
+      timezone: "UTC"
+    rebase-strategy: "auto"
+    open-pull-requests-limit: 1
+    labels:
+      - "dependencies"
+      - "area-deps"
+      - "automerge"
+    commit-message:
+      prefix: "chore(docker-compose)"
+      include: "scope"
+    groups:
+      docker-deps-all-updates:
         patterns:
           - "*"
         update-types:
@@ -234,17 +211,6 @@ updates:
     commit-message:
       prefix: "chore(devcontainer-features)"
       include: "scope"
-    ignore:
-      - dependency-name: "*"
-        versions:
-          - "*-canary*"
-          - "*-alpha*"
-          - "*-beta*"
-          - "*-rc*"
-          - "*-next*"
-          - "*-dev*"
-          - "*-pre*"
-          - "*-experimental*"
     groups:
       devcontainer-features-all-updates:
         patterns:

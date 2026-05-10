@@ -33,6 +33,21 @@ The Metadata Enrichment panel MUST expose a per-field source selector with a cur
 
 ---
 
+## Auto-refresh invariant
+
+The terminal-status frame from `EnrichmentJobService.publishStatus` MUST
+carry `["books"]` AND `["enrichment-jobs", "active"]` in its
+`WithInvalidate` list. The bulk apply path emits per-book `TopicBooks`
+events, but the Library list MUST NOT depend on those alone — under bus
+backpressure (per-subscriber channel buffer ~64) per-book frames are
+dropped silently. The terminal job event is the canonical "refetch
+books" signal. The frontend Library page also has a belt-and-suspenders
+`useEffect` (`web/src/pages/Library.tsx`) that invalidates `["books"]`
+on the running→terminal transition. Backed by
+`internal/services/enrichment_job_eventbus_test.go` + the AST contract
+test
+`internal/services/enrichment_job_terminal_invalidate_contract_test.go`.
+
 ## Applicable-Field Coverage
 
 Every field in `APPLICABLE_FIELD_KEYS` MUST have:
@@ -110,6 +125,14 @@ every cover URL:
   `["books", bookId]`, and `["books", bookId, "metadata-sources"]` so
   the React Query cache surfaces the post-apply DTO across every
   consumer (Library list, BookDetail, metadata-sources side panel).
+- The bust value is `${updatedAt}.${coverGeneration}` (see
+  `web/src/lib/cover-url.ts`). `coverGeneration` is an additive
+  `INTEGER NOT NULL DEFAULT 0` column on `books`, advanced
+  unconditionally by
+  `internal/services/enrichment_apply.go::ApplyMergedToBook` on every
+  invocation — even no-op merges where no field changed. This guarantees
+  a fresh cover URL after every enrichment attempt. Backed by
+  `internal/services/enrichment_apply_test.go::TestApplyMergedToBook_NoOpStillBumpsCoverGen`.
 
 Enforcement:
 
@@ -157,6 +180,19 @@ Failing to do any of these will cause the applied value to be silently dropped (
 6. Run `cd web && npm run lint && npx vitest run` and the Go suite `go test -race -tags fts5 ./...` to make sure the backend still marshals the new field.
 
 ---
+
+## Settings Rendering Rules
+
+- Bounded numeric settings (domain `[0,1]` or `[0,100]`) MUST render as
+  a Slider+numeric-input pair backed by `KindRatio` (or `KindPercent`).
+  Plain text inputs are reserved for unbounded numeric values.
+- Bounded numeric ratios/percents (range `[0,1]` or `[0,100]`) MUST use
+  the `SliderWithInput` composite at
+  `web/src/components/ui/slider-with-input.tsx`. Bare
+  `<Input type="number">` is forbidden for these because it lacks the
+  visual affordance of a slider AND the click-to-reset semantic. The
+  composite preserves the "null = use server default" sentinel via
+  `onReset`.
 
 ## Common Mistakes
 
@@ -209,6 +245,22 @@ high-confidence candidate that happens to be the wrong book silently
 overwrites curated data when the user clicks Apply.
 
 ---
+
+## Bulk vs Per-Book Parity Invariant
+
+The dedup key the per-book Candidate Picker uses
+(`web/src/lib/candidates.ts::dedupKeyForCandidate`) and the dedup
+key the backend cross-provider merge uses
+(`internal/metadata/merge_best.go::DedupKeyForCandidate`) MUST emit
+byte-identical strings for the same input. Otherwise the two surfaces
+will collapse different sets of candidates into one group: the picker
+shows two cards for "the same" book the backend merged, OR the
+backend treats a single picker selection as two separate sources.
+
+Enforcement: `web/src/lib/__tests__/candidates.test.ts::"dedupKeyForCandidate parity with backend"`
+and `internal/metadata/merge_best_test.go::TestDedupKey_MirrorsFrontend`
+share a literal-string fixture table. A regression on either side
+fails the corresponding test loudly with the mismatched output.
 
 ## Related Skills
 

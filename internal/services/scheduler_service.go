@@ -12,10 +12,12 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 // scheduleRepo captures the subset of *db.CalibreRepository the scheduler
@@ -178,6 +181,12 @@ type SchedulerService struct {
 	logger    *slog.Logger
 	cfg       SchedulerConfig
 
+	// bus is optional; when non-nil, schedule mutations and tick state
+	// changes publish [eventbus.TopicSchedules] frames so consumers can
+	// observe activity without polling. Every publish is `s.bus != nil`
+	// guarded so a nil-bus test does not panic.
+	bus *eventbus.Bus
+
 	// mu guards the fields below that are touched from gocron task
 	// goroutines as well as handler goroutines.
 	mu      sync.Mutex
@@ -222,6 +231,48 @@ type scheduledJob struct {
 // desired set at all, and the unseen-removal loop in reload() will drop
 // its job. Re-adding the flag here would be dead code, worse, a flipped
 // flag with identical cron/interval would force a pointless job rebuild.
+// setBus implements busSetter so [WithBus] can wire an [eventbus.Bus].
+func (s *SchedulerService) setBus(bus *eventbus.Bus) { s.bus = bus }
+
+// scheduleSubResource is the [eventbus.Resource.Type] value used for
+// schedule events.
+const scheduleSubResource = "schedule"
+
+// scheduleInvalidate names the canonical TanStack Query keys consumers
+// should re-fetch on a schedule mutation.
+func scheduleInvalidate(libraryID, scheduleID int64) [][]string {
+	return [][]string{
+		{"calibre", "schedules"},
+		{"calibre", "libraries", strconv.FormatInt(libraryID, 10), "schedules"},
+		{"calibre", "schedules", strconv.FormatInt(scheduleID, 10)},
+	}
+}
+
+// publishScheduleEvent emits a [eventbus.TopicSchedules] frame.
+func (s *SchedulerService) publishScheduleEvent(ctx context.Context, action string, libraryID, scheduleID int64, payload any) {
+	if s == nil || s.bus == nil {
+		return
+	}
+	var raw json.RawMessage
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			s.logger.Warn("scheduler: marshal bus payload",
+				"scheduleID", scheduleID, "error", err)
+			return
+		}
+		raw = data
+	}
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicSchedules,
+		action,
+		eventbus.WithResource(scheduleSubResource, strconv.FormatInt(scheduleID, 10)),
+		eventbus.WithInvalidate(scheduleInvalidate(libraryID, scheduleID)...),
+		eventbus.WithPayload(raw),
+	)
+	s.bus.Publish(ctx, evt)
+}
+
 func sameDefinition(a scheduledJob, b models.CalibreSchedule) bool {
 	if a.kind != b.Kind || a.libraryID != b.LibraryID {
 		return false
@@ -280,7 +331,7 @@ func newSchedulerServiceInternal(
 		return nil, errors.New("scheduler: repo must not be nil")
 	}
 	if logger == nil {
-		logger = slog.Default()
+		logger = discardLogger()
 	}
 	cfg = cfg.withDefaults()
 
@@ -450,6 +501,12 @@ func (s *SchedulerService) CreateSchedule(ctx context.Context, schedule *models.
 	if err := s.reload(ctx); err != nil {
 		return fmt.Errorf("scheduler: reload after create: %w", err)
 	}
+	s.publishScheduleEvent(ctx, eventbus.ActionCreated, schedule.LibraryID, schedule.ID, map[string]any{
+		"scheduleId": schedule.ID,
+		"libraryId":  schedule.LibraryID,
+		"kind":       string(schedule.Kind),
+		"enabled":    schedule.Enabled,
+	})
 	return nil
 }
 
@@ -468,6 +525,12 @@ func (s *SchedulerService) UpsertSchedule(ctx context.Context, schedule *models.
 	if err := s.reload(ctx); err != nil {
 		return fmt.Errorf("scheduler: reload after upsert: %w", err)
 	}
+	s.publishScheduleEvent(ctx, eventbus.ActionUpdated, schedule.LibraryID, schedule.ID, map[string]any{
+		"scheduleId": schedule.ID,
+		"libraryId":  schedule.LibraryID,
+		"kind":       string(schedule.Kind),
+		"enabled":    schedule.Enabled,
+	})
 	return nil
 }
 
@@ -480,6 +543,9 @@ func (s *SchedulerService) DeleteSchedule(ctx context.Context, id int64) error {
 	if err := s.reload(ctx); err != nil {
 		return fmt.Errorf("scheduler: reload after delete: %w", err)
 	}
+	s.publishScheduleEvent(ctx, eventbus.ActionDeleted, 0, id, map[string]any{
+		"scheduleId": id,
+	})
 	return nil
 }
 
@@ -495,6 +561,10 @@ func (s *SchedulerService) DeleteScheduleForLibrary(ctx context.Context, library
 	if err := s.reload(ctx); err != nil {
 		return fmt.Errorf("scheduler: reload after delete: %w", err)
 	}
+	s.publishScheduleEvent(ctx, eventbus.ActionDeleted, libraryID, id, map[string]any{
+		"scheduleId": id,
+		"libraryId":  libraryID,
+	})
 	return nil
 }
 
@@ -702,6 +772,20 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 			"err", err)
 		return
 	}
+
+	// Tick state change → emit a TopicSchedules ActionStatus frame so
+	// subscribers refresh the schedule card without polling.
+	tickErrStr := ""
+	if tickErr != nil {
+		tickErrStr = tickErr.Error()
+	}
+	s.publishScheduleEvent(writeCtx, eventbus.ActionStatus, libraryID, scheduleID, map[string]any{
+		"scheduleId": scheduleID,
+		"libraryId":  libraryID,
+		"kind":       string(kind),
+		"status":     status,
+		"error":      tickErrStr,
+	})
 
 	if tickErr != nil {
 		s.logger.Warn("scheduler: tick completed with failure",

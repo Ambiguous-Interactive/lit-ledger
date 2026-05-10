@@ -81,7 +81,7 @@ func TestClient_EachActionRoundTrips(t *testing.T) {
 	t.Parallel()
 	rs, socket := newRecordingServer(t)
 	rs.mu.Lock()
-	rs.resp = proto.Response{Running: true, Version: "v1", Endpoint: "http://lit-ledger-calibre:8080"}
+	rs.resp = proto.Response{Running: true, Version: "v1", Endpoint: "https://lit-ledger-calibre:8181"}
 	rs.mu.Unlock()
 
 	client := supervisor.NewClient(socket, 2*time.Second)

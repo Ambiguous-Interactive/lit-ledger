@@ -104,6 +104,17 @@ func FuzzParseInput(f *testing.F) {
 - [ ] No panics, no nil dereferences, no infinite loops
 - [ ] Run: `go test -fuzz=FuzzParseInput -fuzztime=30s`
 
+**Repo-level fuzz smoke**:
+
+- `make fuzz-smoke` runs every `func Fuzz*` under `internal/` + `cmd/` for
+  5s each via `scripts/run-fuzz-smoke.sh`. CI runs the same script weekly
+  (Sundays 04:00 UTC, `.github/workflows/fuzz-smoke.yml`) at 10s per target.
+- Discovery is grep-based, so adding a new `func FuzzNewThing(f *testing.F)`
+  is the only step required to be picked up — no allowlist to update.
+- Failures do NOT fail-fast: every target gets its budget so one bad target
+  cannot mask the others. Failing seed corpora are uploaded as the
+  `fuzz-failures` artifact for triage.
+
 ### Tier 7: Property-Based Testing
 
 Test invariants that must hold for all inputs (using `rapid` library — `pgregory.net/rapid`):
@@ -132,6 +143,20 @@ func TestSortedOutput(t *testing.T) {
 - [ ] Use generators for realistic random inputs
 - [ ] Test round-trip properties (encode/decode, serialize/deserialize)
 - [ ] Test idempotency (applying twice equals applying once)
+
+**Repo-level rapid pilot**: the first `pgregory.net/rapid` test in
+this repo is
+`internal/metadata/querynorm/querynorm_test.go::TestNormalizeForCompare_RapidProperties`
+(PR-D3). It pins token-shape and idempotence invariants for
+`NormalizeForCompare` over arbitrary unicode strings — adding a new
+property test is a one-import addition, no new tooling.
+
+**Deterministic timing**: when an invariant involves goroutine timing
+or context deadlines, prefer the `testing/synctest` bubble over real
+time and polling — see
+[synctest-patterns](./synctest-patterns.md). The first synctest
+conversion (PR-D3) is
+`internal/deps/reconciler_test.go::TestReconciler_StopCancelsLoop`.
 
 ---
 

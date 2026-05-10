@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -27,6 +28,9 @@ var ErrKindNotResetable = errors.New("kind cannot be reset via the generic regis
 //   - KindString, KindURL, KindPath, KindEnum: the string value itself
 //   - KindInt: strconv.Itoa
 //   - KindJSON: json.Marshal of the typed default
+//   - KindRatio: the string itself, normalized to 2-decimal form
+//     (e.g. "0.85"). Defaults are accepted as either string or float64
+//     so registration sites can write the typed form.
 //   - KindDependency: ErrKindNotResetable
 func FormatDefault(s Setting) (string, bool, error) {
 	if s.Default == nil {
@@ -57,6 +61,28 @@ func FormatDefault(s Setting) (string, bool, error) {
 			return "", false, fmt.Errorf("setting %q: marshaling json default: %w", s.Key, err)
 		}
 		return string(raw), true, nil
+	case KindRatio:
+		// Accept either a string-form Default (preferred for parity with
+		// every other "stored as text" kind) or a typed float64 for
+		// registration sites that already carry the value as a number.
+		// Both round-trip through normalizeRatio so the stored form is
+		// the 2-decimal canonical "0.85" shape.
+		switch v := s.Default.(type) {
+		case string:
+			normalized, err := normalizeRatio(v)
+			if err != nil {
+				return "", false, fmt.Errorf("setting %q: ratio default %q is not normalizable: %w", s.Key, v, err)
+			}
+			return normalized, true, nil
+		case float64:
+			normalized, err := normalizeRatio(strconv.FormatFloat(v, 'f', -1, 64))
+			if err != nil {
+				return "", false, fmt.Errorf("setting %q: ratio default %v is not normalizable: %w", s.Key, v, err)
+			}
+			return normalized, true, nil
+		default:
+			return "", false, fmt.Errorf("setting %q: ratio setting requires a string or float64 Default, got %T", s.Key, s.Default)
+		}
 	case KindDependency:
 		return "", false, fmt.Errorf("setting %q: %w", s.Key, ErrKindNotResetable)
 	default:
@@ -82,15 +108,72 @@ func Validate(s Setting, value string) error {
 
 // Normalize returns value transformed to its canonical stored form for
 // the given Setting. Today Normalize lowercases KindBool values so
-// stored "True"/"TRUE" don't drift from "true"; every other Kind is
-// passed through unchanged. Callers (the API handler in particular)
-// should call Normalize before persisting so storage stays case-stable
-// and idempotent.
+// stored "True"/"TRUE" don't drift from "true", and rewrites
+// KindRatio values to their 2-decimal form (e.g. "0.850" → "0.85");
+// every other Kind is passed through unchanged. Callers (the API
+// handler in particular) should call Normalize before persisting so
+// storage stays case-stable and idempotent.
+//
+// For KindRatio, Normalize is best-effort: if the value does not parse
+// as a float (or falls outside [0.0, 1.0]) the raw value is returned
+// unchanged so Validate can surface the structural error to the
+// caller. The persistence path is: Validate → Normalize → store; the
+// raw passthrough means a malformed input never silently rounds to a
+// in-range default.
 func Normalize(s Setting, value string) string {
-	if s.Kind == KindBool {
+	switch s.Kind {
+	case KindBool:
 		return strings.ToLower(value)
+	case KindRatio:
+		normalized, err := normalizeRatio(value)
+		if err != nil {
+			return value
+		}
+		return normalized
+	default:
+		return value
 	}
-	return value
+}
+
+// validateRatio enforces the [0.0, 1.0] inclusive range on the stored
+// string form of a KindRatio setting. The float must be parseable,
+// finite, and in-range; NaN, +/-Inf, and out-of-range values are
+// rejected. Detail strings are not surfaced to clients — handleError
+// logs them and the API layer crafts a literal-string Message from
+// the structural failure mode.
+func validateRatio(value string) error {
+	v, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return fmt.Errorf("ratio value must be a parseable float, got %q: %w", value, err)
+	}
+	if math.IsNaN(v) {
+		return fmt.Errorf("ratio value must be finite, got NaN")
+	}
+	if math.IsInf(v, 0) {
+		return fmt.Errorf("ratio value must be finite, got %v", v)
+	}
+	if v < 0.0 || v > 1.0 {
+		return fmt.Errorf("ratio value must be in [0.0, 1.0], got %v", v)
+	}
+	return nil
+}
+
+// normalizeRatio returns the 2-decimal canonical form of value (e.g.
+// "0.850" → "0.85", "0.5" → "0.50", "1" → "1.00"). It runs validateRatio
+// first so callers cannot use it to coerce malformed or out-of-range
+// inputs into a plausible-looking default.
+func normalizeRatio(value string) (string, error) {
+	if err := validateRatio(value); err != nil {
+		return "", err
+	}
+	v, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		// Unreachable: validateRatio above succeeded. Defensive
+		// re-parse so the function is correct in isolation if a future
+		// caller bypasses validateRatio.
+		return "", fmt.Errorf("ratio value %q is not parseable: %w", value, err)
+	}
+	return strconv.FormatFloat(v, 'f', 2, 64), nil
 }
 
 func validateKind(s Setting, value string) error {
@@ -136,6 +219,10 @@ func validateKind(s Setting, value string) error {
 		// registry does not enforce a schema; Dependency keys are owned
 		// by deps.Manager.
 		return nil
+	case KindRatio:
+		if err := validateRatio(value); err != nil {
+			return fmt.Errorf("setting %q: %w", s.Key, err)
+		}
 	default:
 		return fmt.Errorf("setting %q: unknown kind %v", s.Key, s.Kind)
 	}
@@ -156,7 +243,7 @@ func validateRegistration(s Setting) error {
 	if s.Key == "" {
 		return errors.New("setting key must not be empty; every Setting needs a stable app_config row key")
 	}
-	if s.Kind < KindString || s.Kind > KindDependency {
+	if s.Kind < KindString || s.Kind > KindRatio {
 		return fmt.Errorf("setting kind %d is not a recognized settings.Kind value", int(s.Kind))
 	}
 	if s.Kind == KindDependency && s.Resetable {

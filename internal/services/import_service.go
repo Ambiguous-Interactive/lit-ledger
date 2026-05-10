@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math"
 	"regexp"
 	"strconv"
@@ -16,6 +16,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/sources"
 	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
 )
@@ -150,6 +151,75 @@ type ImportService struct {
 	categoryRepo *db.CategoryRepository
 	metadataRepo *db.MetadataRepository
 	editionsRepo *db.EditionsRepository
+	logger       *slog.Logger
+
+	// bus is optional; when non-nil, per-book inserts publish on
+	// [eventbus.TopicBooks] and per-import lifecycle transitions publish
+	// on [eventbus.TopicJobs] so the realtime invalidation hooks pick up
+	// CSV / JSON / LibraryThing imports without polling.
+	bus *eventbus.Bus
+}
+
+// setLogger implements loggerSetter so [WithLogger] can wire a logger.
+func (s *ImportService) setLogger(logger *slog.Logger) { s.logger = logger }
+
+// setBus implements busSetter so [WithBus] can wire an [eventbus.Bus].
+func (s *ImportService) setBus(bus *eventbus.Bus) { s.bus = bus }
+
+// publishBookCreated emits a [eventbus.TopicBooks] create event for a
+// newly imported book. Mirrors [BookService.publishBookEvent] so the
+// import path does not bypass the realtime invalidation pipeline.
+func (s *ImportService) publishBookCreated(ctx context.Context, bookID int64) {
+	if s.bus == nil {
+		return
+	}
+	idStr := strconv.FormatInt(bookID, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicBooks,
+		eventbus.ActionCreated,
+		eventbus.WithResource("book", idStr),
+		eventbus.WithInvalidate(
+			[]string{"books"},
+			[]string{"books", idStr},
+			[]string{"readingStatus"},
+		),
+	)
+	s.bus.Publish(ctx, evt)
+}
+
+// importJobSubResource is the [eventbus.Resource.Type] value used by the
+// import service so the activity aggregator can disambiguate import
+// progress from other long-running jobs that share TopicJobs.
+const importJobSubResource = "import"
+
+// publishImportLifecycle emits a [eventbus.TopicJobs] event for an
+// import history transition (created / progress / status). Action is one
+// of [eventbus.ActionCreated], [eventbus.ActionProgress],
+// [eventbus.ActionStatus]. The history record carries a status the
+// payload surfaces so subscribers can route success / failure UI without
+// a follow-up GET.
+func (s *ImportService) publishImportLifecycle(ctx context.Context, action string, hist *models.ImportHistory) {
+	if s.bus == nil || hist == nil {
+		return
+	}
+	idStr := strconv.FormatInt(hist.ID, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicJobs,
+		action,
+		eventbus.WithResource(importJobSubResource, idStr),
+		eventbus.WithInvalidate(
+			[]string{"jobs", "active"},
+			[]string{"import-history"},
+			[]string{"import-history", idStr},
+		),
+		eventbus.WithPayload(map[string]any{
+			"importId":    hist.ID,
+			"status":      hist.Status,
+			"source":      hist.Source,
+			"recordCount": hist.RecordCount,
+		}),
+	)
+	s.bus.Publish(ctx, evt)
 }
 
 // NewImportService returns an ImportService backed by the given repositories.
@@ -160,15 +230,19 @@ func NewImportService(
 	tagRepo *db.TagRepository,
 	categoryRepo *db.CategoryRepository,
 	metadataRepo *db.MetadataRepository,
+	opts ...Option,
 ) *ImportService {
-	return &ImportService{
+	svc := &ImportService{
 		importRepo:   importRepo,
 		bookRepo:     bookRepo,
 		authorRepo:   authorRepo,
 		tagRepo:      tagRepo,
 		categoryRepo: categoryRepo,
 		metadataRepo: metadataRepo,
+		logger:       discardLogger(),
 	}
+	applyOptions(svc, opts)
+	return svc
 }
 
 // WithEditions wires the editions repository onto an ImportService so the
@@ -221,6 +295,7 @@ func (s *ImportService) ImportCSV(ctx context.Context, filename string, reader i
 	if _, err := s.importRepo.Create(ctx, hist); err != nil {
 		return nil, fmt.Errorf("creating import history: %w", err)
 	}
+	s.publishImportLifecycle(ctx, eventbus.ActionCreated, hist)
 
 	csvReader := csv.NewReader(reader)
 	csvReader.LazyQuotes = true
@@ -309,6 +384,7 @@ func (s *ImportService) ImportLibraryThingTSVDetailed(ctx context.Context, filen
 	if _, err := s.importRepo.Create(ctx, hist); err != nil {
 		return nil, fmt.Errorf("creating import history: %w", err)
 	}
+	s.publishImportLifecycle(ctx, eventbus.ActionCreated, hist)
 
 	tsvReader := csv.NewReader(reader)
 	tsvReader.Comma = '\t'
@@ -369,6 +445,7 @@ func (s *ImportService) ImportJSON(ctx context.Context, filename string, reader 
 	if _, err := s.importRepo.Create(ctx, hist); err != nil {
 		return nil, fmt.Errorf("creating import history: %w", err)
 	}
+	s.publishImportLifecycle(ctx, eventbus.ActionCreated, hist)
 
 	// Limit decoded data size to 100 MiB + 1 byte to detect overflow.
 	limitedReader := io.LimitReader(reader, 100*1024*1024+1)
@@ -460,6 +537,7 @@ func (s *ImportService) ImportJSON(ctx context.Context, filename string, reader 
 			importErrors = append(importErrors, fmt.Sprintf("book %q: %v", book.Title, err))
 			continue
 		}
+		s.publishBookCreated(ctx, bookID)
 
 		// Remap and set author relationships.
 		authorIDs := make([]int64, 0, len(eb.AuthorIDs))
@@ -849,6 +927,7 @@ func (s *ImportService) failImport(ctx context.Context, hist *models.ImportHisto
 	if updateErr := s.importRepo.Update(ctx, hist); updateErr != nil {
 		return nil, fmt.Errorf("updating failed import record: %w (original error: %s)", updateErr, errMsg)
 	}
+	s.publishImportLifecycle(ctx, eventbus.ActionStatus, hist)
 	return hist, nil
 }
 
@@ -867,6 +946,7 @@ func (s *ImportService) completeImport(ctx context.Context, hist *models.ImportH
 	if err := s.importRepo.Update(ctx, hist); err != nil {
 		return nil, fmt.Errorf("updating import record: %w", err)
 	}
+	s.publishImportLifecycle(ctx, eventbus.ActionStatus, hist)
 	return hist, nil
 }
 
@@ -916,6 +996,7 @@ func (s *ImportService) importCSVRow(ctx context.Context, row []string, colMap m
 	if err != nil {
 		return fmt.Errorf("creating book %q: %w", book.Title, err)
 	}
+	s.publishBookCreated(ctx, bookID)
 
 	// Link author.
 	if authorName != "" {
@@ -1112,7 +1193,10 @@ func (s *ImportService) attachLibraryThingEditionWithMerge(ctx context.Context, 
 				// Tolerate the merge failure: the edition attach
 				// below is the correctness-critical work and a
 				// failed metadata fill can be retried next sync.
-				log.Printf("import: warn: merging librarything metadata onto book %d: %v", existing.ID, err)
+				s.logger.Warn("import: merging librarything metadata onto book",
+					slog.Int64("book_id", existing.ID),
+					slog.Any("err", err),
+				)
 			}
 		}
 	}
@@ -1376,7 +1460,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 			// Partial failure (work_key SetWorkKey failed but book
 			// persisted). Log and continue so the edition attach
 			// still runs.
-			log.Printf("import: warn: %v", cErr)
+			s.logger.Warn("import: create-book non-fatal error", slog.Any("err", cErr))
 		}
 		bookID = created.ID
 		if !wasCreated {
@@ -1386,6 +1470,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 			// caller's "Skipped" counter bumps.
 			return s.attachLibraryThingEditionWithMerge(ctx, created, book, workKey)
 		}
+		s.publishBookCreated(ctx, bookID)
 		edition := &models.Edition{
 			BookID:     bookID,
 			SourceID:   sources.LibraryThingID,
@@ -1401,6 +1486,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 		if err != nil {
 			return fmt.Errorf("creating book %q: %w", title, err)
 		}
+		s.publishBookCreated(ctx, bookID)
 	}
 
 	// Link authors. Real LibraryThing exports vary: some populate the
@@ -1535,6 +1621,7 @@ func (s *ImportService) ImportLibraryThingRSSItems(ctx context.Context, items []
 	if _, err := s.importRepo.Create(ctx, hist); err != nil {
 		return nil, fmt.Errorf("creating import history: %w", err)
 	}
+	s.publishImportLifecycle(ctx, eventbus.ActionCreated, hist)
 
 	var importErrors []string
 	var count int
@@ -1672,6 +1759,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 	if err != nil {
 		return fmt.Errorf("creating book %q: %w", title, err)
 	}
+	s.publishBookCreated(ctx, bookID)
 
 	// PR-4 Workstream 4c: stamp work_key + attach a physical edition so
 	// a later Calibre sync matching the same work folds into this row.

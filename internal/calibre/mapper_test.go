@@ -1,6 +1,7 @@
 package calibre
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -192,6 +193,11 @@ var calibreMapBookAllowlist = map[string]string{
 	// MapBook is pure and has no access to the format set. Verified by
 	// TestCalibreSyncService_PersistsFormats in the services package.
 	"MediaType": "derived by sync service via services.DeriveMediaType, not at mapping time",
+	// CoverGeneration is an additive cache-bust counter the enrichment
+	// apply path bumps; new Calibre rows start at 0 (the column default)
+	// and the BookRepository scan path reads it back automatically.
+	// MapBook deliberately leaves it as the zero value.
+	"CoverGeneration": "managed by ApplyMergedToBook; new rows default to 0 via the column DEFAULT",
 	// Title is intentionally not in the allowlist: TestMapBookFieldCoverage
 	// asserts it is populated.
 }
@@ -1024,6 +1030,79 @@ func TestNormalizeRelativeCalibrePath(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Fatalf("normalizeRelativeCalibrePath(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSafeFilenameSegment(t *testing.T) {
+	t.Parallel()
+
+	// Each rejection case asserts the returned error wraps the package's
+	// sentinel via errors.Is so log-line classifiers stay structural rather
+	// than string-matching message bodies.
+	rejectCases := []struct {
+		name    string
+		input   string
+		wantErr error
+	}{
+		{name: "empty string", input: "", wantErr: errEmptyFilenameSegment},
+		{name: "whitespace only", input: "   \t  ", wantErr: errEmptyFilenameSegment},
+		{name: "contains NUL byte", input: "book\x00.epub", wantErr: errFilenameSegmentNUL},
+		{name: "contains forward slash", input: "dir/book.epub", wantErr: errFilenameSegmentSeparator},
+		{name: "contains backslash", input: "dir\\book.epub", wantErr: errFilenameSegmentSeparator},
+		{name: "exact parent traversal", input: "..", wantErr: errFilenameSegmentParent},
+		// Leading `/` is caught by the separator branch first; this asserts
+		// that ordering so a future refactor that re-orders the checks
+		// (e.g. consults filepath.IsAbs before separators) trips the test.
+		{name: "absolute unix path", input: "/etc/passwd", wantErr: errFilenameSegmentSeparator},
+		// Drive-prefix is the only shape that reaches the absolute-path
+		// branch on Linux, since `filepath.IsAbs` only fires for `/`-rooted
+		// inputs which the separator branch already rejected.
+		{name: "windows drive prefix", input: "C:book.epub", wantErr: errFilenameSegmentAbsolute},
+		{name: "reserved CON", input: "CON", wantErr: errFilenameSegmentReserved},
+		{name: "reserved con lowercase", input: "con", wantErr: errFilenameSegmentReserved},
+		{name: "reserved CON.epub", input: "CON.epub", wantErr: errFilenameSegmentReserved},
+		{name: "reserved AUX", input: "AUX", wantErr: errFilenameSegmentReserved},
+		{name: "reserved NUL", input: "NUL", wantErr: errFilenameSegmentReserved},
+		{name: "reserved PRN", input: "PRN", wantErr: errFilenameSegmentReserved},
+		{name: "reserved COM1", input: "COM1", wantErr: errFilenameSegmentReserved},
+		{name: "reserved COM9.pdf", input: "COM9.pdf", wantErr: errFilenameSegmentReserved},
+		{name: "reserved LPT1", input: "LPT1", wantErr: errFilenameSegmentReserved},
+		{name: "reserved lpt9 mixed case", input: "Lpt9", wantErr: errFilenameSegmentReserved},
+	}
+
+	for _, tc := range rejectCases {
+		tc := tc
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := SafeFilenameSegment(tc.input)
+			if err == nil {
+				t.Fatalf("SafeFilenameSegment(%q) = nil, want error wrapping %v", tc.input, tc.wantErr)
+			}
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("SafeFilenameSegment(%q) = %v, want errors.Is == %v", tc.input, err, tc.wantErr)
+			}
+		})
+	}
+
+	acceptCases := []struct {
+		name  string
+		input string
+	}{
+		{name: "simple book.epub", input: "book.epub"},
+		{name: "title with spaces and dash", input: "My Book - Author.pdf"},
+		{name: "unicode filename", input: "unicode-name-📚.epub"},
+	}
+
+	for _, tc := range acceptCases {
+		tc := tc
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			if err := SafeFilenameSegment(tc.input); err != nil {
+				t.Fatalf("SafeFilenameSegment(%q) = %v, want nil", tc.input, err)
 			}
 		})
 	}

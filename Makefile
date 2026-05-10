@@ -1,4 +1,4 @@
-.PHONY: build dev test lint docker migrate generate generate-settings-registry clean help quick-launch test-scripts lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services lint-runtime-gid-shared lint-frontend check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-actionlint-install-contracts test-install-hooks-contracts release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks
+.PHONY: build dev test lint docker migrate generate generate-settings-registry clean help quick-launch test-scripts check-coverage lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services check-dep-images lint-runtime-gid-shared lint-ensure-running-callers lint-provider-tagged-clients lint-frontend check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-staticcheck-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-actionlint-install-contracts test-devcontainer-contracts test-install-hooks-contracts release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks supervisor-doctor supervisor-reset check-vuln check-nil fuzz-smoke test-shuffle
 
 # Default target
 help: ## Show this help
@@ -14,7 +14,7 @@ build-backend: build-frontend ## Build Go backend with embedded frontend
 	go build -tags fts5 -o bin/lit-ledger ./cmd/server
 
 dev: ## Run development server with hot reload
-	go run -tags fts5 ./cmd/server
+	bash scripts/dev.sh --backend-only
 
 dev-frontend: ## Run frontend dev server
 	cd web && npm run dev
@@ -23,6 +23,16 @@ test: test-backend test-frontend test-scripts ## Run all tests
 
 test-backend: check-backend-test-deps ## Run Go tests with race detector
 	go test -race -tags fts5 $$(go list ./... | grep -v node_modules)
+
+test-shuffle: check-backend-test-deps ## Run Go tests with race + randomized order (mirrors CI; faster than test-backend's coverage path)
+	go test -tags fts5 -shuffle=on -race -count=1 ./...
+
+fuzz-smoke: ## Run a 5s smoke pass over every Go fuzz target (mirrors the weekly CI fuzz-smoke job, shorter budget)
+	bash scripts/run-fuzz-smoke.sh -fuzztime=5s
+
+check-coverage: ## Run backend tests with coverage and fail if below the ratchet threshold
+	go test -tags fts5 -coverprofile=/tmp/lit-ledger-coverage.out ./... > /dev/null 2>&1 || true
+	bash scripts/check-coverage.sh /tmp/lit-ledger-coverage.out
 
 test-frontend: ## Run frontend tests
 	cd web && npm run test
@@ -50,19 +60,29 @@ check-workflow-lint-deps: ## Verify dependencies required by workflow lint check
 lint-workflows: check-workflow-lint-deps ## Run GitHub workflow/action YAML linters
 	bash scripts/check-workflows.sh
 
-lint-backend: check-backend-lint-deps ## Run Go linters
+lint-backend: check-backend-lint-deps lint-ensure-running-callers lint-provider-tagged-clients ## Run Go linters
 	bash scripts/check-go-format.sh
 	bash scripts/check-go-imports.sh
 	go vet -tags fts5 $$(go list ./... | grep -v node_modules)
+	mkdir -p .cache/staticcheck
 	mkdir -p .cache/golangci-lint
 	@backend_packages_raw="$$(bash scripts/list-backend-packages.sh)" || { \
 		echo "Failed to list backend Go packages for golangci-lint" >&2; \
 		exit 1; \
 	}; \
 	backend_packages="$$(printf '%s\n' "$$backend_packages_raw" | sed '/^$$/d')"; \
+	if [ -z "$$backend_packages" ]; then \
+		echo "No backend Go packages found for staticcheck" >&2; \
+		exit 1; \
+	fi; \
+	package_count="$$(printf '%s\n' "$$backend_packages" | wc -l | tr -d '[:space:]')"; \
+	echo "staticcheck diagnostics: package_count=$$package_count"; \
+	printf '%s\n' "$$backend_packages"; \
+	set -- $$backend_packages; \
+	XDG_CACHE_HOME="$$(pwd)/.cache/staticcheck" staticcheck -tags fts5 "$$@" || exit $$?; \
 	module_path="$$(go list -m -f '{{.Path}}')"; \
 	backend_targets="$$(printf '%s\n' "$$backend_packages" | awk -v m="$$module_path" '{ if ($$0 == m) { print "." } else { sub("^" m "/", "./", $$0); print $$0 } }')"; \
-	if [ -z "$$backend_packages" ]; then \
+	if [ -z "$$backend_targets" ]; then \
 		echo "No backend Go packages found for golangci-lint" >&2; \
 		exit 1; \
 	fi; \
@@ -111,11 +131,41 @@ lint-settings-registry-mirror: ## Lint that web/src/lib/settings-registry.ts is 
 lint-no-docker-socket-in-main: ## Verify lit-ledger main image never mounts the Docker socket.
 	@bash scripts/lint-no-docker-socket-in-main.sh
 
-lint-deps-yaml-services: ## Verify every registered Manager has a docker/dependencies.yml service.
+lint-deps-yaml-services: ## Verify every registered Manager has a docker/docker-compose.dependencies.yml service.
 	@bash scripts/lint-deps-yaml-services.sh
+
+check-dep-images: ## Probe Docker Hub for every dep image tag pinned in docker/docker-compose.dependencies.yml.
+	@bash scripts/check-dep-images.sh
 
 lint-runtime-gid-shared: ## Verify both lit-ledger images share the runtime gid used to chown the supervisor socket.
 	@bash scripts/lint-runtime-gid-shared.sh
+
+lint-ensure-running-callers: ## Verify a production-code caller of deps.Manager.EnsureRunning exists (lifecycle invariant).
+	@bash scripts/lint-ensure-running-callers.sh
+
+lint-provider-tagged-clients: ## Verify outbound *http.Client construction in provider-facing packages goes through observability.NewProviderClient.
+	@bash scripts/lint-provider-tagged-clients.sh
+
+check-vuln: ## Run govulncheck against the backend and fail on any un-suppressed called vulnerability (see scripts/govulncheck-suppress.yaml). Honours GOTOOLCHAIN_OVERRIDE=1 to scan against the host stdlib instead of go.mod's pinned toolchain, and GOVULNCHECK_STALE_FAIL_DAYS (default 90) to tighten/loosen the review_by hard-fail window.
+	@bash scripts/run-govulncheck.sh
+
+check-nil:  ## Run nilaway advisory-only static analysis (not CI-gated; many false positives)
+	@command -v nilaway >/dev/null 2>&1 || { \
+		echo "nilaway not installed; run: go install go.uber.org/nilaway/cmd/nilaway@latest" >&2; \
+		exit 1; \
+	}
+	@nilaway -tags fts5 -test=false -pretty-print=true ./internal/... ./cmd/... 2>&1 || true
+	@echo "[check-nil] advisory only — review findings manually"
+
+supervisor-doctor: ## Diagnose the lit-ledger supervisor sidecar socket (read-only; always safe).
+	@bash scripts/supervisor-doctor.sh
+
+# Without CONFIRM=1, supervisor-reset.sh prints a "REFUSAL:" banner and exits 0
+# (intentional UX choice — see the script's header comment). Make therefore
+# does NOT wrap a benign dry-run as `make: *** Error 1`. With CONFIRM=1, the
+# destructive path runs and any real failure surfaces a non-zero exit normally.
+supervisor-reset: ## Reset the supervisor socket volume (destructive; requires CONFIRM=1; without CONFIRM=1 prints a refusal banner and exits 0).
+	@CONFIRM=$(CONFIRM) bash scripts/supervisor-reset.sh
 
 lint-llm-instructions: ## Validate .llm instruction and skills index contracts
 	bash scripts/run-pwsh.sh -NoProfile -File scripts/lint-llm-instructions.ps1
@@ -156,7 +206,7 @@ quick-launch: ## Start dev servers with auto-port selection (Bash)
 	bash scripts/dev.sh
 
 test-scripts: ## Run shell script self-tests
-	bash scripts/dev.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/byte-size-units-lib.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/dependabot-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/contract-assertions-lib.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh && bash scripts/lint-media-type-coverage.test.sh && bash scripts/lint-stat-card-link.test.sh
+	bash scripts/dev.test.sh && bash scripts/dev-deps.test.sh && bash scripts/dev-deps-otel-required.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/byte-size-units-lib.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/dependabot-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/devcontainer-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/contract-assertions-lib.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh && bash scripts/lint-media-type-coverage.test.sh && bash scripts/lint-stat-card-link.test.sh
 
 test-hook-preflight-contracts: ## Verify hook preflight invariants
 	bash scripts/hook-preflight-contracts.test.sh
@@ -175,6 +225,9 @@ test-sqlite-driver-registration-contract: ## Verify sqlite driver registration i
 
 test-actionlint-install-contracts: ## Verify actionlint install guidance avoids remote script execution
 	bash scripts/actionlint-install-contracts.test.sh
+
+test-devcontainer-contracts: ## Verify devcontainer configuration contracts
+	bash scripts/devcontainer-contracts.test.sh
 
 test-install-hooks-contracts: ## Verify install-hooks stage-safe alias and subdirectory behavior
 	bash scripts/install-hooks-contracts.test.sh
@@ -200,7 +253,7 @@ check-dev-reliability-deps: ## Verify dependencies required by dev startup relia
 		exit 0; \
 	fi; \
 	missing=""; \
-	for tool in shellcheck bash; do \
+	for tool in shellcheck bash node; do \
 		if ! command -v $$tool >/dev/null 2>&1; then \
 			missing="$$missing $$tool"; \
 		fi; \
@@ -208,8 +261,8 @@ check-dev-reliability-deps: ## Verify dependencies required by dev startup relia
 	if [ -n "$$missing" ]; then \
 		echo "Missing required tools for dev-reliability:$$missing" >&2; \
 		echo "Install guidance:" >&2; \
-		echo "  Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y shellcheck bash" >&2; \
-		echo "  macOS (Homebrew): brew install shellcheck bash" >&2; \
+		echo "  Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y shellcheck bash nodejs" >&2; \
+		echo "  macOS (Homebrew): brew install shellcheck bash node" >&2; \
 		echo "  PowerShell: install a working pwsh runtime (required for dev.ps1 checks)" >&2; \
 		echo "    - Debian/Ubuntu: follow Microsoft PowerShell install docs" >&2; \
 		echo "    - macOS (Homebrew): brew install --cask powershell" >&2; \
@@ -285,6 +338,7 @@ check-backend-lint-deps: ## Verify dependencies required by backend lint checks
 		exit 0; \
 	fi; \
 	$(MAKE) check-golangci-lint-deps; \
+	$(MAKE) check-staticcheck-deps; \
 	$(MAKE) check-goimports-deps; \
 	echo "Backend lint dependencies are present"
 
@@ -302,6 +356,15 @@ check-golangci-lint-deps: ## Verify golangci-lint is available for backend lint 
 		exit 1; \
 	fi; \
 	echo "golangci-lint is available"
+
+check-staticcheck-deps: ## Verify staticcheck is available for backend lint checks
+	@if ! command -v staticcheck >/dev/null 2>&1; then \
+		echo "staticcheck is required for backend lint checks" >&2; \
+		echo "Install with: go install honnef.co/go/tools/cmd/staticcheck@v0.7.0" >&2; \
+		echo "If you are in a dev container, rebuild/reopen so .devcontainer/on-create.sh runs" >&2; \
+		exit 1; \
+	fi; \
+	echo "staticcheck is available"
 
 lint-dev-scripts: ## Lint dev startup scripts and hooks with source-aware shellcheck
 	@if ! command -v shellcheck >/dev/null 2>&1; then \

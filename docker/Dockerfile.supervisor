@@ -40,6 +40,9 @@
 #   - RUNTIME_GID: override on hosts where 1100 collides with a host gid;
 #     MUST be passed identically to docker/Dockerfile and this file in the
 #     same compose build invocation.
+#   - RUNTIME_UID: override on hosts where the default supervisor uid (1100)
+#     collides. In dev-deps mode scripts/dev.sh passes the host uid so the
+#     bind-mounted /run/lit-ledger permissions align without root chown hacks.
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -65,10 +68,10 @@ COPY . .
 #     needs to surface its own stack via panic logs in production.
 ENV CGO_ENABLED=0 GOOS=linux
 RUN go build \
-        -trimpath \
-        -ldflags="-s -w" \
-        -o /out/lit-ledger-supervisor \
-        ./cmd/supervisor
+    -trimpath \
+    -ldflags="-s -w" \
+    -o /out/lit-ledger-supervisor \
+    ./cmd/supervisor
 
 # -----------------------------------------------------------------------------
 # Stage 2: minimal runtime image. Non-root by construction.
@@ -88,6 +91,11 @@ ARG DOCKER_GID=999
 # Enforced by scripts/lint-runtime-gid-shared.sh.
 ARG RUNTIME_GID=1100
 
+# RUNTIME_UID is the uid used by the supervisor runtime user. Production keeps
+# a stable default; dev-deps can override this to match the host uid so bind
+# mounts under ${LIT_LEDGER_REPO_ROOT}/.dev/run avoid ownership mismatches.
+ARG RUNTIME_UID=1100
+
 # tini = PID-1 reaper / signal forwarder. ca-certificates is required for the
 # Docker SDK's TLS calls to a remote daemon (not used in the default unix-
 # socket path, but harmless and useful when SUPERVISOR_DOCKER_HOST is set).
@@ -104,7 +112,7 @@ RUN apk add --no-cache tini ca-certificates
 # A separate 'docker' group with the host daemon's gid (DOCKER_GID) grants
 # the supervisor read+write on the bind-mounted /var/run/docker.sock.
 RUN addgroup -g "${RUNTIME_GID}" runtime \
-    && adduser -S -G runtime supervisor \
+    && adduser -S -u "${RUNTIME_UID}" -G runtime supervisor \
     && addgroup -g "${DOCKER_GID}" docker \
     && addgroup supervisor docker \
     && mkdir -p /run/lit-ledger \
@@ -118,8 +126,8 @@ COPY --from=builder /out/lit-ledger-supervisor /usr/local/bin/lit-ledger-supervi
 # is the right answer when the operator does not configure compose).
 ENV SUPERVISOR_SOCKET_PATH=/run/lit-ledger/supervisor.sock \
     SUPERVISOR_NETWORK_NAME=lit-ledger-deps \
-    SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:7.16.0 \
-    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.1.48
+    SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:9.7.0 \
+    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.22.1
 
 USER supervisor
 

@@ -118,16 +118,26 @@ func (r *EnrichmentJobsRepository) CreateJob(ctx context.Context, job *models.En
 	}
 	defer tx.Rollback()
 
+	var floorVal sql.NullFloat64
+	if job.ConfidenceFloor != nil {
+		floorVal = sql.NullFloat64{Float64: *job.ConfidenceFloor, Valid: true}
+	}
+	var strategyVal sql.NullString
+	if job.MergeStrategy != nil && *job.MergeStrategy != "" {
+		strategyVal = sql.NullString{String: *job.MergeStrategy, Valid: true}
+	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO enrichment_jobs (
 			status, filter_json, total_books,
 			processed_books, succeeded_books, failed_books,
-			created_at
-		) VALUES (?, ?, ?, 0, 0, 0, ?)`,
+			created_at, confidence_floor, merge_strategy
+		) VALUES (?, ?, ?, 0, 0, 0, ?, ?, ?)`,
 		string(job.Status),
 		string(filterJSON),
 		job.TotalBooks,
 		job.CreatedAt,
+		floorVal,
+		strategyVal,
 	)
 	if err != nil {
 		// idx_enrichment_jobs_one_active (migration 024) is a partial
@@ -228,7 +238,11 @@ func (r *EnrichmentJobsRepository) MarkBookProcessed(
 
 	now := models.Now()
 	var errVal sql.NullString
-	if status == models.EnrichmentJobBookStatusFailed && errStr != "" {
+	// Failed rows record the underlying error; Skipped rows record an
+	// optional "reason" string (e.g. low-confidence floor message)
+	// using the same column. Succeeded rows leave the column NULL.
+	if errStr != "" && (status == models.EnrichmentJobBookStatusFailed ||
+		status == models.EnrichmentJobBookStatusSkipped) {
 		errVal = sql.NullString{String: errStr, Valid: true}
 	}
 
@@ -654,7 +668,8 @@ func (r *EnrichmentJobsRepository) statusOf(ctx context.Context, jobID int64) (m
 // Create/MarkBook/MarkJob INSERT/UPDATE statements above.
 const enrichmentJobColumns = `id, status, filter_json,
 		total_books, processed_books, succeeded_books, failed_books,
-		created_at, started_at, finished_at, last_error`
+		created_at, started_at, finished_at, last_error,
+		confidence_floor, merge_strategy`
 
 // scanRow is the minimal interface satisfied by both *sql.Row and *sql.Rows
 // for shared scan helpers.
@@ -680,12 +695,14 @@ func scanEnrichmentJob(row enrichmentScannable) (*models.EnrichmentJob, error) {
 // the source is a *sql.Row.
 func scanEnrichmentJobRows(scanner enrichmentScannable) (*models.EnrichmentJob, error) {
 	var (
-		job        models.EnrichmentJob
-		statusStr  string
-		filterJSON string
-		startedAt  sql.NullInt64
-		finishedAt sql.NullInt64
-		lastErrStr sql.NullString
+		job             models.EnrichmentJob
+		statusStr       string
+		filterJSON      string
+		startedAt       sql.NullInt64
+		finishedAt      sql.NullInt64
+		lastErrStr      sql.NullString
+		confidenceFloor sql.NullFloat64
+		mergeStrategy   sql.NullString
 	)
 	if err := scanner.Scan(
 		&job.ID,
@@ -699,6 +716,8 @@ func scanEnrichmentJobRows(scanner enrichmentScannable) (*models.EnrichmentJob, 
 		&startedAt,
 		&finishedAt,
 		&lastErrStr,
+		&confidenceFloor,
+		&mergeStrategy,
 	); err != nil {
 		return nil, fmt.Errorf("enrichment repo: scan job row: %w", err)
 	}
@@ -720,6 +739,14 @@ func scanEnrichmentJobRows(scanner enrichmentScannable) (*models.EnrichmentJob, 
 	if lastErrStr.Valid {
 		s := lastErrStr.String
 		job.LastError = &s
+	}
+	if confidenceFloor.Valid {
+		v := confidenceFloor.Float64
+		job.ConfidenceFloor = &v
+	}
+	if mergeStrategy.Valid {
+		s := mergeStrategy.String
+		job.MergeStrategy = &s
 	}
 	if strings.TrimSpace(filterJSON) != "" {
 		if err := json.Unmarshal([]byte(filterJSON), &job.Filter); err != nil {

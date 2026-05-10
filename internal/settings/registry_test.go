@@ -547,3 +547,129 @@ func itoa(n int) string {
 	}
 	return string(digits[i:])
 }
+
+// TestKindRatio_ValidatesBounds locks the [0.0, 1.0] inclusive range
+// for KindRatio. Boundary values pass; NaN, infinities, out-of-range,
+// non-numeric, and empty strings reject. The cases double as the
+// contract for the frontend slider primitive: the slider clamps inputs
+// to [0, 1] AND the backend rejects out-of-range values, so a typed
+// override that bypasses the slider still cannot store a malformed
+// value.
+func TestKindRatio_ValidatesBounds(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		input   string
+		wantErr bool
+	}{
+		{name: "lower bound 0.0 ok", input: "0.0", wantErr: false},
+		{name: "midpoint 0.5 ok", input: "0.5", wantErr: false},
+		{name: "upper bound 1.0 ok", input: "1.0", wantErr: false},
+		{name: "below zero rejected", input: "-0.01", wantErr: true},
+		{name: "above one rejected", input: "1.01", wantErr: true},
+		{name: "NaN rejected", input: "NaN", wantErr: true},
+		{name: "non-numeric rejected", input: "abc", wantErr: true},
+		{name: "empty rejected", input: "", wantErr: true},
+		{name: "positive infinity rejected", input: "Inf", wantErr: true},
+		{name: "negative infinity rejected", input: "-Inf", wantErr: true},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := Validate(Setting{Key: "k", Kind: KindRatio}, tc.input)
+			if tc.wantErr && err == nil {
+				t.Fatalf("Validate(KindRatio, %q) = nil, want error", tc.input)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("Validate(KindRatio, %q) = %v, want nil", tc.input, err)
+			}
+		})
+	}
+}
+
+// TestKindRatio_NormalizesToTwoDecimals locks the canonical 2-decimal
+// stored form. The slider step on the frontend is 0.01, so storing
+// "0.850" / "0.8500" / "0.85" all as "0.85" makes the modified-vs-
+// default comparison robust against trailing-zero noise.
+//
+// The test also covers the malformed-passthrough rule: Normalize
+// returns the raw value unchanged when validateRatio fails, so the
+// downstream Validate step can surface the structural error to the
+// caller instead of silently rounding to 0 or 1.
+func TestKindRatio_NormalizesToTwoDecimals(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "trailing zero stripped", input: "0.850", want: "0.85"},
+		{name: "single decimal padded", input: "0.5", want: "0.50"},
+		{name: "integer one padded", input: "1", want: "1.00"},
+		{name: "integer zero padded", input: "0", want: "0.00"},
+		{name: "already canonical", input: "0.85", want: "0.85"},
+		{name: "long fraction rounded down", input: "0.844", want: "0.84"},
+		{name: "long fraction rounded up", input: "0.846", want: "0.85"},
+		// Malformed passthrough: see Normalize doc comment.
+		{name: "non-numeric passes through unchanged", input: "abc", want: "abc"},
+		{name: "out-of-range passes through unchanged", input: "1.5", want: "1.5"},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := Normalize(Setting{Key: "k", Kind: KindRatio}, tc.input)
+			if got != tc.want {
+				t.Fatalf("Normalize(KindRatio, %q) = %q, want %q", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestKindRatio_FormatDefaultAcceptsStringAndFloat verifies that a
+// Setting registered with a string-form Default ("0.85") OR a typed
+// float64 Default (0.85) both round-trip to the canonical 2-decimal
+// stored form. Registration sites already write the string form
+// today; the float64 path is exercised so a future
+// `metadata.DefaultBulkConfidenceFloor`-style typed constant can
+// flow into Default without an inline strconv.FormatFloat call.
+func TestKindRatio_FormatDefaultAcceptsStringAndFloat(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		setting Setting
+		want    string
+		wantOK  bool
+		wantErr bool
+	}{
+		{name: "string default", setting: Setting{Key: "k", Kind: KindRatio, Default: "0.85"}, want: "0.85", wantOK: true},
+		{name: "float64 default", setting: Setting{Key: "k", Kind: KindRatio, Default: 0.85}, want: "0.85", wantOK: true},
+		{name: "string trailing zero", setting: Setting{Key: "k", Kind: KindRatio, Default: "0.500"}, want: "0.50", wantOK: true},
+		{name: "string out of range", setting: Setting{Key: "k", Kind: KindRatio, Default: "1.5"}, wantErr: true},
+		{name: "wrong type", setting: Setting{Key: "k", Kind: KindRatio, Default: 5}, wantErr: true},
+		{name: "nil default", setting: Setting{Key: "k", Kind: KindRatio, Default: nil}, wantOK: false},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok, err := FormatDefault(tc.setting)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("FormatDefault(%v): expected error, got value=%q ok=%v", tc.setting.Default, got, ok)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("FormatDefault(%v): unexpected error: %v", tc.setting.Default, err)
+			}
+			if ok != tc.wantOK {
+				t.Fatalf("FormatDefault(%v): ok = %v, want %v", tc.setting.Default, ok, tc.wantOK)
+			}
+			if got != tc.want {
+				t.Fatalf("FormatDefault(%v): value = %q, want %q", tc.setting.Default, got, tc.want)
+			}
+		})
+	}
+}

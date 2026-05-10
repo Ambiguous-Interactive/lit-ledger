@@ -102,6 +102,15 @@ The `OnboardGate` component in [web/src/App.tsx](web/src/App.tsx) wraps
 the existing `WizardGate` and MUST resolve both stages before rendering
 children to avoid a flash of dashboard between the queries.
 
+### Multi-source pages
+
+Pages combining a snapshot fetch with an SSE patch stream MUST wrap the
+page body in `<ErrorBoundary>` and render three explicit branches
+(loading / error / ready) themselves; never delegate the error path to a
+single child. A child swallowing the error leaves the page blank on
+first load — see Activity page regression. Reset with a manual nonce so
+a transient failure doesn't poison the cache permanently.
+
 ## Anti-patterns
 
 | Anti-pattern                                                            | Instead                                                                    |

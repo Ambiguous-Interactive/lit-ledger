@@ -151,6 +151,17 @@ func fixtureSettings() []settings.Setting {
 			Sensitivity: settings.SensSecret,
 		},
 		{
+			Key:         "fixture.ratio",
+			Kind:        settings.KindRatio,
+			Group:       "Fixture",
+			Label:       "Ratio fixture",
+			Description: "A KindRatio entry; the canonical 2-decimal stored form means \"0.850\" round-trips as \"0.85\".",
+			Default:     "0.85",
+			Surfaced:    true,
+			Resetable:   true,
+			Sensitivity: settings.SensPublic,
+		},
+		{
 			Key:         "fixture.url",
 			Kind:        settings.KindURL,
 			Group:       "Fixture",
@@ -387,13 +398,14 @@ func TestUpdateGolden(t *testing.T) {
 // up Kind X"). This test fails loudly with a more specific message.
 //
 // The contract: kindNames and kindTSOrder must both have one entry
-// per Kind value, indexed densely from KindString (0) to
-// KindDependency (the last constant).
+// per Kind value, indexed densely from KindString (0) to KindRatio
+// (the last constant; updated when a new Kind is appended to the
+// enum block in internal/settings/registry.go).
 func TestKindNamesCoverAllKinds(t *testing.T) {
 	t.Parallel()
 
-	if want := int(settings.KindDependency) + 1; len(kindNames) != want {
-		t.Fatalf("kindNames has %d entries, expected %d (one per Kind from KindString to KindDependency); update kindNames in gen.go AND the TS Kind union", len(kindNames), want)
+	if want := int(settings.KindRatio) + 1; len(kindNames) != want {
+		t.Fatalf("kindNames has %d entries, expected %d (one per Kind from KindString to KindRatio); update kindNames in gen.go AND the TS Kind union", len(kindNames), want)
 	}
 	if len(kindTSOrder) != len(kindNames) {
 		t.Fatalf("kindTSOrder length %d != kindNames length %d; both must list every Kind exactly once", len(kindTSOrder), len(kindNames))

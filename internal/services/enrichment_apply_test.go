@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -53,7 +54,7 @@ func TestApplyMergedToBook_FillsBlankFields(t *testing.T) {
 		},
 	}
 
-	changed, err := svc.ApplyMergedToBook(context.Background(), id, result)
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, BulkApplyPolicy{})
 	if err != nil {
 		t.Fatalf("ApplyMergedToBook: %v", err)
 	}
@@ -109,7 +110,7 @@ func TestApplyMergedToBook_PreservesCuratedValues(t *testing.T) {
 		},
 	}
 
-	changed, err := svc.ApplyMergedToBook(context.Background(), id, result)
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, BulkApplyPolicy{})
 	if err != nil {
 		t.Fatalf("ApplyMergedToBook: %v", err)
 	}
@@ -170,7 +171,7 @@ func TestApplyMergedToBook_NoOpWhenAllFieldsWouldNotChange(t *testing.T) {
 		},
 	}
 
-	changed, err := svc.ApplyMergedToBook(context.Background(), id, result)
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, BulkApplyPolicy{})
 	if err != nil {
 		t.Fatalf("ApplyMergedToBook: %v", err)
 	}
@@ -184,7 +185,7 @@ func TestApplyMergedToBook_NilResultIsNoOp(t *testing.T) {
 	svc, database := newTestEnrichmentSvc(t)
 	id := seedBlankBook(t, database, "T")
 
-	changed, err := svc.ApplyMergedToBook(context.Background(), id, nil)
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, nil, BulkApplyPolicy{})
 	if err != nil {
 		t.Fatalf("ApplyMergedToBook(nil): %v", err)
 	}
@@ -204,7 +205,7 @@ func TestApplyMergedToBook_CoverURLRoutesToURLColumn(t *testing.T) {
 			CoverURL: "https://covers.openlibrary.org/b/id/12345-L.jpg",
 		},
 	}
-	changed, err := svc.ApplyMergedToBook(context.Background(), id, result)
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, BulkApplyPolicy{})
 	if err != nil {
 		t.Fatalf("ApplyMergedToBook: %v", err)
 	}
@@ -236,7 +237,7 @@ func TestApplyMergedToBook_CoverPathStaysOnPathColumn(t *testing.T) {
 			CoverURL: "Smith/Book/cover.jpg",
 		},
 	}
-	changed, err := svc.ApplyMergedToBook(context.Background(), id, result)
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, BulkApplyPolicy{})
 	if err != nil {
 		t.Fatalf("ApplyMergedToBook: %v", err)
 	}
@@ -273,7 +274,7 @@ func TestApplyMergedToBook_PreservesExistingCover(t *testing.T) {
 			CoverURL: "https://provider.example/y.jpg",
 		},
 	}
-	changed, err := svc.ApplyMergedToBook(context.Background(), id, result)
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, BulkApplyPolicy{})
 	if err != nil {
 		t.Fatalf("ApplyMergedToBook: %v", err)
 	}
@@ -283,5 +284,297 @@ func TestApplyMergedToBook_PreservesExistingCover(t *testing.T) {
 	got, _ := bookRepo.GetByID(context.Background(), id)
 	if got.CoverImageURL != "https://existing.example/x.jpg" {
 		t.Errorf("CoverImageURL = %q, want preserved value", got.CoverImageURL)
+	}
+}
+
+// TestApplyMergedToBook_RejectsBelowConfidenceFloor pins the new floor
+// guard: a low-confidence result with a non-zero floor MUST short-
+// circuit before any book mutation and surface ErrBelowConfidenceFloor
+// so the bulk worker can record the per-book audit row as Skipped.
+func TestApplyMergedToBook_RejectsBelowConfidenceFloor(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestEnrichmentSvc(t)
+	id := seedBlankBook(t, database, "Original Title")
+
+	result := &metadata.EnrichmentResult{
+		Merged:        metadata.BookMetadata{Title: "Original Title", Description: "Lores"},
+		TopConfidence: 0.40,
+	}
+	policy := BulkApplyPolicy{Floor: 0.85, Strategy: MergeStrategyBlankWins}
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, policy)
+	if !errors.Is(err, ErrBelowConfidenceFloor) {
+		t.Fatalf("err = %v, want ErrBelowConfidenceFloor", err)
+	}
+	if changed {
+		t.Fatal("changed = true, want false (book row must NOT be mutated below floor)")
+	}
+
+	bookRepo := db.NewBookRepository(database)
+	got, _ := bookRepo.GetByID(context.Background(), id)
+	if got.Description != "" {
+		t.Errorf("Description = %q, want empty (book row must not have been touched)", got.Description)
+	}
+}
+
+// TestApplyMergedToBook_ConfidentOverwriteReplacesCurated locks the
+// confident-overwrite branch: when the policy strategy authorizes
+// overwrite AND the contributing field's confidence meets the floor,
+// the apply replaces a curated value rather than preserving it.
+func TestApplyMergedToBook_ConfidentOverwriteReplacesCurated(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestEnrichmentSvc(t)
+	bookRepo := db.NewBookRepository(database)
+	id, err := bookRepo.Create(context.Background(), &models.Book{
+		Title:  "Curated",
+		Source: "manual",
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	result := &metadata.EnrichmentResult{
+		Merged:        metadata.BookMetadata{Title: "Authoritative"},
+		TopConfidence: 0.95,
+		ContributingByField: map[string]float64{
+			"title": 0.95,
+		},
+	}
+	policy := BulkApplyPolicy{Floor: 0.85, Strategy: MergeStrategyConfidentOverwrite}
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, policy)
+	if err != nil {
+		t.Fatalf("ApplyMergedToBook: %v", err)
+	}
+	if !changed {
+		t.Fatal("changed = false, want true (high-confidence overwrite expected)")
+	}
+	got, _ := bookRepo.GetByID(context.Background(), id)
+	if got.Title != "Authoritative" {
+		t.Errorf("Title = %q, want Authoritative", got.Title)
+	}
+}
+
+// TestApplyMergedToBook_BlankWinsLeavesCuratedAlone is the regression
+// sentinel: with the same input as the confident-overwrite test but a
+// blank-wins strategy, the curated value MUST survive.
+func TestApplyMergedToBook_BlankWinsLeavesCuratedAlone(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestEnrichmentSvc(t)
+	bookRepo := db.NewBookRepository(database)
+	id, err := bookRepo.Create(context.Background(), &models.Book{
+		Title:  "Curated",
+		Source: "manual",
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	result := &metadata.EnrichmentResult{
+		Merged:        metadata.BookMetadata{Title: "Authoritative"},
+		TopConfidence: 0.95,
+		ContributingByField: map[string]float64{
+			"title": 0.95,
+		},
+	}
+	policy := BulkApplyPolicy{Floor: 0.85, Strategy: MergeStrategyBlankWins}
+	_, err = svc.ApplyMergedToBook(context.Background(), id, result, policy)
+	if err != nil {
+		t.Fatalf("ApplyMergedToBook: %v", err)
+	}
+	got, _ := bookRepo.GetByID(context.Background(), id)
+	if got.Title != "Curated" {
+		t.Errorf("Title = %q, want Curated (blank-wins must preserve)", got.Title)
+	}
+}
+
+// TestApplyMergedToBook_ConfidentOverwritePreservesCuratedURLWhenMergedIsPath
+// pins the M4 fix: when confident-overwrite would normally clear and
+// replace the cover, but the merged value is path-shaped (not a URL),
+// the curated URL on book.CoverImageURL MUST survive — wiping it
+// would silently strip a valid remote cover in favor of a local path
+// that may or may not actually exist on disk. The path lands on the
+// path column via RouteCoverFields; the URL column is untouched.
+func TestApplyMergedToBook_ConfidentOverwritePreservesCuratedURLWhenMergedIsPath(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestEnrichmentSvc(t)
+	bookRepo := db.NewBookRepository(database)
+	id, err := bookRepo.Create(context.Background(), &models.Book{
+		Title:         "T",
+		CoverImageURL: "https://curated.example/cover.jpg",
+		Source:        "manual",
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	result := &metadata.EnrichmentResult{
+		Merged: metadata.BookMetadata{
+			Title:    "T",
+			CoverURL: "Smith/Book/cover.jpg", // path-shaped, NOT a URL
+		},
+		TopConfidence: 0.95,
+		ContributingByField: map[string]float64{
+			"coverUrl": 0.95,
+		},
+	}
+	policy := BulkApplyPolicy{Floor: 0.85, Strategy: MergeStrategyConfidentOverwrite}
+	if _, err := svc.ApplyMergedToBook(context.Background(), id, result, policy); err != nil {
+		t.Fatalf("ApplyMergedToBook: %v", err)
+	}
+	got, _ := bookRepo.GetByID(context.Background(), id)
+	// URL column MUST be unchanged — clearing it on a path-shaped merged
+	// value would silently strip a valid curated remote cover.
+	if got.CoverImageURL != "https://curated.example/cover.jpg" {
+		t.Errorf("CoverImageURL = %q, want curated value preserved (merged was path-shaped)",
+			got.CoverImageURL)
+	}
+	// Path column MUST receive the path-shaped value.
+	if got.CoverImagePath != "Smith/Book/cover.jpg" {
+		t.Errorf("CoverImagePath = %q, want %q", got.CoverImagePath, "Smith/Book/cover.jpg")
+	}
+}
+
+// TestApplyMergedToBook_NoOpStillBumpsCoverGen pins the migration-026
+// invariant: ApplyMergedToBook MUST advance `cover_generation` even
+// when the merged result yields a no-op (every field already
+// populated, blank-wins keeps them). The bump is the cache-bust signal
+// the frontend cover URL bakes into `?v=${updatedAt}.${gen}` so the
+// browser refetches the cover image even when no other column moved.
+// Without this guarantee a no-op apply leaves the browser serving a
+// stale cover for up to an hour (cover endpoint
+// `Cache-Control: private, max-age=3600`).
+func TestApplyMergedToBook_NoOpStillBumpsCoverGen(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestEnrichmentSvc(t)
+
+	bookRepo := db.NewBookRepository(database)
+	id, err := bookRepo.Create(context.Background(), &models.Book{
+		Title:           "Title",
+		Subtitle:        "Sub",
+		Description:     "Desc",
+		PageCount:       100,
+		Language:        "en",
+		PublicationDate: "2024",
+		CoverImageURL:   "https://example.com/cover.jpg",
+		Source:          "manual",
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	before, err := bookRepo.GetByID(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if before.CoverGeneration != 0 {
+		t.Fatalf("seed CoverGeneration = %d, want 0", before.CoverGeneration)
+	}
+
+	// Merged would overwrite every field — but every field on the book
+	// is non-blank, so blank-wins yields no-op. The cover bump must
+	// still land.
+	result := &metadata.EnrichmentResult{
+		Merged: metadata.BookMetadata{
+			Title:           "Provider Title",
+			Subtitle:        "Provider Sub",
+			Description:     "Provider Desc",
+			PageCount:       999,
+			Language:        "fr",
+			PublicationDate: "2030",
+			CoverURL:        "https://provider.example/x.jpg",
+		},
+	}
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, BulkApplyPolicy{})
+	if err != nil {
+		t.Fatalf("ApplyMergedToBook: %v", err)
+	}
+	if changed {
+		t.Fatal("changed = true, want false (every field already populated)")
+	}
+
+	after, err := bookRepo.GetByID(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetByID(after): %v", err)
+	}
+	if after.CoverGeneration != before.CoverGeneration+1 {
+		t.Errorf("CoverGeneration = %d, want %d (must advance even on no-op)",
+			after.CoverGeneration, before.CoverGeneration+1)
+	}
+}
+
+// TestApplyMergedToBook_ChangedAlsoBumpsCoverGen pins the symmetric
+// invariant: when ApplyMergedToBook DOES mutate the row, the
+// cover_generation bump still lands. This catches a refactor that
+// moves the bump to a no-op-only branch.
+func TestApplyMergedToBook_ChangedAlsoBumpsCoverGen(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestEnrichmentSvc(t)
+	id := seedBlankBook(t, database, "Original Title")
+
+	bookRepo := db.NewBookRepository(database)
+	before, err := bookRepo.GetByID(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+
+	result := &metadata.EnrichmentResult{
+		Merged: metadata.BookMetadata{
+			Title:       "Original Title",
+			Description: "Filled",
+		},
+	}
+	changed, err := svc.ApplyMergedToBook(context.Background(), id, result, BulkApplyPolicy{})
+	if err != nil {
+		t.Fatalf("ApplyMergedToBook: %v", err)
+	}
+	if !changed {
+		t.Fatal("changed = false, want true (description was blank)")
+	}
+	after, err := bookRepo.GetByID(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetByID(after): %v", err)
+	}
+	if after.CoverGeneration != before.CoverGeneration+1 {
+		t.Errorf("CoverGeneration = %d, want %d (changed apply must also bump)",
+			after.CoverGeneration, before.CoverGeneration+1)
+	}
+}
+
+// TestApplyMergedToBook_ConfidentOverwriteRespectsFieldFloor ensures
+// per-field confidence gates the overwrite: a field whose contributor
+// scored below the floor falls back to blank-wins while a sibling
+// above the floor overwrites.
+func TestApplyMergedToBook_ConfidentOverwriteRespectsFieldFloor(t *testing.T) {
+	t.Parallel()
+	svc, database := newTestEnrichmentSvc(t)
+	bookRepo := db.NewBookRepository(database)
+	id, err := bookRepo.Create(context.Background(), &models.Book{
+		Title:       "Curated",
+		Description: "Curated description",
+		Source:      "manual",
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	result := &metadata.EnrichmentResult{
+		Merged: metadata.BookMetadata{
+			Title:       "Authoritative",
+			Description: "Replacement",
+		},
+		TopConfidence: 0.90,
+		ContributingByField: map[string]float64{
+			"title":       0.90, // above floor — overwrite OK
+			"description": 0.50, // below floor — must NOT overwrite
+		},
+	}
+	policy := BulkApplyPolicy{Floor: 0.85, Strategy: MergeStrategyConfidentOverwrite}
+	if _, err := svc.ApplyMergedToBook(context.Background(), id, result, policy); err != nil {
+		t.Fatalf("ApplyMergedToBook: %v", err)
+	}
+	got, _ := bookRepo.GetByID(context.Background(), id)
+	if got.Title != "Authoritative" {
+		t.Errorf("Title = %q, want Authoritative", got.Title)
+	}
+	if got.Description != "Curated description" {
+		t.Errorf("Description = %q, want Curated description (sub-floor field must not overwrite)", got.Description)
 	}
 }

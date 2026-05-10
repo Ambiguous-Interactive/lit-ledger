@@ -148,6 +148,7 @@ func TestRegistryConcurrentRegister(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
+			//#nosec G115 -- test fixture: idx is bounded by n in the for loop; idx%26 and idx/26 stay within ASCII rune range
 			id := "mgr" + string(rune('a'+idx%26)) + string(rune('a'+idx/26))
 			errs <- reg.Register(NewNoopManager(NoopManagerOptions{ID: id}))
 		}(i)

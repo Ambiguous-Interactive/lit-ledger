@@ -26,6 +26,8 @@ import SourcesSettings from "@/pages/settings/Sources";
 import ImportExport from "@/pages/ImportExport";
 import Recommendations from "@/pages/Recommendations";
 import EnrichmentJobs from "@/pages/EnrichmentJobs";
+import Activity from "@/pages/Activity";
+import ActivityDetail from "@/pages/ActivityDetail";
 import EbookSync from "@/pages/EbookSync";
 import CalibreLibraries from "@/pages/CalibreLibraries";
 import CalibreLibraryDetail from "@/pages/CalibreLibraryDetail";
@@ -33,11 +35,13 @@ import CalibreOverlap from "@/pages/CalibreOverlap";
 import CalibreBookHistory from "@/pages/CalibreBookHistory";
 import SetupWizard from "@/pages/SetupWizard";
 import LibrarySeedWizard from "@/pages/LibrarySeedWizard";
+import Observability from "@/pages/Observability";
 import NotFound from "@/pages/NotFound";
 import { getBooks, getConfig } from "@/lib/api";
 import type { AppConfig, Book, ItemResponse, ListResponse } from "@/lib/types";
 import { applyTheme, getDefaultTheme, parseTheme } from "@/lib/themes";
 import { useAsyncGate } from "@/hooks/useAsyncGate";
+import realtimeManager from "@/lib/realtime";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -48,6 +52,28 @@ const queryClient = new QueryClient({
   },
 });
 
+/**
+ * Opens the singleton realtime EventSource at app boot and tears it down on
+ * unmount. The manager is idempotent (`connect()` short-circuits when an
+ * EventSource is already live) and HMR-safe (the module bottom hooks
+ * `import.meta.hot.dispose`), so this effect can re-run freely under
+ * StrictMode's double-invoke without leaking connections.
+ *
+ * Pages that consume realtime events use `useRealtimeInvalidate(...)` which
+ * subscribes through the same singleton — those subscriptions narrow / widen
+ * the server topic filter on the fly; this bootstrap merely guarantees the
+ * underlying connection is opened up front rather than at first-page-render.
+ */
+function RealtimeBootstrap() {
+  useEffect(() => {
+    realtimeManager.connect();
+    return () => {
+      realtimeManager.disconnect();
+    };
+  }, []);
+  return null;
+}
+
 function ThemeInitializer() {
   const { data, isError } = useQuery({
     queryKey: ["config", "theme"],
@@ -56,7 +82,7 @@ function ThemeInitializer() {
   });
 
   useEffect(() => {
-    if (data?.data?.value) {
+    if (data?.data.value) {
       const theme = parseTheme(data.data.value);
       if (theme) {
         applyTheme(theme.colors);
@@ -117,18 +143,18 @@ function WizardGate({ children }: { children: ReactNode }) {
 
   const gate = useAsyncGate<ItemResponse<AppConfig>>({
     query,
-    predicate: (data) => (data?.data?.value === "true" ? "pass" : "block"),
+    predicate: (data) => (data?.data.value === "true" ? "pass" : "block"),
   });
 
   useEffect(() => {
     if (gate.status === "pass" && location.pathname === "/setup") {
-      navigate("/", { replace: true });
+      void navigate("/", { replace: true });
     }
   }, [gate.status, location.pathname, navigate]);
 
   useEffect(() => {
     if (gate.status === "block" && location.pathname !== "/setup") {
-      navigate("/setup", { replace: true });
+      void navigate("/setup", { replace: true });
     }
   }, [gate.status, location.pathname, navigate]);
 
@@ -188,7 +214,7 @@ function OnboardGate({ children }: { children: ReactNode }) {
 
   const seededGate = useAsyncGate<ItemResponse<AppConfig>>({
     query: seededQuery,
-    predicate: (data) => (data?.data?.value === "true" ? "pass" : "block"),
+    predicate: (data) => (data?.data.value === "true" ? "pass" : "block"),
   });
 
   const booksGate = useAsyncGate<ListResponse<Book>>({
@@ -198,7 +224,7 @@ function OnboardGate({ children }: { children: ReactNode }) {
     // list error. The wizard's Skip path lets them past regardless.
     predicate: (data, isError) => {
       if (isError) return "block";
-      return (data?.meta?.total ?? 0) > 0 ? "pass" : "block";
+      return (data?.meta.total ?? 0) > 0 ? "pass" : "block";
     },
   });
 
@@ -225,13 +251,13 @@ function OnboardGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (overallStatus === "pass" && location.pathname === "/onboard") {
-      navigate("/", { replace: true });
+      void navigate("/", { replace: true });
     }
   }, [overallStatus, location.pathname, navigate]);
 
   useEffect(() => {
     if (overallStatus === "block" && location.pathname !== "/onboard") {
-      navigate("/onboard", { replace: true });
+      void navigate("/onboard", { replace: true });
     }
   }, [overallStatus, location.pathname, navigate]);
 
@@ -286,6 +312,9 @@ function AppRoutes() {
         <Route path="import-export" element={<ImportExport />} />
         <Route path="recommendations" element={<Recommendations />} />
         <Route path="enrichment/jobs" element={<EnrichmentJobs />} />
+        <Route path="activity" element={<Activity />} />
+        <Route path="activity/:kind/:id" element={<ActivityDetail />} />
+        <Route path="admin/observability" element={<Observability />} />
         <Route path="sync" element={<EbookSync />} />
         {/* Phase 4 retired the standalone Calibre backup page; all backup
             management now lives inside `/settings#backups`. Legacy deep
@@ -333,6 +362,7 @@ export function AppBody() {
   return (
     <>
       <ThemeInitializer />
+      <RealtimeBootstrap />
       <WizardGate>
         <OnboardGate>
           <AppRoutes />

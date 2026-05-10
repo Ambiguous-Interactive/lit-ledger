@@ -161,6 +161,7 @@ func TestOverlapListIsSymmetric(t *testing.T) {
 	t.Parallel()
 
 	const trials = 20
+	//#nosec G404 -- deterministic test fixture seed; symmetric overlap property must reproduce across runs
 	rng := rand.New(rand.NewSource(0xC0FFEE))
 
 	for trial := 0; trial < trials; trial++ {
@@ -331,6 +332,7 @@ func TestBookPresenceTimelineMonotonicObservedAt(t *testing.T) {
 	t.Parallel()
 
 	const trials = 20
+	//#nosec G404 -- deterministic test fixture seed; monotonic-observed-at property must reproduce across runs
 	rng := rand.New(rand.NewSource(0xFEED))
 
 	for trial := 0; trial < trials; trial++ {

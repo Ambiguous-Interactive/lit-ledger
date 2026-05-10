@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 
 	"github.com/wallstop/lit-ledger/internal/deps"
 	"github.com/wallstop/lit-ledger/internal/supervisor"
@@ -21,9 +23,9 @@ const (
 	// settings keys.
 	DepID = "calibre"
 	// AutoEndpoint is the in-cluster address the supervisor exposes the
-	// calibre auto-host container at. Fixed by docker/dependencies.yml
+	// calibre auto-host container at. Fixed by docker/docker-compose.dependencies.yml
 	// (Phase 6); intentionally not configurable via the Settings UI.
-	AutoEndpoint = "http://lit-ledger-calibre:8080"
+	AutoEndpoint = "https://lit-ledger-calibre:8181"
 
 	EnabledKey    = "dep.calibre.enabled"
 	ModeKey       = "dep.calibre.mode"
@@ -51,6 +53,9 @@ type Manager struct {
 	settings ConfigReader
 	sup      *supervisor.Client
 	binary   BinaryProbe
+
+	mu           sync.RWMutex
+	autoEndpoint string
 }
 
 // New constructs a Calibre Manager. Passing nil for sup is supported
@@ -131,6 +136,7 @@ func (m *Manager) EnsureRunning(ctx context.Context) error {
 		if resp.Error != "" {
 			return fmt.Errorf("deps/calibre: supervisor Ensure reported error: %s", resp.Error)
 		}
+		m.setAutoEndpoint(resp.Endpoint)
 		return nil
 	case deps.ModeExternal:
 		// Nothing to start: the operator runs calibre out-of-band.
@@ -158,7 +164,7 @@ func (m *Manager) HealthCheck(ctx context.Context) deps.Health {
 		resp, err := m.sup.Status(ctx, DepID)
 		if err != nil {
 			h.Healthy = false
-			h.Reason = fmt.Sprintf("supervisor Status failed: %v", err)
+			h.Reason = wrapSupervisorRPCReason("supervisor Status failed", err)
 			return h
 		}
 		if !resp.Running {
@@ -170,6 +176,7 @@ func (m *Manager) HealthCheck(ctx context.Context) deps.Health {
 			}
 			return h
 		}
+		m.setAutoEndpoint(resp.Endpoint)
 		h.Healthy = true
 		h.Reason = ""
 		return h
@@ -202,12 +209,31 @@ func (m *Manager) Endpoint() (string, bool, string) {
 		if m.sup == nil {
 			return "", false, "supervisor RPC client is not configured; cannot resolve auto-host calibre endpoint"
 		}
+		if endpoint := m.cachedAutoEndpoint(); endpoint != "" {
+			return endpoint, true, ""
+		}
 		return AutoEndpoint, true, ""
 	case deps.ModeExternal:
 		return "", false, "Calibre is invoked via local binary, not HTTP"
 	default:
 		return "", false, fmt.Sprintf("unsupported mode %q", mode)
 	}
+}
+
+func (m *Manager) setAutoEndpoint(endpoint string) {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.autoEndpoint = endpoint
+}
+
+func (m *Manager) cachedAutoEndpoint() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.autoEndpoint
 }
 
 // Stop releases ModeAuto resources by asking the supervisor to stop
@@ -285,4 +311,20 @@ func (m *Manager) configuredMode(ctx context.Context) deps.Mode {
 		return m.DefaultMode()
 	}
 	return mode
+}
+
+// wrapSupervisorRPCReason normalises a supervisor-RPC failure into a
+// Health.Reason string. When the underlying error mentions a unix-socket
+// dial failure, the wrapper prefixes the message with the auto-host
+// remediation hook the API surface keys off
+// (`auto-host enabled but supervisor RPC unreachable`). The inner error
+// is preserved verbatim so operators can see the original transport
+// detail. Non-dial errors (timeouts, protocol errors) flow through
+// unchanged with the original `prefix: <err>` shape.
+func wrapSupervisorRPCReason(prefix string, err error) string {
+	msg := err.Error()
+	if strings.Contains(msg, "dial unix") {
+		return fmt.Sprintf("auto-host enabled but supervisor RPC unreachable: %s: %s", prefix, msg)
+	}
+	return fmt.Sprintf("%s: %s", prefix, msg)
 }

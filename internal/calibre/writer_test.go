@@ -3,9 +3,41 @@ package calibre
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+// recordCommandContext swaps the package-level commandContext shim used by
+// Writer for an exec.CommandContext-shaped recorder that captures the exact
+// argv each Writer method assembles WITHOUT invoking calibredb. The returned
+// pointer is appended to on each call (so tests asserting one invocation can
+// read [0]). The cleanup restores the production exec.CommandContext value.
+//
+// The substituted Cmd resolves to /bin/true (or /usr/bin/true) so cmd.Run()
+// returns a benign success. Writer methods that parse stdout (Add) will then
+// fail their parse step, which is fine — the assertion under test is the
+// captured argv shape, not the high-level method's return value.
+func recordCommandContext(t *testing.T) *[][]string {
+	t.Helper()
+
+	truePath := "/bin/true"
+	if _, err := os.Stat(truePath); err != nil {
+		truePath = "/usr/bin/true"
+	}
+
+	calls := &[][]string{}
+	original := commandContext
+	commandContext = func(ctx context.Context, name string, arg ...string) *exec.Cmd {
+		captured := append([]string{name}, arg...)
+		*calls = append(*calls, captured)
+		return exec.CommandContext(ctx, truePath)
+	}
+	t.Cleanup(func() {
+		commandContext = original
+	})
+	return calls
+}
 
 func TestWriter_Add_Validation(t *testing.T) {
 	t.Parallel()
@@ -354,6 +386,80 @@ func TestValidateLibrary(t *testing.T) {
 			t.Fatal("expected error when library path is a file")
 		}
 	})
+}
+
+// TestWriter_Add_OptionInjectionSeparator asserts that Add assembles the
+// calibredb argv with `--` IMMEDIATELY before the trailing path positional
+// so a path beginning with `-` cannot be re-interpreted as a calibredb
+// option flag bundle (CRITICAL-1 in PR-C2 review). Removing the separator
+// MUST cause this test to fail.
+func TestWriter_Add_OptionInjectionSeparator(t *testing.T) {
+	calls := recordCommandContext(t)
+
+	libDir := t.TempDir()
+	tmpFile := filepath.Join(t.TempDir(), "-malicious.epub")
+	if err := os.WriteFile(tmpFile, []byte("epub-bytes"), 0o600); err != nil {
+		t.Fatalf("creating temp file: %v", err)
+	}
+
+	w := NewWriter(libDir)
+	// Best-effort: the call returns an error from stdout-parse (the Cmd
+	// shim returns /bin/true so there is no "Added book ids:" line) but
+	// the argv has already been captured by recordCommandContext.
+	_, _ = w.Add(context.Background(), tmpFile)
+
+	if len(*calls) != 1 {
+		t.Fatalf("commandContext invocations = %d, want 1; calls=%v", len(*calls), *calls)
+	}
+	got := (*calls)[0]
+
+	// Argv shape: <binary> add --with-library <lib> -- <path>
+	if len(got) < 2 || got[1] != "add" {
+		t.Fatalf("subcommand = %q, want %q (full argv: %v)", got[1], "add", got)
+	}
+	if got[len(got)-1] != tmpFile {
+		t.Fatalf("trailing positional = %q, want %q (full argv: %v)", got[len(got)-1], tmpFile, got)
+	}
+	if got[len(got)-2] != "--" {
+		t.Fatalf("expected `--` immediately before the trailing path; got argv %v", got)
+	}
+}
+
+// TestWriter_AddFormat_OptionInjectionSeparator is the AddFormat-side
+// counterpart of TestWriter_Add_OptionInjectionSeparator. Same intent: the
+// trailing path positional MUST be preceded by `--` so a `-`-prefixed path
+// is parsed as a positional, not an option (CRITICAL-1).
+func TestWriter_AddFormat_OptionInjectionSeparator(t *testing.T) {
+	calls := recordCommandContext(t)
+
+	libDir := t.TempDir()
+	tmpFile := filepath.Join(t.TempDir(), "-malicious.pdf")
+	if err := os.WriteFile(tmpFile, []byte("pdf-bytes"), 0o600); err != nil {
+		t.Fatalf("creating temp file: %v", err)
+	}
+
+	w := NewWriter(libDir)
+	if err := w.AddFormat(context.Background(), 42, tmpFile); err != nil {
+		// /bin/true returns 0 so AddFormat should succeed; surface a
+		// failure here so a regression in the shim is loud.
+		t.Fatalf("AddFormat returned error with stub binary: %v", err)
+	}
+
+	if len(*calls) != 1 {
+		t.Fatalf("commandContext invocations = %d, want 1; calls=%v", len(*calls), *calls)
+	}
+	got := (*calls)[0]
+
+	// Argv shape: <binary> add_format --with-library <lib> <id> -- <path>
+	if len(got) < 2 || got[1] != "add_format" {
+		t.Fatalf("subcommand = %q, want %q (full argv: %v)", got[1], "add_format", got)
+	}
+	if got[len(got)-1] != tmpFile {
+		t.Fatalf("trailing positional = %q, want %q (full argv: %v)", got[len(got)-1], tmpFile, got)
+	}
+	if got[len(got)-2] != "--" {
+		t.Fatalf("expected `--` immediately before the trailing path; got argv %v", got)
+	}
 }
 
 // contains checks whether s contains substr. Avoids importing strings in the test.

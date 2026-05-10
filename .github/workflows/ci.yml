@@ -2,16 +2,26 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   pull_request:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
-    branches: [main]
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - ready_for_review
+    branches:
+      - main
   merge_group:
-    branches: [main]
-    types: [checks_requested]
+    branches:
+      - main
+    types:
+      - checks_requested
 
 concurrency:
-  group: ci-${{ github.workflow_ref }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow_ref }}-${{ github.event.pull_request.number ||
+    github.ref }}
   cancel-in-progress: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' }}
 
 permissions:
@@ -24,7 +34,9 @@ jobs:
   lint-workflows:
     name: Lint Workflows
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -59,7 +71,9 @@ jobs:
   changelog-gate:
     name: Changelog Gate
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -72,8 +86,12 @@ jobs:
   lint-backend:
     name: Lint Backend
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
-    needs: [lint-workflows, changelog-gate]
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
+    needs:
+      - lint-workflows
+      - changelog-gate
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -120,6 +138,7 @@ jobs:
           go vet -tags fts5 "${backend_packages[@]}"
 
       - name: Run staticcheck
+        shell: bash
         run: |
           if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
             echo "::error::Failed to list backend Go packages for staticcheck"
@@ -138,16 +157,44 @@ jobs:
           fi
 
           echo "staticcheck diagnostics: package_count=${#backend_packages[@]}"
-          set -o pipefail
-          if staticcheck -tags fts5 "${backend_packages[@]}" 2>&1 | tee staticcheck-report.txt; then
-            if [[ ! -s staticcheck-report.txt ]]; then
+          mkdir -p .cache/staticcheck
+          set +e
+          XDG_CACHE_HOME="$PWD/.cache/staticcheck" staticcheck -tags fts5 "${backend_packages[@]}" 2>&1 | tee staticcheck-report.txt
+          staticcheck_rc=${PIPESTATUS[0]}
+          tee_rc=${PIPESTATUS[1]}
+          set -e
+
+          if [[ "$tee_rc" -ne 0 ]]; then
+            echo "::error::staticcheck diagnostics capture failed (tee exit code ${tee_rc})"
+            exit "$tee_rc"
+          fi
+
+          if [[ ! -s staticcheck-report.txt ]]; then
+            if [[ "$staticcheck_rc" -eq 0 ]]; then
               echo "staticcheck passed with no findings" > staticcheck-report.txt
-            fi
-          else
-            if [[ ! -s staticcheck-report.txt ]]; then
+            else
               echo "staticcheck failed without diagnostic output" > staticcheck-report.txt
             fi
-            exit 1
+          fi
+
+          {
+            echo "### Backend staticcheck diagnostics"
+            echo ""
+            echo "- package_count=${#backend_packages[@]}"
+            echo "- exit_code=${staticcheck_rc}"
+            echo "- tee_exit_code=${tee_rc}"
+            echo ""
+            echo "<details><summary>Last 80 lines</summary>"
+            echo ""
+            echo '```text'
+            tail -n 80 staticcheck-report.txt
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$staticcheck_rc" -ne 0 ]]; then
+            echo "::error::staticcheck failed (see backend-staticcheck-report artifact and job summary)"
+            exit "$staticcheck_rc"
           fi
 
       - name: Run golangci-lint
@@ -181,7 +228,8 @@ jobs:
           done
 
           echo "golangci-lint diagnostics: package_count=${#backend_targets[@]}"
-          golangci-lint run --timeout=5m "${backend_targets[@]}"
+          mkdir -p .cache/golangci-lint
+          GOLANGCI_LINT_CACHE="$PWD/.cache/golangci-lint" golangci-lint run --timeout=5m "${backend_targets[@]}"
 
       - name: Upload staticcheck report
         if: always()
@@ -195,18 +243,43 @@ jobs:
   test-backend:
     name: Test Backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null) }}
-    needs: lint-backend
+    if:
+      ${{ always() && (github.event_name != 'pull_request' || github.event.action
+      != 'edited' || github.event.changes.base != null) }}
+    needs:
+      - lint-workflows
+      - changelog-gate
+      - lint-backend
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
     steps:
       - name: Verify lint prerequisite
         if: ${{ needs.lint-backend.result != 'success' }}
+        shell: bash
         run: |
           echo "::error::lint-backend must pass before backend tests can run"
-          echo "Backend matrix diagnostics: matrix.os=${{ matrix.os }} lint-backend.result=${{ needs.lint-backend.result }}"
+          echo "Backend matrix diagnostics: matrix.os=${{ matrix.os }} \
+            lint-workflows.result=${{ needs.lint-workflows.result }} \
+            changelog-gate.result=${{ needs.changelog-gate.result }} \
+            lint-backend.result=${{ needs.lint-backend.result }}"
+          if [[ "${{ needs.lint-backend.result }}" == "skipped" ]]; then
+            echo "::notice::lint-backend was skipped; inspect lint-workflows/changelog-gate for the first upstream failure"
+          fi
+          echo "::notice::Inspect the Lint Backend job summary and backend-staticcheck-report artifact for root cause details"
+          {
+            echo "### Backend test gate"
+            echo ""
+            echo "- matrix.os=${{ matrix.os }}"
+            echo "- lint-workflows.result=${{ needs.lint-workflows.result }}"
+            echo "- changelog-gate.result=${{ needs.changelog-gate.result }}"
+            echo "- lint-backend.result=${{ needs.lint-backend.result }}"
+            echo "- next_step=Inspect Lint Backend summary and backend-staticcheck-report artifact"
+          } >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
       - name: Checkout
@@ -226,14 +299,26 @@ jobs:
           race_status="disabled"
           cgo_enabled="0"
 
-          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
+          # Race detector is enabled on every POSIX runner the matrix supports.
+          # Windows is intentionally excluded: enabling -race forces CGO=1 on
+          # windows-amd64 where the runner does not ship a working GCC, so the
+          # entire test step fails to link. Revisit when CI gains a working
+          # Windows C toolchain.
+          if [[ "${{ matrix.os }}" == "ubuntu-latest" || "${{ matrix.os }}" == "macos-latest" ]]; then
             race_flag=(-race)
             race_status="enabled"
             cgo_enabled="1"
           fi
 
           export CGO_ENABLED="$cgo_enabled"
-          echo "Backend test diagnostics: matrix.os=${{ matrix.os }} race=${race_status} CGO_ENABLED=${CGO_ENABLED}"
+          # -shuffle=on randomizes test execution order so order-dependent
+          # tests surface immediately. The chosen seed is logged on the first
+          # failing line of `go test` output so a failing order can be
+          # reproduced locally with `go test -shuffle=<seed>`.
+          # -count=1 disables the test-result cache so each CI run actually
+          # exercises the suite (not the cached pass) — pairs naturally with
+          # -shuffle=on so a different order is exercised every run.
+          echo "Backend test diagnostics: matrix.os=${{ matrix.os }} race=${race_status} CGO_ENABLED=${CGO_ENABLED} shuffle=on count=1"
           go env GOOS GOARCH CGO_ENABLED
 
           if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
@@ -256,7 +341,7 @@ jobs:
           echo "Backend packages under test (count=${#backend_packages[@]}):"
           printf '%s\n' "${backend_packages[@]}"
 
-          go test "${race_flag[@]}" -tags fts5 -coverprofile=coverage-${{ matrix.os }}.out "${backend_packages[@]}"
+          go test "${race_flag[@]}" -shuffle=on -count=1 -tags fts5 -coverprofile=coverage-${{ matrix.os }}.out "${backend_packages[@]}"
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7
@@ -265,10 +350,20 @@ jobs:
           path: coverage-${{ matrix.os }}.out
           retention-days: 14
 
+      - name: Backend coverage gate (Linux only)
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        shell: bash
+        run: |
+          # CGO/test variability on macOS + Windows artificially lowers
+          # coverage; gate only on Ubuntu where the full test set runs.
+          bash scripts/check-coverage.sh coverage-${{ matrix.os }}.out
+
   lint-frontend:
     name: Lint Frontend
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -298,7 +393,8 @@ jobs:
         run: cd web && npm run guard:deps
 
       - name: Lint
-        run: cd web && npm run lint:eslint -- --format json --output-file eslint-report.json
+        run: cd web && npm run lint:eslint -- --format json --output-file
+          eslint-report.json
 
       - name: Upload ESLint report
         if: always()
@@ -315,18 +411,32 @@ jobs:
   test-frontend:
     name: Test Frontend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null) }}
+    if:
+      ${{ always() && (github.event_name != 'pull_request' || github.event.action
+      != 'edited' || github.event.changes.base != null) }}
     needs: lint-frontend
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
     steps:
       - name: Verify lint prerequisite
         if: ${{ needs.lint-frontend.result != 'success' }}
+        shell: bash
         run: |
           echo "::error::lint-frontend must pass before frontend tests can run"
           echo "Frontend matrix diagnostics: matrix.os=${{ matrix.os }} lint-frontend.result=${{ needs.lint-frontend.result }}"
+          echo "::notice::Inspect the Lint Frontend job and frontend-eslint-report artifact for root cause details"
+          {
+            echo "### Frontend test gate"
+            echo ""
+            echo "- matrix.os=${{ matrix.os }}"
+            echo "- lint-frontend.result=${{ needs.lint-frontend.result }}"
+            echo "- next_step=Inspect Lint Frontend diagnostics and frontend-eslint-report artifact"
+          } >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
       - name: Checkout
@@ -355,7 +465,9 @@ jobs:
   dev-script-reliability:
     name: Dev Script Reliability
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -366,14 +478,115 @@ jobs:
       - name: Validate PowerShell runtime
         run: bash scripts/run-pwsh.sh --check
 
+      - name: Validate Docker runtime (required by compose reliability tests)
+        run: |
+          docker --version
+          docker compose version
+          docker info
+
       - name: Run dev reliability checks
         run: make dev-reliability
+
+  vulncheck-backend:
+    name: Vulnerability Scan (govulncheck)
+    runs-on: ubuntu-latest
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
+    needs: lint-backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Setup Python (for govulncheck wrapper JSON/YAML parser)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML (suppression file parser)
+        run: python3 -m pip install --user "PyYAML==6.0.3"
+
+      - name: Install govulncheck
+        # Pinned to the immutable commit SHA underlying the v1.3.0 tag of
+        # github.com/golang/vuln so a moved tag (or a hostile module-proxy
+        # cache that re-aliases v1.3.0 to a different tree) cannot swap the
+        # binary out from under CI. The tag-name comment alongside is for
+        # human readability only — the SHA is the contract. Bump
+        # intentionally + reproducibly via PR after re-resolving the new
+        # tag's underlying commit (gh api repos/golang/vuln/git/refs/tags/<tag>).
+        # The Go module checksum DB (sum.golang.org) is the secondary
+        # backstop on top of the SHA pin.
+        run: go install
+          golang.org/x/vuln/cmd/govulncheck@0782b76014f15f24e22a438f30f308df42899ba1 # v1.3.0
+
+      - name: Diagnostics (vuln scanner toolchain)
+        run: |
+          echo "PATH=$PATH"
+          command -v govulncheck
+          govulncheck -version
+          go version
+          echo "GOTOOLCHAIN=$(go env GOTOOLCHAIN)"
+
+      - name: Run govulncheck wrapper
+        run: |
+          set -o pipefail
+          make check-vuln 2>&1 | tee vulncheck-report.txt
+
+      - name: Upload vulncheck report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-vulncheck-report
+          path: vulncheck-report.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+  supervisor-integration:
+    name: Supervisor Compose Integration
+    runs-on: ubuntu-latest
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
+    needs: lint-backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Verify docker availability
+        run: |
+          docker --version
+          docker compose version
+
+      - name: Run supervisor compose integration test
+        env:
+          RUN_DOCKER_INTEGRATION: "1"
+        run: |
+          go test -tags=docker_integration -timeout=10m \
+            -run='^TestSupervisorComposeSocket' \
+            ./internal/supervisor/...
 
   build:
     name: Build Artifacts
     runs-on: ubuntu-latest
-    if: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null }}
-    needs: [test-backend, test-frontend, dev-script-reliability]
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
+    needs:
+      - test-backend
+      - test-frontend
+      - dev-script-reliability
+      - supervisor-integration
+      - vulncheck-backend
     strategy:
       fail-fast: false
       matrix:

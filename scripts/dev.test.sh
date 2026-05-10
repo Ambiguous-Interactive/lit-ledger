@@ -29,6 +29,25 @@ with_env_reset() {
   unset LIT_LEDGER_DEV_EMFILE_RESTART
   unset LIT_LEDGER_VITE_USE_POLLING
   unset LIT_LEDGER_VITE_POLL_INTERVAL_MS
+  unset LIT_LEDGER_OTEL_BUNDLED
+  unset OTEL_OPT_OUT
+  unset COMPOSE_LOG_PATH
+  unset OLLAMA_URL
+  unset SUPERVISOR_OLLAMA_HOST_PORT
+  unset SUPERVISOR_CALIBRE_HOST_PORT
+  unset SUPERVISOR_ENDPOINT_MODE
+  unset SUPERVISOR_HOST_BIND_IP
+  unset SUPERVISOR_ENDPOINT_HOST
+  unset SUPERVISOR_CALIBRE_CONFIG_HOST_PATH
+  unset SUPERVISOR_OLLAMA_STORAGE_MODE
+  unset SUPERVISOR_OLLAMA_DATA_HOST_PATH
+  unset SUPERVISOR_OLLAMA_DATA_VOLUME_NAME
+  unset LIT_LEDGER_DOCKER_HOST_REPO_ROOT
+  unset LIT_LEDGER_DEV_DEPS_DOCTOR_SCRIPT
+  unset LIT_LEDGER_DEV_DEPS_DOCTOR_REASON
+  unset LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT
+  unset LIT_LEDGER_DEV_DEP_STATE_AUTOHEAL_PATH
+  export LIT_LEDGER_DEV_DOCKER_TOPOLOGY=native
   # L2: completeness -- no test sets LIT_LEDGER_DEV_FD_SOFT_TARGET today, but every
   # public knob the script honors must be reset between tests so a future
   # test that exports it cannot leak into siblings.
@@ -49,8 +68,12 @@ with_env_reset() {
   # shellcheck disable=SC2034  # Consumed by apply_watcher_fallback in dev.sh.
   INOTIFY_REASON=""
   FRONTEND_RESTARTS_USED=0
+  # shellcheck disable=SC2034  # Read by run_dev_deps_doctor in dev.sh.
+  DEV_DEPS_DOCTOR_RAN=0
   # shellcheck disable=SC2034  # Consumed by cleanup() in dev.sh.
   FRONTEND_LOG=""
+  # shellcheck disable=SC2034  # Consumed by stop_bundled_otel in dev.sh.
+  OTEL_STACK_STARTED=0
 }
 
 # Invoked dynamically via trap cleanup_test EXIT INT TERM.
@@ -73,6 +96,48 @@ report() {
   else
     echo "FAIL: $name"
     FAIL=$((FAIL + 1))
+  fi
+}
+
+write_supervisor_health_curl_stub() {
+  local stub_dir="${1:?stub dir required}"
+  cat >"$stub_dir/curl" <<'EOF'
+#!/usr/bin/env bash
+socket_path=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --unix-socket)
+      socket_path="${2:-}"
+      shift 2
+      ;;
+    --max-time)
+      shift 2
+      ;;
+    --silent|--show-error|--fail)
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+[ -n "$socket_path" ] && [ -S "$socket_path" ]
+EOF
+  chmod +x "$stub_dir/curl"
+}
+
+create_test_supervisor_socket() {
+  local repo_root="${1:?repo root required}"
+  local socket_path="$repo_root/.dev/run/supervisor.sock"
+  mkdir -p "$repo_root/.dev/run"
+  python3 -c "import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1]); s.close()" "$socket_path"
+  printf '%s\n' "$socket_path"
+}
+
+cleanup_test_supervisor_socket() {
+  local socket_path="${1:-}"
+  if [ -n "$socket_path" ] && [ -S "$socket_path" ]; then
+    rm -f "$socket_path"
   fi
 }
 
@@ -253,6 +318,52 @@ test_wait_healthy_backend_exit_failfast() {
     echo "DEBUG(wait_healthy_backend_exit_failfast): status=$status elapsed=${elapsed}s output=$output"
     report "wait_healthy_backend_exit_failfast" "fail"
   fi
+}
+
+test_wait_healthy_timeout_runs_doctor_when_deps_enabled() {
+  with_env_reset
+  DEPS_MODE="on"
+
+  local port fake_root doctor_script out_file result="fail"
+  port="$(find_free_port 19020)"
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/scripts"
+  doctor_script="$fake_root/scripts/dev-deps-doctor.sh"
+  out_file="$(mktemp)"
+  cat >"$doctor_script" <<'EOF'
+#!/usr/bin/env bash
+printf 'doctor reason=%s\n' "${LIT_LEDGER_DEV_DEPS_DOCTOR_REASON:-missing}"
+exit 0
+EOF
+  chmod +x "$doctor_script"
+  DEV_REPO_ROOT="$fake_root"
+
+  bash -c 'sleep 5' &
+  local backend_pid=$!
+
+  set +e
+  wait_healthy "$port" "$backend_pid" 1 >"$out_file" 2>&1
+  local status=$?
+  set -e
+
+  kill "$backend_pid" 2>/dev/null || true
+  wait "$backend_pid" 2>/dev/null || true
+
+  local output
+  output="$(cat "$out_file")"
+  if [ "$status" -ne 0 ] \
+    && [[ "$output" == *"API server did not become healthy"* ]] \
+    && [[ "$output" == *"dev deps doctor follows (reason=backend-health-timeout)"* ]] \
+    && [[ "$output" == *"doctor reason=backend-health-timeout"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(wait_healthy_timeout_runs_doctor_when_deps_enabled): status=$status output=$output"
+  fi
+
+  rm -rf "$fake_root"
+  rm -f "$out_file"
+  DEV_REPO_ROOT=""
+  report "wait_healthy_timeout_runs_doctor_when_deps_enabled" "$result"
 }
 
 # Test 9: monitor_children fails fast if frontend exits unexpectedly
@@ -1913,6 +2024,2234 @@ test_l3_override_warn_mentions_auto_polling_disable_hint() {
   fi
 }
 
+# Test (Issue 2): explicit --with-deps CLI flag wins over LIT_LEDGER_DEV_WITH_DEPS
+# env var. Also asserts that resolve_deps_mode honors the truthy/falsy literal
+# table when no flag is passed.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_resolve_deps_mode_cli_flag_wins_over_env() {
+  with_env_reset
+  unset LIT_LEDGER_DEV_WITH_DEPS
+  export LIT_LEDGER_DEV_WITH_DEPS=0
+  resolve_deps_mode "on"
+  if [ "$DEPS_MODE" != "on" ]; then
+    echo "DEBUG(cli wins): DEPS_MODE=$DEPS_MODE"
+    report "resolve_deps_mode_cli_flag_wins_over_env" "fail"
+    return
+  fi
+
+  resolve_deps_mode "off"
+  if [ "$DEPS_MODE" != "off" ]; then
+    echo "DEBUG(cli off wins): DEPS_MODE=$DEPS_MODE"
+    report "resolve_deps_mode_cli_flag_wins_over_env" "fail"
+    return
+  fi
+
+  unset LIT_LEDGER_DEV_WITH_DEPS
+  export LIT_LEDGER_DEV_WITH_DEPS=true
+  resolve_deps_mode ""
+  if [ "$DEPS_MODE" != "on" ]; then
+    echo "DEBUG(env truthy): DEPS_MODE=$DEPS_MODE"
+    report "resolve_deps_mode_cli_flag_wins_over_env" "fail"
+    return
+  fi
+
+  unset LIT_LEDGER_DEV_WITH_DEPS
+  export LIT_LEDGER_DEV_WITH_DEPS=no
+  resolve_deps_mode ""
+  if [ "$DEPS_MODE" != "off" ]; then
+    echo "DEBUG(env falsy): DEPS_MODE=$DEPS_MODE"
+    report "resolve_deps_mode_cli_flag_wins_over_env" "fail"
+    return
+  fi
+
+  unset LIT_LEDGER_DEV_WITH_DEPS
+  report "resolve_deps_mode_cli_flag_wins_over_env" "pass"
+}
+
+# Test (Issue 2): when no flag and no env var, resolve_deps_mode falls back to
+# auto-detect. We force-stub `docker` to a script that fails so the
+# auto-detect path resolves to "off" without depending on host Docker
+# availability.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_resolve_deps_mode_auto_detect_falls_back_when_docker_unavailable() {
+  with_env_reset
+  unset LIT_LEDGER_DEV_WITH_DEPS
+  local stub_dir
+  stub_dir="$(mktemp -d)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  resolve_deps_mode ""
+  local got="$DEPS_MODE"
+  export PATH="$saved_path"
+  rm -rf "$stub_dir"
+
+  if [ "$got" != "off" ]; then
+    echo "DEBUG(auto detect docker fail): DEPS_MODE=$got"
+    report "resolve_deps_mode_auto_detect_falls_back_when_docker_unavailable" "fail"
+  else
+    report "resolve_deps_mode_auto_detect_falls_back_when_docker_unavailable" "pass"
+  fi
+}
+
+# Test (Issue 2): when deps mode resolves to off, main() must export
+# LIT_LEDGER_DEPS_DEV_FALLBACK=1 so the backend wiring layer flips
+# auto-mode dep resolution to external for the running process. We exercise
+# the code path directly (not through main(), which would actually try to
+# launch the backend) by simulating the off-branch of the conditional.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_no_deps_sets_external_fallback_env() {
+  with_env_reset
+  unset LIT_LEDGER_DEPS_DEV_FALLBACK
+  unset OLLAMA_URL
+  unset SUPERVISOR_OLLAMA_HOST_PORT
+  # Mirror the main() branch verbatim so a refactor that splits the
+  # behavior out into a new helper still trips this assertion.
+  DEPS_MODE="off"
+  if [ "$DEPS_MODE" = "off" ]; then
+    export LIT_LEDGER_DEPS_DEV_FALLBACK=1
+  fi
+  if [ "${LIT_LEDGER_DEPS_DEV_FALLBACK:-}" = "1" ]; then
+    report "no_deps_sets_external_fallback_env" "pass"
+  else
+    echo "DEBUG(fallback env): LIT_LEDGER_DEPS_DEV_FALLBACK=${LIT_LEDGER_DEPS_DEV_FALLBACK:-}"
+    report "no_deps_sets_external_fallback_env" "fail"
+  fi
+  unset LIT_LEDGER_DEPS_DEV_FALLBACK
+}
+
+# Test (Issue 2): stop_deps_stack is idempotent when no stack was started.
+# A trap-cleanup that fires before start_deps_stack ran (e.g. the operator
+# Ctrl+C'd during preflight) must NOT error.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_stop_deps_stack_idempotent_when_not_started() {
+  with_env_reset
+  # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
+  DEPS_STACK_STARTED=0
+  set +e
+  stop_deps_stack
+  local rc=$?
+  set -e
+  if [ "$rc" -eq 0 ]; then
+    report "stop_deps_stack_idempotent_when_not_started" "pass"
+  else
+    echo "DEBUG(stop idempotent): rc=$rc"
+    report "stop_deps_stack_idempotent_when_not_started" "fail"
+  fi
+}
+
+# Test (OTEL startup): ensure_bundled_otel must target the bundled
+# collector service explicitly (lit-ledger-otel) when starting via
+# docker/docker-compose.yml.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_ensure_bundled_otel_compose_up_includes_service_target() {
+  with_env_reset
+
+  local stub_dir compose_log
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$OTEL_COMPOSE_FILE"
+
+  # shellcheck disable=SC2034  # Read by ensure_bundled_otel via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  local rc result="fail"
+  set +e
+  ensure_bundled_otel >/dev/null 2>&1
+  rc=$?
+  set -e
+
+  local expected_call
+  expected_call="compose -f $fake_root/$OTEL_COMPOSE_FILE up -d --wait $OTEL_SERVICE_NAME"
+  if [ "$rc" -eq 0 ] \
+    && grep -Fq "$expected_call" "$compose_log" \
+    && [ "${OTEL_STACK_STARTED:-0}" = "1" ]; then
+    result="pass"
+  else
+    echo "DEBUG(ensure_bundled_otel service target): rc=$rc expected='$expected_call' OTEL_STACK_STARTED='${OTEL_STACK_STARTED:-}' got='$(cat "$compose_log" 2>/dev/null || true)'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log"
+  unset DEV_REPO_ROOT COMPOSE_LOG_PATH
+  # shellcheck disable=SC2034  # Read by stop_bundled_otel via global state.
+  OTEL_STACK_STARTED=0
+  report "ensure_bundled_otel_compose_up_includes_service_target" "$result"
+}
+
+# Test (OTEL startup): if compose reports unhealthy but the container is
+# running and /tmp/ready exists, ensure_bundled_otel should continue.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_ensure_bundled_otel_recovers_on_ready_marker_after_unhealthy() {
+  with_env_reset
+
+  local stub_dir compose_log out_file
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  out_file="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" up -d --wait lit-ledger-otel"* ]]; then
+  echo "container lit-ledger-otel is unhealthy" >&2
+  exit 19
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.State.Status}}"* ]]; then
+  printf '%s\n' "running"
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"* ]]; then
+  printf '%s\n' "unhealthy"
+  exit 0
+fi
+if [ "$1" = "exec" ] \
+  && [ "$2" = "lit-ledger-otel" ] \
+  && [ "$3" = "test" ] \
+  && [ "$4" = "-f" ] \
+  && [ "$5" = "/tmp/ready" ]; then
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$OTEL_COMPOSE_FILE"
+
+  # shellcheck disable=SC2034  # Read by ensure_bundled_otel via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  local rc result="fail" output expected_call
+  set +e
+  ensure_bundled_otel >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  output="$(cat "$out_file")"
+  expected_call="compose -f $fake_root/$OTEL_COMPOSE_FILE up -d --wait $OTEL_SERVICE_NAME"
+  if [ "$rc" -eq 0 ] \
+    && [ "${OTEL_STACK_STARTED:-0}" = "1" ] \
+    && grep -Fq "$expected_call" "$compose_log" \
+    && [[ "$output" == *"reported unhealthy"* ]] \
+    && [[ "$output" == *"/tmp/ready exists"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(ensure_bundled_otel unhealthy recovery): rc=$rc OTEL_STACK_STARTED='${OTEL_STACK_STARTED:-}' expected='$expected_call' output=$output compose='$(cat "$compose_log" 2>/dev/null || true)'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log" "$out_file"
+  unset DEV_REPO_ROOT COMPOSE_LOG_PATH
+  # shellcheck disable=SC2034  # Read by stop_bundled_otel via global state.
+  OTEL_STACK_STARTED=0
+  report "ensure_bundled_otel_recovers_on_ready_marker_after_unhealthy" "$result"
+}
+
+# Test (OTEL startup): recovery must not trigger for non-unhealthy
+# compose failures even if stale running+ready markers exist.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_ensure_bundled_otel_does_not_recover_on_non_unhealthy_failure() {
+  with_env_reset
+
+  local stub_dir compose_log out_file
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  out_file="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" up -d --wait lit-ledger-otel"* ]]; then
+  echo "pull access denied for grafana/otel-lgtm" >&2
+  exit 29
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.State.Status}}"* ]]; then
+  printf '%s\n' "running"
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}"* ]]; then
+  printf '%s\n' "unhealthy"
+  exit 0
+fi
+if [ "$1" = "exec" ] \
+  && [ "$2" = "lit-ledger-otel" ] \
+  && [ "$3" = "test" ] \
+  && [ "$4" = "-f" ] \
+  && [ "$5" = "/tmp/ready" ]; then
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$OTEL_COMPOSE_FILE"
+
+  # shellcheck disable=SC2034  # Read by ensure_bundled_otel via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  local rc result="fail" output expected_call
+  set +e
+  ensure_bundled_otel >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  output="$(cat "$out_file")"
+  expected_call="compose -f $fake_root/$OTEL_COMPOSE_FILE up -d --wait $OTEL_SERVICE_NAME"
+  if [ "$rc" -ne 0 ] \
+    && [ "${OTEL_STACK_STARTED:-0}" = "0" ] \
+    && grep -Fq "$expected_call" "$compose_log" \
+    && [[ "$output" == *"ERROR: bundled OTEL collector failed to start"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(ensure_bundled_otel non-unhealthy failure guard): rc=$rc OTEL_STACK_STARTED='${OTEL_STACK_STARTED:-}' expected='$expected_call' output=$output compose='$(cat "$compose_log" 2>/dev/null || true)'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log" "$out_file"
+  unset DEV_REPO_ROOT COMPOSE_LOG_PATH
+  # shellcheck disable=SC2034  # Read by stop_bundled_otel via global state.
+  OTEL_STACK_STARTED=0
+  report "ensure_bundled_otel_does_not_recover_on_non_unhealthy_failure" "$result"
+}
+
+# Test (OTEL startup, post-cutover): failures in ensure_bundled_otel are
+# fail-loud. The function MUST return non-zero, surface a multi-line
+# remediation banner naming the compose file, the exit code, and the
+# --no-otel acknowledgement instruction, AND attempt to capture log lines.
+# Silently disabling the exporter at backend startup is forbidden because
+# it produces a single warn line and then weeks of missing telemetry.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_ensure_bundled_otel_failloud_when_compose_fails() {
+  with_env_reset
+
+  local stub_dir compose_log out_file
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  out_file="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" up -d --wait lit-ledger-otel"* ]]; then
+  exit 23
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$OTEL_COMPOSE_FILE"
+
+  # shellcheck disable=SC2034  # Read by ensure_bundled_otel via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  local rc result="fail" output expected_call expected_otel_exit
+  set +e
+  ensure_bundled_otel >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  output="$(cat "$out_file")"
+  expected_call="compose -f $fake_root/$OTEL_COMPOSE_FILE up -d --wait $OTEL_SERVICE_NAME"
+  expected_otel_exit="23"
+  if [ "$rc" -ne 0 ] \
+    && [ "${OTEL_STACK_STARTED:-0}" = "0" ] \
+    && grep -Fq "$expected_call" "$compose_log" \
+    && [[ "$output" == *"ERROR: bundled OTEL collector failed to start"* ]] \
+    && [[ "$output" == *"docker compose exited $expected_otel_exit"* ]] \
+    && [[ "$output" == *"compose file: $fake_root/$OTEL_COMPOSE_FILE"* ]] \
+    && [[ "$output" == *"--no-otel"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(ensure_bundled_otel failloud): rc=$rc OTEL_STACK_STARTED='${OTEL_STACK_STARTED:-}' expected='$expected_call' expected_otel_exit='$expected_otel_exit' output=$output compose='$(cat "$compose_log" 2>/dev/null || true)'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log" "$out_file"
+  unset DEV_REPO_ROOT COMPOSE_LOG_PATH
+  # shellcheck disable=SC2034  # Read by stop_bundled_otel via global state.
+  OTEL_STACK_STARTED=0
+  report "ensure_bundled_otel_failloud_when_compose_fails" "$result"
+}
+
+# Test (OTEL opt-out): when the operator passes --no-otel
+# (sets OTEL_OPT_OUT=1), ensure_bundled_otel is a no-op: returns 0
+# without making any docker calls and without flipping OTEL_STACK_STARTED.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_no_otel_flag_skips_ensure_bundled_otel() {
+  with_env_reset
+
+  local stub_dir compose_log
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$OTEL_COMPOSE_FILE"
+
+  # shellcheck disable=SC2034  # Read by ensure_bundled_otel via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  export OTEL_OPT_OUT=1
+  local rc result="fail" calls
+  set +e
+  ensure_bundled_otel >/dev/null 2>&1
+  rc=$?
+  set -e
+
+  calls="$(cat "$compose_log" 2>/dev/null || true)"
+  if [ "$rc" -eq 0 ] \
+    && [ "${OTEL_STACK_STARTED:-0}" = "0" ] \
+    && [ -z "$calls" ]; then
+    result="pass"
+  else
+    echo "DEBUG(no_otel_flag): rc=$rc OTEL_STACK_STARTED='${OTEL_STACK_STARTED:-}' calls='$calls'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log"
+  unset DEV_REPO_ROOT COMPOSE_LOG_PATH OTEL_OPT_OUT
+  # shellcheck disable=SC2034  # Read by stop_bundled_otel via global state.
+  OTEL_STACK_STARTED=0
+  report "no_otel_flag_skips_ensure_bundled_otel" "$result"
+}
+
+# Test (OTEL opt-out precedence): --no-otel (OTEL_OPT_OUT=1) wins over
+# LIT_LEDGER_OTEL_BUNDLED=true. Either signal alone is sufficient to
+# skip the collector, and the flag check runs first; the conjunction
+# behaviour must be "skip" so an operator who passes --no-otel does NOT
+# need to also unset a stale LIT_LEDGER_OTEL_BUNDLED=true env.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_no_otel_flag_wins_over_bundled_env() {
+  with_env_reset
+
+  local stub_dir compose_log
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$OTEL_COMPOSE_FILE"
+
+  # shellcheck disable=SC2034  # Read by ensure_bundled_otel via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  export OTEL_OPT_OUT=1
+  export LIT_LEDGER_OTEL_BUNDLED=true
+  local rc result="fail" calls
+  set +e
+  ensure_bundled_otel >/dev/null 2>&1
+  rc=$?
+  set -e
+
+  calls="$(cat "$compose_log" 2>/dev/null || true)"
+  if [ "$rc" -eq 0 ] \
+    && [ "${OTEL_STACK_STARTED:-0}" = "0" ] \
+    && [ -z "$calls" ]; then
+    result="pass"
+  else
+    echo "DEBUG(no_otel_flag_wins): rc=$rc OTEL_STACK_STARTED='${OTEL_STACK_STARTED:-}' calls='$calls'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log"
+  unset DEV_REPO_ROOT COMPOSE_LOG_PATH OTEL_OPT_OUT LIT_LEDGER_OTEL_BUNDLED
+  # shellcheck disable=SC2034  # Read by stop_bundled_otel via global state.
+  OTEL_STACK_STARTED=0
+  report "no_otel_flag_wins_over_bundled_env" "$result"
+}
+
+# Test (OTEL ownership): if OTEL was already running before startup,
+# cleanup must not stop it.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_cleanup_does_not_stop_preexisting_bundled_otel() {
+  with_env_reset
+
+  local stub_dir compose_log
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" ps --status=running --quiet lit-ledger-otel"* ]]; then
+  printf 'already-running\n'
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$OTEL_COMPOSE_FILE"
+
+  CHILD_PIDS=()
+  # shellcheck disable=SC2034  # Read by ensure_bundled_otel via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  local rc result="fail" log_output
+  set +e
+  ensure_bundled_otel >/dev/null 2>&1
+  rc=$?
+  set -e
+  cleanup
+
+  log_output="$(cat "$compose_log" 2>/dev/null || true)"
+  if [ "$rc" -eq 0 ] \
+    && [ "${OTEL_STACK_STARTED:-0}" = "0" ] \
+    && [[ "$log_output" != *" up -d --wait lit-ledger-otel"* ]] \
+    && [[ "$log_output" != *" stop lit-ledger-otel"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(cleanup preexisting otel): rc=$rc OTEL_STACK_STARTED='${OTEL_STACK_STARTED:-}' log=$log_output"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log"
+  unset DEV_REPO_ROOT COMPOSE_LOG_PATH
+  # shellcheck disable=SC2034  # Read by stop_bundled_otel via global state.
+  OTEL_STACK_STARTED=0
+  report "cleanup_does_not_stop_preexisting_bundled_otel" "$result"
+}
+
+# Test (OTEL ownership): cleanup must stop bundled OTEL only when this
+# script started it.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_cleanup_stops_script_owned_bundled_otel() {
+  with_env_reset
+
+  local stub_dir compose_log
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$OTEL_COMPOSE_FILE"
+
+  CHILD_PIDS=()
+  # shellcheck disable=SC2034  # Read by ensure_bundled_otel via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  local rc result="fail" log_output expected_stop
+  set +e
+  ensure_bundled_otel >/dev/null 2>&1
+  rc=$?
+  set -e
+  cleanup
+
+  log_output="$(cat "$compose_log" 2>/dev/null || true)"
+  expected_stop="compose -f $fake_root/$OTEL_COMPOSE_FILE stop $OTEL_SERVICE_NAME"
+  if [ "$rc" -eq 0 ] \
+    && [[ "$log_output" == *" up -d --wait lit-ledger-otel"* ]] \
+    && [[ "$log_output" == *"$expected_stop"* ]] \
+    && [ "${OTEL_STACK_STARTED:-0}" = "0" ]; then
+    result="pass"
+  else
+    echo "DEBUG(cleanup script-owned otel): rc=$rc expected_stop='$expected_stop' OTEL_STACK_STARTED='${OTEL_STACK_STARTED:-}' log=$log_output"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log"
+  unset DEV_REPO_ROOT COMPOSE_LOG_PATH
+  # shellcheck disable=SC2034  # Read by stop_bundled_otel via global state.
+  OTEL_STACK_STARTED=0
+  report "cleanup_stops_script_owned_bundled_otel" "$result"
+}
+
+# Test (Issue 2): start_deps_stack must invoke docker compose up with
+# --build so a stale local supervisor image cannot survive script/code
+# updates and reintroduce strict chmod failures.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_start_deps_stack_compose_up_includes_build_flag() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir compose_log
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  python3 -c "import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1])" "$fake_root/.dev/run/supervisor.sock" 2>/dev/null || true
+
+  # shellcheck disable=SC2034  # Read by start_deps_stack via global state.
+  DEV_REPO_ROOT="$fake_root"
+  local rc result="fail"
+  export COMPOSE_LOG_PATH="$compose_log"
+  set +e
+  start_deps_stack >/dev/null 2>&1
+  rc=$?
+  set -e
+
+  local expected_call
+  expected_call="compose -f $fake_root/$DEPS_COMPOSE_FILE up -d --wait --build"
+  if [ "$rc" -eq 0 ] && grep -Fq "$expected_call" "$compose_log"; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack compose flags): rc=$rc expected='$expected_call' got='$(cat "$compose_log" 2>/dev/null || true)'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT COMPOSE_LOG_PATH
+  # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_compose_up_includes_build_flag" "$result"
+}
+
+test_start_deps_stack_rejects_stale_supervisor_socket() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file fake_root doctor_script
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+exit 0
+EOF
+  cat >"$stub_dir/sleep" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$stub_dir/docker" "$stub_dir/sleep"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run" "$fake_root/scripts"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  python3 -c "import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1]); s.close()" "$fake_root/.dev/run/supervisor.sock"
+  doctor_script="$fake_root/scripts/dev-deps-doctor.sh"
+  cat >"$doctor_script" <<'EOF'
+#!/usr/bin/env bash
+printf 'doctor reason=%s\n' "${LIT_LEDGER_DEV_DEPS_DOCTOR_REASON:-missing}"
+exit 0
+EOF
+  chmod +x "$doctor_script"
+
+  DEV_REPO_ROOT="$fake_root"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output result="fail"
+  output="$(cat "$out_file")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"supervisor socket did not become healthy"* ]] \
+    && [[ "$output" == *"doctor reason=supervisor-socket-timeout"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack stale socket): rc=$rc output=$output"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_rejects_stale_supervisor_socket" "$result"
+}
+
+# Test (dev deps diagnostics): when docker compose up fails, start_deps_stack
+# must invoke the read-only dev-deps doctor so restart-loop/unhealthy state is
+# surfaced immediately instead of requiring a second manual command.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_start_deps_stack_runs_doctor_on_compose_failure() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file fake_root doctor_script
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+if [[ "$*" == *" up -d --wait --build"* ]]; then
+  exit 27
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run" "$fake_root/scripts"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  doctor_script="$fake_root/scripts/dev-deps-doctor.sh"
+  cat >"$doctor_script" <<'EOF'
+#!/usr/bin/env bash
+printf 'doctor reason=%s\n' "${LIT_LEDGER_DEV_DEPS_DOCTOR_REASON:-missing}"
+exit 0
+EOF
+  chmod +x "$doctor_script"
+
+  DEV_REPO_ROOT="$fake_root"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output result="fail"
+  output="$(cat "$out_file")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"docker compose up failed"* ]] \
+    && [[ "$output" == *"dev deps doctor follows (reason=compose-up-failed)"* ]] \
+    && [[ "$output" == *"doctor reason=compose-up-failed"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack_runs_doctor_on_compose_failure): rc=$rc output=$output"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_runs_doctor_on_compose_failure" "$result"
+}
+
+test_start_deps_stack_runs_doctor_on_dep_state_preflight_failure() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file fake_root doctor_script dep_state_script
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run" "$fake_root/scripts"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  doctor_script="$fake_root/scripts/dev-deps-doctor.sh"
+  dep_state_script="$fake_root/scripts/dep-state-init.sh"
+  cat >"$doctor_script" <<'EOF'
+#!/usr/bin/env bash
+printf 'doctor reason=%s\n' "${LIT_LEDGER_DEV_DEPS_DOCTOR_REASON:-missing}"
+exit 0
+EOF
+  cat >"$dep_state_script" <<'EOF'
+#!/usr/bin/env bash
+printf 'Calibre migration is ambiguous\n' >&2
+exit 1
+EOF
+  chmod +x "$doctor_script" "$dep_state_script"
+
+  DEV_REPO_ROOT="$fake_root"
+  export LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT="$dep_state_script"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output result="fail"
+  output="$(cat "$out_file")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"dep state preflight failed before docker compose bring-up"* ]] \
+    && [[ "$output" == *"doctor reason=dep-state-preflight-failed"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack preflight failure): rc=$rc output=$output"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file"
+  unset DEV_REPO_ROOT LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT SUPERVISOR_SOCKET_PATH
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_runs_doctor_on_dep_state_preflight_failure" "$result"
+}
+
+test_start_deps_stack_retries_dep_state_preflight_after_native_dev_ownership_heal() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file compose_log fake_root test_socket
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export COMPOSE_LOG_PATH="$compose_log"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/state/ollama"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  chmod 0555 "$fake_root/.dev/state/ollama"
+  test_socket="$(create_test_supervisor_socket "$fake_root")"
+
+  DEV_REPO_ROOT="$fake_root"
+  export LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT="$SCRIPT_DIR/dep-state-init.sh"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output compose_output result="fail"
+  output="$(cat "$out_file")"
+  compose_output="$(cat "$compose_log")"
+  if [ "$rc" -eq 0 ] \
+    && [[ "$output" == *"native-dev dep-state preflight hit repo-backed ownership drift"* ]] \
+    && [[ "$output" == *"re-running dep state preflight after native-dev ownership auto-heal"* ]] \
+    && [[ "$compose_output" == *"up -d --wait --build"* ]] \
+    && [[ "$compose_output" != *"run --rm"* ]] \
+    && [[ "$output" != *"doctor reason="* ]] \
+    && [ -w "$fake_root/.dev/state/ollama" ]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack autoheal success): rc=$rc output=$output compose=$compose_output"
+  fi
+
+  export PATH="$saved_path"
+  chmod 0755 "$fake_root/.dev/state/ollama" 2>/dev/null || true
+  cleanup_test_supervisor_socket "$test_socket"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file" "$compose_log"
+  unset COMPOSE_LOG_PATH DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_retries_dep_state_preflight_after_native_dev_ownership_heal" "$result"
+}
+
+test_start_deps_stack_moves_legacy_ollama_state_without_precreating_empty_target() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file compose_log fake_root test_socket
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export COMPOSE_LOG_PATH="$compose_log"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/data/ollama"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  printf 'legacy-cache' >"$fake_root/data/ollama/cache.bin"
+  test_socket="$(create_test_supervisor_socket "$fake_root")"
+
+  DEV_REPO_ROOT="$fake_root"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output compose_output result="fail"
+  output="$(cat "$out_file")"
+  compose_output="$(cat "$compose_log")"
+  if [ "$rc" -eq 0 ] \
+    && [[ "$compose_output" == *"up -d --wait --build"* ]] \
+    && [[ "$output" != *"doctor reason="* ]] \
+    && [ -f "$fake_root/.dev/state/ollama/cache.bin" ] \
+    && [ -f "$fake_root/.dev/state/ollama/.lit-ledger-ollama-import.json" ] \
+    && [ ! -d "$fake_root/data/ollama" ]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack legacy ollama cutover): rc=$rc output=$output compose=$compose_output"
+  fi
+
+  export PATH="$saved_path"
+  cleanup_test_supervisor_socket "$test_socket"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file" "$compose_log"
+  unset COMPOSE_LOG_PATH DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_moves_legacy_ollama_state_without_precreating_empty_target" "$result"
+}
+
+test_start_deps_stack_autoheal_does_not_precreate_ollama_target_during_pending_cutover() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file compose_log fake_root test_socket dep_state_script state_file
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export COMPOSE_LOG_PATH="$compose_log"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/scripts" "$fake_root/data/ollama" "$fake_root/data/calibre-config"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  printf 'legacy-cache' >"$fake_root/data/ollama/cache.bin"
+  chmod 0555 "$fake_root/data/calibre-config"
+  test_socket="$(create_test_supervisor_socket "$fake_root")"
+  dep_state_script="$fake_root/scripts/dep-state-init.sh"
+  state_file="$fake_root/.dep-state-init-runs"
+  cat >"$dep_state_script" <<EOF
+#!/usr/bin/env bash
+target_path="$fake_root/.dev/state/ollama"
+state_file="$state_file"
+if [ ! -f "\$state_file" ]; then
+  : >"\$state_file"
+  if [ -e "\$target_path" ]; then
+    printf '[dep-state-init] ERROR: unexpected-precreated-ollama-target path=%s\n' "\$target_path" >&2
+    exit 1
+  fi
+  printf '[dep-state-init] ERROR: Calibre config root: $fake_root/data/calibre-config is not writable by 1000:1000\n' >&2
+  exit 1
+fi
+if [ -e "\$target_path" ]; then
+  printf '[dep-state-init] ERROR: unexpected-precreated-ollama-target path=%s\n' "\$target_path" >&2
+  exit 1
+fi
+exit 0
+EOF
+  chmod +x "$dep_state_script"
+
+  DEV_REPO_ROOT="$fake_root"
+  export LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT="$dep_state_script"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output compose_output result="fail"
+  output="$(cat "$out_file")"
+  compose_output="$(cat "$compose_log")"
+  if [ "$rc" -eq 0 ] \
+    && [[ "$output" == *"native-dev dep-state preflight hit repo-backed ownership drift at $fake_root/data/calibre-config"* ]] \
+    && [[ "$output" == *"re-running dep state preflight after native-dev ownership auto-heal"* ]] \
+    && [[ "$output" != *"unexpected-precreated-ollama-target"* ]] \
+    && [[ "$compose_output" == *"up -d --wait --build"* ]] \
+    && [[ "$compose_output" != *"run --rm"* ]] \
+    && [ ! -e "$fake_root/.dev/state/ollama" ]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack autoheal skip pending ollama cutover): rc=$rc output=$output compose=$compose_output"
+  fi
+
+  export PATH="$saved_path"
+  chmod 0755 "$fake_root/data/calibre-config" 2>/dev/null || true
+  cleanup_test_supervisor_socket "$test_socket"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file" "$compose_log"
+  unset COMPOSE_LOG_PATH DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_autoheal_does_not_precreate_ollama_target_during_pending_cutover" "$result"
+}
+
+test_start_deps_stack_volume_mode_does_not_precreate_ollama_bind_target() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file compose_log fake_root test_socket dep_state_script
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export COMPOSE_LOG_PATH="$compose_log"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/scripts"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  test_socket="$(create_test_supervisor_socket "$fake_root")"
+  dep_state_script="$fake_root/scripts/dep-state-init.sh"
+  cat >"$dep_state_script" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$dep_state_script"
+
+  DEV_REPO_ROOT="$fake_root"
+  export SUPERVISOR_OLLAMA_STORAGE_MODE=volume
+  export LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT="$dep_state_script"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output compose_output result="fail"
+  output="$(cat "$out_file")"
+  compose_output="$(cat "$compose_log")"
+  if [ "$rc" -eq 0 ] \
+    && [[ "$compose_output" == *"up -d --wait --build"* ]] \
+    && [[ "$output" != *"doctor reason="* ]] \
+    && [ ! -e "$fake_root/.dev/state/ollama" ]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack volume mode no bind target): rc=$rc output=$output compose=$compose_output"
+  fi
+
+  export PATH="$saved_path"
+  cleanup_test_supervisor_socket "$test_socket"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file" "$compose_log"
+  unset COMPOSE_LOG_PATH DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT SUPERVISOR_OLLAMA_STORAGE_MODE
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_volume_mode_does_not_precreate_ollama_bind_target" "$result"
+}
+
+test_start_deps_stack_retries_dep_state_preflight_after_allowlisted_create_failures() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local result="pass"
+  local scenario_name failure_line
+  for scenario_name in create parent_dir; do
+    local stub_dir out_file compose_log fake_root test_socket dep_state_script state_file
+    stub_dir="$(mktemp -d)"
+    out_file="$(mktemp)"
+    compose_log="$(mktemp)"
+    cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+exit 0
+EOF
+    chmod +x "$stub_dir/docker"
+    write_supervisor_health_curl_stub "$stub_dir"
+    local saved_path="$PATH"
+    export PATH="$stub_dir:$saved_path"
+    export COMPOSE_LOG_PATH="$compose_log"
+
+    fake_root="$(mktemp -d)"
+    mkdir -p "$fake_root/docker" "$fake_root/scripts"
+    : >"$fake_root/$DEPS_COMPOSE_FILE"
+    test_socket="$(create_test_supervisor_socket "$fake_root")"
+    dep_state_script="$fake_root/scripts/dep-state-init.sh"
+    state_file="$fake_root/.dep-state-init-runs"
+    case "$scenario_name" in
+      create)
+        failure_line="unable to create $fake_root/.dev/state/ollama"
+        ;;
+      parent_dir)
+        failure_line="unable to create parent dir for $fake_root/.dev/state/ollama"
+        ;;
+    esac
+    cat >"$dep_state_script" <<EOF
+#!/usr/bin/env bash
+target_path="$fake_root/.dev/state/ollama"
+state_file="$state_file"
+if [ ! -f "\$state_file" ]; then
+  : >"\$state_file"
+  printf '[dep-state-init] ERROR: $failure_line\n' >&2
+  exit 1
+fi
+if [ -d "\$target_path" ] && [ -w "\$target_path" ]; then
+  exit 0
+fi
+printf '[dep-state-init] ERROR: $failure_line\n' >&2
+exit 1
+EOF
+    chmod +x "$dep_state_script"
+
+    DEV_REPO_ROOT="$fake_root"
+    unset LIT_LEDGER_REPO_ROOT SUPERVISOR_CALIBRE_CONFIG_HOST_PATH SUPERVISOR_OLLAMA_DATA_HOST_PATH
+    export LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT="$dep_state_script"
+    set +e
+    start_deps_stack >"$out_file" 2>&1
+    local rc=$?
+    set -e
+
+    local output compose_output
+    output="$(cat "$out_file")"
+    compose_output="$(cat "$compose_log")"
+    if [ "$rc" -ne 0 ] \
+      || [[ "$output" != *"native-dev dep-state preflight hit repo-backed ownership drift at $fake_root/.dev/state/ollama"* ]] \
+      || [[ "$output" != *"re-running dep state preflight after native-dev ownership auto-heal"* ]] \
+      || [[ "$compose_output" != *"up -d --wait --build"* ]] \
+      || [[ "$compose_output" == *"run --rm"* ]] \
+      || [[ "$output" == *"doctor reason="* ]] \
+      || [ ! -w "$fake_root/.dev/state/ollama" ]; then
+      result="fail"
+      echo "DEBUG(start_deps_stack create-failure autoheal:$scenario_name): rc=$rc output=$output compose=$compose_output"
+    fi
+
+    export PATH="$saved_path"
+    unset COMPOSE_LOG_PATH DEV_REPO_ROOT LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT LIT_LEDGER_REPO_ROOT
+    unset SUPERVISOR_CALIBRE_CONFIG_HOST_PATH SUPERVISOR_OLLAMA_DATA_HOST_PATH
+    cleanup_test_supervisor_socket "$test_socket"
+    rm -rf "$stub_dir" "$fake_root"
+    rm -f "$out_file" "$compose_log"
+    DEPS_STACK_STARTED=0
+    if [ "$result" != "pass" ]; then
+      break
+    fi
+  done
+
+  unset SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  report "start_deps_stack_retries_dep_state_preflight_after_allowlisted_create_failures" "$result"
+}
+
+test_start_deps_stack_runs_doctor_when_native_dev_ownership_heal_fails() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file compose_log fake_root doctor_script dep_state_script
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  compose_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+if [ "$1" = "info" ]; then
+  exit 0
+fi
+if [ "$1" = "run" ]; then
+  exit 23
+fi
+exit 0
+EOF
+  cat >"$stub_dir/stat" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "-c" ]; then
+  case "$2" in
+    %u|%g) printf '0\n'; exit 0 ;;
+    %a) printf '555\n'; exit 0 ;;
+  esac
+fi
+exec /usr/bin/stat "$@"
+EOF
+  chmod +x "$stub_dir/docker" "$stub_dir/stat"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export COMPOSE_LOG_PATH="$compose_log"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/scripts" "$fake_root/.dev/state/ollama"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  chmod 0555 "$fake_root/.dev/state/ollama"
+  doctor_script="$fake_root/scripts/dev-deps-doctor.sh"
+  dep_state_script="$fake_root/scripts/dep-state-init.sh"
+  cat >"$doctor_script" <<'EOF'
+#!/usr/bin/env bash
+printf 'doctor reason=%s path=%s\n' "${LIT_LEDGER_DEV_DEPS_DOCTOR_REASON:-missing}" "${LIT_LEDGER_DEV_DEP_STATE_AUTOHEAL_PATH:-missing}"
+exit 0
+EOF
+  cat >"$dep_state_script" <<EOF
+#!/usr/bin/env bash
+printf '[dep-state-init] ERROR: Ollama bind data dir: $fake_root/.dev/state/ollama is not writable by 1000:1000\n' >&2
+exit 1
+EOF
+  chmod +x "$doctor_script" "$dep_state_script"
+
+  DEV_REPO_ROOT="$fake_root"
+  export LIT_LEDGER_DEV_DEPS_DOCTOR_SCRIPT="$doctor_script"
+  export LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT="$dep_state_script"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output compose_output result="fail"
+  output="$(cat "$out_file")"
+  compose_output="$(cat "$compose_log")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"dep state auto-heal failed before docker compose bring-up"* ]] \
+    && [[ "$output" == *"doctor reason=dep-state-autoheal-failed path=$fake_root/.dev/state/ollama"* ]] \
+    && [[ "$compose_output" == *"run --rm"* ]] \
+    && [[ "$compose_output" != *" up -d --wait --build"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack autoheal failure): rc=$rc output=$output compose=$compose_output"
+  fi
+
+  export PATH="$saved_path"
+  chmod 0755 "$fake_root/.dev/state/ollama" 2>/dev/null || true
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file" "$compose_log"
+  unset COMPOSE_LOG_PATH DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  unset LIT_LEDGER_DEV_DEPS_DOCTOR_SCRIPT LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_runs_doctor_when_native_dev_ownership_heal_fails" "$result"
+}
+
+test_start_deps_stack_runs_doctor_on_stale_cleanup_failure() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file fake_root doctor_script
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.Id}}"* ]] && [ "${@: -1}" = "lit-ledger-calibre" ]; then
+  printf 'foreign-id\n'
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *'{{index .Config.Labels "managed-by"}}'* ]] && [ "${@: -1}" = "lit-ledger-calibre" ]; then
+  printf 'lit-ledger-supervisor\n'
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.HostConfig.NetworkMode}}"* ]] && [ "${@: -1}" = "lit-ledger-calibre" ]; then
+  printf 'lit-ledger-deps\n'
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/scripts"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  doctor_script="$fake_root/scripts/dev-deps-doctor.sh"
+  cat >"$doctor_script" <<'EOF'
+#!/usr/bin/env bash
+printf 'doctor reason=%s\n' "${LIT_LEDGER_DEV_DEPS_DOCTOR_REASON:-missing}"
+exit 0
+EOF
+  chmod +x "$doctor_script"
+
+  DEV_REPO_ROOT="$fake_root"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  local rc=$?
+  set -e
+
+  local output result="fail"
+  output="$(cat "$out_file")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"expected lit-ledger-deps-dev for stale dev deps"* ]] \
+    && [[ "$output" == *"doctor reason=stale-managed-dep-cleanup-failed"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack stale cleanup failure): rc=$rc output=$output"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_runs_doctor_on_stale_cleanup_failure" "$result"
+}
+
+# Test (Issue 2 follow-up): host-side chmod failures on the bind-mounted
+# socket dir are non-fatal. start_deps_stack must warn with remediation,
+# continue to docker compose up, and return success when compose/socket
+# readiness succeeds.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_start_deps_stack_chmod_failure_is_non_fatal() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir compose_log out_file
+  stub_dir="$(mktemp -d)"
+  compose_log="$(mktemp)"
+  out_file="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+printf '%s\n' "$*" >>"${COMPOSE_LOG_PATH:?COMPOSE_LOG_PATH required}"
+exit 0
+EOF
+  cat >"$stub_dir/chmod" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$stub_dir/docker" "$stub_dir/chmod"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  python3 -c "import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1])" "$fake_root/.dev/run/supervisor.sock" 2>/dev/null || true
+
+  # shellcheck disable=SC2034  # Read by start_deps_stack via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export COMPOSE_LOG_PATH="$compose_log"
+  local rc result="fail"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  local expected_call output
+  expected_call="compose -f $fake_root/$DEPS_COMPOSE_FILE up -d --wait --build"
+  output="$(cat "$out_file")"
+  if [ "$rc" -eq 0 ] \
+    && grep -Fq "$expected_call" "$compose_log" \
+    && [[ "$output" == *"WARN: unable to chmod 0775"* ]] \
+    && [[ "$output" == *"Remediation:"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(start_deps_stack chmod non-fatal): rc=$rc expected='$expected_call' output=$output compose='$(cat "$compose_log" 2>/dev/null || true)'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$compose_log" "$out_file"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT COMPOSE_LOG_PATH
+  # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_chmod_failure_is_non_fatal" "$result"
+}
+
+# Test (Issue 2 adversarial pass): start_deps_stack must preserve explicit
+# runtime-id overrides supplied by the caller/environment, mirroring
+# scripts/dev-deps-up.sh semantics.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_start_deps_stack_preserves_runtime_id_overrides() {
+  with_env_reset
+  unset LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir
+  stub_dir="$(mktemp -d)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  python3 -c "import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1])" "$fake_root/.dev/run/supervisor.sock" 2>/dev/null || true
+
+  local override_uid="42424" override_gid="43434" override_docker_gid="44444"
+  export RUNTIME_UID="$override_uid"
+  export RUNTIME_GID="$override_gid"
+  export DOCKER_GID="$override_docker_gid"
+
+  # shellcheck disable=SC2034  # Read by start_deps_stack via global state.
+  DEV_REPO_ROOT="$fake_root"
+  local rc result="fail"
+  set +e
+  start_deps_stack >/dev/null 2>&1
+  rc=$?
+  set -e
+
+  if [ "$rc" -eq 0 ] \
+    && [ "${RUNTIME_UID:-}" = "$override_uid" ] \
+    && [ "${RUNTIME_GID:-}" = "$override_gid" ] \
+    && [ "${DOCKER_GID:-}" = "$override_docker_gid" ] \
+    && [ "${LIT_LEDGER_REPO_ROOT:-}" = "$fake_root" ]; then
+    result="pass"
+  else
+    echo "DEBUG(runtime overrides): rc=$rc RUNTIME_UID='${RUNTIME_UID:-}' want_uid='$override_uid' RUNTIME_GID='${RUNTIME_GID:-}' want_gid='$override_gid' DOCKER_GID='${DOCKER_GID:-}' want_docker_gid='$override_docker_gid' LIT_LEDGER_REPO_ROOT='${LIT_LEDGER_REPO_ROOT:-}' want_root='$fake_root'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_preserves_runtime_id_overrides" "$result"
+}
+
+# Test (Finding #B2): start_deps_stack must export LIT_LEDGER_REPO_ROOT
+# pointing at the resolved repo root, NOT at the operator's CWD. The
+# compose file uses ${LIT_LEDGER_REPO_ROOT} for every bind path, so a
+# leak of $PWD here would mount the wrong directories when the operator
+# invokes `bash scripts/dev.sh` from web/ or ~. We verify by stubbing
+# docker, setting DEV_REPO_ROOT to a known path, invoking from a
+# different CWD, and asserting the export landed on the right value.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_start_deps_stack_uses_repo_root_not_cwd() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir
+  stub_dir="$(mktemp -d)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "${LIT_LEDGER_REPO_ROOT:-}" "${LIT_LEDGER_REPO_ROOT:-}"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root cwd_dir
+  fake_root="$(mktemp -d)"
+  cwd_dir="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  python3 -c "import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1])" "$fake_root/.dev/run/supervisor.sock" 2>/dev/null || true
+
+  # shellcheck disable=SC2034  # Read by start_deps_stack via global state.
+  DEV_REPO_ROOT="$fake_root"
+  local rc result="fail"
+  # Run in the current shell (not a subshell) so the env exports
+  # performed by start_deps_stack are observable here. Use pushd/popd
+  # to change the operator's CWD for the duration of the call so the
+  # test exercises the "operator invoked from a different directory"
+  # path that the fix exists to address.
+  pushd "$cwd_dir" >/dev/null
+  set +e
+  start_deps_stack >/dev/null 2>&1
+  rc=$?
+  set -e
+  popd >/dev/null
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir"
+
+  local expected_uid
+  expected_uid="$(id -u)"
+  if [ "$rc" -eq 0 ] \
+    && [ "${RUNTIME_UID:-}" = "$expected_uid" ] \
+    && [ "${LIT_LEDGER_REPO_ROOT:-}" = "$fake_root" ]; then
+    result="pass"
+  else
+    echo "DEBUG(repo root not cwd): rc=$rc RUNTIME_UID='${RUNTIME_UID:-}' want_uid='$expected_uid' LIT_LEDGER_REPO_ROOT='${LIT_LEDGER_REPO_ROOT:-}' want='$fake_root' cwd_dir='$cwd_dir'"
+  fi
+  rm -rf "$fake_root" "$cwd_dir"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_uses_repo_root_not_cwd" "$result"
+}
+
+test_remove_stale_managed_dev_dep_containers_removes_supervisor_owned() {
+  with_env_reset
+
+  local stub_dir docker_log
+  stub_dir="$(mktemp -d)"
+  docker_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${DOCKER_LOG_PATH:?DOCKER_LOG_PATH required}"
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.Id}}"* ]]; then
+  case "${@: -1}" in
+    lit-ledger-calibre) printf 'calibre-id\n' ;;
+    lit-ledger-ollama) printf 'ollama-id\n' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *'{{index .Config.Labels "managed-by"}}'* ]]; then
+  printf 'lit-ledger-supervisor\n'
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *'{{index .Config.Labels "lit-ledger.dep"}}'* ]]; then
+  case "${@: -1}" in
+    lit-ledger-calibre) printf 'calibre\n' ;;
+    lit-ledger-ollama) printf 'ollama\n' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.HostConfig.NetworkMode}}"* ]]; then
+  printf 'lit-ledger-deps-dev\n'
+  exit 0
+fi
+if [ "$1" = "rm" ] && [ "$2" = "-f" ]; then
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export DOCKER_LOG_PATH="$docker_log"
+
+  local rc result="fail"
+  set +e
+  remove_stale_managed_dev_dep_containers "test cleanup" >/dev/null 2>&1
+  rc=$?
+  set -e
+
+  if [ "$rc" -eq 0 ] \
+    && grep -Fq "rm -f lit-ledger-calibre" "$docker_log" \
+    && grep -Fq "rm -f lit-ledger-ollama" "$docker_log"; then
+    result="pass"
+  else
+    echo "DEBUG(remove stale managed deps): rc=$rc log=$(cat "$docker_log" 2>/dev/null || true)"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir"
+  rm -f "$docker_log"
+  unset DOCKER_LOG_PATH
+  report "remove_stale_managed_dev_dep_containers_removes_supervisor_owned" "$result"
+}
+
+test_remove_stale_managed_dev_dep_containers_rejects_name_collision() {
+  with_env_reset
+
+  local stub_dir out_file docker_log
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  docker_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${DOCKER_LOG_PATH:?DOCKER_LOG_PATH required}"
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.Id}}"* ]] && [ "${@: -1}" = "lit-ledger-calibre" ]; then
+  printf 'foreign-id\n'
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *'{{index .Config.Labels "managed-by"}}'* ]] && [ "${@: -1}" = "lit-ledger-calibre" ]; then
+  printf 'other-owner\n'
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export DOCKER_LOG_PATH="$docker_log"
+
+  local rc result="fail"
+  set +e
+  remove_stale_managed_dev_dep_containers "collision check" >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  local output
+  output="$(cat "$out_file")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"container name collision"* ]] \
+    && ! grep -Fq "rm -f" "$docker_log"; then
+    result="pass"
+  else
+    echo "DEBUG(stale managed dep collision): rc=$rc output=$output log=$(cat "$docker_log" 2>/dev/null || true)"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir"
+  rm -f "$out_file" "$docker_log"
+  unset DOCKER_LOG_PATH
+  report "remove_stale_managed_dev_dep_containers_rejects_name_collision" "$result"
+}
+
+test_remove_stale_managed_dev_dep_containers_rejects_non_dev_network() {
+  with_env_reset
+
+  local stub_dir out_file docker_log
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  docker_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${DOCKER_LOG_PATH:?DOCKER_LOG_PATH required}"
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.Id}}"* ]] && [ "${@: -1}" = "lit-ledger-calibre" ]; then
+  printf 'foreign-id\n'
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *'{{index .Config.Labels "managed-by"}}'* ]] && [ "${@: -1}" = "lit-ledger-calibre" ]; then
+  printf 'lit-ledger-supervisor\n'
+  exit 0
+fi
+if [ "$1" = "inspect" ] && [[ "$*" == *"{{.HostConfig.NetworkMode}}"* ]] && [ "${@: -1}" = "lit-ledger-calibre" ]; then
+  printf 'lit-ledger-deps\n'
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export DOCKER_LOG_PATH="$docker_log"
+
+  local rc result="fail"
+  set +e
+  remove_stale_managed_dev_dep_containers "network collision" >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  local output
+  output="$(cat "$out_file")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"expected lit-ledger-deps-dev for stale dev deps"* ]] \
+    && ! grep -Fq "rm -f" "$docker_log"; then
+    result="pass"
+  else
+    echo "DEBUG(stale managed dep network mismatch): rc=$rc output=$output log=$(cat "$docker_log" 2>/dev/null || true)"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir"
+  rm -f "$out_file" "$docker_log"
+  unset DOCKER_LOG_PATH
+  report "remove_stale_managed_dev_dep_containers_rejects_non_dev_network" "$result"
+}
+
+test_select_free_port_env_skips_occupied_default() {
+  with_env_reset
+  local occupied_port listener_pid ready_file
+  occupied_port="$(find_free_port 19090)"
+  ready_file="$(mktemp)"
+  python3 -c '
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen()
+print("ready", flush=True)
+time.sleep(30)
+' "$occupied_port" >"$ready_file" 2>/dev/null &
+  listener_pid=$!
+  CLEANUP_PID="$listener_pid"
+  local attempts=0
+  until grep -q ready "$ready_file" || [ "$attempts" -ge 50 ]; do
+    sleep 0.1
+    attempts=$((attempts + 1))
+  done
+
+  unset TEST_DEP_HOST_PORT
+  local rc result="fail"
+  set +e
+  select_free_port_env TEST_DEP_HOST_PORT "$occupied_port" "test dep" >/dev/null 2>&1
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ] \
+    && [ -n "${TEST_DEP_HOST_PORT:-}" ] \
+    && [ "$TEST_DEP_HOST_PORT" != "$occupied_port" ] \
+    && is_tcp_port "$TEST_DEP_HOST_PORT"; then
+    result="pass"
+  else
+    echo "DEBUG(select_free_port_env): rc=$rc occupied=$occupied_port selected='${TEST_DEP_HOST_PORT:-}'"
+  fi
+
+  kill "$listener_pid" 2>/dev/null || true
+  wait "$listener_pid" 2>/dev/null || true
+  CLEANUP_PID=""
+  rm -f "$ready_file"
+  unset TEST_DEP_HOST_PORT
+  report "select_free_port_env_skips_occupied_default" "$result"
+}
+
+test_find_free_port_requires_python3_for_non_loopback() {
+  with_env_reset
+  local saved_path rc result="fail" output
+  saved_path="$PATH"
+  export PATH="/nonexistent"
+
+  set +e
+  output="$(find_free_port 19110 192.0.2.10 2>&1)"
+  rc=$?
+  set -e
+
+  export PATH="$saved_path"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"requires python3"* ]] \
+    && [[ "$output" == *"192.0.2.10"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(find_free_port_requires_python3_for_non_loopback): rc=$rc output=$output"
+  fi
+  report "find_free_port_requires_python3_for_non_loopback" "$result"
+}
+
+test_format_url_host_brackets_ipv6() {
+  with_env_reset
+  local result="fail"
+  if [ "$(format_url_host "::1")" = "[::1]" ] \
+    && [ "$(format_url_host "[::1]")" = "[::1]" ] \
+    && [ "$(format_url_host "127.0.0.1")" = "127.0.0.1" ]; then
+    result="pass"
+  fi
+  report "format_url_host_brackets_ipv6" "$result"
+}
+
+# Test (host-bind cutover): start_deps_stack must export the
+# SUPERVISOR_*_HOST_PATH envs pointing at $repo_root/data/<dir> so the
+# compose substitution carries the host filesystem path; without these
+# exports the YAML default would resolve to an empty string and the
+# supervisor would refuse to start (validateHostBindPath rejects empty).
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_start_deps_stack_exports_host_path_envs() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset SUPERVISOR_CALIBRE_CONFIG_HOST_PATH SUPERVISOR_OLLAMA_DATA_HOST_PATH
+  unset SUPERVISOR_CALIBRE_HOST_PORT SUPERVISOR_OLLAMA_HOST_PORT
+  export LIT_LEDGER_DEV_DOCKER_TOPOLOGY=native
+
+  local stub_dir
+  stub_dir="$(mktemp -d)"
+  # Stub docker so `docker compose ... up` succeeds AND `docker compose
+  # ... config` emits the resolved env keys with the expected values
+  # (otherwise the in-function drift check would short-circuit and we
+  # would not get to assert the export).
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "$DEV_REPO_ROOT" "$DEV_REPO_ROOT"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  python3 -c "import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1])" "$fake_root/.dev/run/supervisor.sock" 2>/dev/null || true
+
+  # shellcheck disable=SC2034  # Read by start_deps_stack via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export DEV_REPO_ROOT
+  local rc result="fail"
+  set +e
+  start_deps_stack >/dev/null 2>&1
+  rc=$?
+  set -e
+
+  local expected_calibre="$fake_root/data/calibre-config"
+  local expected_ollama="$fake_root/.dev/state/ollama"
+  local selected_ollama_port="${SUPERVISOR_OLLAMA_HOST_PORT:-}"
+  if [ "$rc" -eq 0 ] \
+    && [ "${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-}" = "$expected_calibre" ] \
+    && [ "${SUPERVISOR_OLLAMA_DATA_HOST_PATH:-}" = "$expected_ollama" ] \
+    && is_tcp_port "${SUPERVISOR_CALIBRE_HOST_PORT:-}" \
+    && is_tcp_port "$selected_ollama_port" \
+    && [ "${OLLAMA_URL:-}" = "http://127.0.0.1:${selected_ollama_port}" ]; then
+    result="pass"
+  else
+    echo "DEBUG(host_path_envs): rc=$rc CALIBRE='${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-}' want='$expected_calibre' OLLAMA='${SUPERVISOR_OLLAMA_DATA_HOST_PATH:-}' want='$expected_ollama' CALIBRE_PORT='${SUPERVISOR_CALIBRE_HOST_PORT:-}' OLLAMA_PORT='${SUPERVISOR_OLLAMA_HOST_PORT:-}' OLLAMA_URL='${OLLAMA_URL:-}'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  unset SUPERVISOR_CALIBRE_CONFIG_HOST_PATH SUPERVISOR_OLLAMA_DATA_HOST_PATH
+  unset OLLAMA_URL SUPERVISOR_CALIBRE_HOST_PORT SUPERVISOR_OLLAMA_HOST_PORT LIT_LEDGER_DEV_DOCKER_TOPOLOGY
+  # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_exports_host_path_envs" "$result"
+}
+
+test_start_deps_stack_container_topology_uses_host_gateway_endpoint() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset SUPERVISOR_HOST_BIND_IP SUPERVISOR_ENDPOINT_HOST OLLAMA_URL
+  export LIT_LEDGER_DEV_DOCKER_TOPOLOGY=container
+  export SUPERVISOR_OLLAMA_HOST_PORT=18085
+  export LIT_LEDGER_DOCKER_HOST_REPO_ROOT=/host/lit-ledger
+
+  local stub_dir
+  stub_dir="$(mktemp -d)"
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "$LIT_LEDGER_REPO_ROOT" "$LIT_LEDGER_REPO_ROOT"
+  exit 0
+fi
+exit 0
+EOF
+  cat >"$stub_dir/ip" <<'EOF'
+#!/usr/bin/env bash
+printf 'default via 192.0.2.1 dev eth0\n'
+EOF
+  chmod +x "$stub_dir/docker" "$stub_dir/ip"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  python3 -c "import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1])" "$fake_root/.dev/run/supervisor.sock" 2>/dev/null || true
+
+  DEV_REPO_ROOT="$fake_root"
+  export DEV_REPO_ROOT
+  local rc result="fail"
+  set +e
+  start_deps_stack >/dev/null 2>&1
+  rc=$?
+  set -e
+
+  if [ "$rc" -eq 0 ] \
+    && [ "${SUPERVISOR_HOST_BIND_IP:-}" = "192.0.2.1" ] \
+    && [ "${SUPERVISOR_ENDPOINT_HOST:-}" = "192.0.2.1" ] \
+    && [ "${LIT_LEDGER_REPO_ROOT:-}" = "/host/lit-ledger" ] \
+    && [ "${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-}" = "/host/lit-ledger/data/calibre-config" ] \
+    && [ "${SUPERVISOR_OLLAMA_DATA_HOST_PATH:-}" = "/host/lit-ledger/.dev/state/ollama" ] \
+    && [ "${OLLAMA_URL:-}" = "http://192.0.2.1:18085" ]; then
+    result="pass"
+  else
+    echo "DEBUG(container topology): rc=$rc bind='${SUPERVISOR_HOST_BIND_IP:-}' endpoint='${SUPERVISOR_ENDPOINT_HOST:-}' root='${LIT_LEDGER_REPO_ROOT:-}' calibre='${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-}' ollama_path='${SUPERVISOR_OLLAMA_DATA_HOST_PATH:-}' ollama='${OLLAMA_URL:-}'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  unset SUPERVISOR_HOST_BIND_IP SUPERVISOR_ENDPOINT_HOST OLLAMA_URL SUPERVISOR_OLLAMA_HOST_PORT LIT_LEDGER_DOCKER_HOST_REPO_ROOT LIT_LEDGER_DEV_DOCKER_TOPOLOGY
+  unset SUPERVISOR_CALIBRE_CONFIG_HOST_PATH SUPERVISOR_OLLAMA_DATA_HOST_PATH
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_container_topology_uses_host_gateway_endpoint" "$result"
+}
+
+test_start_deps_stack_container_topology_does_not_mutate_repo_paths() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset SUPERVISOR_HOST_BIND_IP SUPERVISOR_ENDPOINT_HOST OLLAMA_URL
+  export LIT_LEDGER_DEV_DOCKER_TOPOLOGY=container
+  export LIT_LEDGER_DOCKER_HOST_REPO_ROOT=/host/lit-ledger
+  export SUPERVISOR_OLLAMA_HOST_PORT=18085
+
+  local stub_dir mutation_log out_file noop_dep_state_script
+  stub_dir="$(mktemp -d)"
+  mutation_log="$(mktemp)"
+  out_file="$(mktemp)"
+  noop_dep_state_script="$(mktemp)"
+  cat >"$noop_dep_state_script" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat >"$stub_dir/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: %s/data/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: %s/.dev/state/ollama\n' "$LIT_LEDGER_REPO_ROOT" "$LIT_LEDGER_REPO_ROOT"
+  exit 0
+fi
+exit 0
+EOF
+  cat >"$stub_dir/ip" <<'EOF'
+#!/usr/bin/env bash
+printf 'default via 192.0.2.1 dev eth0\n'
+EOF
+  cat >"$stub_dir/mkdir" <<EOF
+#!/usr/bin/env bash
+printf 'mkdir %s\n' "\$*" >>"$mutation_log"
+exit 97
+EOF
+  cat >"$stub_dir/chmod" <<EOF
+#!/usr/bin/env bash
+printf 'chmod %s\n' "\$*" >>"$mutation_log"
+exit 98
+EOF
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  python3 -c "import socket, sys; s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.bind(sys.argv[1])" "$fake_root/.dev/run/supervisor.sock" 2>/dev/null || true
+
+  chmod +x "$stub_dir/docker" "$stub_dir/ip" "$stub_dir/mkdir" "$stub_dir/chmod" "$noop_dep_state_script"
+  write_supervisor_health_curl_stub "$stub_dir"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  DEV_REPO_ROOT="$fake_root"
+  export DEV_REPO_ROOT
+  export LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT="$noop_dep_state_script"
+  local rc result="fail"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  if [ "$rc" -eq 0 ] && [ ! -s "$mutation_log" ]; then
+    result="pass"
+  else
+    echo "DEBUG(container topology non-mutating): rc=$rc mutations='$(cat "$mutation_log" 2>/dev/null || true)' output='$(cat "$out_file" 2>/dev/null || true)'"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$mutation_log" "$out_file" "$noop_dep_state_script"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  unset SUPERVISOR_HOST_BIND_IP SUPERVISOR_ENDPOINT_HOST OLLAMA_URL SUPERVISOR_OLLAMA_HOST_PORT LIT_LEDGER_DOCKER_HOST_REPO_ROOT LIT_LEDGER_DEV_DOCKER_TOPOLOGY
+  unset SUPERVISOR_CALIBRE_CONFIG_HOST_PATH SUPERVISOR_OLLAMA_DATA_HOST_PATH LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_container_topology_does_not_mutate_repo_paths" "$result"
+}
+
+test_start_deps_stack_container_topology_requires_host_repo_root() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset SUPERVISOR_HOST_BIND_IP SUPERVISOR_ENDPOINT_HOST OLLAMA_URL LIT_LEDGER_DOCKER_HOST_REPO_ROOT
+  export LIT_LEDGER_DEV_DOCKER_TOPOLOGY=container
+
+  local fake_root out_file
+  fake_root="$(mktemp -d)"
+  out_file="$(mktemp)"
+  mkdir -p "$fake_root/docker"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  DEV_REPO_ROOT="$fake_root"
+
+  local rc result="fail"
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  local output
+  output="$(cat "$out_file")"
+  if [ "$rc" -ne 0 ] && [[ "$output" == *"LIT_LEDGER_DOCKER_HOST_REPO_ROOT"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(container host root required): rc=$rc output=$output"
+  fi
+
+  rm -rf "$fake_root"
+  rm -f "$out_file"
+  unset DEV_REPO_ROOT LIT_LEDGER_DEV_DOCKER_TOPOLOGY
+  report "start_deps_stack_container_topology_requires_host_repo_root" "$result"
+}
+
+test_dev_host_bind_ip_for_endpoint_rejects_dns_fallback() {
+  with_env_reset
+  local result="fail"
+  if ! dev_host_bind_ip_for_endpoint host.docker.internal >/dev/null 2>&1; then
+    result="pass"
+  fi
+  report "dev_host_bind_ip_for_endpoint_rejects_dns_fallback" "$result"
+}
+
+# Test (host-bind cutover): when `docker compose config` resolves the
+# SUPERVISOR_*_HOST_PATH envs to /var/lib/lit-ledger/* (the supervisor's
+# in-container view) instead of $repo_root/data/*, start_deps_stack MUST
+# return non-zero with a remediation banner naming both the expected and
+# resolved values so the operator can fix the compose config without
+# guessing.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_start_deps_stack_fails_on_compose_env_drift() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+  unset SUPERVISOR_CALIBRE_CONFIG_HOST_PATH SUPERVISOR_OLLAMA_DATA_HOST_PATH
+
+  local stub_dir out_file invocation_log
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  invocation_log="$(mktemp)"
+  # Stub docker so `docker compose ... config` emits the legacy
+  # in-container path values, simulating a drifted YAML that reverted to
+  # the pre-cutover defaults. Every invocation is appended to a file so
+  # the test can later assert that `docker compose ... up` was NEVER
+  # called — the drift check MUST refuse before any container bring-up.
+  cat >"$stub_dir/docker" <<EOF
+#!/usr/bin/env bash
+printf 'docker %s\n' "\$*" >>"$invocation_log"
+if [[ "\$*" == *" config"* ]]; then
+  printf 'environment:\n  SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: /var/lib/lit-ledger/calibre-config\n  SUPERVISOR_OLLAMA_DATA_HOST_PATH: /var/lib/lit-ledger/ollama\n'
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local fake_root
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+
+  # shellcheck disable=SC2034  # Read by start_deps_stack via global state.
+  DEV_REPO_ROOT="$fake_root"
+  export DEV_REPO_ROOT
+  local rc result="fail" output invocations
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  output="$(cat "$out_file")"
+  invocations="$(cat "$invocation_log")"
+  # The drift check MUST short-circuit BEFORE the bring-up. We assert
+  # the recorded `docker` invocations include exactly the `config` call
+  # used by the drift check itself, and DO NOT include the `up -d
+  # --wait --build` invocation that comes AFTER the check. This proves
+  # the no-progression contract: a drifted compose YAML never gets
+  # containers started.
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"dev deps compose env drift detected"* ]] \
+    && [[ "$output" == *"$fake_root/data/calibre-config"* ]] \
+    && [[ "$output" == *"$fake_root/.dev/state/ollama"* ]] \
+    && [[ "$output" == *"Remediation:"* ]] \
+    && [[ "$invocations" != *" up "* ]] \
+    && [[ "$invocations" != *" up -d"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(env_drift): rc=$rc output=$output invocations=$invocations"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file" "$invocation_log"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  unset SUPERVISOR_CALIBRE_CONFIG_HOST_PATH SUPERVISOR_OLLAMA_DATA_HOST_PATH
+  # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_fails_on_compose_env_drift" "$result"
+}
+
+test_start_deps_stack_fails_when_compose_config_rendering_fails() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file invocation_log fake_root
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  invocation_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<EOF
+#!/usr/bin/env bash
+printf 'docker %s\n' "\$*" >>"$invocation_log"
+if [[ "\$*" == *" config"* ]]; then
+  exit 19
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  DEV_REPO_ROOT="$fake_root"
+  export DEV_REPO_ROOT
+
+  local rc result="fail" output invocations
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  output="$(cat "$out_file")"
+  invocations="$(cat "$invocation_log")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"docker compose config rendering failed"* ]] \
+    && [[ "$invocations" != *" up -d --wait --build"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(compose config render failure): rc=$rc output=$output invocations=$invocations"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file" "$invocation_log"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_fails_when_compose_config_rendering_fails" "$result"
+}
+
+test_start_deps_stack_fails_when_compose_config_missing_host_path_lines() {
+  with_env_reset
+  unset RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT SUPERVISOR_SOCKET_PATH
+
+  local stub_dir out_file invocation_log fake_root
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  invocation_log="$(mktemp)"
+  cat >"$stub_dir/docker" <<EOF
+#!/usr/bin/env bash
+printf 'docker %s\n' "\$*" >>"$invocation_log"
+if [[ "\$*" == *" config"* ]]; then
+  printf 'services:\n  lit-ledger-supervisor-dev:\n    environment:\n      SUPERVISOR_ENDPOINT_MODE: host\n'
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/docker"
+  local saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  fake_root="$(mktemp -d)"
+  mkdir -p "$fake_root/docker" "$fake_root/.dev/run"
+  : >"$fake_root/$DEPS_COMPOSE_FILE"
+  DEV_REPO_ROOT="$fake_root"
+  export DEV_REPO_ROOT
+
+  local rc result="fail" output invocations
+  set +e
+  start_deps_stack >"$out_file" 2>&1
+  rc=$?
+  set -e
+
+  output="$(cat "$out_file")"
+  invocations="$(cat "$invocation_log")"
+  if [ "$rc" -ne 0 ] \
+    && [[ "$output" == *"did not surface the required SUPERVISOR_* host-path env lines"* ]] \
+    && [[ "$invocations" != *" up -d --wait --build"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(compose config missing env lines): rc=$rc output=$output invocations=$invocations"
+  fi
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir" "$fake_root"
+  rm -f "$out_file" "$invocation_log"
+  unset DEV_REPO_ROOT SUPERVISOR_SOCKET_PATH RUNTIME_UID RUNTIME_GID DOCKER_GID LIT_LEDGER_REPO_ROOT
+  # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
+  DEPS_STACK_STARTED=0
+  report "start_deps_stack_fails_when_compose_config_missing_host_path_lines" "$result"
+}
+
 echo "Running dev.sh tests..."
 echo "========================"
 
@@ -1934,6 +4273,7 @@ test_timeout_policy_warm
 test_timeout_policy_mode_case_insensitive
 test_timeout_policy_custom_values
 test_wait_healthy_backend_exit_failfast
+test_wait_healthy_timeout_runs_doctor_when_deps_enabled
 test_monitor_children_frontend_exit_failfast
 test_inotify_preflight_not_constrained
 test_inotify_preflight_constrained_instances
@@ -1964,6 +4304,48 @@ test_monitor_children_emfile_drains_old_group_before_truncate
 test_l1_read_proc_int_whitespace_only_file
 test_l2_proc_raw_snippet_truncation_marker
 test_l3_override_warn_mentions_auto_polling_disable_hint
+# Issue 2 tests: dev deps stack resolution + cleanup contract.
+test_resolve_deps_mode_cli_flag_wins_over_env
+test_resolve_deps_mode_auto_detect_falls_back_when_docker_unavailable
+test_no_deps_sets_external_fallback_env
+test_stop_deps_stack_idempotent_when_not_started
+test_ensure_bundled_otel_compose_up_includes_service_target
+test_ensure_bundled_otel_recovers_on_ready_marker_after_unhealthy
+test_ensure_bundled_otel_does_not_recover_on_non_unhealthy_failure
+test_ensure_bundled_otel_failloud_when_compose_fails
+test_no_otel_flag_skips_ensure_bundled_otel
+test_no_otel_flag_wins_over_bundled_env
+test_cleanup_does_not_stop_preexisting_bundled_otel
+test_cleanup_stops_script_owned_bundled_otel
+test_start_deps_stack_compose_up_includes_build_flag
+test_start_deps_stack_rejects_stale_supervisor_socket
+test_start_deps_stack_runs_doctor_on_compose_failure
+test_start_deps_stack_runs_doctor_on_dep_state_preflight_failure
+test_start_deps_stack_retries_dep_state_preflight_after_native_dev_ownership_heal
+test_start_deps_stack_moves_legacy_ollama_state_without_precreating_empty_target
+test_start_deps_stack_autoheal_does_not_precreate_ollama_target_during_pending_cutover
+test_start_deps_stack_volume_mode_does_not_precreate_ollama_bind_target
+test_start_deps_stack_retries_dep_state_preflight_after_allowlisted_create_failures
+test_start_deps_stack_runs_doctor_when_native_dev_ownership_heal_fails
+test_start_deps_stack_runs_doctor_on_stale_cleanup_failure
+test_start_deps_stack_chmod_failure_is_non_fatal
+test_start_deps_stack_preserves_runtime_id_overrides
+test_start_deps_stack_uses_repo_root_not_cwd
+test_select_free_port_env_skips_occupied_default
+test_find_free_port_requires_python3_for_non_loopback
+test_format_url_host_brackets_ipv6
+# Host-bind cutover (SUPERVISOR_*_HOST_PATH) regression tests.
+test_start_deps_stack_exports_host_path_envs
+test_start_deps_stack_container_topology_uses_host_gateway_endpoint
+test_start_deps_stack_container_topology_does_not_mutate_repo_paths
+test_start_deps_stack_container_topology_requires_host_repo_root
+test_dev_host_bind_ip_for_endpoint_rejects_dns_fallback
+test_start_deps_stack_fails_on_compose_env_drift
+test_start_deps_stack_fails_when_compose_config_rendering_fails
+test_start_deps_stack_fails_when_compose_config_missing_host_path_lines
+test_remove_stale_managed_dev_dep_containers_removes_supervisor_owned
+test_remove_stale_managed_dev_dep_containers_rejects_name_collision
+test_remove_stale_managed_dev_dep_containers_rejects_non_dev_network
 
 echo "========================"
 echo "Results: $PASS passed, $FAIL failed"

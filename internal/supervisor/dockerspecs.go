@@ -2,8 +2,10 @@ package supervisor
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +18,7 @@ import (
 // supervisor knows about. Adding a new DepID requires (a) a ServiceSpec
 // entry in defaultServiceSpecs below, (b) appending the ID to
 // cmd/supervisor/main.go's allowlist (or letting it auto-derive via
-// AllowedDepIDs), and (c) a docker/dependencies.yml entry in Phase 8.
+// AllowedDepIDs), and (c) a docker/docker-compose.dependencies.yml entry in Phase 8.
 const (
 	CalibreDepID = "calibre"
 	OllamaDepID  = "ollama"
@@ -27,8 +29,8 @@ const (
 // (SUPERVISOR_IMAGE_CALIBRE / SUPERVISOR_IMAGE_OLLAMA), which only the
 // operator who deploys the supervisor container can set.
 const (
-	defaultCalibreImage = "linuxserver/calibre:7.16.0"
-	defaultOllamaImage  = "ollama/ollama:0.1.48"
+	defaultCalibreImage = "linuxserver/calibre:9.7.0"
+	defaultOllamaImage  = "ollama/ollama:0.22.1"
 )
 
 // managedByLabel and depLabel let `Stop`/`Status` recognize containers we
@@ -59,14 +61,19 @@ const supervisorNetworkName = "lit-ledger-deps"
 // hardcoded defaults) at construction time, then frozen for the supervisor's
 // lifetime.
 type ServiceSpec struct {
-	Image         string
-	ContainerName string
-	Env           []string
-	Mounts        []mount.Mount
-	PortPublishes []nat.PortBinding
-	ExposedPorts  nat.PortSet
-	HealthCheck   *container.HealthConfig
-	Labels        map[string]string
+	Image          string
+	ContainerName  string
+	Env            []string
+	Mounts         []mount.Mount
+	PortPublishes  []nat.PortBinding
+	ExposedPorts   nat.PortSet
+	PortBindings   nat.PortMap
+	EndpointMode   string
+	EndpointHost   string
+	EndpointScheme string
+	EndpointPort   string
+	HealthCheck    *container.HealthConfig
+	Labels         map[string]string
 	// ReadOnlyRootFS toggles --read-only. Set to false ONLY where a service
 	// genuinely needs a writable root. Document the exception inline.
 	ReadOnlyRootFS bool
@@ -74,51 +81,139 @@ type ServiceSpec struct {
 	// this is how /tmp stays writable for Calibre without poking holes in
 	// the rootfs.
 	Tmpfs map[string]string
+	// CapDrop and SecurityOpt are service-specific because third-party images
+	// do not share one safe hardening profile. Keep strict defaults on services
+	// that are proven compatible and relax only the minimum required fields on
+	// images whose startup contract demonstrably requires it.
+	CapDrop     []string
+	SecurityOpt []string
+	Privileged  bool
+	ShmSize     int64
 }
 
 // defaultServiceSpecs assembles the canonical specs from environment
 // overrides plus baked-in defaults. Centralizing this here keeps the spec
 // tree close to the constants that document its safety hardening.
 //
-// Bind-mount paths are validated through validateBindPath: anything pointing
-// at a system directory (like "/", "/etc", "/root") is rejected. This is
-// important because the bind source is supplied by the operator via env
-// vars; a typo or an attacker who can set env on the supervisor container
-// must not be able to mount the host root into the dep.
+// Bind-mount paths are validated through validateHostBindPath: anything
+// pointing at a system directory (like "/", "/etc", "/root") is rejected,
+// AND any path under "/var/lib/lit-ledger/" is rejected because that is the
+// supervisor's own in-container view, NOT a path the host docker daemon
+// can resolve. This is important because the bind source is supplied by
+// the operator via env vars; a typo or an attacker who can set env on the
+// supervisor container must not be able to mount the host root into the
+// dep, and a configurer who confuses the supervisor's in-container view
+// for the host filesystem must get a loud refusal instead of a broken dep.
 //
-// Required environment variables (Phase 8 / docker-compose.yml will set
-// these on the supervisor container):
+// Required environment variables (production docker-compose.yml /
+// docker-compose.dev-deps.yml set these on the supervisor container).
+// HARD CUTOVER: the *_HOST_PATH variants are the only accepted form;
+// previous releases shipped *_PATH variants that are no longer recognised.
 //
-//   - SUPERVISOR_IMAGE_CALIBRE         (default: linuxserver/calibre:7.16.0)
-//   - SUPERVISOR_IMAGE_OLLAMA          (default: ollama/ollama:0.1.48)
-//   - SUPERVISOR_CALIBRE_LIBRARY_PATH  (default: /var/lib/lit-ledger/calibre-libraries)
-//   - SUPERVISOR_OLLAMA_DATA_PATH      (default: /var/lib/lit-ledger/ollama)
-//   - SUPERVISOR_NETWORK_NAME          (default: lit-ledger-deps)
+//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.7.0)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.22.1)
+//   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path
+//     the calibre dep should bind-mount; the supervisor forwards this to
+//     the host docker daemon, never reads it itself)
+//   - SUPERVISOR_OLLAMA_STORAGE_MODE       (default: bind; bind|volume)
+//   - SUPERVISOR_OLLAMA_DATA_HOST_PATH     (REQUIRED in bind mode — host
+//     filesystem path the ollama dep should bind-mount; same semantics)
+//   - SUPERVISOR_OLLAMA_DATA_VOLUME_NAME   (default: ollama-data; used in
+//     volume mode)
+//   - SUPERVISOR_NETWORK_NAME              (default: lit-ledger-deps)
 func defaultServiceSpecs() (map[string]ServiceSpec, error) {
 	calibreImage := envOr("SUPERVISOR_IMAGE_CALIBRE", defaultCalibreImage)
 	ollamaImage := envOr("SUPERVISOR_IMAGE_OLLAMA", defaultOllamaImage)
-
-	calibreLibrary := envOr("SUPERVISOR_CALIBRE_LIBRARY_PATH", "/var/lib/lit-ledger/calibre-libraries")
-	ollamaData := envOr("SUPERVISOR_OLLAMA_DATA_PATH", "/var/lib/lit-ledger/ollama")
-
-	if err := validateBindPath("SUPERVISOR_CALIBRE_LIBRARY_PATH", calibreLibrary); err != nil {
+	mode, err := supervisorEndpointMode()
+	if err != nil {
 		return nil, err
 	}
-	if err := validateBindPath("SUPERVISOR_OLLAMA_DATA_PATH", ollamaData); err != nil {
+
+	if _, ok := os.LookupEnv("SUPERVISOR_CALIBRE_LIBRARY_HOST_PATH"); ok {
+		return nil, fmt.Errorf(
+			"supervisor: SUPERVISOR_CALIBRE_LIBRARY_HOST_PATH has been removed; " +
+				"use SUPERVISOR_CALIBRE_CONFIG_HOST_PATH instead",
+		)
+	}
+
+	calibreHostPath := os.Getenv("SUPERVISOR_CALIBRE_CONFIG_HOST_PATH")
+	if calibreHostPath == "" {
+		return nil, fmt.Errorf(
+			"supervisor: SUPERVISOR_CALIBRE_CONFIG_HOST_PATH is required " +
+				"(the host filesystem path the dep should bind-mount, e.g. ${REPO_ROOT}/data/calibre-config)",
+		)
+	}
+	if err := validateHostBindPath("SUPERVISOR_CALIBRE_CONFIG_HOST_PATH", calibreHostPath); err != nil {
+		return nil, err
+	}
+
+	calibre, err := calibreSpec(calibreImage, calibreHostPath, mode)
+	if err != nil {
+		return nil, err
+	}
+	ollama, err := ollamaSpecFromEnv(ollamaImage, mode)
+	if err != nil {
 		return nil, err
 	}
 
 	return map[string]ServiceSpec{
-		CalibreDepID: calibreSpec(calibreImage, calibreLibrary),
-		OllamaDepID:  ollamaSpec(ollamaImage, ollamaData),
+		CalibreDepID: calibre,
+		OllamaDepID:  ollama,
 	}, nil
 }
 
-// deniedBindPaths is the canonical deny-list for SUPERVISOR_*_PATH env vars.
-// Anything matching one of these paths exactly (after Clean) is refused at
-// startup. This is conservative: we choose deny-list over an allow-list
-// because Phase 8 may reasonably mount /var/lib/lit-ledger/, /data/, or a
-// per-user home dir, and an allow-list would hard-code those choices.
+const (
+	ollamaStorageModeBind   = "bind"
+	ollamaStorageModeVolume = "volume"
+	defaultOllamaVolumeName = "ollama-data"
+)
+
+func ollamaStorageMode() (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(envOr("SUPERVISOR_OLLAMA_STORAGE_MODE", ollamaStorageModeBind)))
+	switch raw {
+	case ollamaStorageModeBind, ollamaStorageModeVolume:
+		return raw, nil
+	default:
+		return "", fmt.Errorf(
+			"supervisor: SUPERVISOR_OLLAMA_STORAGE_MODE=%q is invalid (allowed: bind, volume)",
+			raw,
+		)
+	}
+}
+
+func ollamaSpecFromEnv(image, mode string) (ServiceSpec, error) {
+	storageMode, err := ollamaStorageMode()
+	if err != nil {
+		return ServiceSpec{}, err
+	}
+	switch storageMode {
+	case ollamaStorageModeBind:
+		hostPath := os.Getenv("SUPERVISOR_OLLAMA_DATA_HOST_PATH")
+		if hostPath == "" {
+			return ServiceSpec{}, fmt.Errorf(
+				"supervisor: SUPERVISOR_OLLAMA_DATA_HOST_PATH is required in bind mode " +
+					"(the host filesystem path the dep should bind-mount, e.g. ${REPO_ROOT}/.dev/state/ollama)",
+			)
+		}
+		if err := validateHostBindPath("SUPERVISOR_OLLAMA_DATA_HOST_PATH", hostPath); err != nil {
+			return ServiceSpec{}, err
+		}
+		return ollamaBindSpec(image, hostPath, mode)
+	case ollamaStorageModeVolume:
+		return ollamaVolumeSpec(image, envOr("SUPERVISOR_OLLAMA_DATA_VOLUME_NAME", defaultOllamaVolumeName), mode)
+	default:
+		return ServiceSpec{}, fmt.Errorf("supervisor: unsupported ollama storage mode %q", storageMode)
+	}
+}
+
+// deniedBindPaths is the canonical deny-list for SUPERVISOR_*_HOST_PATH
+// env vars. Anything matching one of these paths exactly (after Clean) is
+// refused at startup. This is conservative: we choose deny-list over an
+// allow-list because Phase 8 may reasonably mount /data/ or a per-user
+// home dir, and an allow-list would hard-code those choices. Note that
+// /var/lib/lit-ledger/* is rejected separately (and unconditionally) by
+// the in-container-path guard in validateHostBindPath; the deny-list
+// covers system roots, not the supervisor's own mount root.
 //
 // Mounting "/" into a container with read/write would let the dep read or
 // modify the host root. Even read-only is dangerous because it leaks
@@ -141,13 +236,26 @@ var deniedBindPaths = []string{
 	"/lib64",
 }
 
-// validateBindPath enforces that the supervisor refuses to bind-mount
-// system directories. The path must be absolute and must NOT match a
-// system directory exactly. Sub-paths (e.g. /var/lib/lit-ledger) are fine.
+// supervisorInContainerPathPrefix is the canonical in-container mount
+// prefix the *previous* supervisor build used as a default for bind
+// sources. Forwarding any path under this prefix to the host docker
+// daemon is the precise misconfiguration the post-mortem fix exists to
+// catch: the host has no such directory and `bind source path does not
+// exist` shows up as the dep failure mode.
+const supervisorInContainerPathPrefix = "/var/lib/lit-ledger/"
+
+// validateHostBindPath enforces that the supervisor refuses to forward
+// bogus or dangerous bind sources to the host docker daemon. The path
+// must be absolute, must NOT match a system directory exactly (after
+// path.Clean), and must NOT live under /var/lib/lit-ledger/ (the
+// supervisor's own in-container view). Anything not matching a deny-list
+// entry exactly (after Clean) and not under /var/lib/lit-ledger/ is
+// accepted — sub-paths of /srv, /data, $REPO_ROOT/data, $HOME/<dir>,
+// etc. all pass.
 //
 // The envName argument is reflected back in the error so a misconfigured
 // operator sees which variable they set.
-func validateBindPath(envName, raw string) error {
+func validateHostBindPath(envName, raw string) error {
 	if raw == "" {
 		return fmt.Errorf("supervisor: %s is empty", envName)
 	}
@@ -165,6 +273,22 @@ func validateBindPath(envName, raw string) error {
 			return fmt.Errorf("supervisor: %s=%q points at a system directory and is refused", envName, raw)
 		}
 	}
+	// In-container-path guard. The previous build's default for the
+	// pre-cutover SUPERVISOR_*_PATH envs put the supervisor's own
+	// /var/lib/lit-ledger view here; forwarding that to the host docker
+	// daemon is the bug this validator was added to catch. The
+	// cleaned-path comparison covers both
+	// `/var/lib/lit-ledger/calibre-config` and the trailing-slash
+	// form, plus a bare `/var/lib/lit-ledger` (which we also reject — it
+	// has no dep-meaningful contents).
+	if cleaned == strings.TrimSuffix(supervisorInContainerPathPrefix, "/") ||
+		strings.HasPrefix(cleaned+"/", supervisorInContainerPathPrefix) {
+		return fmt.Errorf(
+			"supervisor: %s=%q points at a supervisor in-container path; "+
+				"set the host filesystem path the dep should bind-mount, e.g. ${REPO_ROOT}/data/calibre-config",
+			envName, raw,
+		)
+	}
 	// Defense-in-depth: any residual "..": it shouldn't be possible after
 	// Clean on an absolute path, but if it ever shows up something has
 	// gone wrong — refuse rather than guess.
@@ -174,7 +298,111 @@ func validateBindPath(envName, raw string) error {
 	return nil
 }
 
-func calibreSpec(image, libraryPath string) ServiceSpec {
+const (
+	endpointModeNetwork = "network"
+	endpointModeHost    = "host"
+)
+
+func supervisorEndpointMode() (string, error) {
+	raw := strings.TrimSpace(os.Getenv("SUPERVISOR_ENDPOINT_MODE"))
+	if raw == "" {
+		return endpointModeNetwork, nil
+	}
+	switch strings.ToLower(raw) {
+	case endpointModeNetwork:
+		return endpointModeNetwork, nil
+	case endpointModeHost:
+		return endpointModeHost, nil
+	default:
+		return "", fmt.Errorf("supervisor: SUPERVISOR_ENDPOINT_MODE=%q is invalid (allowed: network, host)", raw)
+	}
+}
+
+func hostBindIP() (string, error) {
+	raw := strings.TrimSpace(os.Getenv("SUPERVISOR_HOST_BIND_IP"))
+	if raw == "" {
+		return "127.0.0.1", nil
+	}
+	if strings.ContainsAny(raw, "/?#@ \t\r\n") {
+		return "", fmt.Errorf("supervisor: SUPERVISOR_HOST_BIND_IP=%q is invalid", raw)
+	}
+	if net.ParseIP(raw) == nil {
+		return "", fmt.Errorf("supervisor: SUPERVISOR_HOST_BIND_IP=%q must be an IP literal", raw)
+	}
+	return raw, nil
+}
+
+func endpointHost(bindIP string) (string, error) {
+	raw := strings.TrimSpace(os.Getenv("SUPERVISOR_ENDPOINT_HOST"))
+	if raw == "" {
+		if bindIP == "" || bindIP == "0.0.0.0" {
+			return "127.0.0.1", nil
+		}
+		if bindIP == "::" {
+			return "::1", nil
+		}
+		return bindIP, nil
+	}
+	if strings.ContainsAny(raw, "/?#@ \t\r\n") {
+		return "", fmt.Errorf("supervisor: SUPERVISOR_ENDPOINT_HOST=%q is invalid", raw)
+	}
+	return raw, nil
+}
+
+func hostPortBinding(envName, defaultPort, bindIP string) (nat.PortBinding, error) {
+	binding := nat.PortBinding{HostIP: bindIP, HostPort: defaultPort}
+	raw := strings.TrimSpace(os.Getenv(envName))
+	if raw == "" {
+		return binding, nil
+	}
+	port, err := strconv.Atoi(raw)
+	if err != nil || port < 1 || port > 65535 {
+		return nat.PortBinding{}, fmt.Errorf("supervisor: %s=%q must be a TCP port from 1 to 65535", envName, raw)
+	}
+	binding.HostPort = strconv.Itoa(port)
+	return binding, nil
+}
+
+func maybeHostPortBindings(mode string, exposed nat.PortSet, envName, defaultPort, bindIP string) (nat.PortMap, error) {
+	if mode != endpointModeHost {
+		return nil, nil
+	}
+	binding, err := hostPortBinding(envName, defaultPort, bindIP)
+	if err != nil {
+		return nil, err
+	}
+	out := make(nat.PortMap, len(exposed))
+	for port := range exposed {
+		out[port] = []nat.PortBinding{binding}
+	}
+	return out, nil
+}
+
+func hostEndpointConfig(mode string) (string, string, error) {
+	if mode != endpointModeHost {
+		return "", "", nil
+	}
+	bindIP, err := hostBindIP()
+	if err != nil {
+		return "", "", err
+	}
+	host, err := endpointHost(bindIP)
+	if err != nil {
+		return "", "", err
+	}
+	return bindIP, host, nil
+}
+
+func calibreSpec(image, hostBindSource, mode string) (ServiceSpec, error) {
+	exposed := nat.PortSet{"8181/tcp": struct{}{}}
+	bindIP, host, err := hostEndpointConfig(mode)
+	if err != nil {
+		return ServiceSpec{}, err
+	}
+	portBindings, err := maybeHostPortBindings(mode, exposed, "SUPERVISOR_CALIBRE_HOST_PORT", "8181", bindIP)
+	if err != nil {
+		return ServiceSpec{}, err
+	}
 	return ServiceSpec{
 		Image:         image,
 		ContainerName: "lit-ledger-calibre",
@@ -182,13 +410,18 @@ func calibreSpec(image, libraryPath string) ServiceSpec {
 		Mounts: []mount.Mount{
 			{
 				Type:   mount.TypeBind,
-				Source: libraryPath,
-				Target: "/config/library",
+				Source: hostBindSource,
+				Target: "/config",
 			},
 		},
-		ExposedPorts: nat.PortSet{"8080/tcp": struct{}{}},
+		ExposedPorts:   exposed,
+		PortBindings:   portBindings,
+		EndpointMode:   mode,
+		EndpointHost:   host,
+		EndpointScheme: "https",
+		EndpointPort:   "8181",
 		HealthCheck: &container.HealthConfig{
-			Test:     []string{"CMD-SHELL", "curl -fsS http://localhost:8080/ || exit 1"},
+			Test:     []string{"CMD-SHELL", "curl -kfsS https://localhost:8181/ || exit 1"},
 			Interval: 30 * time.Second,
 			Timeout:  5 * time.Second,
 			Retries:  3,
@@ -197,34 +430,59 @@ func calibreSpec(image, libraryPath string) ServiceSpec {
 			managedByLabel: managedByValue,
 			depLabel:       CalibreDepID,
 		},
-		// Calibre's helper scripts write to /tmp, /run, /var/run, /var/log
-		// (linuxserver/calibre's s6-overlay writes pidfiles + service
-		// supervision logs there). We keep the rootfs immutable but tmpfs
-		// the writable paths. Final tuning of these sizes is a Phase 8
-		// concern once the integration test (with the supervisor_integration
-		// build tag) runs against the real linuxserver/calibre image.
-		ReadOnlyRootFS: true,
-		Tmpfs: map[string]string{
-			"/tmp":     "rw,nosuid,nodev,noexec,size=64m",
-			"/run":     "rw,nosuid,nodev,noexec,size=8m",
-			"/var/run": "rw,nosuid,nodev,noexec,size=8m",
-			"/var/log": "rw,nosuid,nodev,noexec,size=16m",
-		},
-	}
+		// linuxserver/calibre's documented runtime contract expects a writable
+		// /config bind, a full GUI stack, and `seccomp=unconfined`. The image
+		// startup path also mutates image-owned runtime paths, so we keep the
+		// rootfs writable and drop the stricter cap/no-new-privileges profile
+		// that Ollama uses. This exception is load-bearing and covered by the
+		// pinned-image integration test plus compose/spec parity tests.
+		ReadOnlyRootFS: false,
+		SecurityOpt:    []string{"seccomp=unconfined"},
+		Privileged:     false,
+		ShmSize:        1 << 30,
+	}, nil
 }
 
-func ollamaSpec(image, dataPath string) ServiceSpec {
+func ollamaBindSpec(image, hostBindSource, mode string) (ServiceSpec, error) {
+	return ollamaSpec(image, mount.Mount{
+		Type:   mount.TypeBind,
+		Source: hostBindSource,
+		Target: "/root/.ollama",
+	}, mode)
+}
+
+func ollamaVolumeSpec(image, volumeName, mode string) (ServiceSpec, error) {
+	volumeName = strings.TrimSpace(volumeName)
+	if volumeName == "" {
+		return ServiceSpec{}, fmt.Errorf("supervisor: SUPERVISOR_OLLAMA_DATA_VOLUME_NAME is empty")
+	}
+	return ollamaSpec(image, mount.Mount{
+		Type:   mount.TypeVolume,
+		Source: volumeName,
+		Target: "/root/.ollama",
+	}, mode)
+}
+
+func ollamaSpec(image string, dataMount mount.Mount, mode string) (ServiceSpec, error) {
+	exposed := nat.PortSet{"11434/tcp": struct{}{}}
+	bindIP, host, err := hostEndpointConfig(mode)
+	if err != nil {
+		return ServiceSpec{}, err
+	}
+	portBindings, err := maybeHostPortBindings(mode, exposed, "SUPERVISOR_OLLAMA_HOST_PORT", "11434", bindIP)
+	if err != nil {
+		return ServiceSpec{}, err
+	}
 	return ServiceSpec{
-		Image:         image,
-		ContainerName: "lit-ledger-ollama",
-		Mounts: []mount.Mount{
-			{
-				Type:   mount.TypeBind,
-				Source: dataPath,
-				Target: "/root/.ollama",
-			},
-		},
-		ExposedPorts: nat.PortSet{"11434/tcp": struct{}{}},
+		Image:          image,
+		ContainerName:  "lit-ledger-ollama",
+		Mounts:         []mount.Mount{dataMount},
+		ExposedPorts:   exposed,
+		PortBindings:   portBindings,
+		EndpointMode:   mode,
+		EndpointHost:   host,
+		EndpointScheme: "http",
+		EndpointPort:   "11434",
 		HealthCheck: &container.HealthConfig{
 			Test:     []string{"CMD-SHELL", "ollama --version >/dev/null 2>&1 || exit 1"},
 			Interval: 30 * time.Second,
@@ -235,14 +493,17 @@ func ollamaSpec(image, dataPath string) ServiceSpec {
 			managedByLabel: managedByValue,
 			depLabel:       OllamaDepID,
 		},
-		// Ollama writes models under /root/.ollama (already a bind mount)
-		// but its runtime touches /tmp during inference. Keep rootfs
-		// read-only; tmpfs /tmp.
+		// Compatibility-first hardening: keep the stricter profile only
+		// where we already have a known writable data path
+		// (/root/.ollama bind mount) plus a small tmpfs for /tmp.
 		ReadOnlyRootFS: true,
 		Tmpfs: map[string]string{
 			"/tmp": "rw,nosuid,nodev,noexec,size=128m",
 		},
-	}
+		CapDrop:     []string{"ALL"},
+		SecurityOpt: []string{"no-new-privileges"},
+		Privileged:  false,
+	}, nil
 }
 
 // envOr returns os.Getenv(key), or fallback if unset.

@@ -10,6 +10,16 @@ import (
 // payload small.
 const MaxCandidates = 5
 
+// DefaultBulkConfidenceFloor is the floor below which the bulk
+// enrichment job worker treats a top candidate as "not safe to apply"
+// and records the per-book audit row as Skipped. Mirrors the frontend's
+// `CANDIDATE_CONFIDENCE_THRESHOLD` (web/src/lib/candidates.ts) so the
+// per-book picker auto-expand and the bulk skip threshold agree on
+// what counts as "low confidence". Operators can override the floor
+// per-process via the `enrichment.bulk.confidence_floor` setting and
+// per-job via the API request body.
+const DefaultBulkConfidenceFloor = 0.85
+
 // Candidate wraps one BookMetadata result with the provider's confidence
 // in the match relative to the original query. Reason names the variant
 // that produced the hit (see querynorm.QueryVariant.Label) — must be

@@ -37,6 +37,13 @@ var validFields = map[string]bool{
 // prints on success. The captured group is the numeric book ID.
 var addedIDPattern = regexp.MustCompile(`Added book ids:\s*(\d+)`)
 
+// commandContext is the indirection used for exec.CommandContext so the
+// option-injection unit tests can capture the exact argv assembled by Add /
+// AddFormat / Remove / SetMetadata / IsAvailable WITHOUT actually invoking
+// calibredb. Tests overwrite this for the duration of a t.Cleanup-bounded
+// scope; production code MUST NOT mutate it.
+var commandContext = exec.CommandContext
+
 // Writer executes calibredb CLI commands against a Calibre library.
 type Writer struct {
 	libraryPath string
@@ -67,7 +74,8 @@ func (w *Writer) SetBinaryPath(path string) {
 // accessible by running "calibredb version".
 func (w *Writer) IsAvailable(ctx context.Context) (bool, error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, w.binaryPath, "version")
+	//#nosec G204 -- binaryPath is project-controlled (NewWriter default + SetBinaryPath); args are static literals separated from any future positional by `--` to block option injection; not shell-interpreted by exec.CommandContext
+	cmd := commandContext(ctx, w.binaryPath, "version", "--")
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -91,7 +99,8 @@ func (w *Writer) Add(ctx context.Context, filePath string) (int64, error) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, w.binaryPath, "add", "--with-library", w.libraryPath, filePath)
+	//#nosec G204 -- binaryPath/libraryPath project-controlled; filePath validated by validateFileExists; args separated from path by `--` to block option injection (a filePath beginning with `-` would otherwise be parsed as a calibredb flag bundle); exec.CommandContext does not invoke a shell so args cannot be re-interpreted
+	cmd := commandContext(ctx, w.binaryPath, "add", "--with-library", w.libraryPath, "--", filePath)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -132,7 +141,8 @@ func (w *Writer) SetMetadata(ctx context.Context, bookID int64, field string, va
 	idStr := strconv.FormatInt(bookID, 10)
 
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, w.binaryPath, "set_metadata", "--with-library", w.libraryPath, "--field", fieldArg, idStr)
+	//#nosec G204 -- binaryPath/libraryPath project-controlled; field is validated against validFields allowlist; idStr is %d-formatted int64; no shell invocation
+	cmd := commandContext(ctx, w.binaryPath, "set_metadata", "--with-library", w.libraryPath, "--field", fieldArg, idStr)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -161,7 +171,8 @@ func (w *Writer) AddFormat(ctx context.Context, bookID int64, filePath string) e
 	idStr := strconv.FormatInt(bookID, 10)
 
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, w.binaryPath, "add_format", "--with-library", w.libraryPath, idStr, filePath)
+	//#nosec G204 -- binaryPath/libraryPath project-controlled; bookID is positive-int validated; filePath validated by validateFileExists; args separated from path by `--` to block option injection (a filePath beginning with `-` would otherwise be parsed as a calibredb flag bundle); no shell invocation
+	cmd := commandContext(ctx, w.binaryPath, "add_format", "--with-library", w.libraryPath, idStr, "--", filePath)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -193,7 +204,8 @@ func (w *Writer) Remove(ctx context.Context, bookIDs ...int64) error {
 	idList := strings.Join(idStrs, ",")
 
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, w.binaryPath, "remove", "--with-library", w.libraryPath, idList)
+	//#nosec G204 -- binaryPath/libraryPath project-controlled; idList is comma-joined positive-int validated %d strings; no shell invocation
+	cmd := commandContext(ctx, w.binaryPath, "remove", "--with-library", w.libraryPath, idList)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 

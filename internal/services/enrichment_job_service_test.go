@@ -3,7 +3,7 @@ package services
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -318,12 +318,13 @@ func (f *fakeBookFilterRepo) GetByID(_ context.Context, id int64) (*models.Book,
 // `processOne` call site reach the same symbol from production and
 // test.
 type fakeBookEnricher struct {
-	mu    sync.Mutex
-	calls []int64
-	fn    func(int64) error
+	mu     sync.Mutex
+	calls  []int64
+	fn     func(int64) error
+	policy BulkApplyPolicy
 }
 
-func (f *fakeBookEnricher) EnrichAndApplyBook(_ context.Context, bookID int64) (any, error) {
+func (f *fakeBookEnricher) EnrichAndApplyBook(_ context.Context, bookID int64, _ BulkApplyPolicy) (any, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, bookID)
 	fn := f.fn
@@ -332,6 +333,15 @@ func (f *fakeBookEnricher) EnrichAndApplyBook(_ context.Context, bookID int64) (
 		return nil, fn(bookID)
 	}
 	return nil, nil
+}
+
+// ResolveBulkApplyPolicy returns a fixed policy; tests that need a
+// non-default policy override `policy` directly on the struct after
+// construction.
+func (f *fakeBookEnricher) ResolveBulkApplyPolicy(_ context.Context) BulkApplyPolicy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.policy
 }
 
 func (f *fakeBookEnricher) callCount() int {
@@ -349,7 +359,7 @@ func newTestEnrichmentService(t *testing.T, books []int64, enricher *fakeBookEnr
 	}
 	booksRepo := &fakeBookFilterRepo{ids: books, known: known}
 	svc := newEnrichmentJobServiceInternal(
-		repo, enricher, booksRepo, slog.Default(),
+		repo, enricher, booksRepo, discardLogger(),
 		EnrichmentJobConfig{
 			WorkerLimit:               2,
 			PollInterval:              50 * time.Millisecond,
@@ -372,7 +382,7 @@ func TestEnrichmentJobService_EnqueueRunsToCompletion(t *testing.T) {
 		_ = svc.Stop(stopCtx)
 	})
 
-	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	id, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
@@ -415,7 +425,7 @@ func TestEnrichmentJobService_ConcurrentEnqueueRejected(t *testing.T) {
 		_ = svc.Stop(stopCtx)
 	})
 
-	if _, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{}); err != nil {
+	if _, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}}); err != nil {
 		t.Fatalf("first Enqueue: %v", err)
 	}
 	// Wait for the worker to pick it up.
@@ -429,7 +439,7 @@ func TestEnrichmentJobService_ConcurrentEnqueueRejected(t *testing.T) {
 	if enricher.callCount() == 0 {
 		t.Fatalf("worker did not start first job")
 	}
-	_, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	_, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
 	if !errors.Is(err, ErrJobInProgress) {
 		t.Fatalf("expected ErrJobInProgress, got %v", err)
 	}
@@ -453,7 +463,7 @@ func TestEnrichmentJobService_PanicRecovered(t *testing.T) {
 		_ = svc.Stop(stopCtx)
 	})
 
-	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	id, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
@@ -484,7 +494,7 @@ func TestEnrichmentJobService_StartRepairsOrphans(t *testing.T) {
 	if err := repo.MarkRunning(context.Background(), job.ID); err != nil {
 		t.Fatalf("seed running: %v", err)
 	}
-	svc := newEnrichmentJobServiceInternal(repo, enricher, booksRepo, slog.Default(),
+	svc := newEnrichmentJobServiceInternal(repo, enricher, booksRepo, discardLogger(),
 		EnrichmentJobConfig{PollInterval: time.Second})
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -520,7 +530,7 @@ func TestEnrichmentJobService_CancelObservedBetweenBooks(t *testing.T) {
 		_ = svc.Stop(stopCtx)
 	})
 
-	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	id, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
@@ -567,7 +577,7 @@ func TestEnrichmentJobService_StopMidJobMarksAuditRows(t *testing.T) {
 	if err := svc.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	id, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
@@ -609,8 +619,8 @@ func TestEnrichmentJobService_FilterValidation(t *testing.T) {
 	t.Parallel()
 	enricher := &fakeBookEnricher{}
 	svc, _ := newTestEnrichmentService(t, []int64{1}, enricher)
-	if _, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{
-		Missing: []string{"bogus"},
+	if _, _, err := svc.Enqueue(context.Background(), EnqueueRequest{
+		Filter: models.EnrichmentFilter{Missing: []string{"bogus"}},
 	}); err == nil {
 		t.Fatal("expected validation error for unknown missing field")
 	}
@@ -660,7 +670,7 @@ func TestEnrichmentJobService_BulkAutoApply(t *testing.T) {
 		repo,
 		&enrichmentBookEnricherAdapter{svc: enrichSvc},
 		booksFilterRepo,
-		slog.Default(),
+		discardLogger(),
 		EnrichmentJobConfig{
 			WorkerLimit:               1,
 			PollInterval:              50 * time.Millisecond,
@@ -676,7 +686,7 @@ func TestEnrichmentJobService_BulkAutoApply(t *testing.T) {
 		_ = jobSvc.Stop(stopCtx)
 	})
 
-	jobID, err := jobSvc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	jobID, _, err := jobSvc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}
@@ -716,6 +726,65 @@ func TestEnrichmentJobService_BulkAutoApply(t *testing.T) {
 	}
 }
 
+// TestEnrichmentJobService_LowConfidenceMarksSkipped pins the new
+// audit semantics: when the inner enricher returns
+// ErrBelowConfidenceFloor (the worker's signal that the candidate did
+// not clear the policy floor), the per-book audit row MUST land as
+// Skipped with a reason starting with the LowConfidenceSkipReasonPrefix
+// constant. Without this, an operator who set a 0.9 floor would not
+// be able to distinguish "skipped for low confidence" from "the
+// provider crashed".
+func TestEnrichmentJobService_LowConfidenceMarksSkipped(t *testing.T) {
+	t.Parallel()
+	enricher := &fakeBookEnricher{
+		fn: func(int64) error {
+			return ErrBelowConfidenceFloor
+		},
+		policy: BulkApplyPolicy{Floor: 0.85, Strategy: MergeStrategyBlankWins},
+	}
+	svc, repo := newTestEnrichmentService(t, []int64{1, 2}, enricher)
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = svc.Stop(stopCtx)
+	})
+
+	id, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		j, _ := repo.GetJob(context.Background(), id)
+		if j != nil && j.Status == models.EnrichmentJobStatusCompleted {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	books, _, err := repo.ListJobBooks(context.Background(), id, 100, 0)
+	if err != nil {
+		t.Fatalf("ListJobBooks: %v", err)
+	}
+	if len(books) == 0 {
+		t.Fatal("no per-book audit rows produced")
+	}
+	for _, b := range books {
+		if b.Status != models.EnrichmentJobBookStatusSkipped {
+			t.Errorf("book %d status = %s, want Skipped", b.BookID, b.Status)
+		}
+		if b.Error == nil || !strings.HasPrefix(*b.Error, LowConfidenceSkipReasonPrefix) {
+			gotReason := "<nil>"
+			if b.Error != nil {
+				gotReason = *b.Error
+			}
+			t.Errorf("book %d reason = %q, want prefix %q", b.BookID, gotReason, LowConfidenceSkipReasonPrefix)
+		}
+	}
+}
+
 func TestEnrichmentJobService_ResolvesAtEnqueueTime(t *testing.T) {
 	t.Parallel()
 	enricher := &fakeBookEnricher{}
@@ -728,7 +797,7 @@ func TestEnrichmentJobService_ResolvesAtEnqueueTime(t *testing.T) {
 		defer cancel()
 		_ = svc.Stop(stopCtx)
 	})
-	id, err := svc.Enqueue(context.Background(), models.EnrichmentFilter{})
+	id, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
 	}

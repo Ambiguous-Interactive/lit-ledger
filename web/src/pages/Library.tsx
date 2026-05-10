@@ -1,6 +1,6 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { Link, useSearchParams, useNavigate } from "react-router-dom";
-import { useQuery, type Query } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import {
   Plus,
   Search,
@@ -25,6 +25,7 @@ import type {
 } from "@/lib/types";
 import { CANONICAL_MEDIA_TYPES } from "@/lib/types";
 import { formatRelativeTime } from "@/lib/format";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 import BookCard from "@/components/BookCard";
 import BookGrid from "@/components/BookGrid";
@@ -167,6 +168,16 @@ function coerceMediaType(raw: string): MediaType | undefined {
 }
 
 function Library() {
+  // Subscribe to BOTH the `books` and `jobs` topics. `books` covers create /
+  // update / delete and the per-row rewrites the bulk-enrichment worker
+  // performs; `jobs` covers active-enrichment-job state transitions
+  // (running → succeeded / failed). The hook turns each event into the
+  // appropriate `queryClient.invalidateQueries` call, so the Enrich button
+  // re-enables and the progress label refreshes the moment the worker
+  // emits, with zero polling. See `web/src/lib/realtime.ts` for the
+  // singleton contract and Phase-1B plan notes.
+  useRealtimeInvalidate(["books", "jobs"]);
+
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const q = searchParams.get("q") ?? "";
@@ -192,32 +203,54 @@ function Library() {
   const [enrichDialogBookIds, setEnrichDialogBookIds] = useState<
     number[] | undefined
   >(undefined);
-  // Conditional polling: only re-poll the active-job endpoint while a
-  // queued/running job exists. When no active job is present the query
-  // pauses entirely so an idle library page doesn't fire 30 hits/min/tab
-  // for nothing. The next user-initiated enrich (the dialog opens an
-  // explicit invalidate via the mutation) wakes the poll back up.
+  // Phase 1B: bulk-enrichment progress is delivered through the realtime
+  // bus on the `jobs` topic (subscribed above). Until Phase 2 wires
+  // `EnrichmentJobService` to publish `jobs` events on every progress /
+  // status transition, a SHORT 2-second `refetchInterval` ON THE ACTIVE
+  // JOB QUERY ONLY runs as a belt-and-suspenders so the Enrich button
+  // never wedges in a stale "running" state if a publish is dropped. The
+  // poll only ticks WHILE the job is active (`status === "running"`); a
+  // settled / null response disables it so the page is dormant when no
+  // job is in flight. Remove this fallback once Phase 2's
+  // `EnrichmentJobService` consistently publishes via the bus.
   const activeEnrichJobQuery = useQuery({
     queryKey: ["enrichment-jobs", "active"],
     queryFn: getActiveEnrichmentJob,
-    refetchInterval: (q: Query<ItemResponse<EnrichmentJob | null>>) => {
-      const data = q.state.data?.data;
-      if (!data) return false;
-      if (
-        data.status === "completed" ||
-        data.status === "failed" ||
-        data.status === "cancelled"
-      ) {
-        return false;
-      }
-      return 2000;
-    },
+    refetchInterval: (q: Query<ItemResponse<EnrichmentJob | null>>) =>
+      q.state.data?.data?.status === "running" ? 2000 : false,
   });
   const activeEnrichJob = activeEnrichJobQuery.data?.data ?? null;
   const enrichDisabled = activeEnrichJob !== null;
   const enrichTooltip = activeEnrichJob
     ? `Enrichment running — ${activeEnrichJob.processedBooks} / ${activeEnrichJob.totalBooks} books`
     : "Run external metadata providers in bulk";
+
+  // Belt-and-suspenders: SSE event drops under bulk-apply backpressure
+  // are caught by this client-side terminal-transition invalidation.
+  // The terminal `publishStatus` frame from the backend already invalidates
+  // `["books"]` (see `enrichmentTerminalInvalidate`), but the per-subscriber
+  // bus channel is bounded — when the bulk worker fires hundreds of frames
+  // the terminal one CAN be shed. We catch the running -> terminal/null
+  // transition on the active-job query state here as a redundant safety
+  // net so the Library never wedges with a stale grid after a bulk run.
+  const queryClient = useQueryClient();
+  const prevEnrichStatusRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    const prev = prevEnrichStatusRef.current;
+    const curr = activeEnrichJob?.status ?? null;
+    const isNonTerminal = (s: string | null | undefined) =>
+      s === "running" || s === "queued";
+    const isTerminalOrCleared = (s: string | null | undefined) =>
+      s === null || s === "completed" || s === "failed" || s === "cancelled";
+    if (
+      prev !== undefined &&
+      isNonTerminal(prev) &&
+      isTerminalOrCleared(curr)
+    ) {
+      void queryClient.invalidateQueries({ queryKey: ["books"] });
+    }
+    prevEnrichStatusRef.current = curr;
+  }, [activeEnrichJob?.status, queryClient]);
 
   const toggleSelected = useCallback((bookID: number) => {
     setSelectedBookIds((prev) => {
@@ -330,15 +363,11 @@ function Library() {
   // search query — and vice versa. The `mode` discriminator keeps the two
   // caches in separate buckets even if every other field happens to match.
   //
-  // Conditional polling: when a bulk enrichment job is running, the worker
-  // mutates books rows in place (cover, description, ...). Without polling
-  // the user sees stale data until they navigate away and back. The poll
-  // activates on `activeEnrichJob != null` and stops the moment the job
-  // reaches a terminal state (the active-job query returns null, which
-  // deactivates this poll on the next tick). 5 s is a balance between
-  // visible-progress latency and worst-case server load on a long
-  // multi-hour bulk job (12 hits/min/tab).
-  const booksPollInterval = activeEnrichJob ? 5000 : false;
+  // Phase 1B: the conditional 5 s books-poll that previously ran while a
+  // bulk-enrichment job was in flight has been retired. Cover / description
+  // rewrites the worker performs land as `books` events on the realtime bus
+  // and `useRealtimeInvalidate(["books"])` (top of component) drives the
+  // refresh. No polling fallback by design — the bus is the source of truth.
   const { data, isLoading, isError, refetch } = useQuery<ListResponse<Book>>({
     queryKey: searchMode
       ? ["books", { q, limit, offset, mode: "search" }]
@@ -347,11 +376,10 @@ function Library() {
       searchMode
         ? search(q, { limit, offset })
         : getBooks({ limit, offset, ...filters }),
-    refetchInterval: booksPollInterval,
   });
 
   const books = data?.data ?? [];
-  const total = data?.meta?.total ?? 0;
+  const total = data?.meta.total ?? 0;
   const showing = books.length;
   const rangeStart = total === 0 ? 0 : offset + 1;
   const rangeEnd = offset + showing;
@@ -682,7 +710,7 @@ function Library() {
         bookIds={enrichDialogBookIds}
         onEnqueued={() => {
           clearSelection();
-          activeEnrichJobQuery.refetch();
+          void activeEnrichJobQuery.refetch();
         }}
       />
     </div>

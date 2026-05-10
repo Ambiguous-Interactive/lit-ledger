@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -58,7 +57,7 @@ func TestSourceScheduler_LoadsAndFiresJob(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	sched, err := NewSourceSchedulerService(repo, registry, slog.Default())
+	sched, err := NewSourceSchedulerService(repo, registry, discardLogger())
 	if err != nil {
 		t.Fatalf("NewSourceSchedulerService: %v", err)
 	}
@@ -109,7 +108,7 @@ func TestSourceScheduler_RecoversPanic(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	sched, err := NewSourceSchedulerService(repo, registry, slog.Default())
+	sched, err := NewSourceSchedulerService(repo, registry, discardLogger())
 	if err != nil {
 		t.Fatalf("NewSourceSchedulerService: %v", err)
 	}
@@ -166,7 +165,7 @@ func TestSourceScheduler_HonorsRateLimited(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	sched, err := NewSourceSchedulerService(repo, registry, slog.Default())
+	sched, err := NewSourceSchedulerService(repo, registry, discardLogger())
 	if err != nil {
 		t.Fatalf("NewSourceSchedulerService: %v", err)
 	}
@@ -255,7 +254,7 @@ func TestSourceScheduler_ReloadRemovesDeletedSchedules(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 
-	sched, err := NewSourceSchedulerService(repo, registry, slog.Default())
+	sched, err := NewSourceSchedulerService(repo, registry, discardLogger())
 	if err != nil {
 		t.Fatalf("NewSourceSchedulerService: %v", err)
 	}

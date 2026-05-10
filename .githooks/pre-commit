@@ -27,7 +27,7 @@ exit_code=0
 staged_files=()
 while IFS= read -r -d '' file; do
     staged_files+=("$file")
-done < <(git diff --cached --name-only -z --diff-filter=ACM)
+done < <(git diff --cached --name-only -z --diff-filter=ACMD)
 
 if [[ ${#staged_files[@]} -eq 0 ]]; then
     step_info "No staged files, skipping pre-commit checks"
@@ -37,6 +37,13 @@ fi
 echo "============================================================"
 echo "Pre-commit hook: ${#staged_files[@]} file(s) staged"
 echo "============================================================"
+
+staged_existing_files=()
+for f in "${staged_files[@]}"; do
+    if [[ -f "$REPO_ROOT/$f" ]]; then
+        staged_existing_files+=("$f")
+    fi
+done
 
 # Determine which preflight categories apply to this staged change set.
 source "$REPO_ROOT/scripts/hook-change-categories.sh"
@@ -109,7 +116,7 @@ fi
 # Step 1: Go formatting (gofmt)
 # -------------------------------------------------------------------------
 go_files=()
-for f in "${staged_files[@]}"; do
+for f in "${staged_existing_files[@]}"; do
     if [[ "$f" == *.go ]]; then
         go_files+=("$f")
     fi
@@ -346,7 +353,7 @@ fi
 # Step 5: Prettier formatting (Markdown, JSON, YAML)
 # -------------------------------------------------------------------------
 prettier_files=()
-for f in "${staged_files[@]}"; do
+for f in "${staged_existing_files[@]}"; do
     case "$f" in
         .llm/skills-index.md) ;;
         *.md|*.json|*.yaml|*.yml) prettier_files+=("$f") ;;
@@ -374,7 +381,7 @@ fi
 # Step 6: Shell script linting (shellcheck)
 # -------------------------------------------------------------------------
 shell_files=()
-for f in "${staged_files[@]}"; do
+for f in "${staged_existing_files[@]}"; do
     if [[ "$f" == *.sh || "$f" == ".githooks/pre-commit" || "$f" == ".githooks/pre-push" ]]; then
         shell_files+=("$f")
     fi
@@ -400,7 +407,7 @@ fi
 # Step 7: Frontend linting (staged TS/TSX files)
 # -------------------------------------------------------------------------
 frontend_files=()
-for f in "${staged_files[@]}"; do
+for f in "${staged_existing_files[@]}"; do
     if [[ "$f" =~ ^web/src/.*\.(ts|tsx)$ ]]; then
         frontend_files+=("${f#web/}")
     fi
@@ -485,7 +492,7 @@ fi
 # Step 10: Dev startup reliability checks
 # -------------------------------------------------------------------------
 # Run this expensive gate only when relevant reliability-sensitive files
-# are staged (`scripts/*.sh`, `.devcontainer/*.sh`, `web/vite.config.ts`, `.githooks/pre-commit`,
+# are staged (`scripts/*.sh`, `.devcontainer/*`, `web/vite.config.ts`, `.githooks/pre-commit`,
 # `.githooks/pre-push`, `Makefile`, `package.json`,
 # `.github/workflows/ci.yml`); pre-push runs it
 # unconditionally as the final safety gate.

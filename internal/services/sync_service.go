@@ -2,19 +2,72 @@ package services
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 // SyncService provides business logic for ebook sync configuration and event operations.
 type SyncService struct {
 	repo *db.SyncRepository
+	// bus is optional; when non-nil, mutating methods publish on
+	// [eventbus.TopicEbookSync] so the universal /api/events stream and
+	// the realtime invalidation hooks observe sync config / event
+	// transitions. Every publish is `s.bus != nil` guarded.
+	bus *eventbus.Bus
 }
 
+// setBus implements busSetter so [WithBus] can wire an [eventbus.Bus].
+func (s *SyncService) setBus(bus *eventbus.Bus) { s.bus = bus }
+
 // NewSyncService returns a SyncService backed by the given repository.
-func NewSyncService(syncRepo *db.SyncRepository) *SyncService {
-	return &SyncService{repo: syncRepo}
+// Optional functional options (currently [WithBus]) wire the in-process
+// event bus so config / event CRUD emit realtime events.
+func NewSyncService(syncRepo *db.SyncRepository, opts ...Option) *SyncService {
+	svc := &SyncService{repo: syncRepo}
+	applyOptions(svc, opts)
+	return svc
+}
+
+// publishConfig emits a [eventbus.TopicEbookSync] event for a config
+// resource transition. action is one of [eventbus.ActionCreated],
+// [eventbus.ActionUpdated], [eventbus.ActionDeleted].
+func (s *SyncService) publishConfig(ctx context.Context, action string, id int64) {
+	if s.bus == nil {
+		return
+	}
+	idStr := strconv.FormatInt(id, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicEbookSync,
+		action,
+		eventbus.WithResource("sync_config", idStr),
+		eventbus.WithInvalidate(
+			[]string{"ebook_sync", "configs"},
+			[]string{"ebook_sync", "configs", idStr},
+		),
+	)
+	s.bus.Publish(ctx, evt)
+}
+
+// publishEvent emits a [eventbus.TopicEbookSync] event for a sync_event
+// resource transition.
+func (s *SyncService) publishEvent(ctx context.Context, action string, id int64) {
+	if s.bus == nil {
+		return
+	}
+	idStr := strconv.FormatInt(id, 10)
+	evt := eventbus.MustNewEvent(
+		eventbus.TopicEbookSync,
+		action,
+		eventbus.WithResource("sync_event", idStr),
+		eventbus.WithInvalidate(
+			[]string{"ebook_sync", "events"},
+			[]string{"ebook_sync", "events", idStr},
+		),
+	)
+	s.bus.Publish(ctx, evt)
 }
 
 // CreateConfig validates and inserts a new sync configuration, returning the new ID.
@@ -22,7 +75,12 @@ func (s *SyncService) CreateConfig(ctx context.Context, cfg *models.EbookSyncCon
 	if err := s.validateConfig(cfg); err != nil {
 		return 0, err
 	}
-	return s.repo.CreateConfig(ctx, cfg)
+	id, err := s.repo.CreateConfig(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	s.publishConfig(ctx, eventbus.ActionCreated, id)
+	return id, nil
 }
 
 // GetConfig retrieves a single sync configuration by ID.
@@ -40,17 +98,30 @@ func (s *SyncService) UpdateConfig(ctx context.Context, cfg *models.EbookSyncCon
 	if err := s.validateConfig(cfg); err != nil {
 		return err
 	}
-	return s.repo.UpdateConfig(ctx, cfg)
+	if err := s.repo.UpdateConfig(ctx, cfg); err != nil {
+		return err
+	}
+	s.publishConfig(ctx, eventbus.ActionUpdated, cfg.ID)
+	return nil
 }
 
 // DeleteConfig removes a sync configuration by ID.
 func (s *SyncService) DeleteConfig(ctx context.Context, id int64) error {
-	return s.repo.DeleteConfig(ctx, id)
+	if err := s.repo.DeleteConfig(ctx, id); err != nil {
+		return err
+	}
+	s.publishConfig(ctx, eventbus.ActionDeleted, id)
+	return nil
 }
 
 // CreateEvent inserts a new sync event and returns its ID.
 func (s *SyncService) CreateEvent(ctx context.Context, evt *models.EbookSyncEvent) (int64, error) {
-	return s.repo.CreateEvent(ctx, evt)
+	id, err := s.repo.CreateEvent(ctx, evt)
+	if err != nil {
+		return 0, err
+	}
+	s.publishEvent(ctx, eventbus.ActionCreated, id)
+	return id, nil
 }
 
 // GetEvent retrieves a single sync event by ID.
@@ -65,7 +136,11 @@ func (s *SyncService) ListEvents(ctx context.Context, configID int64, limit, off
 
 // UpdateEvent modifies an existing sync event.
 func (s *SyncService) UpdateEvent(ctx context.Context, evt *models.EbookSyncEvent) error {
-	return s.repo.UpdateEvent(ctx, evt)
+	if err := s.repo.UpdateEvent(ctx, evt); err != nil {
+		return err
+	}
+	s.publishEvent(ctx, eventbus.ActionUpdated, evt.ID)
+	return nil
 }
 
 // validateConfig checks that required fields are set and the method is valid.
