@@ -48,6 +48,31 @@ assert_pattern_in_file '^dev-reliability:.*lint-dev-scripts' "dev-reliability ta
 assert_pattern_in_file '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script" "$PACKAGE_JSON"
 assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "preflight:all-early must include preflight:shell-lint" "$PACKAGE_JSON"
 
+# PIPESTATUS snapshot invariant: scan every tracked shell file under
+# scripts/, .githooks/, and .devcontainer/ for the broken consecutive-
+# reads shape so a future copy-paste of the (now-fixed) CI snippet
+# cannot reintroduce the silent fail-open. The H-4 heredoc fix in the
+# helper means heredoc bodies are exempt from detection, so
+# `scripts/contract-assertions-lib.test.sh` is still excluded — its
+# fixtures embed the broken shape OUTSIDE heredocs (it writes them to
+# disk via `cat > "$fixture" <<'EOF'` blocks whose BODY is the broken
+# shell, and the test file itself contains those heredoc-quoted bodies
+# which the helper now correctly skips — but a few fixtures emit the
+# broken shape via `printf` for the `<<-` tab-strip variant, and those
+# emit lines also live OUTSIDE any heredoc on the parent test-file
+# perspective). The simplest and safest rule is to keep excluding the
+# self-test file: it is the canonical place where broken-shape strings
+# legitimately live as scanner inputs, and the exclusion makes the
+# sweep robust to future fixture additions.
+while IFS= read -r -d '' _ps_target; do
+    if [[ "$_ps_target" == "scripts/contract-assertions-lib.test.sh" ]]; then
+        continue
+    fi
+    assert_no_consecutive_pipestatus_reads \
+        "shell file must snapshot PIPESTATUS in one statement before reading indices: $_ps_target" \
+        "$_ps_target"
+done < <(git ls-files -z -- 'scripts/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
+
 # Surface declarative contract violations before running the expensive
 # functional fixtures below.
 if (( ${#CONTRACT_FAILURES[@]} > 0 )); then

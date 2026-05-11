@@ -33,8 +33,10 @@ golangci-lint run --timeout=5m|ci workflow must run golangci-lint in backend lin
 GOLANGCI_LINT_CACHE=.*\.cache/golangci-lint|ci workflow backend lint must pin golangci-lint cache path for deterministic runner behavior
 go install honnef\.co/go/tools/cmd/staticcheck@v0\.7\.0|ci workflow must install staticcheck v0.7.0 for Go 1.26 support
 XDG_CACHE_HOME=.*\.cache/staticcheck|ci workflow backend lint must pin staticcheck cache path for deterministic runner behavior
-staticcheck_rc=\$\{PIPESTATUS\[0\]\}|ci workflow staticcheck step must capture staticcheck pipeline exit status
-tee_rc=\$\{PIPESTATUS\[1\]\}|ci workflow staticcheck step must capture diagnostics tee pipeline exit status
+pipestatus=\("\$\{PIPESTATUS\[@\]\}"\)|ci workflow must snapshot PIPESTATUS in one statement before reading individual indices (covers staticcheck + npm ci sites)
+staticcheck_rc=\$\{pipestatus\[0\]\}|staticcheck step must read its rc from the local pipestatus snapshot
+tee_rc=\$\{pipestatus\[1\]\}|staticcheck/npm ci steps must read tee rc from the local pipestatus snapshot
+npm_ci_rc=\$\{pipestatus\[0\]\}|frontend npm ci diagnostics step must read npm ci rc from the local pipestatus snapshot
 ^[[:space:]]*name:[[:space:]]+Test Backend \(\$\{\{ matrix\.os \}\}\)[[:space:]]*$|backend test job name must include matrix os interpolation
 ^[[:space:]]*name:[[:space:]]+Test Frontend \(\$\{\{ matrix\.os \}\}\)[[:space:]]*$|frontend test job name must include matrix os interpolation
 Backend matrix diagnostics: matrix\.os=\$\{\{ matrix\.os \}\}|backend matrix tests must emit matrix diagnostics
@@ -47,8 +49,13 @@ lint-backend was skipped; inspect lint-workflows/changelog-gate|backend matrix g
 ^[[:space:]]*echo "-[[:space:]]lint-workflows\.result=\$\{\{ needs\.lint-workflows\.result \}\}"[[:space:]]*$|backend gate summary must include lint-workflows result
 ^[[:space:]]*echo "-[[:space:]]changelog-gate\.result=\$\{\{ needs\.changelog-gate\.result \}\}"[[:space:]]*$|backend gate summary must include changelog-gate result
 always\(\) && \(github\.event_name != 'pull_request'|matrix test jobs must use always() guard for consistent expansion diagnostics
+^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
+cd web && npm run guard:eslint-major|frontend lint must execute eslint major guard command
 web/peer-deps-report\.json|frontend lint artifact upload must include peer dependency diagnostics
 web/eslint-stack-report\.json|frontend lint artifact upload must include eslint stack diagnostics
+web/npm-ci-install\.log|frontend lint artifact upload must include npm ci install log diagnostics
+web/npm-ci-install-diagnostics\.json|frontend lint artifact upload must include npm ci diagnostics json
+npm ci failed \(see web/npm-ci-install\.log and web/npm-ci-install-diagnostics\.json\)|frontend npm ci failures must reference persisted diagnostics artifacts
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*linux-amd64[[:space:]]*$|build matrix must include linux-amd64 target
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*linux-arm64[[:space:]]*$|build matrix must include linux-arm64 target
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*darwin-amd64[[:space:]]*$|build matrix must include darwin-amd64 target
@@ -59,7 +66,12 @@ web/eslint-stack-report\.json|frontend lint artifact upload must include eslint 
 artifact_path=\$\{out\}.*\$\{GITHUB_OUTPUT\}|build backend step must publish artifact_path output
 ^[[:space:]]*name:[[:space:]]+lit-ledger-\$\{\{ matrix\.target \}\}[[:space:]]*$|artifact name must include matrix target interpolation
 ^[[:space:]]*path:[[:space:]]*\$\{\{ steps\.build-backend\.outputs\.artifact_path \}\}[[:space:]]*$|artifact upload must use explicit build output path
+^  lint-frontend:[[:space:]]*$|ci workflow must use 2-space indent at top-level job keys (lint-frontend). Scope-aware awk scanners rely on literal '^  ' / '^    ' / '^      ' prefixes for awk-dialect portability; a reformat to 4-space indent would silently disable them.
 EOF
+
+assert_no_consecutive_pipestatus_reads \
+    "ci workflow must snapshot PIPESTATUS in a single statement before reading indices (the first var=\${PIPESTATUS[N]} assignment otherwise resets PIPESTATUS to (0), silently breaking later reads)" \
+    "$CI_WORKFLOW"
 
 assert_absent_pattern_in_file 'download-actionlint\.bash' \
     "workflow must not use download-actionlint.bash installer script" "$CI_WORKFLOW"
@@ -69,6 +81,56 @@ assert_absent_pattern_in_file 'curl.*(&&|;).*(bash|sh)' \
     "workflow must not chain curl downloads into shell execution" "$CI_WORKFLOW"
 assert_absent_pattern_in_file '^[[:space:]]*PATH:[[:space:]]*\$\{\{[[:space:]]*env\.PATH[[:space:]]*\}\}:' \
     "workflow must not prepend undefined env.PATH when setting PATH" "$CI_WORKFLOW"
+
+# Negative regression fence: the legacy shape
+#     <name>=${PIPESTATUS[N]}
+#     <name>=${PIPESTATUS[M]}
+# is broken because the first assignment resets PIPESTATUS to (0) before
+# the second read. The snapshot form `pipestatus=("${PIPESTATUS[@]}")`
+# followed by reads from the local `pipestatus[N]` array is the only safe
+# form. This absent-pattern check bans any direct read of an UPPERCASE
+# PIPESTATUS index into a named scalar; reads from the lowercase
+# `pipestatus[N]` snapshot are case-sensitively distinct and do NOT match.
+# The optional leading declaration keyword (local/declare/export/readonly/
+# typeset, with optional -X flags) is also covered — function-scoped bash
+# produces the SAME bug via `local a_rc=${PIPESTATUS[0]}`. The optional
+# `(\[[^]]+\])?` after the identifier covers indexed-array element
+# assignment (`a[0]=${PIPESTATUS[0]}`), which exhibits the same bug —
+# the array-element assignment is itself a statement that resets
+# PIPESTATUS. Without this widening, the H-2 attack shape
+# `a[0]=${PIPESTATUS[0]}` / `a[1]=${PIPESTATUS[1]}` would bypass the
+# fence (the broader helper still catches it via cross-line consecutive
+# reads, but the fence is documented as parallel defense-in-depth that
+# must catch the same shape with a clearer error message).
+#
+# This fence is a defense-in-depth complement to the broader
+# `assert_no_consecutive_pipestatus_reads` helper above — the helper
+# catches the broad class of broken shapes (any line reading PIPESTATUS,
+# in any context), while this fence pins the most common offending
+# shape with a clearer one-line error message. KEEP both.
+assert_absent_pattern_in_file '^[[:space:]]*((local|declare|export|readonly|typeset)([[:space:]]+-[A-Za-z]+)*[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*(\[[^]]+\])?=\$\{PIPESTATUS\[' \
+    "ci workflow must not read PIPESTATUS indices directly into named scalars or array elements (snapshot first via pipestatus=(\"\${PIPESTATUS[@]}\"))" \
+    "$CI_WORKFLOW"
+
+# Workflow-files sweep: every tracked `.github/workflows/*.yml` file
+# (other than the CI workflow above, which already has a more descriptive
+# assertion + absent-pattern fence pair) MUST also pass the
+# broken-PIPESTATUS scan. None of the sibling workflows use PIPESTATUS
+# today, but a new workflow that introduces a `run:` block with the
+# broken consecutive-reads shape would otherwise regress silently
+# without tripping any contract. This loop closes that gap.
+while IFS= read -r -d '' _wf; do
+    if [[ "$_wf" == "$CI_WORKFLOW" ]]; then
+        continue
+    fi
+    assert_no_consecutive_pipestatus_reads \
+        "workflow file must snapshot PIPESTATUS in one statement before reading indices: $_wf" \
+        "$_wf"
+    assert_absent_pattern_in_file '^[[:space:]]*((local|declare|export|readonly|typeset)([[:space:]]+-[A-Za-z]+)*[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*(\[[^]]+\])?=\$\{PIPESTATUS\[' \
+        "workflow file must not read PIPESTATUS indices directly into named scalars or array elements: $_wf" \
+        "$_wf"
+done < <(git ls-files -z -- '.github/workflows/*.yml')
+unset _wf
 
 # The staticcheck step uses PIPESTATUS and must run under bash. A global
 # grep for `shell: bash` is insufficient because many unrelated steps
@@ -158,6 +220,514 @@ if [[ -f "$CI_WORKFLOW" ]]; then
             ;;
     esac
 fi
+
+# The lint-frontend npm ci diagnostics step relies on bash-specific
+# PIPESTATUS; lock shell: bash to avoid cross-shell regressions.
+if [[ -f "$CI_WORKFLOW" ]]; then
+    frontend_install_shell_status="$(awk '
+        BEGIN { in_step=0; seen_shell=0; saw_target=0; saw_marker=0; missing_shell=0 }
+        { sub(/\r$/, "", $0) }
+        /^[[:space:]]*-[[:space:]]*name:[[:space:]]+Install dependencies[[:space:]]*$/ {
+            if (in_step == 1 && saw_marker == 1 && seen_shell == 0) {
+                missing_shell=1
+            }
+            in_step=1
+            seen_shell=0
+            saw_marker=0
+            next
+        }
+        in_step == 1 && /^[[:space:]]*-[[:space:]]*name:/ {
+            if (saw_marker == 1 && seen_shell == 0) {
+                missing_shell=1
+            }
+            in_step=0
+            next
+        }
+        in_step == 1 && /npm-ci-install\.log/ {
+            saw_target=1
+            saw_marker=1
+        }
+        in_step == 1 && /^[[:space:]]*shell:[[:space:]]*bash[[:space:]]*$/ {
+            seen_shell=1
+        }
+        END {
+            if (in_step == 1 && saw_marker == 1 && seen_shell == 0) {
+                missing_shell=1
+            }
+            if (saw_target == 0) {
+                print "MISSING:frontend-install-step"
+            } else if (missing_shell == 1) {
+                print "MISSING:frontend-install-shell-bash"
+            }
+        }
+    ' "$CI_WORKFLOW")"
+
+    case "$frontend_install_shell_status" in
+        MISSING:frontend-install-step)
+            contract_record_failure \
+                "CI workflow must define lint-frontend npm ci diagnostics step" \
+                "$CI_WORKFLOW" \
+                "frontend-install-step" \
+                "npm-ci-install.log"
+            ;;
+        MISSING:frontend-install-shell-bash)
+            contract_record_failure \
+                "lint-frontend npm ci diagnostics step must pin shell: bash for PIPESTATUS reliability" \
+                "$CI_WORKFLOW" \
+                "frontend-install-step-shell" \
+                "shell: bash"
+            ;;
+    esac
+fi
+
+# Step-ordering scanner: the `Dependency major guard (pre-install)` step in
+# the lint-frontend job MUST appear strictly BEFORE the `Install dependencies`
+# step. Otherwise the eslint major-bump probe runs against the post-install
+# node_modules tree instead of the lockfile, which silently defeats the
+# guard. This scanner is a cross-line check that cannot be expressed as a
+# single regex; pin the lint-frontend job by anchoring on the literal
+# 2-space-indented job key (`^  lint-frontend:`) — see the rationale for
+# the 2-space-indent fence above (POSIX awk interval ERE with character
+# classes is non-portable across gawk/mawk/bwk).
+if [[ -f "$CI_WORKFLOW" ]]; then
+    guard_order_output="$(awk '
+        BEGIN { in_job = 0; guard_line = 0; install_line = 0 }
+        { sub(/\r$/, "", $0) }
+        /^[A-Za-z]/ { in_job = 0; next }
+        /^  [A-Za-z]/ {
+            if ($0 ~ /^  lint-frontend:[[:space:]]*$/) {
+                in_job = 1
+            } else {
+                in_job = 0
+            }
+            next
+        }
+        in_job == 1 && /^      -[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$/ {
+            if (guard_line == 0) { guard_line = NR }
+        }
+        in_job == 1 && /^      -[[:space:]]*name:[[:space:]]+Install dependencies[[:space:]]*$/ {
+            if (install_line == 0) { install_line = NR }
+        }
+        END {
+            if (guard_line == 0)   { print "MISSING:guard" }
+            if (install_line == 0) { print "MISSING:install" }
+            if (guard_line > 0 && install_line > 0 && guard_line > install_line) {
+                printf "OUT_OF_ORDER:%d:%d\n", guard_line, install_line
+            }
+        }
+    ' "$CI_WORKFLOW")"
+    if [[ -n "$guard_order_output" ]]; then
+        while IFS= read -r line; do
+            case "$line" in
+                MISSING:guard)
+                    contract_record_failure \
+                        "lint-frontend job must include a 'Dependency major guard (pre-install)' step" \
+                        "$CI_WORKFLOW" \
+                        "step-ordering" \
+                        "name: Dependency major guard (pre-install) inside lint-frontend job"
+                    ;;
+                MISSING:install)
+                    contract_record_failure \
+                        "lint-frontend job must include an 'Install dependencies' step" \
+                        "$CI_WORKFLOW" \
+                        "step-ordering" \
+                        "name: Install dependencies inside lint-frontend job"
+                    ;;
+                OUT_OF_ORDER:*)
+                    contract_record_failure \
+                        "lint-frontend 'Dependency major guard (pre-install)' step must appear strictly BEFORE 'Install dependencies' (npm ci) so the eslint major-bump probe runs against the lockfile, not the post-install tree" \
+                        "$CI_WORKFLOW" \
+                        "step-ordering" \
+                        "$line"
+                    ;;
+            esac
+        done <<< "$guard_order_output"
+    fi
+fi
+
+# Guard-disabled scanner: catches the `if: false` (or `if: ${{ false }}`,
+# `if: never()`) bypass at BOTH the JOB level (`jobs.lint-frontend.if:`,
+# which disables the entire job) AND the STEP level (the
+# `Dependency major guard (pre-install)` step's `if:`, which disables
+# only that step). Either form silently defeats the eslint major-bump
+# guard.
+#
+# The disabled-expression matcher is tolerant of GitHub-Actions-accepted
+# spelling variations: leading/trailing whitespace, outer single or
+# double quotes, collapsed/expanded internal whitespace inside `${{ }}`,
+# and case (`FALSE` / `False`). Arbitrary expression-language guards
+# (e.g. `if: github.actor == 'nobody'`) are pathological and explicitly
+# out of scope — see the `assert_no_consecutive_pipestatus_reads`
+# docstring "Known out-of-scope shapes" section in
+# `scripts/lib/contract-assertions.sh` for the broader rationale on
+# bounded coverage.
+#
+# Awk function `is_disabled_if_expr(expr)` normalizes the expression
+# (strip outer whitespace/quotes, collapse internal whitespace,
+# lower-case) and matches against the canonical disabled-literal set:
+# `false`, `never()`, `${{false}}`, `${{never()}}`. The set is small by
+# design — GitHub Actions evaluates `if:` as expression-language with a
+# large surface, but only this canonical set is the textbook
+# disabled-step idiom.
+#
+# Multi-line `if:` form: GitHub Actions accepts
+#     if:
+#       ${{ expression }}
+# (the `if:` value is on a subsequent deeper-indented line). The scanner
+# recognises both forms via an explicit accumulator state machine: when
+# it sees a bare `^    if:[[:space:]]*$` (job-level) or `^      if:
+# [[:space:]]*$` (step-level), it enters multi-line-collection mode,
+# accumulates subsequent deeper-indented non-comment lines until the
+# indent returns to ≤ the `if:` indent, then evaluates the accumulated
+# value through the same `is_disabled_if_expr` normaliser. Without this
+# fix, `if:\n  ${{ false }}` on the lint-frontend job (the form already
+# used by the workflow file at lines 37, 74, 89, 247, 365, 462, 516,
+# 541, 600, 629) would silently bypass the guard.
+# The guard-disabled awk scanner is captured in a single variable so the
+# regression-probe block below can re-run the IDENTICAL program against
+# in-memory YAML fixtures without risk of drift between production and
+# self-test implementations. Single-quoted so awk metacharacters (`$0`,
+# `${{ }}`, `$i`, regex backslashes, `gsub` argument literals, etc.)
+# reach awk unmolested.
+# shellcheck disable=SC2016
+guard_disabled_awk='
+        function is_disabled_if_expr(expr,    e) {
+            e = expr
+            # Strip leading/trailing whitespace and outer quotes.
+            sub(/^[[:space:]]+/, "", e)
+            sub(/[[:space:]]+$/, "", e)
+            if (substr(e, 1, 1) == "\"" && substr(e, length(e), 1) == "\"") {
+                e = substr(e, 2, length(e) - 2)
+            } else if (substr(e, 1, 1) == "\047" && substr(e, length(e), 1) == "\047") {
+                e = substr(e, 2, length(e) - 2)
+            }
+            # Collapse ALL whitespace (internal too) and lower-case.
+            gsub(/[[:space:]]+/, "", e)
+            e = tolower(e)
+            if (e == "false")          return 1
+            if (e == "never()")        return 1
+            if (e == "${{false}}")     return 1
+            if (e == "${{never()}}")   return 1
+            return 0
+        }
+        function leading_spaces(s,    n) {
+            n = 0
+            while (substr(s, n + 1, 1) == " ") n++
+            return n
+        }
+        function flush_ml_if(    kind, lbl) {
+            if (in_ml_if == 0) return
+            if (is_disabled_if_expr(ml_if_value)) {
+                # Job-level if: at 4-space indent; step-level inside
+                # the guard step at 6+ space indent.
+                if (ml_if_indent == 4) {
+                    kind = "JOB_DISABLED"
+                } else {
+                    kind = "GUARD_DISABLED"
+                }
+                lbl = ml_if_value
+                # Trim for readability in the emitted record.
+                sub(/^[[:space:]]+/, "", lbl)
+                sub(/[[:space:]]+$/, "", lbl)
+                printf "%s:%d:%s\n", kind, ml_if_start_line, lbl
+            }
+            in_ml_if = 0
+            ml_if_value = ""
+            ml_if_indent = 0
+            ml_if_start_line = 0
+        }
+        BEGIN {
+            in_job = 0; in_guard_step = 0
+            in_ml_if = 0; ml_if_indent = 0; ml_if_value = ""; ml_if_start_line = 0
+        }
+        { sub(/\r$/, "", $0) }
+        # Build a comment-stripped working copy of the current line for
+        # if-recognition ONLY. Per YAML spec, `#` only starts a comment
+        # when preceded by whitespace (or at start of line), so the
+        # `[[:space:]]+#.*$` regex correctly leaves literal-value forms
+        # like `if:#nocomment` (value is the literal string `#nocomment`)
+        # untouched. State updates (indent counting, multi-line value
+        # accumulation, line-number tracking) still use the original $0
+        # so leading-whitespace counts remain accurate. This closes the
+        # trailing-comment-on-bare-`if:` bypass: `if: # comment` strips
+        # to `if:` and engages the multi-line collector; `if: ${{ false }} # comment`
+        # strips to `if: ${{ false }}` and is normalised to a disabled literal.
+        { line_nc = $0; sub(/[[:space:]]+#.*$/, "", line_nc) }
+        # While accumulating a multi-line if: value, BEFORE any of the
+        # state-resetting top-level patterns fire, decide whether the
+        # current line is part of the if: value (deeper-indented,
+        # non-blank, non-comment) or signals end-of-value (≤ if: indent
+        # or blank). On end-of-value, flush and then re-process THIS
+        # line through the normal state machine (do NOT `next`).
+        in_ml_if == 1 {
+            if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) {
+                # Blank / comment: do not contribute and do not terminate.
+                next
+            }
+            cur_indent = leading_spaces($0)
+            if (cur_indent > ml_if_indent) {
+                trimmed = line_nc
+                sub(/^[[:space:]]+/, "", trimmed)
+                sub(/[[:space:]]+$/, "", trimmed)
+                if (trimmed == "") {
+                    # Line was nothing but a trailing comment after the
+                    # leading whitespace — skip (do not contribute, do
+                    # not terminate).
+                    next
+                }
+                if (ml_if_value == "") {
+                    ml_if_value = trimmed
+                } else {
+                    ml_if_value = ml_if_value " " trimmed
+                }
+                next
+            }
+            # Indent has returned to ≤ if: indent — flush and re-process.
+            flush_ml_if()
+            # Fall through to the regular state machine for this line.
+        }
+        /^[A-Za-z]/ { in_job = 0; in_guard_step = 0; next }
+        /^  [A-Za-z]/ {
+            if ($0 ~ /^  lint-frontend:[[:space:]]*$/) {
+                in_job = 1
+            } else {
+                in_job = 0
+            }
+            in_guard_step = 0
+            next
+        }
+        # JOB-level `if:` inside `jobs.lint-frontend:` — 4-space indent.
+        # Same-line value form: `    if: <expr>`. Match against the
+        # comment-stripped working copy so trailing `# comment` does not
+        # poison the captured expr.
+        in_job == 1 && line_nc ~ /^    if:[[:space:]]+[^[:space:]]/ {
+            expr = line_nc
+            sub(/^[[:space:]]*if:[[:space:]]+/, "", expr)
+            sub(/[[:space:]]+$/, "", expr)
+            if (is_disabled_if_expr(expr)) {
+                printf "JOB_DISABLED:%d:%s\n", NR, expr
+            }
+            next
+        }
+        # JOB-level `if:` multi-line form: bare `    if:` (no same-line
+        # value, optional trailing whitespace). After comment-strip this
+        # also matches `    if: # comment` shapes.
+        in_job == 1 && line_nc ~ /^    if:[[:space:]]*$/ {
+            in_ml_if = 1
+            ml_if_indent = 4
+            ml_if_value = ""
+            ml_if_start_line = NR
+            next
+        }
+        in_job == 1 && /^      -[[:space:]]*name:/ {
+            if ($0 ~ /^      -[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$/) {
+                in_guard_step = 1
+            } else {
+                in_guard_step = 0
+            }
+            next
+        }
+        # STEP-level `if:` inside the guard step — same-line value form.
+        # YAML step blocks indent step keys at 8 spaces (under `- name:`
+        # at 6 spaces with a leading dash), but tolerate any indent >= 6.
+        # Match against the comment-stripped working copy.
+        in_guard_step == 1 && line_nc ~ /^[[:space:]]+if:[[:space:]]+[^[:space:]]/ {
+            expr = line_nc
+            sub(/^[[:space:]]*if:[[:space:]]+/, "", expr)
+            sub(/[[:space:]]+$/, "", expr)
+            if (is_disabled_if_expr(expr)) {
+                printf "GUARD_DISABLED:%d:%s\n", NR, expr
+            }
+            next
+        }
+        # STEP-level `if:` multi-line form inside the guard step. After
+        # comment-strip this also matches `      if: # comment` shapes.
+        in_guard_step == 1 && line_nc ~ /^[[:space:]]+if:[[:space:]]*$/ {
+            in_ml_if = 1
+            ml_if_indent = leading_spaces($0)
+            ml_if_value = ""
+            ml_if_start_line = NR
+            next
+        }
+        END {
+            # End-of-file flush: a trailing multi-line if: value would
+            # otherwise be silently dropped.
+            flush_ml_if()
+        }
+'
+
+if [[ -f "$CI_WORKFLOW" ]]; then
+    guard_disabled_output="$(awk "$guard_disabled_awk" "$CI_WORKFLOW")"
+    if [[ -n "$guard_disabled_output" ]]; then
+        while IFS= read -r line; do
+            case "$line" in
+                JOB_DISABLED:*)
+                    contract_record_failure \
+                        "lint-frontend job must not be gated off — its job-level \`if:\` resolves to false/never, disabling the entire dependency major guard" \
+                        "$CI_WORKFLOW" \
+                        "guard-disabled" \
+                        "$line"
+                    ;;
+                GUARD_DISABLED:*)
+                    contract_record_failure \
+                        "lint-frontend 'Dependency major guard (pre-install)' step must not be gated off — its \`if:\` condition resolves to false/never, defeating the guard at CI time" \
+                        "$CI_WORKFLOW" \
+                        "guard-disabled" \
+                        "$line"
+                    ;;
+            esac
+        done <<< "$guard_disabled_output"
+    fi
+fi
+
+# Scanner self-test: regression probes for the trailing-comment-on-`if:`
+# bypass class. Re-runs the IDENTICAL `$guard_disabled_awk` program (no
+# duplication, no drift) against in-memory YAML fixtures and asserts that
+# each disabled-shape variant is detected. Probes cover:
+#
+#   1. Job-level bare-`if:` with trailing inline comment, value on next
+#      line: `if: # comment` / `  ${{ false }}` — must produce
+#      JOB_DISABLED.
+#   2. Step-level bare-`if:` with trailing inline comment, value on next
+#      line — must produce GUARD_DISABLED.
+#   3. Same-line value with trailing inline comment: `if: ${{ false }}
+#      # comment` at step level — must produce GUARD_DISABLED.
+#   4. Negative: `if:#nocomment` (no whitespace before `#`, per YAML the
+#      value is the literal string `#nocomment`, NOT a comment) must
+#      NOT match the disabled-canonical set — expect no output.
+#   5. Preserved baseline: original bare-`if:` + multi-line `${{ false }}`
+#      (no trailing comment) still produces JOB_DISABLED. Original
+#      same-line `if: false` still produces JOB_DISABLED.
+#
+# These probes are necessary because the production scanner runs against
+# the real `.github/workflows/ci.yml`, which deliberately does NOT
+# contain these bypass shapes — so the production run alone cannot
+# exercise the detection paths. Without these probes, a future
+# refactor could silently regress the trailing-comment handling and
+# the suite would remain green.
+guard_disabled_selftest() {
+    local fixture="$1"
+    local expect_pattern="$2"
+    local fixture_name="$3"
+    local tmp_yaml
+    tmp_yaml="$(mktemp)"
+    printf '%s' "$fixture" >"$tmp_yaml"
+    local probe_output
+    probe_output="$(awk "$guard_disabled_awk" "$tmp_yaml")"
+    rm -f "$tmp_yaml"
+    if [[ "$expect_pattern" == "NONE" ]]; then
+        if [[ -n "$probe_output" ]]; then
+            contract_record_failure \
+                "guard-disabled scanner self-test (${fixture_name}): expected NO match for non-disabled literal shape, but scanner produced output" \
+                "$CI_WORKFLOW" \
+                "scanner-self-test" \
+                "$probe_output"
+        fi
+    else
+        if [[ "$probe_output" != *"$expect_pattern"* ]]; then
+            contract_record_failure \
+                "guard-disabled scanner self-test (${fixture_name}): expected pattern '${expect_pattern}' not found in scanner output" \
+                "$CI_WORKFLOW" \
+                "scanner-self-test" \
+                "got: ${probe_output:-<empty>}"
+        fi
+    fi
+}
+
+# Probe 1: job-level bare-`if:` + trailing inline comment, value next line.
+guard_disabled_selftest "$(cat <<'YAML'
+on: [push]
+jobs:
+  lint-frontend:
+    if: # comment placeholder
+      ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dependency major guard (pre-install)
+        run: cd web && npm run guard:eslint-major
+      - name: Install dependencies
+        run: npm ci
+YAML
+)" "JOB_DISABLED" "job-level bare-if + trailing comment"
+
+# Probe 2: step-level bare-`if:` + trailing inline comment, value next line.
+guard_disabled_selftest "$(cat <<'YAML'
+on: [push]
+jobs:
+  lint-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dependency major guard (pre-install)
+        if: # comment placeholder
+          ${{ false }}
+        run: cd web && npm run guard:eslint-major
+      - name: Install dependencies
+        run: npm ci
+YAML
+)" "GUARD_DISABLED" "step-level bare-if + trailing comment"
+
+# Probe 3: step-level same-line value + trailing inline comment.
+guard_disabled_selftest "$(cat <<'YAML'
+on: [push]
+jobs:
+  lint-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dependency major guard (pre-install)
+        if: ${{ false }} # comment placeholder
+        run: cd web && npm run guard:eslint-major
+      - name: Install dependencies
+        run: npm ci
+YAML
+)" "GUARD_DISABLED" "step-level same-line value + trailing comment"
+
+# Probe 4: NEGATIVE — `if:#nocomment` is a literal string value per
+# YAML spec (no whitespace before `#`), NOT a comment. Must not match.
+guard_disabled_selftest "$(cat <<'YAML'
+on: [push]
+jobs:
+  lint-frontend:
+    if:#nocomment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dependency major guard (pre-install)
+        run: cd web && npm run guard:eslint-major
+      - name: Install dependencies
+        run: npm ci
+YAML
+)" "NONE" "no-space if:#nocomment (literal-string value)"
+
+# Probe 5a: PRESERVED baseline — original bare-`if:` + next-line value
+# (no trailing comment) is still detected.
+guard_disabled_selftest "$(cat <<'YAML'
+on: [push]
+jobs:
+  lint-frontend:
+    if:
+      ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dependency major guard (pre-install)
+        run: cd web && npm run guard:eslint-major
+      - name: Install dependencies
+        run: npm ci
+YAML
+)" "JOB_DISABLED" "preserved: bare-if + next-line value (no comment)"
+
+# Probe 5b: PRESERVED baseline — original same-line `if: false` is still detected.
+guard_disabled_selftest "$(cat <<'YAML'
+on: [push]
+jobs:
+  lint-frontend:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dependency major guard (pre-install)
+        run: cd web && npm run guard:eslint-major
+      - name: Install dependencies
+        run: npm ci
+YAML
+)" "JOB_DISABLED" "preserved: same-line if: false"
 
 # Awk-based cross-line check for continuation-line curl-to-shell installs; this
 # one cannot be expressed as a single grep pattern, so it runs as an inline

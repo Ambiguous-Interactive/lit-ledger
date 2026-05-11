@@ -505,6 +505,356 @@ assert_line_followed_by_pattern() {
     done <<< "$output"
 }
 
+# assert_no_consecutive_pipestatus_reads scans <file> for the broken
+# shape:
+#
+#     foo_rc=${PIPESTATUS[0]}
+#     bar_rc=${PIPESTATUS[1]}
+#
+# This pattern is silently fail-open: the first line that READS
+# `${PIPESTATUS[N]}` is itself a one-command pipeline (any statement
+# that touches PIPESTATUS — assignment, `[[ ]]`, `printf -v`,
+# command-substitution, `eval`, etc.), which resets PIPESTATUS to `(0)`
+# BEFORE the second line reads from it. The second read therefore
+# always returns the empty string (or, when a parameter-expansion
+# modifier supplies a default such as `${PIPESTATUS[1]:-0}`, the
+# silently-substituted default value), breaking any failure path that
+# depends on it. Empirical proof:
+#     $ bash -c 'false | true; a=${PIPESTATUS[0]}; b=${PIPESTATUS[1]}; echo "a=$a b=${b:-EMPTY}"'
+#     a=1 b=EMPTY
+#     $ bash -c 'false | true; a=${PIPESTATUS[0]:-0}; b=${PIPESTATUS[1]:-0}; echo "a=$a b=$b"'
+#     a=1 b=0      # b=0 is the DEFAULT, not the original status
+#
+# The only safe form is to snapshot the array in a single statement
+# before reading individual indices:
+#     pipestatus=("${PIPESTATUS[@]}")
+#     rc_a=${pipestatus[0]}
+#     rc_b=${pipestatus[1]}
+#
+# Args:
+#   $1 description — human-readable description for structured failures.
+#   $2 file        — path to scan.
+#
+# Returns: always 0 (records structured failures into CONTRACT_FAILURES
+# rather than returning rc directly, matching the rest of the helper
+# family).
+#
+# Semantics — logical-line PIPESTATUS-read accounting:
+#   - Physical lines are joined on backslash continuation into LOGICAL
+#     lines; the reported line number is the FIRST physical line of the
+#     joined block (the actionable line for investigators).
+#   - Blank-only and comment-only logical lines are skipped WITHOUT
+#     resetting the consecutive-read chain (so a stray comment between
+#     two broken reads cannot mask the violation).
+#   - A snapshot-form line (regex
+#     `=\([[:space:]]*"\$\{PIPESTATUS\[@\]\}"[[:space:]]*\)`,
+#     permissive on whitespace inside the array literal) RESETS the
+#     chain to zero — this is the only legitimate way to capture the
+#     array before per-index reads.
+#   - Each remaining logical line is checked for occurrences of any
+#     `${PIPESTATUS[<index>]}` READ (regex
+#     `\$\{[!#]?PIPESTATUS\[[^]]+\]`). The trailing `\}` close-sequence
+#     is INTENTIONALLY absent so parameter-expansion modifier forms are
+#     also detected — see below. The `[^]]+` subscript form catches
+#     literal indices (`[0]`, `[1]`), variable indices (`[$i]`, `[i]`,
+#     `[idx]`), and any other bash-legal subscript expression. The
+#     optional `[!#]?` prefix detects indirect (`${!PIPESTATUS[0]}`) and
+#     length (`${#PIPESTATUS[0]}`) forms; both are pathological but
+#     would otherwise silently bypass detection. Modifier forms
+#     `${PIPESTATUS[0]:-0}` (default), `${PIPESTATUS[0]:+x}` (alternate),
+#     `${PIPESTATUS[0]##*}` / `${PIPESTATUS[0]%x}` (strip),
+#     `${PIPESTATUS[0]:0:1}` (substring) are all matched by the dropped
+#     close-sequence anchor. Detection is context-free: it does not
+#     care whether the read sits in a `name=…` assignment, an `a[i]=`
+#     array element, a `[[ … ]]` test, a `printf -v` capture, a
+#     `$( … )` command substitution, or an `eval "…"` string. Any line
+#     that reads PIPESTATUS is itself a statement that resets PIPESTATUS.
+#   - Statement boundaries within a logical line are detected by
+#     splitting on `;`, `&&`, or `||` (the pipe character `|` is NOT a
+#     separator here — a single pipeline is a single statement, and all
+#     pipe segments observe the SAME pre-pipeline PIPESTATUS at
+#     parameter-expansion time, so multiple reads inside one pipeline
+#     are NOT a bug). If the split produces 2+ chunks each containing a
+#     read, the line records ONE `multi-read-single-line` failure.
+#   - Backslash-continuation joins multiple physical lines into one
+#     LOGICAL line. The continuation itself is NOT a statement boundary
+#     — bash parses the joined block as a single command. Empirical
+#     proof:
+#       $ bash -c 'false|true; a=${PIPESTATUS[0]} \
+#       > b=${PIPESTATUS[1]}; echo "a=$a b=$b"'
+#       a=1 b=0     # both reads observe the same pre-statement PIPESTATUS
+#     A continuation-only joined logical line with multiple reads is
+#     therefore NOT a bug, and is NOT flagged. To trigger
+#     multi-read-single-line on a continuation-joined logical line, the
+#     joined text must also contain an explicit statement separator
+#     (`;`, `&&`, or `||`).
+#   - A logical line with exactly one chunk containing a read records
+#     a `consecutive-pipestatus-reads` failure ONLY if the previous
+#     non-blank-non-comment non-snapshot line ALSO contained a read.
+#     The chain is then advanced (next read line will flag again).
+#   - A logical line with zero reads resets the chain.
+#   - A `multi-read-single-line` flag is already loud; the chain is
+#     reset (`chain_state = 0`) after emitting one so we never
+#     double-flag a line that already failed.
+#   - Awk patterns are passed via ENVIRON, not `-v` (gawk strips
+#     unrecognised backslash escapes from `-v` assignments — see the
+#     header docstring of this file).
+#   - Fails CLOSED on awk exit != 0 with a structured `awk-error`
+#     failure carrying exit status and first stderr line.
+#   - Files previously marked missing by contract_assert_file_exists
+#     are suppressed; otherwise a missing path records one
+#     `pipestatus-no-snapshot` failure and auto-marks the path missing
+#     so downstream assertions short-circuit.
+#
+# Detection coverage (positive — flagged correctly):
+#   - Scalar assignment: `name=${PIPESTATUS[N]}` (plain or
+#     `local`/`declare`/`export`/`readonly`/`typeset` prefixed).
+#   - Indexed-array element: `a[0]=${PIPESTATUS[0]}` /
+#     `a[1]=${PIPESTATUS[1]}`.
+#   - `[[ … ]]` test: `[[ "${PIPESTATUS[0]}" -ne 0 ]]` /
+#     `[[ "${PIPESTATUS[1]}" -ne 0 ]]` — `[[ ]]` is a builtin (statement)
+#     so the second test sees an empty PIPESTATUS[1].
+#   - `printf -v` capture: `printf -v a '%s' "${PIPESTATUS[0]}"`.
+#   - Command-substitution assignment:
+#     `a=$(echo "${PIPESTATUS[0]}")` — the inner pipeline resets
+#     PIPESTATUS.
+#   - `eval`-string reads: `eval "a=\${PIPESTATUS[0]}"`.
+#   - Variable subscripts: `${PIPESTATUS[$i]}`, `${PIPESTATUS[i]}`,
+#     `${PIPESTATUS[idx]}`.
+#   - Trailing comment / whitespace tail does not mask any of the above.
+#   - Semicolon / `&&` / `||` chains on a single physical line. A
+#     continuation-joined logical line that ALSO contains a `;`/`&&`/`||`
+#     separator between its reads is flagged the same way.
+#   - Parameter-expansion modifier forms on the same logical line:
+#     `${PIPESTATUS[0]:-0}`, `${PIPESTATUS[0]:+x}`, `${PIPESTATUS[0]##*}`,
+#     `${PIPESTATUS[0]%x}`, `${PIPESTATUS[0]:0:1}`,
+#     `${!PIPESTATUS[0]}` (indirect), `${#PIPESTATUS[0]}` (length).
+#   - Heredoc body content is EXEMPT from the read scan: when the awk
+#     state machine sees an opening `<<[-]?['"]?DELIM['"]?` it suspends
+#     read-pattern matching until it sees the closing `^[[:space:]]*DELIM
+#     [[:space:]]*$` line (with leading-tab strip for `<<-` form). A
+#     heredoc body is shell-expanded ONCE at heredoc-start, so multiple
+#     `${PIPESTATUS[N]}` references inside the body all observe the SAME
+#     pre-heredoc PIPESTATUS — they are NOT a bug.
+#
+# Known out-of-scope shapes (NOT detected — silent miss OR documented
+# false positive class):
+#   - `case` clauses with reads in different arms (silent miss, false
+#     positive avoided): `case "$x" in a) rc=${P[0]} ;; b) rc=${P[1]}
+#     ;; esac`. Only one arm runs per invocation so the surviving arm's
+#     read is fine; the detector would flag if it tracked arms. Hard to
+#     classify per-arm without a real parser; accepted limitation.
+#   - Single-`&` background separator (silent miss):
+#     `a=${P[0]} & b=${P[1]}`. The detector splits only on
+#     `;`/`&&`/`||`; widening to include `&` would false-positive on
+#     arithmetic `(( a & b ))` and `[[ $a -gt 0 & 1 ]]`. Vanishingly rare.
+#   - Single-quoted literal `${PIPESTATUS[0]}` (silent miss):
+#     `a='${PIPESTATUS[0]}'`. The literal is never expanded, so this is
+#     not a bug per se; the detector would flag it as a read because it
+#     is line-based. Vanishingly rare.
+#   - Reads spanning function-boundaries (silent miss): a function that
+#     reads PIPESTATUS, called twice in succession. The reads happen on
+#     different physical lines so the detector cannot join the chain.
+#   - Reads across multiple stacked heredocs on one line (silent miss):
+#     `cmd <<A <<B` etc. The state machine tracks one heredoc at a time.
+#   - Reads inside the BODY of a `case` clause whose body is also a
+#     heredoc (silent miss): heredoc-state and case-arm-state interact
+#     pathologically. Vanishingly rare.
+#   - Pipeline cross-segment reads (correctly NOT flagged): all segments
+#     of a single pipeline observe the SAME pre-pipeline PIPESTATUS at
+#     parameter-expansion time, so `echo "${PIPESTATUS[0]}" | tee ...`
+#     followed by other reads on the next line is not a multi-statement
+#     read; the detector splits chunks on `;`/`&&`/`||` only.
+#   - Intentionally-disabled-but-non-canonically-expressed CI guards
+#     (e.g. `if: github.actor == 'nobody'`) — the `guard-disabled`
+#     detector in `scripts/workflow-contracts.test.sh` covers the
+#     canonical `if: false`, `if: ${{ false }}`, `if: never()` family
+#     explicitly (including the GitHub-Actions multi-line `if:\n  ${{
+#     false }}` shape). Constant-folded equivalents such as `${{ !true
+#     }}` or `${{ 1 == 2 }}` are out of scope because the universe of
+#     constant-foldable expressions is unbounded; bounded coverage of
+#     the canonical idioms is the deliberate trade-off.
+assert_no_consecutive_pipestatus_reads() {
+    local description="$1"
+    local file="$2"
+    if _contract_file_missing "$file"; then
+        return 0
+    fi
+    if [[ ! -f "$file" ]]; then
+        _contract_record "$description" "$file" "pipestatus-no-snapshot" "<file missing>"
+        _contract_record_missing_auto "$file"
+        return 0
+    fi
+    local output stderr_file stderr_output rc=0 line kind lineno body
+    stderr_file="$(mktemp)"
+    set +e
+    output="$(__CONTRACT_AWK_PS_PATTERN='\$\{[!#]?PIPESTATUS\[[^]]+\]' \
+              __CONTRACT_AWK_PS_SNAPSHOT='=\([[:space:]]*"\$\{PIPESTATUS\[@\]\}"[[:space:]]*\)' \
+              __CONTRACT_AWK_HEREDOC_OPEN='<<[-]?[[:space:]]*["'\'']?[A-Za-z_][A-Za-z0-9_]*["'\'']?' \
+              awk '
+        BEGIN {
+            read_pat   = ENVIRON["__CONTRACT_AWK_PS_PATTERN"]
+            snap_pat   = ENVIRON["__CONTRACT_AWK_PS_SNAPSHOT"]
+            heredoc_pat = ENVIRON["__CONTRACT_AWK_HEREDOC_OPEN"]
+            chain_state  = 0
+            joined       = ""
+            joined_start = 0
+            joined_count = 0
+            in_heredoc   = 0
+            heredoc_delim = ""
+            heredoc_strip_tabs = 0
+        }
+        {
+            sub(/\r$/, "", $0)
+            # Heredoc body handling: while inside a heredoc, the body is
+            # shell-expanded ONCE at heredoc-start, so multiple reads in
+            # the body all observe the same pre-heredoc PIPESTATUS — not
+            # a bug. Skip the line entirely (do not reset chain_state
+            # either; the chain pertains to lines OUTSIDE heredocs).
+            if (in_heredoc == 1) {
+                delim_line = $0
+                if (heredoc_strip_tabs == 1) {
+                    sub(/^\t+/, "", delim_line)
+                }
+                if (delim_line ~ ("^[[:space:]]*" heredoc_delim "[[:space:]]*$")) {
+                    in_heredoc = 0
+                    heredoc_delim = ""
+                    heredoc_strip_tabs = 0
+                }
+                next
+            }
+            if (joined != "") {
+                line = joined " " $0
+                joined_count++
+            } else {
+                line = $0
+                joined_start = NR
+                joined_count = 1
+            }
+            # Backslash-continuation: accumulate and read next physical line.
+            if (line ~ /\\$/) {
+                joined = substr(line, 1, length(line) - 1)
+                next
+            }
+            joined = ""
+            # Skip blank / comment-only logical lines without resetting
+            # the consecutive-read chain. A stray comment between two
+            # broken reads must not mask the violation (Scenario 30D).
+            if (line ~ /^[[:space:]]*(#|$)/) {
+                next
+            }
+            # Detect heredoc-open BEFORE the read scan so that an opener
+            # like `cat <<EOF` (no body reads on this line) does not
+            # disturb the chain via the body content that follows.
+            # Capture the closing delimiter word.
+            heredoc_open_text = line
+            if (match(heredoc_open_text, heredoc_pat) > 0) {
+                opener = substr(heredoc_open_text, RSTART, RLENGTH)
+                # Distinguish `<<-` (tab-strip) from `<<`.
+                if (opener ~ /<<-/) {
+                    heredoc_strip_tabs = 1
+                } else {
+                    heredoc_strip_tabs = 0
+                }
+                # Strip leading `<<` / `<<-` and any whitespace.
+                sub(/^<</, "", opener)
+                sub(/^-/, "", opener)
+                sub(/^[[:space:]]+/, "", opener)
+                # Strip surrounding quotes if any.
+                if (substr(opener, 1, 1) == "\"" || substr(opener, 1, 1) == "\047") {
+                    opener = substr(opener, 2)
+                    sub(/["\047].*$/, "", opener)
+                }
+                # Truncate at first non-identifier char.
+                sub(/[^A-Za-z0-9_].*$/, "", opener)
+                heredoc_delim = opener
+                in_heredoc = 1
+                # The opener line itself may legitimately reference
+                # PIPESTATUS (e.g. `tee >(...)` with PIPESTATUS read
+                # in the same logical line). The opener IS a statement
+                # — fall through to the read scan so any same-line
+                # reads still get counted.
+            }
+            # Snapshot form RESETS the chain. Tested before the read
+            # check so a snapshot line that happens to also reference
+            # `${PIPESTATUS[@]}` (which it does by construction) is
+            # never mis-counted as a read.
+            if (line ~ snap_pat) {
+                chain_state = 0
+                next
+            }
+            # Count total reads on the logical line.
+            tmp = line
+            total_reads = 0
+            while (match(tmp, read_pat) > 0) {
+                total_reads++
+                tmp = substr(tmp, RSTART + RLENGTH)
+            }
+            if (total_reads == 0) {
+                chain_state = 0
+                next
+            }
+            # Statement boundaries: split on `;`, `&&`, `||`. The pipe
+            # character `|` is NOT a separator — a pipeline is a single
+            # statement and all segments observe the same pre-pipeline
+            # PIPESTATUS at parameter-expansion time. Backslash
+            # continuation also is NOT a separator: it joins physical
+            # lines into one logical line that bash parses as a single
+            # command.
+            n_chunks = split(line, chunks, /;|&&|\|\|/)
+            chunks_with_reads = 0
+            for (i = 1; i <= n_chunks; i++) {
+                if (chunks[i] ~ read_pat) chunks_with_reads++
+            }
+            if (chunks_with_reads >= 2) {
+                body = line
+                sub(/^[[:space:]]+/, "", body)
+                printf "M%d:%s\n", joined_start, body
+                chain_state = 0
+                next
+            }
+            # Exactly one chunk with a read on this logical line.
+            if (chain_state > 0) {
+                body = line
+                sub(/^[[:space:]]+/, "", body)
+                printf "L%d:%s\n", joined_start, body
+            }
+            chain_state = joined_start
+        }
+    ' "$file" 2>"$stderr_file")"
+    rc=$?
+    set -e
+    stderr_output="$(cat "$stderr_file")"
+    rm -f "$stderr_file"
+    if (( rc != 0 )); then
+        local stderr_first_line="${stderr_output%%$'\n'*}"
+        local diag="exit=${rc}"
+        if [[ -n "$stderr_first_line" ]]; then
+            diag="${diag} stderr=${stderr_first_line}"
+        fi
+        _contract_record "$description" "$file" "awk-error" \
+            "consecutive-pipestatus-reads scan (${diag})"
+        return 0
+    fi
+    if [[ -z "$output" ]]; then
+        return 0
+    fi
+    while IFS= read -r line; do
+        # Split <kindTag><NR>:<body> where kindTag is L (consecutive) or M (multi).
+        local tag="${line:0:1}"
+        local rest="${line:1}"
+        lineno="${rest%%:*}"
+        body="${rest#*:}"
+        if [[ "$tag" == "M" ]]; then
+            kind="multi-read-single-line"
+        else
+            kind="consecutive-pipestatus-reads"
+        fi
+        _contract_record "$description" "$file" "$kind" \
+            "line ${lineno}: ${body}"
+    done <<< "$output"
+}
+
 # assert_pattern_in_block runs `grep -Eq` against an in-memory block
 # (string) with explicit exit-code discrimination, funnelling grep-error
 # (exit 2+) into a structured contract failure rather than silently

@@ -126,8 +126,24 @@ is_shell_lint_contract_path() {
     # Any change to shell-lint guardrails or their wiring should re-run
     # shell-lint contracts before staging so parser/wiring regressions
     # surface during preflight instead of at hook-time.
+    #
+    # Additionally, any change to a tracked `scripts/*.sh` or
+    # `.devcontainer/*.sh` file triggers the shell-lint contract suite —
+    # the suite now scans every tracked `scripts/*.sh`,
+    # `.githooks/pre-commit`, `.githooks/pre-push`, and `.devcontainer/*.sh`
+    # for the broken-PIPESTATUS shape (via
+    # `assert_no_consecutive_pipestatus_reads`), and `make lint-dev-scripts`
+    # which it invokes already shellcheck-lints every shell file
+    # repo-wide, so widening the trigger is consistent and catches the
+    # broken-PIPESTATUS shape at preflight time instead of only at CI.
     case "$path" in
         scripts/lint-shell-files.sh|scripts/preflight-shell-lint.sh|scripts/shell-lint-contracts.test.sh|scripts/hook-change-categories.test.sh|.githooks/pre-commit|.githooks/pre-push|Makefile|package.json)
+            return 0
+            ;;
+        scripts/*.sh)
+            return 0
+            ;;
+        .devcontainer/*.sh)
             return 0
             ;;
         *)

@@ -808,6 +808,720 @@ fi
 unset _guard_shim_output _guard_count_line _guard_entry_line \
       _line_shim_output _line_count_line _line_entry_line
 
+# --- Scenario 30A: assert_no_consecutive_pipestatus_reads — broken shape flagged ---
+# Two adjacent `var=${PIPESTATUS[N]}` reads with no intervening snapshot
+# must record exactly one `consecutive-pipestatus-reads` failure. This
+# is the exact shape the CI workflow regressed into and the helper exists
+# to fence against.
+ps_broken_fixture="$tmp_root/pipestatus-broken.sh"
+cat > "$ps_broken_fixture" <<'PS_BROKEN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+npm_ci_rc=${PIPESTATUS[0]}
+tee_rc=${PIPESTATUS[1]}
+echo done
+PS_BROKEN_EOF
+contract_init "selftest-pipestatus-broken-shape"
+assert_no_consecutive_pipestatus_reads \
+    "broken consecutive PIPESTATUS reads must be flagged" \
+    "$ps_broken_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "broken consecutive PIPESTATUS reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "broken consecutive PIPESTATUS reads failure must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30B: snapshot shape OK ---
+# The canonical snapshot pattern (single-statement
+# `pipestatus=("${PIPESTATUS[@]}")` before reads of `pipestatus[N]`) must
+# record zero failures.
+ps_snapshot_fixture="$tmp_root/pipestatus-snapshot.sh"
+cat > "$ps_snapshot_fixture" <<'PS_SNAPSHOT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+pipestatus=("${PIPESTATUS[@]}")
+npm_ci_rc=${pipestatus[0]}
+tee_rc=${pipestatus[1]}
+echo done
+PS_SNAPSHOT_EOF
+contract_init "selftest-pipestatus-snapshot-shape"
+assert_no_consecutive_pipestatus_reads \
+    "snapshot PIPESTATUS form must not be flagged" \
+    "$ps_snapshot_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "snapshot PIPESTATUS form must record zero failures"
+
+# --- Scenario 30C: single isolated read OK ---
+# A lone `rc=${PIPESTATUS[0]}` (no second read) is harmless and must NOT
+# be flagged. The state machine only emits when a second consecutive
+# broken-shape read appears.
+ps_single_fixture="$tmp_root/pipestatus-single.sh"
+cat > "$ps_single_fixture" <<'PS_SINGLE_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+rc=${PIPESTATUS[0]}
+echo done
+PS_SINGLE_EOF
+contract_init "selftest-pipestatus-single-read"
+assert_no_consecutive_pipestatus_reads \
+    "single isolated PIPESTATUS read must not be flagged" \
+    "$ps_single_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" "single isolated PIPESTATUS read must record zero failures"
+
+# --- Scenario 30D: comment between reads still flagged ---
+# The state machine skips blank and comment lines, so a comment placed
+# between the two broken reads must NOT mask the bug — the violation
+# still records.
+ps_comment_fixture="$tmp_root/pipestatus-comment.sh"
+cat > "$ps_comment_fixture" <<'PS_COMMENT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+npm_ci_rc=${PIPESTATUS[0]}
+# This intervening comment must not mask the broken consecutive reads.
+tee_rc=${PIPESTATUS[1]}
+echo done
+PS_COMMENT_EOF
+contract_init "selftest-pipestatus-comment-between"
+assert_no_consecutive_pipestatus_reads \
+    "comment between broken reads must not mask the violation" \
+    "$ps_comment_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "comment-masked broken reads must still record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "comment-masked broken reads failure must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30E: missing-file suppression ---
+# After contract_assert_file_exists marks a path missing, the helper
+# must silently short-circuit on that path. Exactly one failure (the
+# status: missing from contract_assert_file_exists) must survive.
+contract_init "selftest-pipestatus-missing-suppression"
+ps_missing="$tmp_root/pipestatus-does-not-exist.sh"
+contract_assert_file_exists "$ps_missing" "pipestatus missing fixture must be missing"
+assert_no_consecutive_pipestatus_reads \
+    "pipestatus helper must be suppressed on previously-missing file" \
+    "$ps_missing"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "pipestatus helper must not double-record on missing file"
+_assert_eq 1 "$(_count_failures_by_kind status)" "only the contract_assert_file_exists status failure must survive"
+
+# --- Scenario 30F: awk-error fails CLOSED ---
+# Drive the helper through `_define_awk_error_shim` so awk exits 2 with
+# a synthetic stderr line. The helper must record exactly one structured
+# `awk-error` failure (NOT a `consecutive-pipestatus-reads` failure).
+ps_awk_error_fixture="$tmp_root/pipestatus-awk-error-fixture.sh"
+printf 'placeholder content for pipestatus awk-error shim scenario\n' > "$ps_awk_error_fixture"
+_ps_shim_output="$(
+    _define_awk_error_shim
+    contract_init "selftest-pipestatus-awk-error-shim"
+    assert_no_consecutive_pipestatus_reads \
+        "pipestatus helper must surface awk-error when awk exits non-zero" \
+        "$ps_awk_error_fixture"
+    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
+    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
+    done
+)"
+_ps_count_line="$(printf '%s\n' "$_ps_shim_output" | grep '^COUNT:')"
+_assert_eq "COUNT:1" "$_ps_count_line" "pipestatus awk-error shim must record exactly one failure"
+_ps_entry_line="$(printf '%s\n' "$_ps_shim_output" | grep '^ENTRY:' | head -n1)"
+if [[ "$_ps_entry_line" != *"awk-error:"* ]]; then
+    fail "pipestatus awk-error shim must record kind=awk-error (got: $_ps_entry_line)"
+else
+    ok
+fi
+if [[ "$_ps_entry_line" != *"exit=2"* ]]; then
+    fail "pipestatus awk-error shim entry must include exit=2 (got: $_ps_entry_line)"
+else
+    ok
+fi
+if [[ "$_ps_entry_line" != *"stderr=fatal: invalid regexp: simulated"* ]]; then
+    fail "pipestatus awk-error shim entry must include first stderr line (got: $_ps_entry_line)"
+else
+    ok
+fi
+if [[ "$_ps_entry_line" == *"consecutive-pipestatus-reads:"* ]]; then
+    fail "pipestatus awk-error branch must NOT also record consecutive-pipestatus-reads (got: $_ps_entry_line)"
+else
+    ok
+fi
+unset ps_broken_fixture ps_snapshot_fixture ps_single_fixture \
+      ps_comment_fixture ps_missing ps_awk_error_fixture \
+      _ps_shim_output _ps_count_line _ps_entry_line
+
+# --- Scenario 30G: three consecutive broken reads → 2 failures recorded ---
+# Each NEW broken-shape read after the first records one violation, so
+# THREE in a row records exactly two failures (read#2 vs read#1, and
+# read#3 vs read#2). Guards against an off-by-one regression in the
+# state machine.
+ps_three_fixture="$tmp_root/pipestatus-three.sh"
+cat > "$ps_three_fixture" <<'PS_THREE_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true | true
+a_rc=${PIPESTATUS[0]}
+b_rc=${PIPESTATUS[1]}
+c_rc=${PIPESTATUS[2]}
+echo done
+PS_THREE_EOF
+contract_init "selftest-pipestatus-three-broken"
+assert_no_consecutive_pipestatus_reads \
+    "three consecutive broken PIPESTATUS reads must record two failures" \
+    "$ps_three_fixture"
+_assert_eq 2 "${#CONTRACT_FAILURES[@]}" "three consecutive broken PIPESTATUS reads must record two failures"
+_assert_eq 2 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "three-broken-read failures must both carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30H: snapshot between two broken reads → 0 failures ---
+# A snapshot line BREAKS the chain. Read#1 → snapshot → Read#2 leaves
+# both reads as isolated single reads, neither of which is a violation.
+ps_snapshot_break_fixture="$tmp_root/pipestatus-snapshot-break.sh"
+cat > "$ps_snapshot_break_fixture" <<'PS_SNAPSHOT_BREAK_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]}
+false | true
+pipestatus=("${PIPESTATUS[@]}")
+b_rc=${PIPESTATUS[1]}
+echo done
+PS_SNAPSHOT_BREAK_EOF
+contract_init "selftest-pipestatus-snapshot-breaks-chain"
+assert_no_consecutive_pipestatus_reads \
+    "snapshot between two broken reads must break the chain" \
+    "$ps_snapshot_break_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "snapshot between two broken reads must record zero failures"
+
+# --- Scenario 30I: local-prefixed broken reads → 1 failure ---
+# Function-scoped bash produces the same bug via `local a_rc=...`.
+# The Finding A regex broadening must catch this; before the broadening,
+# the leading `local` would have hidden the violation from the detector.
+ps_local_fixture="$tmp_root/pipestatus-local-prefix.sh"
+cat > "$ps_local_fixture" <<'PS_LOCAL_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+do_work() {
+    false | true
+    local a_rc=${PIPESTATUS[0]}
+    local b_rc=${PIPESTATUS[1]}
+    echo "$a_rc $b_rc"
+}
+do_work
+PS_LOCAL_EOF
+contract_init "selftest-pipestatus-local-prefix"
+assert_no_consecutive_pipestatus_reads \
+    "local-prefixed broken PIPESTATUS reads must be flagged" \
+    "$ps_local_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "local-prefixed broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "local-prefixed broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30J: trailing-comment-on-second-read broken reads → 1 failure ---
+# The Finding C end-anchor broadening (`([[:space:]].*)?$`) ensures a
+# trailing `# comment` after the assignment does not mask the match.
+ps_trailing_comment_fixture="$tmp_root/pipestatus-trailing-comment.sh"
+cat > "$ps_trailing_comment_fixture" <<'PS_TRAILING_COMMENT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]}
+b_rc=${PIPESTATUS[1]} # capture stderr tee rc here
+echo done
+PS_TRAILING_COMMENT_EOF
+contract_init "selftest-pipestatus-trailing-comment"
+assert_no_consecutive_pipestatus_reads \
+    "trailing-comment on second broken read must not mask the violation" \
+    "$ps_trailing_comment_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "trailing-comment broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "trailing-comment broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30K: semicolon-chained-on-one-line → 1 multi-read-single-line ---
+# Two `${PIPESTATUS[N]}` reads on a single line are caught by the same-line
+# multi-read detector (Finding C part 2). Kind asserted to surface a future
+# regression that records the wrong kind.
+ps_semi_fixture="$tmp_root/pipestatus-semicolon.sh"
+cat > "$ps_semi_fixture" <<'PS_SEMI_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]}; b_rc=${PIPESTATUS[1]}
+echo done
+PS_SEMI_EOF
+contract_init "selftest-pipestatus-semicolon-chained"
+assert_no_consecutive_pipestatus_reads \
+    "semicolon-chained PIPESTATUS reads on one line must be flagged" \
+    "$ps_semi_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "semicolon-chained reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind multi-read-single-line)" \
+    "semicolon-chained reads must carry kind=multi-read-single-line"
+_assert_eq 0 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "semicolon-chained reads must NOT also record consecutive-pipestatus-reads"
+
+# --- Scenario 30L: backslash-continuation-only broken pair → 0 failures ---
+# A `var=${PIPESTATUS[0]} \` line joined to `b_rc=${PIPESTATUS[1]}` is
+# ONE bash statement: two variable-assignments in a single command
+# preamble with no command word. Both reads observe the SAME
+# pre-statement PIPESTATUS. Empirical proof:
+#     $ bash -c 'false|true; a=${P[0]} \
+#     > b=${P[1]}; echo "a=$a b=$b"'
+#     a=1 b=0   # b=0 here is genuine, both reads see PIPESTATUS[0..1]
+# Therefore continuation-only joining (no statement separator inside the
+# joined logical line) MUST NOT be flagged. Scenario 30Y below covers
+# the continuation + `;` chain, which DOES flag.
+ps_continuation_fixture="$tmp_root/pipestatus-continuation.sh"
+cat > "$ps_continuation_fixture" <<'PS_CONTINUATION_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]} \
+    b_rc=${PIPESTATUS[1]}
+echo done
+PS_CONTINUATION_EOF
+contract_init "selftest-pipestatus-backslash-continuation-only"
+assert_no_consecutive_pipestatus_reads \
+    "continuation-only joined PIPESTATUS reads (no separator) must NOT be flagged" \
+    "$ps_continuation_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "continuation-only joined reads must record zero failures (single statement, both reads see same PIPESTATUS)"
+
+# --- Scenario 30M: spaced snapshot literal breaks chain ---
+# After Finding D, the helper's snapshot detector accepts optional
+# whitespace inside `( "${PIPESTATUS[@]}" )`. So a `pipestatus=( "${PIPESTATUS[@]}" )`
+# (with spaces) line between two would-be-broken reads must break the
+# chain → 0 failures. This preserves the asymmetry where the CI
+# workflow's canonical no-space form is locked separately by the
+# `assert_pattern_in_file` regex in `workflow-contracts.test.sh`.
+ps_spaced_snapshot_fixture="$tmp_root/pipestatus-spaced-snapshot.sh"
+cat > "$ps_spaced_snapshot_fixture" <<'PS_SPACED_SNAPSHOT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]}
+false | true
+pipestatus=( "${PIPESTATUS[@]}" )
+b_rc=${PIPESTATUS[1]}
+echo done
+PS_SPACED_SNAPSHOT_EOF
+contract_init "selftest-pipestatus-spaced-snapshot"
+assert_no_consecutive_pipestatus_reads \
+    "spaced snapshot literal must still break the chain" \
+    "$ps_spaced_snapshot_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "spaced snapshot literal must break chain and record zero failures"
+
+unset ps_three_fixture ps_snapshot_break_fixture ps_local_fixture \
+      ps_trailing_comment_fixture ps_semi_fixture \
+      ps_continuation_fixture ps_spaced_snapshot_fixture
+
+# --- Scenario 30N: echo / printf with TWO PIPESTATUS reads on one line is OK ---
+# A single command (echo/printf) with multiple `${PIPESTATUS[N]}`
+# references is NOT buggy: parameter expansion happens BEFORE the
+# command runs, so both reads observe the same PIPESTATUS from the
+# preceding pipeline. The previous detector flagged this as
+# `multi-read-single-line` based on naive "2+ reads on a line" — the
+# refactored detector splits on `;`/`&&`/`||` and only flags when the
+# reads are in different statement chunks. Verified empirically:
+#     bash -c 'false | true; echo "a=${PIPESTATUS[0]} b=${PIPESTATUS[1]}"'
+#     → a=1 b=0   (both reads see the same PIPESTATUS)
+ps_echo_multiref_fixture="$tmp_root/pipestatus-echo-multiref.sh"
+cat > "$ps_echo_multiref_fixture" <<'PS_ECHO_MULTIREF_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+echo "a=${PIPESTATUS[0]} b=${PIPESTATUS[1]}"
+PS_ECHO_MULTIREF_EOF
+contract_init "selftest-pipestatus-echo-multi-ref"
+assert_no_consecutive_pipestatus_reads \
+    "echo/printf with multiple PIPESTATUS references on one line must not be flagged" \
+    "$ps_echo_multiref_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "echo with multiple PIPESTATUS references on one line must record zero failures"
+
+# --- Scenario 30O: indexed-array-element reads are flagged ---
+# `a[0]=${PIPESTATUS[0]}` / `a[1]=${PIPESTATUS[1]}` on consecutive lines
+# exhibits the same fail-open: the first array-element assignment is
+# itself a statement and resets PIPESTATUS. The refactored detector is
+# context-free on the read side and catches this — the previous
+# `<name>=` regex only matched scalar assignments.
+ps_array_elem_fixture="$tmp_root/pipestatus-array-elem.sh"
+cat > "$ps_array_elem_fixture" <<'PS_ARRAY_ELEM_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+declare -a a
+false | true
+a[0]=${PIPESTATUS[0]}
+a[1]=${PIPESTATUS[1]}
+echo "${a[0]} ${a[1]}"
+PS_ARRAY_ELEM_EOF
+contract_init "selftest-pipestatus-array-element"
+assert_no_consecutive_pipestatus_reads \
+    "indexed-array-element broken PIPESTATUS reads must be flagged" \
+    "$ps_array_elem_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "indexed-array-element broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "indexed-array-element broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30P: [[ ${PIPESTATUS[N]} ]] test reads flagged ---
+# `[[ ]]` is a bash builtin — i.e. a statement that resets PIPESTATUS.
+# Two consecutive `[[ "${PIPESTATUS[N]}" -ne 0 ]]` tests therefore see
+# different PIPESTATUS values; the second test always observes the
+# empty array from the first test's completion.
+ps_bracket_test_fixture="$tmp_root/pipestatus-bracket-test.sh"
+cat > "$ps_bracket_test_fixture" <<'PS_BRACKET_TEST_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+[[ "${PIPESTATUS[0]}" -ne 0 ]] && echo "first failed"
+[[ "${PIPESTATUS[1]}" -ne 0 ]] && echo "second failed"
+PS_BRACKET_TEST_EOF
+contract_init "selftest-pipestatus-bracket-test"
+assert_no_consecutive_pipestatus_reads \
+    "[[ \${PIPESTATUS[N]} ]] consecutive test reads must be flagged" \
+    "$ps_bracket_test_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "[[ ]] test broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "[[ ]] test broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30Q: printf -v capture broken pair flagged ---
+# `printf -v` is itself a builtin invocation that resets PIPESTATUS,
+# so two consecutive `printf -v <name> '%s' "${PIPESTATUS[N]}"` lines
+# leak the same fail-open. The refactored detector catches it.
+ps_printf_v_fixture="$tmp_root/pipestatus-printf-v.sh"
+cat > "$ps_printf_v_fixture" <<'PS_PRINTF_V_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+printf -v a '%s' "${PIPESTATUS[0]}"
+printf -v b '%s' "${PIPESTATUS[1]}"
+echo "$a $b"
+PS_PRINTF_V_EOF
+contract_init "selftest-pipestatus-printf-v"
+assert_no_consecutive_pipestatus_reads \
+    "printf -v consecutive PIPESTATUS capture must be flagged" \
+    "$ps_printf_v_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "printf -v broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "printf -v broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30R: command-substitution assignment broken pair flagged ---
+# `a=$(echo "${PIPESTATUS[0]}")` runs a subshell pipeline (`echo …`),
+# which is itself a one-command pipeline that resets PIPESTATUS in the
+# outer shell once the substitution completes. So the second
+# `b=$(echo "${PIPESTATUS[1]}")` reads the post-substitution PIPESTATUS,
+# not the pre-pipeline one.
+ps_cmdsub_fixture="$tmp_root/pipestatus-cmdsub.sh"
+cat > "$ps_cmdsub_fixture" <<'PS_CMDSUB_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a=$(echo "${PIPESTATUS[0]}")
+b=$(echo "${PIPESTATUS[1]}")
+echo "$a $b"
+PS_CMDSUB_EOF
+contract_init "selftest-pipestatus-cmdsub"
+assert_no_consecutive_pipestatus_reads \
+    "command-substitution consecutive PIPESTATUS reads must be flagged" \
+    "$ps_cmdsub_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "command-substitution broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30S: eval-string broken pair flagged ---
+# `eval "a=\${PIPESTATUS[0]}"` runs the eval builtin, which is itself a
+# statement that resets PIPESTATUS. The literal `${PIPESTATUS[0]}`
+# substring (escaped via `\$` so it survives the outer parser) is
+# still a PIPESTATUS read for detection purposes.
+ps_eval_fixture="$tmp_root/pipestatus-eval.sh"
+cat > "$ps_eval_fixture" <<'PS_EVAL_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+eval "a=\${PIPESTATUS[0]}"
+eval "b=\${PIPESTATUS[1]}"
+echo "$a $b"
+PS_EVAL_EOF
+contract_init "selftest-pipestatus-eval"
+assert_no_consecutive_pipestatus_reads \
+    "eval-string consecutive PIPESTATUS reads must be flagged" \
+    "$ps_eval_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "eval-string broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "eval-string broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30T: variable-indexed reads flagged ---
+# `${PIPESTATUS[$i]}` / `${PIPESTATUS[$j]}` (variable subscripts) on
+# consecutive lines is the same bug. The previous detector required a
+# literal `[0-9]+` subscript; the refactored read regex uses `[^]]+`
+# which accepts any bash-legal subscript expression.
+ps_varidx_fixture="$tmp_root/pipestatus-var-index.sh"
+cat > "$ps_varidx_fixture" <<'PS_VARIDX_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+i=0
+j=1
+false | true
+a=${PIPESTATUS[$i]}
+b=${PIPESTATUS[$j]}
+echo "$a $b"
+PS_VARIDX_EOF
+contract_init "selftest-pipestatus-variable-index"
+assert_no_consecutive_pipestatus_reads \
+    "variable-subscript PIPESTATUS reads must be flagged" \
+    "$ps_varidx_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "variable-subscript broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "variable-subscript broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30U: snapshot followed by ZERO subsequent reads → 0 failures ---
+# A standalone `pipestatus=("${PIPESTATUS[@]}")` line with no following
+# `${pipestatus[N]}` (or `${PIPESTATUS[N]}`) reads is not interesting
+# but must NOT be flagged. The snapshot itself contains a literal
+# `${PIPESTATUS[@]}` reference, and a regression that mis-classifies
+# the snapshot as a read would emit a spurious chain-state advance.
+ps_snapshot_only_fixture="$tmp_root/pipestatus-snapshot-only.sh"
+cat > "$ps_snapshot_only_fixture" <<'PS_SNAPSHOT_ONLY_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+pipestatus=("${PIPESTATUS[@]}")
+echo "done"
+PS_SNAPSHOT_ONLY_EOF
+contract_init "selftest-pipestatus-snapshot-only"
+assert_no_consecutive_pipestatus_reads \
+    "snapshot with no subsequent reads must record zero failures" \
+    "$ps_snapshot_only_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "snapshot-only fixture must record zero failures"
+
+unset ps_echo_multiref_fixture ps_array_elem_fixture ps_bracket_test_fixture \
+      ps_printf_v_fixture ps_cmdsub_fixture ps_eval_fixture \
+      ps_varidx_fixture ps_snapshot_only_fixture
+
+# --- Scenario 30V: parameter-expansion modifier `:-0` broken pair → 1 failure ---
+# `${PIPESTATUS[0]:-0}` is the most plausible "defensive" rewrite of the
+# bare-read form. It is even more dangerous than the bare form because
+# the modifier silently SUBSTITUTES 0 for the (now-empty) PIPESTATUS[1]
+# on the second line, masking the bug entirely:
+#     $ bash -c 'false|true; a=${PIPESTATUS[0]:-0}; b=${PIPESTATUS[1]:-0}; echo "a=$a b=$b"'
+#     a=1 b=0    # b=0 is the DEFAULT, not the original status (was 0 anyway,
+#                # but on a `cmd_a | cmd_b_fails` pipeline b would be 0 here
+#                # instead of the cmd_b nonzero rc — silent fail-open).
+# The H-3 fix drops the `\}` close-sequence anchor from the read pattern,
+# so the helper now catches this and the other modifier forms.
+ps_modifier_default_fixture="$tmp_root/pipestatus-modifier-default.sh"
+cat > "$ps_modifier_default_fixture" <<'PS_MOD_DEFAULT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]:-0}
+b_rc=${PIPESTATUS[1]:-0}
+echo done
+PS_MOD_DEFAULT_EOF
+contract_init "selftest-pipestatus-modifier-default"
+assert_no_consecutive_pipestatus_reads \
+    "\${PIPESTATUS[N]:-0} default-form broken pair must be flagged" \
+    "$ps_modifier_default_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "default-form broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "default-form broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30V.b: alternate-form `:+x` broken pair → 1 failure ---
+ps_modifier_alt_fixture="$tmp_root/pipestatus-modifier-alt.sh"
+cat > "$ps_modifier_alt_fixture" <<'PS_MOD_ALT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]:+x}
+b_rc=${PIPESTATUS[1]:+x}
+echo done
+PS_MOD_ALT_EOF
+contract_init "selftest-pipestatus-modifier-alternate"
+assert_no_consecutive_pipestatus_reads \
+    "\${PIPESTATUS[N]:+x} alternate-form broken pair must be flagged" \
+    "$ps_modifier_alt_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "alternate-form broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "alternate-form broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30V.c: prefix-strip `##*` broken pair → 1 failure ---
+ps_modifier_strip_fixture="$tmp_root/pipestatus-modifier-strip.sh"
+cat > "$ps_modifier_strip_fixture" <<'PS_MOD_STRIP_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]##*}
+b_rc=${PIPESTATUS[1]%x}
+echo done
+PS_MOD_STRIP_EOF
+contract_init "selftest-pipestatus-modifier-strip"
+assert_no_consecutive_pipestatus_reads \
+    "\${PIPESTATUS[N]##*} / %x strip-form broken pair must be flagged" \
+    "$ps_modifier_strip_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "strip-form broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "strip-form broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30V.d: substring `:0:1` broken pair → 1 failure ---
+ps_modifier_substr_fixture="$tmp_root/pipestatus-modifier-substr.sh"
+cat > "$ps_modifier_substr_fixture" <<'PS_MOD_SUBSTR_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${PIPESTATUS[0]:0:1}
+b_rc=${PIPESTATUS[1]:0:1}
+echo done
+PS_MOD_SUBSTR_EOF
+contract_init "selftest-pipestatus-modifier-substring"
+assert_no_consecutive_pipestatus_reads \
+    "\${PIPESTATUS[N]:0:1} substring-form broken pair must be flagged" \
+    "$ps_modifier_substr_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "substring-form broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "substring-form broken reads must carry kind=consecutive-pipestatus-reads"
+
+# --- Scenario 30W: heredoc body PIPESTATUS reads → 0 failures ---
+# A heredoc body is shell-expanded ONCE at heredoc-start, so multiple
+# `${PIPESTATUS[N]}` references inside it all observe the SAME
+# pre-heredoc PIPESTATUS — NOT a bug. The H-4 fix tracks heredoc state
+# in the awk script and suspends read-pattern matching inside the body.
+ps_heredoc_fixture="$tmp_root/pipestatus-heredoc.sh"
+cat > "$ps_heredoc_fixture" <<'PS_HEREDOC_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+cat <<EOF
+a_rc=${PIPESTATUS[0]}
+b_rc=${PIPESTATUS[1]}
+EOF
+echo done
+PS_HEREDOC_EOF
+contract_init "selftest-pipestatus-heredoc-body"
+assert_no_consecutive_pipestatus_reads \
+    "heredoc body PIPESTATUS reads must NOT be flagged" \
+    "$ps_heredoc_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "heredoc body PIPESTATUS reads must record zero failures (body expanded once)"
+
+# --- Scenario 30W.b: heredoc with `<<-` tab-strip variant → 0 failures ---
+# The closing delimiter on a `<<-` heredoc may be preceded by leading
+# TABs (only) which are stripped from the line. The awk state machine
+# strips leading tabs from the delimiter-line before comparison.
+ps_heredoc_tabstrip_fixture="$tmp_root/pipestatus-heredoc-tabstrip.sh"
+# shellcheck disable=SC2016 # fixture body must contain LITERAL `${PIPESTATUS[N]}`; single-quotes keep it unexpanded so the helper sees the same text it would see in a real script.
+{
+    printf '%s\n' '#!/usr/bin/env bash'
+    printf '%s\n' 'set -euo pipefail'
+    printf '%s\n' 'false | true'
+    printf '%s\n' 'cat <<-EOF'
+    printf '%s\n' 'a_rc=${PIPESTATUS[0]}'
+    printf '%s\n' 'b_rc=${PIPESTATUS[1]}'
+    printf '\t%s\n' 'EOF'
+    printf '%s\n' 'echo done'
+} > "$ps_heredoc_tabstrip_fixture"
+contract_init "selftest-pipestatus-heredoc-tabstrip"
+assert_no_consecutive_pipestatus_reads \
+    "\`<<-\` heredoc body with tab-indented closer must NOT be flagged" \
+    "$ps_heredoc_tabstrip_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "tab-stripped heredoc closer must still terminate body and produce zero failures"
+
+# --- Scenario 30X: continuation-only joined broken pair → 0 failures ---
+# Duplicate of the corrected Scenario 30L behaviour, expressed as an
+# explicit named scenario for clarity in the new-scenario family. A
+# continuation join with NO statement separator is one bash statement;
+# both reads observe the same pre-statement PIPESTATUS.
+ps_cont_only_fixture="$tmp_root/pipestatus-continuation-only.sh"
+cat > "$ps_cont_only_fixture" <<'PS_CONT_ONLY_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+foo=${PIPESTATUS[0]} \
+    bar=${PIPESTATUS[1]}
+echo done
+PS_CONT_ONLY_EOF
+contract_init "selftest-pipestatus-continuation-only-30X"
+assert_no_consecutive_pipestatus_reads \
+    "continuation-only join (no separator) must NOT be flagged" \
+    "$ps_cont_only_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "continuation-only joined pair must record zero failures (one statement)"
+
+# --- Scenario 30Y: continuation + `;` chain broken pair → 1 failure ---
+# Continuation joins the physical lines into one logical line. The
+# joined text contains a `;` separator, so it splits into TWO chunks
+# each containing a read — flagged as multi-read-single-line. Reported
+# line number is the FIRST physical line of the joined block.
+ps_cont_semi_fixture="$tmp_root/pipestatus-continuation-semi.sh"
+cat > "$ps_cont_semi_fixture" <<'PS_CONT_SEMI_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+foo=${PIPESTATUS[0]}; \
+    bar=${PIPESTATUS[1]}
+echo done
+PS_CONT_SEMI_EOF
+contract_init "selftest-pipestatus-continuation-plus-semi"
+assert_no_consecutive_pipestatus_reads \
+    "continuation joined with \`;\` separator and 2 reads must be flagged" \
+    "$ps_cont_semi_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "continuation + \`;\` chain must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind multi-read-single-line)" \
+    "continuation + \`;\` chain must carry kind=multi-read-single-line"
+_ps_cont_semi_entry=""
+for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+    if [[ "$_entry" == *"multi-read-single-line:"* ]]; then
+        _ps_cont_semi_entry="$_entry"
+        break
+    fi
+done
+if [[ "$_ps_cont_semi_entry" != *"line 4:"* ]]; then
+    fail "continuation+\`;\` must report first physical line (line 4); got: $_ps_cont_semi_entry"
+else
+    ok
+fi
+unset _ps_cont_semi_entry
+
+# --- Scenario 30Z: indirect `${!PIPESTATUS[0]}` broken pair → 1 failure ---
+# Pathological but legal: `${!name}` is bash indirect expansion. The H-3
+# fix adds an optional `[!#]?` prefix to the read regex so this and the
+# length form `${#PIPESTATUS[0]}` are detected.
+ps_indirect_fixture="$tmp_root/pipestatus-indirect.sh"
+cat > "$ps_indirect_fixture" <<'PS_INDIRECT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true
+a_rc=${!PIPESTATUS[0]}
+b_rc=${!PIPESTATUS[1]}
+echo done
+PS_INDIRECT_EOF
+contract_init "selftest-pipestatus-indirect"
+assert_no_consecutive_pipestatus_reads \
+    "\${!PIPESTATUS[N]} indirect-form broken pair must be flagged" \
+    "$ps_indirect_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "indirect-form broken reads must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
+    "indirect-form broken reads must carry kind=consecutive-pipestatus-reads"
+
+unset ps_modifier_default_fixture ps_modifier_alt_fixture \
+      ps_modifier_strip_fixture ps_modifier_substr_fixture \
+      ps_heredoc_fixture ps_heredoc_tabstrip_fixture \
+      ps_cont_only_fixture ps_cont_semi_fixture ps_indirect_fixture
+
 # --- Summary ---
 _selftest_flavor_tag="${__CONTRACT_SELFTEST_AWK_FLAVOR:-single}"
 if (( failures > 0 )); then

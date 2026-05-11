@@ -149,10 +149,9 @@ func (p *productionShapeManager) String() string                   { return p.id
 // minimal struct so the activity-service tests can drive the overlay
 // path without spinning up the supervising goroutine.
 type fakeDepPhaseSource struct {
-	phase      deps.Phase
-	startedAt  time.Time
-	reason     string
-	healthyNow bool
+	phase     deps.Phase
+	startedAt time.Time
+	reason    string
 }
 
 func (f *fakeDepPhaseSource) PhaseFor(_ string) deps.Phase { return f.phase }

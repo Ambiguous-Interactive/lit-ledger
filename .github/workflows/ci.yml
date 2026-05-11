@@ -160,8 +160,9 @@ jobs:
           mkdir -p .cache/staticcheck
           set +e
           XDG_CACHE_HOME="$PWD/.cache/staticcheck" staticcheck -tags fts5 "${backend_packages[@]}" 2>&1 | tee staticcheck-report.txt
-          staticcheck_rc=${PIPESTATUS[0]}
-          tee_rc=${PIPESTATUS[1]}
+          pipestatus=("${PIPESTATUS[@]}")
+          staticcheck_rc=${pipestatus[0]}
+          tee_rc=${pipestatus[1]}
           set -e
 
           if [[ "$tee_rc" -ne 0 ]]; then
@@ -380,8 +381,53 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Dependency major guard (pre-install)
+        run: cd web && npm run guard:eslint-major
+
       - name: Install dependencies
-        run: cd web && npm ci
+        shell: bash
+        run: |
+          cd web
+          set +e
+          npm ci 2>&1 | tee npm-ci-install.log
+          pipestatus=("${PIPESTATUS[@]}")
+          npm_ci_rc=${pipestatus[0]}
+          tee_rc=${pipestatus[1]}
+          set -e
+
+          if [[ "$npm_ci_rc" -eq 0 ]]; then
+            npm_ci_succeeded=true
+          else
+            npm_ci_succeeded=false
+          fi
+
+          {
+            echo "{"
+            echo "  \"npmCiExitCode\": ${npm_ci_rc},"
+            echo "  \"teeExitCode\": ${tee_rc},"
+            echo "  \"succeeded\": ${npm_ci_succeeded},"
+            echo "  \"logPath\": \"npm-ci-install.log\""
+            echo "}"
+          } > npm-ci-install-diagnostics.json
+
+          {
+            echo "### Frontend npm ci diagnostics"
+            echo ""
+            echo "- npm_ci_exit_code=${npm_ci_rc}"
+            echo "- tee_exit_code=${tee_rc}"
+            echo "- diagnostics_file=web/npm-ci-install-diagnostics.json"
+            echo "- install_log=web/npm-ci-install.log"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$tee_rc" -ne 0 ]]; then
+            echo "::error::npm ci diagnostics capture failed (tee exit code ${tee_rc})"
+            exit "$tee_rc"
+          fi
+
+          if [[ "$npm_ci_rc" -ne 0 ]]; then
+            echo "::error::npm ci failed (see web/npm-ci-install.log and web/npm-ci-install-diagnostics.json)"
+            exit "$npm_ci_rc"
+          fi
 
       - name: Lint path-input convention
         run: make lint-path-inputs
@@ -390,7 +436,7 @@ jobs:
         run: make lint-source-coverage
 
       - name: Dependency guard
-        run: cd web && npm run guard:deps
+        run: cd web && npm run guard:peer-deps
 
       - name: Lint
         run: cd web && npm run lint:eslint -- --format json --output-file
@@ -405,6 +451,8 @@ jobs:
             web/eslint-report.json
             web/eslint-stack-report.json
             web/peer-deps-report.json
+            web/npm-ci-install.log
+            web/npm-ci-install-diagnostics.json
           retention-days: 14
           if-no-files-found: warn
 

@@ -55,6 +55,52 @@ main "$@"
     indirectly (for example via `trap`, test harness stub, or shim-only
     helper), use `# shellcheck disable=SC2317,SC2329` (both codes together)
     so lint behavior is stable across shellcheck versions
+12. **Snapshot `PIPESTATUS` before reading multiple indices** —
+    `var=${PIPESTATUS[0]}` is itself a one-command pipeline that resets
+    `PIPESTATUS` to `(0)`, so a subsequent `var2=${PIPESTATUS[1]}` reads
+    from the assignment, not the original pipeline. Always snapshot in a
+    single statement:
+
+    ```bash
+    cmd_a | cmd_b
+    pipestatus=("${PIPESTATUS[@]}")
+    rc_a=${pipestatus[0]}
+    rc_b=${pipestatus[1]}
+    ```
+
+    Enforced repo-wide by `assert_no_consecutive_pipestatus_reads` in
+    `scripts/lib/contract-assertions.sh`. The detector flags ANY line
+    that reads `${PIPESTATUS[...]}` (scalar assignment, indexed-array
+    element, `[[ ]]` test, `printf -v`, command-substitution, `eval`
+    string, or any other context), not just `<name>=` assignment forms,
+    accepts any bash-legal subscript (`[0]`, `[$i]`, `[idx]`, etc.), and
+    catches parameter-expansion modifier forms (`${PIPESTATUS[0]:-0}`
+    default, `${PIPESTATUS[0]:+x}` alternate, `${PIPESTATUS[0]##*}` /
+    `%x` strip, `${PIPESTATUS[0]:0:1}` substring, `${!PIPESTATUS[0]}`
+    indirect, `${#PIPESTATUS[0]}` length). Heredoc bodies are exempt —
+    they expand once at heredoc-start so multiple reads in the body
+    observe the same PIPESTATUS. Two reads on consecutive logical lines
+    record one `consecutive-pipestatus-reads` failure; two reads in
+    separate statements on a single logical line (split by
+    `;`/`&&`/`||`) record one `multi-read-single-line` failure.
+    Backslash-continuation joins are a single statement and are NOT
+    flagged unless the joined text also contains an explicit
+    statement separator. The workflow-level scanner additionally catches
+    the multi-line `if:` form
+    (`if:\n  ${{ false }}`) at both job-level and step-level — see the
+    `guard-disabled` failure kind. Coverage also includes
+    trailing-inline-comment variants on the `if:` line itself
+    (`if: # comment\n  ${{ false }}` and `if: ${{ false }} # comment`),
+    via a YAML-spec-correct comment-strip (`[[:space:]]+#.*$`) applied
+    to the working copy before if-recognition (literal-string forms
+    like `if:#nocomment` — no whitespace before `#` — are correctly
+    preserved). The scanner is self-tested via in-memory YAML fixture
+    probes wired into the same suite. Wired into
+    `scripts/workflow-contracts.test.sh` (against `.github/workflows/ci.yml`
+    plus a sweep over every tracked `.github/workflows/*.yml`) and
+    `scripts/shell-lint-contracts.test.sh` (across tracked
+    `scripts/*.sh`, `.githooks/pre-{commit,push}`, and
+    `.devcontainer/*.sh`).
 
 ## Portable Patterns
 
