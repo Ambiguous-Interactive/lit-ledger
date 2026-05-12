@@ -79,6 +79,10 @@ import type {
   EnrichmentJobBook,
   EnrichmentFilter,
 } from "./types";
+import {
+  getHealth as getContractHealth,
+  getSystemStatus as getContractSystemStatus,
+} from "@lit-ledger/api-client";
 
 const BASE_URL = "/api";
 
@@ -625,8 +629,9 @@ export function restartDep(id: string): Promise<EnsureResponse> {
   return postDepLifecycle(id, "restart");
 }
 
-export function getSystemStatus(): Promise<SystemStatus> {
-  return fetchApi<SystemStatus>("/system/status");
+export async function getSystemStatus(): Promise<SystemStatus> {
+  const response = await getContractSystemStatus();
+  return response.data;
 }
 
 // Backups
@@ -666,8 +671,9 @@ export function downloadBackupUrl(id: number): string {
 
 // Health
 
-export function healthCheck(): Promise<{ status: string }> {
-  return fetchApi<{ status: string }>("/health");
+export async function healthCheck(): Promise<{ status: "ok" }> {
+  const response = await getContractHealth();
+  return response.data;
 }
 
 // Calibre Integration

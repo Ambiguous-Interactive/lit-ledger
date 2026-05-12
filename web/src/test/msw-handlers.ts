@@ -638,19 +638,21 @@ export const handlers = [
         return HttpResponse.json(item(dep));
       }),
       http.get("/api/system/status", () =>
-        HttpResponse.json({
-          healthy: true,
-          reasons: [],
-          deps: deps.map((dep) => ({
-            id: dep.id,
-            healthy: dep.health.healthy,
-            mode: dep.mode,
-          })),
-          wizard: {
-            completed: true,
-            currentStep: "complete",
-          },
-        }),
+        HttpResponse.json(
+          item({
+            healthy: true,
+            reasons: [],
+            loans: { available: true },
+            contacts: { available: true },
+            calibre: { available: true },
+            ebookSync: { available: true },
+            deps: deps.map((dep) => ({
+              id: dep.id,
+              healthy: dep.health.healthy,
+              mode: dep.mode,
+            })),
+          }),
+        ),
       ),
     ];
   })(),
@@ -728,7 +730,7 @@ export const handlers = [
   http.delete("/api/source-configs/:id/schedule", () => ok()),
 
   // Health -----------------------------------------------------------------
-  http.get("/api/health", () => HttpResponse.json({ status: "ok" })),
+  http.get("/api/health", () => HttpResponse.json(item({ status: "ok" }))),
 
   // Filesystem browser -----------------------------------------------------
   http.get("/api/fs/roots", () =>

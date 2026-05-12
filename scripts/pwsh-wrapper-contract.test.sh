@@ -41,10 +41,12 @@ assert_fixed_string_in_file 'make lint-skill-sizes' \
     "pre-commit must invoke make lint-skill-sizes" "$PRE_COMMIT"
 assert_pattern_in_file '\.llm/context\.md' \
     "pre-commit Step 9 must include .llm/context.md trigger" "$PRE_COMMIT"
-assert_fixed_string_in_file 'make check-llm-lint-deps' \
-    "pre-commit must preflight LLM lint dependencies" "$PRE_COMMIT"
-assert_fixed_string_in_file 'make check-workflow-lint-deps' \
-    "pre-commit must preflight workflow lint dependencies" "$PRE_COMMIT"
+assert_absent_fixed_string_in_file 'make check-llm-lint-deps' \
+    "pre-commit must not run separate LLM dependency preflights in the fast default hook" "$PRE_COMMIT"
+assert_absent_fixed_string_in_file 'make check-workflow-lint-deps' \
+    "pre-commit must not run separate workflow dependency preflights in the fast default hook" "$PRE_COMMIT"
+assert_fixed_string_in_file 'preflight:all-early' \
+    "package.json must retain explicit full early preflight coverage" "$PACKAGE_JSON"
 assert_fixed_string_in_file 'scripts/hook-change-categories.sh' \
     "pre-commit must source shared hook change category logic" "$PRE_COMMIT"
 

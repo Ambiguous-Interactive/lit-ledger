@@ -1076,27 +1076,8 @@ export interface DepStatus {
 // ---------------------------------------------------------------------------
 // System status (Phase 7 frontend, mirrors `GET /api/system/status`).
 // ---------------------------------------------------------------------------
-//
-// The aggregate health snapshot drives the global Settings banner and the
-// wizard's pre-flight check. `wizard` is populated only during first-run
-// — it carries the current step id so the page can deep-link the user
-// back into setup if they navigate away.
-export interface SystemDepSummary {
-  id: string;
-  healthy: boolean;
-  mode: DependencyMode;
-  reason?: string;
-}
 
-export interface SystemStatus {
-  healthy: boolean;
-  reasons: string[];
-  deps: SystemDepSummary[];
-  wizard?: {
-    completed: boolean;
-    currentStep?: string;
-  };
-}
+export type SystemStatus = import("@lit-ledger/domain").SystemStatusPayload;
 
 export interface CreateSourceConfigRequest {
   sourceId: string;

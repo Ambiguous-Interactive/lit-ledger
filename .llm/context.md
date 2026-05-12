@@ -87,7 +87,7 @@ tiered (pre-commit, pre-push, pre-merge, post-deploy) and
 non-negotiable. See [mandatory-gates](./skills/mandatory-gates.md) for
 the full gate definitions and commands.
 
-Before commit/push workflows for user-visible or reliability-sensitive changes, run `npm run preflight:all-early`. Required first staging action for agents: `npm run stage:safe -- <paths>` (runs `preflight:all-early` including `preflight:agent-contracts` and `preflight:shell-lint` for staged/unstaged/untracked shell/hook files before invoking `git add`). `preflight:all-early` also runs `lint-skill-sizes` so oversize `.llm/**/*.md` files are caught before staging.
+Before commit/push workflows for user-visible or reliability-sensitive changes, run `npm run preflight:all-early`. Required first staging action for agents: `npm run stage:safe -- <paths>` (runs `preflight:all-early`; the agent workflow preflight includes agent contracts and shell lint for staged/unstaged/untracked shell/hook files before invoking `git add`). `preflight:all-early` also runs `lint-skill-sizes` so oversize `.llm/**/*.md` files are caught before staging.
 
 Before full reliability checks, run `make check-dev-reliability-deps`.
 
@@ -108,12 +108,12 @@ make check-agent-workflow-preflights
 make agent-workflow-checks
 ```
 
-`check-agent-workflow-preflights` = fast shift-left preflight (deps + `preflight-shell-lint` for staged/unstaged/untracked shell files + diff-scoped contract tests); `agent-workflow-checks` = full pre-handoff gate (guardrails + backend lint/test). Quick reference:
+`check-agent-workflow-preflights` = fast shift-left preflight (deps + `preflight-shell-lint` for staged/unstaged/untracked shell files + diff-scoped contract tests); `agent-workflow-checks` = full pre-handoff gate (guardrails + backend lint/test). Default Git hooks are fast and changed-path scoped; full guardrails live in explicit Make/npm/CI gates and are not necessarily all duplicated in CI. Quick reference:
 
-- **Pre-commit**: staged Go formatting/lint/build, repository guardrails, staged frontend ESLint (changelog enforcement is shift-left via `preflight:changelog` / `stage:safe`, not in-hook)
-- **Pre-push**: fast diff-scoped gate for backend/workflow/LLM/dev-sensitive changes plus frontend guardrails and `check:agent-workflow` reminders (no in-hook changelog gate)
+- **Pre-commit**: staged format/lint, scoped Go vet, changed-path guardrails, staged frontend ESLint (changelog enforcement is shift-left via `preflight:changelog` / `stage:safe`, not in-hook)
+- **Pre-push**: stdin-ref, diff-scoped gate for backend/workflow/LLM/dev-sensitive changes plus frontend guardrails and `check:agent-workflow` reminders (no in-hook changelog gate)
 - **Pre-merge**: full review, coverage threshold, clean diff
-- **Dev-script reliability**: `make dev-reliability` (shellcheck, dev.test.sh, PowerShell parse checks); fast preflight: `npm run preflight:dev-reliability`; hooks use `make dev-reliability-after-preflight` to avoid duplicate dep checks
+- **Dev-script reliability**: `make dev-reliability` (shellcheck, dev.test.sh, PowerShell parse checks); fast preflight: `npm run preflight:dev-reliability`; full checks run through explicit gates, not default hooks
 - **LLM lint**: `make check-llm-lint-deps` (or `npm run preflight:llm-lint`)
 - **Workflow lint**: preflight `make check-workflow-lint-deps` (or `npm run preflight:workflow-lint`), execution `make lint-workflows`
 - CI workflows force JS actions onto Node 24 via `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24=true`
@@ -179,6 +179,7 @@ Significant changes go through multi-stage review:
 28. Auto-host dep image tags (Calibre, Ollama) MUST be byte-identical across every pinned location: `internal/supervisor/dockerspecs.go::defaultCalibreImage`/`defaultOllamaImage`, the docstring tags in `dockerdriver.go` + `cmd/supervisor/main.go`, the env-defaults + standalone `ollama` block in `docker/docker-compose.yml`, the env-defaults in `docker/docker-compose.dev-deps.yml`, the `image:` keys in `docker/docker-compose.dependencies.yml`, and the baked `ENV SUPERVISOR_IMAGE_CALIBRE`/`SUPERVISOR_IMAGE_OLLAMA` defaults in `docker/Dockerfile.supervisor` (otherwise a bare `docker run` of the supervisor image without compose env-overrides regresses to whatever was current at image-build time). The supervisor `prePullImage` preflight runs before `ContainerCreate` so a missing tag surfaces as a wrapped `not pullable` error instead of `No such image`. Enforced by `internal/supervisor/image_tag_consistency_contract_test.go` (drift), `scripts/check-dep-images.sh` + `make check-dep-images` (Docker Hub reachability), and `.github/workflows/dep-image-pull.yml` (nightly + on-PR). The deps file is named with the `docker-compose.` prefix so Dependabot's `docker` ecosystem watcher actually scans it. Bump checklist lives in [.llm/skills/dep-image-pinning.md](./skills/dep-image-pinning.md).
 29. Auto-host dep runtime storage semantics MUST stay aligned across `internal/supervisor/dockerspecs.go`, `docker/docker-compose.yml`, `docker/docker-compose.dev-deps.yml`, `docker/docker-compose.dependencies.yml`, and `scripts/dep-state-init.sh`. Calibre now binds only `SUPERVISOR_CALIBRE_CONFIG_HOST_PATH` to `/config` with repo-backed data under `data/calibre-config`; `SUPERVISOR_CALIBRE_LIBRARY_HOST_PATH` is removed and MUST be rejected, not aliased. Ollama storage mode is explicit `bind|volume`, defaulting to `.dev/state/ollama` for managed dev and named volume `ollama-data` for production/standalone. Native-dev dep-state ownership auto-heal, when present, is bounded to the repo-path allowlist (`data/calibre-config`, `data/calibre-config/Calibre Library`, `.dev/state/ollama`) and is never a blanket chown of arbitrary host binds or named volumes. Containerized-dev launchers must stay non-mutating. Covered by compose/spec contract tests, `scripts/dep-state-init.test.sh`, and launcher regressions in `scripts/dev.test.sh` / `scripts/dev-deps.test.sh`.
 30. Auto-host dep runtime-path or hardening changes are multi-surface work: ship migration/import logic, ambiguity refusal when both old and new state locations are populated, operator runbook updates, and contract/integration coverage in the same change. Managed-dev launchers must remove stale supervisor-managed dep containers before compose bring-up/cleanup, run the host-side `scripts/dep-state-init.sh` preflight before compose, and fail closed if `docker compose config` cannot prove the expected host-path env alignment. Native-dev ownership repair is single-attempt and may use a short-lived Docker helper only as a fallback for those allowlisted dep-state paths; production/standalone flows must remain non-mutating and surface explicit failure reasons/remediations instead. No repo-tracked third-party runtime cache should be introduced by default; any per-dep hardening exception must carry inline justification and pinned-image tests.
+31. The release Dockerfile's first `RUN npm ci` MUST be preceded by `COPY` entries for the root npm manifests and every workspace package manifest derived from root `package.json` workspaces plus `package-lock.json` package entries. Adding a workspace under `web`, `packages/*`, or `apps/*` requires updating `docker/Dockerfile` in the same change. Enforced by `scripts/docker-workspace-manifests.test.sh` and preflight dispatch in `scripts/preflight-agent-contracts.sh`.
 
 ### Python Code Rules
 
@@ -222,7 +223,7 @@ See [formatting](./skills/formatting.md) and [validate-before-commit](./skills/v
 Use `Makefile` and `package.json` scripts as the source of truth.
 
 - Setup/reliability: `npm run hooks:install`, `npm run preflight:dev-reliability`, `make dev-reliability`
-- Guardrail preflights: `npm run preflight:all-early` (includes `npm run preflight:agent-contracts`), `npm run stage:safe -- <paths>`, `npm run check:guardrails` (`make agent-workflow-checks`, including backend lint/test)
+- Guardrail preflights: `npm run preflight:all-early` (includes `npm run preflight:agent-workflow`), `npm run stage:safe -- <paths>`, `npm run check:guardrails` (`make agent-workflow-checks`, including backend lint/test)
 - Validation: `go test ./...`, `make lint-llm-instructions`, `make lint-skill-sizes`
 - Formatting quick refs:
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`,

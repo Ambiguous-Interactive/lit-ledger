@@ -36,9 +36,10 @@ are non-negotiable quality checks that must pass.
 
 ### Tier 1: Pre-Commit (Every Commit)
 
-These run fast (<30s) and catch obvious issues:
+Default hooks are fast and changed-path scoped; full guardrails live in
+explicit Make/npm/CI gates. These local checks catch obvious issues:
 
-- [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`; includes `make check-runtime-contracts-early`, `preflight:agent-contracts`, and `preflight:shell-lint` for staged, unstaged, and untracked shell/hook files)
+- [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`; includes `make check-runtime-contracts-early`; `preflight:agent-workflow` runs agent contracts and shell lint for staged, unstaged, and untracked shell/hook files)
 - [ ] First staging action in agent workflows is `npm run stage:safe -- <paths>`; if plain `git add` is used, `npm run preflight:all-early` must pass first
 - [ ] `npm run preflight:changelog` passes for potentially user-visible changes (working-tree preflight before staging; non-negotiable in agent workflows)
 - [ ] `bash scripts/check-go-format.sh` passes (all tracked Go files formatted)
@@ -57,7 +58,8 @@ npm run preflight:all-early && bash scripts/check-go-format.sh && bash scripts/c
 
 ### Tier 2: Pre-Push (Every Push)
 
-These run the full validation suite:
+The hook itself stays diff-scoped and reminds you to run explicit full gates.
+Before pushing meaningful backend/workflow/LLM/dev-sensitive changes:
 
 - [ ] All Tier 1 checks pass
 - [ ] `npm run check:agent-workflow` passes for backend-sensitive changes

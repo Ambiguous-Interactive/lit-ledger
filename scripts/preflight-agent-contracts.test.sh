@@ -31,13 +31,17 @@ assert_absent_pattern_in_file '\bmapfile\b' "preflight agent contracts must avoi
 assert_pattern_in_file 'scripts/changelog-contracts\.test\.sh' "preflight agent contracts must be able to run changelog contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/workflow-contracts\.test\.sh' "preflight agent contracts must be able to run workflow contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.github/workflows/release\.yml\|\.goreleaser\.yml\|docker/Dockerfile\|scripts/release-contracts\.test\.sh' "preflight agent contracts must dispatch release contracts for release build path changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/hook-preflight-contracts\.test\.sh' "preflight agent contracts must be able to run hook preflight contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dependabot-contracts\.test\.sh' "preflight agent contracts must be able to run dependabot contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must be able to run devcontainer contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/docker-workspace-manifests\.test\.sh' "preflight agent contracts must be able to run Docker workspace manifest contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/contract-assertions-lib\.test\.sh' "preflight agent contracts must be able to run the contract-assertions lib self-test" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/shell-lint-contracts\.test\.sh' "preflight agent contracts must be able to run shell lint contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dev-deps-otel-required\.test\.sh' "preflight agent contracts must be able to run the dev-deps OTEL wrapper test" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.devcontainer/\*\|scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must dispatch devcontainer contracts for .devcontainer and script changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'docker/Dockerfile\|package\.json\|package-lock\.json\|scripts/docker-workspace-manifests\.test\.sh' "preflight agent contracts must dispatch Docker workspace manifest contracts for Docker/npm manifest changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'web/package\.json\|packages/\*/package\.json\|apps/\*/package\.json' "preflight agent contracts must dispatch Docker workspace manifest contracts for workspace package manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lib/contract-assertions\.sh' "preflight agent contracts must dispatch contract-assertions lib self-test when the shared library changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lint-shell-files\.sh' "preflight agent contracts must dispatch shell lint contracts when shell lint helper wiring changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/preflight-shell-lint\.sh' "preflight agent contracts must dispatch shell lint contracts when preflight shell lint wiring changes" "$PREFLIGHT_SCRIPT"
@@ -51,13 +55,14 @@ assert_pattern_in_file '\*_test\.go' "preflight agent contracts must re-run the 
 assert_absent_pattern_in_file '\.llm/\*\.md[[:space:]]*\|[[:space:]]*\.llm/skills/\*\.md' "preflight agent contracts must avoid overlapping .llm case branches that trigger SC2221/SC2222" "$PREFLIGHT_SCRIPT"
 
 assert_pattern_in_file '"preflight:agent-contracts"' "package.json must expose preflight:agent-contracts" "$PACKAGE_JSON"
-assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "preflight:all-early must include preflight:agent-contracts" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-workflow' "preflight:all-early must include agent workflow preflights" "$PACKAGE_JSON"
+assert_absent_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "preflight:all-early must not duplicate preflight:agent-contracts outside preflight:agent-workflow" "$PACKAGE_JSON"
 # Shift-left for oversized .llm/**/*.md files: preflight:all-early must
 # chain lint:skill-sizes so agents catch 300-line overflow before first
-# `git add`, not only at pre-commit. Also keep the peer preflights wired;
-# any future refactor must not silently drop shell-lint or changelog.
+# `git add`, not only at pre-commit. The peer agent contract and shell-lint
+# preflights run through preflight:agent-workflow; keep changelog explicit.
 assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*lint:skill-sizes' "preflight:all-early must include lint:skill-sizes (shift-left overflow check)" "$PACKAGE_JSON"
-assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "preflight:all-early must include preflight:shell-lint" "$PACKAGE_JSON"
+assert_absent_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "preflight:all-early must not duplicate preflight:shell-lint outside preflight:agent-workflow" "$PACKAGE_JSON"
 assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:changelog' "preflight:all-early must include preflight:changelog" "$PACKAGE_JSON"
 
 assert_pattern_in_file '^check-agent-contracts-early:' "Makefile must define check-agent-contracts-early target" "$MAKEFILE"
@@ -151,6 +156,7 @@ stub_contract_script "$tmp_repo/scripts/release-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/hook-preflight-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/dependabot-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/devcontainer-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/docker-workspace-manifests.test.sh"
 stub_contract_script "$tmp_repo/scripts/contract-assertions-lib.test.sh"
 stub_contract_script "$tmp_repo/scripts/shell-lint-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/lint-stat-card-link.test.sh"
@@ -222,11 +228,17 @@ EOF
 cat > "$tmp_repo/.github/workflows/release.yml" <<'EOF'
 name: Release
 EOF
+cat > "$tmp_repo/.goreleaser.yml" <<'EOF'
+version: 2
+EOF
 cat > "$tmp_repo/.github/dependabot.yml" <<'EOF'
 version: 2
 updates: []
 EOF
 mkdir -p "$tmp_repo/docker"
+cat > "$tmp_repo/docker/Dockerfile" <<'EOF'
+FROM scratch
+EOF
 cat > "$tmp_repo/docker/docker-compose.dev-deps.yml" <<'EOF'
 services: {}
 EOF
@@ -328,6 +340,21 @@ EOF
 
     git reset --hard HEAD >/dev/null 2>&1
 
+    echo "# release docker update" >> docker/Dockerfile
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for Docker release image changes"
+    assert_log_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts must run release contracts for Docker release image changes"
+    assert_log_contains "$contract_log" "docker-workspace-manifests.test.sh" "preflight agent contracts must run Docker workspace manifest contracts for Docker image changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# goreleaser update" >> .goreleaser.yml
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for GoReleaser config changes"
+    assert_log_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts must run release contracts for GoReleaser config changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
     echo "# hook update" >> .githooks/pre-commit
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for hook changes"
@@ -402,9 +429,19 @@ EOF
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for web/package.json changes"
     assert_log_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts must run dependabot contracts for web/package.json changes"
+    assert_log_contains "$contract_log" "docker-workspace-manifests.test.sh" "preflight agent contracts must run Docker workspace manifest contracts for web/package.json changes"
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for web/package.json-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
+
+    mkdir -p apps/mobile
+    printf '{"name":"@lit-ledger/mobile","version":"0.0.1"}\n' > apps/mobile/package.json
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for apps workspace package changes"
+    assert_log_contains "$contract_log" "docker-workspace-manifests.test.sh" "preflight agent contracts must run Docker workspace manifest contracts for apps workspace package changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf apps
 
     echo "// devcontainer update" >> .devcontainer/devcontainer.json
     : > "$contract_log"

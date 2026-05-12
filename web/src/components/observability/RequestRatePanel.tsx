@@ -87,8 +87,8 @@ export function RequestRatePanel({
               <XAxis dataKey="bucket" tickFormatter={bucketLabel} />
               <YAxis allowDecimals={false} />
               <Tooltip
-                labelFormatter={bucketLabel}
-                formatter={(value: number, name: string) => [value, name]}
+                labelFormatter={(label) => bucketLabel(String(label ?? ""))}
+                formatter={(value, name) => [Number(value ?? 0), String(name)]}
               />
               {routes.map((route, index) => (
                 <Line

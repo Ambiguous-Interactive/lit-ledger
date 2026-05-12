@@ -216,17 +216,11 @@ export function LogsPanel({
 
   const downloadJSON = useCallback(async () => {
     const blob = await exportLogs({ ...exportParams, format: "json" });
-    triggerBlobDownload(
-      blob,
-      exportFilenameForSeverities(severitySet, "json"),
-    );
+    triggerBlobDownload(blob, exportFilenameForSeverities(severitySet, "json"));
   }, [exportParams, severitySet]);
   const downloadCSV = useCallback(async () => {
     const blob = await exportLogs({ ...exportParams, format: "csv" });
-    triggerBlobDownload(
-      blob,
-      exportFilenameForSeverities(severitySet, "csv"),
-    );
+    triggerBlobDownload(blob, exportFilenameForSeverities(severitySet, "csv"));
   }, [exportParams, severitySet]);
   const copyAsText = useCallback(async () => {
     const text = await exportLogsAsText(exportParams);
@@ -340,8 +334,8 @@ export function LogsPanel({
                   <XAxis dataKey="bucket" tickFormatter={bucketLabel} hide />
                   <YAxis hide allowDecimals={false} />
                   <Tooltip
-                    labelFormatter={bucketLabel}
-                    formatter={(value: number) => [value, "records"]}
+                    labelFormatter={(label) => bucketLabel(String(label ?? ""))}
+                    formatter={(value) => [Number(value ?? 0), "records"]}
                   />
                   <Bar
                     dataKey="count"

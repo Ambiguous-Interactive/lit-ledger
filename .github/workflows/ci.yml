@@ -374,7 +374,7 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Setup Go
         uses: actions/setup-go@v6
@@ -382,12 +382,11 @@ jobs:
           go-version-file: go.mod
 
       - name: Dependency major guard (pre-install)
-        run: cd web && npm run guard:eslint-major
+        run: npm run guard:eslint-major --workspace web
 
       - name: Install dependencies
         shell: bash
         run: |
-          cd web
           set +e
           npm ci 2>&1 | tee npm-ci-install.log
           pipestatus=("${PIPESTATUS[@]}")
@@ -415,8 +414,8 @@ jobs:
             echo ""
             echo "- npm_ci_exit_code=${npm_ci_rc}"
             echo "- tee_exit_code=${tee_rc}"
-            echo "- diagnostics_file=web/npm-ci-install-diagnostics.json"
-            echo "- install_log=web/npm-ci-install.log"
+            echo "- diagnostics_file=npm-ci-install-diagnostics.json"
+            echo "- install_log=npm-ci-install.log"
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [[ "$tee_rc" -ne 0 ]]; then
@@ -425,9 +424,12 @@ jobs:
           fi
 
           if [[ "$npm_ci_rc" -ne 0 ]]; then
-            echo "::error::npm ci failed (see web/npm-ci-install.log and web/npm-ci-install-diagnostics.json)"
+            echo "::error::npm ci failed (see npm-ci-install.log and npm-ci-install-diagnostics.json)"
             exit "$npm_ci_rc"
           fi
+
+      - name: Build shared frontend packages
+        run: npm run build:packages
 
       - name: Lint path-input convention
         run: make lint-path-inputs
@@ -436,10 +438,10 @@ jobs:
         run: make lint-source-coverage
 
       - name: Dependency guard
-        run: cd web && npm run guard:peer-deps
+        run: npm run guard:peer-deps --workspace web
 
       - name: Lint
-        run: cd web && npm run lint:eslint -- --format json --output-file
+        run: npm run lint:eslint --workspace web -- --format json --output-file
           eslint-report.json
 
       - name: Upload ESLint report
@@ -451,8 +453,8 @@ jobs:
             web/eslint-report.json
             web/eslint-stack-report.json
             web/peer-deps-report.json
-            web/npm-ci-install.log
-            web/npm-ci-install-diagnostics.json
+            npm-ci-install.log
+            npm-ci-install-diagnostics.json
           retention-days: 14
           if-no-files-found: warn
 
@@ -495,10 +497,13 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Install dependencies
-        run: cd web && npm ci
+        run: npm ci
+
+      - name: Build shared frontend packages
+        run: npm run build:packages
 
       - name: Frontend test diagnostics
         shell: bash
@@ -508,7 +513,53 @@ jobs:
           npm --version
 
       - name: Run tests
-        run: cd web && npm run test
+        run: npm run test --workspace web
+
+  api-contracts:
+    name: API Contracts
+    runs-on: ubuntu-latest
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
+    needs:
+      - lint-workflows
+      - changelog-gate
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Check generated API client freshness
+        run: npm run check:api-client
+
+      - name: Build generated packages
+        run: npm run build:packages
+
+      - name: Typecheck shared packages
+        run: npm run typecheck:packages
+
+      - name: Typecheck mobile shell
+        run: npm run typecheck:mobile
+
+      - name: Verify permission matrix internal consistency
+        run: npm run check:permissions
+
+      - name: Check documented OpenAPI route registration
+        run: go test -tags fts5 ./internal/api -run TestDocumentedOpenAPIRoutesAreRegistered -count=1
 
   dev-script-reliability:
     name: Dev Script Reliability
@@ -632,6 +683,7 @@ jobs:
     needs:
       - test-backend
       - test-frontend
+      - api-contracts
       - dev-script-reliability
       - supervisor-integration
       - vulncheck-backend
@@ -668,19 +720,19 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Build frontend
         run: |
           set -euo pipefail
-          cd web
           npm ci
+          npm run build:packages
           echo "::group::Frontend build diagnostics"
           trap 'echo "::endgroup::"' EXIT
-          echo "typescript=$(npx tsc --version)"
+          echo "typescript=$(npm exec --workspace web -- tsc --version)"
           # tsc --showConfig emits resolved JSON (without comments); use it to
           # surface the effective target/strict settings that shaped the build.
-          npx tsc --showConfig -p tsconfig.app.json > "${RUNNER_TEMP}/tsconfig.resolved.json"
+          npm exec --workspace web -- tsc --showConfig -p tsconfig.app.json > "${RUNNER_TEMP}/tsconfig.resolved.json"
           node --input-type=module -e '
             import fs from "node:fs";
             const c = JSON.parse(
@@ -691,7 +743,7 @@ jobs:
           '
           trap - EXIT
           echo "::endgroup::"
-          npm run build
+          npm run build --workspace web
 
       - name: Diagnostics (build matrix target)
         run: |

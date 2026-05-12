@@ -9,7 +9,17 @@ describe("DependencyHealthPanel", () => {
   it("renders the empty state when there are no registered deps", async () => {
     server.use(
       http.get("/api/system/status", () =>
-        HttpResponse.json({ healthy: true, reasons: [], deps: [] }),
+        HttpResponse.json({
+          data: {
+            healthy: true,
+            reasons: [],
+            loans: { available: true },
+            contacts: { available: true },
+            calibre: { available: true },
+            ebookSync: { available: true },
+            deps: [],
+          },
+        }),
       ),
     );
     renderWithProviders(<DependencyHealthPanel />);
@@ -24,21 +34,27 @@ describe("DependencyHealthPanel", () => {
     server.use(
       http.get("/api/system/status", () =>
         HttpResponse.json({
-          healthy: false,
-          reasons: ["calibre offline"],
-          deps: [
-            {
-              id: "calibre",
-              healthy: false,
-              mode: "auto",
-              reason: "socket missing",
-            },
-            {
-              id: "ollama",
-              healthy: true,
-              mode: "external",
-            },
-          ],
+          data: {
+            healthy: false,
+            reasons: ["calibre offline"],
+            loans: { available: true },
+            contacts: { available: true },
+            calibre: { available: true },
+            ebookSync: { available: true },
+            deps: [
+              {
+                id: "calibre",
+                healthy: false,
+                mode: "auto",
+                reason: "socket missing",
+              },
+              {
+                id: "ollama",
+                healthy: true,
+                mode: "external",
+              },
+            ],
+          },
         }),
       ),
     );

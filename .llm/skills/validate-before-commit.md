@@ -69,6 +69,9 @@ bash scripts/preflight-agent-contracts.sh
 npm run preflight:shell-lint
 ```
 
+Default `pre-commit` and `pre-push` hooks are fast and changed-path scoped.
+They do not replace the explicit gates above.
+
 Run this before commit/push when touching reliability-sensitive files:
 
 - `scripts/*.sh`
@@ -197,30 +200,17 @@ make lint-llm-instructions
 
 ## Pre-Commit Hook Coverage
 
-The pre-commit hook automatically runs:
+The pre-commit hook automatically runs changed-path scoped checks:
 
-1. Early staged changelog gate (`bash scripts/check-changelog.sh --staged`)
-2. Go formatting and import organization (`gofmt`, `goimports`)
-3. Go linting (`go vet`)
-4. Prettier formatting (Markdown, JSON, YAML)
-5. Shell script linting (`shellcheck -x` via `scripts/lint-shell-files.sh`) when shell files are staged
-6. Staged frontend linting (`npx --no-install eslint`) for `web/src/**/*.ts(x)`
-7. LLM instruction validation
-8. Skill/context file size enforcement
-9. Workflow lint dependency preflight (`make check-workflow-lint-deps`) when workflow files are staged
-10. Dev startup reliability checks (`make dev-reliability-after-preflight`) when related files are staged
-
-If LLM validation fails only because .llm/skills-index.md is stale, the hook
-attempts `make lint-llm-instructions-fix`, re-stages the regenerated
-`.llm/skills-index.md`, and continues.
+1. Staged Go formatting/import organization (`gofmt`, `goimports`)
+2. Scoped Go linting (`go vet -tags fts5` on changed package dirs, widening when needed)
+3. Changed-path shell contract guardrails
+4. Prettier formatting once for staged Markdown, JSON, and YAML
+5. Shell script linting via `scripts/lint-shell-files.sh` when shell files are staged
+6. Staged frontend ESLint for `web/src/**/*.ts(x)`
+7. LLM instruction lint and skill/context size checks when `.llm` files are staged
 
 If any remaining check fails, the commit is blocked.
-
-If dev reliability files are staged, missing dependencies are surfaced via
-`make check-dev-reliability-deps` with installation guidance.
-
-If workflow files are staged, missing dependencies are surfaced early via
-`make check-workflow-lint-deps` before workflow linting runs.
 
 Pre-push stays fast and reminds users to run agent-workflow checks for
 workflow/LLM/dev/backend-sensitive changes instead of rerunning those heavy
@@ -232,8 +222,8 @@ When backend-sensitive files changed, run:
 npm run check:agent-workflow
 ```
 
-Pre-commit still calls `make dev-reliability-after-preflight` when relevant
-files are staged, so dependency checks are not duplicated in the same hook run.
+Full dev reliability, backend lint/test, and broad guardrails run through
+`npm run preflight:all-early`, `make agent-workflow-checks`, and CI gates.
 
 ---
 

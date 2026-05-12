@@ -2,19 +2,23 @@
 set -euo pipefail
 
 # =============================================================================
-# Pre-commit hook for lit-ledger
-# Runs formatting, linting, and LLM instruction validation on staged files.
+# Fast pre-commit hook for lit-ledger
+# Runs staged-file formatting/linting and changed-path guardrails.
+# Full safety gates live in npm run preflight:all-early, make agent-workflow-checks,
+# make dev-reliability, backend lint/test, and CI.
 # =============================================================================
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 readonly REPO_ROOT
 
-# Colors
+# shellcheck source=scripts/hook-change-categories.sh
+source "$REPO_ROOT/scripts/hook-change-categories.sh"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
 step_pass() { echo -e "${GREEN}✓${NC} $1"; }
 step_fail() { echo -e "${RED}✗${NC} $1"; }
@@ -22,12 +26,13 @@ step_info() { echo -e "${BLUE}→${NC} $1"; }
 step_warn() { echo -e "${YELLOW}⚠${NC} $1"; }
 
 exit_code=0
-
-# Collect staged files (null-delimited for safety)
 staged_files=()
+staged_existing_files=()
+hook_worktree_targets=()
+
 while IFS= read -r -d '' file; do
     staged_files+=("$file")
-done < <(git diff --cached --name-only -z --diff-filter=ACMD)
+done < <(git -C "$REPO_ROOT" diff --cached --name-only -z --diff-filter=ACMD)
 
 if [[ ${#staged_files[@]} -eq 0 ]]; then
     step_info "No staged files, skipping pre-commit checks"
@@ -38,269 +43,269 @@ echo "============================================================"
 echo "Pre-commit hook: ${#staged_files[@]} file(s) staged"
 echo "============================================================"
 
-staged_existing_files=()
 for f in "${staged_files[@]}"; do
     if [[ -f "$REPO_ROOT/$f" ]]; then
         staged_existing_files+=("$f")
     fi
 done
 
-# Determine which preflight categories apply to this staged change set.
-source "$REPO_ROOT/scripts/hook-change-categories.sh"
+append_formatter_target() {
+    append_hook_worktree_target "$1"
+}
+
+append_hook_worktree_target() {
+    hook_append_unique hook_worktree_targets "$1"
+}
+
+assert_no_partial_hook_targets() {
+    local f
+    for f in "${hook_worktree_targets[@]+"${hook_worktree_targets[@]}"}"; do
+        if ! git -C "$REPO_ROOT" diff --quiet -- "$f"; then
+            step_fail "Hook target has unstaged changes: $f"
+            echo ""
+            echo "Fully stage this file before retrying."
+            echo "The hook will not lint, guard, or rewrite a partially staged file."
+            return 1
+        fi
+    done
+    return 0
+}
+
+run_guard() {
+    local label="$1"
+    shift
+
+    step_info "$label"
+    if (cd "$REPO_ROOT" && "$@" 2>&1); then
+        step_pass "$label passed"
+    else
+        step_fail "$label failed"
+        exit_code=1
+    fi
+}
+
 dev_reliability_changed=false
 llm_files_staged=false
 workflow_files_staged=false
 classify_hook_files dev_reliability_changed llm_files_staged workflow_files_staged "${staged_files[@]}"
+: "$dev_reliability_changed" "$llm_files_staged"
 
-# -------------------------------------------------------------------------
-# Step 0: Dev startup reliability dependency preflight
-# -------------------------------------------------------------------------
-if $dev_reliability_changed; then
-    step_info "Step 0: Preflighting dev startup reliability dependencies..."
-    if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make check-dev-reliability-deps 2>&1); then
-            step_pass "Dev startup reliability dependencies ready"
-        else
-            step_fail "Dev startup reliability dependency preflight failed"
-            echo ""
-            echo "Run 'make check-dev-reliability-deps' to see install guidance, then retry commit."
-            exit 1
-        fi
-    else
-        step_fail "make not found, cannot preflight dev startup reliability dependencies"
-        exit 1
-    fi
-fi
-
-# -------------------------------------------------------------------------
-# Step 0b: LLM lint dependency preflight
-# -------------------------------------------------------------------------
-if $llm_files_staged; then
-    step_info "Step 0b: Preflighting LLM lint dependencies..."
-    if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make check-llm-lint-deps 2>&1); then
-            step_pass "LLM lint dependencies ready"
-        else
-            step_fail "LLM lint dependency preflight failed"
-            echo ""
-            echo "Run 'make check-llm-lint-deps' for diagnostics, then retry commit."
-            exit 1
-        fi
-    else
-        step_fail "make not found, cannot preflight LLM lint dependencies"
-        exit 1
-    fi
-fi
-
-# -------------------------------------------------------------------------
-# Step 0c: Workflow lint dependency preflight
-# -------------------------------------------------------------------------
-if $workflow_files_staged; then
-    step_info "Step 0c: Preflighting workflow lint dependencies..."
-    if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make check-workflow-lint-deps 2>&1); then
-            step_pass "Workflow lint dependencies ready"
-        else
-            step_fail "Workflow lint dependency preflight failed"
-            echo ""
-            echo "Run 'make check-workflow-lint-deps' for diagnostics, then retry commit."
-            exit 1
-        fi
-    else
-        step_fail "make not found, cannot preflight workflow lint dependencies"
-        exit 1
-    fi
-fi
-
-# -------------------------------------------------------------------------
-# Step 1: Go formatting (gofmt)
-# -------------------------------------------------------------------------
 go_files=()
+go_vet_files=()
+go_vet_broad=false
+deleted_go=false
+prettier_files=()
+shell_files=()
+frontend_files=()
+llm_files=()
+skill_files=()
+
+for f in "${staged_files[@]}"; do
+    if hook_is_any_go_path "$f"; then
+        go_vet_files+=("$f")
+        if [[ ! -f "$REPO_ROOT/$f" ]]; then
+            deleted_go=true
+        fi
+    fi
+    if hook_is_go_vet_broad_trigger "$f"; then
+        go_vet_broad=true
+    fi
+    if [[ "$f" == .llm/* ]]; then
+        llm_files+=("$f")
+    fi
+    case "$f" in
+        .llm/skills/*|.llm/skills-index.md|.llm/context.md)
+            skill_files+=("$f")
+            ;;
+    esac
+done
+
 for f in "${staged_existing_files[@]}"; do
-    if [[ "$f" == *.go ]]; then
+    if hook_is_any_go_path "$f"; then
         go_files+=("$f")
+        append_formatter_target "$f"
+    fi
+    if hook_is_prettier_path "$f"; then
+        prettier_files+=("$f")
+        append_formatter_target "$f"
+    fi
+    if hook_is_shell_path "$f"; then
+        shell_files+=("$f")
+        append_hook_worktree_target "$f"
+    fi
+    if hook_is_frontend_source_path "$f"; then
+        frontend_files+=("${f#web/}")
+        append_hook_worktree_target "$f"
+    fi
+    if [[ "$f" == .llm/* ]]; then
+        append_hook_worktree_target "$f"
+    fi
+    if [[ "$f" == "go.mod" ]]; then
+        append_hook_worktree_target "$f"
+    fi
+    if hook_is_workflow_path "$f" || \
+        hook_should_run_private_dir_permissions "$f" || \
+        hook_should_run_webhook_auth_order "$f" || \
+        hook_should_run_byte_size_units "$f" || \
+        hook_should_run_docker_compose "$f" || \
+        hook_should_run_api_logger_usage "$f" || \
+        hook_should_run_api_response_write_errors "$f" || \
+        hook_should_run_go_format_scope "$f" || \
+        hook_should_run_error_format_pointer "$f" || \
+        hook_should_run_sqlite_driver_registration "$f" || \
+        hook_should_run_actionlint_install_contracts "$f"; then
+        append_hook_worktree_target "$f"
     fi
 done
 
-if [[ ${#go_files[@]} -gt 0 ]]; then
-    step_info "Step 1: Formatting Go files (gofmt/goimports)..."
+if ! assert_no_partial_hook_targets; then
+    exit 1
+fi
 
-    if ! command -v gofmt &>/dev/null; then
+# -------------------------------------------------------------------------
+# Step 1: Go formatting
+# -------------------------------------------------------------------------
+if [[ ${#go_files[@]} -gt 0 ]]; then
+    step_info "Step 1: Formatting staged Go files with gofmt/goimports..."
+    if ! command -v gofmt >/dev/null 2>&1; then
         step_fail "gofmt not found"
-        echo "Install Go toolchain so gofmt is available, then retry commit."
         exit 1
     fi
-
-    if ! command -v goimports &>/dev/null; then
+    if ! command -v goimports >/dev/null 2>&1; then
         step_fail "goimports not found"
         echo "Install with: go install golang.org/x/tools/cmd/goimports@v0.44.0"
         exit 1
     fi
-
-    if ! unformatted=$(gofmt -l "${go_files[@]}" 2>&1); then
-        step_fail "gofmt failed"
-        echo "$unformatted"
+    if (cd "$REPO_ROOT" && gofmt -w "${go_files[@]}" && goimports -w "${go_files[@]}" && git add -- "${go_files[@]}"); then
+        step_pass "Staged Go files formatted"
+    else
+        step_fail "Go formatting failed"
         exit 1
-    fi
-    if [[ -n "$unformatted" ]]; then
-        gofmt -w "${go_files[@]}"
-        while IFS= read -r f; do
-            git add -- "$f"
-        done <<< "$unformatted"
-        step_pass "Go files formatted with gofmt and re-staged"
-    else
-        step_pass "Go files already gofmt-formatted"
-    fi
-
-    if ! noncanonical_imports=$(goimports -l "${go_files[@]}" 2>&1); then
-        step_fail "goimports failed"
-        echo "$noncanonical_imports"
-        exit 1
-    fi
-    if [[ -n "$noncanonical_imports" ]]; then
-        goimports -w "${go_files[@]}"
-        while IFS= read -r f; do
-            git add -- "$f"
-        done <<< "$noncanonical_imports"
-        step_pass "Go imports organized with goimports and re-staged"
-    else
-        step_pass "Go imports already canonical"
-    fi
-
-    step_info "Step 1b: Validating repository Go format/import scope..."
-    if (cd "$REPO_ROOT" && bash scripts/check-go-format.sh && bash scripts/check-go-imports.sh 2>&1); then
-        step_pass "Repository Go format/import scope checks passed"
-    else
-        step_fail "Repository Go format/import scope checks failed"
-        exit_code=1
     fi
 else
-    step_info "Step 1: No Go files staged, skipping"
+    step_info "Step 1: No staged Go files to format"
 fi
 
 # -------------------------------------------------------------------------
 # Step 2: Go vet
 # -------------------------------------------------------------------------
-if [[ ${#go_files[@]} -gt 0 ]]; then
-    step_info "Step 2: Running go vet..."
-    if go vet ./... 2>&1; then
+if [[ ${#go_vet_files[@]} -gt 0 || "$go_vet_broad" == true ]]; then
+    step_info "Step 2: Running scoped go vet..."
+    vet_packages=()
+    package_dirs=()
+    if [[ "$go_vet_broad" == true || "$deleted_go" == true ]]; then
+        step_info "Go vet scope widened by module/config change or deleted Go file"
+    else
+        for f in "${go_files[@]+"${go_files[@]}"}"; do
+            dir="$(dirname "$f")"
+            if [[ "$dir" == "." ]]; then
+                hook_append_unique package_dirs "."
+            else
+                hook_append_unique package_dirs "./$dir"
+            fi
+        done
+        if [[ ${#package_dirs[@]} -gt 0 ]]; then
+            if ! package_output="$(cd "$REPO_ROOT" && go list -tags fts5 "${package_dirs[@]}" 2>&1)"; then
+                step_warn "go list failed for staged package dirs; widening go vet scope"
+                echo "$package_output"
+                go_vet_broad=true
+            else
+                while IFS= read -r pkg; do
+                    [[ -n "$pkg" ]] && hook_append_unique vet_packages "$pkg"
+                done <<< "$package_output"
+            fi
+        fi
+    fi
+
+    if [[ "$go_vet_broad" == true || "$deleted_go" == true ]]; then
+        if ! package_output="$(cd "$REPO_ROOT" && go list -tags fts5 ./... 2>&1)"; then
+            step_fail "go list failed while resolving broad go vet scope"
+            echo "$package_output"
+            exit_code=1
+        else
+            while IFS= read -r pkg; do
+                case "$pkg" in
+                    *node_modules*) ;;
+                    "") ;;
+                    *) hook_append_unique vet_packages "$pkg" ;;
+                esac
+            done <<< "$package_output"
+        fi
+    fi
+
+    if [[ ${#vet_packages[@]} -eq 0 ]]; then
+        step_warn "No Go packages resolved for go vet"
+    elif (cd "$REPO_ROOT" && go vet -tags fts5 "${vet_packages[@]}" 2>&1); then
         step_pass "go vet passed"
     else
         step_fail "go vet found issues"
         exit_code=1
     fi
 else
-    step_info "Step 2: No Go files staged, skipping go vet"
+    step_info "Step 2: No Go vet triggers"
 fi
 
 # -------------------------------------------------------------------------
-# Step 3: Runtime directory permission guard
+# Step 3: Changed-path guardrails
 # -------------------------------------------------------------------------
-step_info "Step 3: Checking runtime directory permission defaults..."
-if (cd "$REPO_ROOT" && bash scripts/private-dir-permissions.test.sh 2>&1); then
-    step_pass "Runtime directory permission guard passed"
+if hook_should_run_private_dir_permissions "${staged_files[@]}"; then
+    run_guard "Step 3a: Runtime directory permission guard" bash scripts/private-dir-permissions.test.sh
 else
-    step_fail "Runtime directory permission guard failed"
-    exit_code=1
+    step_info "Step 3a: Runtime directory permission guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3b: Webhook auth flow ordering guard
-# -------------------------------------------------------------------------
-step_info "Step 3b: Checking webhook auth flow ordering..."
-if (cd "$REPO_ROOT" && bash scripts/webhook-auth-order.test.sh 2>&1); then
-    step_pass "Webhook auth flow ordering guard passed"
+if hook_should_run_webhook_auth_order "${staged_files[@]}"; then
+    run_guard "Step 3b: Webhook auth flow ordering guard" bash scripts/webhook-auth-order.test.sh
 else
-    step_fail "Webhook auth flow ordering guard failed"
-    exit_code=1
+    step_info "Step 3b: Webhook auth flow ordering guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3c: Byte-size unit labeling guard
-# -------------------------------------------------------------------------
-step_info "Step 3c: Checking byte-size unit labeling..."
-if (cd "$REPO_ROOT" && bash scripts/byte-size-units.test.sh 2>&1); then
-    step_pass "Byte-size unit labeling guard passed"
+if hook_should_run_byte_size_units "${staged_files[@]}"; then
+    run_guard "Step 3c: Byte-size unit labeling guard" bash scripts/byte-size-units.test.sh
 else
-    step_fail "Byte-size unit labeling guard failed"
-    exit_code=1
+    step_info "Step 3c: Byte-size unit labeling guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3d: Docker compose image pinning guard
-# -------------------------------------------------------------------------
-step_info "Step 3d: Checking Docker compose image pinning..."
-if (cd "$REPO_ROOT" && bash scripts/docker-compose.test.sh 2>&1); then
-    step_pass "Docker compose image pinning guard passed"
+if hook_should_run_docker_compose "${staged_files[@]}"; then
+    run_guard "Step 3d: Docker compose image pinning guard" bash scripts/docker-compose.test.sh
 else
-    step_fail "Docker compose image pinning guard failed"
-    exit_code=1
+    step_info "Step 3d: Docker compose image pinning guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3e: API logger usage guard
-# -------------------------------------------------------------------------
-step_info "Step 3e: Checking API logger usage..."
-if (cd "$REPO_ROOT" && bash scripts/api-logger-usage.test.sh 2>&1); then
-    step_pass "API logger usage guard passed"
+if hook_should_run_api_logger_usage "${staged_files[@]}"; then
+    run_guard "Step 3e: API logger usage guard" bash scripts/api-logger-usage.test.sh
 else
-    step_fail "API logger usage guard failed"
-    exit_code=1
+    step_info "Step 3e: API logger usage guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3f: API response write-error guard
-# -------------------------------------------------------------------------
-step_info "Step 3f: Checking API response write-error handling..."
-if (cd "$REPO_ROOT" && bash scripts/api-response-write-errors.test.sh 2>&1); then
-    step_pass "API response write-error guard passed"
+if hook_should_run_api_response_write_errors "${staged_files[@]}"; then
+    run_guard "Step 3f: API response write-error guard" bash scripts/api-response-write-errors.test.sh
 else
-    step_fail "API response write-error guard failed"
-    exit_code=1
+    step_info "Step 3f: API response write-error guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3g: Go format scope guard
-# -------------------------------------------------------------------------
-step_info "Step 3g: Checking Go format scope guard..."
-if (cd "$REPO_ROOT" && bash scripts/go-format-scope.test.sh 2>&1); then
-    step_pass "Go format scope guard passed"
+if hook_should_run_go_format_scope "${staged_files[@]}"; then
+    run_guard "Step 3g: Go format scope guard" bash scripts/go-format-scope.test.sh
 else
-    step_fail "Go format scope guard failed"
-    exit_code=1
+    step_info "Step 3g: Go format scope guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3h: Pointer-format contract guard
-# -------------------------------------------------------------------------
-step_info "Step 3h: Checking runtime pointer-format contract..."
-if (cd "$REPO_ROOT" && bash scripts/error-format-pointer-contract.test.sh 2>&1); then
-    step_pass "Runtime pointer-format contract guard passed"
+if hook_should_run_error_format_pointer "${staged_files[@]}"; then
+    run_guard "Step 3h: Runtime pointer-format contract guard" bash scripts/error-format-pointer-contract.test.sh
 else
-    step_fail "Runtime pointer-format contract guard failed"
-    exit_code=1
+    step_info "Step 3h: Runtime pointer-format contract guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3i: SQLite driver registration contract guard
-# -------------------------------------------------------------------------
-step_info "Step 3i: Checking sqlite driver registration contract..."
-if (cd "$REPO_ROOT" && bash scripts/sqlite-driver-registration-contract.test.sh 2>&1); then
-    step_pass "SQLite driver registration contract guard passed"
+if hook_should_run_sqlite_driver_registration "${staged_files[@]}"; then
+    run_guard "Step 3i: SQLite driver registration contract guard" bash scripts/sqlite-driver-registration-contract.test.sh
 else
-    step_fail "SQLite driver registration contract guard failed"
-    exit_code=1
+    step_info "Step 3i: SQLite driver registration contract guard not triggered"
 fi
 
-# -------------------------------------------------------------------------
-# Step 3j: Actionlint install contract guard
-# -------------------------------------------------------------------------
-step_info "Step 3j: Checking actionlint install contract..."
-if (cd "$REPO_ROOT" && bash scripts/actionlint-install-contracts.test.sh 2>&1); then
-    step_pass "Actionlint install contract guard passed"
+if hook_should_run_actionlint_install_contracts "${staged_files[@]}"; then
+    run_guard "Step 3j: Actionlint install contract guard" bash scripts/actionlint-install-contracts.test.sh
 else
-    step_fail "Actionlint install contract guard failed"
-    exit_code=1
+    step_info "Step 3j: Actionlint install contract guard not triggered"
 fi
 
 # -------------------------------------------------------------------------
@@ -315,118 +320,73 @@ for f in "${staged_files[@]}"; do
 done
 
 if $go_mod_staged; then
-    step_info "Step 4: Validating go.mod go/toolchain directives..."
-    if (cd "$REPO_ROOT" && bash scripts/go-mod-version.test.sh 2>&1); then
-        step_pass "go.mod directive validation passed"
-    else
-        step_fail "go.mod directive validation failed"
-        exit_code=1
-    fi
+    run_guard "Step 4: go.mod directive validation" bash scripts/go-mod-version.test.sh
 else
-    step_info "Step 4: go.mod not staged, skipping"
+    step_info "Step 4: go.mod not staged"
 fi
 
 # -------------------------------------------------------------------------
-# Step 4c: Workflow linting gate (only when workflow files are staged)
+# Step 4c: Workflow linting gate
 # -------------------------------------------------------------------------
 if $workflow_files_staged; then
-    step_info "Step 4c: Linting workflow YAML and GitHub Actions files..."
-    if (cd "$REPO_ROOT" && make lint-workflows 2>&1); then
-        step_pass "Workflow lint checks passed"
-    else
-        step_fail "Workflow lint checks failed"
-        exit_code=1
-    fi
-
-    step_info "Step 4c1: Verifying workflow contract invariants..."
-    if (cd "$REPO_ROOT" && bash scripts/workflow-contracts.test.sh 2>&1); then
-        step_pass "Workflow contract checks passed"
-    else
-        step_fail "Workflow contract checks failed"
-        exit_code=1
-    fi
+    run_guard "Step 4c: Workflow YAML and GitHub Actions lint" make lint-workflows
+    run_guard "Step 4c1: Workflow contract invariants" bash scripts/workflow-contracts.test.sh
 else
-    step_info "Step 4c: No workflow files staged"
+    step_info "Step 4c: Workflow lint not triggered"
 fi
 
 # -------------------------------------------------------------------------
-# Step 5: Prettier formatting (Markdown, JSON, YAML)
+# Step 5: Prettier formatting
 # -------------------------------------------------------------------------
-prettier_files=()
-for f in "${staged_existing_files[@]}"; do
-    case "$f" in
-        .llm/skills-index.md) ;;
-        *.md|*.json|*.yaml|*.yml) prettier_files+=("$f") ;;
-    esac
-done
-
 if [[ ${#prettier_files[@]} -gt 0 ]]; then
-    step_info "Step 5: Formatting with Prettier..."
-    if command -v npx &>/dev/null; then
-        for f in "${prettier_files[@]}"; do
-            if [[ -f "$f" ]]; then
-                npx --no-install prettier --write -- "$f" 2>/dev/null || true
-                git add -- "$f"
-            fi
-        done
+    step_info "Step 5: Formatting staged Markdown/JSON/YAML with Prettier..."
+    if ! command -v npx >/dev/null 2>&1; then
+        step_fail "npx not found, cannot run Prettier"
+        exit 1
+    fi
+    if (cd "$REPO_ROOT" && npx --no-install prettier --write -- "${prettier_files[@]}" && git add -- "${prettier_files[@]}"); then
         step_pass "Prettier formatting applied"
     else
-        step_warn "npx not found, skipping Prettier"
+        step_fail "Prettier formatting failed"
+        exit 1
     fi
 else
     step_info "Step 5: No Prettier-eligible files staged"
 fi
 
 # -------------------------------------------------------------------------
-# Step 6: Shell script linting (shellcheck)
+# Step 6: Shell script linting
 # -------------------------------------------------------------------------
-shell_files=()
-for f in "${staged_existing_files[@]}"; do
-    if [[ "$f" == *.sh || "$f" == ".githooks/pre-commit" || "$f" == ".githooks/pre-push" ]]; then
-        shell_files+=("$f")
-    fi
-done
-
 if [[ ${#shell_files[@]} -gt 0 ]]; then
-    step_info "Step 6: Linting shell scripts..."
-    if command -v shellcheck &>/dev/null; then
-        if ! (cd "$REPO_ROOT" && bash scripts/lint-shell-files.sh "${shell_files[@]}" 2>&1); then
-            step_fail "shellcheck found issues"
-            exit_code=1
-        else
-            step_pass "shellcheck passed"
-        fi
+    step_info "Step 6: Linting staged shell scripts/hooks..."
+    if ! command -v shellcheck >/dev/null 2>&1; then
+        step_fail "shellcheck not found"
+        exit 1
+    fi
+    if (cd "$REPO_ROOT" && bash scripts/lint-shell-files.sh "${shell_files[@]}" 2>&1); then
+        step_pass "shellcheck passed"
     else
-        step_warn "shellcheck not found, skipping staged shell lint (required for dev-reliability checks)"
+        step_fail "shellcheck found issues"
+        exit_code=1
     fi
 else
     step_info "Step 6: No shell scripts or hooks staged"
 fi
 
 # -------------------------------------------------------------------------
-# Step 7: Frontend linting (staged TS/TSX files)
+# Step 7: Frontend linting
 # -------------------------------------------------------------------------
-frontend_files=()
-for f in "${staged_existing_files[@]}"; do
-    if [[ "$f" =~ ^web/src/.*\.(ts|tsx)$ ]]; then
-        frontend_files+=("${f#web/}")
-    fi
-done
-
 if [[ ${#frontend_files[@]} -gt 0 ]]; then
     step_info "Step 7: Linting staged frontend files..."
-    if command -v npx &>/dev/null; then
-        if [[ ! -x "$REPO_ROOT/web/node_modules/.bin/eslint" ]]; then
-            step_fail "Frontend dependencies are missing. Run: npm --prefix web ci"
-            exit_code=1
-        elif (cd "$REPO_ROOT/web" && npx --no-install eslint "${frontend_files[@]}" 2>&1); then
-            step_pass "Frontend lint passed for staged files"
-        else
-            step_fail "Frontend lint found issues"
-            exit_code=1
-        fi
+    if ! command -v npm >/dev/null 2>&1; then
+        step_fail "npm not found, cannot lint staged frontend files"
+        exit 1
+    fi
+    if (cd "$REPO_ROOT" && npm exec --workspace web -- eslint "${frontend_files[@]}" 2>&1); then
+        step_pass "Frontend lint passed for staged files"
     else
-        step_fail "npx not found, cannot lint staged frontend files"
+        step_fail "Frontend lint found issues"
+        echo "Run: npm ci"
         exit_code=1
     fi
 else
@@ -436,82 +396,19 @@ fi
 # -------------------------------------------------------------------------
 # Step 8: LLM instructions validation
 # -------------------------------------------------------------------------
-llm_files=()
-for f in "${staged_files[@]}"; do
-    if [[ "$f" == .llm/* ]]; then
-        llm_files+=("$f")
-    fi
-done
-
 if [[ ${#llm_files[@]} -gt 0 ]]; then
-    step_info "Step 8: Validating LLM instructions..."
-    if ! (cd "$REPO_ROOT" && make lint-llm-instructions 2>&1); then
-        step_warn "LLM lint failed, attempting auto-fix..."
-        if (cd "$REPO_ROOT" && make lint-llm-instructions-fix 2>&1); then
-            if [[ -s "$REPO_ROOT/.llm/skills-index.md" ]] && (cd "$REPO_ROOT" && make lint-llm-instructions 2>&1); then
-                git add -- ".llm/skills-index.md"
-                step_pass "LLM instructions auto-fixed and re-staged"
-            else
-                step_fail "LLM auto-fix produced invalid output; manual repair required"
-                exit_code=1
-            fi
-        else
-            step_fail "LLM instructions validation failed (auto-fix also failed)"
-            exit_code=1
-        fi
-    else
-        step_pass "LLM instructions valid"
-    fi
+    run_guard "Step 8: LLM instruction lint" make lint-llm-instructions
 else
-    step_info "Step 8: No .llm/ files staged"
+    step_info "Step 8: No .llm files staged"
 fi
 
 # -------------------------------------------------------------------------
 # Step 9: LLM instruction file size enforcement
 # -------------------------------------------------------------------------
-skill_files=()
-for f in "${staged_files[@]}"; do
-    if [[ "$f" == .llm/skills/* || "$f" == .llm/skills-index.md || "$f" == .llm/context.md ]]; then
-        skill_files+=("$f")
-    fi
-done
-
 if [[ ${#skill_files[@]} -gt 0 ]]; then
-    step_info "Step 9: Checking skill file sizes..."
-    if (cd "$REPO_ROOT" && make lint-skill-sizes 2>&1); then
-        step_pass "All skill files within size limits"
-    else
-        step_fail "Skill file(s) exceed size limits"
-        exit_code=1
-    fi
+    run_guard "Step 9: Skill/context file size check" make lint-skill-sizes
 else
     step_info "Step 9: No skill/context files staged"
-fi
-
-# -------------------------------------------------------------------------
-# Step 10: Dev startup reliability checks
-# -------------------------------------------------------------------------
-# Run this expensive gate only when relevant reliability-sensitive files
-# are staged (`scripts/*.sh`, `.devcontainer/*`, `web/vite.config.ts`, `.githooks/pre-commit`,
-# `.githooks/pre-push`, `Makefile`, `package.json`,
-# `.github/workflows/ci.yml`); pre-push runs it
-# unconditionally as the final safety gate.
-
-if $dev_reliability_changed; then
-    step_info "Step 10: Running dev startup reliability checks..."
-    if command -v make &>/dev/null; then
-        if (cd "$REPO_ROOT" && make dev-reliability-after-preflight 2>&1); then
-            step_pass "Dev startup reliability checks passed"
-        else
-            step_fail "Dev startup reliability checks failed"
-            exit_code=1
-        fi
-    else
-        step_fail "make not found, cannot run dev startup reliability checks"
-        exit_code=1
-    fi
-else
-    step_info "Step 10: No dev startup reliability files staged"
 fi
 
 # -------------------------------------------------------------------------
@@ -526,4 +423,4 @@ else
 fi
 echo "============================================================"
 
-exit $exit_code
+exit "$exit_code"

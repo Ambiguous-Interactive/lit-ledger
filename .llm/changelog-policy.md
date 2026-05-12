@@ -28,6 +28,7 @@ After every work item:
 2. If behavior changed, add or update an `[Unreleased]` entry in `CHANGELOG.md`.
 3. Run `npm run preflight:all-early` before first `git add`.
    - Required first staging action for agents: `npm run stage:safe -- <paths>`.
+   - Default hooks are fast and changed-path scoped; full guardrails stay in explicit Make/npm/CI gates.
 4. Run `npm run preflight:changelog` early (working-tree mode) to catch changelog mismatches before staged checks.
 5. Run `make changelog-check`.
 6. Do not merge or push if the gate fails.

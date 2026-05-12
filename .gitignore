@@ -34,6 +34,11 @@ go.work.sum
 # Node.js
 node_modules/
 
+# TypeScript workspace build artifacts
+packages/*/dist/
+packages/*/*.tsbuildinfo
+*.tsbuildinfo
+
 # Build output
 bin/
 /server

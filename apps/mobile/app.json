@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "lit-ledger",
+    "slug": "lit-ledger",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "litledger",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.wallstopstudios.litledger"
+    },
+    "android": {
+      "package": "com.wallstopstudios.litledger"
+    },
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

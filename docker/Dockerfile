@@ -1,11 +1,17 @@
 # Stage 1: Build frontend assets
 FROM node:22-alpine AS frontend-builder
 
-WORKDIR /app/web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci
-COPY web/ ./
-RUN npm run build
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY web/package.json ./web/package.json
+COPY packages/domain/package.json ./packages/domain/package.json
+COPY packages/api-client/package.json ./packages/api-client/package.json
+COPY apps/mobile/package.json ./apps/mobile/package.json
+RUN npm ci --include-workspace-root --workspace web --workspace @lit-ledger/domain --workspace @lit-ledger/api-client
+COPY packages/ ./packages/
+RUN npm run build:packages
+COPY web/ ./web/
+RUN npm run build --workspace web
 
 # Stage 2: Build Go backend with embedded frontend
 # Pinned to 1.26.2 (matches `toolchain go1.26.2` in go.mod) so the runtime

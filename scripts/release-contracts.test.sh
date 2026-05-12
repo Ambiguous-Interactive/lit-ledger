@@ -6,10 +6,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 readonly RELEASE_WORKFLOW=".github/workflows/release.yml"
+readonly GORELEASER_CONFIG=".goreleaser.yml"
+readonly DOCKERFILE="docker/Dockerfile"
 
 contract_init "release contracts"
 
 contract_assert_file_exists "$RELEASE_WORKFLOW" "release workflow file must exist"
+contract_assert_file_exists "$GORELEASER_CONFIG" "goreleaser config must exist"
+contract_assert_file_exists "$DOCKERFILE" "docker image build file must exist"
 
 assert_fixed_string_in_file 'goreleaser/goreleaser-action' \
     "release workflow must use goreleaser action" "$RELEASE_WORKFLOW"
@@ -21,5 +25,31 @@ assert_pattern_in_file '^[[:space:]]*attestations:[[:space:]]*write' \
     "release workflow must grant attestations: write" "$RELEASE_WORKFLOW"
 assert_fixed_string_in_file 'linux/amd64,linux/arm64' \
     "release workflow must push multi-arch docker images" "$RELEASE_WORKFLOW"
+assert_fixed_string_in_file 'cache-dependency-path: package-lock.json' \
+    "release workflow npm cache must key from root workspace lockfile" "$RELEASE_WORKFLOW"
+assert_absent_fixed_string_in_file 'cache-dependency-path: web/package-lock.json' \
+    "release workflow must not cache against web-local lockfile for release builds" "$RELEASE_WORKFLOW"
+
+assert_fixed_string_in_file 'RUN npm ci' \
+    "Docker frontend build must install from the root workspace" "$DOCKERFILE"
+assert_fixed_string_in_file 'RUN npm run build:packages' \
+    "Docker frontend build must build shared packages before web" "$DOCKERFILE"
+assert_fixed_string_in_file 'RUN npm run build --workspace web' \
+    "Docker frontend build must build the web workspace from root" "$DOCKERFILE"
+assert_absent_fixed_string_in_file 'WORKDIR /app/web' \
+    "Docker frontend build must not switch into web for npm install/build" "$DOCKERFILE"
+assert_absent_fixed_string_in_file 'COPY web/package.json web/package-lock.json ./' \
+    "Docker frontend build must not copy only web-local npm manifests" "$DOCKERFILE"
+
+assert_fixed_string_in_file '    - npm ci' \
+    "GoReleaser must install from the root workspace" "$GORELEASER_CONFIG"
+assert_fixed_string_in_file '    - npm run build:packages' \
+    "GoReleaser must build shared packages before web" "$GORELEASER_CONFIG"
+assert_fixed_string_in_file '    - npm run build --workspace web' \
+    "GoReleaser must build the web workspace from root" "$GORELEASER_CONFIG"
+assert_absent_fixed_string_in_file 'npm --prefix web ci' \
+    "GoReleaser must not use web-local npm ci" "$GORELEASER_CONFIG"
+assert_absent_fixed_string_in_file 'npm --prefix web run build' \
+    "GoReleaser must not use web-local npm build" "$GORELEASER_CONFIG"
 
 contract_finish

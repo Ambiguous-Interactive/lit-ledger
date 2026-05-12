@@ -42,11 +42,11 @@ assert_absent_pattern_in_file '\bmapfile\b' "preflight shell lint must avoid map
 assert_absent_pattern_in_file '\$\{1:-' "preflight shell lint must not parse positional arguments" "$PREFLIGHT_SHELL_LINT"
 assert_absent_pattern_in_file 'getopts|getopt' "preflight shell lint must not accept options" "$PREFLIGHT_SHELL_LINT"
 assert_pattern_in_file 'bash scripts/lint-shell-files\.sh' "pre-commit must use shared shell lint helper" "$PRE_COMMIT"
-assert_pattern_in_file '\.githooks/pre-commit" \|\| "[$]f" == "\.githooks/pre-push' "pre-commit staged shell lint selection must include hook files" "$PRE_COMMIT"
+assert_pattern_in_file 'hook_is_shell_path "[$]f"' "pre-commit staged shell lint selection must include hook files through shared classifier" "$PRE_COMMIT"
 assert_pattern_in_file 'bash scripts/lint-shell-files\.sh scripts \.devcontainer \.githooks/pre-commit \.githooks/pre-push' "lint-dev-scripts target must use shared shell lint helper" "$MAKEFILE"
 assert_pattern_in_file '^dev-reliability:.*lint-dev-scripts' "dev-reliability target must include lint-dev-scripts" "$MAKEFILE"
 assert_pattern_in_file '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script" "$PACKAGE_JSON"
-assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "preflight:all-early must include preflight:shell-lint" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-workflow' "preflight:all-early must include agent workflow preflights that run shell lint" "$PACKAGE_JSON"
 
 # PIPESTATUS snapshot invariant: scan every tracked shell file under
 # scripts/, .githooks/, and .devcontainer/ for the broken consecutive-

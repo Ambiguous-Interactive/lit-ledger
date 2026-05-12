@@ -1,0 +1,24 @@
+{
+  "name": "@lit-ledger/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@lit-ledger/api-client": "*",
+    "@lit-ledger/domain": "*",
+    "expo": "~52.0.49",
+    "expo-router": "~4.0.22",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-native": "0.76.9",
+    "react-native-safe-area-context": "4.12.0",
+    "react-native-screens": "~4.4.0"
+  },
+  "devDependencies": {
+    "@types/react": "~18.3.12",
+    "typescript": "~6.0.3"
+  }
+}

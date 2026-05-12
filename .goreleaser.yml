@@ -4,8 +4,9 @@ project_name: lit-ledger
 
 before:
   hooks:
-    - npm --prefix web ci
-    - npm --prefix web run build
+    - npm ci
+    - npm run build:packages
+    - npm run build --workspace web
 
 builds:
   - id: lit-ledger

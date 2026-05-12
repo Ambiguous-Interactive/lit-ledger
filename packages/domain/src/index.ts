@@ -1,0 +1,183 @@
+/**
+ * Library-relative roles. Keep in lockstep with
+ * docs/permissions/permission-matrix.yaml `roles:` (Phase 2 design).
+ * `instance_admin` holds every library-scoped permission implicitly
+ * across every library.
+ */
+export const LIBRARY_ROLES = [
+  "instance_admin",
+  "library_admin",
+  "contributor",
+  "reader",
+  "revoked",
+] as const;
+export type LibraryRole = (typeof LIBRARY_ROLES)[number];
+
+/**
+ * Permission vocabulary used by Phase 6 authz middleware + service
+ * filters. Keep in lockstep with
+ * docs/permissions/permission-matrix.yaml `permissions:`.
+ */
+export const LIBRARY_PERMISSIONS = [
+  // Reading / browsing.
+  "library.view_metadata",
+  "library.search",
+  "library.view_covers",
+  "library.download_clean",
+  // Contribution / mutation.
+  "library.upload",
+  "library.edit_metadata",
+  "library.create_collection",
+  // Membership management.
+  "library.invite_member",
+  "library.manage_members",
+  // Operator / admin surfaces.
+  "library.manage_source_configs",
+  "library.manage_backups",
+  "library.view_observability",
+  "library.manage_loans",
+  "library.manage_contacts",
+  // Per-user (always scoped to the calling user).
+  "user.manage_own_ratings",
+  "user.manage_own_reviews",
+  "user.manage_own_reading_status",
+  "user.manage_own_recommendations",
+  "user.manage_own_notifications",
+  // Instance-wide.
+  "instance.manage_settings",
+  "instance.manage_dependencies",
+  "instance.manage_observability",
+  "instance.browse_filesystem",
+  "instance.run_unsafe_admin",
+] as const;
+export type LibraryPermission = (typeof LIBRARY_PERMISSIONS)[number];
+
+/**
+ * Contact lifecycle states. Contacts are independent of users; the
+ * states model the address-book → invited → user-linked progression.
+ * Keep in lockstep with docs/permissions/permission-matrix.yaml
+ * `contact_states:`.
+ */
+export const CONTACT_STATES = [
+  "unlinked",
+  "invited",
+  "claimed",
+  "merged",
+  "revoked",
+] as const;
+export type ContactState = (typeof CONTACT_STATES)[number];
+
+/**
+ * Static classification value for every API route. Sourced from
+ * docs/permissions/route-classification.yaml. Phase 6 middleware
+ * keys off this taxonomy:
+ *
+ *   public          — pre-auth (health probes, OIDC start/callback).
+ *   authenticated   — any signed-in user.
+ *   library-scoped  — caller's library memberships gate the result.
+ *   admin-scoped    — library_admin or instance_admin (per route).
+ *   unsafe-admin    — gated by api.unsafeAdminMiddleware; off by default.
+ */
+export const ROUTE_CLASSIFICATIONS = [
+  "public",
+  "authenticated",
+  "library-scoped",
+  "admin-scoped",
+  "unsafe-admin",
+] as const;
+export type RouteClassification = (typeof ROUTE_CLASSIFICATIONS)[number];
+
+export const MEDIA_TYPES = ["unknown", "digital", "physical", "both"] as const;
+export type MediaType = (typeof MEDIA_TYPES)[number];
+
+export const UPLOAD_STATES = [
+  "uploading",
+  "uploaded",
+  "scanning",
+  "clean",
+  "infected",
+  "failed",
+  "quarantined",
+  "rejected",
+] as const;
+export type UploadState = (typeof UPLOAD_STATES)[number];
+
+export const READING_STATUSES = [
+  "want_to_read",
+  "reading",
+  "read",
+  "abandoned",
+] as const;
+export type ReadingStatusValue = (typeof READING_STATUSES)[number];
+
+export const LIBRARY_SOURCE_TYPES = [
+  "manual",
+  "calibre",
+  "librarything",
+  "openlibrary",
+  "google_books",
+  "loc",
+  "csv",
+  "json",
+] as const;
+export type LibrarySourceType = (typeof LIBRARY_SOURCE_TYPES)[number];
+
+export const IMPORT_EXPORT_STATES = [
+  "pending",
+  "processing",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+export type ImportExportState = (typeof IMPORT_EXPORT_STATES)[number];
+
+export const DEPENDENCY_MODES = ["auto", "external"] as const;
+export type DependencyMode = (typeof DEPENDENCY_MODES)[number];
+
+export const DEPENDENCY_HEALTH_STATES = [
+  "disabled",
+  "idle",
+  "pulling",
+  "starting",
+  "running",
+  "failed",
+  "healthy",
+  "unhealthy",
+  "unknown",
+] as const;
+export type DependencyHealthState = (typeof DEPENDENCY_HEALTH_STATES)[number];
+
+export interface ItemResponse<T> {
+  data: T;
+}
+
+export interface HealthPayload {
+  status: "ok";
+}
+
+export type HealthResponse = ItemResponse<HealthPayload>;
+
+export interface SubsystemStatus {
+  available: boolean;
+  reason?: string;
+}
+
+export interface DepStatusSummary {
+  id: string;
+  healthy: boolean;
+  mode: DependencyMode;
+  reason?: string;
+}
+
+export interface SystemStatusPayload {
+  healthy: boolean;
+  reasons?: string[];
+  loans: SubsystemStatus;
+  contacts: SubsystemStatus;
+  calibre: SubsystemStatus;
+  ebookSync: SubsystemStatus;
+  deps: DepStatusSummary[];
+}
+
+export type SystemStatusResponse = ItemResponse<SystemStatusPayload>;

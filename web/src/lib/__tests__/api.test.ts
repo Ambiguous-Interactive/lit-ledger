@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
 
 import { server } from "@/test/msw-server";
-import { getBooks, resetConfigKey } from "@/lib/api";
+import { getBooks, getVAPIDPublicKey, resetConfigKey } from "@/lib/api";
 
 describe("getBooks", () => {
   it("serializes multi-select source filter as repeated ?source= params", async () => {
@@ -63,6 +63,20 @@ describe("getBooks", () => {
     const params = new URLSearchParams(received[0]);
     expect(params.get("limit")).toBe("5");
     expect(params.getAll("source")).toEqual(["manual", "calibre"]);
+  });
+});
+
+describe("getVAPIDPublicKey", () => {
+  it("reads data.publicKey from the push VAPID endpoint", async () => {
+    server.use(
+      http.get("/api/push/vapid-key", () =>
+        HttpResponse.json({ data: { publicKey: "test-public-key" } }),
+      ),
+    );
+
+    await expect(getVAPIDPublicKey()).resolves.toEqual({
+      publicKey: "test-public-key",
+    });
   });
 });
 

@@ -1,0 +1,1126 @@
+# Static route classification for every API surface currently
+# registered in internal/api/router.go::RegisterRoutes plus the two
+# routes registered directly in cmd/server/main.go::run
+# (/api/health and the SPA static handler).
+#
+# Phase 2 deliverable: Phase 6 wires the actual middleware and
+# repository filters; this file is the contract those phases honor.
+#
+# Drift detection:
+#   - TestRouteClassificationCoversEveryRegisteredRoute and
+#     TestRouteClassificationFixtureIsInternallyConsistent in
+#     internal/api/route_classification_contract_test.go
+#     (AST-only; runs unconditionally) AST-walk RegisterRoutes AND
+#     cmd/server/main.go::run and assert this fixture stays in sync.
+#
+# Classification values:
+#   public          - Pre-auth (health, future OIDC start/callback,
+#                     static assets).
+#   authenticated   - Any signed-in user; no resource scoping.
+#   library-scoped  - Caller's library memberships gate the result;
+#                     repository-level filter REQUIRED.
+#   admin-scoped    - instance_admin OR library_admin (declared per
+#                     route in `admin_scope`).
+#   unsafe-admin    - Currently gated by api.unsafeAdminMiddleware;
+#                     usually disabled in hosted deployments.
+#
+# admin_scope (only meaningful for admin-scoped rows):
+#   instance        - instance_admin only.
+#   library         - library_admin or instance_admin (per the target
+#                     library).
+
+version: 1
+
+classifications:
+  # ---------------------------------------------------------------
+  # Books
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/books
+    classification: library-scoped
+    rationale: >-
+      Per-user library catalog list. Future repo filter must scope rows
+      by caller's library memberships.
+  - method: POST
+    path: /api/books
+    classification: library-scoped
+    rationale: >-
+      Create a book inside a library. Future authz must accept a
+      library_id and require contributor on it.
+  - method: GET
+    path: /api/books/source-counts
+    classification: library-scoped
+    rationale: Aggregate counts over the caller's accessible libraries.
+  - method: GET
+    path: /api/books/media-type-counts
+    classification: library-scoped
+    rationale: Aggregate counts over the caller's accessible libraries.
+  - method: GET
+    path: /api/books/:id
+    classification: library-scoped
+    rationale: Book detail; must verify membership of the owning library.
+  - method: PUT
+    path: /api/books/:id
+    classification: library-scoped
+    rationale: Edit metadata; requires library.edit_metadata.
+  - method: DELETE
+    path: /api/books/:id
+    classification: library-scoped
+    rationale: Delete book; requires library.edit_metadata.
+  - method: GET
+    path: /api/books/:id/relationships
+    classification: library-scoped
+    rationale: Read relationships; library membership required.
+  - method: PUT
+    path: /api/books/:id/relationships
+    classification: library-scoped
+    rationale: Edit relationships; requires library.edit_metadata.
+  - method: GET
+    path: /api/books/:id/cover
+    classification: library-scoped
+    rationale: Cover image; requires library.view_covers.
+  - method: GET
+    path: /api/books/:id/formats
+    classification: library-scoped
+    rationale: List asset formats; requires library.view_metadata.
+  - method: GET
+    path: /api/books/:id/formats/:format/download
+    classification: library-scoped
+    rationale: >-
+      Asset download. MUST check library membership AND clean / scan
+      status before streaming bytes.
+
+  # ---------------------------------------------------------------
+  # Sources registry (v1 listing of known source types)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/sources
+    classification: authenticated
+    rationale: >-
+      Static catalog of source-connector types. Useful to any signed-in
+      user picking a source; no per-library scoping.
+
+  # ---------------------------------------------------------------
+  # Authors
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/authors
+    classification: library-scoped
+    rationale: List authors visible to caller's libraries.
+  - method: POST
+    path: /api/authors
+    classification: library-scoped
+    rationale: Create author within a library; requires contributor.
+  - method: GET
+    path: /api/authors/:id
+    classification: library-scoped
+    rationale: Author detail; library membership gates visibility.
+  - method: PUT
+    path: /api/authors/:id
+    classification: library-scoped
+    rationale: Edit author; requires library.edit_metadata.
+  - method: DELETE
+    path: /api/authors/:id
+    classification: library-scoped
+    rationale: Delete author; requires library.edit_metadata.
+
+  # ---------------------------------------------------------------
+  # Contacts (lending address book; pre-user-link)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/contacts
+    classification: library-scoped
+    rationale: >-
+      Contacts are scoped to a library's lending circle in the future
+      authz model; requires library.manage_contacts.
+  - method: POST
+    path: /api/contacts
+    classification: library-scoped
+    rationale: Create a contact in a library; requires library.manage_contacts.
+  - method: GET
+    path: /api/contacts/:id
+    classification: library-scoped
+    rationale: Contact detail; library membership required.
+  - method: PUT
+    path: /api/contacts/:id
+    classification: library-scoped
+    rationale: Edit contact; requires library.manage_contacts.
+  - method: DELETE
+    path: /api/contacts/:id
+    classification: library-scoped
+    rationale: Delete contact; requires library.manage_contacts.
+  - method: GET
+    path: /api/contacts/:id/loans
+    classification: library-scoped
+    rationale: List loans for a contact; library membership required.
+
+  # ---------------------------------------------------------------
+  # Loans
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/loans
+    classification: library-scoped
+    rationale: Active loans visible to caller's libraries.
+  - method: POST
+    path: /api/loans
+    classification: library-scoped
+    rationale: Create loan; requires library.manage_loans.
+  - method: GET
+    path: /api/loans/:id
+    classification: library-scoped
+    rationale: Loan detail; library membership required.
+  - method: POST
+    path: /api/loans/:id/return
+    classification: library-scoped
+    rationale: Return a loan; requires library.manage_loans.
+
+  # ---------------------------------------------------------------
+  # Categories
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/categories
+    classification: library-scoped
+    rationale: Categories scoped to accessible libraries.
+  - method: POST
+    path: /api/categories
+    classification: library-scoped
+    rationale: Create category; requires library.edit_metadata.
+  - method: GET
+    path: /api/categories/:id
+    classification: library-scoped
+    rationale: Category detail; library membership required.
+  - method: DELETE
+    path: /api/categories/:id
+    classification: library-scoped
+    rationale: Delete category; requires library.edit_metadata.
+
+  # ---------------------------------------------------------------
+  # Tags
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/tags
+    classification: library-scoped
+    rationale: Tags scoped to accessible libraries.
+  - method: POST
+    path: /api/tags
+    classification: library-scoped
+    rationale: Create tag; requires library.edit_metadata.
+  - method: GET
+    path: /api/tags/:id
+    classification: library-scoped
+    rationale: Tag detail; library membership required.
+  - method: PUT
+    path: /api/tags/:id
+    classification: library-scoped
+    rationale: Edit tag; requires library.edit_metadata.
+  - method: DELETE
+    path: /api/tags/:id
+    classification: library-scoped
+    rationale: Delete tag; requires library.edit_metadata.
+
+  # ---------------------------------------------------------------
+  # Instance configuration (operator-grade)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/config
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Instance-wide config values (API keys, dep modes, feature
+      toggles). instance_admin only.
+  - method: GET
+    path: /api/config/:key
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Read instance config value; instance_admin only.
+  - method: PUT
+    path: /api/config/:key
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Write instance config value; instance_admin only.
+  - method: DELETE
+    path: /api/config/:key
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Delete instance config value; instance_admin only.
+  - method: POST
+    path: /api/config/reset
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Bulk reset of instance config; instance_admin only.
+  - method: POST
+    path: /api/config/:key/reset
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Reset a single instance config key; instance_admin only.
+
+  # ---------------------------------------------------------------
+  # Setup wizard (instance bootstrap)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/wizard
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Wizard state. Bootstrap-only flow that writes instance config;
+      treat as instance_admin once bootstrap completes.
+  - method: PUT
+    path: /api/wizard/:step
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Write a wizard step; instance_admin only after bootstrap.
+
+  # ---------------------------------------------------------------
+  # Search
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/search
+    classification: library-scoped
+    rationale: >-
+      Cross-library catalog search. Future repo filter must restrict
+      to accessible libraries; MUST NOT fetch all rows and filter in
+      the handler.
+
+  # ---------------------------------------------------------------
+  # Metadata enrichment (single-book)
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/books/:id/enrich
+    classification: library-scoped
+    rationale: Enrich a book's metadata; requires library.edit_metadata.
+  - method: GET
+    path: /api/books/:id/metadata-sources
+    classification: library-scoped
+    rationale: Inspect enrichment sources for a book; library membership.
+  - method: GET
+    path: /api/metadata/search
+    classification: authenticated
+    rationale: >-
+      Search external metadata providers. Read-only and not scoped to
+      a library; any authenticated user.
+
+  # ---------------------------------------------------------------
+  # Bulk metadata enrichment jobs
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/enrichment/jobs
+    classification: admin-scoped
+    admin_scope: library
+    rationale: >-
+      Bulk metadata enrichment is library-wide and rate-limited; gated
+      to library_admin or instance_admin.
+  - method: GET
+    path: /api/enrichment/jobs
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Job history; library_admin / instance_admin.
+  - method: GET
+    path: /api/enrichment/jobs/active
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Active job summary; library_admin / instance_admin.
+  - method: POST
+    path: /api/enrichment/jobs/preview
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Preview a job plan; library_admin / instance_admin.
+  - method: GET
+    path: /api/enrichment/jobs/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Job detail; library_admin / instance_admin.
+  - method: POST
+    path: /api/enrichment/jobs/:id/cancel
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Cancel a job; library_admin / instance_admin.
+
+  # ---------------------------------------------------------------
+  # Backups (instance database backups)
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/backups
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Create instance-wide DB backup; instance_admin.
+  - method: GET
+    path: /api/backups
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: List backups; instance_admin.
+  - method: GET
+    path: /api/backups/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Backup detail; instance_admin.
+  - method: DELETE
+    path: /api/backups/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Delete backup; instance_admin.
+  - method: POST
+    path: /api/backups/:id/verify
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Verify backup integrity; instance_admin.
+  - method: GET
+    path: /api/backups/:id/download
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Download backup blob; instance_admin only.
+
+  # ---------------------------------------------------------------
+  # Import / Export
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/import/csv
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Bulk import; requires library_admin (target library).
+  - method: POST
+    path: /api/import/librarything
+    classification: admin-scoped
+    admin_scope: library
+    rationale: LibraryThing bulk import; library_admin.
+  - method: POST
+    path: /api/import/json
+    classification: admin-scoped
+    admin_scope: library
+    rationale: JSON bulk import; library_admin.
+  - method: GET
+    path: /api/import/history
+    classification: library-scoped
+    rationale: Import history; library membership.
+  - method: GET
+    path: /api/import/history/:id
+    classification: library-scoped
+    rationale: Import history detail; library membership.
+  - method: DELETE
+    path: /api/import/history/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Delete import history record; library_admin.
+  - method: GET
+    path: /api/export/json
+    classification: library-scoped
+    rationale: >-
+      Export current library catalog as JSON. Repo filter scopes to
+      caller's accessible libraries.
+  - method: GET
+    path: /api/export/csv
+    classification: library-scoped
+    rationale: >-
+      Export current library catalog as CSV. Repo filter scopes to
+      caller's accessible libraries.
+
+  # ---------------------------------------------------------------
+  # Source connectors / source configs (generic v2)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/source-connectors
+    classification: authenticated
+    rationale: >-
+      Static registry of connector types (Calibre, LibraryThing). Any
+      signed-in user may list types; no library scoping.
+  - method: GET
+    path: /api/source-configs
+    classification: admin-scoped
+    admin_scope: library
+    rationale: List source configurations; library_admin / instance_admin.
+  - method: POST
+    path: /api/source-configs
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Create source configuration; library_admin.
+  - method: GET
+    path: /api/source-configs/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Read source configuration; library_admin.
+  - method: PUT
+    path: /api/source-configs/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Update source configuration; library_admin.
+  - method: DELETE
+    path: /api/source-configs/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Delete source configuration; library_admin.
+  - method: POST
+    path: /api/source-configs/:id/test
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Run connector test; library_admin.
+  - method: POST
+    path: /api/source-configs/:id/sync
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Trigger one-shot sync; library_admin.
+  - method: POST
+    path: /api/source-configs/:id/import
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Trigger one-shot import; library_admin.
+  - method: PUT
+    path: /api/source-configs/:id/schedule
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Set per-source schedule; library_admin.
+  - method: DELETE
+    path: /api/source-configs/:id/schedule
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Clear per-source schedule; library_admin.
+
+  # ---------------------------------------------------------------
+  # Calibre libraries (operator-grade integration)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/calibre/libraries
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Calibre library list. Touches local filesystem paths; hosted
+      deployments restrict to instance_admin or disable entirely.
+  - method: POST
+    path: /api/calibre/libraries
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Register a Calibre library path; instance_admin.
+  - method: GET
+    path: /api/calibre/libraries/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Calibre library detail; instance_admin.
+  - method: PUT
+    path: /api/calibre/libraries/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Update Calibre library; instance_admin.
+  - method: DELETE
+    path: /api/calibre/libraries/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Remove Calibre library; instance_admin.
+  - method: POST
+    path: /api/calibre/libraries/:id/sync
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Trigger Calibre sync; instance_admin.
+  - method: GET
+    path: /api/calibre/libraries/:id/sync/history
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Calibre sync history; instance_admin.
+
+  # ---------------------------------------------------------------
+  # Calibre overlap + presence (read-only)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/calibre/overlap
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Cross-library overlap report. Surfaces Calibre internals;
+      restrict to instance_admin.
+  - method: GET
+    path: /api/calibre/books/:bookId/presence
+    classification: library-scoped
+    rationale: >-
+      Per-book Calibre presence info. Caller must already see the
+      book via library membership.
+  - method: GET
+    path: /api/calibre/books/:bookId/versions
+    classification: library-scoped
+    rationale: >-
+      Per-book Calibre version history. Caller must already see the
+      book via library membership.
+
+  # ---------------------------------------------------------------
+  # Calibre schedules (conditional on scheduler being wired)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/calibre/libraries/:libraryId/schedules
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Calibre schedule list; instance_admin.
+  - method: POST
+    path: /api/calibre/libraries/:libraryId/schedules
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Create Calibre schedule; instance_admin.
+  - method: PUT
+    path: /api/calibre/libraries/:libraryId/schedules/:kind
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Update Calibre schedule; instance_admin.
+  - method: DELETE
+    path: /api/calibre/libraries/:libraryId/schedules/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Delete Calibre schedule; instance_admin.
+
+  # ---------------------------------------------------------------
+  # LLM / recommendations / discovery
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/llm/status
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Reveals Ollama mode and reachability. Restrict to instance_admin
+      to avoid leaking dep configuration.
+  - method: GET
+    path: /api/llm/stats
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Embedding stats; instance_admin.
+  - method: POST
+    path: /api/llm/embed-all
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Re-embed every book; instance-wide expensive op.
+  - method: GET
+    path: /api/recommendations
+    classification: library-scoped
+    rationale: Recent recommendations across caller's libraries.
+  - method: GET
+    path: /api/recommendations/providers
+    classification: authenticated
+    rationale: Static provider registry; any signed-in user.
+  - method: GET
+    path: /api/books/:id/recommendations
+    classification: library-scoped
+    rationale: Per-book recommendations; library membership.
+  - method: POST
+    path: /api/books/:id/recommendations
+    classification: library-scoped
+    rationale: >-
+      Generate recommendations for a book; requires contributor on the
+      owning library (mutating LLM-backed op).
+  - method: POST
+    path: /api/books/:id/similar
+    classification: library-scoped
+    rationale: Find similar books; library membership.
+  - method: POST
+    path: /api/books/:id/embed
+    classification: library-scoped
+    rationale: Embed a single book; requires library.edit_metadata.
+  - method: POST
+    path: /api/books/:id/enhance-llm
+    classification: library-scoped
+    rationale: LLM metadata enhancement; requires library.edit_metadata.
+  - method: POST
+    path: /api/recommendations/:id/dismiss
+    classification: library-scoped
+    rationale: >-
+      Dismiss a recommendation. Caller must be a member of the library
+      that owns the source book.
+  - method: GET
+    path: /api/books/:id/discover
+    classification: library-scoped
+    rationale: External-discovery results for a book; library membership.
+  - method: GET
+    path: /api/books/:id/discover/cached
+    classification: library-scoped
+    rationale: Cached discovery results for a book; library membership.
+  - method: GET
+    path: /api/discover/awards
+    classification: authenticated
+    rationale: Public discovery (awards). No per-library scoping.
+  - method: GET
+    path: /api/discover/awards/lists
+    classification: authenticated
+    rationale: List discovery award sources; any signed-in user.
+
+  # ---------------------------------------------------------------
+  # Calibre library backup (canonical + deprecated alias)
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/backup/calibre/run
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Run mega-backup job; instance_admin.
+  - method: GET
+    path: /api/backup/calibre/status
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Mega-backup status; instance_admin.
+  - method: GET
+    path: /api/backup/calibre/history
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Mega-backup history; instance_admin.
+  - method: GET
+    path: /api/backup/calibre/history/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Mega-backup history detail; instance_admin.
+  - method: DELETE
+    path: /api/backup/calibre/history/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Delete mega-backup record; instance_admin.
+  - method: POST
+    path: /api/backup/calibre/verify/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Verify mega-backup; instance_admin.
+  - method: POST
+    path: /api/backup/calibre/restore
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Restore mega-backup; instance_admin.
+  - method: GET
+    path: /api/backup/calibre/config
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Read mega-backup config; instance_admin.
+  - method: PUT
+    path: /api/backup/calibre/config
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Write mega-backup config; instance_admin.
+  - method: POST
+    path: /api/mega-backup/run
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Deprecated alias for /api/backup/calibre/run; same instance_admin
+      gate. Will be removed after the deprecation window.
+  - method: GET
+    path: /api/mega-backup/status
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Deprecated alias for /api/backup/calibre/status.
+  - method: GET
+    path: /api/mega-backup/history
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Deprecated alias for /api/backup/calibre/history.
+  - method: GET
+    path: /api/mega-backup/history/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Deprecated alias for /api/backup/calibre/history/:id.
+  - method: DELETE
+    path: /api/mega-backup/history/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Deprecated alias for /api/backup/calibre/history/:id (DELETE).
+  - method: POST
+    path: /api/mega-backup/verify/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Deprecated alias for /api/backup/calibre/verify/:id.
+  - method: POST
+    path: /api/mega-backup/restore
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Deprecated alias for /api/backup/calibre/restore.
+  - method: GET
+    path: /api/mega-backup/config
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Deprecated alias for /api/backup/calibre/config (GET).
+  - method: PUT
+    path: /api/mega-backup/config
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Deprecated alias for /api/backup/calibre/config (PUT).
+
+  # ---------------------------------------------------------------
+  # Folder-watch sync (eBook ingest)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/sync/configs
+    classification: admin-scoped
+    admin_scope: library
+    rationale: List folder-watch configs; library_admin.
+  - method: POST
+    path: /api/sync/configs
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Create folder-watch config; library_admin.
+  - method: GET
+    path: /api/sync/configs/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Read folder-watch config; library_admin.
+  - method: PUT
+    path: /api/sync/configs/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Update folder-watch config; library_admin.
+  - method: DELETE
+    path: /api/sync/configs/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Delete folder-watch config; library_admin.
+  - method: POST
+    path: /api/sync/configs/:id/start
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Start watcher; library_admin.
+  - method: POST
+    path: /api/sync/configs/:id/stop
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Stop watcher; library_admin.
+  - method: GET
+    path: /api/sync/events
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Folder-watch event log; library_admin.
+  - method: GET
+    path: /api/sync/events/:id
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Folder-watch event detail; library_admin.
+  - method: POST
+    path: /api/webhooks/ebook-ready
+    classification: public
+    rationale: >-
+      External ingest webhook. Authenticated via per-source HMAC or
+      shared secret in the webhook payload, not via session — treat
+      as a public endpoint with payload-level auth.
+  - method: GET
+    path: /api/feeds/recent.xml
+    classification: library-scoped
+    rationale: >-
+      RSS feed of recent additions. Phase 6 must serve a tokenized
+      per-user feed URL scoped to the caller's library memberships.
+
+  # ---------------------------------------------------------------
+  # System status / deps
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/system/status
+    classification: authenticated
+    rationale: >-
+      Aggregate subsystem and dep health. Any signed-in user may see
+      coarse availability; operators may tighten this in hosted
+      configurations.
+  - method: GET
+    path: /api/deps
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Per-dep detail (mode, endpoint); instance_admin.
+  - method: GET
+    path: /api/deps/:id
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Per-dep detail; instance_admin.
+  - method: POST
+    path: /api/deps/:id/ensure
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Start a dep; instance_admin.
+  - method: POST
+    path: /api/deps/:id/restart
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Restart a dep; instance_admin.
+
+  # ---------------------------------------------------------------
+  # Web Push (per-user notification subscriptions)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/push/vapid-key
+    classification: authenticated
+    rationale: VAPID public key for browser push subscription setup.
+  - method: POST
+    path: /api/push/subscribe
+    classification: authenticated
+    rationale: Subscribe the caller's browser; per-user op.
+  - method: POST
+    path: /api/push/unsubscribe
+    classification: authenticated
+    rationale: Unsubscribe the caller's browser; per-user op.
+  - method: GET
+    path: /api/push/subscriptions
+    classification: authenticated
+    rationale: List the caller's own push subscriptions.
+
+  # ---------------------------------------------------------------
+  # Unsafe-admin test/break-glass endpoints
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/push/test
+    classification: unsafe-admin
+    rationale: >-
+      Send a synthetic test push. Gated by unsafeAdmin middleware
+      (token or loopback). Off by default.
+  - method: POST
+    path: /api/admin/reattribute-source
+    classification: unsafe-admin
+    rationale: >-
+      Bulk reattribution. Gated by unsafeAdmin middleware. Off by
+      default in hosted deployments.
+
+  # ---------------------------------------------------------------
+  # SNS mobile push (optional, config-gated)
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/push/devices
+    classification: authenticated
+    rationale: Register caller's mobile device for SNS push.
+  - method: GET
+    path: /api/push/devices
+    classification: authenticated
+    rationale: List the caller's own SNS device registrations.
+  - method: DELETE
+    path: /api/push/devices/:id
+    classification: authenticated
+    rationale: >-
+      Delete a device registration. Service-layer check MUST ensure
+      the device belongs to the caller.
+  - method: POST
+    path: /api/push/devices/test
+    classification: unsafe-admin
+    rationale: SNS test push. Gated by unsafeAdmin middleware.
+
+  # ---------------------------------------------------------------
+  # Notifications (per-user)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/notifications
+    classification: authenticated
+    rationale: >-
+      List caller's notifications. Service-layer scopes by user ID
+      (per-user, not per-library).
+  - method: GET
+    path: /api/notifications/stream
+    classification: authenticated
+    rationale: SSE stream of caller's notifications.
+  - method: GET
+    path: /api/notifications/unread-count
+    classification: authenticated
+    rationale: Caller's unread notification count.
+  - method: GET
+    path: /api/notifications/:id
+    classification: authenticated
+    rationale: Caller's own notification detail; service-layer ownership check.
+  - method: PUT
+    path: /api/notifications/:id/read
+    classification: authenticated
+    rationale: Mark caller's notification as read.
+  - method: PUT
+    path: /api/notifications/read-all
+    classification: authenticated
+    rationale: Mark all caller's notifications as read.
+  - method: DELETE
+    path: /api/notifications/:id
+    classification: authenticated
+    rationale: Delete a caller's notification.
+
+  # ---------------------------------------------------------------
+  # Realtime + activity (conditional on bus wiring)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/events
+    classification: authenticated
+    rationale: >-
+      Universal SSE stream. Phase 6 must filter the stream so caller
+      only receives events for libraries / resources they can see.
+  - method: GET
+    path: /api/activity
+    classification: authenticated
+    rationale: >-
+      Pre-shaped activity snapshot. Service-layer must filter activity
+      entries by caller membership.
+  - method: GET
+    path: /api/activity/stream
+    classification: authenticated
+    rationale: SSE activity stream; same membership filter as /api/activity.
+
+  # ---------------------------------------------------------------
+  # OpenTelemetry exports (admin-only)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/otel/spans
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: OTel spans ring-buffer view; instance_admin only.
+  - method: GET
+    path: /api/otel/spans/export
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: OTel spans export; instance_admin only.
+  - method: GET
+    path: /api/otel/metrics
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: OTel metrics ring-buffer view; instance_admin only.
+  - method: GET
+    path: /api/otel/metrics/export
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: OTel metrics export; instance_admin only.
+  - method: GET
+    path: /api/otel/logs
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: OTel logs ring-buffer view; instance_admin only.
+  - method: GET
+    path: /api/otel/logs/export
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: OTel logs export; instance_admin only.
+  - method: GET
+    path: /api/otel/events
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: OTel events ring-buffer view; instance_admin only.
+  - method: GET
+    path: /api/otel/events/export
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: OTel events export; instance_admin only.
+
+  # ---------------------------------------------------------------
+  # Per-user content (ratings, reviews, reading status, recs)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/books/:id/rating
+    classification: library-scoped
+    rationale: >-
+      Caller's own rating for a book. Service-layer composes
+      library-membership (for the book) AND user-ownership (for the
+      rating row).
+  - method: PUT
+    path: /api/books/:id/rating
+    classification: library-scoped
+    rationale: Set caller's own rating; requires library membership for the book.
+  - method: DELETE
+    path: /api/books/:id/rating
+    classification: library-scoped
+    rationale: >-
+      Delete caller's own rating; library-membership for the underlying
+      book must be enforced at the repository layer.
+  - method: GET
+    path: /api/ratings
+    classification: library-scoped
+    rationale: >-
+      List caller's own ratings across accessible libraries; repository
+      filter MUST restrict rows to books in libraries the caller can see.
+  - method: GET
+    path: /api/books/:id/review
+    classification: library-scoped
+    rationale: Caller's own review for a book; library membership required.
+  - method: PUT
+    path: /api/books/:id/review
+    classification: library-scoped
+    rationale: Set caller's own review; requires library membership for the book.
+  - method: DELETE
+    path: /api/books/:id/review
+    classification: library-scoped
+    rationale: >-
+      Delete caller's own review; library-membership for the underlying
+      book must be enforced at the repository layer.
+  - method: GET
+    path: /api/reviews
+    classification: library-scoped
+    rationale: >-
+      List caller's own reviews across accessible libraries; repository
+      filter MUST restrict rows to books in libraries the caller can see.
+  - method: GET
+    path: /api/books/:id/reading-status
+    classification: library-scoped
+    rationale: Caller's own reading status for a book; library membership required.
+  - method: PUT
+    path: /api/books/:id/reading-status
+    classification: library-scoped
+    rationale: Set caller's reading status; book must be in an accessible library.
+  - method: DELETE
+    path: /api/books/:id/reading-status
+    classification: library-scoped
+    rationale: >-
+      Delete caller's reading status; library-membership for the
+      underlying book must be enforced at the repository layer.
+  - method: GET
+    path: /api/reading-status
+    classification: library-scoped
+    rationale: >-
+      List caller's own reading statuses across accessible libraries;
+      repository filter MUST restrict rows to books in libraries the
+      caller can see.
+  - method: GET
+    path: /api/reading-status/counts
+    classification: library-scoped
+    rationale: >-
+      Counts of caller's reading statuses across accessible libraries;
+      repository filter MUST restrict counts to books in libraries the
+      caller can see.
+  - method: POST
+    path: /api/books/:id/recommend
+    classification: library-scoped
+    rationale: >-
+      Send a personal recommendation to a contact. Requires library
+      membership for the book and recipient resolution.
+  - method: GET
+    path: /api/personal-recommendations/:id
+    classification: library-scoped
+    rationale: >-
+      Per-user recommendation; service-layer must check library
+      membership for the underlying book in addition to verifying the
+      caller is sender or recipient.
+  - method: GET
+    path: /api/books/:id/personal-recommendations
+    classification: library-scoped
+    rationale: Recommendations for a book; library membership required.
+  - method: GET
+    path: /api/contacts/:id/personal-recommendations
+    classification: library-scoped
+    rationale: Recommendations to a contact; library membership required.
+  - method: DELETE
+    path: /api/personal-recommendations/:id
+    classification: library-scoped
+    rationale: >-
+      Per-user recommendation; service-layer must check library
+      membership for the underlying book before deleting.
+
+  # ---------------------------------------------------------------
+  # Routes registered in cmd/server/main.go::run (outside RegisterRoutes)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/health
+    classification: public
+    rationale: >-
+      Boot-readiness probe registered in cmd/server/main.go::run (outside
+      RegisterRoutes). Must remain unauthenticated so load balancers and
+      container orchestrators can probe before the auth wiring is hot.
+  - method: GET
+    path: /*
+    classification: public
+    rationale: >-
+      SPA static handler registered in cmd/server/main.go::run. Serves the
+      pre-auth web shell (index.html + bundled assets). Authentication is
+      enforced by /api/* routes the SPA calls, not by this handler.
+
+  # ---------------------------------------------------------------
+  # Filesystem browser (operator-grade, allowlisted)
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/fs/roots
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Filesystem allowlist roots. Hosted deployments should disable
+      entirely or restrict to instance_admin.
+  - method: GET
+    path: /api/fs/browse
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Browse a filesystem path; instance_admin only.
+  - method: GET
+    path: /api/fs/stat
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Stat a filesystem path; instance_admin only.
+  - method: POST
+    path: /api/fs/mkdir
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Create a filesystem directory; instance_admin only.

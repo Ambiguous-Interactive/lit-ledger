@@ -114,15 +114,17 @@ function installPermissivePageHandlers() {
       data: [],
       meta: { total: 0, limit: 100, offset: 0 },
     });
-  const counts = (counts: Record<string, number>) => HttpResponse.json({ data: counts });
+  const counts = (counts: Record<string, number>) =>
+    HttpResponse.json({ data: counts });
   const status = () =>
     HttpResponse.json({
       data: {
-        wizardCompleted: true,
-        bookCount: 0,
-        calibreEnabled: false,
-        ebookSyncEnabled: false,
-        ollama: { healthy: false, reason: "disabled" },
+        healthy: true,
+        reasons: [],
+        loans: { available: true },
+        contacts: { available: true },
+        calibre: { available: true },
+        ebookSync: { available: true },
         deps: [],
       },
     });
@@ -132,7 +134,9 @@ function installPermissivePageHandlers() {
       HttpResponse.json({ data: { id: 1, title: "Test", source: "manual" } }),
     ),
     http.get("/api/books/:id/relationships", () =>
-      HttpResponse.json({ data: { authorIds: [], tagIds: [], categoryIds: [] } }),
+      HttpResponse.json({
+        data: { authorIds: [], tagIds: [], categoryIds: [] },
+      }),
     ),
     http.get("/api/books/:id/metadata-sources", empty),
     http.get("/api/books/:id/recommendations", empty),
@@ -169,7 +173,9 @@ function installPermissivePageHandlers() {
     http.get("/api/wizard", () =>
       HttpResponse.json({ data: { completed: true, currentStep: "complete" } }),
     ),
-    http.get("/api/llm/status", () => HttpResponse.json({ data: { healthy: false } })),
+    http.get("/api/llm/status", () =>
+      HttpResponse.json({ data: { healthy: false } }),
+    ),
     http.get("/api/llm/stats", () => HttpResponse.json({ data: { total: 0 } })),
     http.get("/api/reading-status/counts", () =>
       counts({ reading: 0, completed: 0, want_to_read: 0, abandoned: 0 }),
@@ -185,7 +191,9 @@ function installPermissivePageHandlers() {
     http.get("/api/backup/calibre/history", empty),
     http.get("/api/push/subscriptions", empty),
     http.get("/api/push/devices", empty),
-    http.get("/api/push/vapid-key", () => HttpResponse.json({ data: { key: "" } })),
+    http.get("/api/push/vapid-key", () =>
+      HttpResponse.json({ data: { publicKey: "" } }),
+    ),
     http.get("/api/discover/awards/lists", empty),
     http.get("/api/llm/embed-all", empty),
   );

@@ -12,6 +12,7 @@ readonly CHANGELOG_CONTRACT_SCRIPT="$REPO_ROOT/scripts/changelog-contracts.test.
 readonly HOOK_PREFLIGHT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/hook-preflight-contracts.test.sh"
 readonly DEPENDABOT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/dependabot-contracts.test.sh"
 readonly DEVCONTAINER_CONTRACT_SCRIPT="$REPO_ROOT/scripts/devcontainer-contracts.test.sh"
+readonly DOCKER_WORKSPACE_MANIFESTS_CONTRACT_SCRIPT="$REPO_ROOT/scripts/docker-workspace-manifests.test.sh"
 readonly CONTRACT_ASSERTIONS_LIB_SCRIPT="$REPO_ROOT/scripts/contract-assertions-lib.test.sh"
 readonly SHELL_LINT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/shell-lint-contracts.test.sh"
 readonly STAT_CARD_LINT_SELF_TEST_SCRIPT="$REPO_ROOT/scripts/lint-stat-card-link.test.sh"
@@ -76,7 +77,7 @@ is_release_contract_path() {
     local path="$1"
     # check-changelog.sh intentionally appears in both changelog/release matchers.
     case "$path" in
-        .github/workflows/release.yml|scripts/release-contracts.test.sh|scripts/check-changelog.sh)
+        .github/workflows/release.yml|.goreleaser.yml|docker/Dockerfile|scripts/release-contracts.test.sh|scripts/check-changelog.sh)
             return 0
             ;;
         *)
@@ -113,6 +114,21 @@ is_devcontainer_contract_path() {
     local path="$1"
     case "$path" in
         .devcontainer/*|scripts/devcontainer-contracts.test.sh)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_docker_workspace_manifest_contract_path() {
+    local path="$1"
+    case "$path" in
+        docker/Dockerfile|package.json|package-lock.json|scripts/docker-workspace-manifests.test.sh)
+            return 0
+            ;;
+        web/package.json|packages/*/package.json|apps/*/package.json)
             return 0
             ;;
         *)
@@ -292,6 +308,7 @@ main() {
     local run_hook_preflight_contracts=false
     local run_dependabot_contracts=false
     local run_devcontainer_contracts=false
+    local run_docker_workspace_manifest_contracts=false
     local run_contract_assertions_lib=false
     local run_shell_lint_contracts=false
     local run_llm_size_contracts=false
@@ -326,6 +343,9 @@ main() {
         if is_devcontainer_contract_path "$changed_path"; then
             run_devcontainer_contracts=true
         fi
+        if is_docker_workspace_manifest_contract_path "$changed_path"; then
+            run_docker_workspace_manifest_contracts=true
+        fi
         if is_contract_assertions_lib_path "$changed_path"; then
             run_contract_assertions_lib=true
         fi
@@ -346,7 +366,7 @@ main() {
         fi
     done
 
-    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false ]]; then
+    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false ]]; then
         echo "No guardrail contract-sensitive file changes detected for preflight"
         return 0
     fi
@@ -357,6 +377,7 @@ main() {
     run_contract_if_needed "$run_hook_preflight_contracts" "$HOOK_PREFLIGHT_CONTRACT_SCRIPT" "hook preflight contracts"
     run_contract_if_needed "$run_dependabot_contracts" "$DEPENDABOT_CONTRACT_SCRIPT" "dependabot contracts"
     run_contract_if_needed "$run_devcontainer_contracts" "$DEVCONTAINER_CONTRACT_SCRIPT" "devcontainer contracts"
+    run_contract_if_needed "$run_docker_workspace_manifest_contracts" "$DOCKER_WORKSPACE_MANIFESTS_CONTRACT_SCRIPT" "Docker workspace manifest contracts"
     run_contract_if_needed "$run_contract_assertions_lib" "$CONTRACT_ASSERTIONS_LIB_SCRIPT" "contract-assertions lib self-test"
     run_contract_if_needed "$run_shell_lint_contracts" "$SHELL_LINT_CONTRACT_SCRIPT" "shell lint contracts"
     run_contract_if_needed "$run_stat_card_lint_self_test" "$STAT_CARD_LINT_SELF_TEST_SCRIPT" "stat-card link belt-guard self-test"

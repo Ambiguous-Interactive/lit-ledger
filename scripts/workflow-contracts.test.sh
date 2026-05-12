@@ -50,12 +50,12 @@ lint-backend was skipped; inspect lint-workflows/changelog-gate|backend matrix g
 ^[[:space:]]*echo "-[[:space:]]changelog-gate\.result=\$\{\{ needs\.changelog-gate\.result \}\}"[[:space:]]*$|backend gate summary must include changelog-gate result
 always\(\) && \(github\.event_name != 'pull_request'|matrix test jobs must use always() guard for consistent expansion diagnostics
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
-cd web && npm run guard:eslint-major|frontend lint must execute eslint major guard command
+npm run guard:eslint-major --workspace web|frontend lint must execute eslint major guard command from the root workspace
 web/peer-deps-report\.json|frontend lint artifact upload must include peer dependency diagnostics
 web/eslint-stack-report\.json|frontend lint artifact upload must include eslint stack diagnostics
-web/npm-ci-install\.log|frontend lint artifact upload must include npm ci install log diagnostics
-web/npm-ci-install-diagnostics\.json|frontend lint artifact upload must include npm ci diagnostics json
-npm ci failed \(see web/npm-ci-install\.log and web/npm-ci-install-diagnostics\.json\)|frontend npm ci failures must reference persisted diagnostics artifacts
+npm-ci-install\.log|frontend lint artifact upload must include npm ci install log diagnostics
+npm-ci-install-diagnostics\.json|frontend lint artifact upload must include npm ci diagnostics json
+npm ci failed \(see npm-ci-install\.log and npm-ci-install-diagnostics\.json\)|frontend npm ci failures must reference persisted diagnostics artifacts
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*linux-amd64[[:space:]]*$|build matrix must include linux-amd64 target
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*linux-arm64[[:space:]]*$|build matrix must include linux-arm64 target
 ^[[:space:]]*-[[:space:]]*target:[[:space:]]*darwin-amd64[[:space:]]*$|build matrix must include darwin-amd64 target
@@ -644,7 +644,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Dependency major guard (pre-install)
-        run: cd web && npm run guard:eslint-major
+        run: npm run guard:eslint-major --workspace web
       - name: Install dependencies
         run: npm ci
 YAML
@@ -660,7 +660,7 @@ jobs:
       - name: Dependency major guard (pre-install)
         if: # comment placeholder
           ${{ false }}
-        run: cd web && npm run guard:eslint-major
+        run: npm run guard:eslint-major --workspace web
       - name: Install dependencies
         run: npm ci
 YAML
@@ -675,7 +675,7 @@ jobs:
     steps:
       - name: Dependency major guard (pre-install)
         if: ${{ false }} # comment placeholder
-        run: cd web && npm run guard:eslint-major
+        run: npm run guard:eslint-major --workspace web
       - name: Install dependencies
         run: npm ci
 YAML
@@ -691,7 +691,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Dependency major guard (pre-install)
-        run: cd web && npm run guard:eslint-major
+        run: npm run guard:eslint-major --workspace web
       - name: Install dependencies
         run: npm ci
 YAML
@@ -708,7 +708,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Dependency major guard (pre-install)
-        run: cd web && npm run guard:eslint-major
+        run: npm run guard:eslint-major --workspace web
       - name: Install dependencies
         run: npm ci
 YAML
@@ -723,7 +723,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Dependency major guard (pre-install)
-        run: cd web && npm run guard:eslint-major
+        run: npm run guard:eslint-major --workspace web
       - name: Install dependencies
         run: npm ci
 YAML

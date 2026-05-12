@@ -73,9 +73,35 @@ build_backend_recipe="$(awk '
   in_recipe && /^[^[:space:]]/ {exit}
   in_recipe {print}
 ' "$MAKEFILE")"
+build_frontend_recipe="$(awk '
+  /^build-frontend:/ {in_recipe=1; next}
+  in_recipe && /^[^[:space:]]/ {exit}
+  in_recipe {print}
+' "$MAKEFILE")"
 
 if [[ -z "$build_backend_recipe" ]]; then
   fail "could not parse build-backend recipe from $MAKEFILE"
+fi
+if [[ -z "$build_frontend_recipe" ]]; then
+  fail "could not parse build-frontend recipe from $MAKEFILE"
+fi
+
+contract_check_pattern_in_block "$build_frontend_recipe" '^[[:space:]]*npm ci$' \
+    "Makefile build-frontend recipe must install from root workspace" \
+    "$MAKEFILE" 'npm ci' || true
+
+contract_check_pattern_in_block "$build_frontend_recipe" '^[[:space:]]*npm run build:packages$' \
+    "Makefile build-frontend recipe must build shared packages before web" \
+    "$MAKEFILE" 'npm run build:packages' || true
+
+contract_check_pattern_in_block "$build_frontend_recipe" '^[[:space:]]*npm run build --workspace web$' \
+    "Makefile build-frontend recipe must build web from root workspace" \
+    "$MAKEFILE" 'npm run build --workspace web' || true
+
+if [[ "$build_frontend_recipe" == *"cd web && npm ci"* ]]; then
+  contract_record_failure \
+      "Makefile build-frontend recipe must not use web-local npm install" \
+      "$MAKEFILE" "forbidden" "cd web && npm ci"
 fi
 
 # Route the recipe-presence checks through contract_check_pattern_in_block,

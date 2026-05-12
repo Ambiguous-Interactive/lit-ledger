@@ -1,0 +1,119 @@
+openapi: 3.1.0
+info:
+  title: Lit Ledger API
+  version: 0.1.0
+servers:
+  - url: /
+paths:
+  /api/health:
+    get:
+      operationId: getHealth
+      summary: Check process readiness.
+      tags:
+        - system
+      responses:
+        "200":
+          description: The server is ready to receive API traffic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/system/status:
+    get:
+      operationId: getSystemStatus
+      summary: Get aggregate subsystem and dependency status.
+      tags:
+        - system
+      responses:
+        "200":
+          description: Current system health snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemStatusResponse"
+components:
+  schemas:
+    HealthPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/HealthPayload"
+    SubsystemStatus:
+      type: object
+      additionalProperties: false
+      required:
+        - available
+      properties:
+        available:
+          type: boolean
+        reason:
+          type: string
+    DepStatusSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - healthy
+        - mode
+      properties:
+        id:
+          type: string
+        healthy:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - auto
+            - external
+        reason:
+          type: string
+    SystemStatusPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - healthy
+        - loans
+        - contacts
+        - calibre
+        - ebookSync
+        - deps
+      properties:
+        healthy:
+          type: boolean
+        reasons:
+          type: array
+          items:
+            type: string
+        loans:
+          $ref: "#/components/schemas/SubsystemStatus"
+        contacts:
+          $ref: "#/components/schemas/SubsystemStatus"
+        calibre:
+          $ref: "#/components/schemas/SubsystemStatus"
+        ebookSync:
+          $ref: "#/components/schemas/SubsystemStatus"
+        deps:
+          type: array
+          items:
+            $ref: "#/components/schemas/DepStatusSummary"
+    SystemStatusResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/SystemStatusPayload"

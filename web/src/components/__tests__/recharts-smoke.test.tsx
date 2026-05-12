@@ -35,7 +35,7 @@ describe("recharts smoke", () => {
         </LineChart>
       </ResponsiveContainer>,
     );
-    const wrapper = container.querySelector(".recharts-responsive-container");
-    expect(wrapper).not.toBeNull();
+    const chart = container.querySelector("svg");
+    expect(chart).not.toBeNull();
   });
 });

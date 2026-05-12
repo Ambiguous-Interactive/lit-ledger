@@ -89,14 +89,7 @@ export function LatencyPanel({
 
   const queryKey = useMemo(
     () =>
-      [
-        "otel",
-        "spans",
-        "latency",
-        since,
-        scope,
-        selectedRoute ?? "",
-      ] as const,
+      ["otel", "spans", "latency", since, scope, selectedRoute ?? ""] as const,
     [since, scope, selectedRoute],
   );
 
@@ -246,10 +239,13 @@ export function LatencyPanel({
               // uncheck it: the chart needs at least one percentile to
               // render, and a silent no-op flicker is worse UX than the
               // visible "you can't uncheck this one" affordance.
-              const isLastChecked =
-                checked && percentiles.length === 1;
+              const isLastChecked = checked && percentiles.length === 1;
               return (
-                <label key={label} htmlFor={id} className="flex items-center gap-1">
+                <label
+                  key={label}
+                  htmlFor={id}
+                  className="flex items-center gap-1"
+                >
                   <Checkbox
                     id={id}
                     data-testid={`latency-pct-${label}`}
@@ -323,17 +319,16 @@ export function LatencyPanel({
                 tickFormatter={(v: number) => `${v}ms`}
               />
               <Tooltip
-                labelFormatter={bucketLabel}
-                formatter={(value: number, name: string) => [
-                  `${value.toFixed(1)} ms`,
-                  name,
+                labelFormatter={(label) => bucketLabel(String(label ?? ""))}
+                formatter={(value, name) => [
+                  `${Number(value ?? 0).toFixed(1)} ms`,
+                  String(name),
                 ]}
               />
               {groups.flatMap((group, groupIndex) =>
                 percentiles.map((p, pIndex) => {
                   const dataKey = `${group}__${percentileLabel(p)}`;
-                  const stroke =
-                    SERIES_COLOURS[pIndex % SERIES_COLOURS.length];
+                  const stroke = SERIES_COLOURS[pIndex % SERIES_COLOURS.length];
                   const dash =
                     STROKE_PATTERNS[groupIndex % STROKE_PATTERNS.length];
                   return (
@@ -375,9 +370,7 @@ export function LatencyPanel({
                       : "inline-flex items-center gap-1"
                   }
                   onClick={
-                    groupBy === "route"
-                      ? () => onSelectGroup(group)
-                      : undefined
+                    groupBy === "route" ? () => onSelectGroup(group) : undefined
                   }
                   onKeyDown={
                     groupBy === "route"

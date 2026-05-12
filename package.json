@@ -3,7 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "description": "Library Management Software",
+  "workspaces": [
+    "web",
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
+    "build:packages": "npm run build --workspace @lit-ledger/domain && npm run build --workspace @lit-ledger/api-client",
+    "typecheck:packages": "npm run build --workspace @lit-ledger/domain && npm run typecheck --workspace @lit-ledger/api-client",
+    "typecheck:mobile": "npm run typecheck --workspace @lit-ledger/mobile",
+    "generate:api-client": "node scripts/generate-api-client.mjs",
+    "check:api-client": "node scripts/generate-api-client.mjs --check",
+    "check:permissions": "node scripts/check-permission-matrix.mjs",
     "hooks:install": "bash scripts/install-hooks.sh",
     "lint:llm": "make lint-llm-instructions",
     "lint:llm:fix": "make lint-llm-instructions-fix",
@@ -30,13 +41,14 @@
     "check:guardrails": "npm run check:agent-workflow",
     "preflight:dev-reliability": "make check-dev-reliability-deps",
     "preflight:changelog": "bash scripts/check-changelog.sh --working-tree",
-    "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow && npm run preflight:agent-contracts && npm run preflight:shell-lint && npm run lint:skill-sizes && npm run preflight:settings-registry",
+    "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow && npm run lint:skill-sizes && npm run preflight:settings-registry",
     "stage:safe": "bash scripts/stage-safe.sh",
     "check:dev-reliability": "make dev-reliability",
     "validate:prepush": "make lint-llm-instructions && make lint-skill-sizes"
   },
   "devDependencies": {
-    "prettier": "^3.8.3"
+    "prettier": "^3.8.3",
+    "yaml": "^2.8.2"
   },
   "license": "MIT"
 }

@@ -15,7 +15,8 @@ surfaces:
 
 ## Non-Negotiable Contracts
 
-- Hook failures are last-resort. Before staging launcher/deps changes, run
+- Hook failures are last-resort. Default hooks are fast and changed-path
+  scoped, so before staging launcher/deps changes run
   `npm run preflight:all-early`; this dispatches the focused
   `scripts/dev-deps-otel-required.test.sh` contract for changed launcher
   paths.
@@ -45,5 +46,6 @@ For handoff on launcher/deps changes, run:
 
 ```bash
 npm run preflight:all-early
-make dev-reliability-after-preflight
+make dev-reliability
+make agent-workflow-checks
 ```

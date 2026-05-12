@@ -126,8 +126,9 @@ assert_pattern_in_file '"preflight:changelog"' "package.json must expose preflig
 assert_pattern_in_file '"preflight:all-early"' "package.json must expose preflight:all-early script" "$PACKAGE_JSON"
 assert_pattern_in_file '"preflight:agent-contracts"' "package.json must expose preflight:agent-contracts script" "$PACKAGE_JSON"
 assert_pattern_in_file '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script" "$PACKAGE_JSON"
-assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "package.json preflight:all-early must include preflight:shell-lint" "$PACKAGE_JSON"
-assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "package.json preflight:all-early must include preflight:agent-contracts" "$PACKAGE_JSON"
+assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-workflow' "package.json preflight:all-early must include agent workflow preflights" "$PACKAGE_JSON"
+assert_absent_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "package.json preflight:all-early must not duplicate agent contracts outside preflight:agent-workflow" "$PACKAGE_JSON"
+assert_absent_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:shell-lint' "package.json preflight:all-early must not duplicate shell lint outside preflight:agent-workflow" "$PACKAGE_JSON"
 assert_pattern_in_file '"stage:safe"' "package.json must expose stage:safe script" "$PACKAGE_JSON"
 
 assert_fixed_string_in_file 'npm run preflight:changelog' ".llm/context.md must require early changelog preflight" "$LLM_CONTEXT_FILE"
