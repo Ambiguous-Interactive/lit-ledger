@@ -10,6 +10,27 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- CI now provisions an explicit `postgres:17-alpine` service and runs the live Phase 3
+  migration-up coverage automatically via
+  `TestPostgresMigrationUpWithDSN`, so the dedicated Postgres migration stream
+  must create the fresh schema successfully before build artifacts run.
+- Postgres schema baseline for Phase 3 portability:
+  `internal/db/migrations/postgres/027_postgres_schema_baseline.sql` now gives
+  `RunMigrationsWithDialect(..., dialect.NewPostgres())` a real dedicated
+  migration stream for fresh installs through the existing migration-026
+  schema, including category seed data, Postgres full-text indexing, and
+  Postgres trigger/view equivalents for the current SQLite baseline. Migration
+  tests now assert the Postgres stream is discoverable and does not rely on the
+  SQLite stream; repository SQL remains SQLite-shaped pending the planned
+  dual-DB contract harness.
+- Dialect-aware database migration runner scaffold for Phase 3 portability:
+  `RunMigrations` remains the SQLite wrapper, while
+  `RunMigrationsWithDialect` selects a per-dialect migration stream, emits
+  dialect-specific migration metadata SQL, fails closed on invalid or empty
+  dialect streams, and supports an explicit non-transactional migration
+  directive for future Postgres operations such as concurrent index creation.
+  Migration portability policy now also covers dialect substreams and rejects
+  both SQLite-only and Postgres-only syntax from migrations marked portable.
 - Release Docker and GoReleaser frontend builds now install from the root npm workspace, build shared packages, and then build the `web` workspace, with release contracts pinning the root lockfile/cache path and forbidding web-local npm install/build paths.
 - **Native-dev dep-state ownership drift now auto-heals once before compose bring-up.** `scripts/dev.sh` and `scripts/dev-deps-up.sh` still run the host-side `scripts/dep-state-init.sh` preflight and still fail closed on ambiguity or compose host-path drift, but a native host launch now gets one bounded ownership-repair attempt for the repo-backed dep-state allowlist (`data/calibre-config`, `data/calibre-config/Calibre Library`, `.dev/state/ollama`) before startup aborts. The repair first tries direct host `chmod` on paths already owned by the invoking uid/gid, then falls back to a short-lived Docker helper for that same allowlist only. If the second preflight still fails, launchers now surface the distinct reason `dep-state-autoheal-failed`, doctor can diagnose unwritable repo-backed dep paths even before the supervisor container exists, and the runbook/quick-launch guidance spell out that containerized-dev plus production/standalone flows stay non-mutating.
 - **Permanent dep runtime storage contract cutover for Calibre and Ollama.** Supervisor/compose now treat `SUPERVISOR_CALIBRE_CONFIG_HOST_PATH` as the only Calibre host-path input, bind it to `/config`, and default it to `data/calibre-config`; the removed `SUPERVISOR_CALIBRE_LIBRARY_HOST_PATH` is rejected instead of silently aliased. Ollama now uses explicit `SUPERVISOR_OLLAMA_STORAGE_MODE=bind|volume`, defaulting to repo-local `.dev/state/ollama` in managed dev and named volume `ollama-data` for production/standalone. `scripts/dep-state-init.sh` performs the one-time Calibre migration and Ollama import from legacy paths, writes marker files, and refuses ambiguous dual-populated source/target states so operators must resolve drift deliberately. Runbooks and agent guidance now codify that supervisor specs, compose defaults, and migrations must stay aligned and that third-party runtime caches do not belong in repo-tracked paths by default.

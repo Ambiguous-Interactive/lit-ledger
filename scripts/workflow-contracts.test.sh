@@ -132,6 +132,72 @@ while IFS= read -r -d '' _wf; do
 done < <(git ls-files -z -- '.github/workflows/*.yml')
 unset _wf
 
+extract_ci_job_block() {
+    local job_name="$1"
+    awk -v job_name="$job_name" '
+        BEGIN { in_block=0 }
+        $0 ~ "^  " job_name ":[[:space:]]*$" {
+            in_block=1
+            print
+            next
+        }
+        in_block == 1 && $0 ~ /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+            exit
+        }
+        in_block == 1 {
+            print
+        }
+    ' "$CI_WORKFLOW"
+}
+
+postgres_migrations_block="$(extract_ci_job_block "postgres-migrations")"
+if [[ -z "$postgres_migrations_block" ]]; then
+    contract_record_failure \
+        "ci workflow must include a dedicated Postgres migration-up job" \
+        "$CI_WORKFLOW" \
+        "job-block" \
+        "postgres-migrations"
+else
+    while IFS='|' read -r pattern description needle; do
+        contract_check_pattern_in_block \
+            "$postgres_migrations_block" \
+            "$pattern" \
+            "$description" \
+            "$CI_WORKFLOW" \
+            "$needle" || true
+    done <<'EOF'
+^  postgres-migrations:[[:space:]]*$|Postgres migration job must be scoped to the postgres-migrations job key|postgres-migrations:
+^[[:space:]]*name:[[:space:]]+Postgres Migration-Up[[:space:]]*$|Postgres migration job must have a stable check name|name: Postgres Migration-Up
+always\(\) && \(github\.event_name != 'pull_request'|Postgres migration job must use always() so prerequisite diagnostics run when needs fail|always() && (...)
+^[[:space:]]*-[[:space:]]*lint-workflows[[:space:]]*$|Postgres migration job must depend on workflow lint|lint-workflows
+^[[:space:]]*-[[:space:]]*changelog-gate[[:space:]]*$|Postgres migration job must depend on changelog gate|changelog-gate
+^[[:space:]]*-[[:space:]]*lint-backend[[:space:]]*$|Postgres migration job must depend on backend lint|lint-backend
+^[[:space:]]*services:[[:space:]]*$|Postgres migration job must define a service container|services:
+^[[:space:]]*postgres:[[:space:]]*$|Postgres migration job must define the postgres service|postgres:
+^[[:space:]]*image:[[:space:]]*postgres:17-alpine[[:space:]]*$|Postgres migration job must use an explicit Postgres service image tag|image: postgres:17-alpine
+pg_isready -U lit_ledger -d lit_ledger_test|Postgres migration job must health-check the test database|pg_isready -U lit_ledger -d lit_ledger_test
+job\.services\.postgres\.ports\['5432'\]|Postgres migration job must use the dynamically allocated service port|job.services.postgres.ports['5432']
+LIT_LEDGER_TEST_POSTGRES_DSN|Postgres migration job must provide the live migration test DSN|LIT_LEDGER_TEST_POSTGRES_DSN
+go test -tags fts5 \./internal/db -run '\^TestPostgresMigrationUpWithDSN\$' -count=1|Postgres migration job must run only the live Postgres migration-up test|go test -tags fts5 ./internal/db -run '^TestPostgresMigrationUpWithDSN$' -count=1
+EOF
+fi
+
+build_job_block="$(extract_ci_job_block "build")"
+if [[ -z "$build_job_block" ]]; then
+    contract_record_failure \
+        "ci workflow must include the build job" \
+        "$CI_WORKFLOW" \
+        "job-block" \
+        "build"
+else
+    contract_check_pattern_in_block \
+        "$build_job_block" \
+        '^[[:space:]]*-[[:space:]]*postgres-migrations[[:space:]]*$' \
+        "build job must depend on Postgres migration-up coverage" \
+        "$CI_WORKFLOW" \
+        "postgres-migrations" || true
+fi
+
 # The staticcheck step uses PIPESTATUS and must run under bash. A global
 # grep for `shell: bash` is insufficient because many unrelated steps
 # legitimately use bash; this scanner binds the requirement to the specific

@@ -2,9 +2,14 @@ package db
 
 import (
 	"context"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
+
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 )
 
 // expectedMigrationCount is the total number of SQL files under
@@ -86,6 +91,411 @@ func TestRunMigrationsAppliesAllFiles(t *testing.T) {
 	}
 	if count != expectedMigrationCount {
 		t.Errorf("migration count = %d, want %d", count, expectedMigrationCount)
+	}
+}
+
+func TestRunMigrationsWithDialectSQLiteUsesExistingStream(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDB(t)
+	writer := database.Writer()
+
+	if err := RunMigrationsWithDialect(context.Background(), writer, dialect.NewSQLite()); err != nil {
+		t.Fatalf("RunMigrationsWithDialect(sqlite) returned unexpected error: %v", err)
+	}
+
+	var count int
+	if err := writer.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
+		t.Fatalf("counting migrations: %v", err)
+	}
+	if count != expectedMigrationCount {
+		t.Errorf("migration count = %d, want %d", count, expectedMigrationCount)
+	}
+}
+
+func TestRunMigrationsWithDialectRejectsNilDialect(t *testing.T) {
+	t.Parallel()
+
+	err := RunMigrationsWithDialect(context.Background(), nil, nil)
+	if err == nil {
+		t.Fatal("RunMigrationsWithDialect(nil dialect) returned nil error")
+	}
+	if !strings.Contains(err.Error(), "dialect is nil") {
+		t.Fatalf("RunMigrationsWithDialect(nil dialect) error = %v, want dialect is nil", err)
+	}
+}
+
+func TestRunMigrationsWithDialectPostgresUsesDedicatedStream(t *testing.T) {
+	t.Parallel()
+
+	dir, err := migrationDirForDialect(dialect.NewPostgres())
+	if err != nil {
+		t.Fatalf("migrationDirForDialect(postgres) returned error: %v", err)
+	}
+	if dir != "migrations/postgres" {
+		t.Fatalf("Postgres migration dir = %q, want migrations/postgres", dir)
+	}
+	names, err := migrationNames(migrationFS, dir)
+	if err != nil {
+		t.Fatalf("migrationNames(postgres) returned error: %v", err)
+	}
+	want := []string{"027_postgres_schema_baseline.sql"}
+	if len(names) != len(want) {
+		t.Fatalf("Postgres migration names = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("Postgres migration names = %v, want %v", names, want)
+		}
+	}
+}
+
+func TestPostgresSchemaBaselineShape(t *testing.T) {
+	t.Parallel()
+
+	content, err := migrationFS.ReadFile("migrations/postgres/027_postgres_schema_baseline.sql")
+	if err != nil {
+		t.Fatalf("reading Postgres baseline: %v", err)
+	}
+	sql := string(content)
+	for _, want := range []string{
+		"-- lit-ledger:db-portability postgres-only-approved ADR-0003",
+		"-- SQLite:",
+		"CREATE TABLE books (",
+		"CREATE TABLE enrichment_jobs (",
+		"CREATE VIEW calibre_book_overlap AS",
+		"CREATE INDEX idx_books_search_vector ON books USING GIN",
+		"CREATE TRIGGER calibre_book_presence_no_update",
+		"file_hash      TEXT CHECK (file_hash IS NULL OR file_hash ~ '^[0-9a-f]{64}$')",
+		"WHERE file_hash IS NOT NULL;",
+		"to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')",
+		"INSERT INTO categories (name, parent_id, slug) VALUES ('Book'",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("Postgres baseline missing %q", want)
+		}
+	}
+	for _, bad := range []string{
+		") STRICT",
+		"USING fts5",
+		"AUTOINCREMENT",
+		"INSERT OR",
+		"unixepoch(",
+		"sqlite_",
+		"GLOB",
+	} {
+		if strings.Contains(sql, bad) {
+			t.Fatalf("Postgres baseline contains SQLite-only fragment %q", bad)
+		}
+	}
+}
+
+func TestPostgresMigrationUpWithDSN(t *testing.T) {
+	t.Parallel()
+
+	dsn := strings.TrimSpace(os.Getenv("LIT_LEDGER_TEST_POSTGRES_DSN"))
+	if dsn == "" {
+		t.Skip("set LIT_LEDGER_TEST_POSTGRES_DSN to a disposable Postgres database to run migration-up coverage")
+	}
+
+	database, err := NewDBWithDialect(dialect.NewPostgres(), dsn, 1)
+	if err != nil {
+		t.Fatalf("NewDBWithDialect(postgres) returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Errorf("Close() returned error during cleanup: %v", err)
+		}
+	})
+
+	ctx := context.Background()
+	if err := RunMigrationsWithDialect(ctx, database.Writer(), dialect.NewPostgres()); err != nil {
+		t.Fatalf("RunMigrationsWithDialect(postgres) returned error: %v", err)
+	}
+	if err := RunMigrationsWithDialect(ctx, database.Writer(), dialect.NewPostgres()); err != nil {
+		t.Fatalf("RunMigrationsWithDialect(postgres) second run returned error: %v", err)
+	}
+
+	var migrationCount int
+	if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
+		t.Fatalf("counting Postgres schema_migrations: %v", err)
+	}
+	if migrationCount != 1 {
+		t.Fatalf("Postgres schema_migrations count = %d, want 1", migrationCount)
+	}
+
+	var categoryCount int
+	if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM categories").Scan(&categoryCount); err != nil {
+		t.Fatalf("counting Postgres seed categories: %v", err)
+	}
+	if categoryCount != 8 {
+		t.Fatalf("Postgres category count = %d, want 8", categoryCount)
+	}
+
+	var viewName string
+	if err := database.Reader().QueryRowContext(ctx, "SELECT to_regclass('calibre_book_overlap')::text").Scan(&viewName); err != nil {
+		t.Fatalf("checking Postgres overlap view: %v", err)
+	}
+	if viewName != "calibre_book_overlap" {
+		t.Fatalf("Postgres overlap view = %q, want calibre_book_overlap", viewName)
+	}
+}
+
+func TestValidateMigrationStreamPostgresRejectsEmptySQLSet(t *testing.T) {
+	t.Parallel()
+
+	err := validateMigrationStream(dialect.NewPostgres(), "migrations/postgres", nil)
+	if err == nil {
+		t.Fatal("validateMigrationStream(postgres empty) returned nil error")
+	}
+	if !strings.Contains(err.Error(), "has no SQL migrations") {
+		t.Fatalf("validateMigrationStream(postgres empty) error = %v, want no SQL migrations", err)
+	}
+
+	if err := validateMigrationStream(dialect.NewSQLite(), "migrations", nil); err != nil {
+		t.Fatalf("validateMigrationStream(sqlite empty) returned error: %v", err)
+	}
+	if err := validateMigrationStream(dialect.NewPostgres(), "migrations/postgres", []string{"001_schema.sql"}); err != nil {
+		t.Fatalf("validateMigrationStream(postgres populated) returned error: %v", err)
+	}
+}
+
+func TestMigrationNamesSortedSQLOnly(t *testing.T) {
+	t.Parallel()
+
+	names, err := migrationNames(fstest.MapFS{
+		"migrations/002_second.sql":       {},
+		"migrations/001_first.sql":        {},
+		"migrations/README.md":            {},
+		"migrations/archive/000_old.sql":  {},
+		"migrations/010_tenth.sql.backup": {},
+	}, "migrations")
+	if err != nil {
+		t.Fatalf("migrationNames() returned error: %v", err)
+	}
+
+	want := []string{"001_first.sql", "002_second.sql"}
+	if len(names) != len(want) {
+		t.Fatalf("migrationNames() = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("migrationNames()[%d] = %q, want %q (all names: %v)", i, names[i], want[i], names)
+		}
+	}
+}
+
+func TestMigrationsTableSQLIsDialectAware(t *testing.T) {
+	t.Parallel()
+
+	sqliteSQL := migrationsTableSQL(dialect.NewSQLite())
+	for _, want := range []string{
+		`"schema_migrations"`,
+		"applied_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)",
+		") STRICT",
+	} {
+		if !strings.Contains(sqliteSQL, want) {
+			t.Fatalf("SQLite migrationsTableSQL() = %q, want to contain %q", sqliteSQL, want)
+		}
+	}
+
+	postgresSQL := migrationsTableSQL(dialect.NewPostgres())
+	for _, bad := range []string{"unixepoch", "STRICT"} {
+		if strings.Contains(postgresSQL, bad) {
+			t.Fatalf("Postgres migrationsTableSQL() = %q, want no %q", postgresSQL, bad)
+		}
+	}
+	for _, want := range []string{
+		`"schema_migrations"`,
+		"applied_at BIGINT NOT NULL DEFAULT ((EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT)",
+	} {
+		if !strings.Contains(postgresSQL, want) {
+			t.Fatalf("Postgres migrationsTableSQL() = %q, want to contain %q", postgresSQL, want)
+		}
+	}
+}
+
+func TestMigrationRecordSQLIsDialectAware(t *testing.T) {
+	t.Parallel()
+
+	if got := migrationRecordSQL(dialect.NewSQLite()); got != "INSERT INTO schema_migrations (name) VALUES (?)" {
+		t.Fatalf("SQLite migrationRecordSQL() = %q", got)
+	}
+	if got := migrationRecordSQL(dialect.NewPostgres()); got != "INSERT INTO schema_migrations (name) VALUES ($1)" {
+		t.Fatalf("Postgres migrationRecordSQL() = %q", got)
+	}
+}
+
+func TestMigrationTransactionModeFor(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		content string
+		want    migrationTransactionMode
+		wantErr string
+	}{
+		{
+			name:    "default",
+			content: "CREATE TABLE tx_default (id INTEGER);",
+			want:    migrationTransactionDefault,
+		},
+		{
+			name: "none",
+			content: `
+-- lit-ledger:db-portability portable
+-- lit-ledger:migration-transaction none
+CREATE INDEX CONCURRENTLY idx_books_title ON books (title);
+`,
+			want: migrationTransactionNone,
+		},
+		{
+			name: "unknown mode fails",
+			content: `
+-- lit-ledger:migration-transaction maybe
+CREATE TABLE tx_default (id INTEGER);
+`,
+			want:    migrationTransactionDefault,
+			wantErr: "unrecognized migration transaction mode directive",
+		},
+		{
+			name: "extra mode whitespace fails",
+			content: `
+-- lit-ledger:migration-transaction  none
+CREATE TABLE tx_default (id INTEGER);
+`,
+			wantErr: "unrecognized migration transaction mode directive",
+		},
+		{
+			name: "tab mode whitespace fails",
+			content: `
+-- lit-ledger:migration-transaction	none
+CREATE TABLE tx_default (id INTEGER);
+`,
+			wantErr: "unrecognized migration transaction mode directive",
+		},
+		{
+			name: "directive after SQL fails",
+			content: `
+CREATE TABLE tx_default (id INTEGER);
+-- lit-ledger:migration-transaction none
+`,
+			wantErr: "migration transaction mode directive must appear before SQL",
+		},
+		{
+			name: "extra comment whitespace fails",
+			content: `
+--  lit-ledger:migration-transaction none
+CREATE TABLE tx_default (id INTEGER);
+`,
+			wantErr: "unrecognized migration transaction mode directive",
+		},
+		{
+			name: "missing mode fails",
+			content: `
+-- lit-ledger:migration-transaction
+CREATE TABLE tx_default (id INTEGER);
+`,
+			wantErr: "unrecognized migration transaction mode directive",
+		},
+		{
+			name: "duplicate fails",
+			content: `
+-- lit-ledger:migration-transaction none
+-- lit-ledger:migration-transaction none
+CREATE TABLE tx_default (id INTEGER);
+`,
+			wantErr: "multiple migration transaction mode directives",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := migrationTransactionModeFor([]byte(tt.content))
+			if tt.wantErr != "" {
+				if err == nil {
+					t.Fatalf("migrationTransactionModeFor() returned nil error, want %q", tt.wantErr)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("migrationTransactionModeFor() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("migrationTransactionModeFor() returned error: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("migrationTransactionModeFor() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateMigrationTransactionMode(t *testing.T) {
+	t.Parallel()
+
+	if err := validateMigrationTransactionMode(dialect.NewPostgres(), migrationTransactionNone); err != nil {
+		t.Fatalf("validateMigrationTransactionMode(postgres none) returned error: %v", err)
+	}
+	if err := validateMigrationTransactionMode(dialect.NewSQLite(), migrationTransactionDefault); err != nil {
+		t.Fatalf("validateMigrationTransactionMode(sqlite default) returned error: %v", err)
+	}
+	err := validateMigrationTransactionMode(dialect.NewSQLite(), migrationTransactionNone)
+	if err == nil {
+		t.Fatal("validateMigrationTransactionMode(sqlite none) returned nil error")
+	}
+	if !strings.Contains(err.Error(), `only supported for dialect "postgres"`) {
+		t.Fatalf("validateMigrationTransactionMode(sqlite none) error = %v, want Postgres-only message", err)
+	}
+}
+
+func TestRunMigrationFromFSWithDialectNonTransactionalDirective(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDB(t)
+	writer := database.Writer()
+	if _, err := writer.Exec(`CREATE TABLE schema_migrations (
+		name TEXT PRIMARY KEY,
+		applied_at INTEGER NOT NULL DEFAULT 0
+	) STRICT`); err != nil {
+		t.Fatalf("creating schema_migrations test table: %v", err)
+	}
+
+	err := runMigrationFromFSWithDialect(
+		context.Background(),
+		writer,
+		fstest.MapFS{
+			"migrations/001_non_transactional.sql": {
+				Data: []byte(`
+-- lit-ledger:migration-transaction none
+CREATE TABLE non_transactional_probe (id INTEGER PRIMARY KEY);
+`),
+			},
+		},
+		dialect.NewPostgres(),
+		"migrations",
+		"001_non_transactional.sql",
+	)
+	if err != nil {
+		t.Fatalf("runMigrationFromFSWithDialect(non-transactional) returned error: %v", err)
+	}
+
+	var tableName string
+	if err := writer.QueryRow(
+		"SELECT name FROM sqlite_master WHERE type='table' AND name='non_transactional_probe'",
+	).Scan(&tableName); err != nil {
+		t.Fatalf("non-transactional migration table not found: %v", err)
+	}
+	var count int
+	if err := writer.QueryRow(
+		"SELECT COUNT(*) FROM schema_migrations WHERE name = ?",
+		"001_non_transactional.sql",
+	).Scan(&count); err != nil {
+		t.Fatalf("counting non-transactional migration record: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("non-transactional migration record count = %d, want 1", count)
 	}
 }
 

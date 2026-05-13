@@ -33,6 +33,7 @@ Markers:
 ```sql
 -- lit-ledger:db-portability portable
 -- lit-ledger:db-portability sqlite-only-approved ADR-0003
+-- lit-ledger:db-portability postgres-only-approved ADR-0003
 ```
 EOF
     cat > "$root/PLAN.md" <<'EOF'
@@ -69,6 +70,22 @@ CREATE TABLE users (id INTEGER PRIMARY KEY);
 EOF
 expect_policy_fail "$case_root" "new unmarked migration should fail"
 
+case_root="$tmp_root/unmarked-postgres-substream"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
+CREATE TABLE users (id BIGSERIAL PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "new unmarked Postgres substream migration should fail"
+
+case_root="$tmp_root/postgres-substream-baseline-spoof"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+cat > "$case_root/internal/db/migrations/postgres/026_book_cover_generation.sql" <<'EOF'
+CREATE TABLE users (id BIGSERIAL PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "Postgres substream migration with baseline filename should fail"
+
 case_root="$tmp_root/same-prefix-after-baseline"
 write_minimal_repo "$case_root"
 cat > "$case_root/internal/db/migrations/026_book_cover_generation_patch.sql" <<'EOF'
@@ -83,12 +100,28 @@ CREATE TABLE identities (id INTEGER PRIMARY KEY);
 EOF
 expect_policy_fail "$case_root" "new migration with pre-baseline prefix should fail"
 
+case_root="$tmp_root/marked-injected-025"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/025_identity.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+CREATE TABLE identities (id INTEGER PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "marked migration with pre-baseline prefix should fail"
+
 case_root="$tmp_root/injected-026"
 write_minimal_repo "$case_root"
 cat > "$case_root/internal/db/migrations/026_accounts.sql" <<'EOF'
 CREATE TABLE accounts (id INTEGER PRIMARY KEY);
 EOF
 expect_policy_fail "$case_root" "new migration sorting before the baseline filename should fail"
+
+case_root="$tmp_root/marked-injected-026"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/026_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+CREATE TABLE accounts (id INTEGER PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "marked migration with baseline prefix but different filename should fail"
 
 case_root="$tmp_root/marker-variant"
 write_minimal_repo "$case_root"
@@ -179,6 +212,108 @@ SELECT changes();
 EOF
 expect_policy_fail "$case_root" "portable migration with changes() should fail"
 
+case_root="$tmp_root/portable-with-bigserial"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+CREATE TABLE users (id BIGSERIAL PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "portable migration with BIGSERIAL should fail"
+
+case_root="$tmp_root/portable-with-concurrent-index"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+CREATE INDEX CONCURRENTLY idx_users_name ON users (name);
+EOF
+expect_policy_fail "$case_root" "portable migration with CREATE INDEX CONCURRENTLY should fail"
+
+case_root="$tmp_root/portable-with-postgres-cast"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+UPDATE users SET name = id::text;
+EOF
+expect_policy_fail "$case_root" "portable migration with Postgres cast syntax should fail"
+
+case_root="$tmp_root/portable-with-now"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+UPDATE users SET updated_at = now();
+EOF
+expect_policy_fail "$case_root" "portable migration with now() should fail"
+
+case_root="$tmp_root/invalid-transaction-directive"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+-- lit-ledger:migration-transaction maybe
+CREATE TABLE users (id INTEGER PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "unknown migration transaction directive should fail"
+
+case_root="$tmp_root/malformed-transaction-directive"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+-- lit-ledger:migration-transaction
+CREATE TABLE users (id INTEGER PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "missing migration transaction mode should fail"
+
+case_root="$tmp_root/duplicate-transaction-directive"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+-- lit-ledger:migration-transaction none
+-- lit-ledger:migration-transaction none
+CREATE TABLE users (id INTEGER PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "duplicate migration transaction directives should fail"
+
+case_root="$tmp_root/transaction-directive-outside-postgres"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+-- lit-ledger:migration-transaction none
+CREATE TABLE users (id INTEGER PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "migration transaction directive outside Postgres stream should fail"
+
+case_root="$tmp_root/transaction-directive-after-sql"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability postgres-only-approved ADR-0003
+-- SQLite: no equivalent; use a normal CREATE INDEX in the SQLite stream if needed.
+CREATE INDEX CONCURRENTLY idx_users_name ON users (name);
+-- lit-ledger:migration-transaction none
+EOF
+expect_policy_fail "$case_root" "migration transaction directive after SQL should fail"
+
+case_root="$tmp_root/transaction-directive-extra-comment-space"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability postgres-only-approved ADR-0003
+-- SQLite: no equivalent; use a normal CREATE INDEX in the SQLite stream if needed.
+--  lit-ledger:migration-transaction none
+CREATE INDEX CONCURRENTLY idx_users_name ON users (name);
+EOF
+expect_policy_fail "$case_root" "migration transaction directive with extra comment whitespace should fail"
+
+case_root="$tmp_root/transaction-directive-tab-whitespace"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+printf '%s\n%s\n%s\n%s\n' \
+    '-- lit-ledger:db-portability postgres-only-approved ADR-0003' \
+    '-- SQLite: no equivalent; use a normal CREATE INDEX in the SQLite stream if needed.' \
+    $'-- lit-ledger:migration-transaction\tnone' \
+    'CREATE INDEX CONCURRENTLY idx_users_name ON users (name);' \
+    > "$case_root/internal/db/migrations/postgres/027_accounts.sql"
+expect_policy_fail "$case_root" "migration transaction directive with tab whitespace should fail"
+
 case_root="$tmp_root/grep-error"
 write_minimal_repo "$case_root"
 ln -s "$case_root/internal/db/migrations/missing.sql" "$case_root/internal/db/migrations/027_broken.sql"
@@ -206,6 +341,55 @@ cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
 CREATE TABLE users (id INTEGER PRIMARY KEY) STRICT;
 EOF
 run_policy "$case_root" >/dev/null || fail "SQLite-only migration with ADR and Postgres rationale should pass"
+
+case_root="$tmp_root/sqlite-approved-in-postgres-substream"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability sqlite-only-approved ADR-0003
+-- Postgres: not a valid marker in the Postgres stream.
+CREATE TABLE users (id INTEGER PRIMARY KEY) STRICT;
+EOF
+expect_policy_fail "$case_root" "SQLite-only approval in Postgres substream should fail"
+
+case_root="$tmp_root/marked-postgres-substream"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability portable
+CREATE TABLE users (id INTEGER PRIMARY KEY);
+EOF
+run_policy "$case_root" >/dev/null || fail "marked Postgres substream migration should pass"
+
+case_root="$tmp_root/postgres-only-outside-postgres-substream"
+write_minimal_repo "$case_root"
+cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability postgres-only-approved ADR-0003
+-- SQLite: not available outside the Postgres stream.
+CREATE TABLE users (id BIGSERIAL PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "Postgres-only approval outside Postgres stream should fail"
+
+case_root="$tmp_root/postgres-only-blank-rationale"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability postgres-only-approved ADR-0003
+-- SQLite:
+CREATE TABLE users (id BIGSERIAL PRIMARY KEY);
+EOF
+expect_policy_fail "$case_root" "Postgres-only approval with blank SQLite rationale should fail"
+
+case_root="$tmp_root/postgres-only-with-transaction-directive"
+write_minimal_repo "$case_root"
+mkdir -p "$case_root/internal/db/migrations/postgres"
+cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
+-- lit-ledger:db-portability postgres-only-approved ADR-0003
+-- SQLite: no equivalent; use a normal CREATE INDEX in the SQLite stream if needed.
+-- lit-ledger:migration-transaction none
+CREATE INDEX CONCURRENTLY idx_users_name ON users (name);
+EOF
+run_policy "$case_root" >/dev/null || fail "Postgres-only migration with transaction directive should pass"
 
 run_policy "$REPO_ROOT" >/dev/null || fail "repository policy should pass"
 

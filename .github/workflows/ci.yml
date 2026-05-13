@@ -359,6 +359,58 @@ jobs:
           # coverage; gate only on Ubuntu where the full test set runs.
           bash scripts/check-coverage.sh coverage-${{ matrix.os }}.out
 
+  postgres-migrations:
+    name: Postgres Migration-Up
+    runs-on: ubuntu-latest
+    if:
+      ${{ always() && (github.event_name != 'pull_request' || github.event.action
+      != 'edited' || github.event.changes.base != null) }}
+    needs:
+      - lint-workflows
+      - changelog-gate
+      - lint-backend
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: lit_ledger_test
+          POSTGRES_PASSWORD: lit_ledger_test
+          POSTGRES_USER: lit_ledger
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U lit_ledger -d lit_ledger_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 6
+    steps:
+      - name: Verify lint prerequisite
+        if: ${{ needs.lint-backend.result != 'success' }}
+        shell: bash
+        run: |
+          echo "::error::lint-backend must pass before Postgres migration tests can run"
+          echo "Postgres migration diagnostics: \
+            lint-workflows.result=${{ needs.lint-workflows.result }} \
+            changelog-gate.result=${{ needs.changelog-gate.result }} \
+            lint-backend.result=${{ needs.lint-backend.result }}"
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Run Postgres migration-up test
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db -run '^TestPostgresMigrationUpWithDSN$' -count=1
+
   lint-frontend:
     name: Lint Frontend
     runs-on: ubuntu-latest
@@ -682,6 +734,7 @@ jobs:
       || github.event.changes.base != null }}
     needs:
       - test-backend
+      - postgres-migrations
       - test-frontend
       - api-contracts
       - dev-script-reliability

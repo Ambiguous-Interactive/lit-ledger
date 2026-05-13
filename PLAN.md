@@ -250,10 +250,36 @@ is explicitly supported and tested.
       `internal/db/db.go`, mirrored by a shell-level `pgx-driver-registration-contract.test.sh`).
 - [x] Adopt expand/contract migration rules.
       (`docs/db-portability/migration-rules.md`)
-- Add executable checks that prevent hidden SQLite-only behavior in new shared
-  repository queries (beyond the migration-marker guardrail already in place).
-- Add Postgres migration support for the full existing schema plus new
-  platform resources.
+- [x] Add executable checks that prevent hidden SQLite-only behavior in new
+      shared repository queries (beyond the migration-marker guardrail already
+      in place). ✅ `internal/db/sqlite_only_query_contract_test.go` freezes
+      known SQLite-only repository SQL as explicit Phase 3 debt and rejects new
+      unreviewed FTS5, SQLite JSON aggregate, scalar `MAX`/`MIN`,
+      `COLLATE NOCASE`, SQLite `INSERT OR` conflict algorithms, `PRAGMA`,
+      `STRICT`, and related constructs. Allowlist entries are scoped to exact
+      detector matches inside approved snippets, so a whole string literal is
+      not exempted by one approved construct.
+- [x] Add a dialect-aware migration-runner scaffold and layout contract. ✅
+      `RunMigrations` remains the SQLite compatibility wrapper, while
+      `RunMigrationsWithDialect` selects a per-dialect migration stream, emits
+      dialect-specific `schema_migrations` metadata SQL, rewrites migration
+      record placeholders through the selected dialect, and fails before
+      mutation when a dialect stream is invalid or empty. The runner also
+      supports an explicit non-transactional migration directive for future
+      Postgres operations such as concurrent index creation, with portability
+      policy coverage for dialect substreams and explicit Postgres-only
+      migration approvals.
+- [x] Add a Postgres migration baseline for the full existing schema through
+      migration 026. ✅ `internal/db/migrations/postgres/027_postgres_schema_baseline.sql`
+      creates the fresh-install Postgres schema, category seed data,
+      Postgres full-text search index, and Postgres equivalents for current
+      views/triggers.
+- [x] Wire CI-provisioned Postgres migration-up coverage. ✅ The
+      `postgres-migrations` CI job starts an explicit `postgres:17-alpine`
+      service and runs `TestPostgresMigrationUpWithDSN`, making the dedicated
+      Postgres stream execute against a live database before build artifacts.
+- Add Postgres migrations for new platform resources as Phase 4-8 auth,
+  membership, upload, asset, and variant schemas are introduced.
 - Add a repository/service contract test harness that runs against:
   - SQLite.
   - Postgres test container/service in CI.
@@ -279,7 +305,9 @@ is explicitly supported and tested.
 ### Acceptance Criteria
 
 - Core repository/service tests pass against SQLite and Postgres.
-- Migrations can create a fresh Postgres schema.
+- Migrations can create a fresh Postgres schema. ✅ Schema baseline and
+  CI-provisioned live migration-up coverage added; local live coverage remains
+  available by setting `LIT_LEDGER_TEST_POSTGRES_DSN` to a disposable database.
 - Search works on Postgres for title, author, tags, source, media type, and
   reading status filters.
 - New migration rules are documented and enforced for future schema changes.
@@ -297,8 +325,22 @@ is explicitly supported and tested.
   `scripts/pgx-driver-registration-contract.test.sh`)
 - `NewDBWithDialect` Postgres error-path tests (empty DSN, unresolvable host,
   unknown dialect, nil dialect). ✅ (`internal/db/db_postgres_test.go`)
+- SQLite-only repository SQL drift contract. ✅
+  (`internal/db/sqlite_only_query_contract_test.go`)
+- Dialect-aware migration runner scaffold and Postgres stream discovery tests. ✅
+  (`internal/db/migrate_test.go::TestRunMigrationsWithDialectSQLiteUsesExistingStream`,
+  `TestRunMigrationsWithDialectPostgresUsesDedicatedStream`,
+  `TestPostgresSchemaBaselineShape`,
+  `TestPostgresMigrationUpWithDSN` gated by `LIT_LEDGER_TEST_POSTGRES_DSN`,
+  `TestValidateMigrationStreamPostgresRejectsEmptySQLSet`,
+  `TestMigrationsTableSQLIsDialectAware`,
+  `TestMigrationRecordSQLIsDialectAware`, and
+  `TestRunMigrationFromFSWithDialectNonTransactionalDirective`)
 
-- Dual-DB migration-up test.
+- Live Postgres migration-up test. ✅ SQLite migration-up coverage remains in
+  the backend suite, and CI now runs the dedicated Postgres migration stream
+  against a live service. This is not the full dual-DB repository/service
+  contract harness.
 - Dual-DB repository contract tests.
 - Search parity tests.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.

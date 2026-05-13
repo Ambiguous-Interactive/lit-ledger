@@ -6,9 +6,9 @@ import (
 )
 
 // postgresDialect describes the Postgres back-end via jackc/pgx/v5's
-// database/sql wrapper. No Postgres migrations exist yet; this
-// implementation establishes the boundary so a future migration stream and
-// repository refactor can target it without touching the SQLite path.
+// database/sql wrapper. A fresh-install migration baseline exists, but
+// repository SQL is still being refactored toward full Postgres runtime
+// parity.
 //
 // Driver registration (the blank import of jackc/pgx/v5/stdlib) lives in
 // internal/db/db.go to keep this package free of database/sql side effects

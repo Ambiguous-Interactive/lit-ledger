@@ -33,6 +33,26 @@ Related: [ADR 0003](../adr/0003-database-portability-strategy.md),
    that drops the old column / table / index. This migration is
    destructive and runs in its own deploy.
 
+## Transaction Mode
+
+Migrations run inside one transaction by default. This is the safest
+mode for normal additive table/column/index changes because a failed
+file rolls back before it is recorded in `schema_migrations`.
+
+Use a non-transactional migration only when the database requires it,
+such as Postgres `CREATE INDEX CONCURRENTLY`:
+
+```sql
+-- lit-ledger:migration-transaction none
+```
+
+Keep these migrations narrow. The SQL execution and
+`schema_migrations` recording are not atomic in this mode, so the file
+must be safe to diagnose and repair if recording fails after execution.
+The directive must appear in the leading comment block before any SQL.
+The policy checker accepts this directive only in the Postgres migration
+stream and rejects malformed, duplicate, or late directives.
+
 ## Concrete Examples
 
 ### Renaming a column
