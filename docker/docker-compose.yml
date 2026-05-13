@@ -260,7 +260,7 @@ services:
     # under the `llm` profile for backward compat with operators who pull
     # the model up manually; the auto-host path through the supervisor
     # uses container_name lit-ledger-ollama from docker/docker-compose.dependencies.yml.
-    image: ollama/ollama:0.23.2
+    image: ollama/ollama:0.23.3
     container_name: lit-ledger-ollama-standalone
     labels:
       managed-by: operator
