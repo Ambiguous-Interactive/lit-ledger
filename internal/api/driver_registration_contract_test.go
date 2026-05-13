@@ -21,6 +21,25 @@ import (
 func TestSQLiteDriverRegistrationCentralized(t *testing.T) {
 	t.Parallel()
 
+	assertDriverImportCentralized(t, `"modernc.org/sqlite"`)
+}
+
+// TestPgxDriverRegistrationCentralized mirrors the SQLite contract for the
+// pgx Postgres driver. Pinning every flavor of pgx/v5/stdlib import to
+// internal/db/db.go keeps the database/sql driver-registration surface
+// small and predictable across the codebase.
+func TestPgxDriverRegistrationCentralized(t *testing.T) {
+	t.Parallel()
+
+	assertDriverImportCentralized(t, `"github.com/jackc/pgx/v5/stdlib"`)
+}
+
+// assertDriverImportCentralized walks the repo and fails the test if
+// importPath is imported anywhere other than internal/db/db.go. importPath
+// is the quoted form as it appears in source (e.g. `"modernc.org/sqlite"`).
+func assertDriverImportCentralized(t *testing.T, importPath string) {
+	t.Helper()
+
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")
@@ -47,7 +66,7 @@ func TestSQLiteDriverRegistrationCentralized(t *testing.T) {
 
 		rel := filepath.ToSlash(mustRel(repoRoot, path))
 		for _, imp := range fileAST.Imports {
-			if imp.Path == nil || imp.Path.Value != `"modernc.org/sqlite"` {
+			if imp.Path == nil || imp.Path.Value != importPath {
 				continue
 			}
 			if rel == allowedFile {
@@ -55,18 +74,19 @@ func TestSQLiteDriverRegistrationCentralized(t *testing.T) {
 				continue
 			}
 			pos := fset.Position(imp.Pos())
-			violations = append(violations, pos.String()+": import of modernc.org/sqlite is only allowed in "+allowedFile)
+			violations = append(violations, pos.String()+": import of "+importPath+" is only allowed in "+allowedFile)
 		}
 	}
 
 	if !foundCanonical {
-		t.Fatalf("missing centralized SQLite driver registration in %s", allowedFile)
+		t.Fatalf("missing centralized driver registration for %s in %s", importPath, allowedFile)
 	}
 
 	if len(violations) > 0 {
 		sort.Strings(violations)
 		t.Fatalf(
-			"SQLite driver registration contract violations:\n%s\n\nFix: remove the import and use db.NewDB() or the appropriate test helper instead",
+			"driver registration contract violations for %s:\n%s\n\nFix: remove the import and use db.NewDB()/db.NewDBWithDialect() or the appropriate test helper instead",
+			importPath,
 			strings.Join(violations, "\n"),
 		)
 	}

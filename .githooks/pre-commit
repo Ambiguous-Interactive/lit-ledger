@@ -152,7 +152,7 @@ for f in "${staged_existing_files[@]}"; do
         hook_should_run_api_response_write_errors "$f" || \
         hook_should_run_go_format_scope "$f" || \
         hook_should_run_error_format_pointer "$f" || \
-        hook_should_run_sqlite_driver_registration "$f" || \
+        hook_should_run_db_driver_registration "$f" || \
         hook_should_run_actionlint_install_contracts "$f"; then
         append_hook_worktree_target "$f"
     fi
@@ -296,10 +296,11 @@ else
     step_info "Step 3h: Runtime pointer-format contract guard not triggered"
 fi
 
-if hook_should_run_sqlite_driver_registration "${staged_files[@]}"; then
+if hook_should_run_db_driver_registration "${staged_files[@]}"; then
     run_guard "Step 3i: SQLite driver registration contract guard" bash scripts/sqlite-driver-registration-contract.test.sh
+    run_guard "Step 3i1: pgx driver registration contract guard" bash scripts/pgx-driver-registration-contract.test.sh
 else
-    step_info "Step 3i: SQLite driver registration contract guard not triggered"
+    step_info "Step 3i: Database driver registration contract guards not triggered"
 fi
 
 if hook_should_run_actionlint_install_contracts "${staged_files[@]}"; then

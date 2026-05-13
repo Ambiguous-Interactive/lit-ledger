@@ -117,6 +117,13 @@ assert_pattern_in_file 'hook_should_run_api_logger_usage' "pre-commit must gate 
 assert_pattern_in_file 'hook_should_run_api_response_write_errors' "pre-commit must gate API write-error guard by changed paths" "$PRE_COMMIT"
 assert_pattern_in_file 'Step 3e: API logger usage guard' "pre-commit missing Step 3e API logger guard" "$PRE_COMMIT"
 assert_pattern_in_file 'bash scripts/api-logger-usage\.test\.sh' "pre-commit Step 3e must run scripts/api-logger-usage.test.sh" "$PRE_COMMIT"
+# Step 3i sub-labels: distinct SQLite (3i) and pgx (3i1) guards, and a
+# category-name else branch. Pins the corrected shape so a future
+# contributor cannot silently regress to the misleading "Step 3i: SQLite"
+# double-labeled form that conflated both contracts.
+assert_pattern_in_file 'Step 3i: SQLite driver registration contract guard' "pre-commit missing Step 3i SQLite driver registration guard label" "$PRE_COMMIT"
+assert_pattern_in_file 'Step 3i1: pgx driver registration contract guard' "pre-commit missing Step 3i1 pgx driver registration guard label" "$PRE_COMMIT"
+assert_pattern_in_file 'Step 3i: Database driver registration contract guards not triggered' "pre-commit missing Step 3i not-triggered else-branch label" "$PRE_COMMIT"
 assert_pattern_in_file 'bash scripts/lint-shell-files\.sh' "pre-commit must lint staged shell files via shared shell lint helper" "$PRE_COMMIT"
 assert_pattern_in_file 'npm exec --workspace web -- eslint "[$]\{frontend_files\[@\]\}"' "pre-commit frontend lint must execute eslint from the root workspace" "$PRE_COMMIT"
 assert_pattern_in_file 'Run: npm ci' "pre-commit frontend dependency remediation must use root workspace install" "$PRE_COMMIT"
@@ -221,6 +228,7 @@ write_hook_guard_stubs() {
         scripts/go-format-scope.test.sh \
         scripts/error-format-pointer-contract.test.sh \
         scripts/sqlite-driver-registration-contract.test.sh \
+        scripts/pgx-driver-registration-contract.test.sh \
         scripts/actionlint-install-contracts.test.sh \
         scripts/lint-shell-files.sh; do
         write_executable_stub "$repo/$guard" '#!/usr/bin/env bash

@@ -271,14 +271,14 @@ hook_should_run_go_format_scope() {
     return 1
 }
 
-hook_should_run_sqlite_driver_registration() {
+hook_should_run_db_driver_registration() {
     local f
     for f in "$@"; do
         if hook_is_any_go_path "$f"; then
             return 0
         fi
         case "$f" in
-            go.mod|go.sum|scripts/sqlite-driver-registration-contract.test.sh|internal/db/sqlite_driver_registration_contract_test.go)
+            go.mod|go.sum|scripts/sqlite-driver-registration-contract.test.sh|scripts/pgx-driver-registration-contract.test.sh|internal/api/driver_registration_contract_test.go)
                 return 0
                 ;;
         esac

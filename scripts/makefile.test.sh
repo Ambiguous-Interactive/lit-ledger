@@ -180,11 +180,100 @@ if [[ " $agent_preflight_deps " != *" check-agent-contracts-early "* ]]; then
 fi
 
 runtime_contracts_block="$(extract_target_block "check-runtime-contracts-early")"
-for required_script in scripts/private-dir-permissions.test.sh scripts/webhook-auth-order.test.sh scripts/byte-size-units.test.sh scripts/api-logger-usage.test.sh scripts/api-response-write-errors.test.sh scripts/error-format-pointer-contract.test.sh scripts/sqlite-driver-registration-contract.test.sh; do
-  contract_check_pattern_in_block "$runtime_contracts_block" "bash[[:space:]]+$required_script" \
+# Canonical required list — must match the Makefile target body 1:1, in the
+# same order. Adding a `bash scripts/...` line to the Makefile target body
+# without listing it here triggers the exhaustiveness check below; removing
+# a script from the Makefile without removing it here triggers the
+# pattern-presence check. Drift in either direction is now impossible.
+required_scripts=(
+  scripts/private-dir-permissions.test.sh
+  scripts/webhook-auth-order.test.sh
+  scripts/byte-size-units.test.sh
+  scripts/api-logger-usage.test.sh
+  scripts/api-response-write-errors.test.sh
+  scripts/error-format-pointer-contract.test.sh
+  scripts/sqlite-driver-registration-contract.test.sh
+  scripts/pgx-driver-registration-contract.test.sh
+  scripts/check-db-portability-policy.sh
+)
+for required_script in "${required_scripts[@]}"; do
+  # Escape `.` for ERE so a script with `.` in its name matches literally
+  # rather than as a wildcard. Accept the optional Makefile recipe prefixes
+  # `@` (silence echo) and `-` (ignore errors) so a future contributor who
+  # writes `@bash scripts/foo.sh` does not silently bypass the presence
+  # check below. Either prefix may appear singly or together (`@-bash`).
+  required_script_pattern="${required_script//./\\.}"
+  contract_check_pattern_in_block "$runtime_contracts_block" "[@-]*bash[[:space:]]+$required_script_pattern" \
       "check-runtime-contracts-early must run $required_script" \
       "$MAKEFILE" "bash $required_script" || true
 done
+
+# Exhaustiveness: any `scripts/...` reference observed in the extracted
+# target block on a `bash` recipe line that is NOT in required_scripts
+# indicates the Makefile target body added a script without updating this
+# contract.
+#
+# Canonical shape requirement: each recipe line of
+# `check-runtime-contracts-early` MUST invoke a script via
+# `[@-]*bash <prefix>/scripts/<name>` (where `<prefix>/` is optional and
+# may include make variables like `$(REPO_ROOT)/`; the Makefile recipe
+# prefixes `@` (silence echo) and `-` (ignore errors) are both accepted,
+# singly or together as `@-bash`). Routing a script through `$(MAKE)`,
+# `sh`, `source`, or `bash -c '...'` is NOT supported and will silently
+# bypass this gate — keep invocations in the literal `bash ...` form so
+# the awk scan below observes them. Trailing `# ...` comments on a recipe
+# line would also emit phantom tokens from any `scripts/<name>` substring
+# they mention; today's target has no trailing comments but the
+# `sub(/[[:space:]]+#.*/, "", $0)` strip below pre-empts that hazard.
+#
+# Implementation notes: we scan lines that contain a `bash` token (with
+# any leading Makefile recipe prefix mix), then walk every `scripts/<name>`
+# token on the line and capture the trailing `scripts/<name>` portion.
+# This makes the check tolerant of `$(REPO_ROOT)/scripts/foo.sh` and
+# similar path prefixes while still pinning the `scripts/<name>` shape.
+# POSIX awk only (no gawk-only `match(..., arr)` third-arg capture), so we
+# loop with RSTART/RLENGTH + substr.
+observed_scripts="$(printf '%s\n' "$runtime_contracts_block" | awk '
+  # Skip blank and comment-only lines so a stray `# comment` cannot
+  # produce a phantom token.
+  /^[[:space:]]*(#|$)/ { next }
+  # Strip any trailing recipe comment before scanning so a `# see
+  # scripts/bar.sh for context` tail does not emit a phantom token. POSIX
+  # awk `sub` operates on $0 in place. The `[[:space:]]+#` anchor avoids
+  # matching `#` inside a quoted argument or URL fragment.
+  { sub(/[[:space:]]+#.*/, "", $0) }
+  # Only consider recipe lines that actually invoke `bash` (with a
+  # following space, so we do not pick up `bashfoo`). The optional
+  # `[@-]*` prefix matches Makefile recipe prefixes `@` (silence) and
+  # `-` (ignore-errors) in any order.
+  /[[:space:]][@-]*bash[[:space:]]/ || /^[@-]*bash[[:space:]]/ {
+    rest = $0
+    while (match(rest, /scripts\/[^[:space:];&|]+/) > 0) {
+      tok = substr(rest, RSTART, RLENGTH)
+      print tok
+      rest = substr(rest, RSTART + RLENGTH)
+    }
+  }
+')"
+while IFS= read -r observed_script; do
+  [[ -z "$observed_script" ]] && continue
+  # Membership check against required_scripts.
+  listed=false
+  for required_script in "${required_scripts[@]}"; do
+    if [[ "$observed_script" == "$required_script" ]]; then
+      listed=true
+      break
+    fi
+  done
+  if [[ "$listed" == false ]]; then
+    contract_record_failure \
+      "check-runtime-contracts-early invokes $observed_script which is not listed in required_scripts in scripts/makefile.test.sh" \
+      "$MAKEFILE" \
+      "drift" \
+      "add $observed_script to required_scripts in scripts/makefile.test.sh"
+  fi
+done <<< "$observed_scripts"
+unset required_scripts required_script required_script_pattern observed_scripts observed_script listed
 
 agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
 for required_dep in lint-backend-after-preflight test-backend-after-preflight; do

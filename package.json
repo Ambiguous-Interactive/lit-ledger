@@ -15,6 +15,7 @@
     "generate:api-client": "node scripts/generate-api-client.mjs",
     "check:api-client": "node scripts/generate-api-client.mjs --check",
     "check:permissions": "node scripts/check-permission-matrix.mjs",
+    "check:db-portability": "bash scripts/check-db-portability-policy.sh",
     "hooks:install": "bash scripts/install-hooks.sh",
     "lint:llm": "make lint-llm-instructions",
     "lint:llm:fix": "make lint-llm-instructions-fix",

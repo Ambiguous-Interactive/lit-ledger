@@ -166,7 +166,13 @@ For `ncruces/go-sqlite3`, IMMEDIATE is the default — no extra config needed.
 
 **Only `internal/db/db.go` may import `modernc.org/sqlite`** — any import
 form (blank, named, or default) triggers driver registration via `init()`.
-Enforced by pre-commit Step 3i and `TestSQLiteDriverRegistrationCentralized`.
+Enforced by pre-commit Step 3i (`scripts/sqlite-driver-registration-contract.test.sh`) and the Go contract test `TestSQLiteDriverRegistrationCentralized`.
+
+The same centralization applies to the Postgres driver: **only
+`internal/db/db.go` may import `github.com/jackc/pgx/v5/stdlib`**. Enforced by
+pre-commit Step 3i1 (`scripts/pgx-driver-registration-contract.test.sh`) and the Go
+contract test `TestPgxDriverRegistrationCentralized` in
+`internal/api/driver_registration_contract_test.go`.
 
 Tests should import `internal/db` and call `db.NewDB()` (or use test helpers
 like `setupTestServer()`). Never import the SQLite driver directly.

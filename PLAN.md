@@ -233,10 +233,25 @@ is explicitly supported and tested.
 
 ### Implementation
 
-- Introduce a database portability strategy:
-  - Either a small dialect layer over `database/sql`, or separate repository
-    SQL per dialect where needed.
-  - Avoid hidden SQLite-only behavior in new queries.
+- [x] Introduce a database portability strategy:
+  - [x] Codify the current SQLite migration baseline and require future
+        migrations to declare their portability status.
+        (`docs/adr/0003-database-portability-strategy.md`,
+        `scripts/check-db-portability-policy.sh`)
+  - [x] Document query portability expectations in ADR 0003. This is guidance
+        only until a repository/query contract harness is added.
+- [x] Add a small dialect layer over `database/sql`. ✅ Implemented in
+      `internal/db/dialect/` with `Dialect` interface, `NewSQLite()`,
+      `NewPostgres()`, placeholder rewriting that understands E-strings and
+      dollar-quoted blocks, dialect-name constants, and a concurrency-safe
+      registry.
+- [x] Wire Postgres-capable connection support into `internal/db.NewDBWithDialect`
+      with a bounded open timeout (`pgx` driver centralized via blank import in
+      `internal/db/db.go`, mirrored by a shell-level `pgx-driver-registration-contract.test.sh`).
+- [x] Adopt expand/contract migration rules.
+      (`docs/db-portability/migration-rules.md`)
+- Add executable checks that prevent hidden SQLite-only behavior in new shared
+  repository queries (beyond the migration-marker guardrail already in place).
 - Add Postgres migration support for the full existing schema plus new
   platform resources.
 - Add a repository/service contract test harness that runs against:
@@ -245,19 +260,16 @@ is explicitly supported and tested.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - Use Postgres full-text search for core catalog search.
   - Add trigram/fuzzy matching only where needed for dedupe/search quality.
-- Review existing behavior for portability:
+- Refactor repository SQL to use the dialect's placeholder rewriter and upsert
+  helpers (currently still SQLite-shaped; explicitly deferred — see ADR 0003
+  status log).
+- Review remaining behavior for portability:
   - `STRICT` table assumptions.
   - `ON CONFLICT` syntax and unique-null behavior.
   - Boolean/time serialization.
-  - Placeholder syntax.
   - JSON handling.
   - Transaction isolation.
   - Pagination and ordering.
-- Adopt expand/contract migration rules:
-  - Additive schema changes first.
-  - Backfill in safe background steps when large.
-  - Deploy app version that reads both old and new shape.
-  - Remove old shape only after rollout is complete.
 
 ### Public Interfaces
 
@@ -273,6 +285,18 @@ is explicitly supported and tested.
 - New migration rules are documented and enforced for future schema changes.
 
 ### Tests
+
+- Database portability policy guardrail. ✅
+  (`scripts/check-db-portability-policy.sh` and
+  `scripts/check-db-portability-policy.test.sh`)
+- Dialect abstraction unit tests covering placeholder rewriting (E-strings,
+  dollar quoting, backtick precondition), registry concurrency, and dialect
+  name constants. ✅ (`internal/db/dialect/dialect_test.go`)
+- pgx driver centralization contract (Go + shell). ✅
+  (`internal/api/driver_registration_contract_test.go`,
+  `scripts/pgx-driver-registration-contract.test.sh`)
+- `NewDBWithDialect` Postgres error-path tests (empty DSN, unresolvable host,
+  unknown dialect, nil dialect). ✅ (`internal/db/db_postgres_test.go`)
 
 - Dual-DB migration-up test.
 - Dual-DB repository contract tests.

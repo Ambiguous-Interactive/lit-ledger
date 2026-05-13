@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Complementary Go-level enforcement: TestSQLiteDriverRegistrationCentralized
-# in internal/api/sqlite_driver_registration_contract_test.go
+# in internal/api/driver_registration_contract_test.go
 set -euo pipefail
 
 readonly ALLOWED_REGISTRATION_FILE="internal/db/db.go"
 
-# Catch any reference to the import path — all import forms (blank, named,
+# Catch any reference to the import path -- all import forms (blank, named,
 # default, dot) trigger init() driver registration. Exclude the Go AST
 # contract test itself, which contains the path string in a comparison literal.
 # (The Go AST test needs no exclusion because parser.ImportsOnly only inspects
 # import specs, not string literals in expressions.)
 matches_raw="$(git grep -lF '"modernc.org/sqlite"' -- '*.go' \
-  ':!*sqlite_driver_registration_contract*' || true)"
+  ':!*driver_registration_contract*' || true)"
 found_allowed=false
 disallowed_files=()
 

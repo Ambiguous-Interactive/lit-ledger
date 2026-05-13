@@ -13,12 +13,23 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+
+	// Centralize pgx (Postgres) driver registration in internal/db. The
+	// pgx/v5/stdlib package's init() registers driver name "pgx" with
+	// database/sql; we never call any pgx-specific API here, so the import
+	// is blank. Pinning registration to this file lets the contract test
+	// guarantee that no other package can accidentally pull in a different
+	// driver build.
+	_ "github.com/jackc/pgx/v5/stdlib"
 
 	// Centralize SQLite driver registration in internal/db. Named (non-blank)
 	// because we expose a typed-error helper (sqliteErrorCode) that reads
 	// *sqlite.Error.Code(); a blank import would register the driver but
 	// leave the Error type unreachable.
 	sqlite "modernc.org/sqlite"
+
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 )
 
 // sqliteConstraintUniqueCode is the SQLite extended result code for a UNIQUE
@@ -54,7 +65,7 @@ func DriverName() string {
 }
 
 // BuildFileURI is the exported wrapper around buildFileURI for callers in
-// sibling packages (internal/calibre, internal/backup, …) that construct
+// sibling packages (internal/calibre, internal/backup, ...) that construct
 // their own SQLite DSNs. Joining pragma parameters in a single rawQuery
 // keeps encoding responsibility inside this package, which is the only
 // home of the `file:` URI / Windows-path / percent-encoding rules.
@@ -105,7 +116,7 @@ func BuildFileURI(dbPath string, params ...string) string {
 // avoids the footgun where `filepath.Abs("file:/foo")` produces garbage
 // like `<cwd>/file:/foo`.
 //
-// Windows drive-relative paths (e.g. `C:foo` — a drive letter with no
+// Windows drive-relative paths (e.g. `C:foo` -- a drive letter with no
 // separator before the rest of the path) are NOT absolute and must be
 // resolved via filepath.Abs. Only `C:/foo` or `C:\foo` are true absolute
 // Windows paths. On non-Windows hosts filepath.Abs treats a literal
@@ -161,7 +172,7 @@ func hasFileScheme(dbPath string) bool {
 }
 
 // mergeFileURIQuery returns the serialized form of parsed with extra merged
-// onto the existing RawQuery. Parameters in extra are appended — later
+// onto the existing RawQuery. Parameters in extra are appended -- later
 // values of a duplicated key are interpreted by the SQLite driver in
 // right-most-wins order, which is the convention we want for pragma
 // overrides supplied by buildDSN.
@@ -184,7 +195,7 @@ func mergeFileURIQuery(parsed *url.URL, extra string) string {
 // host is neither empty nor `localhost`) return an error.
 //
 // This is the exported companion of resolveLocalDBPath for sibling packages
-// (internal/calibre, internal/backup, …) that pair BuildFileURI with an
+// (internal/calibre, internal/backup, ...) that pair BuildFileURI with an
 // up-front os.Stat guard.
 func ResolveLocalDBPath(dbPath string) (string, error) {
 	return resolveLocalDBPath(dbPath)
@@ -197,7 +208,7 @@ func ResolveLocalDBPath(dbPath string) (string, error) {
 // URI: callers forward the resolved local path (not the original URI) to
 // BuildFileURI, which re-encodes it as a canonical `file:///...` URI. A
 // caller that passes a file:// URI therefore observes the round trip:
-// user URI → local path (via resolveLocalDBPath) → canonical file URI (via
+// user URI -> local path (via resolveLocalDBPath) -> canonical file URI (via
 // BuildFileURI). Using the normalized local path consistently for both the
 // stat check and the DSN build keeps a single source of truth for what is
 // being opened.
@@ -205,7 +216,7 @@ func ResolveLocalDBPath(dbPath string) (string, error) {
 // Returns a clear error for ENOENT, non-regular files (directories,
 // devices, sockets), and unsupported URI forms so the caller never hands a
 // bad path to modernc.org/sqlite (which would silently create an empty
-// 0-byte file). The os.FileInfo is intentionally not returned — no
+// 0-byte file). The os.FileInfo is intentionally not returned -- no
 // production caller needs it, so the signature is kept minimal.
 func StatLocalDBPath(dbPath string) (string, error) {
 	return statLocalDBPath(dbPath)
@@ -214,14 +225,14 @@ func StatLocalDBPath(dbPath string) (string, error) {
 // resolveLocalDBPath converts dbPath into a plain filesystem path. A plain
 // path passes through verbatim; a `file:` URI is parsed via net/url.Parse and
 // its Path component returned (url.URL.Path is already percent-decoded).
-// Returns an error for opaque URIs (file:<opaque> — e.g. file::memory:,
+// Returns an error for opaque URIs (file:<opaque> -- e.g. file::memory:,
 // file:mydb), SHM / in-memory DSN query forms (file:?mode=memory), non-local
 // hosts, and empty-path URIs.
 //
 // Windows drive-letter handling is OS-dependent: on Windows, a URI of the
 // form file:///C:/foo parses to an internal path of /C:/foo; resolveLocalDBPath
 // strips the single leading slash so callers see the conventional C:/foo
-// Windows form. On non-Windows hosts the strip is NOT applied — a path like
+// Windows form. On non-Windows hosts the strip is NOT applied -- a path like
 // /a:/foo is a legal POSIX filename (colon is not a separator), so we return
 // it verbatim rather than mangling it into a:/foo. Callers handing a
 // `file:///C:/...` URI on a Unix CI do not get the drive-letter convention
@@ -236,7 +247,7 @@ func resolveLocalDBPath(dbPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("parsing file URI %q: %w", dbPath, err)
 	}
-	// file::memory: / file:mydb — opaque form (no `//` authority) has no
+	// file::memory: / file:mydb -- opaque form (no `//` authority) has no
 	// filesystem path we can stat.
 	if parsed.Opaque != "" {
 		return "", fmt.Errorf("in-memory SQLite URIs have no filesystem path: %q", dbPath)
@@ -262,7 +273,7 @@ func resolveLocalDBPath(dbPath string) (string, error) {
 	// legal POSIX filename (colon is not a path separator on Unix), and
 	// mangling it into `a:/foo` would silently break a real caller.
 	//
-	// The shape check — 3-byte bare drive `/X:` OR 4+ bytes with `/X:/` —
+	// The shape check -- 3-byte bare drive `/X:` OR 4+ bytes with `/X:/` --
 	// mirrors the Windows drive-letter + separator convention exactly.
 	if runtime.GOOS == "windows" && isURIWindowsDriveLetterPath(local) {
 		local = local[1:]
@@ -334,7 +345,7 @@ func isWindowsAbsoluteDrivePath(path string) bool {
 }
 
 // isWindowsDriveRelativePath reports whether path (with forward slashes)
-// is a drive-relative Windows path like `C:foo` — a drive letter followed
+// is a drive-relative Windows path like `C:foo` -- a drive letter followed
 // by a non-separator character. These are NOT absolute and must flow
 // through filepath.Abs.
 func isWindowsDriveRelativePath(path string) bool {
@@ -364,11 +375,21 @@ func buildDSN(dbPath string, queryOnly bool) string {
 	return buildFileURI(dbPath, strings.Join(params, "&"))
 }
 
-// DB holds separate SQLite connection pools for reading and writing.
+// DB holds separate connection pools for reading and writing, tagged with
+// the dialect under which they were opened.
 type DB struct {
-	writer *sql.DB
-	reader *sql.DB
-	logger *slog.Logger
+	writer  *sql.DB
+	reader  *sql.DB
+	logger  *slog.Logger
+	dialect dialect.Dialect
+}
+
+// Dialect returns the dialect this DB was opened with. The return value is
+// guaranteed non-nil for DB instances returned by NewDB or NewDBWithDialect.
+// A zero-value *db.DB (uncommon -- direct struct construction is not part of
+// the public API) returns nil.
+func (db *DB) Dialect() dialect.Dialect {
+	return db.dialect
 }
 
 // SetLogger overrides the default no-op logger. Pass nil to leave the
@@ -380,8 +401,59 @@ func (db *DB) SetLogger(logger *slog.Logger) {
 }
 
 // NewDB opens a SQLite database at dbPath with a single-connection writer pool
-// and a reader pool sized to the given number of readers.
+// and a reader pool sized to the given number of readers. The returned DB is
+// tagged with dialect.NewSQLite(). This is a thin wrapper around
+// NewDBWithDialect preserved for existing callers.
 func NewDB(dbPath string, readers int) (*DB, error) {
+	return NewDBWithDialect(dialect.NewSQLite(), dbPath, readers)
+}
+
+// postgresWriterPoolSize is the conservative writer-pool size used when
+// opening a Postgres database via NewDBWithDialect. Postgres has no
+// equivalent of SQLite's single-writer constraint; a small bounded pool
+// keeps per-process connection load predictable. Operators that need more
+// concurrency can switch to a future caller-supplied pool sizer.
+const postgresWriterPoolSize = 8
+
+// postgresOpenTimeout bounds the writer-and-reader PingContext probe used
+// during NewDBWithDialect(postgres, ...). Five seconds is the upper end of
+// what an operator should wait at process startup before the open fails
+// loudly: slow-network tolerance buys very little beyond this point, while
+// an unresponsive server should not be allowed to wedge initialization.
+const postgresOpenTimeout = 5 * time.Second
+
+// NewDBWithDialect opens a database under d. SQLite dialects route through
+// the existing SQLite-shaped DSN builder (buildDSN), the parent-directory
+// guard, and the single-writer/multi-reader pool layout. Postgres dialects
+// open writer and reader pools against the caller-supplied dsn directly --
+// dsn must be a complete Postgres URL or keyword/value string the pgx
+// driver understands; this function does NOT compose a DSN.
+//
+// For Postgres the writer pool is sized to postgresWriterPoolSize and the
+// reader pool to readers. Both pools are PingContext-checked before return.
+// No Postgres-specific pragma analog is applied; future work can layer one
+// on without changing this signature.
+//
+// Any dialect other than the two listed returns a typed error.
+func NewDBWithDialect(d dialect.Dialect, dsn string, readers int) (*DB, error) {
+	if d == nil {
+		return nil, errors.New("NewDBWithDialect: dialect is nil")
+	}
+	switch d.Name() {
+	case dialect.NameSQLite:
+		return openSQLite(d, dsn, readers)
+	case dialect.NamePostgres:
+		return openPostgres(d, dsn, readers)
+	default:
+		return nil, fmt.Errorf("NewDBWithDialect: unsupported dialect %q", d.Name())
+	}
+}
+
+// openSQLite preserves bit-for-bit the behavior of the previous NewDB:
+// parent-directory creation, two URI-form DSNs with the writer and reader
+// pragma sets, a single-connection writer pool, a reader pool of size
+// readers, and a Ping on each pool before returning.
+func openSQLite(d dialect.Dialect, dbPath string, readers int) (*DB, error) {
 	// Ensure database paths are usable even when callers bypass config.Load().
 	if err := os.MkdirAll(filepath.Dir(dbPath), ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating database parent directory for %q with mode %04o: %w", dbPath, ownerOnlyDirPerm, err)
@@ -414,7 +486,55 @@ func NewDB(dbPath string, readers int) (*DB, error) {
 		return nil, fmt.Errorf("pinging reader db: %w", errors.Join(err, closeErr))
 	}
 
-	return &DB{writer: writer, reader: reader, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, nil
+	return &DB{
+		writer:  writer,
+		reader:  reader,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		dialect: d,
+	}, nil
+}
+
+// openPostgres opens two pgx pools against dsn. Unlike the SQLite path,
+// the DSN is supplied by the caller (Postgres connection strings are
+// site-specific and do not have a single canonical builder here). A
+// bounded PingContext (postgresOpenTimeout) keeps an unresponsive server
+// from wedging initialization. Both writer and reader probes share the
+// same deadline so a slow writer ping does not amplify total wait.
+func openPostgres(d dialect.Dialect, dsn string, readers int) (*DB, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), postgresOpenTimeout)
+	defer cancel()
+
+	writer, err := sql.Open(d.DriverName(), dsn)
+	if err != nil {
+		return nil, fmt.Errorf("opening writer db: %w", err)
+	}
+	writer.SetMaxOpenConns(postgresWriterPoolSize)
+	writer.SetMaxIdleConns(postgresWriterPoolSize)
+
+	if err := writer.PingContext(ctx); err != nil {
+		closeErr := writer.Close()
+		return nil, fmt.Errorf("pinging writer db: %w", errors.Join(err, closeErr))
+	}
+
+	reader, err := sql.Open(d.DriverName(), dsn)
+	if err != nil {
+		closeErr := writer.Close()
+		return nil, fmt.Errorf("opening reader db: %w", errors.Join(err, closeErr))
+	}
+	reader.SetMaxOpenConns(readers)
+	reader.SetMaxIdleConns(readers)
+
+	if err := reader.PingContext(ctx); err != nil {
+		closeErr := errors.Join(writer.Close(), reader.Close())
+		return nil, fmt.Errorf("pinging reader db: %w", errors.Join(err, closeErr))
+	}
+
+	return &DB{
+		writer:  writer,
+		reader:  reader,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		dialect: d,
+	}, nil
 }
 
 // Writer returns the single-connection writer pool.
@@ -427,10 +547,22 @@ func (db *DB) Reader() *sql.DB {
 	return db.reader
 }
 
-// Close runs PRAGMA optimize on the writer and closes both connection pools.
+// Close closes the writer and reader connection pools. When the dialect is
+// SQLite it first runs `PRAGMA optimize` against the writer so the database
+// can defragment/analyse on shutdown. The pragma is gated on dialect because
+// `PRAGMA` is SQLite-specific syntax; on Postgres the statement would parse
+// as an error and produce a spurious warning every shutdown. The nil-dialect
+// guard exists ONLY to keep the dispatch safe for direct struct construction
+// (e.g. in-package tests); production callers must supply non-nil writer/
+// reader handles or Close will nil-deref. If Postgres ever needs shutdown
+// maintenance, add a Dialect.Shutdown method rather than further special-
+// casing Close.
 func (db *DB) Close() error {
-	if _, err := db.writer.Exec("PRAGMA optimize"); err != nil {
-		db.logger.Warn("db: PRAGMA optimize failed", slog.Any("err", err))
+	if db.dialect != nil && db.dialect.Name() == dialect.NameSQLite {
+		db.logger.Debug("db: running PRAGMA optimize on shutdown")
+		if _, err := db.writer.Exec("PRAGMA optimize"); err != nil {
+			db.logger.Warn("db: PRAGMA optimize failed", slog.Any("err", err))
+		}
 	}
 	return errors.Join(db.writer.Close(), db.reader.Close())
 }
