@@ -20,21 +20,23 @@ func NewCategoryRepository(db *DB) *CategoryRepository {
 
 // Create inserts a new category and returns its ID.
 func (r *CategoryRepository) Create(ctx context.Context, category *models.Category) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO categories (name, parent_id, slug)
-		VALUES (?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO categories (name, parent_id, slug)
+		VALUES (?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; category fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		category.Name,
 		nullInt64Ptr(category.ParentID),
 		category.Slug,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting category: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	category.ID = id
 	return id, nil
 }
@@ -44,9 +46,12 @@ func (r *CategoryRepository) GetByID(ctx context.Context, id int64) (*models.Cat
 	var c models.Category
 	var parentID sql.NullInt64
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name, parent_id, slug
-		FROM categories WHERE id = ?`, id).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, parent_id, slug
+		FROM categories WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&c.ID, &c.Name, &parentID, &c.Slug,
 	)
 	if err == sql.ErrNoRows {
@@ -62,9 +67,11 @@ func (r *CategoryRepository) GetByID(ctx context.Context, id int64) (*models.Cat
 
 // List retrieves all categories.
 func (r *CategoryRepository) List(ctx context.Context) ([]models.Category, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, name, parent_id, slug
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, parent_id, slug
 		FROM categories ORDER BY name`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing categories: %w", err)
 	}
@@ -92,9 +99,12 @@ func (r *CategoryRepository) GetBySlug(ctx context.Context, slug string) (*model
 	var c models.Category
 	var parentID sql.NullInt64
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name, parent_id, slug
-		FROM categories WHERE slug = ?`, slug).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, parent_id, slug
+		FROM categories WHERE slug = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; slug is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, slug).Scan(
 		&c.ID, &c.Name, &parentID, &c.Slug,
 	)
 	if err == sql.ErrNoRows {
@@ -110,8 +120,11 @@ func (r *CategoryRepository) GetBySlug(ctx context.Context, slug string) (*model
 
 // UpdateParentID sets the parent_id of a category.
 func (r *CategoryRepository) UpdateParentID(ctx context.Context, id int64, parentID *int64) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE categories SET parent_id = ? WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; parent ID and category ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE categories SET parent_id = ? WHERE id = ?`,
+		query,
 		nullInt64Ptr(parentID), id,
 	)
 	if err != nil {
@@ -130,7 +143,9 @@ func (r *CategoryRepository) UpdateParentID(ctx context.Context, id int64, paren
 
 // Delete removes a category by ID.
 func (r *CategoryRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM categories WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM categories WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting category: %w", err)
 	}

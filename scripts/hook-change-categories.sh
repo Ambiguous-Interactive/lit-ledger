@@ -33,7 +33,7 @@ hook_append_unique() {
 
 hook_is_workflow_path() {
     case "$1" in
-        .github/workflows/*|.github/dependabot.yml|.yamllint)
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|Makefile)
             return 0
             ;;
         *)
@@ -290,7 +290,7 @@ hook_should_run_actionlint_install_contracts() {
     local f
     for f in "$@"; do
         case "$f" in
-            Makefile|scripts/check-workflows.sh|.devcontainer/*.sh|.github/workflows/*.yml|scripts/actionlint-install-contracts.test.sh)
+            Makefile|scripts/check-workflows.sh|.devcontainer/*.sh|.github/workflows/*.yml|.github/workflows/*.yaml|scripts/actionlint-install-contracts.test.sh)
                 return 0
                 ;;
         esac

@@ -12,6 +12,7 @@
 - Creating test helpers and fixtures
 - Setting up mocks or fakes
 - Writing benchmarks
+- Writing DB repository contract tests — isolate contract rows from seed/other data in `List()` assertions (filter by prefix or offset by a pre-insert baseline; see Go Code Rule 32)
 
 ## When NOT to Use
 

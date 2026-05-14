@@ -20,22 +20,24 @@ func NewAuthorRepository(db *DB) *AuthorRepository {
 
 // Create inserts a new author and returns its ID.
 func (r *AuthorRepository) Create(ctx context.Context, author *models.Author) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO authors (name, sort_name, bio, external_ids)
-		VALUES (?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO authors (name, sort_name, bio, external_ids)
+		VALUES (?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; author fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		author.Name,
 		nullString(author.SortName),
 		nullString(author.Bio),
 		nullString(author.ExternalIDs),
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting author: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	author.ID = id
 	return id, nil
 }
@@ -45,9 +47,12 @@ func (r *AuthorRepository) GetByID(ctx context.Context, id int64) (*models.Autho
 	var a models.Author
 	var sortName, bio, externalIDs sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name, sort_name, bio, external_ids
-		FROM authors WHERE id = ?`, id).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, sort_name, bio, external_ids
+		FROM authors WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&a.ID, &a.Name, &sortName, &bio, &externalIDs,
 	)
 	if err == sql.ErrNoRows {
@@ -75,14 +80,19 @@ func (r *AuthorRepository) List(ctx context.Context, limit, offset int) ([]model
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM authors")
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM authors`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting authors for list (limit=%d offset=%d): %w", limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, name, sort_name, bio, external_ids
-		FROM authors ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, sort_name, bio, external_ids
+		FROM authors ORDER BY id LIMIT ? OFFSET ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing authors (limit=%d offset=%d): %w", limit, offset, err)
 	}
@@ -112,9 +122,12 @@ func (r *AuthorRepository) GetByName(ctx context.Context, name string) (*models.
 	var a models.Author
 	var sortName, bio, externalIDs sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name, sort_name, bio, external_ids
-		FROM authors WHERE name = ?`, name).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, sort_name, bio, external_ids
+		FROM authors WHERE name = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; name is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, name).Scan(
 		&a.ID, &a.Name, &sortName, &bio, &externalIDs,
 	)
 	if err == sql.ErrNoRows {
@@ -132,9 +145,13 @@ func (r *AuthorRepository) GetByName(ctx context.Context, name string) (*models.
 
 // Update modifies an existing author.
 func (r *AuthorRepository) Update(ctx context.Context, author *models.Author) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE authors SET name = ?, sort_name = ?, bio = ?, external_ids = ?
+		WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; author fields and ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE authors SET name = ?, sort_name = ?, bio = ?, external_ids = ?
-		WHERE id = ?`,
+		query,
 		author.Name,
 		nullString(author.SortName),
 		nullString(author.Bio),
@@ -157,7 +174,9 @@ func (r *AuthorRepository) Update(ctx context.Context, author *models.Author) er
 
 // Delete removes an author by ID.
 func (r *AuthorRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM authors WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM authors WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting author: %w", err)
 	}

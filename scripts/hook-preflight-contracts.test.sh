@@ -102,7 +102,7 @@ assert_hook_executable_mode "$PRE_COMMIT"
 assert_hook_executable_mode "$PRE_PUSH"
 
 assert_pattern_in_file 'classify_hook_files\(\)' "hook category classifier function missing" "$CATEGORY_SCRIPT"
-assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint' "workflow category patterns missing" "$CATEGORY_SCRIPT"
+assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|Makefile' "workflow category patterns missing" "$CATEGORY_SCRIPT"
 assert_pattern_in_file '\.llm/\*\|scripts/lint-llm-instructions\.ps1' "LLM category patterns missing" "$CATEGORY_SCRIPT"
 assert_pattern_in_file 'scripts/\*\.sh\|\.devcontainer/\*\|scripts/dev\.ps1\|scripts/dev\.ps1\.test\.ps1\|web/vite\.config\.ts\|\.githooks/pre-commit' "dev reliability category patterns missing" "$CATEGORY_SCRIPT"
 
@@ -117,6 +117,7 @@ assert_pattern_in_file 'hook_should_run_api_logger_usage' "pre-commit must gate 
 assert_pattern_in_file 'hook_should_run_api_response_write_errors' "pre-commit must gate API write-error guard by changed paths" "$PRE_COMMIT"
 assert_pattern_in_file 'Step 3e: API logger usage guard' "pre-commit missing Step 3e API logger guard" "$PRE_COMMIT"
 assert_pattern_in_file 'bash scripts/api-logger-usage\.test\.sh' "pre-commit Step 3e must run scripts/api-logger-usage.test.sh" "$PRE_COMMIT"
+assert_pattern_in_file '\.github/workflows/\*\.yml\|\.github/workflows/\*\.yaml' "actionlint install contract hook matcher must include both workflow extensions" "$CATEGORY_SCRIPT"
 # Step 3i sub-labels: distinct SQLite (3i) and pgx (3i1) guards, and a
 # category-name else branch. Pins the corrected shape so a future
 # contributor cannot silently regress to the misleading "Step 3i: SQLite"

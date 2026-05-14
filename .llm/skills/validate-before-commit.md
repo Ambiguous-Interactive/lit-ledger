@@ -108,13 +108,11 @@ make check-llm-lint-deps
 npm run preflight:llm-lint
 ```
 
-When workflow files are changed (`.github/workflows/*`,
-`.github/dependabot.yml`, `.yamllint`), also run:
+When workflow lint-sensitive files are changed (`.github/workflows/*`,
+`.github/dependabot.yml`, `.yamllint`, `scripts/check-workflows.sh`, `Makefile`), also run:
 
 ```bash
-make check-workflow-lint-deps
-# Equivalent shortcut:
-npm run preflight:workflow-lint
+make lint-workflows
 ```
 
 When changing guardrail orchestration files (`.llm/`, `.githooks/`,

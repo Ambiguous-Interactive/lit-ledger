@@ -30,6 +30,10 @@ assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files --others --exclude-standa
 assert_absent_pattern_in_file '\bmapfile\b' "preflight agent contracts must avoid mapfile for Bash 3.2 compatibility" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/changelog-contracts\.test\.sh' "preflight agent contracts must be able to run changelog contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/workflow-contracts\.test\.sh' "preflight agent contracts must be able to run workflow contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'make -C "[$]REPO_ROOT" "[$]target"' "preflight agent contracts must run make targets from the repository root" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'lint-workflows' "preflight agent contracts must be able to run workflow YAML/action lint" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_workflow_lint_path\(\)' "preflight agent contracts must keep workflow lint dispatch separate from workflow contract dispatch" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|Makefile' "preflight agent contracts must dispatch workflow lint for workflow lint inputs" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/workflows/release\.yml\|\.goreleaser\.yml\|docker/Dockerfile\|scripts/release-contracts\.test\.sh' "preflight agent contracts must dispatch release contracts for release build path changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/hook-preflight-contracts\.test\.sh' "preflight agent contracts must be able to run hook preflight contracts" "$PREFLIGHT_SCRIPT"
@@ -197,9 +201,11 @@ EOF
 chmod +x "$tmp_repo/scripts/dep-state-init.sh" "$tmp_repo/scripts/dev-deps-doctor.sh"
 
 cat > "$tmp_repo/Makefile" <<'MKEOF'
-.PHONY: lint-skill-sizes
+.PHONY: lint-skill-sizes lint-workflows
 lint-skill-sizes:
 	@echo "lint-skill-sizes" >> $${TMP_CONTRACT_LOG}
+lint-workflows:
+	@echo "lint-workflows" >> $${TMP_CONTRACT_LOG}
 MKEOF
 
 cat > "$tmp_repo/.llm/context.md" <<'EOF'
@@ -228,6 +234,14 @@ EOF
 cat > "$tmp_repo/.github/workflows/release.yml" <<'EOF'
 name: Release
 EOF
+cat > "$tmp_repo/.yamllint" <<'EOF'
+extends: default
+EOF
+cat > "$tmp_repo/scripts/check-workflows.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$tmp_repo/scripts/check-workflows.sh"
 cat > "$tmp_repo/.goreleaser.yml" <<'EOF'
 version: 2
 EOF
@@ -326,6 +340,7 @@ EOF
     run_preflight "preflight agent contracts must pass for ci workflow changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for ci workflow changes"
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for ci workflow changes"
+    assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for ci workflow changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for ci-only workflow changes"
     assert_log_not_contains "$contract_log" "lint-skill-sizes" "preflight agent contracts should not run LLM file size checks for ci-only workflow changes"
 
@@ -336,7 +351,26 @@ EOF
     run_preflight "preflight agent contracts must pass for release workflow changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for release workflow changes"
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for release workflow changes"
+    assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for release workflow changes"
     assert_log_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts must run release contracts for release workflow changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# lint config update" >> .yamllint
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for yamllint config changes"
+    assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for yamllint config changes"
+    assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for yamllint config changes"
+    assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for yamllint-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# workflow lint helper update" >> scripts/check-workflows.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for workflow lint helper changes"
+    assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for workflow lint helper changes"
+    assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for workflow lint helper changes"
+    assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for workflow lint helper-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -420,6 +454,7 @@ EOF
     run_preflight "preflight agent contracts must pass for dependabot config changes"
     assert_log_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts must run dependabot contracts for .github/dependabot.yml changes"
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for .github/dependabot.yml changes"
+    assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for .github/dependabot.yml changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for dependabot-only changes"
     assert_log_not_contains "$contract_log" "hook-preflight-contracts.test.sh" "preflight agent contracts should not run hook preflight contracts for dependabot-only changes"
 

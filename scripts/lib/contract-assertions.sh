@@ -903,7 +903,7 @@ assert_pattern_in_block() {
     local stderr_file stderr_output rc=0
     stderr_file="$(mktemp)"
     set +e
-    printf '%s\n' "$block" | grep -Eq -- "$pattern" 2>"$stderr_file"
+    grep -Eq -- "$pattern" <<< "$block" 2>"$stderr_file"
     rc=$?
     set -e
     stderr_output="$(cat "$stderr_file")"

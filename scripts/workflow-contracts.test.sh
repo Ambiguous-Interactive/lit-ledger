@@ -7,11 +7,33 @@ source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly DEPENDABOT_WORKFLOW=".github/workflows/dependabot-auto-merge.yml"
+readonly CHECK_WORKFLOWS_SCRIPT="scripts/check-workflows.sh"
+readonly -a WORKFLOW_FILE_GLOBS=(
+    '.github/workflows/*.yml'
+    '.github/workflows/*.yaml'
+)
 
 contract_init "workflow contracts"
 
 contract_assert_file_exists "$CI_WORKFLOW" "ci workflow file must exist"
 contract_assert_file_exists "$DEPENDABOT_WORKFLOW" "dependabot workflow file must exist"
+contract_assert_file_exists "$CHECK_WORKFLOWS_SCRIPT" "workflow lint script must exist"
+if [[ "${WORKFLOW_FILE_GLOBS[*]}" != ".github/workflows/*.yml .github/workflows/*.yaml" ]]; then
+    contract_record_failure \
+        "workflow PIPESTATUS sweep must scan both .yml and .yaml workflow files" \
+        "${BASH_SOURCE[0]}" \
+        "workflow-pipestatus-sweep-globs" \
+        ".github/workflows/*.yml .github/workflows/*.yaml"
+fi
+assert_pattern_in_file 'workflow_files=\(\.github/workflows/\*\.yml \.github/workflows/\*\.yaml\)' \
+    "workflow lint must collect both .yml and .yaml workflow files for actionlint" \
+    "$CHECK_WORKFLOWS_SCRIPT"
+assert_pattern_in_file 'actionlint "\$\{workflow_files\[@\]\}"' \
+    "workflow lint must run actionlint over the discovered workflow file list" \
+    "$CHECK_WORKFLOWS_SCRIPT"
+assert_pattern_in_file 'yamllint --strict -c \.yamllint \.github/workflows \.github/dependabot\.yml' \
+    "workflow lint must fail on yamllint warnings instead of treating them as hook-time noise" \
+    "$CHECK_WORKFLOWS_SCRIPT"
 
 # Data-driven contract checks for CI workflow invariants.
 while IFS='|' read -r pattern description; do
@@ -112,7 +134,8 @@ assert_absent_pattern_in_file '^[[:space:]]*((local|declare|export|readonly|type
     "ci workflow must not read PIPESTATUS indices directly into named scalars or array elements (snapshot first via pipestatus=(\"\${PIPESTATUS[@]}\"))" \
     "$CI_WORKFLOW"
 
-# Workflow-files sweep: every tracked `.github/workflows/*.yml` file
+# Workflow-files sweep: every tracked `.github/workflows/*.yml` or
+# `.github/workflows/*.yaml` file
 # (other than the CI workflow above, which already has a more descriptive
 # assertion + absent-pattern fence pair) MUST also pass the
 # broken-PIPESTATUS scan. None of the sibling workflows use PIPESTATUS
@@ -129,7 +152,7 @@ while IFS= read -r -d '' _wf; do
     assert_absent_pattern_in_file '^[[:space:]]*((local|declare|export|readonly|typeset)([[:space:]]+-[A-Za-z]+)*[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*(\[[^]]+\])?=\$\{PIPESTATUS\[' \
         "workflow file must not read PIPESTATUS indices directly into named scalars or array elements: $_wf" \
         "$_wf"
-done < <(git ls-files -z -- '.github/workflows/*.yml')
+done < <(git ls-files -z -- "${WORKFLOW_FILE_GLOBS[@]}")
 unset _wf
 
 extract_ci_job_block() {
@@ -153,7 +176,7 @@ extract_ci_job_block() {
 postgres_migrations_block="$(extract_ci_job_block "postgres-migrations")"
 if [[ -z "$postgres_migrations_block" ]]; then
     contract_record_failure \
-        "ci workflow must include a dedicated Postgres migration-up job" \
+        "ci workflow must include a dedicated Postgres migration-up and repository contracts job" \
         "$CI_WORKFLOW" \
         "job-block" \
         "postgres-migrations"
@@ -166,20 +189,1920 @@ else
             "$CI_WORKFLOW" \
             "$needle" || true
     done <<'EOF'
-^  postgres-migrations:[[:space:]]*$|Postgres migration job must be scoped to the postgres-migrations job key|postgres-migrations:
-^[[:space:]]*name:[[:space:]]+Postgres Migration-Up[[:space:]]*$|Postgres migration job must have a stable check name|name: Postgres Migration-Up
-always\(\) && \(github\.event_name != 'pull_request'|Postgres migration job must use always() so prerequisite diagnostics run when needs fail|always() && (...)
-^[[:space:]]*-[[:space:]]*lint-workflows[[:space:]]*$|Postgres migration job must depend on workflow lint|lint-workflows
-^[[:space:]]*-[[:space:]]*changelog-gate[[:space:]]*$|Postgres migration job must depend on changelog gate|changelog-gate
-^[[:space:]]*-[[:space:]]*lint-backend[[:space:]]*$|Postgres migration job must depend on backend lint|lint-backend
-^[[:space:]]*services:[[:space:]]*$|Postgres migration job must define a service container|services:
-^[[:space:]]*postgres:[[:space:]]*$|Postgres migration job must define the postgres service|postgres:
-^[[:space:]]*image:[[:space:]]*postgres:17-alpine[[:space:]]*$|Postgres migration job must use an explicit Postgres service image tag|image: postgres:17-alpine
-pg_isready -U lit_ledger -d lit_ledger_test|Postgres migration job must health-check the test database|pg_isready -U lit_ledger -d lit_ledger_test
-job\.services\.postgres\.ports\['5432'\]|Postgres migration job must use the dynamically allocated service port|job.services.postgres.ports['5432']
-LIT_LEDGER_TEST_POSTGRES_DSN|Postgres migration job must provide the live migration test DSN|LIT_LEDGER_TEST_POSTGRES_DSN
-go test -tags fts5 \./internal/db -run '\^TestPostgresMigrationUpWithDSN\$' -count=1|Postgres migration job must run only the live Postgres migration-up test|go test -tags fts5 ./internal/db -run '^TestPostgresMigrationUpWithDSN$' -count=1
+^  postgres-migrations:[[:space:]]*$|Postgres migration-up and repository contracts job must be scoped to the postgres-migrations job key|postgres-migrations:
+^[[:space:]]*name:[[:space:]]+Postgres Migration-Up And Repository Contracts[[:space:]]*$|Postgres migration-up and repository contracts job must have a stable check name|name: Postgres Migration-Up And Repository Contracts
+always\(\) && \(github\.event_name != 'pull_request'|Postgres migration-up and repository contracts job must use always() so prerequisite diagnostics run when needs fail|always() && (...)
+^[[:space:]]*-[[:space:]]*lint-workflows[[:space:]]*$|Postgres migration-up and repository contracts job must depend on workflow lint|lint-workflows
+^[[:space:]]*-[[:space:]]*changelog-gate[[:space:]]*$|Postgres migration-up and repository contracts job must depend on changelog gate|changelog-gate
+^[[:space:]]*-[[:space:]]*lint-backend[[:space:]]*$|Postgres migration-up and repository contracts job must depend on backend lint|lint-backend
+^[[:space:]]*services:[[:space:]]*$|Postgres migration-up and repository contracts job must define a service container|services:
+^[[:space:]]*postgres:[[:space:]]*$|Postgres migration-up and repository contracts job must define the postgres service|postgres:
+^[[:space:]]*image:[[:space:]]*postgres:17-alpine[[:space:]]*$|Postgres migration-up and repository contracts job must use an explicit Postgres service image tag|image: postgres:17-alpine
+pg_isready -U lit_ledger -d lit_ledger_test|Postgres migration-up and repository contracts job must health-check the test database|pg_isready -U lit_ledger -d lit_ledger_test
+job\.services\.postgres\.ports\['5432'\]|Postgres migration-up and repository contracts job must use the dynamically allocated service port|job.services.postgres.ports['5432']
 EOF
+    postgres_contract_step_name="Run Postgres migration-up and repository contracts"
+    postgres_contract_expected_body="$(cat <<'EOF'
+host_port="${{ job.services.postgres.ports['5432'] }}"
+export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$'
+go test -tags fts5 ./internal/db \
+  -run "$repository_contracts" \
+  -count=1
+EOF
+)"
+    postgres_contract_expected_job_if="\${{ always() && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null) }}"
+
+    # Keep the scanner in one reusable program so production checks and
+    # adversarial fixtures exercise identical parsing.
+    # shellcheck disable=SC2016
+    postgres_contract_awk='
+                function trim(s) {
+                    sub(/^[[:space:]]+/, "", s)
+                    sub(/[[:space:]]+$/, "", s)
+                    return s
+                }
+                function leading_spaces(s,    n) {
+                    n = 0
+                    while (substr(s, n + 1, 1) == " ") n++
+                    return n
+                }
+                function collect_run_body_line(line) {
+                    body[++body_count] = line
+                }
+                function collect_job_if_value(value) {
+                    value = trim(value)
+                    if (value == "") {
+                        return
+                    }
+                    if (job_if_value == "") {
+                        job_if_value = value
+                    } else {
+                        job_if_value = job_if_value " " value
+                    }
+                }
+                function clear_body(    i) {
+                    for (i in body) {
+                        delete body[i]
+                    }
+                    body_count = 0
+                }
+                function unquote_yaml_key(key,    inner) {
+                    key = trim(key)
+                    if (substr(key, 1, 1) == "\"" && substr(key, length(key), 1) == "\"") {
+                        inner = substr(key, 2, length(key) - 2)
+                        if (index(inner, "\\") > 0) {
+                            saw_escaped_double_quoted_key = 1
+                        }
+                        return inner
+                    }
+                    if (substr(key, 1, 1) == "\047" && substr(key, length(key), 1) == "\047") {
+                        return substr(key, 2, length(key) - 2)
+                    }
+                    return key
+                }
+                function yaml_key_from_mapping(line, from_dash,    key_line, colon) {
+                    key_line = trim(line)
+                    if (from_dash == 1) {
+                        sub(/^-[[:space:]]*/, "", key_line)
+                    }
+                    colon = index(key_line, ":")
+                    if (colon == 0) {
+                        return ""
+                    }
+                    return unquote_yaml_key(substr(key_line, 1, colon - 1))
+                }
+                function yaml_mapping_value(line, from_dash,    key_line, colon) {
+                    key_line = trim(line)
+                    if (from_dash == 1) {
+                        sub(/^-[[:space:]]*/, "", key_line)
+                    }
+                    colon = index(key_line, ":")
+                    if (colon == 0) {
+                        return ""
+                    }
+                    return trim(substr(key_line, colon + 1))
+                }
+                function has_explicit_mapping_key_syntax(line,    key_line) {
+                    key_line = trim(line)
+                    sub(/^-[[:space:]]*/, "", key_line)
+                    return key_line ~ /^\?([[:space:]]+|$)/
+                }
+                function has_unclosed_inline_flow_map(value,    i, depth, ch) {
+                    depth = 0
+                    for (i = 1; i <= length(value); i++) {
+                        ch = substr(value, i, 1)
+                        if (ch == "{") {
+                            depth++
+                        } else if (ch == "}") {
+                            depth--
+                        }
+                    }
+                    return depth > 0
+                }
+                function is_flow_map_child_value(line) {
+                    return trim(line) ~ /^\{/
+                }
+                function has_yaml_alias_or_anchor_value(value) {
+                    return value != "" && (index(value, "*") > 0 || index(value, "&") > 0)
+                }
+                function has_yaml_merge_key(line, from_dash) {
+                    return yaml_key_from_mapping(line, from_dash) == "<<"
+                }
+                function update_job_defaults_scope(line,    key, value) {
+                    if (trimmed != "") {
+                        if (in_job_defaults_run == 1 && leading_spaces(line) <= job_defaults_run_indent) {
+                            in_job_defaults_run = 0
+                        }
+                        if (in_job_defaults == 1 && leading_spaces(line) <= job_defaults_indent) {
+                            in_job_defaults = 0
+                            in_job_defaults_run = 0
+                        }
+                    }
+
+                    if (job_key_indent >= 0 &&
+                        leading_spaces(line) == job_key_indent &&
+                        yaml_key_from_mapping(line, 0) == "defaults") {
+                        value = yaml_mapping_value(line, 0)
+                        if (has_yaml_alias_or_anchor_value(value)) {
+                            saw_alias_or_anchor_defaults_value = 1
+                        }
+                        if (value != "" && index(value, "\\") > 0) {
+                            saw_escaped_inline_defaults_value = 1
+                        }
+                        if (has_unclosed_inline_flow_map(value)) {
+                            saw_multiline_inline_defaults_value = 1
+                        }
+                        if (index(value, "run") > 0 && index(value, "working-directory") > 0) {
+                            saw_job_defaults_run_working_directory = 1
+                        }
+                        in_job_defaults = 1
+                        in_job_defaults_run = 0
+                        job_defaults_indent = leading_spaces(line)
+                        return
+                    }
+
+                    if (in_job_defaults == 1 &&
+                        leading_spaces(line) == job_defaults_indent + 2 &&
+                        has_yaml_merge_key(line, 0)) {
+                        saw_defaults_merge_key = 1
+                        return
+                    }
+
+                    if (in_job_defaults == 1 &&
+                        leading_spaces(line) == job_defaults_indent + 2 &&
+                        (is_flow_map_child_value(line) || substr(trimmed, 1, 1) == "*" || substr(trimmed, 1, 1) == "&")) {
+                        if (is_flow_map_child_value(line)) {
+                            saw_flow_map_child_defaults_value = 1
+                        } else {
+                            saw_alias_or_anchor_defaults_value = 1
+                        }
+                        return
+                    }
+
+                    if (in_job_defaults == 1 &&
+                        leading_spaces(line) == job_defaults_indent + 2 &&
+                        yaml_key_from_mapping(line, 0) == "run") {
+                        value = yaml_mapping_value(line, 0)
+                        if (has_yaml_alias_or_anchor_value(value)) {
+                            saw_alias_or_anchor_defaults_value = 1
+                        }
+                        if (value != "" && index(value, "\\") > 0) {
+                            saw_escaped_inline_defaults_value = 1
+                        }
+                        if (has_unclosed_inline_flow_map(value)) {
+                            saw_multiline_inline_defaults_value = 1
+                        }
+                        if (index(value, "working-directory") > 0) {
+                            saw_job_defaults_run_working_directory = 1
+                        }
+                        in_job_defaults_run = 1
+                        job_defaults_run_indent = leading_spaces(line)
+                        return
+                    }
+
+                    if (in_job_defaults_run == 1 &&
+                        leading_spaces(line) == job_defaults_run_indent + 2) {
+                        key = yaml_key_from_mapping(line, 0)
+                        if (key == "<<") {
+                            saw_defaults_merge_key = 1
+                            return
+                        }
+                        if (is_flow_map_child_value(line)) {
+                            saw_flow_map_child_defaults_value = 1
+                            return
+                        }
+                        if (substr(trimmed, 1, 1) == "*" || substr(trimmed, 1, 1) == "&") {
+                            saw_alias_or_anchor_defaults_value = 1
+                            return
+                        }
+                        if (key == "working-directory") {
+                            saw_job_defaults_run_working_directory = 1
+                        }
+                    }
+                }
+                function reset_current_step() {
+                    current_saw_target_name = 0
+                    current_saw_step_env = 0
+                    current_saw_step_if = 0
+                    current_saw_step_continue_on_error = 0
+                    current_saw_step_shell_bash = 0
+                    current_saw_step_working_directory = 0
+                    current_saw_step_merge_key = 0
+                    current_run_key_count = 0
+                    current_saw_exact_run_literal = 0
+                    clear_body()
+                }
+                function remember_target_step(    i) {
+                    step_count++
+                    saw_step_env = current_saw_step_env
+                    saw_step_if = current_saw_step_if
+                    saw_step_continue_on_error = current_saw_step_continue_on_error
+                    saw_step_shell_bash = current_saw_step_shell_bash
+                    saw_step_working_directory = current_saw_step_working_directory
+                    saw_step_merge_key = current_saw_step_merge_key
+                    run_key_count = current_run_key_count
+                    saw_exact_run_literal = current_saw_exact_run_literal
+                    target_body_count = body_count
+                    for (i = 1; i <= body_count; i++) {
+                        target_body[i] = body[i]
+                    }
+                }
+                function finish_step() {
+                    if (in_step == 1 && current_saw_target_name == 1) {
+                        remember_target_step()
+                    }
+                    in_step = 0
+                    in_run = 0
+                    reset_current_step()
+                }
+                function parse_top_level_step_key(line, from_dash,    key, value) {
+                    key = yaml_key_from_mapping(line, from_dash)
+                    if (key == "name") {
+                        value = yaml_mapping_value(line, from_dash)
+                        if ((substr(value, 1, 1) == "\"" && substr(value, length(value), 1) == "\"") ||
+                            (substr(value, 1, 1) == "\047" && substr(value, length(value), 1) == "\047")) {
+                            value = substr(value, 2, length(value) - 2)
+                        }
+                        if (value == step_name) {
+                            current_saw_target_name = 1
+                        }
+                    }
+                    if (key == "if") {
+                        current_saw_step_if = 1
+                    }
+                    if (key == "env") {
+                        current_saw_step_env = 1
+                    }
+                    if (key == "continue-on-error") {
+                        current_saw_step_continue_on_error = 1
+                    }
+                    if (key == "shell" && yaml_mapping_value(line, from_dash) == "bash") {
+                        current_saw_step_shell_bash = 1
+                    }
+                    if (key == "working-directory") {
+                        current_saw_step_working_directory = 1
+                    }
+                    if (key == "<<") {
+                        current_saw_step_merge_key = 1
+                    }
+                    if (key == "run") {
+                        current_run_key_count++
+                        if (yaml_mapping_value(line, from_dash) == "|") {
+                            current_saw_exact_run_literal = 1
+                            in_run = 1
+                            run_indent = leading_spaces(line)
+                        }
+                    }
+                }
+                function start_step(line) {
+                    finish_step()
+                    in_step = 1
+                    step_indent = leading_spaces(line)
+                    if (step_list_indent < 0) {
+                        step_list_indent = step_indent
+                    }
+                    parse_top_level_step_key(line, 1)
+                }
+                function emit_normalized_body(    i, min_indent, last_nonblank, spaces, line) {
+                    min_indent = -1
+                    last_nonblank = 0
+                    for (i = 1; i <= target_body_count; i++) {
+                        if (trim(target_body[i]) == "") {
+                            continue
+                        }
+                        spaces = leading_spaces(target_body[i])
+                        if (min_indent < 0 || spaces < min_indent) {
+                            min_indent = spaces
+                        }
+                        last_nonblank = i
+                    }
+                    print "STATUS:OK"
+                    if (last_nonblank == 0) {
+                        return
+                    }
+                    for (i = 1; i <= last_nonblank; i++) {
+                        line = target_body[i]
+                        if (length(line) >= min_indent) {
+                            line = substr(line, min_indent + 1)
+                        } else {
+                            line = ""
+                        }
+                        print line
+                    }
+                }
+                BEGIN {
+                    step_name = ENVIRON["POSTGRES_CONTRACT_STEP_NAME"]
+                    in_steps = 0
+                    in_step = 0
+                    in_run = 0
+                    step_count = 0
+                    saw_step_env = 0
+                    saw_step_if = 0
+                    saw_step_continue_on_error = 0
+                    saw_step_shell_bash = 0
+                    saw_step_working_directory = 0
+                    saw_step_merge_key = 0
+                    run_key_count = 0
+                    saw_exact_run_literal = 0
+                    run_indent = 0
+                    step_indent = 0
+                    step_list_indent = -1
+                    steps_indent = 0
+                    job_key_indent = -1
+                    saw_job_continue_on_error = 0
+                    saw_job_env = 0
+                    saw_job_merge_key = 0
+                    job_if_count = 0
+                    job_if_value = ""
+                    in_job_if = 0
+                    job_if_indent = 0
+                    saw_job_defaults_run_working_directory = 0
+                    in_job_defaults = 0
+                    in_job_defaults_run = 0
+                    job_defaults_indent = 0
+                    job_defaults_run_indent = 0
+                    saw_explicit_mapping_key = 0
+                    saw_escaped_double_quoted_key = 0
+                    saw_escaped_inline_defaults_value = 0
+                    saw_multiline_inline_defaults_value = 0
+                    saw_flow_map_child_defaults_value = 0
+                    saw_alias_or_anchor_defaults_value = 0
+                    saw_defaults_merge_key = 0
+                    body_count = 0
+                    target_body_count = 0
+                    reset_current_step()
+                }
+                {
+                    sub(/\r$/, "", $0)
+                    line = $0
+                    trimmed = trim(line)
+                    if (NR == 1) {
+                        job_key_indent = leading_spaces(line) + 2
+                    }
+
+                    if (has_explicit_mapping_key_syntax(line)) {
+                        saw_explicit_mapping_key = 1
+                    }
+
+                    if (in_job_if == 1) {
+                        if (trimmed != "" && leading_spaces(line) <= job_if_indent) {
+                            in_job_if = 0
+                        } else {
+                            collect_job_if_value(line)
+                            next
+                        }
+                    }
+
+                    update_job_defaults_scope(line)
+
+                    if (in_run == 1) {
+                        if (trimmed != "" && leading_spaces(line) <= run_indent) {
+                            in_run = 0
+                        } else {
+                            collect_run_body_line(line)
+                            next
+                        }
+                    }
+
+                    if (in_steps == 0 &&
+                        yaml_key_from_mapping(line, 0) == "steps" &&
+                        yaml_mapping_value(line, 0) == "") {
+                        in_steps = 1
+                        steps_indent = leading_spaces(line)
+                        next
+                    }
+
+                    if (in_steps == 1 && trimmed != "" && leading_spaces(line) <= steps_indent) {
+                        finish_step()
+                        in_steps = 0
+                    }
+
+                    if (job_key_indent >= 0 &&
+                        leading_spaces(line) == job_key_indent &&
+                        has_yaml_merge_key(line, 0)) {
+                        saw_job_merge_key = 1
+                    }
+
+                    if (job_key_indent >= 0 &&
+                        leading_spaces(line) == job_key_indent &&
+                        yaml_key_from_mapping(line, 0) == "continue-on-error") {
+                        saw_job_continue_on_error = 1
+                    }
+
+                    if (job_key_indent >= 0 &&
+                        leading_spaces(line) == job_key_indent &&
+                        yaml_key_from_mapping(line, 0) == "env") {
+                        saw_job_env = 1
+                    }
+
+                    if (job_key_indent >= 0 &&
+                        leading_spaces(line) == job_key_indent &&
+                        yaml_key_from_mapping(line, 0) == "if") {
+                        job_if_count++
+                        value = yaml_mapping_value(line, 0)
+                        if (value == "") {
+                            in_job_if = 1
+                            job_if_indent = leading_spaces(line)
+                        } else {
+                            collect_job_if_value(value)
+                        }
+                    }
+
+                    if (in_steps != 1) {
+                        next
+                    }
+
+                    if ((step_list_indent < 0 || leading_spaces(line) == step_list_indent) &&
+                        (trimmed == "-" || (substr(trimmed, 1, 1) == "-" && yaml_key_from_mapping(line, 1) != ""))) {
+                        start_step(line)
+                        next
+                    }
+
+                    if (in_step == 1 &&
+                        leading_spaces(line) == step_indent + 2 &&
+                        yaml_key_from_mapping(line, 0) != "") {
+                        parse_top_level_step_key(line, 0)
+                        next
+                    }
+                }
+                END {
+                    finish_step()
+                    if (saw_explicit_mapping_key == 1) {
+                        print "STATUS:HAS_EXPLICIT_MAPPING_KEY"
+                    } else if (saw_escaped_double_quoted_key == 1) {
+                        print "STATUS:HAS_ESCAPED_DOUBLE_QUOTED_KEY"
+                    } else if (saw_escaped_inline_defaults_value == 1) {
+                        print "STATUS:HAS_ESCAPED_INLINE_DEFAULTS_VALUE"
+                    } else if (saw_multiline_inline_defaults_value == 1) {
+                        print "STATUS:HAS_MULTILINE_INLINE_DEFAULTS_VALUE"
+                    } else if (saw_flow_map_child_defaults_value == 1) {
+                        print "STATUS:HAS_FLOW_MAP_CHILD_DEFAULTS_VALUE"
+                    } else if (saw_defaults_merge_key == 1) {
+                        print "STATUS:HAS_DEFAULTS_MERGE_KEY"
+                    } else if (saw_alias_or_anchor_defaults_value == 1) {
+                        print "STATUS:HAS_ALIAS_OR_ANCHOR_DEFAULTS_VALUE"
+                    } else if (job_if_count == 0) {
+                        print "STATUS:MISSING_JOB_IF"
+                    } else if (job_if_count > 1) {
+                        print "STATUS:DUPLICATE_JOB_IF"
+                    } else if (job_if_value != ENVIRON["POSTGRES_CONTRACT_EXPECTED_JOB_IF"]) {
+                        print "STATUS:HAS_INVALID_JOB_IF"
+                    } else if (step_count == 0) {
+                        print "STATUS:MISSING_STEP"
+                    } else if (step_count > 1) {
+                        print "STATUS:DUPLICATE_STEP"
+                    } else if (saw_job_continue_on_error == 1) {
+                        print "STATUS:HAS_JOB_CONTINUE_ON_ERROR"
+                    } else if (saw_job_merge_key == 1) {
+                        print "STATUS:HAS_JOB_MERGE_KEY"
+                    } else if (saw_job_env == 1) {
+                        print "STATUS:HAS_JOB_ENV"
+                    } else if (saw_job_defaults_run_working_directory == 1) {
+                        print "STATUS:HAS_JOB_DEFAULTS_RUN_WORKING_DIRECTORY"
+                    } else if (saw_step_env == 1) {
+                        print "STATUS:HAS_STEP_ENV"
+                    } else if (saw_step_if == 1) {
+                        print "STATUS:HAS_STEP_IF"
+                    } else if (saw_step_continue_on_error == 1) {
+                        print "STATUS:HAS_STEP_CONTINUE_ON_ERROR"
+                    } else if (saw_step_working_directory == 1) {
+                        print "STATUS:HAS_STEP_WORKING_DIRECTORY"
+                    } else if (saw_step_merge_key == 1) {
+                        print "STATUS:HAS_STEP_MERGE_KEY"
+                    } else if (saw_step_shell_bash == 0) {
+                        print "STATUS:MISSING_STEP_SHELL_BASH"
+                    } else if (run_key_count != 1 || saw_exact_run_literal == 0) {
+                        print "STATUS:MISSING_EXACT_RUN_LITERAL"
+                    } else {
+                        emit_normalized_body()
+                    }
+                }
+'
+    scan_postgres_contract_block() {
+        local block="$1"
+        POSTGRES_CONTRACT_EXPECTED_JOB_IF="$postgres_contract_expected_job_if" \
+            POSTGRES_CONTRACT_STEP_NAME="$postgres_contract_step_name" \
+            awk "$postgres_contract_awk" <<< "$block"
+    }
+
+    # Workflow-scope defaults/env are outside the extracted job block, but
+    # they can still change the named step execution context. Keep env focused
+    # on execution-shaping names so unrelated workflow-level constants remain
+    # available to other jobs.
+    # shellcheck disable=SC2016
+    postgres_contract_workflow_defaults_awk='
+                function trim(s) {
+                    sub(/^[[:space:]]+/, "", s)
+                    sub(/[[:space:]]+$/, "", s)
+                    return s
+                }
+                function leading_spaces(s,    n) {
+                    n = 0
+                    while (substr(s, n + 1, 1) == " ") n++
+                    return n
+                }
+                function unquote_yaml_key(key,    inner) {
+                    key = trim(key)
+                    if (substr(key, 1, 1) == "\"" && substr(key, length(key), 1) == "\"") {
+                        inner = substr(key, 2, length(key) - 2)
+                        if (index(inner, "\\") > 0) {
+                            saw_escaped_double_quoted_key = 1
+                        }
+                        return inner
+                    }
+                    if (substr(key, 1, 1) == "\047" && substr(key, length(key), 1) == "\047") {
+                        return substr(key, 2, length(key) - 2)
+                    }
+                    return key
+                }
+                function yaml_key_from_mapping(line,    key_line, colon) {
+                    key_line = trim(line)
+                    colon = index(key_line, ":")
+                    if (colon == 0) {
+                        return ""
+                    }
+                    return unquote_yaml_key(substr(key_line, 1, colon - 1))
+                }
+                function yaml_mapping_value(line,    key_line, colon) {
+                    key_line = trim(line)
+                    colon = index(key_line, ":")
+                    if (colon == 0) {
+                        return ""
+                    }
+                    return trim(substr(key_line, colon + 1))
+                }
+                function has_explicit_mapping_key_syntax(line,    key_line) {
+                    key_line = trim(line)
+                    return key_line ~ /^\?([[:space:]]+|$)/
+                }
+                function has_unclosed_inline_flow_map(value,    i, depth, ch) {
+                    depth = 0
+                    for (i = 1; i <= length(value); i++) {
+                        ch = substr(value, i, 1)
+                        if (ch == "{") {
+                            depth++
+                        } else if (ch == "}") {
+                            depth--
+                        }
+                    }
+                    return depth > 0
+                }
+                function is_flow_map_child_value(line) {
+                    return trim(line) ~ /^\{/
+                }
+                function has_yaml_alias_or_anchor_value(value) {
+                    return value != "" && (index(value, "*") > 0 || index(value, "&") > 0)
+                }
+                function has_yaml_merge_key(line) {
+                    return yaml_key_from_mapping(line) == "<<"
+                }
+                function is_execution_shaping_env_key(key) {
+                    return key == "BASH_ENV" ||
+                        key == "PATH" ||
+                        key == "GOFLAGS" ||
+                        key == "GOTOOLCHAIN" ||
+                        key == "GOROOT" ||
+                        key == "SHELL"
+                }
+                function has_inline_env_key(value, key) {
+                    return value ~ "(^|[^A-Za-z0-9_])" key "[[:space:]]*:" ||
+                        value ~ "(^|[^A-Za-z0-9_])\"" key "\"[[:space:]]*:" ||
+                        value ~ "(^|[^A-Za-z0-9_])\047" key "\047[[:space:]]*:"
+                }
+                function has_execution_shaping_env_key(value) {
+                    return has_inline_env_key(value, "BASH_ENV") ||
+                        has_inline_env_key(value, "PATH") ||
+                        has_inline_env_key(value, "GOFLAGS") ||
+                        has_inline_env_key(value, "GOTOOLCHAIN") ||
+                        has_inline_env_key(value, "GOROOT") ||
+                        has_inline_env_key(value, "SHELL")
+                }
+                function update_workflow_env_scope(line,    key, value) {
+                    if (trimmed != "" &&
+                        in_workflow_env == 1 &&
+                        leading_spaces(line) <= workflow_env_indent) {
+                        in_workflow_env = 0
+                    }
+
+                    if (leading_spaces(line) == 0 &&
+                        yaml_key_from_mapping(line) == "env") {
+                        value = yaml_mapping_value(line)
+                        if (has_yaml_alias_or_anchor_value(value)) {
+                            saw_workflow_env_alias_or_anchor_value = 1
+                        }
+                        if (value != "" && index(value, "\\") > 0) {
+                            saw_workflow_env_escaped_inline_value = 1
+                        }
+                        if (has_unclosed_inline_flow_map(value)) {
+                            saw_workflow_env_multiline_inline_value = 1
+                        }
+                        if (has_execution_shaping_env_key(value)) {
+                            saw_workflow_env_execution_shaping = 1
+                        }
+                        in_workflow_env = 1
+                        workflow_env_indent = leading_spaces(line)
+                        return
+                    }
+
+                    if (in_workflow_env == 1 &&
+                        leading_spaces(line) == workflow_env_indent + 2) {
+                        key = yaml_key_from_mapping(line)
+                        if (key == "<<") {
+                            saw_workflow_env_merge_key = 1
+                            return
+                        }
+                        if (is_flow_map_child_value(line)) {
+                            saw_workflow_env_flow_map_child_value = 1
+                            return
+                        }
+                        if (substr(trimmed, 1, 1) == "*" || substr(trimmed, 1, 1) == "&") {
+                            saw_workflow_env_alias_or_anchor_value = 1
+                            return
+                        }
+                        if (is_execution_shaping_env_key(key)) {
+                            saw_workflow_env_execution_shaping = 1
+                        }
+                    }
+                }
+                function update_workflow_defaults_scope(line,    key, value) {
+                    if (trimmed != "") {
+                        if (in_workflow_defaults_run == 1 && leading_spaces(line) <= workflow_defaults_run_indent) {
+                            in_workflow_defaults_run = 0
+                        }
+                        if (in_workflow_defaults == 1 && leading_spaces(line) <= workflow_defaults_indent) {
+                            in_workflow_defaults = 0
+                            in_workflow_defaults_run = 0
+                        }
+                    }
+
+                    if (leading_spaces(line) == 0 &&
+                        yaml_key_from_mapping(line) == "defaults") {
+                        value = yaml_mapping_value(line)
+                        if (has_yaml_alias_or_anchor_value(value)) {
+                            saw_alias_or_anchor_defaults_value = 1
+                        }
+                        if (value != "" && index(value, "\\") > 0) {
+                            saw_escaped_inline_defaults_value = 1
+                        }
+                        if (has_unclosed_inline_flow_map(value)) {
+                            saw_multiline_inline_defaults_value = 1
+                        }
+                        if (index(value, "run") > 0 && index(value, "working-directory") > 0) {
+                            saw_workflow_defaults_run_working_directory = 1
+                        }
+                        in_workflow_defaults = 1
+                        in_workflow_defaults_run = 0
+                        workflow_defaults_indent = leading_spaces(line)
+                        return
+                    }
+
+                    if (in_workflow_defaults == 1 &&
+                        leading_spaces(line) == workflow_defaults_indent + 2 &&
+                        has_yaml_merge_key(line)) {
+                        saw_workflow_defaults_merge_key = 1
+                        return
+                    }
+
+                    if (in_workflow_defaults == 1 &&
+                        leading_spaces(line) == workflow_defaults_indent + 2 &&
+                        (is_flow_map_child_value(line) || substr(trimmed, 1, 1) == "*" || substr(trimmed, 1, 1) == "&")) {
+                        if (is_flow_map_child_value(line)) {
+                            saw_flow_map_child_defaults_value = 1
+                        } else {
+                            saw_alias_or_anchor_defaults_value = 1
+                        }
+                        return
+                    }
+
+                    if (in_workflow_defaults == 1 &&
+                        leading_spaces(line) == workflow_defaults_indent + 2 &&
+                        yaml_key_from_mapping(line) == "run") {
+                        value = yaml_mapping_value(line)
+                        if (has_yaml_alias_or_anchor_value(value)) {
+                            saw_alias_or_anchor_defaults_value = 1
+                        }
+                        if (value != "" && index(value, "\\") > 0) {
+                            saw_escaped_inline_defaults_value = 1
+                        }
+                        if (has_unclosed_inline_flow_map(value)) {
+                            saw_multiline_inline_defaults_value = 1
+                        }
+                        if (index(value, "working-directory") > 0) {
+                            saw_workflow_defaults_run_working_directory = 1
+                        }
+                        in_workflow_defaults_run = 1
+                        workflow_defaults_run_indent = leading_spaces(line)
+                        return
+                    }
+
+                    if (in_workflow_defaults_run == 1 &&
+                        leading_spaces(line) == workflow_defaults_run_indent + 2) {
+                        key = yaml_key_from_mapping(line)
+                        if (key == "<<") {
+                            saw_workflow_defaults_merge_key = 1
+                            return
+                        }
+                        if (is_flow_map_child_value(line)) {
+                            saw_flow_map_child_defaults_value = 1
+                            return
+                        }
+                        if (substr(trimmed, 1, 1) == "*" || substr(trimmed, 1, 1) == "&") {
+                            saw_alias_or_anchor_defaults_value = 1
+                            return
+                        }
+                        if (key == "working-directory") {
+                            saw_workflow_defaults_run_working_directory = 1
+                        }
+                    }
+                }
+                BEGIN {
+                    in_workflow_env = 0
+                    workflow_env_indent = 0
+                    in_workflow_defaults = 0
+                    in_workflow_defaults_run = 0
+                    workflow_defaults_indent = 0
+                    workflow_defaults_run_indent = 0
+                    saw_workflow_defaults_run_working_directory = 0
+                    saw_explicit_mapping_key = 0
+                    saw_escaped_double_quoted_key = 0
+                    saw_escaped_inline_defaults_value = 0
+                    saw_multiline_inline_defaults_value = 0
+                    saw_flow_map_child_defaults_value = 0
+                    saw_alias_or_anchor_defaults_value = 0
+                    saw_workflow_defaults_merge_key = 0
+                    saw_workflow_env_execution_shaping = 0
+                    saw_workflow_env_merge_key = 0
+                    saw_workflow_env_alias_or_anchor_value = 0
+                    saw_workflow_env_escaped_inline_value = 0
+                    saw_workflow_env_multiline_inline_value = 0
+                    saw_workflow_env_flow_map_child_value = 0
+                }
+                {
+                    sub(/\r$/, "", $0)
+                    line = $0
+                    trimmed = trim(line)
+                    if (has_explicit_mapping_key_syntax(line)) {
+                        saw_explicit_mapping_key = 1
+                    }
+                    update_workflow_env_scope(line)
+                    update_workflow_defaults_scope(line)
+                }
+                END {
+                    if (saw_explicit_mapping_key == 1) {
+                        print "STATUS:HAS_WORKFLOW_DEFAULTS_EXPLICIT_MAPPING_KEY"
+                    } else if (saw_escaped_double_quoted_key == 1) {
+                        print "STATUS:HAS_WORKFLOW_DEFAULTS_ESCAPED_DOUBLE_QUOTED_KEY"
+                    } else if (saw_escaped_inline_defaults_value == 1) {
+                        print "STATUS:HAS_WORKFLOW_DEFAULTS_ESCAPED_INLINE_VALUE"
+                    } else if (saw_multiline_inline_defaults_value == 1) {
+                        print "STATUS:HAS_WORKFLOW_DEFAULTS_MULTILINE_INLINE_VALUE"
+                    } else if (saw_flow_map_child_defaults_value == 1) {
+                        print "STATUS:HAS_WORKFLOW_DEFAULTS_FLOW_MAP_CHILD_VALUE"
+                    } else if (saw_workflow_defaults_merge_key == 1) {
+                        print "STATUS:HAS_WORKFLOW_DEFAULTS_MERGE_KEY"
+                    } else if (saw_alias_or_anchor_defaults_value == 1) {
+                        print "STATUS:HAS_WORKFLOW_DEFAULTS_ALIAS_OR_ANCHOR_VALUE"
+                    } else if (saw_workflow_env_escaped_inline_value == 1) {
+                        print "STATUS:HAS_WORKFLOW_ENV_ESCAPED_INLINE_VALUE"
+                    } else if (saw_workflow_env_multiline_inline_value == 1) {
+                        print "STATUS:HAS_WORKFLOW_ENV_MULTILINE_INLINE_VALUE"
+                    } else if (saw_workflow_env_flow_map_child_value == 1) {
+                        print "STATUS:HAS_WORKFLOW_ENV_FLOW_MAP_CHILD_VALUE"
+                    } else if (saw_workflow_env_merge_key == 1) {
+                        print "STATUS:HAS_WORKFLOW_ENV_MERGE_KEY"
+                    } else if (saw_workflow_env_alias_or_anchor_value == 1) {
+                        print "STATUS:HAS_WORKFLOW_ENV_ALIAS_OR_ANCHOR_VALUE"
+                    } else if (saw_workflow_env_execution_shaping == 1) {
+                        print "STATUS:HAS_WORKFLOW_ENV_EXECUTION_SHAPING"
+                    } else if (saw_workflow_defaults_run_working_directory == 1) {
+                        print "STATUS:HAS_WORKFLOW_DEFAULTS_RUN_WORKING_DIRECTORY"
+                    } else {
+                        print "STATUS:OK"
+                    }
+                }
+'
+    scan_postgres_contract_workflow_defaults() {
+        local workflow="$1"
+        awk "$postgres_contract_workflow_defaults_awk" <<< "$workflow"
+    }
+
+    postgres_contract_step_scan="$(scan_postgres_contract_block "$postgres_migrations_block")"
+    postgres_contract_step_status="${postgres_contract_step_scan%%$'\n'*}"
+    postgres_contract_actual_body=""
+    if [[ "$postgres_contract_step_scan" != "$postgres_contract_step_status" ]]; then
+        postgres_contract_actual_body="${postgres_contract_step_scan#*$'\n'}"
+    fi
+
+    case "$postgres_contract_step_status" in
+        STATUS:MISSING_STEP)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must include the named execution step" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step" \
+                "name: $postgres_contract_step_name"
+            ;;
+        STATUS:DUPLICATE_STEP)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must include exactly one named execution step" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step" \
+                "name: $postgres_contract_step_name"
+            ;;
+        STATUS:HAS_JOB_CONTINUE_ON_ERROR)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not have job-level continue-on-error" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-job-continue-on-error" \
+                "postgres-migrations"
+            ;;
+        STATUS:HAS_JOB_MERGE_KEY)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not use YAML merge keys; merged mappings can hide protected job keys" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-job-merge-key" \
+                "<<"
+            ;;
+        STATUS:HAS_JOB_ENV)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not set job-level env; environment inheritance can alter the protected shell and Go execution" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-job-env" \
+                "postgres-migrations.env"
+            ;;
+        STATUS:HAS_JOB_DEFAULTS_RUN_WORKING_DIRECTORY)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not set defaults.run.working-directory; the protected step must not inherit a non-root working directory" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-job-defaults-run-working-directory" \
+                "defaults.run.working-directory"
+            ;;
+        STATUS:MISSING_JOB_IF)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must declare the required job-level if guard" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-job-if" \
+                "$postgres_contract_expected_job_if"
+            ;;
+        STATUS:DUPLICATE_JOB_IF)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must declare exactly one job-level if guard" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-job-if" \
+                "$postgres_contract_expected_job_if"
+            ;;
+        STATUS:HAS_INVALID_JOB_IF)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job-level if guard must exactly preserve the required expression" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-job-if" \
+                "$postgres_contract_expected_job_if"
+            ;;
+        STATUS:HAS_STEP_ENV)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts step must not set step-level env; environment overrides can alter the protected shell and Go execution" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step-env" \
+                "name: $postgres_contract_step_name"
+            ;;
+        STATUS:HAS_STEP_IF)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts step must not have a step-level if guard" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step-if" \
+                "name: $postgres_contract_step_name"
+            ;;
+        STATUS:HAS_STEP_CONTINUE_ON_ERROR)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts step must not have step-level continue-on-error" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step-continue-on-error" \
+                "name: $postgres_contract_step_name"
+            ;;
+        STATUS:HAS_STEP_WORKING_DIRECTORY)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts step must not set working-directory; the exact go test command must run from the repository root" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step-working-directory" \
+                "name: $postgres_contract_step_name"
+            ;;
+        STATUS:HAS_STEP_MERGE_KEY)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts step must not use YAML merge keys; merged mappings can hide protected step keys" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step-merge-key" \
+                "name: $postgres_contract_step_name"
+            ;;
+        STATUS:MISSING_STEP_SHELL_BASH)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts step must pin shell: bash" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step-shell" \
+                "shell: bash"
+            ;;
+        STATUS:MISSING_EXACT_RUN_LITERAL)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts step must use exactly one run: | block" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step-run-body" \
+                "run: |"
+            ;;
+        STATUS:HAS_EXPLICIT_MAPPING_KEY)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not use YAML explicit mapping key syntax" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-explicit-mapping-key" \
+                "postgres-migrations"
+            ;;
+        STATUS:HAS_ESCAPED_DOUBLE_QUOTED_KEY)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not use YAML double-quoted mapping keys with backslash escapes" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-escaped-double-quoted-key" \
+                "postgres-migrations"
+            ;;
+        STATUS:HAS_ESCAPED_INLINE_DEFAULTS_VALUE)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not use backslash escapes inside inline defaults/run mapping values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-escaped-inline-defaults-value" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_MULTILINE_INLINE_DEFAULTS_VALUE)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not use multiline inline defaults/run flow-map values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-multiline-inline-defaults-value" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_FLOW_MAP_CHILD_DEFAULTS_VALUE)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not use flow-map child values under defaults/defaults.run" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-flow-map-child-defaults-value" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_DEFAULTS_MERGE_KEY)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job defaults must not use YAML merge keys; merged mappings can hide defaults.run.working-directory" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-defaults-merge-key" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_ALIAS_OR_ANCHOR_DEFAULTS_VALUE)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts job must not use YAML aliases or anchors in defaults/defaults.run values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-alias-or-anchor-defaults-value" \
+                "defaults.run"
+            ;;
+        STATUS:OK)
+            if [[ "$postgres_contract_actual_body" != "$postgres_contract_expected_body" ]]; then
+                contract_record_failure \
+                    "Postgres migration-up and repository contracts step run body must exactly match the required protected command sequence" \
+                    "$CI_WORKFLOW" \
+                    "postgres-contract-step-run-body" \
+                    "$postgres_contract_expected_body"
+            fi
+            ;;
+        *)
+            contract_record_failure \
+                "Postgres migration-up and repository contracts step scanner returned an unexpected status" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-step-scan-status" \
+                "$postgres_contract_step_status"
+            ;;
+    esac
+
+    postgres_contract_workflow_defaults_scan="$(scan_postgres_contract_workflow_defaults "$(cat "$CI_WORKFLOW")")"
+    case "$postgres_contract_workflow_defaults_scan" in
+        STATUS:OK)
+            ;;
+        STATUS:HAS_WORKFLOW_DEFAULTS_RUN_WORKING_DIRECTORY)
+            contract_record_failure \
+                "CI workflow must not set workflow-level defaults.run.working-directory while the Postgres migration-up and repository contracts step relies on repository-root execution" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-run-working-directory" \
+                "defaults.run.working-directory"
+            ;;
+        STATUS:HAS_WORKFLOW_DEFAULTS_EXPLICIT_MAPPING_KEY)
+            contract_record_failure \
+                "CI workflow defaults.run block must not use YAML explicit mapping key syntax" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-explicit-mapping-key" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_WORKFLOW_DEFAULTS_ESCAPED_DOUBLE_QUOTED_KEY)
+            contract_record_failure \
+                "CI workflow defaults.run block must not use YAML double-quoted mapping keys with backslash escapes" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-escaped-double-quoted-key" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_WORKFLOW_DEFAULTS_ESCAPED_INLINE_VALUE)
+            contract_record_failure \
+                "CI workflow defaults.run block must not use backslash escapes inside inline defaults/run mapping values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-escaped-inline-value" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_WORKFLOW_DEFAULTS_MULTILINE_INLINE_VALUE)
+            contract_record_failure \
+                "CI workflow defaults.run block must not use multiline inline defaults/run flow-map values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-multiline-inline-value" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_WORKFLOW_DEFAULTS_FLOW_MAP_CHILD_VALUE)
+            contract_record_failure \
+                "CI workflow defaults.run block must not use flow-map child values under defaults/defaults.run" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-flow-map-child-value" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_WORKFLOW_DEFAULTS_MERGE_KEY)
+            contract_record_failure \
+                "CI workflow defaults.run block must not use YAML merge keys; merged mappings can hide defaults.run.working-directory" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-merge-key" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_WORKFLOW_DEFAULTS_ALIAS_OR_ANCHOR_VALUE)
+            contract_record_failure \
+                "CI workflow defaults.run block must not use YAML aliases or anchors in defaults/defaults.run values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-alias-or-anchor-value" \
+                "defaults.run"
+            ;;
+        STATUS:HAS_WORKFLOW_ENV_EXECUTION_SHAPING)
+            contract_record_failure \
+                "CI workflow must not set workflow-level execution-shaping env for the protected Postgres contract step" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-env-execution-shaping" \
+                "BASH_ENV/PATH/GOFLAGS/GOTOOLCHAIN/GOROOT/SHELL"
+            ;;
+        STATUS:HAS_WORKFLOW_ENV_ESCAPED_INLINE_VALUE)
+            contract_record_failure \
+                "CI workflow env block must not use backslash escapes inside inline env mapping values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-env-escaped-inline-value" \
+                "env"
+            ;;
+        STATUS:HAS_WORKFLOW_ENV_MULTILINE_INLINE_VALUE)
+            contract_record_failure \
+                "CI workflow env block must not use multiline inline env flow-map values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-env-multiline-inline-value" \
+                "env"
+            ;;
+        STATUS:HAS_WORKFLOW_ENV_FLOW_MAP_CHILD_VALUE)
+            contract_record_failure \
+                "CI workflow env block must not use flow-map child values" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-env-flow-map-child-value" \
+                "env"
+            ;;
+        STATUS:HAS_WORKFLOW_ENV_MERGE_KEY)
+            contract_record_failure \
+                "CI workflow env block must not use YAML merge keys; merged mappings can hide execution-shaping env" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-env-merge-key" \
+                "env"
+            ;;
+        STATUS:HAS_WORKFLOW_ENV_ALIAS_OR_ANCHOR_VALUE)
+            contract_record_failure \
+                "CI workflow env block must not use YAML aliases or anchors; aliases can hide execution-shaping env" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-env-alias-or-anchor-value" \
+                "env"
+            ;;
+        *)
+            contract_record_failure \
+                "Postgres contract workflow-defaults scanner returned an unexpected status" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-workflow-defaults-scan-status" \
+                "$postgres_contract_workflow_defaults_scan"
+            ;;
+    esac
+
+    postgres_contract_scanner_selftest() {
+        local fixture="$1"
+        local expected_status="$2"
+        local fixture_name="$3"
+        local fixture_with_job_if
+        local probe_output
+        local probe_status
+        fixture_with_job_if="$fixture"
+        if [[ "$fixture_with_job_if" != *$'\n    if:'* ]]; then
+            fixture_with_job_if="${fixture_with_job_if/$'  postgres-migrations:\n'/"  postgres-migrations:
+    if:
+      $postgres_contract_expected_job_if
+"}"
+        fi
+        probe_output="$(scan_postgres_contract_block "$fixture_with_job_if")"
+        probe_status="${probe_output%%$'\n'*}"
+        if [[ "$probe_status" != "$expected_status" ]]; then
+            contract_record_failure \
+                "Postgres contract scanner self-test (${fixture_name}): expected ${expected_status}" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-scanner-self-test" \
+                "got: ${probe_output:-<empty>}"
+        fi
+    }
+
+    postgres_contract_workflow_defaults_selftest() {
+        local fixture="$1"
+        local expected_status="$2"
+        local fixture_name="$3"
+        local probe_output
+        probe_output="$(scan_postgres_contract_workflow_defaults "$fixture")"
+        if [[ "$probe_output" != "$expected_status" ]]; then
+            contract_record_failure \
+                "Postgres contract workflow-defaults scanner self-test (${fixture_name}): expected ${expected_status}" \
+                "$CI_WORKFLOW" \
+                "postgres-contract-scanner-self-test" \
+                "got: ${probe_output:-<empty>}"
+        fi
+    }
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    if: ${{ false }}
+    env:
+      REQUIRED_IF_DECOY: "${{ always() && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null) }}"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_INVALID_JOB_IF" "disabled job-level if with decoy required text"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    if: ${{ always() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Decoy required job guard text
+        run: echo "${{ always() && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null) }}"
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_INVALID_JOB_IF" "narrowed job-level if with decoy required text in another step"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    'continue-on-error': false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_JOB_CONTINUE_ON_ERROR" "quoted job-level continue-on-error"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    <<: { continue-on-error: true }
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_JOB_MERGE_KEY" "job-level merge key inline map"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    <<: *postgres_contract_job_defaults
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_JOB_MERGE_KEY" "job-level merge key alias"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    env:
+      BASH_ENV: .github/postgres-contract-bashenv
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_JOB_ENV" "job-level env can alter protected step execution"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        "if": ${{ always() }}
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_STEP_IF" "quoted step-level if"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        "i\x66": ${{ always() }}
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_ESCAPED_DOUBLE_QUOTED_KEY" "escaped double-quoted step-level if"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        'continue-on-error': false
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_STEP_CONTINUE_ON_ERROR" "quoted step-level continue-on-error"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        env:
+          GOFLAGS: -run TestDecoy
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_STEP_ENV" "step-level env can alter protected step execution"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    "continue\x2don-error": false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_ESCAPED_DOUBLE_QUOTED_KEY" "escaped double-quoted job-level continue-on-error"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        ? continue-on-error
+        : false
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_EXPLICIT_MAPPING_KEY" "explicit step-level continue-on-error"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        ? if
+        : ${{ always() }}
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_EXPLICIT_MAPPING_KEY" "explicit step-level if"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        ?
+          if
+        : ${{ always() }}
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_EXPLICIT_MAPPING_KEY" "bare explicit step-level if"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    ?
+      continue-on-error
+    : false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_EXPLICIT_MAPPING_KEY" "bare explicit job-level continue-on-error"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:MISSING_STEP_SHELL_BASH" "missing step shell"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        working-directory: internal/db
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_STEP_WORKING_DIRECTORY" "step working-directory"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        <<: { working-directory: internal/db }
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_STEP_MERGE_KEY" "target step merge key inline map"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        <<: *postgres_contract_step_defaults
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_STEP_MERGE_KEY" "target step merge key alias"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: internal/db
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_JOB_DEFAULTS_RUN_WORKING_DIRECTORY" "job-level defaults.run.working-directory"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        <<: { working-directory: internal/db }
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_DEFAULTS_MERGE_KEY" "job-level defaults.run merge key inline map"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        <<: *postgres_contract_run_defaults
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_DEFAULTS_MERGE_KEY" "job-level defaults.run merge key alias"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults: { run: { "working\x2ddirectory": internal/db } }
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_ESCAPED_INLINE_DEFAULTS_VALUE" "job-level inline defaults flow-map escaped working-directory"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults: { run: {
+      working-directory: internal/db
+    } }
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_MULTILINE_INLINE_DEFAULTS_VALUE" "job-level multiline inline defaults flow-map working-directory"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults:
+      run: { "working\x2ddirectory": internal/db }
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_ESCAPED_INLINE_DEFAULTS_VALUE" "job-level defaults.run flow-map escaped working-directory"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults:
+      { run: { working-directory: internal/db } }
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_FLOW_MAP_CHILD_DEFAULTS_VALUE" "job-level defaults flow-map child working-directory"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        { working-directory: internal/db }
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_FLOW_MAP_CHILD_DEFAULTS_VALUE" "job-level defaults.run flow-map child working-directory"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults: *postgres_contract_defaults
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_ALIAS_OR_ANCHOR_DEFAULTS_VALUE" "job-level defaults alias"
+
+    postgres_contract_scanner_selftest "$(cat <<'YAML'
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    defaults:
+      run: *postgres_contract_run_defaults
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_ALIAS_OR_ANCHOR_DEFAULTS_VALUE" "job-level defaults.run alias"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+env:
+  PATH: .github/postgres-contract-bin:${{ env.PATH }}
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_ENV_EXECUTION_SHAPING" "workflow-level execution-shaping env"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults:
+  run:
+    working-directory: internal/db
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_RUN_WORKING_DIRECTORY" "workflow-level defaults.run.working-directory"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults:
+  run:
+    <<: { working-directory: internal/db }
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_MERGE_KEY" "workflow-level defaults.run merge key inline map"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults:
+  run:
+    <<: *postgres_contract_run_defaults
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_MERGE_KEY" "workflow-level defaults.run merge key alias"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults: { run: { "working\x2ddirectory": internal/db } }
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_ESCAPED_INLINE_VALUE" "workflow-level inline defaults flow-map escaped working-directory"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults: { run: {
+  working-directory: internal/db
+} }
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_MULTILINE_INLINE_VALUE" "workflow-level multiline inline defaults flow-map working-directory"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults:
+  { run: { working-directory: internal/db } }
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_FLOW_MAP_CHILD_VALUE" "workflow-level defaults flow-map child working-directory"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults:
+  run:
+    { working-directory: internal/db }
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_FLOW_MAP_CHILD_VALUE" "workflow-level defaults.run flow-map child working-directory"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults: *postgres_contract_defaults
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_ALIAS_OR_ANCHOR_VALUE" "workflow-level defaults alias"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+defaults:
+  run: *postgres_contract_run_defaults
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_ALIAS_OR_ANCHOR_VALUE" "workflow-level defaults.run alias"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+"defau\x6cts": { run: { working-directory: internal/db } }
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_ESCAPED_DOUBLE_QUOTED_KEY" "escaped workflow-level defaults key"
+
+    postgres_contract_workflow_defaults_selftest "$(cat <<'YAML'
+name: CI
+? defaults
+: { run: { working-directory: internal/db } }
+jobs:
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Postgres migration-up and repository contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/db \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract)$' \
+            -count=1
+YAML
+)" "STATUS:HAS_WORKFLOW_DEFAULTS_EXPLICIT_MAPPING_KEY" "explicit workflow-level defaults key"
 fi
 
 build_job_block="$(extract_ci_job_block "build")"
@@ -193,7 +2116,7 @@ else
     contract_check_pattern_in_block \
         "$build_job_block" \
         '^[[:space:]]*-[[:space:]]*postgres-migrations[[:space:]]*$' \
-        "build job must depend on Postgres migration-up coverage" \
+        "build job must depend on Postgres migration-up and repository contracts coverage" \
         "$CI_WORKFLOW" \
         "postgres-migrations" || true
 fi

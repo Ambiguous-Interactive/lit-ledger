@@ -97,7 +97,8 @@ main "$@"
     preserved). The scanner is self-tested via in-memory YAML fixture
     probes wired into the same suite. Wired into
     `scripts/workflow-contracts.test.sh` (against `.github/workflows/ci.yml`
-    plus a sweep over every tracked `.github/workflows/*.yml`) and
+    plus a sweep over every tracked `.github/workflows/*.yml` and
+    `.github/workflows/*.yaml`) and
     `scripts/shell-lint-contracts.test.sh` (across tracked
     `scripts/*.sh`, `.githooks/pre-{commit,push}`, and
     `.devcontainer/*.sh`).

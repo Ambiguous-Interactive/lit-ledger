@@ -73,6 +73,18 @@ is_workflow_contract_path() {
     esac
 }
 
+is_workflow_lint_path() {
+    local path="$1"
+    case "$path" in
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 is_release_contract_path() {
     local path="$1"
     # check-changelog.sh intentionally appears in both changelog/release matchers.
@@ -300,10 +312,24 @@ run_contract_if_needed() {
     bash "$script_path"
 }
 
+run_make_target_if_needed() {
+    local enabled="$1"
+    local target="$2"
+    local label="$3"
+
+    if [[ "$enabled" != "true" ]]; then
+        return 0
+    fi
+
+    echo "Running $label..."
+    make -C "$REPO_ROOT" "$target"
+}
+
 main() {
     local changed_path=""
     local run_changelog_contracts=false
     local run_workflow_contracts=false
+    local run_workflow_lint=false
     local run_release_contracts=false
     local run_hook_preflight_contracts=false
     local run_dependabot_contracts=false
@@ -330,6 +356,9 @@ main() {
         fi
         if is_workflow_contract_path "$changed_path"; then
             run_workflow_contracts=true
+        fi
+        if is_workflow_lint_path "$changed_path"; then
+            run_workflow_lint=true
         fi
         if is_release_contract_path "$changed_path"; then
             run_release_contracts=true
@@ -366,13 +395,14 @@ main() {
         fi
     done
 
-    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false ]]; then
+    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_workflow_lint" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false ]]; then
         echo "No guardrail contract-sensitive file changes detected for preflight"
         return 0
     fi
 
     run_contract_if_needed "$run_changelog_contracts" "$CHANGELOG_CONTRACT_SCRIPT" "changelog contracts"
     run_contract_if_needed "$run_workflow_contracts" "$WORKFLOW_CONTRACT_SCRIPT" "workflow contracts"
+    run_make_target_if_needed "$run_workflow_lint" "lint-workflows" "workflow YAML/action lint"
     run_contract_if_needed "$run_release_contracts" "$RELEASE_CONTRACT_SCRIPT" "release contracts"
     run_contract_if_needed "$run_hook_preflight_contracts" "$HOOK_PREFLIGHT_CONTRACT_SCRIPT" "hook preflight contracts"
     run_contract_if_needed "$run_dependabot_contracts" "$DEPENDABOT_CONTRACT_SCRIPT" "dependabot contracts"

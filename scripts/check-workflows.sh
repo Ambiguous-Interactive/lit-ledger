@@ -19,7 +19,16 @@ if ! command -v yamllint >/dev/null 2>&1; then
     exit 1
 fi
 
-actionlint .github/workflows/*.yml
-yamllint -c .yamllint .github/workflows .github/dependabot.yml
+shopt -s nullglob
+workflow_files=(.github/workflows/*.yml .github/workflows/*.yaml)
+shopt -u nullglob
+
+if [[ ${#workflow_files[@]} -eq 0 ]]; then
+    echo "No GitHub workflow files found under .github/workflows" >&2
+    exit 1
+fi
+
+actionlint "${workflow_files[@]}"
+yamllint --strict -c .yamllint .github/workflows .github/dependabot.yml
 
 echo "workflow lint checks passed"

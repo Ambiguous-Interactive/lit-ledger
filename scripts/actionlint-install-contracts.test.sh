@@ -28,7 +28,7 @@ done < <(git ls-files -z -- '.devcontainer')
 
 while IFS= read -r -d '' file; do
     candidate_files+=("$file")
-done < <(git ls-files -z -- ".github/workflows/*.yml")
+done < <(git ls-files -z -- ".github/workflows/*.yml" ".github/workflows/*.yaml")
 
 for file in "${candidate_files[@]}"; do
     assert_absent_pattern_in_file 'download-actionlint\.bash' \

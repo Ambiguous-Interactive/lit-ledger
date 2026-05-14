@@ -121,13 +121,6 @@ var sqliteOnlyQueryAllowList = []sqliteOnlyQueryAllowEntry{
 		expectedHit: 1,
 	},
 	{
-		pathSuffix:  "internal/db/config.go",
-		snippet:     "INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)",
-		detector:    "insert_or_conflict",
-		reason:      "Known Phase 3 debt: app_config upsert uses SQLite INSERT OR REPLACE until writes move to dialect upsert helpers.",
-		expectedHit: 2,
-	},
-	{
 		pathSuffix:  "internal/db/db.go",
 		snippet:     "PRAGMA optimize",
 		detector:    "pragma",

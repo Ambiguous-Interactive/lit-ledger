@@ -278,17 +278,47 @@ is explicitly supported and tested.
       `postgres-migrations` CI job starts an explicit `postgres:17-alpine`
       service and runs `TestPostgresMigrationUpWithDSN`, making the dedicated
       Postgres stream execute against a live database before build artifacts.
+- [x] Add the first dual-DB repository contract slice. ✅
+      `internal/db/authors_contract_test.go::TestAuthorRepositoryContract`
+      runs `AuthorRepository` create/get/list/update/delete behavior against
+      SQLite on every local run and against the CI-provisioned Postgres service
+      when `LIT_LEDGER_TEST_POSTGRES_DSN` is set. `AuthorRepository` now routes
+      placeholders through the selected dialect and uses portable
+      `INSERT ... RETURNING id`.
+- [x] Add a reusable dual-DB repository contract harness plus a second
+      repository slice. ✅ `internal/db/repository_contract_test.go` now owns
+      the SQLite/Postgres setup, isolated Postgres schema creation, DSN
+      search-path hardening, and disposable-database guard. `TagRepository`
+      now uses dialect placeholder rewriting plus portable
+      `INSERT ... RETURNING id`, and `TestTagRepositoryContract` covers
+      create/get/list/update/delete behavior across SQLite locally and the
+      CI-provisioned Postgres service.
+- [x] Add a third dual-DB repository contract slice. ✅ `CategoryRepository`
+      now routes CRUD placeholders through the selected dialect, uses portable
+      `INSERT ... RETURNING id`, and `TestCategoryRepositoryContract` covers
+      create, get by ID, get by slug, ordered list behavior, nullable parent
+      updates, delete, and missing-row behavior across SQLite locally and the
+      CI-provisioned Postgres service.
+- [x] Add a fourth dual-DB repository contract slice. ✅ `ConfigRepository`
+      now routes SQL through the selected dialect, uses portable
+      `INSERT ... ON CONFLICT(key) DO UPDATE SET value = excluded.value`, and
+      `TestConfigRepositoryContract` covers missing gets, single and bulk
+      upserts, ordered listing, deletion, and missing-row behavior across
+      SQLite locally and Postgres when `LIT_LEDGER_TEST_POSTGRES_DSN` is set.
 - Add Postgres migrations for new platform resources as Phase 4-8 auth,
   membership, upload, asset, and variant schemas are introduced.
 - Add a repository/service contract test harness that runs against:
   - SQLite.
   - Postgres test container/service in CI.
+    Initial author, tag, category, and config coverage exists through a
+    reusable repository contract harness; service-layer parity remains open.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - Use Postgres full-text search for core catalog search.
   - Add trigram/fuzzy matching only where needed for dedupe/search quality.
 - Refactor repository SQL to use the dialect's placeholder rewriter and upsert
-  helpers (currently still SQLite-shaped; explicitly deferred — see ADR 0003
-  status log).
+  helpers (`AuthorRepository`, `TagRepository`, `CategoryRepository`, and
+  `ConfigRepository` are converted slices; most repositories are still
+  SQLite-shaped and explicitly deferred — see ADR 0003 status log).
 - Review remaining behavior for portability:
   - `STRICT` table assumptions.
   - `ON CONFLICT` syntax and unique-null behavior.
@@ -341,7 +371,15 @@ is explicitly supported and tested.
   the backend suite, and CI now runs the dedicated Postgres migration stream
   against a live service. This is not the full dual-DB repository/service
   contract harness.
-- Dual-DB repository contract tests.
+- Initial dual-DB repository contracts. ✅
+  `TestAuthorRepositoryContract` covers create/get/list/update/delete on
+  SQLite locally and Postgres in CI. `TestTagRepositoryContract` reuses the
+  shared contract harness for tag create/get/list/update/delete coverage.
+  `TestCategoryRepositoryContract` adds category create/get/list/update-parent/
+  delete coverage, including slug lookup and nullable parent behavior.
+  `TestConfigRepositoryContract` covers missing gets, Set and SetMany upserts,
+  ordered lists, delete, and delete-missing behavior.
+- Broader dual-DB repository contract tests.
 - Search parity tests.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.
 

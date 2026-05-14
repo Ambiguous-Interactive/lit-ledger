@@ -455,6 +455,7 @@ func NewDBWithDialect(d dialect.Dialect, dsn string, readers int) (*DB, error) {
 // readers, and a Ping on each pool before returning.
 func openSQLite(d dialect.Dialect, dbPath string, readers int) (*DB, error) {
 	// Ensure database paths are usable even when callers bypass config.Load().
+	//#nosec G703 -- dbPath is operator/project configuration and this parent-dir creation is the local SQLite setup guard before opening the database
 	if err := os.MkdirAll(filepath.Dir(dbPath), ownerOnlyDirPerm); err != nil {
 		return nil, fmt.Errorf("creating database parent directory for %q with mode %04o: %w", dbPath, ownerOnlyDirPerm, err)
 	}

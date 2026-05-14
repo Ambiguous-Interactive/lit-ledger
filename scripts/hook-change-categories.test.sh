@@ -39,6 +39,9 @@ assert_flags "$dev" "$llm" "$workflow" false false false "empty input"
 classify_hook_files dev llm workflow ".github/workflows/ci.yml"
 assert_flags "$dev" "$llm" "$workflow" true false true "workflow file"
 
+classify_hook_files dev llm workflow ".github/workflows/ci.yaml"
+assert_flags "$dev" "$llm" "$workflow" false false true "workflow yaml file"
+
 classify_hook_files dev llm workflow ".github/dependabot.yml"
 assert_flags "$dev" "$llm" "$workflow" false false true "dependabot file"
 
@@ -52,7 +55,22 @@ classify_hook_files dev llm workflow "scripts/dev.ps1.test.ps1"
 assert_flags "$dev" "$llm" "$workflow" true false false "dev reliability script"
 
 classify_hook_files dev llm workflow "scripts/check-workflows.sh"
-assert_flags "$dev" "$llm" "$workflow" true false false "any shell script is reliability-sensitive"
+assert_flags "$dev" "$llm" "$workflow" true false true "workflow lint script is reliability- and workflow-sensitive"
+
+classify_hook_files dev llm workflow "Makefile"
+assert_flags "$dev" "$llm" "$workflow" true false true "Makefile is reliability- and workflow-sensitive"
+
+if ! hook_should_run_actionlint_install_contracts ".github/workflows/ci.yml"; then
+    fail "actionlint install contracts must run for .yml workflow files"
+fi
+
+if ! hook_should_run_actionlint_install_contracts ".github/workflows/ci.yaml"; then
+    fail "actionlint install contracts must run for .yaml workflow files"
+fi
+
+if hook_should_run_actionlint_install_contracts "README.md"; then
+    fail "actionlint install contracts must not run for unrelated files"
+fi
 
 classify_hook_files dev llm workflow ".devcontainer/on-create.sh"
 assert_flags "$dev" "$llm" "$workflow" true false false "devcontainer shell script is reliability-sensitive"

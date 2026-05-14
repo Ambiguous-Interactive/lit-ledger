@@ -10,10 +10,17 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
-- CI now provisions an explicit `postgres:17-alpine` service and runs the live Phase 3
-  migration-up coverage automatically via
-  `TestPostgresMigrationUpWithDSN`, so the dedicated Postgres migration stream
-  must create the fresh schema successfully before build artifacts run.
+- Tag repository CRUD now participates in the Phase 3 dual-DB portability
+  contract: `TagRepository` uses dialect-aware placeholders and portable
+  `INSERT ... RETURNING id`, while CI runs the author, tag, category, and
+  config repository contracts against its live Postgres service.
+- CI now provisions an explicit `postgres:17-alpine` service and runs the live
+  Phase 3 migration-up coverage plus repository contracts automatically via
+  `TestPostgresMigrationUpWithDSN`, `TestAuthorRepositoryContract`,
+  `TestTagRepositoryContract`, `TestCategoryRepositoryContract`, and
+  `TestConfigRepositoryContract`, so the dedicated Postgres migration stream
+  must create the fresh schema and repository CRUD must keep working against
+  both SQLite and Postgres before build artifacts run.
 - Postgres schema baseline for Phase 3 portability:
   `internal/db/migrations/postgres/027_postgres_schema_baseline.sql` now gives
   `RunMigrationsWithDialect(..., dialect.NewPostgres())` a real dedicated
@@ -21,8 +28,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   schema, including category seed data, Postgres full-text indexing, and
   Postgres trigger/view equivalents for the current SQLite baseline. Migration
   tests now assert the Postgres stream is discoverable and does not rely on the
-  SQLite stream; repository SQL remains SQLite-shaped pending the planned
-  dual-DB contract harness.
+  SQLite stream; author CRUD is now covered by the first dual-DB repository
+  contract while broader repository SQL remains SQLite-shaped pending the full
+  planned harness.
 - Dialect-aware database migration runner scaffold for Phase 3 portability:
   `RunMigrations` remains the SQLite wrapper, while
   `RunMigrationsWithDialect` selects a per-dialect migration stream, emits
@@ -72,6 +80,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Realigned the Compose-pinned Calibre and Ollama dependency images with the
+  supervisor's canonical defaults (`linuxserver/calibre:9.7.0` and
+  `ollama/ollama:0.22.1`) so the image-tag consistency contract and
+  `make agent-workflow-checks` no longer fail on drifted dep image entries.
 - Database `Close()` no longer emits a spurious `PRAGMA optimize` warning when running against Postgres; the shutdown pragma is now gated on the SQLite dialect.
 - Docker release builds now copy `apps/mobile/package.json` before `npm ci`, and a workspace-manifest contract checks every root npm workspace manifest is present before the install layer so future workspace additions cannot silently drift out of the image build context.
 - Auto-hosted dependency startup now exposes actionable diagnostics instead of silent/stale Activity rows. Reconciler dep events invalidate `["activity"]`, carry `status`/`phase`/`diagnostic` plus attempt/deadline metadata, and `/api/deps` overlays reconciler phase onto `deps.Health` so Settings cards show the real lifecycle. Activity rows hide stale `starting`/`pulling` once a dep is actually healthy, render diagnostic text, and refresh while dep progress is time-derived. Supervisor image pulls now parse Docker's JSON progress stream and surface stream errors; `Status` respects context cancellation while another Docker operation holds the per-dep lock and treats Docker `unhealthy` healthchecks as unhealthy with the latest probe output. The lit-ledger supervisor RPC client now uses the reconciler's 5-minute cold-pull budget instead of a 30-second cap. OTLP HTTP exporters now send to `/v1/{logs,traces,metrics}` under the configured collector base URL, fixing root-path `404 Not Found` exporter errors against `:4318`. Locked in by new coverage across `internal/deps`, `internal/services`, `internal/api`, `internal/supervisor`, `internal/observability`, and `web/src/components/__tests__/JobsPanel.test.tsx`.

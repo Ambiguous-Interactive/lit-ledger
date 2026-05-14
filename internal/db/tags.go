@@ -20,20 +20,22 @@ func NewTagRepository(db *DB) *TagRepository {
 
 // Create inserts a new tag and returns its ID.
 func (r *TagRepository) Create(ctx context.Context, tag *models.Tag) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO tags (name, color)
-		VALUES (?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO tags (name, color)
+		VALUES (?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; tag fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		tag.Name,
 		nullString(tag.Color),
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting tag: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	tag.ID = id
 	return id, nil
 }
@@ -43,9 +45,12 @@ func (r *TagRepository) GetByID(ctx context.Context, id int64) (*models.Tag, err
 	var t models.Tag
 	var color sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name, color
-		FROM tags WHERE id = ?`, id).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, color
+		FROM tags WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&t.ID, &t.Name, &color,
 	)
 	if err == sql.ErrNoRows {
@@ -63,8 +68,9 @@ func (r *TagRepository) GetByID(ctx context.Context, id int64) (*models.Tag, err
 func (r *TagRepository) GetByName(ctx context.Context, name string) (*models.Tag, error) {
 	var tag models.Tag
 	var color sql.NullString
-	err := r.db.Reader().QueryRowContext(ctx,
-		"SELECT id, name, color FROM tags WHERE name = ?", name).Scan(
+	query := r.db.Dialect().RewritePlaceholders("SELECT id, name, color FROM tags WHERE name = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; name is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, name).Scan(
 		&tag.ID, &tag.Name, &color,
 	)
 	if err == sql.ErrNoRows {
@@ -79,9 +85,11 @@ func (r *TagRepository) GetByName(ctx context.Context, name string) (*models.Tag
 
 // List retrieves all tags.
 func (r *TagRepository) List(ctx context.Context) ([]models.Tag, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, name, color
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, color
 		FROM tags ORDER BY name`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing tags: %w", err)
 	}
@@ -106,9 +114,12 @@ func (r *TagRepository) List(ctx context.Context) ([]models.Tag, error) {
 
 // Update modifies an existing tag.
 func (r *TagRepository) Update(ctx context.Context, tag *models.Tag) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE tags SET name = ?, color = ?
+		WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; tag fields and ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE tags SET name = ?, color = ?
-		WHERE id = ?`,
+		query,
 		tag.Name,
 		nullString(tag.Color),
 		tag.ID,
@@ -129,7 +140,9 @@ func (r *TagRepository) Update(ctx context.Context, tag *models.Tag) error {
 
 // Delete removes a tag by ID.
 func (r *TagRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM tags WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM tags WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting tag: %w", err)
 	}
