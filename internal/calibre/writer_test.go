@@ -8,6 +8,8 @@ import (
 	"testing"
 )
 
+const writerCommandStubEnv = "_LIT_LEDGER_INTERNAL_WRITER_COMMAND_STUB"
+
 // recordCommandContext swaps the package-level commandContext shim used by
 // Writer for an exec.CommandContext-shaped recorder that captures the exact
 // argv each Writer method assembles WITHOUT invoking calibredb. The returned
@@ -26,8 +28,8 @@ func recordCommandContext(t *testing.T) *[][]string {
 	commandContext = func(ctx context.Context, name string, arg ...string) *exec.Cmd {
 		captured := append([]string{name}, arg...)
 		*calls = append(*calls, captured)
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWriterCommandStub$", "--")
-		cmd.Env = append(os.Environ(), "LIT_LEDGER_WRITER_COMMAND_STUB=1")
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWriterCommandStub$", "--") //#nosec G204 -- test-only helper process; runs this test binary itself for deterministic argv capture
+		cmd.Env = append(os.Environ(), writerCommandStubEnv+"=1")
 		return cmd
 	}
 	t.Cleanup(func() {
@@ -37,7 +39,7 @@ func recordCommandContext(t *testing.T) *[][]string {
 }
 
 func TestWriterCommandStub(t *testing.T) {
-	if os.Getenv("LIT_LEDGER_WRITER_COMMAND_STUB") != "1" {
+	if os.Getenv(writerCommandStubEnv) != "1" {
 		return
 	}
 	os.Exit(0)
