@@ -128,13 +128,6 @@ var sqliteOnlyQueryAllowList = []sqliteOnlyQueryAllowEntry{
 		expectedHit: 3,
 	},
 	{
-		pathSuffix:  "internal/db/editions.go",
-		snippet:     "INSERT OR IGNORE INTO editions",
-		detector:    "insert_or_conflict",
-		reason:      "Known Phase 3 debt: edition upsert uses SQLite INSERT OR IGNORE until the repository adopts dialect upsert helpers.",
-		expectedHit: 1,
-	},
-	{
 		pathSuffix:  "internal/db/migrate.go",
 		snippet:     " STRICT",
 		detector:    "strict",

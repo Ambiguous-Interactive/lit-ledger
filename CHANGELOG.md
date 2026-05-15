@@ -10,6 +10,62 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Editions repository persistence now participates in the Phase 3 dual-DB
+  portability contract: `EditionsRepository` routes every CRUD SQL template
+  through the selected dialect's placeholder rewriter, swaps `Create` from
+  `LastInsertId` (unsupported by lib/pq) to portable
+  `INSERT ... RETURNING id`, and replaces the previous SQLite-only
+  `INSERT OR IGNORE` upsert with portable
+  `INSERT ... ON CONFLICT (book_id, source_id, COALESCE(NULLIF(TRIM(format),
+''), 'other')) WHERE source_id IS NOT NULL DO NOTHING RETURNING id`
+  plus a fallback SELECT keyed on the same canonical expression so the row
+  resolves correctly when `DO NOTHING` suppresses the RETURNING row. The
+  conflict target restates migration 022's partial UNIQUE index expression
+  (and its WHERE predicate) so both SQLite (≥ 3.24 for ON CONFLICT, ≥ 3.35
+  for RETURNING) and Postgres can infer the partial index. The
+  corresponding `editions.go INSERT OR IGNORE` entry is REMOVED from
+  `sqliteOnlyQueryAllowList` in
+  `internal/db/sqlite_only_query_contract_test.go`; the contract test now
+  fires if any new SQLite-only construct re-enters the repository. CI runs
+  `TestEditionsRepositoryContract` against the live Postgres service
+  alongside the existing repository contracts. The new contract adds
+  distinctive rigor checks: validation rejection of empty / whitespace-only
+  `source_id` on both `Create` and `UpsertByBookSourceFormat` (closing the
+  loophole where an empty source landed outside the partial UNIQUE index
+  filter and defeated idempotency), format canonicalization across
+  `""` / `"   "` / `"other"` all resolving to the same edition id via the
+  `COALESCE(NULLIF(TRIM(format), ''), 'other')` expression, the
+  "edition identity is fixed at first write" contract pinned by a same-key
+  upsert with different `IsPhysical` / `ExternalID` / `CreatedAt` followed
+  by a re-fetch that asserts the FIRST write's values survive, raw-SQL
+  `NULL` probes on `external_id` that pin both branches of the
+  empty/whitespace-only → NULL write (a regression to `""` would still
+  pass a Go-level field comparison via `sql.NullString`), `Create`
+  duplicate-tuple rejection that pins the "Create is not an upsert"
+  contract, an injected NULL-`created_at` row that verifies the
+  `ORDER BY created_at ASC, id ASC` documented sort behavior, and decoy
+  isolation that survives every `DeleteByBookAndSource` on the contract
+  book.
+- Loan repository persistence now participates in the Phase 3 dual-DB
+  portability contract: `LoanRepository` routes every CRUD SQL template
+  through the selected dialect's placeholder rewriter (including the
+  `ListActive` count + page queries inside the read-only snapshot
+  transaction and the `Return` UPDATE + EXISTS probe) and swaps `Create`
+  from `LastInsertId` (unsupported by lib/pq) to portable
+  `INSERT ... RETURNING id`. The dynamic `LIMIT ? OFFSET ?` clause on
+  `ListActive` is rewritten through the dialect after concatenation so both
+  page and count paths bind through `$N` on Postgres. CI runs
+  `TestLoanRepositoryContract` against the live Postgres service alongside
+  the existing repository contracts. The new contract adds distinctive
+  rigor checks: raw-SQL `NULL` probes for `expected_return_date` /
+  `actual_return_date` / `notes` that pin both branches of
+  `nullUnixTime` / `nullString` (a regression to `NULL` → `0` or `""`
+  would still pass a Go-level field comparison via
+  `sql.NullInt64` / `sql.NullString`), baseline-delta isolation across
+  `ListActive` against a non-contract decoy loan, and explicit
+  `Return` already-returned vs. missing branches distinguished by
+  `ErrAlreadyReturned` vs. `ErrNotFound` via the EXISTS probe that fires
+  when the UPDATE affects 0 rows.
 - Book format and recommendation repository persistence now participate in
   the Phase 3 dual-DB portability contract: `BookFormatRepository` routes
   every SQL template through the selected dialect's placeholder rewriter
@@ -75,8 +131,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   `TestImportHistoryRepositoryContract`,
   `TestDeviceRegistrationRepositoryContract`,
   `TestNotificationRepositoryContract`,
-  `TestBookFormatRepositoryContract`, and
-  `TestRecommendationRepositoryContract`, so the dedicated Postgres migration
+  `TestBookFormatRepositoryContract`,
+  `TestRecommendationRepositoryContract`, and
+  `TestLoanRepositoryContract`, so the dedicated Postgres migration
   stream must create the fresh schema and repository CRUD must keep working
   against both SQLite and Postgres before build artifacts run.
 - Postgres schema baseline for Phase 3 portability:

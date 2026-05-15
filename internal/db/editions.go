@@ -64,8 +64,12 @@ func NewEditionsRepository(db *DB) *EditionsRepository {
 // error. This closes the historical loophole where a caller could bypass
 // the idempotency contract by writing directly via Create. If the write
 // collides with an existing (book_id, source_id, format) tuple, Create
-// returns the underlying SQLite UNIQUE-constraint error — callers that
-// want upsert semantics must use UpsertByBookSourceFormat.
+// returns the underlying UNIQUE-constraint error — callers that want
+// upsert semantics must use UpsertByBookSourceFormat.
+//
+// Create uses `INSERT ... RETURNING id` rather than `LastInsertId` so the
+// same statement works under both SQLite (RETURNING since 3.35) and
+// Postgres via lib/pq (which does not implement LastInsertId).
 func (r *EditionsRepository) Create(ctx context.Context, e *models.Edition) (int64, error) {
 	if strings.TrimSpace(e.SourceID) == "" {
 		return 0, errors.New("create edition: source_id must not be empty")
@@ -75,6 +79,7 @@ func (r *EditionsRepository) Create(ctx context.Context, e *models.Edition) (int
 		e.CreatedAt = &now
 	}
 	format := canonicalEditionFormat(e.Format)
+	// editions intentionally treats whitespace-only ExternalID as NULL; nullString would store "  ".
 	var external any
 	if strings.TrimSpace(e.ExternalID) != "" {
 		external = e.ExternalID
@@ -85,17 +90,19 @@ func (r *EditionsRepository) Create(ctx context.Context, e *models.Edition) (int
 		isPhys = 1
 	}
 
-	res, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO editions (book_id, source_id, is_physical, format, external_id, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; edition fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		e.BookID, e.SourceID, isPhys, format, external, e.CreatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting edition: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("edition LastInsertId: %w", err)
 	}
 	e.ID = id
 	e.Format = format
@@ -129,12 +136,18 @@ func canonicalEditionFormat(raw string) string {
 // partial UNIQUE index so new writes cannot create a free-standing row
 // next to a legacy NULL/empty-format row.
 //
-// Uses INSERT OR IGNORE to eliminate the common TOCTOU race where
-// concurrent callers both observe no row and then collide on INSERT.
-// The fallback SELECT after a no-op INSERT OR IGNORE may still fail
-// if a concurrent DELETE removes the row between the two statements;
-// this is acceptable because re-sync paths that DELETE + re-INSERT
-// should not run concurrently.
+// Uses portable `INSERT ... ON CONFLICT (...) WHERE source_id IS NOT NULL
+// DO NOTHING RETURNING id` to eliminate the common TOCTOU race where
+// concurrent callers both observe no row and then collide on INSERT. The
+// conflict target restates migration 022's partial UNIQUE index
+// expression (and its WHERE predicate) so both SQLite (≥ 3.24 for
+// ON CONFLICT, ≥ 3.35 for RETURNING) and Postgres can infer the partial
+// index. On conflict the RETURNING row is suppressed (documented behavior
+// of `DO NOTHING` in both engines), so a fallback `SELECT id FROM
+// editions WHERE ...` resolves the existing id. The fallback SELECT after
+// a no-op upsert may still fail if a concurrent DELETE removes the row
+// between the two statements; this is acceptable because re-sync paths
+// that DELETE + re-INSERT should not run concurrently.
 // Returns the id of the resulting row (existing or newly-inserted).
 //
 // If an existing row is found, ExternalID, CreatedAt, AND IsPhysical on
@@ -155,6 +168,7 @@ func (r *EditionsRepository) UpsertByBookSourceFormat(ctx context.Context, e *mo
 		now := models.Now()
 		e.CreatedAt = &now
 	}
+	// editions intentionally treats whitespace-only ExternalID as NULL; nullString would store "  ".
 	var external any
 	if strings.TrimSpace(e.ExternalID) != "" {
 		external = e.ExternalID
@@ -164,40 +178,45 @@ func (r *EditionsRepository) UpsertByBookSourceFormat(ctx context.Context, e *mo
 		isPhys = 1
 	}
 
-	res, err := r.db.Writer().ExecContext(ctx,
-		`INSERT OR IGNORE INTO editions (book_id, source_id, is_physical, format, external_id, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		e.BookID, e.SourceID, isPhys, format, external, e.CreatedAt,
-	)
-	if err != nil {
-		return 0, fmt.Errorf("upsert edition insert-or-ignore: %w", err)
-	}
+	insertQuery := r.db.Dialect().RewritePlaceholders(
+		`INSERT INTO editions (book_id, source_id, is_physical, format, external_id, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (book_id, source_id, COALESCE(NULLIF(TRIM(format), ''), 'other'))
+		 WHERE source_id IS NOT NULL
+		 DO NOTHING
+		 RETURNING id`)
 
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("upsert edition rows affected: %w", err)
-	}
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; edition fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		insertQuery,
+		e.BookID, e.SourceID, isPhys, format, external, e.CreatedAt,
+	).Scan(&id)
 
 	e.Format = format
 
-	if affected > 0 {
-		id, err := res.LastInsertId()
-		if err != nil {
-			return 0, fmt.Errorf("upsert edition LastInsertId: %w", err)
-		}
+	if err == nil {
 		e.ID = id
 		return id, nil
 	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("upsert edition insert: %w", err)
+	}
 
-	// Row already existed; fetch its id. Use the same canonicalization
-	// expression as migration 022's partial UNIQUE index so a legacy
-	// NULL/empty-format row resolves to its canonicalized equivalent.
-	var existingID int64
-	err = r.db.Reader().QueryRowContext(ctx,
+	// Row already existed; the ON CONFLICT DO NOTHING branch fires and
+	// suppresses the RETURNING row. Resolve the existing id with the same
+	// canonicalization expression as migration 022's partial UNIQUE index
+	// so a legacy NULL/empty-format row resolves to its canonicalized
+	// equivalent.
+	selectQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id FROM editions
 		  WHERE book_id = ? AND source_id = ?
 		    AND COALESCE(NULLIF(TRIM(format), ''), 'other') = ?
-		  LIMIT 1`,
+		  LIMIT 1`)
+	var existingID int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; edition coordinates are still bound as parameters
+	err = r.db.Reader().QueryRowContext(ctx,
+		selectQuery,
 		e.BookID, e.SourceID, format,
 	).Scan(&existingID)
 	if err != nil {
@@ -210,14 +229,21 @@ func (r *EditionsRepository) UpsertByBookSourceFormat(ctx context.Context, e *mo
 // ListByBookID returns every edition attached to a book, ordered by
 // created_at then id for stable output. Legacy rows with NULL created_at
 // sort first.
+//
+// The explicit `NULLS FIRST` clause is required for portability: SQLite
+// defaults to NULLS-FIRST in ASC ordering while Postgres defaults to
+// NULLS-LAST. Both engines support the explicit clause (SQLite ≥ 3.30,
+// October 2019; all supported Postgres versions), so naming it keeps the
+// "Legacy rows with NULL created_at sort first" docstring contract honest
+// under both dialects.
 func (r *EditionsRepository) ListByBookID(ctx context.Context, bookID int64) ([]models.Edition, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, source_id, is_physical, format, external_id, created_at
 		   FROM editions
 		  WHERE book_id = ?
-		  ORDER BY created_at ASC, id ASC`,
-		bookID,
-	)
+		  ORDER BY created_at ASC NULLS FIRST, id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing editions for book %d: %w", bookID, err)
 	}
@@ -261,10 +287,10 @@ func (r *EditionsRepository) ListByBookID(ctx context.Context, bookID int64) ([]
 // source's prior contribution before re-writing it. Returns the number of
 // rows deleted.
 func (r *EditionsRepository) DeleteByBookAndSource(ctx context.Context, bookID int64, sourceID string) (int64, error) {
-	res, err := r.db.Writer().ExecContext(ctx,
-		`DELETE FROM editions WHERE book_id = ? AND source_id = ?`,
-		bookID, sourceID,
-	)
+	query := r.db.Dialect().RewritePlaceholders(
+		`DELETE FROM editions WHERE book_id = ? AND source_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id and source id are still bound as parameters
+	res, err := r.db.Writer().ExecContext(ctx, query, bookID, sourceID)
 	if err != nil {
 		return 0, fmt.Errorf("deleting editions for book %d source %q: %w", bookID, sourceID, err)
 	}

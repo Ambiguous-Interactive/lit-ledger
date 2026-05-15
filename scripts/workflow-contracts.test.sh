@@ -206,7 +206,7 @@ EOF
 host_port="${{ job.services.postgres.ports['5432'] }}"
 export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
 echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
-repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$'
+repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$'
 go test -tags fts5 ./internal/db \
   -run "$repository_contracts" \
   -count=1
@@ -1360,7 +1360,7 @@ EOF
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_INVALID_JOB_IF" "disabled job-level if with decoy required text"
@@ -1379,7 +1379,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_INVALID_JOB_IF" "narrowed job-level if with decoy required text in another step"
@@ -1396,7 +1396,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_JOB_CONTINUE_ON_ERROR" "quoted job-level continue-on-error"
@@ -1413,7 +1413,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_JOB_MERGE_KEY" "job-level merge key inline map"
@@ -1430,7 +1430,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_JOB_MERGE_KEY" "job-level merge key alias"
@@ -1448,7 +1448,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_JOB_ENV" "job-level env can alter protected step execution"
@@ -1465,7 +1465,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_STEP_IF" "quoted step-level if"
@@ -1482,7 +1482,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_ESCAPED_DOUBLE_QUOTED_KEY" "escaped double-quoted step-level if"
@@ -1499,7 +1499,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_STEP_CONTINUE_ON_ERROR" "quoted step-level continue-on-error"
@@ -1517,7 +1517,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_STEP_ENV" "step-level env can alter protected step execution"
@@ -1534,7 +1534,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_ESCAPED_DOUBLE_QUOTED_KEY" "escaped double-quoted job-level continue-on-error"
@@ -1552,7 +1552,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_EXPLICIT_MAPPING_KEY" "explicit step-level continue-on-error"
@@ -1570,7 +1570,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_EXPLICIT_MAPPING_KEY" "explicit step-level if"
@@ -1589,7 +1589,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_EXPLICIT_MAPPING_KEY" "bare explicit step-level if"
@@ -1608,7 +1608,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_EXPLICIT_MAPPING_KEY" "bare explicit job-level continue-on-error"
@@ -1623,7 +1623,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:MISSING_STEP_SHELL_BASH" "missing step shell"
@@ -1640,7 +1640,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_STEP_WORKING_DIRECTORY" "step working-directory"
@@ -1657,7 +1657,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_STEP_MERGE_KEY" "target step merge key inline map"
@@ -1674,7 +1674,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_STEP_MERGE_KEY" "target step merge key alias"
@@ -1693,7 +1693,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_JOB_DEFAULTS_RUN_WORKING_DIRECTORY" "job-level defaults.run.working-directory"
@@ -1712,7 +1712,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_DEFAULTS_MERGE_KEY" "job-level defaults.run merge key inline map"
@@ -1731,7 +1731,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_DEFAULTS_MERGE_KEY" "job-level defaults.run merge key alias"
@@ -1748,7 +1748,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_ESCAPED_INLINE_DEFAULTS_VALUE" "job-level inline defaults flow-map escaped working-directory"
@@ -1767,7 +1767,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_MULTILINE_INLINE_DEFAULTS_VALUE" "job-level multiline inline defaults flow-map working-directory"
@@ -1785,7 +1785,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_ESCAPED_INLINE_DEFAULTS_VALUE" "job-level defaults.run flow-map escaped working-directory"
@@ -1803,7 +1803,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_FLOW_MAP_CHILD_DEFAULTS_VALUE" "job-level defaults flow-map child working-directory"
@@ -1822,7 +1822,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_FLOW_MAP_CHILD_DEFAULTS_VALUE" "job-level defaults.run flow-map child working-directory"
@@ -1839,7 +1839,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_ALIAS_OR_ANCHOR_DEFAULTS_VALUE" "job-level defaults alias"
@@ -1857,7 +1857,7 @@ YAML
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_ALIAS_OR_ANCHOR_DEFAULTS_VALUE" "job-level defaults.run alias"
@@ -1877,7 +1877,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_ENV_EXECUTION_SHAPING" "workflow-level execution-shaping env"
@@ -1898,7 +1898,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_RUN_WORKING_DIRECTORY" "workflow-level defaults.run.working-directory"
@@ -1919,7 +1919,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_MERGE_KEY" "workflow-level defaults.run merge key inline map"
@@ -1940,7 +1940,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_MERGE_KEY" "workflow-level defaults.run merge key alias"
@@ -1959,7 +1959,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_ESCAPED_INLINE_VALUE" "workflow-level inline defaults flow-map escaped working-directory"
@@ -1980,7 +1980,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_MULTILINE_INLINE_VALUE" "workflow-level multiline inline defaults flow-map working-directory"
@@ -2000,7 +2000,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_FLOW_MAP_CHILD_VALUE" "workflow-level defaults flow-map child working-directory"
@@ -2021,7 +2021,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_FLOW_MAP_CHILD_VALUE" "workflow-level defaults.run flow-map child working-directory"
@@ -2040,7 +2040,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_ALIAS_OR_ANCHOR_VALUE" "workflow-level defaults alias"
@@ -2060,7 +2060,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_ALIAS_OR_ANCHOR_VALUE" "workflow-level defaults.run alias"
@@ -2079,7 +2079,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_ESCAPED_DOUBLE_QUOTED_KEY" "escaped workflow-level defaults key"
@@ -2099,7 +2099,7 @@ jobs:
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
           go test -tags fts5 ./internal/db \
-            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract)$' \
+            -run '^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$' \
             -count=1
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_EXPLICIT_MAPPING_KEY" "explicit workflow-level defaults key"

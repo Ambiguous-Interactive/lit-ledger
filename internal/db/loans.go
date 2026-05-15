@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -20,6 +21,10 @@ func NewLoanRepository(db *DB) *LoanRepository {
 }
 
 // Create inserts a new loan and returns its ID.
+//
+// Uses portable `INSERT ... RETURNING id` instead of `LastInsertId` so the
+// repository works against Postgres (lib/pq does not support
+// `Result.LastInsertId`) while remaining valid SQLite ≥ 3.35 syntax.
 func (r *LoanRepository) Create(ctx context.Context, loan *models.Loan) (int64, error) {
 	if loan.CreatedAt.Time.IsZero() {
 		loan.CreatedAt = models.Now()
@@ -28,9 +33,15 @@ func (r *LoanRepository) Create(ctx context.Context, loan *models.Loan) (int64, 
 		loan.DateOut = models.Now()
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO loans (book_instance_id, contact_id, type, date_out, expected_return_date, actual_return_date, notes, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; loan fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		loan.BookInstanceID,
 		loan.ContactID,
 		loan.Type,
@@ -39,15 +50,11 @@ func (r *LoanRepository) Create(ctx context.Context, loan *models.Loan) (int64, 
 		nullUnixTime(loan.ActualReturnDate),
 		nullString(loan.Notes),
 		loan.CreatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting loan: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	loan.ID = id
 	return id, nil
 }
@@ -58,13 +65,15 @@ func (r *LoanRepository) GetByID(ctx context.Context, id int64) (*models.Loan, e
 	var expectedReturn, actualReturn sql.NullInt64
 	var notes sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_instance_id, contact_id, type, date_out, expected_return_date, actual_return_date, notes, created_at
-		FROM loans WHERE id = ?`, id).Scan(
+		FROM loans WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&l.ID, &l.BookInstanceID, &l.ContactID, &l.Type, &l.DateOut,
 		&expectedReturn, &actualReturn, &notes, &l.CreatedAt,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -77,11 +86,14 @@ func (r *LoanRepository) GetByID(ctx context.Context, id int64) (*models.Loan, e
 	return &l, nil
 }
 
-// ListByContact retrieves all loans for a given contact.
+// ListByContact retrieves all loans for a given contact, ordered by
+// date_out DESC (newest loans first).
 func (r *LoanRepository) ListByContact(ctx context.Context, contactID int64) ([]models.Loan, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_instance_id, contact_id, type, date_out, expected_return_date, actual_return_date, notes, created_at
-		FROM loans WHERE contact_id = ? ORDER BY date_out DESC`, contactID)
+		FROM loans WHERE contact_id = ? ORDER BY date_out DESC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; contact id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, contactID)
 	if err != nil {
 		return nil, fmt.Errorf("listing loans by contact: %w", err)
 	}
@@ -117,16 +129,19 @@ func (r *LoanRepository) ListActive(ctx context.Context, limit, offset int) ([]m
 		_ = tx.Rollback()
 	}()
 
+	countQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT COUNT(*) FROM loans WHERE actual_return_date IS NULL`)
 	var total int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM loans WHERE actual_return_date IS NULL`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; it takes no bound parameters
+	if err := tx.QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting active loans: %w", err)
 	}
 
-	rows, err := tx.QueryContext(ctx,
+	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_instance_id, contact_id, type, date_out, expected_return_date, actual_return_date, notes, created_at
-		FROM loans WHERE actual_return_date IS NULL ORDER BY date_out DESC LIMIT ? OFFSET ?`,
-		limit, offset)
+		FROM loans WHERE actual_return_date IS NULL ORDER BY date_out DESC LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := tx.QueryContext(ctx, listQuery, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing active loans (limit=%d offset=%d): %w", limit, offset, err)
 	}
@@ -145,10 +160,10 @@ func (r *LoanRepository) ListActive(ctx context.Context, limit, offset int) ([]m
 // Return sets the actual_return_date for a loan.
 // The UPDATE only matches loans that have not yet been returned (actual_return_date IS NULL).
 func (r *LoanRepository) Return(ctx context.Context, id int64, returnDate models.UnixTime) error {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE loans SET actual_return_date = ? WHERE id = ? AND actual_return_date IS NULL`,
-		returnDate, id,
-	)
+	updateQuery := r.db.Dialect().RewritePlaceholders(
+		`UPDATE loans SET actual_return_date = ? WHERE id = ? AND actual_return_date IS NULL`)
+	//#nosec G701 -- updateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; returnDate and id are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, updateQuery, returnDate, id)
 	if err != nil {
 		return fmt.Errorf("returning loan: %w", err)
 	}
@@ -158,9 +173,15 @@ func (r *LoanRepository) Return(ctx context.Context, id int64, returnDate models
 		return fmt.Errorf("getting rows affected: %w", err)
 	}
 	if affected == 0 {
-		// Check if loan exists at all
+		// Check if loan exists at all so the caller gets the right sentinel
+		// (ErrAlreadyReturned vs ErrNotFound).
+		// EXISTS is portable to SQLite and Postgres; the probe runs through
+		// the dialect placeholder rewriter alongside the UPDATE.
+		existsQuery := r.db.Dialect().RewritePlaceholders(
+			"SELECT EXISTS(SELECT 1 FROM loans WHERE id = ?)")
 		var exists bool
-		err := r.db.Reader().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM loans WHERE id = ?)", id).Scan(&exists)
+		//#nosec G701 -- existsQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+		err := r.db.Reader().QueryRowContext(ctx, existsQuery, id).Scan(&exists)
 		if err != nil {
 			return fmt.Errorf("checking loan existence: %w", err)
 		}

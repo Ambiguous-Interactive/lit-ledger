@@ -405,6 +405,69 @@ is explicitly supported and tested.
       behavior of `DeleteByBookID` / `DeleteByBookIDAndSource` on missing
       IDs (no `ErrNotFound`), all across SQLite locally and the
       CI-provisioned Postgres service.
+- [x] Add a thirteenth dual-DB repository contract slice. ✅
+      `LoanRepository` now routes CRUD placeholders through the selected
+      dialect (including the `ListActive` count + page queries inside the
+      read-only snapshot transaction and the `Return` UPDATE plus EXISTS
+      probe), uses portable `INSERT ... RETURNING id` (replacing
+      `LastInsertId`, which lib/pq does not support), and
+      `TestLoanRepositoryContract` covers missing gets, create across two
+      contacts and two book_instances with mixed populated/nil
+      `ExpectedReturnDate`/`ActualReturnDate` and a `nullString`-driven empty
+      `Notes` round-trip, raw-SQL `NULL` probes for
+      `expected_return_date` / `actual_return_date` / `notes` that pin both
+      branches of `nullUnixTime` / `nullString` (a regression to NULL → 0 or
+      "" would still pass a Go-level field comparison via
+      `sql.NullInt64` / `sql.NullString`, so only the raw probe catches it),
+      `ListByContact` ordered by `date_out DESC` with set-membership
+      isolation against a non-contract decoy contact + decoy loan,
+      `ListActive` baseline-delta total accounting that excludes the
+      already-returned contract loan, deterministic `date_out DESC` ordering
+      across the contract page slice, offset + limit clamp coverage for
+      negative limit/offset and limit > 1000, `Return` setting
+      `actual_return_date` and decrementing the active total, `Return` on
+      an already-returned loan returning `ErrAlreadyReturned` (distinct from
+      the missing-loan branch via the EXISTS probe), and `Return` on a
+      missing id returning `ErrNotFound` wrapped with the id, all across
+      SQLite locally and the CI-provisioned Postgres service.
+- [x] Add a fourteenth dual-DB repository contract slice. ✅
+      `EditionsRepository` now routes every CRUD placeholder through the
+      selected dialect, uses portable `INSERT ... RETURNING id` for
+      `Create` (replacing `LastInsertId`, which lib/pq does not support),
+      and replaces the previous SQLite-only `INSERT OR IGNORE` upsert
+      with portable `INSERT ... ON CONFLICT (book_id, source_id,
+    COALESCE(NULLIF(TRIM(format), ''), 'other')) WHERE source_id IS
+    NOT NULL DO NOTHING RETURNING id` plus a fallback SELECT keyed on
+      the same canonical expression so the row resolves correctly when
+      `DO NOTHING` suppresses the RETURNING row. The corresponding
+      `editions.go INSERT OR IGNORE` entry is REMOVED from
+      `sqliteOnlyQueryAllowList`. `TestEditionsRepositoryContract`
+      covers `Create` rejection of empty / whitespace-only `source_id`
+      (matching the `UpsertByBookSourceFormat` validation), `Create`
+      happy path with raw-SQL `NULL` probes on `external_id` that pin
+      both branches of the empty/whitespace-only → NULL write (a
+      regression to "" or NULL via `sql.NullString` would still pass a
+      Go-level field comparison), `Create` format canonicalization for
+      `""` and `"   "` resolving to `"other"` (verified by re-fetch),
+      `IsPhysical=true` round-trip, `Create` duplicate-tuple rejection
+      that pins the "Create is not an upsert" contract from the
+      docstring, `UpsertByBookSourceFormat` first-call insertion,
+      "edition identity is fixed at first write" contract verified by
+      a same-key upsert with different `IsPhysical` / `ExternalID` /
+      `CreatedAt` followed by a re-fetch that asserts the FIRST write's
+      values survive, upsert format canonicalization across `""` /
+      `"   "` / `"other"` all resolving to the same id, the
+      `UpsertByBookSourceFormat` empty-source guard,
+      `ListByBookID(missing book)` returning empty / nil error,
+      `ORDER BY created_at ASC, id ASC` verified by deterministic
+      timestamps including a raw-injected NULL-`created_at` row that
+      sorts first per the docstring, `DeleteByBookAndSource` removing
+      only the matching `(book, source)` pair while other source rows
+      on the same book survive, the documented zero-rows-affected
+      behavior of `DeleteByBookAndSource` on missing pairs (no
+      `ErrNotFound`), and decoy isolation that survives every `Delete`
+      on the contract book, all across SQLite locally and the
+      CI-provisioned Postgres service.
 - Add Postgres migrations for new platform resources as Phase 4-8 auth,
   membership, upload, asset, and variant schemas are introduced.
 - Add a repository/service contract test harness that runs against:
@@ -412,8 +475,9 @@ is explicitly supported and tested.
   - Postgres test container/service in CI.
     Initial author, tag, category, config, embedding, contact, push
     subscription, import history, device registration, notification, book
-    format, and recommendation coverage exists through a reusable
-    repository contract harness; service-layer parity remains open.
+    format, recommendation, loan, and edition coverage exists through a
+    reusable repository contract harness; service-layer parity remains
+    open.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - Use Postgres full-text search for core catalog search.
   - Add trigram/fuzzy matching only where needed for dedupe/search quality.
@@ -422,9 +486,9 @@ is explicitly supported and tested.
   `ConfigRepository`, `EmbeddingRepository`, `ContactRepository`,
   `PushSubscriptionRepository`, `ImportHistoryRepository`,
   `DeviceRegistrationRepository`, `NotificationRepository`,
-  `BookFormatRepository`, and `RecommendationRepository` are converted
-  slices; most repositories are still SQLite-shaped and explicitly deferred —
-  see ADR 0003 status log).
+  `BookFormatRepository`, `RecommendationRepository`, `LoanRepository`,
+  and `EditionsRepository` are converted slices; most repositories are
+  still SQLite-shaped and explicitly deferred — see ADR 0003 status log).
 - Review remaining behavior for portability:
   - `STRICT` table assumptions.
   - `ON CONFLICT` syntax and unique-null behavior.
@@ -519,6 +583,44 @@ is explicitly supported and tested.
   optional source-filter and missing-source paths, default-page clamp on
   `ListRecent(0, -1, "")`, and the documented zero-rows-affected behavior
   of `DeleteByBookID` / `DeleteByBookIDAndSource` on missing IDs.
+  `TestLoanRepositoryContract` extends the harness further: loan CRUD
+  across two contacts and two `book_instances` with mixed populated/nil
+  `ExpectedReturnDate` / `ActualReturnDate` and empty `Notes`, raw-SQL
+  `NULL` probes for `expected_return_date` / `actual_return_date` /
+  `notes` that pin both branches of `nullUnixTime` / `nullString` (a
+  regression to NULL → 0 or "" would still pass a Go-level field
+  comparison via `sql.NullInt64` / `sql.NullString`), `ListByContact`
+  `date_out DESC` ordering with set-membership isolation against a
+  non-contract decoy loan, baseline-delta `ListActive` accounting that
+  excludes already-returned rows, offset + limit clamp coverage including
+  limit > 1000, `Return` round-trip with `ActualReturnDate` populated
+  via re-fetch, and `ErrAlreadyReturned` vs. `ErrNotFound` branch
+  distinguishment driven by the EXISTS probe that fires when the UPDATE
+  affects 0 rows.
+  `TestEditionsRepositoryContract` extends the harness further: editions
+  CRUD across two contract books with a non-contract decoy that survives
+  every contract `DeleteByBookAndSource`, `Create` rejection of empty /
+  whitespace-only `source_id` (matching `UpsertByBookSourceFormat`'s
+  validation), raw-SQL `NULL` probes on `external_id` that pin both
+  branches of the empty/whitespace-only → NULL write, `Create` format
+  canonicalization for `""` and `"   "` resolving to `"other"` verified
+  by re-fetch, `Create` duplicate-tuple rejection that pins the
+  "Create is not an upsert" contract from the docstring,
+  `UpsertByBookSourceFormat` first-call insertion and the
+  "edition identity is fixed at first write" contract verified by a
+  same-key upsert with different `IsPhysical` / `ExternalID` /
+  `CreatedAt` followed by a re-fetch that asserts the FIRST write's
+  values survive, upsert format canonicalization across `""` / `"   "` /
+  `"other"` all resolving to the same id, `ORDER BY created_at ASC, id
+ASC` verified by deterministic timestamps including a raw-injected
+  NULL-`created_at` row that sorts first per the docstring,
+  `DeleteByBookAndSource` removing only the matching `(book, source)`
+  pair while other source rows on the same book survive, and the
+  documented zero-rows-affected behavior of `DeleteByBookAndSource` on
+  missing pairs (no `ErrNotFound`). The migration to portable
+  `INSERT ... ON CONFLICT (...) WHERE source_id IS NOT NULL DO NOTHING
+RETURNING id` retires the `editions.go INSERT OR IGNORE` allowlist
+  entry in `sqliteOnlyQueryAllowList`.
 - Broader dual-DB repository contract tests.
 - Search parity tests.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.
