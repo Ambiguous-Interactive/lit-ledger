@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	depscalibre "github.com/wallstop/lit-ledger/internal/deps/calibre"
 	depsollama "github.com/wallstop/lit-ledger/internal/deps/ollama"
 	"github.com/wallstop/lit-ledger/internal/supervisor"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // recordingConfigReader is the fake configReader used by the dev-fallback
@@ -123,10 +125,12 @@ func TestDepsWiring_DevFallbackOverridesAuto(t *testing.T) {
 }
 
 func TestOllamaBaseURLResolverUsesSupervisorEndpointInAutoMode(t *testing.T) {
-	dir := t.TempDir()
-	socket := dir + "/supervisor.sock"
+	socket := testutil.TempUnixSocketPath(t, "supervisor.sock")
 	srv := supervisor.NewServer(resolverSupervisorDriver{endpoint: "http://127.0.0.1:18086"}, []string{depsollama.DepID})
 	if err := srv.Listen(socket); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("skipping unix-socket resolver integration on %s: Listen(%q) failed: %v", runtime.GOOS, socket, err)
+		}
 		t.Fatalf("Listen: %v", err)
 	}
 	errCh := make(chan error, 1)

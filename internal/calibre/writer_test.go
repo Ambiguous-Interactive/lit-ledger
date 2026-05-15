@@ -14,29 +14,33 @@ import (
 // pointer is appended to on each call (so tests asserting one invocation can
 // read [0]). The cleanup restores the production exec.CommandContext value.
 //
-// The substituted Cmd resolves to /bin/true (or /usr/bin/true) so cmd.Run()
-// returns a benign success. Writer methods that parse stdout (Add) will then
-// fail their parse step, which is fine — the assertion under test is the
-// captured argv shape, not the high-level method's return value.
+// The substituted Cmd runs this test binary's helper process so cmd.Run()
+// returns a benign success on every CI OS. Writer methods that parse stdout
+// (Add) will then fail their parse step, which is fine — the assertion under
+// test is the captured argv shape, not the high-level method's return value.
 func recordCommandContext(t *testing.T) *[][]string {
 	t.Helper()
-
-	truePath := "/bin/true"
-	if _, err := os.Stat(truePath); err != nil {
-		truePath = "/usr/bin/true"
-	}
 
 	calls := &[][]string{}
 	original := commandContext
 	commandContext = func(ctx context.Context, name string, arg ...string) *exec.Cmd {
 		captured := append([]string{name}, arg...)
 		*calls = append(*calls, captured)
-		return exec.CommandContext(ctx, truePath)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWriterCommandStub$", "--")
+		cmd.Env = append(os.Environ(), "LIT_LEDGER_WRITER_COMMAND_STUB=1")
+		return cmd
 	}
 	t.Cleanup(func() {
 		commandContext = original
 	})
 	return calls
+}
+
+func TestWriterCommandStub(t *testing.T) {
+	if os.Getenv("LIT_LEDGER_WRITER_COMMAND_STUB") != "1" {
+		return
+	}
+	os.Exit(0)
 }
 
 func TestWriter_Add_Validation(t *testing.T) {
@@ -404,8 +408,8 @@ func TestWriter_Add_OptionInjectionSeparator(t *testing.T) {
 
 	w := NewWriter(libDir)
 	// Best-effort: the call returns an error from stdout-parse (the Cmd
-	// shim returns /bin/true so there is no "Added book ids:" line) but
-	// the argv has already been captured by recordCommandContext.
+	// shim emits no "Added book ids:" line) but the argv has already been
+	// captured by recordCommandContext.
 	_, _ = w.Add(context.Background(), tmpFile)
 
 	if len(*calls) != 1 {
@@ -440,8 +444,8 @@ func TestWriter_AddFormat_OptionInjectionSeparator(t *testing.T) {
 
 	w := NewWriter(libDir)
 	if err := w.AddFormat(context.Background(), 42, tmpFile); err != nil {
-		// /bin/true returns 0 so AddFormat should succeed; surface a
-		// failure here so a regression in the shim is loud.
+		// The helper process returns 0 so AddFormat should succeed; surface
+		// a failure here so a regression in the shim is loud.
 		t.Fatalf("AddFormat returned error with stub binary: %v", err)
 	}
 

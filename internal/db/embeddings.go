@@ -20,12 +20,15 @@ func NewEmbeddingRepository(db *DB) *EmbeddingRepository {
 
 // Upsert inserts or updates an embedding for a book+model combination.
 func (r *EmbeddingRepository) Upsert(ctx context.Context, emb *models.BookEmbedding) (int64, error) {
-	_, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO book_embeddings (book_id, model, embedding, created_at, updated_at)
+	upsertQuery := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO book_embeddings (book_id, model, embedding, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(book_id, model) DO UPDATE SET
 			embedding = excluded.embedding,
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at`)
+	//#nosec G701 -- upsertQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; embedding fields are still bound as parameters
+	_, err := r.db.Writer().ExecContext(ctx,
+		upsertQuery,
 		emb.BookID,
 		emb.Model,
 		emb.Embedding,
@@ -37,9 +40,9 @@ func (r *EmbeddingRepository) Upsert(ctx context.Context, emb *models.BookEmbedd
 	}
 
 	var id int64
-	err = r.db.Reader().QueryRowContext(ctx,
-		"SELECT id FROM book_embeddings WHERE book_id = ? AND model = ?",
-		emb.BookID, emb.Model).Scan(&id)
+	selectQuery := r.db.Dialect().RewritePlaceholders("SELECT id FROM book_embeddings WHERE book_id = ? AND model = ?")
+	//#nosec G701 -- selectQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; lookup values are still bound as parameters
+	err = r.db.Reader().QueryRowContext(ctx, selectQuery, emb.BookID, emb.Model).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("fetching upserted embedding id: %w", err)
 	}
@@ -52,9 +55,11 @@ func (r *EmbeddingRepository) GetByBookID(ctx context.Context, bookID int64, mod
 	var emb models.BookEmbedding
 	var createdAt, updatedAt int64
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, book_id, model, embedding, created_at, updated_at
-		FROM book_embeddings WHERE book_id = ? AND model = ?`, bookID, model).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, book_id, model, embedding, created_at, updated_at
+		FROM book_embeddings WHERE book_id = ? AND model = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; lookup values are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, bookID, model).Scan(
 		&emb.ID, &emb.BookID, &emb.Model, &emb.Embedding, &createdAt, &updatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -71,9 +76,11 @@ func (r *EmbeddingRepository) GetByBookID(ctx context.Context, bookID int64, mod
 
 // ListAll returns all embeddings for a given model.
 func (r *EmbeddingRepository) ListAll(ctx context.Context, model string) ([]models.BookEmbedding, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, book_id, model, embedding, created_at, updated_at
-		FROM book_embeddings WHERE model = ?`, model)
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, book_id, model, embedding, created_at, updated_at
+		FROM book_embeddings WHERE model = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; model is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, model)
 	if err != nil {
 		return nil, fmt.Errorf("listing book embeddings: %w", err)
 	}
@@ -98,8 +105,9 @@ func (r *EmbeddingRepository) ListAll(ctx context.Context, model string) ([]mode
 
 // DeleteByBookID removes the embedding for a specific book and model.
 func (r *EmbeddingRepository) DeleteByBookID(ctx context.Context, bookID int64, model string) error {
-	result, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM book_embeddings WHERE book_id = ? AND model = ?", bookID, model)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM book_embeddings WHERE book_id = ? AND model = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; lookup values are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, bookID, model)
 	if err != nil {
 		return fmt.Errorf("deleting book embedding: %w", err)
 	}
@@ -117,8 +125,9 @@ func (r *EmbeddingRepository) DeleteByBookID(ctx context.Context, bookID int64, 
 // CountByModel returns the number of embeddings stored for a given model.
 func (r *EmbeddingRepository) CountByModel(ctx context.Context, model string) (int, error) {
 	var count int
-	err := r.db.Reader().QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM book_embeddings WHERE model = ?", model).Scan(&count)
+	query := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM book_embeddings WHERE model = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; model is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, model).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("counting book embeddings: %w", err)
 	}

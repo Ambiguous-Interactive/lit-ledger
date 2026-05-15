@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -20,9 +21,15 @@ func NewRecommendationRepository(db *DB) *RecommendationRepository {
 
 // Create inserts a new recommendation.
 func (r *RecommendationRepository) Create(ctx context.Context, rec *models.Recommendation) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO recommendations (book_id, title, author, reason, confidence, source, generated_at, dismissed)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; recommendation fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		rec.BookID,
 		rec.Title,
 		nullString(rec.Author),
@@ -31,15 +38,11 @@ func (r *RecommendationRepository) Create(ctx context.Context, rec *models.Recom
 		rec.Source,
 		rec.GeneratedAt.Time.UnixMilli(),
 		boolToInt(rec.Dismissed),
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting recommendation: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	rec.ID = id
 	return id, nil
 }
@@ -51,13 +54,15 @@ func (r *RecommendationRepository) GetByID(ctx context.Context, id int64) (*mode
 	var generatedAt int64
 	var dismissed int
 
-	err := r.db.Reader().QueryRowContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, title, author, reason, confidence, source, generated_at, dismissed
-		FROM recommendations WHERE id = ?`, id).Scan(
+		FROM recommendations WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&rec.ID, &rec.BookID, &rec.Title, &author, &reason,
 		&rec.Confidence, &rec.Source, &generatedAt, &dismissed,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -80,6 +85,8 @@ func (r *RecommendationRepository) ListByBookID(ctx context.Context, bookID int6
 	}
 	query += " ORDER BY confidence DESC LIMIT 100"
 
+	query = r.db.Dialect().RewritePlaceholders(query)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing recommendations: %w", err)
@@ -143,11 +150,16 @@ func (r *RecommendationRepository) ListRecent(ctx context.Context, limit, offset
 	listQuery += ` ORDER BY generated_at DESC LIMIT ? OFFSET ?`
 	listArgs = append(listArgs, limit, offset)
 
+	countQuery = r.db.Dialect().RewritePlaceholders(countQuery)
+	listQuery = r.db.Dialect().RewritePlaceholders(listQuery)
+
 	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; optional source filter is still bound as a parameter
 	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting recent recommendations (limit=%d offset=%d source=%q): %w", limit, offset, source, err)
 	}
 
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination and optional source filter are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, listQuery, listArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing recent recommendations (limit=%d offset=%d source=%q): %w", limit, offset, source, err)
@@ -182,8 +194,9 @@ func (r *RecommendationRepository) ListRecent(ctx context.Context, limit, offset
 
 // Dismiss marks a recommendation as dismissed.
 func (r *RecommendationRepository) Dismiss(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx,
-		"UPDATE recommendations SET dismissed = 1 WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("UPDATE recommendations SET dismissed = 1 WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("dismissing recommendation: %w", err)
 	}
@@ -200,8 +213,9 @@ func (r *RecommendationRepository) Dismiss(ctx context.Context, id int64) error 
 
 // DeleteByBookID removes all recommendations for a book.
 func (r *RecommendationRepository) DeleteByBookID(ctx context.Context, bookID int64) error {
-	_, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM recommendations WHERE book_id = ?", bookID)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM recommendations WHERE book_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	_, err := r.db.Writer().ExecContext(ctx, query, bookID)
 	if err != nil {
 		return fmt.Errorf("deleting recommendations for book %d: %w", bookID, err)
 	}
@@ -210,15 +224,20 @@ func (r *RecommendationRepository) DeleteByBookID(ctx context.Context, bookID in
 
 // DeleteByBookIDAndSource removes recommendations for a book from a specific source.
 func (r *RecommendationRepository) DeleteByBookIDAndSource(ctx context.Context, bookID int64, source string) error {
-	_, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM recommendations WHERE book_id = ? AND source = ?", bookID, source)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM recommendations WHERE book_id = ? AND source = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id and source are still bound as parameters
+	_, err := r.db.Writer().ExecContext(ctx, query, bookID, source)
 	if err != nil {
 		return fmt.Errorf("deleting %s recommendations for book %d: %w", source, bookID, err)
 	}
 	return nil
 }
 
-// boolToInt converts a bool to 0/1 for SQLite storage.
+// boolToInt converts a bool to 0/1 for shared boolean-shaped INTEGER/BIGINT
+// columns (recommendations.dismissed, notifications.is_read,
+// user_content.contains_spoilers). SQLite stores these as INTEGER and
+// Postgres stores them as BIGINT; both dialects accept integer literals, so
+// the shared 0/1 idiom is portable.
 func boolToInt(b bool) int {
 	if b {
 		return 1

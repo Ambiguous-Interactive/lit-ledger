@@ -70,7 +70,7 @@ if [[ ! -f "$SUPPRESS_FILE" ]]; then
 fi
 
 # Force GOTOOLCHAIN=auto so the toolchain pinned in go.mod
-# (`toolchain go1.26.2`) drives the stdlib version govulncheck analyses,
+# (`toolchain go1.26.3`) drives the stdlib version govulncheck analyses,
 # even when the host has GOTOOLCHAIN=local set globally (devcontainers
 # and CI runners often do — we MUST override). Operators who genuinely
 # want to scan against the host runtime can set GOTOOLCHAIN_OVERRIDE=1

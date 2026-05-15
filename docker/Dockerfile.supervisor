@@ -48,9 +48,9 @@
 # -----------------------------------------------------------------------------
 # Stage 1: build the static supervisor binary.
 # -----------------------------------------------------------------------------
-# golang:1.26.2-alpine matches `go 1.26.0` / `toolchain go1.26.2` in go.mod.
+# golang:1.26.3-alpine matches `go 1.26.0` / `toolchain go1.26.3` in go.mod.
 # Bump both together when upgrading the Go runtime.
-FROM golang:1.26.2-alpine AS builder
+FROM golang:1.26.3-alpine AS builder
 
 WORKDIR /src
 
@@ -111,12 +111,14 @@ RUN apk add --no-cache tini ca-certificates
 #
 # A separate 'docker' group with the host daemon's gid (DOCKER_GID) grants
 # the supervisor read+write on the bind-mounted /var/run/docker.sock.
-RUN addgroup -g "${RUNTIME_GID}" runtime \
-    && adduser -S -u "${RUNTIME_UID}" -G runtime supervisor \
-    && addgroup -g "${DOCKER_GID}" docker \
-    && addgroup supervisor docker \
+RUN runtime_group="$(awk -F: -v gid="${RUNTIME_GID}" '$3 == gid { print $1; exit }' /etc/group)" \
+    && if [ -z "${runtime_group}" ]; then addgroup -g "${RUNTIME_GID}" runtime && runtime_group=runtime; fi \
+    && adduser -S -u "${RUNTIME_UID}" -G "${runtime_group}" supervisor \
+    && docker_group="$(awk -F: -v gid="${DOCKER_GID}" '$3 == gid { print $1; exit }' /etc/group)" \
+    && if [ -z "${docker_group}" ]; then addgroup -g "${DOCKER_GID}" docker && docker_group=docker; fi \
+    && addgroup supervisor "${docker_group}" \
     && mkdir -p /run/lit-ledger \
-    && chown supervisor:runtime /run/lit-ledger \
+    && chown supervisor:"${runtime_group}" /run/lit-ledger \
     && chmod 0770 /run/lit-ledger
 
 COPY --from=builder /out/lit-ledger-supervisor /usr/local/bin/lit-ledger-supervisor

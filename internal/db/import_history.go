@@ -20,33 +20,39 @@ func NewImportHistoryRepository(db *DB) *ImportHistoryRepository {
 
 // Create inserts a new import history record and returns its ID.
 func (r *ImportHistoryRepository) Create(ctx context.Context, record *models.ImportHistory) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO import_history (source, filename, record_count, imported_at, status, errors)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO import_history (source, filename, record_count, imported_at, status, errors)
+		VALUES (?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		record.Source,
 		nullString(record.Filename),
 		nullIntPreserveZero(record.RecordCount),
 		record.ImportedAt,
 		record.Status,
 		nullString(record.Errors),
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting import history record: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	record.ID = id
 	return id, nil
 }
 
 // Update updates an import history record by ID.
 func (r *ImportHistoryRepository) Update(ctx context.Context, record *models.ImportHistory) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE import_history SET source = ?, filename = ?, record_count = ?, imported_at = ?, status = ?, errors = ?
+		WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields and ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE import_history SET source = ?, filename = ?, record_count = ?, imported_at = ?, status = ?, errors = ?
-		WHERE id = ?`,
+		query,
 		record.Source,
 		nullString(record.Filename),
 		nullIntPreserveZero(record.RecordCount),
@@ -75,9 +81,12 @@ func (r *ImportHistoryRepository) GetByID(ctx context.Context, id int64) (*model
 	var filename, errors sql.NullString
 	var recordCount sql.NullInt64
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, source, filename, record_count, imported_at, status, errors
-		FROM import_history WHERE id = ?`, id).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, source, filename, record_count, imported_at, status, errors
+		FROM import_history WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&rec.ID, &rec.Source, &filename, &recordCount, &rec.ImportedAt, &rec.Status, &errors,
 	)
 	if err == sql.ErrNoRows {
@@ -109,16 +118,21 @@ func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) (
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM import_history")
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM import_history`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting import history records for list (limit=%d offset=%d): %w", limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, source, filename, record_count, imported_at, status, errors
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, source, filename, record_count, imported_at, status, errors
 		FROM import_history
 		ORDER BY imported_at DESC
-		LIMIT ? OFFSET ?`, limit, offset)
+		LIMIT ? OFFSET ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing import history records (limit=%d offset=%d): %w", limit, offset, err)
 	}
@@ -153,7 +167,9 @@ func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) (
 
 // Delete removes an import history record by ID.
 func (r *ImportHistoryRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM import_history WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM import_history WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting import history record: %w", err)
 	}

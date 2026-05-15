@@ -305,20 +305,126 @@ is explicitly supported and tested.
       `TestConfigRepositoryContract` covers missing gets, single and bulk
       upserts, ordered listing, deletion, and missing-row behavior across
       SQLite locally and Postgres when `LIT_LEDGER_TEST_POSTGRES_DSN` is set.
+- [x] Add a fifth dual-DB repository contract slice. ✅ `EmbeddingRepository`
+      now has SQLite/Postgres contract coverage through
+      `TestEmbeddingRepositoryContract`, covering insert/update upsert behavior,
+      get by book/model, model-scoped listing isolation, count by model,
+      deletion, and missing-row behavior across SQLite locally and Postgres when
+      `LIT_LEDGER_TEST_POSTGRES_DSN` is set.
+- [x] Add a sixth dual-DB repository contract slice. ✅ `ContactRepository`
+      now routes CRUD placeholders through the selected dialect, uses portable
+      `INSERT ... RETURNING id`, and `TestContactRepositoryContract` covers
+      missing gets, create with all nullable fields populated, create with only
+      Name, pagination across contract rows after a non-contract decoy, update
+      including clearing a nullable field, missing-row update, delete, and
+      delete-missing behavior across SQLite locally and the CI-provisioned
+      Postgres service.
+- [x] Add a seventh dual-DB repository contract slice. ✅
+      `PushSubscriptionRepository` now routes CRUD placeholders through the
+      selected dialect, uses portable `INSERT ... RETURNING id`, and
+      `TestPushSubscriptionRepositoryContract` covers missing endpoint lookup,
+      create with and without UserAgent, list set-membership isolation against
+      a non-contract decoy, delete by ID, delete-by-endpoint, and the
+      delete-missing behavior across SQLite locally and the CI-provisioned
+      Postgres service.
+- [x] Add an eighth dual-DB repository contract slice. ✅
+      `ImportHistoryRepository` now routes CRUD placeholders through the
+      selected dialect, uses portable `INSERT ... RETURNING id`, and
+      `TestImportHistoryRepositoryContract` covers missing gets, create with
+      mixed nullable fields and record counts, deterministic
+      `ORDER BY imported_at DESC` pagination across contract rows after a
+      non-contract decoy, update of status/errors/record_count, missing-row
+      update, delete, and delete-missing behavior across SQLite locally and the
+      CI-provisioned Postgres service.
+- [x] Add a ninth dual-DB repository contract slice. ✅
+      `DeviceRegistrationRepository` now routes CRUD placeholders through the
+      selected dialect, uses portable `INSERT ... RETURNING id`, and
+      `TestDeviceRegistrationRepositoryContract` covers missing
+      token/ID lookup, create with all nullable fields populated, create with
+      only required fields, list set-membership isolation against a
+      non-contract decoy, platform-scoped `ListByPlatform` filtering,
+      `Update` of SNSEndpointARN with a deterministic past-`updated_at` injector
+      that proves the DB write actually advanced `updated_at`, missing-row
+      update, delete by ID, `DeleteByToken`, and delete-missing behavior across
+      SQLite locally and the CI-provisioned Postgres service.
+- [x] Add a tenth dual-DB repository contract slice. ✅
+      `NotificationRepository` now routes CRUD placeholders through the
+      selected dialect (including the dynamically-built `List` count and page
+      queries that branch on `unreadOnly`), uses portable
+      `INSERT ... RETURNING id`, and `TestNotificationRepositoryContract`
+      covers missing gets, create with mixed nullable
+      body/metadata/`IsRead`, exact-count assertions for both
+      `List(..., unreadOnly=false)` and `List(..., unreadOnly=true)`,
+      list set-membership isolation against a non-contract decoy,
+      `UnreadCount` baseline + delta, `MarkAsRead` flipping `IsRead` and
+      decrementing `UnreadCount`, `MarkAllAsRead` flipping all unread rows while
+      leaving already-read rows untouched (validated by re-fetch), and a
+      deterministic `DeleteOlderThan` exercise that uses a test-only
+      `created_at` injector, asserts exactly one row deleted, re-fetches every
+      survivor and re-asserts full field content (so an accidental
+      `DELETE → UPDATE` regression cannot pass a presence-only check), and
+      verifies a cutoff older than every row returns affected = 0 without
+      `ErrNotFound`, all across SQLite locally and the CI-provisioned Postgres
+      service.
+- [x] Add an eleventh dual-DB repository contract slice. ✅
+      `BookFormatRepository` now routes every SQL template (the `Replace`
+      transaction's `DELETE` + prepared bulk-`INSERT`, `ListByBook`, and
+      `GetByBookAndFormat`) through the selected dialect's placeholder
+      rewriter, and `TestBookFormatRepositoryContract` covers missing book
+      lookups (`ListByBook` empty slice + nil error, `GetByBookAndFormat`
+      ErrNotFound), `Replace` with three out-of-order formats verifying the
+      alphabetical-format `ORDER BY` contract, atomic swap on a second
+      `Replace` with a different set verifying that prior IDs are not reused
+      (so old rows must be deleted, not updated in place), the "0 means size
+      unknown" sentinel + empty `RelativePath` round-trip, set-membership
+      isolation against a non-contract decoy book that survives every
+      `Replace` on the contract book, transaction-rollback contract on a
+      duplicate-format input (uniqueness conflict; prior state survives
+      re-fetch), `Replace` with an empty slice deleting all rows for a book
+      and committing cleanly, all across SQLite locally and the
+      CI-provisioned Postgres service.
+- [x] Add a twelfth dual-DB repository contract slice. ✅
+      `RecommendationRepository` now routes CRUD placeholders through the
+      selected dialect (including the dynamically-built `ListByBookID`
+      `includeDismissed` branch and the `ListRecent` `countQuery`/`listQuery`
+      with optional `source` filter and mandatory `LIMIT ? OFFSET ?` suffix),
+      uses portable `INSERT ... RETURNING id`, and
+      `TestRecommendationRepositoryContract` covers missing gets, create on
+      two books across two sources with `nullString`-driven empty
+      `Author`/`Reason` round-trip, `ListByBookID(false)` ordered by
+      confidence DESC, `Dismiss` flipping `dismissed` (with
+      `ListByBookID(true)` continuing to surface the dismissed row),
+      `Dismiss(missing)` returning `ErrNotFound`, baseline-delta isolation on
+      `ListRecent` against a non-contract decoy book + decoy recommendation,
+      `ListRecent` with the contract-prefixed source filter returning only
+      matching rows, `ListRecent` with a missing-source filter returning
+      total=0, `ListRecent(0, -1, "")` clamping to the default
+      limit=20 / offset=0 page, `DeleteByBookIDAndSource` removing only the
+      matching source on the matching book, `DeleteByBookID` removing all
+      remaining rows for a book, and the documented zero-rows-affected
+      behavior of `DeleteByBookID` / `DeleteByBookIDAndSource` on missing
+      IDs (no `ErrNotFound`), all across SQLite locally and the
+      CI-provisioned Postgres service.
 - Add Postgres migrations for new platform resources as Phase 4-8 auth,
   membership, upload, asset, and variant schemas are introduced.
 - Add a repository/service contract test harness that runs against:
   - SQLite.
   - Postgres test container/service in CI.
-    Initial author, tag, category, and config coverage exists through a
-    reusable repository contract harness; service-layer parity remains open.
+    Initial author, tag, category, config, embedding, contact, push
+    subscription, import history, device registration, notification, book
+    format, and recommendation coverage exists through a reusable
+    repository contract harness; service-layer parity remains open.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - Use Postgres full-text search for core catalog search.
   - Add trigram/fuzzy matching only where needed for dedupe/search quality.
 - Refactor repository SQL to use the dialect's placeholder rewriter and upsert
-  helpers (`AuthorRepository`, `TagRepository`, `CategoryRepository`, and
-  `ConfigRepository` are converted slices; most repositories are still
-  SQLite-shaped and explicitly deferred — see ADR 0003 status log).
+  helpers (`AuthorRepository`, `TagRepository`, `CategoryRepository`,
+  `ConfigRepository`, `EmbeddingRepository`, `ContactRepository`,
+  `PushSubscriptionRepository`, `ImportHistoryRepository`,
+  `DeviceRegistrationRepository`, `NotificationRepository`,
+  `BookFormatRepository`, and `RecommendationRepository` are converted
+  slices; most repositories are still SQLite-shaped and explicitly deferred —
+  see ADR 0003 status log).
 - Review remaining behavior for portability:
   - `STRICT` table assumptions.
   - `ON CONFLICT` syntax and unique-null behavior.
@@ -379,6 +485,40 @@ is explicitly supported and tested.
   delete coverage, including slug lookup and nullable parent behavior.
   `TestConfigRepositoryContract` covers missing gets, Set and SetMany upserts,
   ordered lists, delete, and delete-missing behavior.
+  `TestEmbeddingRepositoryContract` covers insert/update upsert behavior, get by
+  book/model, model-scoped listing isolation, count by model, deletion, and
+  missing-row behavior. `TestContactRepositoryContract`,
+  `TestPushSubscriptionRepositoryContract`, and
+  `TestImportHistoryRepositoryContract` extend the harness to contact CRUD with
+  nullable-field round-trips, push subscription CRUD with endpoint-keyed list
+  set-membership and DeleteByEndpoint, and import history CRUD with
+  deterministic `imported_at DESC` pagination.
+  `TestDeviceRegistrationRepositoryContract` and
+  `TestNotificationRepositoryContract` extend the harness further: device
+  registration CRUD with token-keyed lookups, platform-scoped list filtering,
+  `DeleteByToken`, and a deterministic past-`updated_at` injector that proves
+  `Update` actually advances `updated_at` in the DB; notification CRUD with
+  dynamic-`unreadOnly` count/page coverage, exact `UnreadCount` baseline +
+  delta assertions, `MarkAsRead` / `MarkAllAsRead` field-preservation checks
+  for already-read rows, and a deterministic `DeleteOlderThan` exercise that
+  injects `created_at` directly so cutoff semantics are tested without clock
+  reliance and so accidental `DELETE → UPDATE` regressions on survivors are
+  caught by full-field re-assertion.
+  `TestBookFormatRepositoryContract` and
+  `TestRecommendationRepositoryContract` extend the harness further: book
+  format `Replace` atomicity (transaction-rollback on a duplicate-format
+  input keeps the prior state intact, verified by re-fetch), alphabetical
+  ORDER BY format contract, "0 means size unknown" / empty `RelativePath`
+  round-trip, atomic swap that proves prior IDs are not reused (so old
+  rows must be deleted, not updated in place), and FK-isolated decoy
+  survival across every `Replace` on the contract book; recommendation
+  CRUD across two books and two sources with `Author`/`Reason`
+  `nullString` round-trip, dynamic `ListByBookID` `includeDismissed`
+  branch coverage, `Dismiss` round-trip, baseline-delta `ListRecent`
+  isolation against a non-contract decoy book + decoy recommendation,
+  optional source-filter and missing-source paths, default-page clamp on
+  `ListRecent(0, -1, "")`, and the documented zero-rows-affected behavior
+  of `DeleteByBookID` / `DeleteByBookIDAndSource` on missing IDs.
 - Broader dual-DB repository contract tests.
 - Search parity tests.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.

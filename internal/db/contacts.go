@@ -24,24 +24,26 @@ func (r *ContactRepository) Create(ctx context.Context, contact *models.Contact)
 		contact.CreatedAt = models.Now()
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO contacts (name, email, phone, address, notes, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO contacts (name, email, phone, address, notes, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; contact fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		contact.Name,
 		nullString(contact.Email),
 		nullString(contact.Phone),
 		nullString(contact.Address),
 		nullString(contact.Notes),
 		contact.CreatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting contact: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	contact.ID = id
 	return id, nil
 }
@@ -51,9 +53,12 @@ func (r *ContactRepository) GetByID(ctx context.Context, id int64) (*models.Cont
 	var c models.Contact
 	var email, phone, address, notes sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name, email, phone, address, notes, created_at
-		FROM contacts WHERE id = ?`, id).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, email, phone, address, notes, created_at
+		FROM contacts WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&c.ID, &c.Name, &email, &phone, &address, &notes, &c.CreatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -82,14 +87,19 @@ func (r *ContactRepository) List(ctx context.Context, limit, offset int) ([]mode
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM contacts")
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM contacts`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting contacts for list (limit=%d offset=%d): %w", limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, name, email, phone, address, notes, created_at
-		FROM contacts ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, email, phone, address, notes, created_at
+		FROM contacts ORDER BY id LIMIT ? OFFSET ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing contacts (limit=%d offset=%d): %w", limit, offset, err)
 	}
@@ -117,9 +127,13 @@ func (r *ContactRepository) List(ctx context.Context, limit, offset int) ([]mode
 
 // Update modifies an existing contact.
 func (r *ContactRepository) Update(ctx context.Context, contact *models.Contact) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE contacts SET name = ?, email = ?, phone = ?, address = ?, notes = ?
+		WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; contact fields and ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE contacts SET name = ?, email = ?, phone = ?, address = ?, notes = ?
-		WHERE id = ?`,
+		query,
 		contact.Name,
 		nullString(contact.Email),
 		nullString(contact.Phone),
@@ -143,7 +157,9 @@ func (r *ContactRepository) Update(ctx context.Context, contact *models.Contact)
 
 // Delete removes a contact by ID.
 func (r *ContactRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM contacts WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM contacts WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting contact: %w", err)
 	}

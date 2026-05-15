@@ -22,9 +22,15 @@ func NewNotificationRepository(db *DB) *NotificationRepository {
 func (r *NotificationRepository) Create(ctx context.Context, notification *models.Notification) (int64, error) {
 	notification.CreatedAt = models.Now()
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO notifications (type, title, body, category, is_read, metadata, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO notifications (type, title, body, category, is_read, metadata, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; notification fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		notification.Type,
 		notification.Title,
 		nullString(notification.Body),
@@ -32,15 +38,11 @@ func (r *NotificationRepository) Create(ctx context.Context, notification *model
 		boolToInt(notification.IsRead),
 		nullString(notification.Metadata),
 		notification.CreatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting notification: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	notification.ID = id
 	return id, nil
 }
@@ -51,9 +53,12 @@ func (r *NotificationRepository) GetByID(ctx context.Context, id int64) (*models
 	var body, metadata sql.NullString
 	var isReadInt int64
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, type, title, body, category, is_read, metadata, created_at
-		FROM notifications WHERE id = ?`, id).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, type, title, body, category, is_read, metadata, created_at
+		FROM notifications WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&n.ID, &n.Type, &n.Title, &body, &n.Category, &isReadInt, &metadata, &n.CreatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -93,14 +98,18 @@ func (r *NotificationRepository) List(ctx context.Context, limit, offset int, un
 		query += ` WHERE is_read = 0`
 	}
 
+	countQuery = r.db.Dialect().RewritePlaceholders(countQuery)
 	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
 	if err := r.db.Reader().QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting notifications for list (limit=%d offset=%d unreadOnly=%t): %w", limit, offset, unreadOnly, err)
 	}
 
 	query += ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
+	query = r.db.Dialect().RewritePlaceholders(query)
 
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing notifications (limit=%d offset=%d unreadOnly=%t): %w", limit, offset, unreadOnly, err)
@@ -133,8 +142,9 @@ func (r *NotificationRepository) List(ctx context.Context, limit, offset int, un
 // UnreadCount returns the number of unread notifications.
 func (r *NotificationRepository) UnreadCount(ctx context.Context) (int, error) {
 	var count int
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM notifications WHERE is_read = 0`).Scan(&count)
+	query := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM notifications WHERE is_read = 0`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	err := r.db.Reader().QueryRowContext(ctx, query).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("counting unread notifications: %w", err)
 	}
@@ -143,8 +153,9 @@ func (r *NotificationRepository) UnreadCount(ctx context.Context) (int, error) {
 
 // MarkAsRead sets is_read=1 for the notification with the given ID.
 func (r *NotificationRepository) MarkAsRead(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE notifications SET is_read = 1 WHERE id = ?`, id)
+	query := r.db.Dialect().RewritePlaceholders(`UPDATE notifications SET is_read = 1 WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("marking notification as read: %w", err)
 	}
@@ -161,8 +172,9 @@ func (r *NotificationRepository) MarkAsRead(ctx context.Context, id int64) error
 
 // MarkAllAsRead sets is_read=1 for all unread notifications.
 func (r *NotificationRepository) MarkAllAsRead(ctx context.Context) error {
-	_, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE notifications SET is_read = 1 WHERE is_read = 0`)
+	query := r.db.Dialect().RewritePlaceholders(`UPDATE notifications SET is_read = 1 WHERE is_read = 0`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	_, err := r.db.Writer().ExecContext(ctx, query)
 	if err != nil {
 		return fmt.Errorf("marking all notifications as read: %w", err)
 	}
@@ -171,7 +183,9 @@ func (r *NotificationRepository) MarkAllAsRead(ctx context.Context) error {
 
 // Delete removes a notification by ID.
 func (r *NotificationRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM notifications WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM notifications WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting notification: %w", err)
 	}
@@ -189,8 +203,9 @@ func (r *NotificationRepository) Delete(ctx context.Context, id int64) error {
 // DeleteOlderThan removes all notifications created before the given timestamp
 // and returns the number of deleted rows.
 func (r *NotificationRepository) DeleteOlderThan(ctx context.Context, before models.UnixTime) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`DELETE FROM notifications WHERE created_at < ?`, before)
+	query := r.db.Dialect().RewritePlaceholders(`DELETE FROM notifications WHERE created_at < ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; cutoff timestamp is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, before)
 	if err != nil {
 		return 0, fmt.Errorf("deleting old notifications: %w", err)
 	}

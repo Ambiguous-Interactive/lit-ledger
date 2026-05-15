@@ -10,6 +10,57 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Book format and recommendation repository persistence now participate in
+  the Phase 3 dual-DB portability contract: `BookFormatRepository` routes
+  every SQL template through the selected dialect's placeholder rewriter
+  (including the `Replace` transaction's `DELETE` and the prepared bulk
+  `INSERT` template that feeds `tx.PrepareContext`), and
+  `RecommendationRepository` routes CRUD plus the dynamically-built
+  `ListByBookID` `includeDismissed` branch and the `ListRecent`
+  `countQuery` / `listQuery` with optional source filter through the
+  rewriter, swapping `Create` from `LastInsertId` (unsupported by lib/pq)
+  to portable `INSERT ... RETURNING id`. CI runs
+  `TestBookFormatRepositoryContract` and
+  `TestRecommendationRepositoryContract` against the live Postgres
+  service alongside the existing repository contracts. The new contracts
+  add a transaction-rollback assertion on a duplicate-format `Replace`
+  (prior state survives re-fetch), an atomic-swap regression check that
+  prior format IDs are not reused on a second `Replace` (so old rows must
+  be deleted, not updated in place), the "0 means size unknown" sentinel
+  plus empty `RelativePath` round-trip, baseline-delta `ListRecent`
+  isolation against a non-contract decoy, and the documented
+  zero-rows-affected behavior of `DeleteByBookID` /
+  `DeleteByBookIDAndSource` on missing IDs.
+- Device registration and notification repository persistence now participate
+  in the Phase 3 dual-DB portability contract:
+  `DeviceRegistrationRepository` and `NotificationRepository` route all CRUD
+  SQL through the selected dialect's placeholder rewriter and use portable
+  `INSERT ... RETURNING id` (replacing `LastInsertId`, which lib/pq does not
+  support). The `NotificationRepository.List` `countQuery` and `query` are
+  rewritten after the dynamic `unreadOnly` branch is concatenated, so both
+  page and count paths bind through `$N` on Postgres. CI runs
+  `TestDeviceRegistrationRepositoryContract` and
+  `TestNotificationRepositoryContract` against the live Postgres service
+  alongside the existing repository contracts. The new contracts add a
+  deterministic past-`updated_at` injector for the device-registration update
+  path (proving the DB write actually advances `updated_at` rather than
+  relying on a tautological in-memory comparison) and a deterministic
+  `created_at` injector for `DeleteOlderThan` that asserts exactly one row was
+  deleted plus full-field re-assertion of every survivor (so an accidental
+  `DELETE → UPDATE` regression cannot pass a presence-only check).
+- Contact, push subscription, and import history repository persistence now
+  participate in the Phase 3 dual-DB portability contract:
+  `ContactRepository`, `PushSubscriptionRepository`, and
+  `ImportHistoryRepository` use dialect-aware placeholders and portable
+  `INSERT ... RETURNING id`, and CI runs `TestContactRepositoryContract`,
+  `TestPushSubscriptionRepositoryContract`, and
+  `TestImportHistoryRepositoryContract` against the live Postgres service
+  alongside the existing repository contracts.
+- Embedding repository persistence now participates in the Phase 3 dual-DB
+  portability contract: `EmbeddingRepository` uses dialect-aware placeholders
+  for upsert/get/list/count/delete SQL, and CI runs
+  `TestEmbeddingRepositoryContract` against the live Postgres service alongside
+  the existing repository contracts.
 - Tag repository CRUD now participates in the Phase 3 dual-DB portability
   contract: `TagRepository` uses dialect-aware placeholders and portable
   `INSERT ... RETURNING id`, while CI runs the author, tag, category, and
@@ -17,10 +68,17 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - CI now provisions an explicit `postgres:17-alpine` service and runs the live
   Phase 3 migration-up coverage plus repository contracts automatically via
   `TestPostgresMigrationUpWithDSN`, `TestAuthorRepositoryContract`,
-  `TestTagRepositoryContract`, `TestCategoryRepositoryContract`, and
-  `TestConfigRepositoryContract`, so the dedicated Postgres migration stream
-  must create the fresh schema and repository CRUD must keep working against
-  both SQLite and Postgres before build artifacts run.
+  `TestTagRepositoryContract`, `TestCategoryRepositoryContract`,
+  `TestConfigRepositoryContract`, `TestEmbeddingRepositoryContract`,
+  `TestContactRepositoryContract`,
+  `TestPushSubscriptionRepositoryContract`,
+  `TestImportHistoryRepositoryContract`,
+  `TestDeviceRegistrationRepositoryContract`,
+  `TestNotificationRepositoryContract`,
+  `TestBookFormatRepositoryContract`, and
+  `TestRecommendationRepositoryContract`, so the dedicated Postgres migration
+  stream must create the fresh schema and repository CRUD must keep working
+  against both SQLite and Postgres before build artifacts run.
 - Postgres schema baseline for Phase 3 portability:
   `internal/db/migrations/postgres/027_postgres_schema_baseline.sql` now gives
   `RunMigrationsWithDialect(..., dialect.NewPostgres())` a real dedicated
@@ -44,7 +102,7 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - **Permanent dep runtime storage contract cutover for Calibre and Ollama.** Supervisor/compose now treat `SUPERVISOR_CALIBRE_CONFIG_HOST_PATH` as the only Calibre host-path input, bind it to `/config`, and default it to `data/calibre-config`; the removed `SUPERVISOR_CALIBRE_LIBRARY_HOST_PATH` is rejected instead of silently aliased. Ollama now uses explicit `SUPERVISOR_OLLAMA_STORAGE_MODE=bind|volume`, defaulting to repo-local `.dev/state/ollama` in managed dev and named volume `ollama-data` for production/standalone. `scripts/dep-state-init.sh` performs the one-time Calibre migration and Ollama import from legacy paths, writes marker files, and refuses ambiguous dual-populated source/target states so operators must resolve drift deliberately. Runbooks and agent guidance now codify that supervisor specs, compose defaults, and migrations must stay aligned and that third-party runtime caches do not belong in repo-tracked paths by default.
 - **Managed dev deps now fail with dep-specific diagnostics and remediations instead of opaque restart loops.** Auto-hosted dependency failures can now route to structured `/api/deps` remediation kinds for missing host binds, missing supervisor socket, runtime-spec incompatibility, unwritable dep data directories, and generic restart-loop symptoms. New runbooks document those recovery paths, and the dependency-autohost / quick-launch troubleshooting guidance now treats compatibility-first container hardening and read-only diagnostics as permanent invariants rather than tribal knowledge.
 - **Dev dependency host ports now avoid local Calibre/Ollama conflicts and keep diagnostics actionable.** `scripts/dev.sh --with-deps` and `scripts/dev-deps-up.sh` now validate caller-provided `SUPERVISOR_CALIBRE_HOST_PORT` / `SUPERVISOR_OLLAMA_HOST_PORT` values and, when unset, select free host ports starting at `8181` / `11434` before invoking compose. `OLLAMA_URL` is derived from the selected port, so a host-native Ollama already bound to `127.0.0.1:11434` no longer causes the managed dev Ollama container to fail late or accidentally receives managed-dev traffic. Containerized dev launchers now require `LIT_LEDGER_DOCKER_HOST_REPO_ROOT` so host Docker bind sources are real host paths instead of container-only `/workspaces/...` paths. The supervisor now rejects non-IP `SUPERVISOR_HOST_BIND_IP` values, brackets IPv6 endpoint URLs, reports existing non-running container state through `Status`, pre-pulls before restart-created containers, and preserves the latest health probe detail in reconciler warmup failures (`warmup elapsed before healthy: ...`). Locked in by Bash launcher tests, dev-deps wrapper tests, reconciler diagnostics tests, and supervisor host-endpoint/status tests. Updated `.llm` skills document the dynamic-port and host-root invariants plus the warmup-diagnostic runbook.
-- **`testing/synctest` + `pgregory.net/rapid` pilots.** Two small additions that prove the technology works in this repo without committing to a wholesale conversion: (1) `internal/deps/reconciler_test.go::TestReconciler_StopCancelsLoop` is converted from a `time.Sleep(20ms)` + `select { case <-time.After(1s) }` flake-shape pair to a `synctest.Test(t, …)` bubble using `synctest.Wait()` to wait for the supervising goroutine to be durably blocked on its ticker before calling `Stop`. The conversion eliminates two real-clock deadlines and runs deterministically in O(microseconds) regardless of host load. (2) `internal/metadata/querynorm/querynorm_test.go::TestNormalizeForCompare_RapidProperties` adds a `pgregory.net/rapid` (v1.3.0, added to `go.mod`) property test that pins the token-shape invariant (every emitted token is non-empty, lowercase, contains only letters/digits, and contains no Mn combining marks) and the rejoin-idempotence invariant (`NormalizeForCompare(strings.Join(NormalizeForCompare(x), " "))` is element-wise equal to `NormalizeForCompare(x)` modulo nil-vs-empty-slice) over arbitrary unicode strings drawn by `rapid.String()`. Both pilots run under `-race -count=1`. New skill `.llm/skills/synctest-patterns.md` documents when to reach for the bubble vs polling, the conversion recipes for `time.Sleep`+assert and `eventually` loops, and the four common pitfalls (real `time` mixed in, goroutines spawned outside the bubble, network/OS handles, `t.Parallel` interaction). Existing skill `.llm/skills/comprehensive-testing.md` Tier 7 (Property-Based Testing) gains a "Repo-level rapid pilot" pointer plus a "Deterministic timing" pointer to the new synctest skill. Both pilots require Go 1.25+ for `testing/synctest` stable; the repo's `go.mod` already pins `toolchain go1.26.2`.
+- **`testing/synctest` + `pgregory.net/rapid` pilots.** Two small additions that prove the technology works in this repo without committing to a wholesale conversion: (1) `internal/deps/reconciler_test.go::TestReconciler_StopCancelsLoop` is converted from a `time.Sleep(20ms)` + `select { case <-time.After(1s) }` flake-shape pair to a `synctest.Test(t, …)` bubble using `synctest.Wait()` to wait for the supervising goroutine to be durably blocked on its ticker before calling `Stop`. The conversion eliminates two real-clock deadlines and runs deterministically in O(microseconds) regardless of host load. (2) `internal/metadata/querynorm/querynorm_test.go::TestNormalizeForCompare_RapidProperties` adds a `pgregory.net/rapid` (v1.3.0, added to `go.mod`) property test that pins the token-shape invariant (every emitted token is non-empty, lowercase, contains only letters/digits, and contains no Mn combining marks) and the rejoin-idempotence invariant (`NormalizeForCompare(strings.Join(NormalizeForCompare(x), " "))` is element-wise equal to `NormalizeForCompare(x)` modulo nil-vs-empty-slice) over arbitrary unicode strings drawn by `rapid.String()`. Both pilots run under `-race -count=1`. New skill `.llm/skills/synctest-patterns.md` documents when to reach for the bubble vs polling, the conversion recipes for `time.Sleep`+assert and `eventually` loops, and the four common pitfalls (real `time` mixed in, goroutines spawned outside the bubble, network/OS handles, `t.Parallel` interaction). Existing skill `.llm/skills/comprehensive-testing.md` Tier 7 (Property-Based Testing) gains a "Repo-level rapid pilot" pointer plus a "Deterministic timing" pointer to the new synctest skill. Both pilots require Go 1.25+ for `testing/synctest` stable; the repo's `go.mod` now pins `toolchain go1.26.3`.
 - **CI test hardening: shuffle, macOS race detector, weekly fuzz smoke.** Three small additions raise the signal-to-noise of the existing test matrix without lengthening green-path runtime: (1) `.github/workflows/ci.yml::test-backend` now runs `go test` with `-shuffle=on -count=1` so order-dependent tests surface immediately; the seed picked by the runtime is logged on the first failing line so a bad order can be reproduced locally with `go test -shuffle=<seed>`. The `-count=1` pair disables the test-result cache so each CI run actually exercises the suite (not the cached pass) and is paired naturally with shuffle so a different order is exercised every run. (2) The `race_flag=(-race)` branch in the same job is extended from `ubuntu-latest` only to also cover `macos-latest`; Windows is intentionally still excluded because enabling `-race` forces `CGO=1` on `windows-amd64` where the runner does not ship a working GCC. (3) New `.github/workflows/fuzz-smoke.yml` runs every Sunday at 04:00 UTC (and on `workflow_dispatch`) and invokes `scripts/run-fuzz-smoke.sh`, which discovers every `func Fuzz<Name>` under `internal/` + `cmd/` via grep and loops `go test -tags fts5 -run='^$' -fuzz=^Fuzz<Name>$ -fuzztime=10s` against each containing package. Discovery is grep-based so adding a new fuzz target is the only step required to be picked up — no allowlist to update. The run does NOT fail-fast: every target gets its budget so one bad target cannot mask the others; failing seed corpora under each package's `testdata/fuzz/<Name>/` are copied into a `fuzz-failures/` directory and uploaded as the `fuzz-failures` artifact (`if: failure()`, `if-no-files-found: ignore`) for triage. The wrapper script ships with `-h/--help`, accepts `-fuzztime=<dur>` for tuning, and exits `0` only when every discovered target completes without a crash. New `make fuzz-smoke` invokes the wrapper at the faster `-fuzztime=5s` for local pre-commit smoke; new `make test-shuffle` runs `go test -tags fts5 -shuffle=on -race -count=1 ./...` mirroring CI for the same reason. Skill `.llm/skills/comprehensive-testing.md` Tier 6 (Fuzz Testing) gets a "Repo-level fuzz smoke" subsection documenting the auto-pickup property and the failure-archive contract.
 - **Backend coverage gate matching the frontend ratchet floor.** New `scripts/check-coverage.sh` runs `go tool cover -func=<profile>` against a Go coverage profile and fails non-zero when statement coverage drops below `MIN_COVERAGE_LINES` (default 27.0%, mirroring `web/vitest.config.ts::coverage.thresholds.lines`) or function coverage drops below `MIN_COVERAGE_FUNCTIONS` (default 16.0%, mirroring `coverage.thresholds.functions`). Go's native `cover` tool only reports statement-level coverage so it stands in as the line-coverage proxy. The script emits both a human-readable summary and a machine-parseable trailing line (`coverage.statements=NN.N% threshold=NN.N% status=PASS|FAIL coverage.functions=... overall=PASS|FAIL`). Wired into CI via a new `Backend coverage gate (Linux only)` step in `.github/workflows/ci.yml::test-backend` after the existing coverage artifact upload — Ubuntu only, since CGO/test variability on macOS + Windows artificially lowers the captured coverage. New `make check-coverage` target runs `go test -tags fts5 -coverprofile=/tmp/lit-ledger-coverage.out ./...` (with `|| true` so the gate runs even when individual tests fail) and then invokes the script. Current backend coverage is 65.6% statements / 74.7% functions, so there is comfortable headroom; to ratchet the floor upward, bump `MIN_COVERAGE_LINES` / `MIN_COVERAGE_FUNCTIONS` in the Makefile target and the CI step (typically only after the actual coverage exceeds the new floor by 2-3 percentage points so a single deleted test does not flip the gate red).
 - Optional `make check-nil` target invoking nilaway as advisory static analysis for nil-pointer flow detection. Not CI-gated due to high false-positive rate in test fixtures and `http.NewRequest`-style stdlib helpers; intended for risky-change spot checks. Documented in `.llm/skills/validate-before-commit.md` under Go Code Changed.
@@ -80,6 +138,15 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Main-push CI now handles the previously failing gate set: the frontend ESLint
+  declarations and lockfile are back on the enforced ESLint 9 stack, mobile
+  TypeScript resolves hoisted React types, Unix-socket API tests use the short
+  socket-path helper with Windows diagnostics, Calibre writer tests use a
+  cross-platform helper process instead of `/usr/bin/true`, and the supervisor
+  image build tolerates an existing numeric `DOCKER_GID` group in Alpine.
+  `scripts/eslint-major-guard.test.sh` adds data-driven coverage for the guard
+  and checks the live `web/package.json` so major drift fails before CI's
+  frontend lint prerequisite blocks the test matrix.
 - Realigned the Compose-pinned Calibre and Ollama dependency images with the
   supervisor's canonical defaults (`linuxserver/calibre:9.7.0` and
   `ollama/ollama:0.22.1`) so the image-tag consistency contract and
@@ -181,7 +248,16 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ### Security
 
 - **`govulncheck` is now a required CI gate via `make check-vuln`** + `scripts/run-govulncheck.sh`. The new `vulncheck-backend` job in `.github/workflows/ci.yml` (needed by the `build` job, so a failure blocks merge) installs `golang.org/x/vuln/cmd/govulncheck` pinned to the immutable commit SHA underlying the v1.3.0 tag (`0782b76014f15f24e22a438f30f308df42899ba1`) so a moved tag or hostile module-proxy cache cannot swap the binary, and the wrapper forces `GOTOOLCHAIN=auto` so the patched stdlib in `go.mod`'s `toolchain` directive is the one analysed even when the host runtime is older. The wrapper FAILS CI on any un-suppressed called vulnerability and ships a `vulncheck-report.txt` artifact (14-day retention) for post-mortem auditing; bare-import (uncalled) findings are filtered before suppression matching. The `.llm/skills/validate-before-commit.md` gate list now includes `make check-vuln`.
-- **Toolchain bump to Go 1.26.2** eliminates 6 called stdlib vulnerabilities present in 1.26.1 (3× `crypto/x509` — GO-2026-4866 / 4946 / 4947; `crypto/tls` GO-2026-4870; `html/template` GO-2026-4865; `archive/tar` GO-2026-4869), all fixed in 1.26.2. `docker/Dockerfile` moves from `golang:1.26-alpine` to `golang:1.26.2-alpine` and `.devcontainer/Dockerfile` from `mcr.microsoft.com/devcontainers/go:2-1.26-bookworm` to `:2-1.26.2-bookworm` so the runtime image and developer environment also pick up the patched stdlib by default. `go.mod`'s `go` directive stays at `1.26.0` (the existing `scripts/go-mod-version.test.sh` contract forbids non-zero patch versions there); the `toolchain go1.26.2` directive plus `GOTOOLCHAIN=auto` is what actually drives the patched compiler.
+- **Toolchain bump to Go 1.26.3** eliminates called stdlib vulnerabilities
+  reported by `govulncheck`, including the Go 1.26.1 findings previously fixed
+  by 1.26.2 plus the Go 1.26.3 fixes for `net/http` HTTP/2 frame handling
+  (GO-2026-4918), Windows `net` NUL-byte handling (GO-2026-4971), and
+  `html/template` escaping bypasses (GO-2026-4980 / GO-2026-4982).
+  `docker/Dockerfile` and `docker/Dockerfile.supervisor` now build with
+  `golang:1.26.3-alpine`. `go.mod`'s `go` directive stays at `1.26.0` (the
+  existing `scripts/go-mod-version.test.sh` contract forbids non-zero patch
+  versions there); the `toolchain go1.26.3` directive plus `GOTOOLCHAIN=auto`
+  is what drives the patched compiler.
 - **Dated, audited suppression policy** in `scripts/govulncheck-suppress.yaml` covers the only two exceptions, both `github.com/docker/docker v28.5.2+incompatible` (the latest published Go-importable Moby module; upstream `Fixed-in: N/A`): `GO-2026-4887` (Moby AuthZ plugin bypass — lit-ledger does NOT install or use any Docker AuthZ plugin; the `cmd/supervisor` sidecar only invokes the Docker SDK on operator-controlled container/image/network/volume APIs) and `GO-2026-4883` (off-by-one in Moby plugin privilege validation — lit-ledger does not install Docker plugins and the supervisor never invokes plugin-install / grant-privilege APIs). Every entry carries `accepted_at`, `review_by`, and `tracking_url`; the wrapper parses dates as `datetime.date` (typos like `not-a-date` fail closed), verifies the entry's `module` matches the actual finding's call-graph trace frames, WARNS on any past-due `review_by`, and HARD-FAILS when `review_by` is more than `GOVULNCHECK_STALE_FAIL_DAYS` (default 90) days in the past so suppressions cannot rot forever. Tunable via env var for emergencies.
 - **`gosec` is now enforced via `golangci-lint`** at medium+ severity. `.golangci.yml` enables the linter alongside `errcheck`/`govet`/`staticcheck`/`ineffassign`/`unused`, with a documented `excludes` policy: `G104` is suppressed (already covered by the dedicated `errcheck` linter, with its curated read-side exclude list), and the test-only rules `G301`/`G302`/`G304`/`G306`/`G404` are scoped out via a `_test\.go` exclusion (test fixtures legitimately use 0o644/0o755 under `t.TempDir()` and deterministic `rand.NewSource(<const>)` seeds for property tests). All production-code findings were addressed in-place: G118 (request-scoped ctx in goroutine) annotated at the two long-running fire-and-forget call sites in `MegaBackupService.RunBackup`/`CalibreSyncService.StartSync` (both intentionally rebuild ctx via `WithActivity(context.Background(), …)` so the work survives request return); G204 (subprocess) annotated at the five `calibredb` exec sites in `internal/calibre/writer.go` (binary path is project-controlled via `SetBinaryPath`, args are validated against the allowlist or by `validateFileExists`/positive-int checks, and `exec.CommandContext` does not invoke a shell); G304 (file inclusion) annotated at every project file open whose path is upstream-validated by `resolveSafeLibraryFile` / `calibre.SafeRelativeLibraryPath` / `canonicalizePath` + `matchRoot` / `validateFilename` / `Engine.backupDir`; G404 annotated at `Reconciler.NewReconciler`'s backoff-jitter source (math/rand is correct for non-crypto jitter; deterministic via `WithReconcilerJitterSource` in tests); G703 (path traversal taint) annotated at the four operator-config validators in `internal/config/config.go::Load` whose `os.Stat` / `os.MkdirAll` calls ARE the validator for `DATA_DIR`/`DB_PATH`; G301 annotated at the supervisor socket-dir 0o770 mkdir (group-traversable parent intentional — appuser is a `RUNTIME_GID` supplementary member); G306 annotated at `cmd/generate-settings-registry/main.go` 0o644 write (generated source mirror is checked into the repo and world-readable). Every `//#nosec` annotation carries a `--` separator and a WHY phrase per CLAUDE.md rule 9; `gosec -tags fts5 -severity medium ./...` and `golangci-lint run ./...` both report 0 findings post-change.
 

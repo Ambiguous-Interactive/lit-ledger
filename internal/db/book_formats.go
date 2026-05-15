@@ -48,13 +48,17 @@ func (r *BookFormatRepository) Replace(ctx context.Context, bookID int64, format
 		_ = tx.Rollback()
 	}()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM book_formats WHERE book_id = ?`, bookID); err != nil {
+	deleteQuery := r.db.Dialect().RewritePlaceholders(`DELETE FROM book_formats WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	if _, err := tx.ExecContext(ctx, deleteQuery, bookID); err != nil {
 		return fmt.Errorf("deleting existing formats for book %d: %w", bookID, err)
 	}
 
-	stmt, err := tx.PrepareContext(ctx,
+	insertQuery := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO book_formats (book_id, format, relative_path, size_bytes)
 		 VALUES (?, ?, ?, ?)`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book format fields are still bound as parameters
+	stmt, err := tx.PrepareContext(ctx, insertQuery)
 	if err != nil {
 		return fmt.Errorf("preparing book_formats insert for book %d: %w", bookID, err)
 	}
@@ -81,13 +85,13 @@ func (r *BookFormatRepository) Replace(ctx context.Context, bookID int64, format
 // ListByBook returns the formats for a book, sorted alphabetically by
 // format name so responses are stable across calls.
 func (r *BookFormatRepository) ListByBook(ctx context.Context, bookID int64) ([]models.BookFormat, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, format, relative_path, size_bytes, created_at
 		 FROM book_formats
 		 WHERE book_id = ?
-		 ORDER BY format ASC`,
-		bookID,
-	)
+		 ORDER BY format ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing formats for book %d: %w", bookID, err)
 	}
@@ -120,12 +124,12 @@ func (r *BookFormatRepository) GetByBookAndFormat(ctx context.Context, bookID in
 	var bf models.BookFormat
 	var relPath sql.NullString
 	var size sql.NullInt64
-	err := r.db.Reader().QueryRowContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, format, relative_path, size_bytes, created_at
 		 FROM book_formats
-		 WHERE book_id = ? AND format = ?`,
-		bookID, format,
-	).Scan(&bf.ID, &bf.BookID, &bf.Format, &relPath, &size, &bf.CreatedAt)
+		 WHERE book_id = ? AND format = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id and format are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, bookID, format).Scan(&bf.ID, &bf.BookID, &bf.Format, &relPath, &size, &bf.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

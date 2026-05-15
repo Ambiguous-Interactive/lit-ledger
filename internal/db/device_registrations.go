@@ -24,24 +24,26 @@ func (r *DeviceRegistrationRepository) Create(ctx context.Context, reg *models.D
 	reg.CreatedAt = now
 	reg.UpdatedAt = now
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO device_registrations (device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO device_registrations (device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; device registration fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		reg.DeviceToken,
 		reg.Platform,
 		nullString(reg.DeviceName),
 		nullString(reg.SNSEndpointARN),
 		reg.CreatedAt,
 		reg.UpdatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting device registration: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	reg.ID = id
 	return id, nil
 }
@@ -51,9 +53,12 @@ func (r *DeviceRegistrationRepository) GetByToken(ctx context.Context, token str
 	var reg models.DeviceRegistration
 	var deviceName, snsEndpointARN sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
-		FROM device_registrations WHERE device_token = ?`, token).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
+		FROM device_registrations WHERE device_token = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; token is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, token).Scan(
 		&reg.ID, &reg.DeviceToken, &reg.Platform, &deviceName, &snsEndpointARN, &reg.CreatedAt, &reg.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -73,9 +78,12 @@ func (r *DeviceRegistrationRepository) GetByID(ctx context.Context, id int64) (*
 	var reg models.DeviceRegistration
 	var deviceName, snsEndpointARN sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
-		FROM device_registrations WHERE id = ?`, id).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
+		FROM device_registrations WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&reg.ID, &reg.DeviceToken, &reg.Platform, &deviceName, &snsEndpointARN, &reg.CreatedAt, &reg.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -92,9 +100,11 @@ func (r *DeviceRegistrationRepository) GetByID(ctx context.Context, id int64) (*
 
 // List retrieves all device registrations ordered by creation time descending.
 func (r *DeviceRegistrationRepository) List(ctx context.Context) ([]models.DeviceRegistration, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
 		FROM device_registrations ORDER BY created_at DESC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing device registrations: %w", err)
 	}
@@ -123,9 +133,11 @@ func (r *DeviceRegistrationRepository) List(ctx context.Context) ([]models.Devic
 
 // ListByPlatform retrieves device registrations filtered by platform, ordered by creation time descending.
 func (r *DeviceRegistrationRepository) ListByPlatform(ctx context.Context, platform string) ([]models.DeviceRegistration, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
-		FROM device_registrations WHERE platform = ? ORDER BY created_at DESC`, platform)
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
+		FROM device_registrations WHERE platform = ? ORDER BY created_at DESC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; platform is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, platform)
 	if err != nil {
 		return nil, fmt.Errorf("listing device registrations by platform: %w", err)
 	}
@@ -156,8 +168,12 @@ func (r *DeviceRegistrationRepository) ListByPlatform(ctx context.Context, platf
 func (r *DeviceRegistrationRepository) Update(ctx context.Context, reg *models.DeviceRegistration) error {
 	reg.UpdatedAt = models.Now()
 
+	query := r.db.Dialect().RewritePlaceholders(
+		`UPDATE device_registrations SET sns_endpoint_arn = ?, updated_at = ? WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; SNS endpoint, timestamp, and ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE device_registrations SET sns_endpoint_arn = ?, updated_at = ? WHERE id = ?`,
+		query,
 		nullString(reg.SNSEndpointARN),
 		reg.UpdatedAt,
 		reg.ID,
@@ -178,7 +194,9 @@ func (r *DeviceRegistrationRepository) Update(ctx context.Context, reg *models.D
 
 // Delete removes a device registration by ID.
 func (r *DeviceRegistrationRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM device_registrations WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM device_registrations WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting device registration: %w", err)
 	}
@@ -195,7 +213,9 @@ func (r *DeviceRegistrationRepository) Delete(ctx context.Context, id int64) err
 
 // DeleteByToken removes a device registration by its device token.
 func (r *DeviceRegistrationRepository) DeleteByToken(ctx context.Context, token string) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM device_registrations WHERE device_token = ?", token)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM device_registrations WHERE device_token = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; token is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, token)
 	if err != nil {
 		return fmt.Errorf("deleting device registration by token: %w", err)
 	}

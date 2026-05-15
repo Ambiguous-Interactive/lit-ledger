@@ -22,23 +22,25 @@ func NewPushSubscriptionRepository(db *DB) *PushSubscriptionRepository {
 func (r *PushSubscriptionRepository) Create(ctx context.Context, sub *models.PushSubscription) (int64, error) {
 	sub.CreatedAt = models.Now()
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO push_subscriptions (endpoint, key_p256dh, key_auth, user_agent, created_at)
-		VALUES (?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO push_subscriptions (endpoint, key_p256dh, key_auth, user_agent, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; subscription fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		sub.Endpoint,
 		sub.KeyP256dh,
 		sub.KeyAuth,
 		nullString(sub.UserAgent),
 		sub.CreatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting push subscription: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	sub.ID = id
 	return id, nil
 }
@@ -48,9 +50,12 @@ func (r *PushSubscriptionRepository) GetByEndpoint(ctx context.Context, endpoint
 	var sub models.PushSubscription
 	var userAgent sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, endpoint, key_p256dh, key_auth, user_agent, created_at
-		FROM push_subscriptions WHERE endpoint = ?`, endpoint).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, endpoint, key_p256dh, key_auth, user_agent, created_at
+		FROM push_subscriptions WHERE endpoint = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; endpoint is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, endpoint).Scan(
 		&sub.ID, &sub.Endpoint, &sub.KeyP256dh, &sub.KeyAuth, &userAgent, &sub.CreatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -66,9 +71,11 @@ func (r *PushSubscriptionRepository) GetByEndpoint(ctx context.Context, endpoint
 
 // List retrieves all push subscriptions ordered by creation time descending.
 func (r *PushSubscriptionRepository) List(ctx context.Context) ([]models.PushSubscription, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, endpoint, key_p256dh, key_auth, user_agent, created_at
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, endpoint, key_p256dh, key_auth, user_agent, created_at
 		FROM push_subscriptions ORDER BY created_at DESC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing push subscriptions: %w", err)
 	}
@@ -96,7 +103,9 @@ func (r *PushSubscriptionRepository) List(ctx context.Context) ([]models.PushSub
 
 // Delete removes a push subscription by ID.
 func (r *PushSubscriptionRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM push_subscriptions WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM push_subscriptions WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting push subscription: %w", err)
 	}
@@ -113,7 +122,9 @@ func (r *PushSubscriptionRepository) Delete(ctx context.Context, id int64) error
 
 // DeleteByEndpoint removes a push subscription by its endpoint URL.
 func (r *PushSubscriptionRepository) DeleteByEndpoint(ctx context.Context, endpoint string) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM push_subscriptions WHERE endpoint = ?", endpoint)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM push_subscriptions WHERE endpoint = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; endpoint is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, endpoint)
 	if err != nil {
 		return fmt.Errorf("deleting push subscription by endpoint: %w", err)
 	}

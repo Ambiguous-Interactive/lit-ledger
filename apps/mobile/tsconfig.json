@@ -15,15 +15,7 @@
     "noEmit": true,
     "incremental": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["react"],
-    "typeRoots": ["./node_modules/@types"],
-    "paths": {
-      "react": ["./node_modules/@types/react"],
-      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime"],
-      "react/jsx-dev-runtime": ["./node_modules/@types/react/jsx-dev-runtime"],
-      "react-dom": ["./node_modules/@types/react-dom"],
-      "react-dom/*": ["./node_modules/@types/react-dom/*"]
-    }
+    "types": ["react"]
   },
   "include": ["app/**/*.ts", "app/**/*.tsx", "index.ts", "expo-env.d.ts"],
   "exclude": ["node_modules", ".expo", "dist", "web-build"]
