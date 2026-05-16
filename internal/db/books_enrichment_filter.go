@@ -17,8 +17,8 @@ import (
 // Filter semantics:
 //   - MediaType / Source are exact-match filters (single value, not list);
 //     empty means no filter on that axis.
-//   - AuthorContains / TitleContains are case-insensitive substring filters
-//     (LIKE '%x%' COLLATE NOCASE). Empty means no filter.
+//   - AuthorContains / TitleContains are case-insensitive substring filters.
+//     Empty means no filter.
 //   - Missing is a list of EnrichmentMissing* tokens; the book matches when
 //     ANY of the listed fields is empty (logical OR within the missing
 //     dimension; ANDed against the other dimensions).
@@ -37,8 +37,9 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 			args = append(args, id)
 		}
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(explicitIDs)), ",")
-		query := "SELECT b.id FROM books b WHERE b.id IN (" + placeholders + ") ORDER BY b.id ASC"
+		query := r.rewrite("SELECT b.id FROM books b WHERE b.id IN (" + placeholders + ") ORDER BY b.id ASC")
 
+		//#nosec G701 -- query is built from a normalized placeholder list and routed through the fixed dialect rewriter; IDs are still bound as parameters
 		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, fmt.Errorf("enrichment filter: list explicit ids: %w", err)
@@ -83,11 +84,11 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 		args = append(args, src)
 	}
 	if title := strings.TrimSpace(filter.TitleContains); title != "" {
-		conditions = append(conditions, "b.title LIKE ? COLLATE NOCASE")
+		conditions = append(conditions, "LOWER(b.title) LIKE LOWER(?)")
 		args = append(args, "%"+escapeLike(title)+"%")
 	}
 	if joinAuthor {
-		conditions = append(conditions, "a.name LIKE ? COLLATE NOCASE")
+		conditions = append(conditions, "LOWER(a.name) LIKE LOWER(?)")
 		args = append(args, "%"+escapeLike(strings.TrimSpace(filter.AuthorContains))+"%")
 	}
 
@@ -124,8 +125,9 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 
 	// SELECT DISTINCT defends against the author join multiplying rows
 	// when a book has multiple authors that all match the filter.
-	query := "SELECT DISTINCT b.id" + fromClause.String() + whereClause + " ORDER BY b.id ASC"
+	query := r.rewrite("SELECT DISTINCT b.id" + fromClause.String() + whereClause + " ORDER BY b.id ASC")
 
+	//#nosec G701 -- query is built from repository-owned fragments and routed through the fixed dialect rewriter; filter values are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("enrichment filter: list ids: %w", err)

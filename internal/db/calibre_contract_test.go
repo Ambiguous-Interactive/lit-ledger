@@ -1,0 +1,988 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+const (
+	calibreContractSlug              = "calibre"
+	calibreContractLibraryNamePrefix = "Contract Calibre Library "
+	calibreContractPathPrefix        = "/tmp/lit-ledger-contract-calibre/"
+	calibreContractBookTitlePrefix   = "Contract Calibre Book "
+)
+
+func TestCalibreRepositoryContract(t *testing.T) {
+	runRepositoryContract(t, calibreContractSlug, func(t *testing.T, database *DB) {
+		cleanCalibreContractTables(t, database)
+		t.Cleanup(func() {
+			cleanCalibreContractTables(t, database)
+		})
+		runCalibreRepositoryContract(t, database)
+	})
+}
+
+func cleanCalibreContractTables(t *testing.T, database *DB) {
+	t.Helper()
+
+	assertRepositoryContractPostgresIsolation(t, database, calibreContractSlug, "")
+
+	ctx := context.Background()
+	cleanups := []struct {
+		query string
+		args  []any
+	}{
+		{query: "DELETE FROM calibre_libraries WHERE library_path LIKE ?", args: []any{calibreContractPathPrefix + "%"}},
+		{query: "DELETE FROM books WHERE title LIKE ?", args: []any{calibreContractBookTitlePrefix + "%"}},
+	}
+	for _, cleanup := range cleanups {
+		query := database.Dialect().RewritePlaceholders(cleanup.query)
+		//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; contract prefixes are still bound as parameters
+		if _, err := database.Writer().ExecContext(ctx, query, cleanup.args...); err != nil {
+			t.Fatalf("cleaning calibre contract table with %q: %v", query, err)
+		}
+	}
+}
+
+func runCalibreRepositoryContract(t *testing.T, database *DB) {
+	t.Helper()
+
+	ctx := context.Background()
+	repo := NewCalibreRepository(database)
+
+	// --- Library lifecycle ---------------------------------------------
+
+	if _, err := repo.GetLibrary(ctx, -1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetLibrary(missing) error = %v, want ErrNotFound", err)
+	}
+	if _, err := repo.GetLibraryByPath(ctx, calibreContractPathPrefix+"missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetLibraryByPath(missing) error = %v, want ErrNotFound", err)
+	}
+
+	lastSync := models.FromUnixMilli(1_700_000_010_000)
+	alpha := &models.CalibreLibrary{
+		Name:        calibreContractLibraryNamePrefix + "Alpha",
+		LibraryPath: calibreContractPathPrefix + "alpha",
+		IsActive:    true,
+		LastSyncAt:  &lastSync,
+	}
+	alphaID, err := repo.CreateLibrary(ctx, alpha)
+	if err != nil {
+		t.Fatalf("CreateLibrary(alpha) returned error: %v", err)
+	}
+	if alphaID <= 0 || alpha.ID != alphaID {
+		t.Fatalf("CreateLibrary(alpha) IDs = returned %d model %d, want matching > 0", alphaID, alpha.ID)
+	}
+	assertCalibreLibraryFields(t, repo, alpha)
+	assertCalibreLibraryByPath(t, repo, alpha)
+
+	beta := &models.CalibreLibrary{
+		Name:        calibreContractLibraryNamePrefix + "Beta",
+		LibraryPath: calibreContractPathPrefix + "beta",
+		IsActive:    false,
+	}
+	if _, err := repo.CreateLibrary(ctx, beta); err != nil {
+		t.Fatalf("CreateLibrary(beta) returned error: %v", err)
+	}
+
+	libraries, err := repo.ListLibraries(ctx)
+	if err != nil {
+		t.Fatalf("ListLibraries returned error: %v", err)
+	}
+	assertCalibreLibraryIDsPresent(t, libraries, alpha.ID, beta.ID)
+
+	alpha.Name = calibreContractLibraryNamePrefix + "Alpha Updated"
+	alpha.LibraryPath = calibreContractPathPrefix + "alpha-updated"
+	alpha.IsActive = false
+	alpha.LastSyncAt = nil
+	if err := repo.UpdateLibrary(ctx, alpha); err != nil {
+		t.Fatalf("UpdateLibrary(alpha) returned error: %v", err)
+	}
+	assertCalibreLibraryFields(t, repo, alpha)
+	assertCalibreLibraryLastSyncNull(t, database, alpha.ID)
+
+	newSyncAt := models.FromUnixMilli(1_700_000_011_000)
+	if err := repo.UpdateLastSyncAt(ctx, alpha.ID, newSyncAt); err != nil {
+		t.Fatalf("UpdateLastSyncAt(alpha) returned error: %v", err)
+	}
+	gotAlpha, err := repo.GetLibrary(ctx, alpha.ID)
+	if err != nil {
+		t.Fatalf("GetLibrary(alpha after UpdateLastSyncAt) returned error: %v", err)
+	}
+	if gotAlpha.LastSyncAt == nil || gotAlpha.LastSyncAt.Time.UnixMilli() != newSyncAt.Time.UnixMilli() {
+		t.Fatalf("LastSyncAt = %+v, want %d", gotAlpha.LastSyncAt, newSyncAt.Time.UnixMilli())
+	}
+
+	missingLib := *alpha
+	missingLib.ID = -1
+	if err := repo.UpdateLibrary(ctx, &missingLib); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateLibrary(missing) error = %v, want ErrNotFound", err)
+	}
+	if err := repo.UpdateLastSyncAt(ctx, -1, newSyncAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateLastSyncAt(missing) error = %v, want ErrNotFound", err)
+	}
+
+	// --- Sync logs ------------------------------------------------------
+
+	if logs, total, err := repo.ListSyncLogs(ctx, alpha.ID, 20, 0); err != nil {
+		t.Fatalf("ListSyncLogs(empty) returned error: %v", err)
+	} else if len(logs) != 0 || total != 0 {
+		t.Fatalf("ListSyncLogs(empty) = len %d total %d, want 0/0", len(logs), total)
+	}
+
+	startOne := models.FromUnixMilli(1_700_000_020_000)
+	completedOne := models.FromUnixMilli(1_700_000_021_000)
+	firstLog := &models.CalibreSyncLog{
+		LibraryID:    alpha.ID,
+		Status:       "completed",
+		BooksAdded:   1,
+		BooksUpdated: 2,
+		BooksSkipped: 3,
+		ErrorMessage: "first warning",
+		StartedAt:    startOne,
+		CompletedAt:  &completedOne,
+	}
+	firstLogID, err := repo.CreateSyncLog(ctx, firstLog)
+	if err != nil {
+		t.Fatalf("CreateSyncLog(first) returned error: %v", err)
+	}
+	if firstLogID <= 0 || firstLog.ID != firstLogID {
+		t.Fatalf("CreateSyncLog(first) IDs = returned %d model %d, want matching > 0", firstLogID, firstLog.ID)
+	}
+	assertCalibreSyncLogErrorNotNull(t, database, firstLog.ID)
+	assertCalibreSyncLogCompletedAtNotNull(t, database, firstLog.ID)
+
+	secondLog := &models.CalibreSyncLog{
+		LibraryID: alpha.ID,
+		StartedAt: models.FromUnixMilli(1_700_000_030_000),
+	}
+	if _, err := repo.CreateSyncLog(ctx, secondLog); err != nil {
+		t.Fatalf("CreateSyncLog(second default) returned error: %v", err)
+	}
+	if secondLog.Status != "running" {
+		t.Fatalf("CreateSyncLog default status = %q, want running", secondLog.Status)
+	}
+	assertCalibreSyncLogErrorNull(t, database, secondLog.ID)
+	assertCalibreSyncLogCompletedAtNull(t, database, secondLog.ID)
+
+	secondCompleted := models.FromUnixMilli(1_700_000_031_000)
+	secondLog.Status = "completed"
+	secondLog.BooksAdded = 4
+	secondLog.ErrorMessage = ""
+	secondLog.CompletedAt = &secondCompleted
+	if err := repo.UpdateSyncLog(ctx, secondLog); err != nil {
+		t.Fatalf("UpdateSyncLog(second) returned error: %v", err)
+	}
+	assertCalibreSyncLogErrorNull(t, database, secondLog.ID)
+	assertCalibreSyncLogCompletedAtNotNull(t, database, secondLog.ID)
+	missingLog := *secondLog
+	missingLog.ID = -1
+	if err := repo.UpdateSyncLog(ctx, &missingLog); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateSyncLog(missing) error = %v, want ErrNotFound", err)
+	}
+
+	page, total, err := repo.ListSyncLogs(ctx, alpha.ID, 1, 0)
+	if err != nil {
+		t.Fatalf("ListSyncLogs(page 1) returned error: %v", err)
+	}
+	if total != 2 || len(page) != 1 || page[0].ID != secondLog.ID {
+		t.Fatalf("ListSyncLogs(page 1) = len %d total %d ids %+v, want latest second log", len(page), total, syncLogIDs(page))
+	}
+	page, total, err = repo.ListSyncLogs(ctx, alpha.ID, 1, 1)
+	if err != nil {
+		t.Fatalf("ListSyncLogs(page 2) returned error: %v", err)
+	}
+	if total != 2 || len(page) != 1 || page[0].ID != firstLog.ID {
+		t.Fatalf("ListSyncLogs(page 2) = len %d total %d ids %+v, want first log", len(page), total, syncLogIDs(page))
+	}
+
+	// --- Books, mappings, digital files --------------------------------
+
+	bookAlphaID := createCalibreContractBook(t, database, "Alpha")
+	bookBetaID := createCalibreContractBook(t, database, "Beta")
+	editionID := createCalibreContractEdition(t, database, bookAlphaID)
+
+	hashA := strings.Repeat("a", 64)
+	dfID, err := repo.InsertDigitalFileForEdition(ctx, editionID, "alpha/book.epub", hashA, 1001)
+	if err != nil {
+		t.Fatalf("InsertDigitalFileForEdition(hash) returned error: %v", err)
+	}
+	if dfID <= 0 {
+		t.Fatalf("InsertDigitalFileForEdition id = %d, want > 0", dfID)
+	}
+	assertDigitalFileHashNotNull(t, database, dfID)
+	dfNoHashID, err := repo.InsertDigitalFileForEdition(ctx, editionID, "alpha/no-hash.epub", "", 1002)
+	if err != nil {
+		t.Fatalf("InsertDigitalFileForEdition(no hash) returned error: %v", err)
+	}
+	assertDigitalFileHashNull(t, database, dfNoHashID)
+	if _, err := repo.InsertDigitalFileForEdition(ctx, editionID, "alpha/bad.epub", strings.Repeat("Z", 64), 1002); err == nil {
+		t.Fatal("InsertDigitalFileForEdition accepted bad hash, want validation error")
+	}
+
+	hashB := strings.Repeat("b", 64)
+	if err := repo.UpdateDigitalFileHash(ctx, dfID, hashB); err != nil {
+		t.Fatalf("UpdateDigitalFileHash(hashB) returned error: %v", err)
+	}
+	if err := repo.UpdateDigitalFileHash(ctx, -1, hashB); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateDigitalFileHash(missing) error = %v, want ErrNotFound", err)
+	}
+
+	mapping := &models.CalibreBookMapping{
+		LibraryID:     alpha.ID,
+		CalibreBookID: 501,
+		BookID:        bookAlphaID,
+		LastSyncAt:    models.FromUnixMilli(1_700_000_040_000),
+	}
+	mappingID, err := repo.CreateBookMapping(ctx, mapping)
+	if err != nil {
+		t.Fatalf("CreateBookMapping(mapping) returned error: %v", err)
+	}
+	if mappingID <= 0 || mapping.ID != mappingID {
+		t.Fatalf("CreateBookMapping IDs = returned %d model %d, want matching > 0", mappingID, mapping.ID)
+	}
+	assertBookMappingByCalibreID(t, repo, mapping)
+	assertBookMappingByBookID(t, repo, mapping)
+	updatedMappingSync := models.FromUnixMilli(1_700_000_041_000)
+	if err := repo.UpdateBookMappingLastSync(ctx, mapping.ID, updatedMappingSync); err != nil {
+		t.Fatalf("UpdateBookMappingLastSync(mapping) returned error: %v", err)
+	}
+	gotMapping, err := repo.GetBookMappingByBookID(ctx, bookAlphaID)
+	if err != nil {
+		t.Fatalf("GetBookMappingByBookID(alpha after update) returned error: %v", err)
+	}
+	if gotMapping.LastSyncAt.Time.UnixMilli() != updatedMappingSync.Time.UnixMilli() {
+		t.Fatalf("mapping LastSyncAt = %d, want %d", gotMapping.LastSyncAt.Time.UnixMilli(), updatedMappingSync.Time.UnixMilli())
+	}
+	if _, err := repo.GetBookMappingByCalibreID(ctx, alpha.ID, -1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetBookMappingByCalibreID(missing) error = %v, want ErrNotFound", err)
+	}
+	mappings, err := repo.ListBookMappings(ctx, alpha.ID)
+	if err != nil {
+		t.Fatalf("ListBookMappings(alpha) returned error: %v", err)
+	}
+	if len(mappings) != 1 || mappings[0].ID != mapping.ID {
+		t.Fatalf("ListBookMappings(alpha) = %+v, want mapping %d", mappings, mapping.ID)
+	}
+
+	// --- Presence, tombstones, overlap, versions -----------------------
+
+	latestSync := secondLog.ID
+	bookPtr := bookAlphaID
+	presenceWithHash := &models.CalibreBookPresence{
+		SyncLogID:     latestSync,
+		LibraryID:     alpha.ID,
+		CalibreBookID: 501,
+		BookID:        &bookPtr,
+		FileHash:      &hashB,
+		ObservedAt:    models.FromUnixMilli(1_700_000_032_000),
+	}
+	if err := repo.CreateBookPresence(ctx, presenceWithHash); err != nil {
+		t.Fatalf("CreateBookPresence(with hash) returned error: %v", err)
+	}
+	if presenceWithHash.ID <= 0 {
+		t.Fatalf("CreateBookPresence ID = %d, want > 0", presenceWithHash.ID)
+	}
+	assertCalibrePresenceBookIDNotNull(t, database, presenceWithHash.ID)
+	assertCalibrePresenceFileHashNotNull(t, database, presenceWithHash.ID)
+
+	firstSeen, err := repo.GetFirstSeenForCalibreBook(ctx, alpha.ID, 501)
+	if err != nil {
+		t.Fatalf("GetFirstSeenForCalibreBook returned error: %v", err)
+	}
+	if firstSeen.Time.UnixMilli() != presenceWithHash.ObservedAt.Time.UnixMilli() {
+		t.Fatalf("firstSeen = %d, want %d", firstSeen.Time.UnixMilli(), presenceWithHash.ObservedAt.Time.UnixMilli())
+	}
+	if _, err := repo.GetFirstSeenForCalibreBook(ctx, alpha.ID, -1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetFirstSeenForCalibreBook(missing) error = %v, want ErrNotFound", err)
+	}
+
+	noHashPresence := &models.CalibreBookPresence{
+		SyncLogID:     latestSync,
+		LibraryID:     alpha.ID,
+		CalibreBookID: 502,
+		ObservedAt:    models.FromUnixMilli(1_700_000_033_000),
+	}
+	if err := repo.CreateBookPresence(ctx, noHashPresence); err != nil {
+		t.Fatalf("CreateBookPresence(no hash) returned error: %v", err)
+	}
+	assertCalibrePresenceBookIDNull(t, database, noHashPresence.ID)
+	assertCalibrePresenceFileHashNull(t, database, noHashPresence.ID)
+
+	laterRunningLog := &models.CalibreSyncLog{
+		LibraryID: alpha.ID,
+		Status:    "running",
+		StartedAt: models.FromUnixMilli(1_700_000_038_000),
+	}
+	if _, err := repo.CreateSyncLog(ctx, laterRunningLog); err != nil {
+		t.Fatalf("CreateSyncLog(later running) returned error: %v", err)
+	}
+	if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
+		SyncLogID:     laterRunningLog.ID,
+		LibraryID:     alpha.ID,
+		CalibreBookID: 901,
+		ObservedAt:    models.FromUnixMilli(1_700_000_038_100),
+	}); err != nil {
+		t.Fatalf("CreateBookPresence(later running) returned error: %v", err)
+	}
+	laterFailedAt := models.FromUnixMilli(1_700_000_039_000)
+	laterFailedLog := &models.CalibreSyncLog{
+		LibraryID:    alpha.ID,
+		Status:       "failed",
+		ErrorMessage: "later failure with partial presence",
+		StartedAt:    models.FromUnixMilli(1_700_000_038_500),
+		CompletedAt:  &laterFailedAt,
+	}
+	if _, err := repo.CreateSyncLog(ctx, laterFailedLog); err != nil {
+		t.Fatalf("CreateSyncLog(later failed) returned error: %v", err)
+	}
+	if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
+		SyncLogID:     laterFailedLog.ID,
+		LibraryID:     alpha.ID,
+		CalibreBookID: 902,
+		ObservedAt:    models.FromUnixMilli(1_700_000_039_100),
+	}); err != nil {
+		t.Fatalf("CreateBookPresence(later failed) returned error: %v", err)
+	}
+
+	lastCompleted, err := repo.ListPresenceForLastCompletedSync(ctx, alpha.ID)
+	if err != nil {
+		t.Fatalf("ListPresenceForLastCompletedSync(alpha) returned error: %v", err)
+	}
+	if len(lastCompleted) != 2 {
+		t.Fatalf("ListPresenceForLastCompletedSync(alpha) len = %d, want 2", len(lastCompleted))
+	}
+	if got, want := calibrePresenceSyncLogIDs(lastCompleted), []int64{latestSync, latestSync}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListPresenceForLastCompletedSync(alpha) sync_log_ids = %v, want %v", got, want)
+	}
+	if got, want := calibrePresenceCalibreBookIDs(lastCompleted), []int64{501, 502}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListPresenceForLastCompletedSync(alpha) calibre_book_ids = %v, want %v", got, want)
+	}
+
+	rollbackBatch := []*models.CalibreBookPresence{
+		{SyncLogID: latestSync, LibraryID: alpha.ID, CalibreBookID: 601, ObservedAt: models.FromUnixMilli(1_700_000_034_000)},
+		{SyncLogID: latestSync, LibraryID: alpha.ID, CalibreBookID: 501, ObservedAt: models.FromUnixMilli(1_700_000_035_000)},
+	}
+	if err := repo.BulkCreateBookPresence(ctx, rollbackBatch); err == nil {
+		t.Fatal("BulkCreateBookPresence duplicate batch succeeded, want rollback error")
+	}
+	lastCompleted, err = repo.ListPresenceForLastCompletedSync(ctx, alpha.ID)
+	if err != nil {
+		t.Fatalf("ListPresenceForLastCompletedSync(after rollback) returned error: %v", err)
+	}
+	if len(lastCompleted) != 2 {
+		t.Fatalf("presence rows after rollback = %d, want original 2", len(lastCompleted))
+	}
+	if got, want := calibrePresenceCalibreBookIDs(lastCompleted), []int64{501, 502}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("presence rows after rollback calibre_book_ids = %v, want %v", got, want)
+	}
+
+	goodBatch := []*models.CalibreBookPresence{
+		{SyncLogID: latestSync, LibraryID: alpha.ID, CalibreBookID: 601, BookID: &bookPtr, FileHash: &hashB, ObservedAt: models.FromUnixMilli(1_700_000_036_000)},
+		{SyncLogID: latestSync, LibraryID: alpha.ID, CalibreBookID: 602, BookID: &bookPtr, FileHash: &hashA, ObservedAt: models.FromUnixMilli(1_700_000_037_000)},
+	}
+	if err := repo.BulkCreateBookPresence(ctx, goodBatch); err != nil {
+		t.Fatalf("BulkCreateBookPresence(good) returned error: %v", err)
+	}
+	for i, p := range goodBatch {
+		if p.ID <= 0 {
+			t.Fatalf("BulkCreateBookPresence entry %d ID = %d, want > 0", i, p.ID)
+		}
+	}
+
+	presenceForBook, err := repo.ListPresenceForBook(ctx, bookAlphaID)
+	if err != nil {
+		t.Fatalf("ListPresenceForBook(alpha) returned error: %v", err)
+	}
+	if len(presenceForBook) != 3 {
+		t.Fatalf("ListPresenceForBook(alpha) len = %d, want 3", len(presenceForBook))
+	}
+	assertObservedAtAscending(t, presenceForBook)
+
+	versions, err := repo.ListVersionsForBook(ctx, bookAlphaID)
+	if err != nil {
+		t.Fatalf("ListVersionsForBook(alpha) returned error: %v", err)
+	}
+	if got, want := versionHashes(versions), []string{hashB, hashA}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListVersionsForBook(alpha) hashes = %v, want %v", got, want)
+	}
+	if len(versions[0].LibraryIDs) != 1 || versions[0].LibraryIDs[0] != alpha.ID {
+		t.Fatalf("ListVersionsForBook library IDs = %+v, want [%d]", versions[0].LibraryIDs, alpha.ID)
+	}
+
+	removedAt := models.FromUnixMilli(1_700_000_050_000)
+	tombstone := &models.CalibreBookTombstone{
+		LibraryID:     alpha.ID,
+		CalibreBookID: 701,
+		BookID:        &bookPtr,
+		LastHash:      &hashA,
+		FirstSeenAt:   models.FromUnixMilli(1_700_000_045_000),
+		LastSeenAt:    models.FromUnixMilli(1_700_000_046_000),
+		RemovedAt:     &removedAt,
+	}
+	if err := repo.UpsertTombstone(ctx, tombstone); err != nil {
+		t.Fatalf("UpsertTombstone(insert) returned error: %v", err)
+	}
+	assertTombstoneFields(t, repo, tombstone)
+	assertCalibreTombstoneRemovedAtNotNull(t, database, alpha.ID, 701)
+
+	earlierFirstSeen := models.FromUnixMilli(1_700_000_040_000)
+	earlierLastSeen := models.FromUnixMilli(1_700_000_041_000)
+	if err := repo.UpsertTombstone(ctx, &models.CalibreBookTombstone{
+		LibraryID:     alpha.ID,
+		CalibreBookID: 701,
+		FirstSeenAt:   earlierFirstSeen,
+		LastSeenAt:    earlierLastSeen,
+		RemovedAt:     nil,
+	}); err != nil {
+		t.Fatalf("UpsertTombstone(older update) returned error: %v", err)
+	}
+	gotTombstone, err := repo.GetTombstone(ctx, alpha.ID, 701)
+	if err != nil {
+		t.Fatalf("GetTombstone(after older update) returned error: %v", err)
+	}
+	if gotTombstone.FirstSeenAt.Time.UnixMilli() != tombstone.FirstSeenAt.Time.UnixMilli() {
+		t.Fatalf("first_seen_at changed to %d, want preserved %d", gotTombstone.FirstSeenAt.Time.UnixMilli(), tombstone.FirstSeenAt.Time.UnixMilli())
+	}
+	if gotTombstone.LastSeenAt.Time.UnixMilli() != tombstone.LastSeenAt.Time.UnixMilli() {
+		t.Fatalf("last_seen_at regressed to %d, want preserved %d", gotTombstone.LastSeenAt.Time.UnixMilli(), tombstone.LastSeenAt.Time.UnixMilli())
+	}
+	assertCalibreTombstoneRemovedAtNull(t, database, alpha.ID, 701)
+
+	laterLastSeen := models.FromUnixMilli(1_700_000_060_000)
+	if err := repo.ClearTombstone(ctx, alpha.ID, 701, laterLastSeen); err != nil {
+		t.Fatalf("ClearTombstone(return) returned error: %v", err)
+	}
+	gotTombstone, err = repo.GetTombstone(ctx, alpha.ID, 701)
+	if err != nil {
+		t.Fatalf("GetTombstone(after clear) returned error: %v", err)
+	}
+	if gotTombstone.RemovedAt != nil || gotTombstone.LastSeenAt.Time.UnixMilli() != laterLastSeen.Time.UnixMilli() {
+		t.Fatalf("tombstone after clear = %+v, want removed_at nil and last_seen_at %d", gotTombstone, laterLastSeen.Time.UnixMilli())
+	}
+
+	activeRemovedAt := models.FromUnixMilli(1_700_000_070_000)
+	if err := repo.UpsertTombstone(ctx, &models.CalibreBookTombstone{
+		LibraryID:     alpha.ID,
+		CalibreBookID: 702,
+		BookID:        &bookPtr,
+		FirstSeenAt:   models.FromUnixMilli(1_700_000_065_000),
+		LastSeenAt:    models.FromUnixMilli(1_700_000_066_000),
+		RemovedAt:     &activeRemovedAt,
+	}); err != nil {
+		t.Fatalf("UpsertTombstone(active) returned error: %v", err)
+	}
+	activeTombstones, err := repo.ListActiveTombstones(ctx, alpha.ID)
+	if err != nil {
+		t.Fatalf("ListActiveTombstones(alpha) returned error: %v", err)
+	}
+	if len(activeTombstones) != 1 || activeTombstones[0].CalibreBookID != 702 {
+		t.Fatalf("ListActiveTombstones(alpha) = %+v, want only calibre book 702", activeTombstones)
+	}
+	tombstonesForBook, err := repo.ListTombstonesForBook(ctx, bookAlphaID)
+	if err != nil {
+		t.Fatalf("ListTombstonesForBook(alpha) returned error: %v", err)
+	}
+	if len(tombstonesForBook) != 2 {
+		t.Fatalf("ListTombstonesForBook(alpha) len = %d, want 2", len(tombstonesForBook))
+	}
+
+	sharedBookID := bookBetaID
+	sharedHash := strings.Repeat("c", 64)
+	betaCompleted := &models.CalibreSyncLog{
+		LibraryID:   beta.ID,
+		Status:      "completed",
+		StartedAt:   models.FromUnixMilli(1_700_000_080_000),
+		CompletedAt: ptrCalibreUnixTime(models.FromUnixMilli(1_700_000_081_000)),
+	}
+	if _, err := repo.CreateSyncLog(ctx, betaCompleted); err != nil {
+		t.Fatalf("CreateSyncLog(beta completed) returned error: %v", err)
+	}
+	if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
+		SyncLogID:     betaCompleted.ID,
+		LibraryID:     beta.ID,
+		CalibreBookID: 801,
+		BookID:        &sharedBookID,
+		FileHash:      &sharedHash,
+		ObservedAt:    models.FromUnixMilli(1_700_000_082_000),
+	}); err != nil {
+		t.Fatalf("CreateBookPresence(beta shared) returned error: %v", err)
+	}
+	if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
+		SyncLogID:     latestSync,
+		LibraryID:     alpha.ID,
+		CalibreBookID: 802,
+		BookID:        &sharedBookID,
+		FileHash:      &sharedHash,
+		ObservedAt:    models.FromUnixMilli(1_700_000_083_000),
+	}); err != nil {
+		t.Fatalf("CreateBookPresence(alpha shared) returned error: %v", err)
+	}
+	overlap, err := repo.ListOverlap(ctx)
+	if err != nil {
+		t.Fatalf("ListOverlap returned error: %v", err)
+	}
+	assertOverlapForBook(t, overlap, sharedBookID, []int64{alpha.ID, beta.ID})
+	sharedVersions, err := repo.ListVersionsForBook(ctx, sharedBookID)
+	if err != nil {
+		t.Fatalf("ListVersionsForBook(shared) returned error: %v", err)
+	}
+	if len(sharedVersions) != 1 {
+		t.Fatalf("ListVersionsForBook(shared) len = %d, want 1", len(sharedVersions))
+	}
+	if sharedVersions[0].Hash != sharedHash || !reflect.DeepEqual(sharedVersions[0].LibraryIDs, []int64{alpha.ID, beta.ID}) {
+		t.Fatalf("ListVersionsForBook(shared) = %+v, want hash %s libraries [%d %d]", sharedVersions[0], sharedHash, alpha.ID, beta.ID)
+	}
+
+	// --- Schedules ------------------------------------------------------
+
+	syncInterval := int64(300)
+	schedule := &models.CalibreSchedule{
+		LibraryID:       alpha.ID,
+		Kind:            models.ScheduleKindSync,
+		IntervalSeconds: &syncInterval,
+		Enabled:         true,
+	}
+	if err := repo.CreateSchedule(ctx, schedule); err != nil {
+		t.Fatalf("CreateSchedule(sync) returned error: %v", err)
+	}
+	if schedule.ID <= 0 {
+		t.Fatalf("CreateSchedule(sync) ID = %d, want > 0", schedule.ID)
+	}
+	if err := repo.CreateSchedule(ctx, &models.CalibreSchedule{
+		LibraryID:       alpha.ID,
+		Kind:            models.ScheduleKindSync,
+		IntervalSeconds: &syncInterval,
+		Enabled:         true,
+	}); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("CreateSchedule(duplicate) error = %v, want ErrDuplicate", err)
+	}
+
+	cron := "0 */6 * * *"
+	upserted := &models.CalibreSchedule{
+		LibraryID: alpha.ID,
+		Kind:      models.ScheduleKindSync,
+		Cron:      &cron,
+		Enabled:   false,
+	}
+	if err := repo.UpsertSchedule(ctx, upserted); err != nil {
+		t.Fatalf("UpsertSchedule(update) returned error: %v", err)
+	}
+	if upserted.ID != schedule.ID {
+		t.Fatalf("UpsertSchedule(update) ID = %d, want existing %d", upserted.ID, schedule.ID)
+	}
+	gotSchedule, err := repo.GetSchedule(ctx, schedule.ID)
+	if err != nil {
+		t.Fatalf("GetSchedule(sync after upsert) returned error: %v", err)
+	}
+	if gotSchedule.Cron == nil || *gotSchedule.Cron != cron || gotSchedule.IntervalSeconds != nil || gotSchedule.Enabled {
+		t.Fatalf("GetSchedule(sync after upsert) = %+v, want cron disabled schedule", gotSchedule)
+	}
+
+	backupInterval := int64(600)
+	backupSchedule := &models.CalibreSchedule{
+		LibraryID:       beta.ID,
+		Kind:            models.ScheduleKindBackup,
+		IntervalSeconds: &backupInterval,
+		Enabled:         true,
+	}
+	if err := repo.UpsertSchedule(ctx, backupSchedule); err != nil {
+		t.Fatalf("UpsertSchedule(backup insert) returned error: %v", err)
+	}
+	enabledSchedules, err := repo.ListEnabledSchedules(ctx)
+	if err != nil {
+		t.Fatalf("ListEnabledSchedules returned error: %v", err)
+	}
+	assertScheduleIDsPresent(t, enabledSchedules, backupSchedule.ID)
+	assertScheduleIDsAbsent(t, enabledSchedules, schedule.ID)
+
+	nextRun := models.FromUnixMilli(gotSchedule.CreatedAt.Time.UnixMilli() + 60_000)
+	lastErr := "tick failed once"
+	if err := repo.UpdateScheduleTick(ctx, schedule.ID, gotSchedule.CreatedAt, &nextRun, string(models.ScheduleStatusFailure), &lastErr); err != nil {
+		t.Fatalf("UpdateScheduleTick(sync) returned error: %v", err)
+	}
+	gotSchedule, err = repo.GetScheduleByLibraryAndKind(ctx, alpha.ID, models.ScheduleKindSync)
+	if err != nil {
+		t.Fatalf("GetScheduleByLibraryAndKind(sync) returned error: %v", err)
+	}
+	if gotSchedule.LastStatus == nil || *gotSchedule.LastStatus != models.ScheduleStatusFailure || gotSchedule.LastError == nil || *gotSchedule.LastError != lastErr {
+		t.Fatalf("schedule tick state = %+v, want failure and error", gotSchedule)
+	}
+	assertCalibreScheduleNextRunNotNull(t, database, schedule.ID)
+	assertCalibreScheduleLastErrorNotNull(t, database, schedule.ID)
+
+	if err := repo.UpdateScheduleTick(ctx, schedule.ID, gotSchedule.CreatedAt, nil, string(models.ScheduleStatusSuccess), nil); err != nil {
+		t.Fatalf("UpdateScheduleTick(sync clear nullable) returned error: %v", err)
+	}
+	assertCalibreScheduleNextRunNull(t, database, schedule.ID)
+	assertCalibreScheduleLastErrorNull(t, database, schedule.ID)
+	if err := repo.UpdateScheduleTick(ctx, -1, gotSchedule.CreatedAt, nil, string(models.ScheduleStatusSuccess), nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateScheduleTick(missing) error = %v, want ErrNotFound", err)
+	}
+
+	schedulesForAlpha, err := repo.ListSchedulesForLibrary(ctx, alpha.ID)
+	if err != nil {
+		t.Fatalf("ListSchedulesForLibrary(alpha) returned error: %v", err)
+	}
+	if len(schedulesForAlpha) != 1 || schedulesForAlpha[0].ID != schedule.ID {
+		t.Fatalf("ListSchedulesForLibrary(alpha) = %+v, want schedule %d", schedulesForAlpha, schedule.ID)
+	}
+	allSchedules, err := repo.ListSchedules(ctx)
+	if err != nil {
+		t.Fatalf("ListSchedules returned error: %v", err)
+	}
+	assertScheduleIDsPresent(t, allSchedules, schedule.ID, backupSchedule.ID)
+
+	if err := repo.DeleteScheduleForLibrary(ctx, beta.ID, schedule.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteScheduleForLibrary(wrong library) error = %v, want ErrNotFound", err)
+	}
+	if err := repo.DeleteScheduleForLibrary(ctx, alpha.ID, schedule.ID); err != nil {
+		t.Fatalf("DeleteScheduleForLibrary(alpha) returned error: %v", err)
+	}
+	if _, err := repo.GetSchedule(ctx, schedule.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetSchedule(deleted) error = %v, want ErrNotFound", err)
+	}
+	if err := repo.DeleteSchedule(ctx, backupSchedule.ID); err != nil {
+		t.Fatalf("DeleteSchedule(backup) returned error: %v", err)
+	}
+	if err := repo.DeleteSchedule(ctx, backupSchedule.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteSchedule(backup again) error = %v, want ErrNotFound", err)
+	}
+
+	if err := repo.DeleteBookMapping(ctx, mapping.ID); err != nil {
+		t.Fatalf("DeleteBookMapping(mapping) returned error: %v", err)
+	}
+	if err := repo.DeleteBookMapping(ctx, mapping.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteBookMapping(mapping again) error = %v, want ErrNotFound", err)
+	}
+	if err := repo.DeleteLibrary(ctx, beta.ID); err != nil {
+		t.Fatalf("DeleteLibrary(beta) returned error: %v", err)
+	}
+	if err := repo.DeleteLibrary(ctx, beta.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteLibrary(beta again) error = %v, want ErrNotFound", err)
+	}
+}
+
+func createCalibreContractBook(t *testing.T, database *DB, label string) int64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO books (title, source, media_type, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is test-owned SQL passed through the fixed dialect placeholder rewriter; book fields are still bound as parameters
+	err := database.Writer().QueryRowContext(
+		context.Background(),
+		query,
+		calibreContractBookTitlePrefix+label,
+		"calibre",
+		models.MediaTypeDigital,
+		int64(1_700_000_000_000),
+		int64(1_700_000_000_000),
+	).Scan(&id)
+	if err != nil {
+		t.Fatalf("creating calibre contract book %q: %v", label, err)
+	}
+	return id
+}
+
+func createCalibreContractEdition(t *testing.T, database *DB, bookID int64) int64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO editions (book_id, source_id, format, is_physical, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING id`)
+	var id int64
+	//#nosec G701 -- query is test-owned SQL passed through the fixed dialect placeholder rewriter; edition fields are still bound as parameters
+	err := database.Writer().QueryRowContext(
+		context.Background(),
+		query,
+		bookID,
+		"calibre",
+		"epub",
+		int64(0),
+		int64(1_700_000_000_000),
+	).Scan(&id)
+	if err != nil {
+		t.Fatalf("creating calibre contract edition for book %d: %v", bookID, err)
+	}
+	return id
+}
+
+func ptrCalibreUnixTime(v models.UnixTime) *models.UnixTime { return &v }
+
+func assertCalibreLibraryFields(t *testing.T, repo *CalibreRepository, want *models.CalibreLibrary) {
+	t.Helper()
+
+	got, err := repo.GetLibrary(context.Background(), want.ID)
+	if err != nil {
+		t.Fatalf("GetLibrary(%d) returned error: %v", want.ID, err)
+	}
+	if got.Name != want.Name || got.LibraryPath != want.LibraryPath || got.IsActive != want.IsActive {
+		t.Fatalf("library fields = %+v, want %+v", got, want)
+	}
+	if (got.LastSyncAt == nil) != (want.LastSyncAt == nil) {
+		t.Fatalf("library LastSyncAt nil = %v, want %v", got.LastSyncAt == nil, want.LastSyncAt == nil)
+	}
+	if got.LastSyncAt != nil && got.LastSyncAt.Time.UnixMilli() != want.LastSyncAt.Time.UnixMilli() {
+		t.Fatalf("library LastSyncAt = %d, want %d", got.LastSyncAt.Time.UnixMilli(), want.LastSyncAt.Time.UnixMilli())
+	}
+}
+
+func assertCalibreLibraryByPath(t *testing.T, repo *CalibreRepository, want *models.CalibreLibrary) {
+	t.Helper()
+
+	got, err := repo.GetLibraryByPath(context.Background(), want.LibraryPath)
+	if err != nil {
+		t.Fatalf("GetLibraryByPath(%q) returned error: %v", want.LibraryPath, err)
+	}
+	if got.ID != want.ID {
+		t.Fatalf("GetLibraryByPath(%q) ID = %d, want %d", want.LibraryPath, got.ID, want.ID)
+	}
+}
+
+func assertCalibreLibraryIDsPresent(t *testing.T, libraries []models.CalibreLibrary, ids ...int64) {
+	t.Helper()
+
+	seen := make(map[int64]bool)
+	for _, lib := range libraries {
+		seen[lib.ID] = true
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			t.Fatalf("library id %d missing from %+v", id, libraries)
+		}
+	}
+}
+
+func assertBookMappingByCalibreID(t *testing.T, repo *CalibreRepository, want *models.CalibreBookMapping) {
+	t.Helper()
+
+	got, err := repo.GetBookMappingByCalibreID(context.Background(), want.LibraryID, want.CalibreBookID)
+	if err != nil {
+		t.Fatalf("GetBookMappingByCalibreID returned error: %v", err)
+	}
+	if got.ID != want.ID || got.BookID != want.BookID {
+		t.Fatalf("mapping by calibre id = %+v, want %+v", got, want)
+	}
+}
+
+func assertBookMappingByBookID(t *testing.T, repo *CalibreRepository, want *models.CalibreBookMapping) {
+	t.Helper()
+
+	got, err := repo.GetBookMappingByBookID(context.Background(), want.BookID)
+	if err != nil {
+		t.Fatalf("GetBookMappingByBookID returned error: %v", err)
+	}
+	if got.ID != want.ID || got.CalibreBookID != want.CalibreBookID {
+		t.Fatalf("mapping by book id = %+v, want %+v", got, want)
+	}
+}
+
+func assertTombstoneFields(t *testing.T, repo *CalibreRepository, want *models.CalibreBookTombstone) {
+	t.Helper()
+
+	got, err := repo.GetTombstone(context.Background(), want.LibraryID, want.CalibreBookID)
+	if err != nil {
+		t.Fatalf("GetTombstone(%d, %d) returned error: %v", want.LibraryID, want.CalibreBookID, err)
+	}
+	if got.LibraryID != want.LibraryID || got.CalibreBookID != want.CalibreBookID ||
+		got.FirstSeenAt.Time.UnixMilli() != want.FirstSeenAt.Time.UnixMilli() ||
+		got.LastSeenAt.Time.UnixMilli() != want.LastSeenAt.Time.UnixMilli() {
+		t.Fatalf("tombstone = %+v, want %+v", got, want)
+	}
+}
+
+func assertObservedAtAscending(t *testing.T, rows []models.CalibreBookPresence) {
+	t.Helper()
+
+	for i := 1; i < len(rows); i++ {
+		if rows[i].ObservedAt.Time.UnixMilli() < rows[i-1].ObservedAt.Time.UnixMilli() {
+			t.Fatalf("presence observed_at not ascending at %d: %+v", i, rows)
+		}
+	}
+}
+
+func assertOverlapForBook(t *testing.T, rows []models.CalibreOverlapRow, bookID int64, wantLibraryIDs []int64) {
+	t.Helper()
+
+	sortInt64s(wantLibraryIDs)
+	for _, row := range rows {
+		if row.BookID != bookID {
+			continue
+		}
+		if row.LibraryCount != len(wantLibraryIDs) || !reflect.DeepEqual(row.LibraryIDs, wantLibraryIDs) {
+			t.Fatalf("overlap row = %+v, want library IDs %v", row, wantLibraryIDs)
+		}
+		return
+	}
+	t.Fatalf("overlap rows %+v did not include book %d", rows, bookID)
+}
+
+func syncLogIDs(logs []models.CalibreSyncLog) []int64 {
+	ids := make([]int64, 0, len(logs))
+	for _, log := range logs {
+		ids = append(ids, log.ID)
+	}
+	return ids
+}
+
+func calibrePresenceSyncLogIDs(rows []models.CalibreBookPresence) []int64 {
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.SyncLogID)
+	}
+	return ids
+}
+
+func calibrePresenceCalibreBookIDs(rows []models.CalibreBookPresence) []int64 {
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.CalibreBookID)
+	}
+	return ids
+}
+
+func versionHashes(versions []models.BookVersion) []string {
+	hashes := make([]string, 0, len(versions))
+	for _, version := range versions {
+		hashes = append(hashes, version.Hash)
+	}
+	return hashes
+}
+
+func assertScheduleIDsPresent(t *testing.T, schedules []models.CalibreSchedule, ids ...int64) {
+	t.Helper()
+
+	seen := make(map[int64]bool)
+	for _, schedule := range schedules {
+		seen[schedule.ID] = true
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			t.Fatalf("schedule id %d missing from %+v", id, schedules)
+		}
+	}
+}
+
+func assertScheduleIDsAbsent(t *testing.T, schedules []models.CalibreSchedule, ids ...int64) {
+	t.Helper()
+
+	seen := make(map[int64]bool)
+	for _, schedule := range schedules {
+		seen[schedule.ID] = true
+	}
+	for _, id := range ids {
+		if seen[id] {
+			t.Fatalf("schedule id %d unexpectedly present in %+v", id, schedules)
+		}
+	}
+}
+
+func assertCalibreColumnNullState(t *testing.T, database *DB, query string, wantNull bool, args ...any) {
+	t.Helper()
+
+	query = database.Dialect().RewritePlaceholders(query)
+	var isNull int
+	//#nosec G701 -- query is test-owned SQL passed through the fixed dialect placeholder rewriter; row IDs are still bound as parameters
+	if err := database.Reader().QueryRowContext(context.Background(), query, args...).Scan(&isNull); err != nil {
+		t.Fatalf("querying nullable column state with %q: %v", query, err)
+	}
+	gotNull := isNull == 1
+	if gotNull != wantNull {
+		t.Fatalf("nullable column state for %q = %v, want %v", query, gotNull, wantNull)
+	}
+}
+
+func assertCalibreLibraryLastSyncNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN last_sync_at IS NULL THEN 1 ELSE 0 END FROM calibre_libraries WHERE id = ?", true, id)
+}
+
+func assertCalibreSyncLogErrorNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN error_message IS NULL THEN 1 ELSE 0 END FROM calibre_sync_log WHERE id = ?", true, id)
+}
+
+func assertCalibreSyncLogErrorNotNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN error_message IS NULL THEN 1 ELSE 0 END FROM calibre_sync_log WHERE id = ?", false, id)
+}
+
+func assertCalibreSyncLogCompletedAtNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN completed_at IS NULL THEN 1 ELSE 0 END FROM calibre_sync_log WHERE id = ?", true, id)
+}
+
+func assertCalibreSyncLogCompletedAtNotNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN completed_at IS NULL THEN 1 ELSE 0 END FROM calibre_sync_log WHERE id = ?", false, id)
+}
+
+func assertDigitalFileHashNotNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN file_hash IS NULL THEN 1 ELSE 0 END FROM digital_files WHERE id = ?", false, id)
+}
+
+func assertDigitalFileHashNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN file_hash IS NULL THEN 1 ELSE 0 END FROM digital_files WHERE id = ?", true, id)
+}
+
+func assertCalibrePresenceBookIDNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN book_id IS NULL THEN 1 ELSE 0 END FROM calibre_book_presence WHERE id = ?", true, id)
+}
+
+func assertCalibrePresenceBookIDNotNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN book_id IS NULL THEN 1 ELSE 0 END FROM calibre_book_presence WHERE id = ?", false, id)
+}
+
+func assertCalibrePresenceFileHashNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN file_hash IS NULL THEN 1 ELSE 0 END FROM calibre_book_presence WHERE id = ?", true, id)
+}
+
+func assertCalibrePresenceFileHashNotNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN file_hash IS NULL THEN 1 ELSE 0 END FROM calibre_book_presence WHERE id = ?", false, id)
+}
+
+func assertCalibreTombstoneRemovedAtNull(t *testing.T, database *DB, libraryID, calibreBookID int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN removed_at IS NULL THEN 1 ELSE 0 END FROM calibre_book_tombstones WHERE library_id = ? AND calibre_book_id = ?", true, libraryID, calibreBookID)
+}
+
+func assertCalibreTombstoneRemovedAtNotNull(t *testing.T, database *DB, libraryID, calibreBookID int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN removed_at IS NULL THEN 1 ELSE 0 END FROM calibre_book_tombstones WHERE library_id = ? AND calibre_book_id = ?", false, libraryID, calibreBookID)
+}
+
+func assertCalibreScheduleNextRunNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN next_run_at IS NULL THEN 1 ELSE 0 END FROM calibre_schedules WHERE id = ?", true, id)
+}
+
+func assertCalibreScheduleNextRunNotNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN next_run_at IS NULL THEN 1 ELSE 0 END FROM calibre_schedules WHERE id = ?", false, id)
+}
+
+func assertCalibreScheduleLastErrorNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN last_error IS NULL THEN 1 ELSE 0 END FROM calibre_schedules WHERE id = ?", true, id)
+}
+
+func assertCalibreScheduleLastErrorNotNull(t *testing.T, database *DB, id int64) {
+	t.Helper()
+	assertCalibreColumnNullState(t, database, "SELECT CASE WHEN last_error IS NULL THEN 1 ELSE 0 END FROM calibre_schedules WHERE id = ?", false, id)
+}

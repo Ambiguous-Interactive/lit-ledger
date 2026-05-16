@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
@@ -674,6 +676,38 @@ func TestBookRepository_Search(t *testing.T) {
 				t.Errorf("Search(%q) returned %d results, want %d", tc.query, len(results), tc.wantCount)
 			}
 		})
+	}
+}
+
+func TestBookRepositorySearchPostgresFactorsFullTextExpressions(t *testing.T) {
+	t.Parallel()
+
+	repo := NewBookRepository(&DB{dialect: dialect.NewPostgres()})
+	query, args := repo.searchQueryAndArgs("Python", 25, 5)
+
+	if got := strings.Count(query, "plainto_tsquery("); got != 1 {
+		t.Fatalf("Postgres search SQL has %d plainto_tsquery calls, want 1:\n%s", got, query)
+	}
+	if strings.Contains(query, "to_tsvector(") {
+		t.Fatalf("Postgres search SQL must use the generated search_vector column instead of recomputing to_tsvector:\n%s", query)
+	}
+	if strings.Contains(query, "plainto_tsquery('simple', ?)") && strings.Contains(query, "ts_rank(plainto_tsquery(") {
+		t.Fatalf("Postgres search SQL recomputes tsquery inside rank instead of reusing q.ts_query:\n%s", query)
+	}
+	for _, want := range []string{
+		"WITH q AS",
+		"WHERE b.search_vector @@ q.ts_query",
+		"ORDER BY ts_rank(b.search_vector, q.ts_query) DESC",
+	} {
+		if !strings.Contains(query, want) {
+			t.Fatalf("Postgres search SQL missing %q:\n%s", want, query)
+		}
+	}
+	if len(args) != 3 {
+		t.Fatalf("Postgres search args len = %d, want 3: %#v", len(args), args)
+	}
+	if args[0] != "Python" || args[1] != 25 || args[2] != 5 {
+		t.Fatalf("Postgres search args = %#v, want query, limit, offset", args)
 	}
 }
 

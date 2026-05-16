@@ -139,7 +139,10 @@ func TestRunMigrationsWithDialectPostgresUsesDedicatedStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrationNames(postgres) returned error: %v", err)
 	}
-	want := []string{"027_postgres_schema_baseline.sql"}
+	want := []string{
+		"027_postgres_schema_baseline.sql",
+		"028_books_search_vector.sql",
+	}
 	if len(names) != len(want) {
 		t.Fatalf("Postgres migration names = %v, want %v", names, want)
 	}
@@ -164,7 +167,8 @@ func TestPostgresSchemaBaselineShape(t *testing.T) {
 		"CREATE TABLE books (",
 		"CREATE TABLE enrichment_jobs (",
 		"CREATE VIEW calibre_book_overlap AS",
-		"CREATE INDEX idx_books_search_vector ON books USING GIN",
+		"search_vector    tsvector GENERATED ALWAYS AS",
+		"CREATE INDEX idx_books_search_vector ON books USING GIN (search_vector);",
 		"CREATE TRIGGER calibre_book_presence_no_update",
 		"file_hash      TEXT CHECK (file_hash IS NULL OR file_hash ~ '^[0-9a-f]{64}$')",
 		"WHERE file_hash IS NOT NULL;",
@@ -220,8 +224,12 @@ func TestPostgresMigrationUpWithDSN(t *testing.T) {
 	if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrationCount); err != nil {
 		t.Fatalf("counting Postgres schema_migrations: %v", err)
 	}
-	if migrationCount != 1 {
-		t.Fatalf("Postgres schema_migrations count = %d, want 1", migrationCount)
+	postgresMigrationNames, err := migrationNames(migrationFS, "migrations/postgres")
+	if err != nil {
+		t.Fatalf("listing Postgres migration names: %v", err)
+	}
+	if migrationCount != len(postgresMigrationNames) {
+		t.Fatalf("Postgres schema_migrations count = %d, want %d", migrationCount, len(postgresMigrationNames))
 	}
 
 	var categoryCount int
@@ -238,6 +246,15 @@ func TestPostgresMigrationUpWithDSN(t *testing.T) {
 	}
 	if viewName != "calibre_book_overlap" {
 		t.Fatalf("Postgres overlap view = %q, want calibre_book_overlap", viewName)
+	}
+
+	var searchVectorIndex string
+	if err := database.Reader().QueryRowContext(ctx,
+		"SELECT to_regclass('idx_books_search_vector')::text").Scan(&searchVectorIndex); err != nil {
+		t.Fatalf("checking Postgres search vector index: %v", err)
+	}
+	if searchVectorIndex != "idx_books_search_vector" {
+		t.Fatalf("Postgres search vector index = %q, want idx_books_search_vector", searchVectorIndex)
 	}
 }
 

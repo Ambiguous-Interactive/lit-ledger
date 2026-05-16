@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
@@ -31,6 +32,24 @@ type CalibreRepository struct {
 // NewCalibreRepository returns a CalibreRepository backed by the given DB.
 func NewCalibreRepository(db *DB) *CalibreRepository {
 	return &CalibreRepository{db: db}
+}
+
+func (r *CalibreRepository) rewrite(query string) string {
+	return r.db.Dialect().RewritePlaceholders(query)
+}
+
+func (r *CalibreRepository) greatestInt64Expr(left, right string) string {
+	if r.db.Dialect().Name() == dialect.NamePostgres {
+		return "GREATEST(" + left + ", " + right + ")"
+	}
+	return "MAX(" + left + ", " + right + ")"
+}
+
+func (r *CalibreRepository) libraryIDsAggregateExpr() string {
+	if r.db.Dialect().Name() == dialect.NamePostgres {
+		return "json_agg(DISTINCT library_id ORDER BY library_id)::TEXT"
+	}
+	return "json_group_array(DISTINCT library_id)"
 }
 
 // InsertDigitalFileForEdition inserts a digital_files row for a newly-imported
@@ -73,17 +92,17 @@ func (r *CalibreRepository) InsertDigitalFileForEdition(
 		hashVal = sql.NullString{String: fileHash, Valid: true}
 	}
 
-	res, err := r.db.Writer().ExecContext(ctx,
+	query := r.rewrite(
 		`INSERT INTO digital_files (edition_id, file_path, file_hash, calibre_id)
-		 VALUES (?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?)
+		 RETURNING id`)
+	var dfID int64
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		editionID, filePath, hashVal, calibreBookID,
-	)
+	).Scan(&dfID)
 	if err != nil {
 		return 0, fmt.Errorf("inserting digital_file: %w", err)
-	}
-	dfID, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("digital_file LastInsertId: %w", err)
 	}
 	return dfID, nil
 }
@@ -107,33 +126,31 @@ func (r *CalibreRepository) CreateLibrary(ctx context.Context, lib *models.Calib
 		lastSyncAt = sql.NullInt64{Int64: lib.LastSyncAt.Time.UnixMilli(), Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.rewrite(
 		`INSERT INTO calibre_libraries (name, library_path, is_active, last_sync_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		lib.Name,
 		lib.LibraryPath,
 		isActive,
 		lastSyncAt,
 		lib.CreatedAt,
 		lib.UpdatedAt,
-	)
+	).Scan(&lib.ID)
 	if err != nil {
 		return 0, fmt.Errorf("inserting calibre library: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
-	lib.ID = id
-	return id, nil
+	return lib.ID, nil
 }
 
 // GetLibrary retrieves a Calibre library by ID.
 func (r *CalibreRepository) GetLibrary(ctx context.Context, id int64) (*models.CalibreLibrary, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
+	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
 		`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
-		FROM calibre_libraries WHERE id = ?`, id)
+		FROM calibre_libraries WHERE id = ?`), id)
 
 	lib, err := scanCalibreLibrary(row)
 	if err != nil {
@@ -144,9 +161,9 @@ func (r *CalibreRepository) GetLibrary(ctx context.Context, id int64) (*models.C
 
 // GetLibraryByPath retrieves a Calibre library by its library path.
 func (r *CalibreRepository) GetLibraryByPath(ctx context.Context, path string) (*models.CalibreLibrary, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
+	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
 		`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
-		FROM calibre_libraries WHERE library_path = ?`, path)
+		FROM calibre_libraries WHERE library_path = ?`), path)
 
 	lib, err := scanCalibreLibrary(row)
 	if err != nil {
@@ -158,8 +175,8 @@ func (r *CalibreRepository) GetLibraryByPath(ctx context.Context, path string) (
 // ListLibraries returns all Calibre libraries.
 func (r *CalibreRepository) ListLibraries(ctx context.Context) ([]models.CalibreLibrary, error) {
 	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
-		FROM calibre_libraries ORDER BY id`)
+		r.rewrite(`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
+		FROM calibre_libraries ORDER BY id`))
 	if err != nil {
 		return nil, fmt.Errorf("listing calibre libraries: %w", err)
 	}
@@ -206,9 +223,9 @@ func (r *CalibreRepository) UpdateLibrary(ctx context.Context, lib *models.Calib
 		lastSyncAt = sql.NullInt64{Int64: lib.LastSyncAt.Time.UnixMilli(), Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	result, err := r.db.Writer().ExecContext(ctx, r.rewrite(
 		`UPDATE calibre_libraries SET name = ?, library_path = ?, is_active = ?, last_sync_at = ?, updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ?`),
 		lib.Name,
 		lib.LibraryPath,
 		isActive,
@@ -232,7 +249,7 @@ func (r *CalibreRepository) UpdateLibrary(ctx context.Context, lib *models.Calib
 
 // DeleteLibrary removes a Calibre library by ID.
 func (r *CalibreRepository) DeleteLibrary(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM calibre_libraries WHERE id = ?", id)
+	result, err := r.db.Writer().ExecContext(ctx, r.rewrite("DELETE FROM calibre_libraries WHERE id = ?"), id)
 	if err != nil {
 		return fmt.Errorf("deleting calibre library: %w", err)
 	}
@@ -250,7 +267,7 @@ func (r *CalibreRepository) DeleteLibrary(ctx context.Context, id int64) error {
 // UpdateLastSyncAt updates the last_sync_at timestamp for a Calibre library.
 func (r *CalibreRepository) UpdateLastSyncAt(ctx context.Context, libraryID int64, syncAt models.UnixTime) error {
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE calibre_libraries SET last_sync_at = ?, updated_at = ? WHERE id = ?`,
+		r.rewrite(`UPDATE calibre_libraries SET last_sync_at = ?, updated_at = ? WHERE id = ?`),
 		syncAt, models.Now(), libraryID,
 	)
 	if err != nil {
@@ -281,9 +298,12 @@ func (r *CalibreRepository) CreateSyncLog(ctx context.Context, log *models.Calib
 		completedAt = sql.NullInt64{Int64: log.CompletedAt.Time.UnixMilli(), Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.rewrite(
 		`INSERT INTO calibre_sync_log (library_id, status, books_added, books_updated, books_skipped, error_message, started_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		log.LibraryID,
 		log.Status,
 		log.BooksAdded,
@@ -292,17 +312,12 @@ func (r *CalibreRepository) CreateSyncLog(ctx context.Context, log *models.Calib
 		nullString(log.ErrorMessage),
 		log.StartedAt,
 		completedAt,
-	)
+	).Scan(&log.ID)
 	if err != nil {
 		return 0, fmt.Errorf("inserting calibre sync log: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
-	log.ID = id
-	return id, nil
+	return log.ID, nil
 }
 
 // UpdateSyncLog updates an existing sync log entry with results.
@@ -312,9 +327,9 @@ func (r *CalibreRepository) UpdateSyncLog(ctx context.Context, log *models.Calib
 		completedAt = sql.NullInt64{Int64: log.CompletedAt.Time.UnixMilli(), Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	result, err := r.db.Writer().ExecContext(ctx, r.rewrite(
 		`UPDATE calibre_sync_log SET status = ?, books_added = ?, books_updated = ?, books_skipped = ?, error_message = ?, completed_at = ?
-		WHERE id = ?`,
+		WHERE id = ?`),
 		log.Status,
 		log.BooksAdded,
 		log.BooksUpdated,
@@ -351,17 +366,17 @@ func (r *CalibreRepository) ListSyncLogs(ctx context.Context, libraryID int64, l
 
 	var total int
 	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM calibre_sync_log WHERE library_id = ?`,
+		r.rewrite(`SELECT COUNT(*) FROM calibre_sync_log WHERE library_id = ?`),
 		libraryID,
 	).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting calibre sync logs: %w", err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
 		`SELECT id, library_id, status, books_added, books_updated, books_skipped, error_message, started_at, completed_at
 		FROM calibre_sync_log WHERE library_id = ?
 		ORDER BY started_at DESC
-		LIMIT ? OFFSET ?`,
+		LIMIT ? OFFSET ?`),
 		libraryID, limit, offset,
 	)
 	if err != nil {
@@ -406,31 +421,29 @@ func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *mode
 		mapping.LastSyncAt = models.Now()
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.rewrite(
 		`INSERT INTO calibre_book_mappings (library_id, calibre_book_id, book_id, last_sync_at)
-		VALUES (?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?)
+		RETURNING id`)
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		mapping.LibraryID,
 		mapping.CalibreBookID,
 		mapping.BookID,
 		mapping.LastSyncAt,
-	)
+	).Scan(&mapping.ID)
 	if err != nil {
 		return 0, fmt.Errorf("inserting calibre book mapping: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
-	mapping.ID = id
-	return id, nil
+	return mapping.ID, nil
 }
 
 // GetBookMappingByCalibreID retrieves a book mapping by library ID and Calibre book ID.
 func (r *CalibreRepository) GetBookMappingByCalibreID(ctx context.Context, libraryID, calibreBookID int64) (*models.CalibreBookMapping, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
+	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
-		FROM calibre_book_mappings WHERE library_id = ? AND calibre_book_id = ?`,
+		FROM calibre_book_mappings WHERE library_id = ? AND calibre_book_id = ?`),
 		libraryID, calibreBookID,
 	)
 
@@ -447,9 +460,9 @@ func (r *CalibreRepository) GetBookMappingByCalibreID(ctx context.Context, libra
 
 // GetBookMappingByBookID retrieves a book mapping by book ID.
 func (r *CalibreRepository) GetBookMappingByBookID(ctx context.Context, bookID int64) (*models.CalibreBookMapping, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
+	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
-		FROM calibre_book_mappings WHERE book_id = ?`, bookID,
+		FROM calibre_book_mappings WHERE book_id = ?`), bookID,
 	)
 
 	var m models.CalibreBookMapping
@@ -466,7 +479,7 @@ func (r *CalibreRepository) GetBookMappingByBookID(ctx context.Context, bookID i
 // UpdateBookMappingLastSync updates the last_sync_at timestamp for a book mapping.
 func (r *CalibreRepository) UpdateBookMappingLastSync(ctx context.Context, id int64, syncAt models.UnixTime) error {
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE calibre_book_mappings SET last_sync_at = ? WHERE id = ?`,
+		r.rewrite(`UPDATE calibre_book_mappings SET last_sync_at = ? WHERE id = ?`),
 		syncAt, id,
 	)
 	if err != nil {
@@ -485,10 +498,10 @@ func (r *CalibreRepository) UpdateBookMappingLastSync(ctx context.Context, id in
 
 // ListBookMappings returns all book mappings for a library.
 func (r *CalibreRepository) ListBookMappings(ctx context.Context, libraryID int64) ([]models.CalibreBookMapping, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
 		FROM calibre_book_mappings WHERE library_id = ?
-		ORDER BY id`, libraryID,
+		ORDER BY id`), libraryID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing calibre book mappings: %w", err)
@@ -511,7 +524,7 @@ func (r *CalibreRepository) ListBookMappings(ctx context.Context, libraryID int6
 
 // DeleteBookMapping removes a book mapping by ID.
 func (r *CalibreRepository) DeleteBookMapping(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM calibre_book_mappings WHERE id = ?", id)
+	result, err := r.db.Writer().ExecContext(ctx, r.rewrite("DELETE FROM calibre_book_mappings WHERE id = ?"), id)
 	if err != nil {
 		return fmt.Errorf("deleting calibre book mapping: %w", err)
 	}
@@ -551,25 +564,23 @@ func (r *CalibreRepository) CreateBookPresence(ctx context.Context, presence *mo
 		fileHash = sql.NullString{String: *presence.FileHash, Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.rewrite(
 		`INSERT INTO calibre_book_presence
 		    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 RETURNING id`)
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		presence.SyncLogID,
 		presence.LibraryID,
 		presence.CalibreBookID,
 		bookID,
 		fileHash,
 		presence.ObservedAt,
-	)
+	).Scan(&presence.ID)
 	if err != nil {
 		return fmt.Errorf("inserting calibre book presence: %w", err)
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("getting last insert id for presence: %w", err)
-	}
-	presence.ID = id
 	return nil
 }
 
@@ -595,11 +606,12 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.PrepareContext(ctx,
+	insertPresenceQuery := r.rewrite(
 		`INSERT INTO calibre_book_presence
 		    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-	)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 RETURNING id`)
+	stmt, err := tx.PrepareContext(ctx, insertPresenceQuery)
 	if err != nil {
 		return fmt.Errorf("prepare bulk presence insert: %w", err)
 	}
@@ -618,17 +630,12 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 			fileHash = sql.NullString{String: *p.FileHash, Valid: true}
 		}
 
-		result, err := stmt.ExecContext(ctx,
+		err := stmt.QueryRowContext(ctx,
 			p.SyncLogID, p.LibraryID, p.CalibreBookID, bookID, fileHash, p.ObservedAt,
-		)
+		).Scan(&p.ID)
 		if err != nil {
 			return fmt.Errorf("bulk presence insert entry %d: %w", i, err)
 		}
-		id, err := result.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("bulk presence LastInsertId entry %d: %w", i, err)
-		}
-		p.ID = id
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -645,8 +652,8 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 func (r *CalibreRepository) ListPresenceForLastCompletedSync(ctx context.Context, libraryID int64) ([]models.CalibreBookPresence, error) {
 	var lastSyncLogID sql.NullInt64
 	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT MAX(id) FROM calibre_sync_log
-		  WHERE library_id = ? AND status = 'completed'`,
+		r.rewrite(`SELECT MAX(id) FROM calibre_sync_log
+		  WHERE library_id = ? AND status = 'completed'`),
 		libraryID,
 	).Scan(&lastSyncLogID); err != nil {
 		return nil, fmt.Errorf("locating last completed sync for library %d: %w", libraryID, err)
@@ -655,11 +662,11 @@ func (r *CalibreRepository) ListPresenceForLastCompletedSync(ctx context.Context
 		return []models.CalibreBookPresence{}, nil
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
 		`SELECT id, sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at
 		 FROM calibre_book_presence
 		 WHERE library_id = ? AND sync_log_id = ?
-		 ORDER BY id`,
+		 ORDER BY id`),
 		libraryID, lastSyncLogID.Int64,
 	)
 	if err != nil {
@@ -708,8 +715,8 @@ func (r *CalibreRepository) GetFirstSeenForCalibreBook(
 ) (models.UnixTime, error) {
 	var minObserved sql.NullInt64
 	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT MIN(observed_at) FROM calibre_book_presence
-		 WHERE library_id = ? AND calibre_book_id = ?`,
+		r.rewrite(`SELECT MIN(observed_at) FROM calibre_book_presence
+		 WHERE library_id = ? AND calibre_book_id = ?`),
 		libraryID, calibreBookID,
 	).Scan(&minObserved); err != nil {
 		return models.UnixTime{}, fmt.Errorf("computing MIN(observed_at) for calibre_book_id %d: %w", calibreBookID, err)
@@ -731,12 +738,12 @@ func (r *CalibreRepository) ListActiveTombstones(
 	ctx context.Context,
 	libraryID int64,
 ) ([]models.CalibreBookTombstone, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
 		        first_seen_at, last_seen_at, removed_at
 		 FROM calibre_book_tombstones
 		 WHERE library_id = ? AND removed_at IS NOT NULL
-		 ORDER BY id`, libraryID,
+		 ORDER BY id`), libraryID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing active tombstones: %w", err)
@@ -809,18 +816,21 @@ func (r *CalibreRepository) UpsertTombstone(ctx context.Context, t *models.Calib
 		removedAt = sql.NullInt64{Int64: t.RemovedAt.Time.UnixMilli(), Valid: true}
 	}
 
-	_, err := r.db.Writer().ExecContext(ctx,
+	lastSeenExpr := r.greatestInt64Expr("excluded.last_seen_at", "calibre_book_tombstones.last_seen_at")
+	query := r.rewrite(
 		`INSERT INTO calibre_book_tombstones
 		    (library_id, calibre_book_id, book_id, last_hash, first_seen_at, last_seen_at, removed_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(library_id, calibre_book_id) DO UPDATE SET
 		     book_id      = COALESCE(excluded.book_id,   calibre_book_tombstones.book_id),
 		     last_hash    = COALESCE(excluded.last_hash, calibre_book_tombstones.last_hash),
-		     -- MAX relies on last_seen_at being NOT NULL on both sides; the
+		     -- The dialect-specific greatest expression relies on last_seen_at being NOT NULL on both sides; the
 		     -- schema enforces NOT NULL on the column and the struct scan
 		     -- fills excluded.last_seen_at from a non-nil UnixTime.
-		     last_seen_at = MAX(excluded.last_seen_at,   calibre_book_tombstones.last_seen_at),
-		     removed_at   = excluded.removed_at`,
+		     last_seen_at = ` + lastSeenExpr + `,
+		     removed_at   = excluded.removed_at`)
+	_, err := r.db.Writer().ExecContext(ctx,
+		query,
 		t.LibraryID, t.CalibreBookID, bookID, lastHash,
 		t.FirstSeenAt, t.LastSeenAt, removedAt,
 	)
@@ -835,11 +845,14 @@ func (r *CalibreRepository) UpsertTombstone(ctx context.Context, t *models.Calib
 // tombstone row does not exist this is a no-op (no ErrNotFound); callers that
 // need the existence signal should probe first. first_seen_at is preserved.
 func (r *CalibreRepository) ClearTombstone(ctx context.Context, libraryID, calibreBookID int64, newLastSeenAt models.UnixTime) error {
-	_, err := r.db.Writer().ExecContext(ctx,
+	lastSeenExpr := r.greatestInt64Expr("?", "last_seen_at")
+	query := r.rewrite(
 		`UPDATE calibre_book_tombstones
 		    SET removed_at   = NULL,
-		        last_seen_at = MAX(?, last_seen_at)
-		  WHERE library_id = ? AND calibre_book_id = ?`,
+		        last_seen_at = ` + lastSeenExpr + `
+		  WHERE library_id = ? AND calibre_book_id = ?`)
+	_, err := r.db.Writer().ExecContext(ctx,
+		query,
 		newLastSeenAt, libraryID, calibreBookID,
 	)
 	if err != nil {
@@ -852,11 +865,12 @@ func (r *CalibreRepository) ClearTombstone(ctx context.Context, libraryID, calib
 // ErrNotFound when none exists. Used by the sync diff to decide whether a
 // re-appearance needs a ClearTombstone call.
 func (r *CalibreRepository) GetTombstone(ctx context.Context, libraryID, calibreBookID int64) (*models.CalibreBookTombstone, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
+	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
 		        first_seen_at, last_seen_at, removed_at
 		 FROM calibre_book_tombstones
 		 WHERE library_id = ? AND calibre_book_id = ?`,
+	),
 		libraryID, calibreBookID,
 	)
 
@@ -941,11 +955,11 @@ func (r *CalibreRepository) ListOverlap(ctx context.Context) ([]models.CalibreOv
 // Rows whose book_id has been cleared by ON DELETE SET NULL cascade are not
 // returned; query by (library_id, calibre_book_id) for raw forensic access.
 func (r *CalibreRepository) ListPresenceForBook(ctx context.Context, bookID int64) ([]models.CalibreBookPresence, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
 		`SELECT id, sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at
 		 FROM calibre_book_presence
 		 WHERE book_id = ?
-		 ORDER BY observed_at ASC, id ASC`,
+		 ORDER BY observed_at ASC, id ASC`),
 		bookID,
 	)
 	if err != nil {
@@ -988,12 +1002,12 @@ func (r *CalibreRepository) ListPresenceForBook(ctx context.Context, bookID int6
 // Rows whose book_id has been cleared by ON DELETE SET NULL cascade are not
 // returned; query by (library_id, calibre_book_id) for raw forensic access.
 func (r *CalibreRepository) ListTombstonesForBook(ctx context.Context, bookID int64) ([]models.CalibreBookTombstone, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
 		        first_seen_at, last_seen_at, removed_at
 		 FROM calibre_book_tombstones
 		 WHERE book_id = ?
-		 ORDER BY last_seen_at ASC, id ASC`,
+		 ORDER BY last_seen_at ASC, id ASC`),
 		bookID,
 	)
 	if err != nil {
@@ -1043,15 +1057,18 @@ func (r *CalibreRepository) ListTombstonesForBook(ctx context.Context, bookID in
 // LibraryIDs within a version are sorted ascending so the caller sees a
 // deterministic slice.
 func (r *CalibreRepository) ListVersionsForBook(ctx context.Context, bookID int64) ([]models.BookVersion, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	aggregateExpr := r.libraryIDsAggregateExpr()
+	query := r.rewrite(
 		`SELECT file_hash,
 		        MIN(observed_at) AS first_seen_at,
 		        MAX(observed_at) AS last_seen_at,
-		        json_group_array(DISTINCT library_id) AS library_ids
+		        ` + aggregateExpr + ` AS library_ids
 		 FROM   calibre_book_presence
 		 WHERE  book_id = ? AND file_hash IS NOT NULL
 		 GROUP  BY file_hash
-		 ORDER  BY first_seen_at ASC, file_hash ASC`,
+		 ORDER  BY first_seen_at ASC, file_hash ASC`)
+	rows, err := r.db.Reader().QueryContext(ctx,
+		query,
 		bookID,
 	)
 	if err != nil {
@@ -1109,7 +1126,7 @@ func (r *CalibreRepository) UpdateDigitalFileHash(ctx context.Context, digitalFi
 	}
 
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE digital_files SET file_hash = ? WHERE id = ?`,
+		r.rewrite(`UPDATE digital_files SET file_hash = ? WHERE id = ?`),
 		hash, digitalFileID,
 	)
 	if err != nil {
@@ -1220,7 +1237,7 @@ const calibreScheduleColumns = `id, library_id, kind, cron, interval_seconds, en
 // nil-check.
 func (r *CalibreRepository) ListSchedules(ctx context.Context) ([]models.CalibreSchedule, error) {
 	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT `+calibreScheduleColumns+` FROM calibre_schedules ORDER BY id`,
+		r.rewrite(`SELECT `+calibreScheduleColumns+` FROM calibre_schedules ORDER BY id`),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing calibre schedules: %w", err)
@@ -1245,7 +1262,7 @@ func (r *CalibreRepository) ListSchedules(ctx context.Context) ([]models.Calibre
 // Used by the scheduler service at startup to build its in-memory job table.
 func (r *CalibreRepository) ListEnabledSchedules(ctx context.Context) ([]models.CalibreSchedule, error) {
 	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT `+calibreScheduleColumns+` FROM calibre_schedules WHERE enabled = 1 ORDER BY id`,
+		r.rewrite(`SELECT `+calibreScheduleColumns+` FROM calibre_schedules WHERE enabled = 1 ORDER BY id`),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing enabled calibre schedules: %w", err)
@@ -1270,9 +1287,9 @@ func (r *CalibreRepository) ListEnabledSchedules(ctx context.Context) ([]models.
 // library ordered by kind ascending. The (library_id, kind) UNIQUE index means
 // at most two rows will come back.
 func (r *CalibreRepository) ListSchedulesForLibrary(ctx context.Context, libraryID int64) ([]models.CalibreSchedule, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
 		`SELECT `+calibreScheduleColumns+`
-		 FROM calibre_schedules WHERE library_id = ? ORDER BY kind`,
+		 FROM calibre_schedules WHERE library_id = ? ORDER BY kind`),
 		libraryID,
 	)
 	if err != nil {
@@ -1297,7 +1314,7 @@ func (r *CalibreRepository) ListSchedulesForLibrary(ctx context.Context, library
 // GetSchedule returns a single calibre_schedules row by id, or ErrNotFound.
 func (r *CalibreRepository) GetSchedule(ctx context.Context, id int64) (*models.CalibreSchedule, error) {
 	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT `+calibreScheduleColumns+` FROM calibre_schedules WHERE id = ?`, id,
+		r.rewrite(`SELECT `+calibreScheduleColumns+` FROM calibre_schedules WHERE id = ?`), id,
 	)
 	s, err := scanCalibreSchedule(row)
 	if err == sql.ErrNoRows {
@@ -1317,9 +1334,9 @@ func (r *CalibreRepository) GetSchedule(ctx context.Context, id int64) (*models.
 func (r *CalibreRepository) GetScheduleByLibraryAndKind(
 	ctx context.Context, libraryID int64, kind models.ScheduleKind,
 ) (*models.CalibreSchedule, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
+	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
 		`SELECT `+calibreScheduleColumns+`
-		 FROM calibre_schedules WHERE library_id = ? AND kind = ?`,
+		 FROM calibre_schedules WHERE library_id = ? AND kind = ?`),
 		libraryID, string(kind),
 	)
 	s, err := scanCalibreSchedule(row)
@@ -1365,24 +1382,22 @@ func (r *CalibreRepository) CreateSchedule(ctx context.Context, s *models.Calibr
 		enabled = 1
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.rewrite(
 		`INSERT INTO calibre_schedules
 		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 RETURNING id`)
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
 		s.CreatedAt, s.UpdatedAt,
-	)
+	).Scan(&s.ID)
 	if err != nil {
 		if IsUniqueConstraintErr(err) {
 			return ErrDuplicate
 		}
 		return fmt.Errorf("creating calibre schedule: %w", err)
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("getting last insert id for schedule create: %w", err)
-	}
-	s.ID = id
 	return nil
 }
 
@@ -1419,7 +1434,7 @@ func (r *CalibreRepository) UpsertSchedule(ctx context.Context, s *models.Calibr
 		enabled = 1
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.rewrite(
 		`INSERT INTO calibre_schedules
 		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -1427,30 +1442,16 @@ func (r *CalibreRepository) UpsertSchedule(ctx context.Context, s *models.Calibr
 		     cron             = excluded.cron,
 		     interval_seconds = excluded.interval_seconds,
 		     enabled          = excluded.enabled,
-		     updated_at       = excluded.updated_at`,
+		     updated_at       = excluded.updated_at
+		 RETURNING id`)
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
 		s.CreatedAt, s.UpdatedAt,
-	)
+	).Scan(&s.ID)
 	if err != nil {
 		return fmt.Errorf("upserting calibre schedule: %w", err)
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("getting last insert id for schedule upsert: %w", err)
-	}
-	if id == 0 {
-		// UPDATE path: look up the id for the existing (library_id, kind) pair
-		// so the caller can see a populated ID.
-		row := r.db.Reader().QueryRowContext(ctx,
-			`SELECT id FROM calibre_schedules WHERE library_id = ? AND kind = ?`,
-			s.LibraryID, string(s.Kind),
-		)
-		if err := row.Scan(&s.ID); err != nil {
-			return fmt.Errorf("looking up schedule id after upsert: %w", err)
-		}
-		return nil
-	}
-	s.ID = id
 	return nil
 }
 
@@ -1494,7 +1495,7 @@ func (r *CalibreRepository) UpdateScheduleTick(
 	// testable in isolation.
 	var createdAtMs int64
 	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT created_at FROM calibre_schedules WHERE id = ?`, id,
+		r.rewrite(`SELECT created_at FROM calibre_schedules WHERE id = ?`), id,
 	).Scan(&createdAtMs); err != nil {
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("calibre schedule %d: %w", id, ErrNotFound)
@@ -1514,14 +1515,14 @@ func (r *CalibreRepository) UpdateScheduleTick(
 		lastErrVal = sql.NullString{String: *lastError, Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	result, err := r.db.Writer().ExecContext(ctx, r.rewrite(
 		`UPDATE calibre_schedules
 		    SET last_run_at = ?,
 		        next_run_at = ?,
 		        last_status = ?,
 		        last_error  = ?,
 		        updated_at  = ?
-		  WHERE id = ?`,
+		  WHERE id = ?`),
 		lastRunAt, nextRunVal, status, lastErrVal, models.Now(), id,
 	)
 	if err != nil {
@@ -1540,7 +1541,7 @@ func (r *CalibreRepository) UpdateScheduleTick(
 // DeleteSchedule removes a calibre_schedules row by id.
 func (r *CalibreRepository) DeleteSchedule(ctx context.Context, id int64) error {
 	result, err := r.db.Writer().ExecContext(ctx,
-		`DELETE FROM calibre_schedules WHERE id = ?`, id,
+		r.rewrite(`DELETE FROM calibre_schedules WHERE id = ?`), id,
 	)
 	if err != nil {
 		return fmt.Errorf("deleting calibre schedule: %w", err)
@@ -1562,7 +1563,7 @@ func (r *CalibreRepository) DeleteSchedule(ctx context.Context, id int64) error 
 // caller's URL builder. Returns ErrNotFound if no row matches the pair.
 func (r *CalibreRepository) DeleteScheduleForLibrary(ctx context.Context, libraryID, id int64) error {
 	result, err := r.db.Writer().ExecContext(ctx,
-		`DELETE FROM calibre_schedules WHERE id = ? AND library_id = ?`, id, libraryID,
+		r.rewrite(`DELETE FROM calibre_schedules WHERE id = ? AND library_id = ?`), id, libraryID,
 	)
 	if err != nil {
 		return fmt.Errorf("deleting calibre schedule %d for library %d: %w", id, libraryID, err)

@@ -1109,8 +1109,9 @@ DESC` with three contract rows on the Alpha book whose scores
       to `WHERE status='failed'` alone would sweep the legitimate prior-
       failure job's children into `skipped` and the test would catch it);
       `GetActiveJob` queued-then-running-then-terminal lifecycle;
-      `ListJobs` baseline-delta total + `ORDER BY created_at DESC, id
-    DESC` with the `forceEnrichmentJobCreatedAt` deterministic
+      `ListJobs` baseline-delta total with deterministic descending
+      `created_at` and `id` ordering via the
+      `forceEnrichmentJobCreatedAt` deterministic
       far-future injector across three page jobs (so DESC ordering is
       race-free), two-page pagination with pinned per-page IDs, clamp
       coverage on both ends (negative limit → 20, negative offset → 0,
@@ -1137,6 +1138,59 @@ DESC` with three contract rows on the Alpha book whose scores
       contract row is inserted so it never trips the partial unique
       index, all across SQLite locally and the CI-provisioned Postgres
       service.
+- [x] Add a twenty-sixth dual-DB repository contract slice. ✅
+      `CalibreRepository` now routes its library, sync-log, book-mapping,
+      digital-file, presence, tombstone, and schedule SQL through the
+      selected dialect placeholder rewriter and uses portable
+      `INSERT ... RETURNING id` for every row-creating path that
+      previously depended on `LastInsertId` (`CreateLibrary`,
+      `CreateSyncLog`, `CreateBookMapping`, `InsertDigitalFileForEdition`,
+      `CreateBookPresence`, `BulkCreateBookPresence`, `CreateSchedule`,
+      and `UpsertSchedule`). Tombstone monotonic `last_seen_at`
+      updates now select `MAX(...)` for SQLite and `GREATEST(...)` for
+      Postgres, and version aggregation selects SQLite
+      `json_group_array(DISTINCT library_id)` or Postgres
+      `json_agg(DISTINCT library_id ORDER BY library_id)::TEXT`.
+      The two Calibre scalar-`MAX` allowlist debts are removed from
+      `sqliteOnlyQueryAllowList`; the remaining JSON aggregate allowlist
+      entry is now an explicit dialect-branch allowance, not open
+      portability debt. `TestCalibreRepositoryContract` covers the
+      full slice across SQLite locally and Postgres when
+      `LIT_LEDGER_TEST_POSTGRES_DSN` is set, including nullable raw
+      probes, prepared bulk presence inserts with rollback, tombstone
+      monotonicity, overlap/version JSON parsing, schedule duplicate
+      classification, and schedule tick nullable-state clearing.
+- [x] Add a twenty-seventh dual-DB repository contract slice. ✅
+      `BookRepository` now routes parameterized catalog CRUD, list,
+      publisher/series upsert, dedupe lookup, relationship, work-key,
+      cover-generation, and source/media update SQL through the dialect
+      placeholder rewriter, uses portable `INSERT ... RETURNING id` for
+      book creation, and keeps catalog search dialect-selected: SQLite
+      continues to use the existing FTS5 `books_fts MATCH` branch while
+      Postgres uses a `to_tsvector` plus `plainto_tsquery` expression
+      covered by the baseline GIN index. The `books.go`
+      `COLLATE NOCASE` allowlist debts are
+      removed; the remaining `books_fts MATCH` allowlist entry is an
+      intentional SQLite branch paired with the Postgres full-text branch.
+      `TestBookRepositoryContract` covers the full slice across SQLite
+      locally and Postgres when `LIT_LEDGER_TEST_POSTGRES_DSN` is set,
+      including nullable field round-trips, case-insensitive language
+      filtering and title ordering, category/tag/status/source/media
+      filters, publisher/series upsert id preservation, transaction
+      creation, relationship replacement, work-key lookup, native search,
+      counts, source reattribution, media-type updates, cover-generation
+      bumps, and missing-row behavior.
+- [x] Retire the bulk-enrichment filter SQLite-only query debt. ✅
+      `BookRepository.ListBookIDsForEnrichmentFilter` now routes both the
+      explicit `BookIDs` path and dynamic filter path through the dialect
+      placeholder rewriter, and replaces `COLLATE NOCASE` title/author
+      substring matching with portable `LOWER(...) LIKE LOWER(?)`
+      expressions. The two `books_enrichment_filter.go` allowlist debts were
+      removed from `sqliteOnlyQueryAllowList`. The filter contract now runs
+      through the reusable SQLite/Postgres repository harness and covers
+      explicit ID placeholder rewriting, title/author case-insensitive
+      matching, author join deduplication, source/author AND semantics,
+      media-type filtering, and missing-description filtering.
 - Add Postgres migrations for new platform resources as Phase 4-8 auth,
   membership, upload, asset, and variant schemas are introduced.
 - Add a repository/service contract test harness that runs against:
@@ -1147,17 +1201,23 @@ DESC` with three contract rows on the Alpha book whose scores
     format, recommendation, loan, edition, source config, user rating,
     user review, reading status, personal recommendation,
     recommendation cache, backup, metadata (metadata sources +
-    identifiers), ebook sync (configs + events with `ON DELETE SET
-NULL` semantics), mega backup (history + manifest CASCADE
+    identifiers), ebook sync (configs + events with ON DELETE SET NULL
+    semantics), mega backup (history + manifest CASCADE
     children + `GetLatestManifest` `status='completed'` filter), and
     enrichment jobs (parent + per-book child rows with
     `ON DELETE CASCADE` children, server-side state-machine validation,
     single-active-job partial unique index from migration 024, and
-    `RepairOrphans` finished-at-scoped child sweep) coverage exists
+    `RepairOrphans` finished-at-scoped child sweep), and Calibre
+    integration tables (libraries, sync logs, mappings, digital files,
+    presence, tombstones, overlap/version projections, and schedules), core
+    book catalog behavior (books, publishers, series, relationships,
+    filtering, search, counts, work keys, and source/media updates), and
+    bulk-enrichment book filtering coverage exists
     through a reusable repository contract harness; service-layer
     parity remains open.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
-  - Use Postgres full-text search for core catalog search.
+  - Use Postgres full-text search for core catalog search. ✅ Initial
+    `BookRepository.Search` dialect branch added.
   - Add trigram/fuzzy matching only where needed for dedupe/search quality.
 - Refactor repository SQL to use the dialect's placeholder rewriter and upsert
   helpers (`AuthorRepository`, `TagRepository`, `CategoryRepository`,
@@ -1169,11 +1229,9 @@ NULL` semantics), mega backup (history + manifest CASCADE
   `UserReviewRepository`, `ReadingStatusRepository`,
   `PersonalRecommendationRepository`, `RecommendationCacheRepository`,
   `BackupRepository`, `MetadataRepository`, `SyncRepository`,
-  `MegaBackupRepository`, and `EnrichmentJobsRepository` are converted
-  slices; remaining repositories (`BookRepository`, `CalibreRepository`,
-  and the enrichment filter SQL in `books_enrichment_filter.go`) are
-  still SQLite-shaped and explicitly deferred — see ADR 0003 status
-  log).
+  `MegaBackupRepository`, `EnrichmentJobsRepository`,
+  `CalibreRepository`, `BookRepository`, and the bulk-enrichment filter
+  helper in `books_enrichment_filter.go` are converted slices).
 - Review remaining behavior for portability:
   - `STRICT` table assumptions.
   - `ON CONFLICT` syntax and unique-null behavior.
@@ -1656,6 +1714,34 @@ existing.last_run END` self-referencing subquery clamp (replacing the
   returns ONLY the third completed parent's marker, pinning the
   WHERE filter is strict equality to `'completed'`, not a negative
   `!= 'failed'` match.
+  `TestCalibreRepositoryContract` extends the harness further:
+  `CalibreRepository` CRUD and projections across Calibre libraries,
+  sync logs, book mappings, digital files, presence rows, tombstones,
+  overlap/version projections, and schedules. Coverage pins portable
+  `RETURNING id` row creation for all insert paths including prepared
+  bulk presence inserts, raw NULL/NOT-NULL probes for nullable library,
+  sync-log, digital-file, presence, tombstone, and schedule columns,
+  latest-completed-sync selection, bulk presence transaction rollback,
+  first-seen lookup, version aggregation across multiple libraries,
+  tombstone monotonic `last_seen_at` preservation and clear semantics,
+  overlap rows from the cross-library view, schedule duplicate
+  `ErrDuplicate` classification, schedule upsert ID preservation,
+  enabled-schedule filtering, tick nullable-state clearing, scoped
+  schedule deletion, and missing-row `ErrNotFound` paths across SQLite
+  locally and the CI-provisioned Postgres service.
+  `TestBookRepositoryContract` extends the harness further:
+  `BookRepository` CRUD, catalog search, list filters, counts,
+  publisher/series upserts, relationship setters, work-key lookup,
+  source/media updates, and cover-generation behavior. Coverage pins
+  portable `RETURNING id` book creation, transaction-affine
+  publisher/series/book creation, nullable field persistence, raw
+  dialect placeholder rewriting across parameterized repository SQL,
+  case-insensitive language filtering and title ordering without
+  SQLite-only `COLLATE NOCASE`, dialect-selected SQLite FTS5 versus
+  Postgres full-text search, source/media count baseline deltas, source
+  reattribution window bounds, relationship replacement, and missing-row
+  `ErrNotFound` paths across SQLite locally and the CI-provisioned
+  Postgres service.
 - Broader dual-DB repository contract tests.
 - Search parity tests.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.

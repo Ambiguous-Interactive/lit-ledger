@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 )
 
@@ -245,6 +244,3 @@ func TestMigration016_IgnoresFailedImports(t *testing.T) {
 		t.Errorf("book source = %q, want %q (failed imports must not trigger reattribution)", src, "manual")
 	}
 }
-
-// Compile-time assertion that *sql.DB is what runMigration expects.
-var _ = func(db *sql.DB) { _ = db }

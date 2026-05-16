@@ -11,25 +11,6 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
-// seedEnrichmentBooks inserts n books and returns their ids. The ids are
-// monotonically increasing in insert order so callers can assume a stable
-// shape for filter / pagination tests.
-func seedEnrichmentBooks(t *testing.T, ctx context.Context, repo *BookRepository, n int) []int64 {
-	t.Helper()
-	ids := make([]int64, 0, n)
-	for i := 0; i < n; i++ {
-		id, err := repo.Create(ctx, &models.Book{
-			Title:  "Book " + string(rune('A'+i)),
-			Source: "manual",
-		})
-		if err != nil {
-			t.Fatalf("seed book %d: %v", i, err)
-		}
-		ids = append(ids, id)
-	}
-	return ids
-}
-
 func TestEnrichmentJobsRepository_CreateJobAtomic(t *testing.T) {
 	t.Parallel()
 
@@ -483,65 +464,3 @@ func TestEnrichmentJobsRepository_RepairOrphansMarksChildrenSkipped(t *testing.T
 		}
 	}
 }
-
-func TestBookRepository_ListBookIDsForEnrichmentFilter(t *testing.T) {
-	t.Parallel()
-
-	database := newTestDBWithMigrations(t)
-	repo := NewBookRepository(database)
-	ctx := context.Background()
-
-	a, err := repo.Create(ctx, &models.Book{Title: "Alpha", Source: "manual", MediaType: models.MediaTypePhysical})
-	if err != nil {
-		t.Fatalf("create alpha: %v", err)
-	}
-	b, err := repo.Create(ctx, &models.Book{Title: "Beta", Description: "desc", Source: "manual", MediaType: models.MediaTypeDigital})
-	if err != nil {
-		t.Fatalf("create beta: %v", err)
-	}
-	_ = b
-
-	// MediaType filter narrows to physical only.
-	ids, err := repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{MediaType: models.MediaTypePhysical})
-	if err != nil {
-		t.Fatalf("filter media: %v", err)
-	}
-	if len(ids) != 1 || ids[0] != a {
-		t.Fatalf("expected [%d], got %v", a, ids)
-	}
-
-	// Missing description matches alpha (no description) but not beta.
-	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{Missing: []string{"description"}})
-	if err != nil {
-		t.Fatalf("filter missing: %v", err)
-	}
-	if len(ids) != 1 || ids[0] != a {
-		t.Fatalf("expected [%d], got %v", a, ids)
-	}
-
-	// Title substring (case-insensitive).
-	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{TitleContains: "BETA"})
-	if err != nil {
-		t.Fatalf("filter title: %v", err)
-	}
-	if len(ids) != 1 || ids[0] != b {
-		t.Fatalf("expected [%d], got %v", b, ids)
-	}
-
-	// Explicit BookIDs override all other fields, are deduplicated, and
-	// include only ids that still exist.
-	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
-		BookIDs:   []int64{b, a, b, 999999},
-		MediaType: models.MediaTypePhysical,
-		Source:    "does-not-matter",
-	})
-	if err != nil {
-		t.Fatalf("filter explicit book ids: %v", err)
-	}
-	if len(ids) != 2 || ids[0] != a || ids[1] != b {
-		t.Fatalf("expected explicit ids [%d %d], got %v", a, b, ids)
-	}
-}
-
-// suppress unused-helper warning when adding more tests later.
-var _ = seedEnrichmentBooks

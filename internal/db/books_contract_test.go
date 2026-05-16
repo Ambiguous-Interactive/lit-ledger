@@ -1,0 +1,659 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+const (
+	bookContractSlug         = "book"
+	bookContractTitlePrefix  = "Contract Book "
+	bookContractTitlePattern = bookContractTitlePrefix + "%"
+	bookContractDecoyTitle   = "Seed Decoy Book Repository Book"
+)
+
+func TestBookRepositoryContract(t *testing.T) {
+	runRepositoryContract(t, bookContractSlug, func(t *testing.T, database *DB) {
+		cleanBookContractTables(t, database)
+		t.Cleanup(func() {
+			cleanBookContractTables(t, database)
+		})
+		runBookRepositoryContract(t, database)
+	})
+}
+
+func cleanBookContractTables(t *testing.T, database *DB) {
+	t.Helper()
+
+	assertRepositoryContractPostgresIsolation(t, database, bookContractSlug, "")
+
+	ctx := context.Background()
+	for _, cleanup := range []struct {
+		query string
+		args  []any
+	}{
+		{
+			query: `DELETE FROM reading_status
+				WHERE book_id IN (SELECT id FROM books WHERE title LIKE ? OR title = ?)`,
+			args: []any{bookContractTitlePattern, bookContractDecoyTitle},
+		},
+		{
+			query: `DELETE FROM book_authors
+				WHERE book_id IN (SELECT id FROM books WHERE title LIKE ? OR title = ?)`,
+			args: []any{bookContractTitlePattern, bookContractDecoyTitle},
+		},
+		{
+			query: `DELETE FROM book_categories
+				WHERE book_id IN (SELECT id FROM books WHERE title LIKE ? OR title = ?)`,
+			args: []any{bookContractTitlePattern, bookContractDecoyTitle},
+		},
+		{
+			query: `DELETE FROM book_tags
+				WHERE book_id IN (SELECT id FROM books WHERE title LIKE ? OR title = ?)`,
+			args: []any{bookContractTitlePattern, bookContractDecoyTitle},
+		},
+		{
+			query: "DELETE FROM books WHERE title LIKE ? OR title = ?",
+			args:  []any{bookContractTitlePattern, bookContractDecoyTitle},
+		},
+		{
+			query: "DELETE FROM publishers WHERE name LIKE ?",
+			args:  []any{bookContractTitlePattern},
+		},
+		{
+			query: "DELETE FROM series WHERE name LIKE ?",
+			args:  []any{bookContractTitlePattern},
+		},
+		{
+			query: "DELETE FROM authors WHERE name LIKE ?",
+			args:  []any{bookContractTitlePattern},
+		},
+		{
+			query: "DELETE FROM tags WHERE name LIKE ?",
+			args:  []any{bookContractTitlePattern},
+		},
+		{
+			query: "DELETE FROM categories WHERE slug LIKE ?",
+			args:  []any{"contract-book-%"},
+		},
+	} {
+		query := database.Dialect().RewritePlaceholders(cleanup.query)
+		//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; values are still bound as parameters
+		if _, err := database.Writer().ExecContext(ctx, query, cleanup.args...); err != nil {
+			t.Fatalf("cleaning book contract table with %q: %v", query, err)
+		}
+	}
+}
+
+func runBookRepositoryContract(t *testing.T, database *DB) {
+	t.Helper()
+
+	ctx := context.Background()
+	books := NewBookRepository(database)
+	authors := NewAuthorRepository(database)
+	categories := NewCategoryRepository(database)
+	tags := NewTagRepository(database)
+	readingStatus := NewReadingStatusRepository(database)
+
+	assertBookNotFound(t, books, -1)
+	if got, err := books.FindByWorkKey(ctx, ""); !errors.Is(err, ErrNotFound) || got != nil {
+		t.Fatalf("FindByWorkKey(empty) = (%+v, %v), want nil ErrNotFound", got, err)
+	}
+
+	if _, err := books.Create(ctx, &models.Book{
+		Title:     bookContractDecoyTitle,
+		Source:    "json",
+		MediaType: models.MediaTypeDigital,
+	}); err != nil {
+		t.Fatalf("Create(decoy) returned error: %v", err)
+	}
+
+	baselineTotal, err := books.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("CountTotal(baseline) returned error: %v", err)
+	}
+	sourceBaseline, err := books.CountBySource(ctx)
+	if err != nil {
+		t.Fatalf("CountBySource(baseline) returned error: %v", err)
+	}
+	mediaBaseline, err := books.CountByMediaType(ctx)
+	if err != nil {
+		t.Fatalf("CountByMediaType(baseline) returned error: %v", err)
+	}
+
+	categoryID, err := categories.Create(ctx, &models.Category{Name: bookContractTitlePrefix + "Category", Slug: "contract-book-category"})
+	if err != nil {
+		t.Fatalf("Create(category) returned error: %v", err)
+	}
+	tagAID, err := tags.Create(ctx, &models.Tag{Name: bookContractTitlePrefix + "Tag A", Color: "#336699"})
+	if err != nil {
+		t.Fatalf("Create(tag A) returned error: %v", err)
+	}
+	tagBID, err := tags.Create(ctx, &models.Tag{Name: bookContractTitlePrefix + "Tag B"})
+	if err != nil {
+		t.Fatalf("Create(tag B) returned error: %v", err)
+	}
+	authorAID, err := authors.Create(ctx, &models.Author{Name: bookContractTitlePrefix + "Author A"})
+	if err != nil {
+		t.Fatalf("Create(author A) returned error: %v", err)
+	}
+	authorBID, err := authors.Create(ctx, &models.Author{Name: bookContractTitlePrefix + "Author B"})
+	if err != nil {
+		t.Fatalf("Create(author B) returned error: %v", err)
+	}
+
+	publisherID, seriesID := assertBookContractPublisherAndSeries(t, database)
+	txBookID := assertBookContractTxBranch(t, database)
+
+	position := 1.5
+	rating := 4.25
+	alpha := &models.Book{
+		Title:           bookContractTitlePrefix + "alpha",
+		Subtitle:        "Portable create subtitle",
+		Description:     "zephyrterm unique alpha search body",
+		PageCount:       321,
+		Language:        "EN",
+		PublicationDate: "2026-01-02",
+		CoverImagePath:  "/covers/contract-alpha.jpg",
+		Summary:         "Portable summary",
+		Rating:          &rating,
+		CoverImageURL:   "https://example.test/contract-alpha.jpg",
+		PublisherID:     &publisherID,
+		SeriesID:        &seriesID,
+		SeriesPosition:  &position,
+		Source:          "manual",
+		MediaType:       models.MediaTypePhysical,
+		CreatedAt:       models.FromUnixMilli(110_000),
+	}
+	alphaID, err := books.Create(ctx, alpha)
+	if err != nil {
+		t.Fatalf("Create(alpha) returned error: %v", err)
+	}
+	if alpha.ID != alphaID || alphaID <= 0 {
+		t.Fatalf("Create(alpha) assigned ID %d / returned %d, want matching positive IDs", alpha.ID, alphaID)
+	}
+
+	betaID, err := books.Create(ctx, &models.Book{
+		Title:       bookContractTitlePrefix + "Bravo",
+		Description: "portable beta branch",
+		Language:    "en",
+		Source:      "librarything",
+		MediaType:   models.MediaTypeDigital,
+		CreatedAt:   models.FromUnixMilli(130_000),
+	})
+	if err != nil {
+		t.Fatalf("Create(beta) returned error: %v", err)
+	}
+	gammaID, err := books.Create(ctx, &models.Book{
+		Title:       bookContractTitlePrefix + "charlie",
+		Description: "zephyrterm unique gamma search body",
+		Language:    "fr",
+		CreatedAt:   models.FromUnixMilli(210_000),
+	})
+	if err != nil {
+		t.Fatalf("Create(gamma) returned error: %v", err)
+	}
+
+	gotAlpha, err := books.GetByID(ctx, alphaID)
+	if err != nil {
+		t.Fatalf("GetByID(alpha) returned error: %v", err)
+	}
+	assertBookContractFields(t, gotAlpha, alpha)
+
+	if err := books.SetBookRelationships(ctx, alphaID, []int64{authorBID, authorAID}, []int64{categoryID}, []int64{tagBID, tagAID}); err != nil {
+		t.Fatalf("SetBookRelationships(alpha) returned error: %v", err)
+	}
+	assertBookAuthorIDs(t, books, alphaID, []int64{authorAID, authorBID})
+	assertBookCategoryIDs(t, books, alphaID, []int64{categoryID})
+	assertBookTagIDs(t, books, alphaID, []int64{tagAID, tagBID})
+
+	if err := books.SetBookAuthors(ctx, betaID, []int64{authorAID}); err != nil {
+		t.Fatalf("SetBookAuthors(beta) returned error: %v", err)
+	}
+	if err := books.SetBookCategories(ctx, betaID, []int64{categoryID}); err != nil {
+		t.Fatalf("SetBookCategories(beta) returned error: %v", err)
+	}
+	if err := books.SetBookTags(ctx, betaID, []int64{tagAID}); err != nil {
+		t.Fatalf("SetBookTags(beta) returned error: %v", err)
+	}
+	if err := books.SetBookCategories(ctx, gammaID, []int64{categoryID}); err != nil {
+		t.Fatalf("SetBookCategories(gamma) returned error: %v", err)
+	}
+	if err := readingStatus.Upsert(ctx, &models.ReadingStatus{BookID: betaID, Status: "reading"}); err != nil {
+		t.Fatalf("ReadingStatus.Upsert(beta) returned error: %v", err)
+	}
+
+	assertBookContractList(t, books, categoryID, tagAID, tagBID, alphaID, betaID, gammaID)
+
+	alpha.Title = bookContractTitlePrefix + "Alpha Updated"
+	alpha.Subtitle = "Updated subtitle"
+	alpha.PageCount = 654
+	alpha.Language = "de"
+	alpha.CoverGeneration = gotAlpha.CoverGeneration
+	if err := books.Update(ctx, alpha); err != nil {
+		t.Fatalf("Update(alpha) returned error: %v", err)
+	}
+	updatedAlpha, err := books.GetByID(ctx, alphaID)
+	if err != nil {
+		t.Fatalf("GetByID(updated alpha) returned error: %v", err)
+	}
+	assertBookContractFields(t, updatedAlpha, alpha)
+
+	missing := *alpha
+	missing.ID = -1
+	if err := books.Update(ctx, &missing); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Update(missing) error = %v, want ErrNotFound", err)
+	}
+
+	if err := books.BumpCoverGeneration(ctx, nil, alphaID); err != nil {
+		t.Fatalf("BumpCoverGeneration(alpha) returned error: %v", err)
+	}
+	bumped, err := books.GetByID(ctx, alphaID)
+	if err != nil {
+		t.Fatalf("GetByID(bumped alpha) returned error: %v", err)
+	}
+	if bumped.CoverGeneration != updatedAlpha.CoverGeneration+1 {
+		t.Fatalf("CoverGeneration after bump = %d, want %d", bumped.CoverGeneration, updatedAlpha.CoverGeneration+1)
+	}
+
+	if err := books.SetWorkKey(ctx, alphaID, "contract-book-work-key-alpha"); err != nil {
+		t.Fatalf("SetWorkKey(alpha) returned error: %v", err)
+	}
+	byWorkKey, err := books.FindByWorkKey(ctx, "contract-book-work-key-alpha")
+	if err != nil {
+		t.Fatalf("FindByWorkKey(alpha) returned error: %v", err)
+	}
+	if byWorkKey.ID != alphaID {
+		t.Fatalf("FindByWorkKey(alpha) id = %d, want %d", byWorkKey.ID, alphaID)
+	}
+	if _, err := books.FindByWorkKey(ctx, "contract-book-work-key-missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindByWorkKey(missing) error = %v, want ErrNotFound", err)
+	}
+	insertBookContractIdentifier(t, database, betaID, "isbn13", "9780306406157")
+	byISBN, err := books.FindByISBN(ctx, "978-0-306-40615-7")
+	if err != nil {
+		t.Fatalf("FindByISBN(beta) returned error: %v", err)
+	}
+	if byISBN.ID != betaID {
+		t.Fatalf("FindByISBN(beta) id = %d, want %d", byISBN.ID, betaID)
+	}
+	if _, err := books.FindByISBN(ctx, "not an isbn"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindByISBN(invalid) error = %v, want ErrNotFound", err)
+	}
+	byTitleAuthor, err := books.FindByTitleAndAuthor(ctx, "contract book alpha updated", bookContractTitlePrefix+"Author A")
+	if err != nil {
+		t.Fatalf("FindByTitleAndAuthor(alpha/author A) returned error: %v", err)
+	}
+	if byTitleAuthor.ID != alphaID {
+		t.Fatalf("FindByTitleAndAuthor(alpha/author A) id = %d, want %d", byTitleAuthor.ID, alphaID)
+	}
+	if _, err := books.FindByTitleAndAuthor(ctx, "contract book alpha updated", "missing author"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindByTitleAndAuthor(missing author) error = %v, want ErrNotFound", err)
+	}
+
+	searchResults, err := books.Search(ctx, "zephyrterm", 10, 0)
+	if err != nil {
+		t.Fatalf("Search(zephyrterm) returned error: %v", err)
+	}
+	assertBookSearchIDs(t, searchResults, []int64{alphaID, gammaID})
+	emptySearch, err := books.Search(ctx, "   ", 10, 0)
+	if err != nil {
+		t.Fatalf("Search(empty) returned error: %v", err)
+	}
+	if len(emptySearch) != 0 {
+		t.Fatalf("Search(empty) len = %d, want 0", len(emptySearch))
+	}
+
+	assertBookContractCounts(t, books, baselineTotal, sourceBaseline, mediaBaseline)
+
+	if err := books.UpdateMediaType(ctx, gammaID, models.MediaTypeBoth); err != nil {
+		t.Fatalf("UpdateMediaType(gamma) returned error: %v", err)
+	}
+	gotGamma, err := books.GetByID(ctx, gammaID)
+	if err != nil {
+		t.Fatalf("GetByID(gamma after media update) returned error: %v", err)
+	}
+	if gotGamma.MediaType != models.MediaTypeBoth {
+		t.Fatalf("gamma MediaType = %q, want %q", gotGamma.MediaType, models.MediaTypeBoth)
+	}
+
+	affected, err := books.ReattributeManualSource(ctx, "csv", 100_000, 120_000)
+	if err != nil {
+		t.Fatalf("ReattributeManualSource returned error: %v", err)
+	}
+	if affected != 1 {
+		t.Fatalf("ReattributeManualSource affected = %d, want 1", affected)
+	}
+	reattributed, err := books.GetByID(ctx, alphaID)
+	if err != nil {
+		t.Fatalf("GetByID(reattributed alpha) returned error: %v", err)
+	}
+	if reattributed.Source != "csv" {
+		t.Fatalf("alpha Source = %q after reattribute, want csv", reattributed.Source)
+	}
+
+	if err := books.Delete(ctx, alphaID); err != nil {
+		t.Fatalf("Delete(alpha) returned error: %v", err)
+	}
+	assertBookNotFound(t, books, alphaID)
+	if err := books.Delete(ctx, alphaID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete(alpha again) error = %v, want ErrNotFound", err)
+	}
+	if _, err := books.GetByID(ctx, txBookID); err != nil {
+		t.Fatalf("GetByID(tx book after alpha delete) returned error: %v", err)
+	}
+}
+
+func assertBookContractPublisherAndSeries(t *testing.T, database *DB) (int64, int64) {
+	t.Helper()
+
+	ctx := context.Background()
+	books := NewBookRepository(database)
+
+	publisherID, err := books.UpsertPublisher(ctx, nil, bookContractTitlePrefix+"Publisher")
+	if err != nil {
+		t.Fatalf("UpsertPublisher returned error: %v", err)
+	}
+	publisherIDAgain, err := books.UpsertPublisher(ctx, nil, bookContractTitlePrefix+"Publisher")
+	if err != nil {
+		t.Fatalf("UpsertPublisher second call returned error: %v", err)
+	}
+	if publisherIDAgain != publisherID {
+		t.Fatalf("UpsertPublisher second id = %d, want %d", publisherIDAgain, publisherID)
+	}
+	publisher, err := books.GetPublisherByID(ctx, publisherID)
+	if err != nil {
+		t.Fatalf("GetPublisherByID returned error: %v", err)
+	}
+	if publisher.Name != bookContractTitlePrefix+"Publisher" {
+		t.Fatalf("publisher name = %q", publisher.Name)
+	}
+
+	seriesID, err := books.UpsertSeries(ctx, nil, bookContractTitlePrefix+"Series", "Series, Contract Book")
+	if err != nil {
+		t.Fatalf("UpsertSeries returned error: %v", err)
+	}
+	seriesIDAgain, err := books.UpsertSeries(ctx, nil, bookContractTitlePrefix+"Series", "Ignored Sort")
+	if err != nil {
+		t.Fatalf("UpsertSeries second call returned error: %v", err)
+	}
+	if seriesIDAgain != seriesID {
+		t.Fatalf("UpsertSeries second id = %d, want %d", seriesIDAgain, seriesID)
+	}
+	series, err := books.GetSeriesByID(ctx, seriesID)
+	if err != nil {
+		t.Fatalf("GetSeriesByID returned error: %v", err)
+	}
+	if series.Name != bookContractTitlePrefix+"Series" || series.SortName != "Series, Contract Book" {
+		t.Fatalf("series = %+v, want name/sort_name from first write", series)
+	}
+
+	return publisherID, seriesID
+}
+
+func assertBookContractTxBranch(t *testing.T, database *DB) int64 {
+	t.Helper()
+
+	ctx := context.Background()
+	books := NewBookRepository(database)
+	tx, err := database.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx returned error: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	publisherID, err := books.UpsertPublisher(ctx, tx, bookContractTitlePrefix+"Tx Publisher")
+	if err != nil {
+		t.Fatalf("UpsertPublisher(tx) returned error: %v", err)
+	}
+	seriesID, err := books.UpsertSeries(ctx, tx, bookContractTitlePrefix+"Tx Series", "Tx Series")
+	if err != nil {
+		t.Fatalf("UpsertSeries(tx) returned error: %v", err)
+	}
+	bookID, err := books.CreateInTx(ctx, tx, &models.Book{
+		Title:       bookContractTitlePrefix + "Tx Created",
+		PublisherID: &publisherID,
+		SeriesID:    &seriesID,
+	})
+	if err != nil {
+		t.Fatalf("CreateInTx returned error: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit(tx branch) returned error: %v", err)
+	}
+	return bookID
+}
+
+func insertBookContractIdentifier(t *testing.T, database *DB, bookID int64, typ, value string) {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(
+		`INSERT INTO identifiers (book_id, type, value) VALUES (?, ?, ?)`,
+	)
+	//#nosec G701 -- test-owned SQL is passed through the fixed dialect placeholder rewriter; identifier values are still bound as parameters
+	if _, err := database.Writer().ExecContext(context.Background(), query, bookID, typ, value); err != nil {
+		t.Fatalf("inserting identifier %s/%s for book %d: %v", typ, value, bookID, err)
+	}
+}
+
+func assertBookContractList(t *testing.T, repo *BookRepository, categoryID, tagAID, tagBID, alphaID, betaID, gammaID int64) {
+	t.Helper()
+
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		filter BookFilter
+		want   []int64
+	}{
+		{
+			name:   "title ascending is case insensitive",
+			filter: BookFilter{CategoryID: &categoryID, Sort: "title"},
+			want:   []int64{alphaID, betaID, gammaID},
+		},
+		{
+			name:   "title descending is case insensitive",
+			filter: BookFilter{CategoryID: &categoryID, Sort: "-title"},
+			want:   []int64{gammaID, betaID, alphaID},
+		},
+		{
+			name:   "language filter is case insensitive",
+			filter: BookFilter{CategoryID: &categoryID, Language: "en", Sort: "title"},
+			want:   []int64{alphaID, betaID},
+		},
+		{
+			name:   "tag filter",
+			filter: BookFilter{TagID: &tagAID, Sort: "title"},
+			want:   []int64{alphaID, betaID},
+		},
+		{
+			name:   "tag filter isolates second tag",
+			filter: BookFilter{TagID: &tagBID},
+			want:   []int64{alphaID},
+		},
+		{
+			name:   "reading status filter",
+			filter: BookFilter{CategoryID: &categoryID, ReadingStatus: "reading"},
+			want:   []int64{betaID},
+		},
+		{
+			name:   "source filter",
+			filter: BookFilter{CategoryID: &categoryID, Sources: []string{"librarything"}},
+			want:   []int64{betaID},
+		},
+		{
+			name:   "media type filter",
+			filter: BookFilter{CategoryID: &categoryID, MediaTypes: []string{models.MediaTypeDigital}},
+			want:   []int64{betaID},
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			page, total, err := repo.List(ctx, 10, 0, tc.filter)
+			if err != nil {
+				t.Fatalf("List returned error: %v", err)
+			}
+			if total != len(tc.want) {
+				t.Fatalf("List total = %d, want %d", total, len(tc.want))
+			}
+			if len(page) != len(tc.want) {
+				t.Fatalf("List len = %d, want %d", len(page), len(tc.want))
+			}
+			for i, wantID := range tc.want {
+				if page[i].ID != wantID {
+					t.Fatalf("List[%d].ID = %d, want %d; page=%+v", i, page[i].ID, wantID, page)
+				}
+			}
+		})
+	}
+}
+
+func assertBookContractCounts(t *testing.T, repo *BookRepository, baselineTotal int, sourceBaseline, mediaBaseline map[string]int) {
+	t.Helper()
+
+	ctx := context.Background()
+	total, err := repo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("CountTotal returned error: %v", err)
+	}
+	if total != baselineTotal+4 {
+		t.Fatalf("CountTotal = %d, want %d", total, baselineTotal+4)
+	}
+
+	sourceCounts, err := repo.CountBySource(ctx)
+	if err != nil {
+		t.Fatalf("CountBySource returned error: %v", err)
+	}
+	assertCountDelta(t, sourceCounts, sourceBaseline, "manual", 3)
+	assertCountDelta(t, sourceCounts, sourceBaseline, "librarything", 1)
+
+	mediaCounts, err := repo.CountByMediaType(ctx)
+	if err != nil {
+		t.Fatalf("CountByMediaType returned error: %v", err)
+	}
+	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeUnknown, 2)
+	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeDigital, 1)
+	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypePhysical, 1)
+}
+
+func assertCountDelta(t *testing.T, got, baseline map[string]int, key string, wantDelta int) {
+	t.Helper()
+
+	if got[key]-baseline[key] != wantDelta {
+		t.Fatalf("%s count delta = %d, want %d (got=%v baseline=%v)", key, got[key]-baseline[key], wantDelta, got, baseline)
+	}
+}
+
+func assertBookContractFields(t *testing.T, got, want *models.Book) {
+	t.Helper()
+
+	if got == nil {
+		t.Fatal("book = nil, want non-nil")
+	}
+	if got.ID != want.ID || got.Title != want.Title || got.Subtitle != want.Subtitle ||
+		got.Description != want.Description || got.PageCount != want.PageCount ||
+		got.Language != want.Language || got.PublicationDate != want.PublicationDate ||
+		got.CoverImagePath != want.CoverImagePath || got.Summary != want.Summary ||
+		got.CoverImageURL != want.CoverImageURL || got.Source != want.Source ||
+		got.MediaType != want.MediaType {
+		t.Fatalf("book fields mismatch\ngot:  %+v\nwant: %+v", got, want)
+	}
+	if !optionalFloat64Equal(got.Rating, want.Rating) ||
+		!optionalInt64Equal(got.PublisherID, want.PublisherID) ||
+		!optionalInt64Equal(got.SeriesID, want.SeriesID) ||
+		!optionalFloat64Equal(got.SeriesPosition, want.SeriesPosition) {
+		t.Fatalf("book optional fields mismatch\ngot:  %+v\nwant: %+v", got, want)
+	}
+	if got.CreatedAt.Time.IsZero() || got.UpdatedAt.Time.IsZero() {
+		t.Fatalf("book timestamps must be populated: %+v", got)
+	}
+}
+
+func optionalInt64Equal(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func optionalFloat64Equal(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func assertBookAuthorIDs(t *testing.T, repo *BookRepository, bookID int64, want []int64) {
+	t.Helper()
+
+	authors, err := repo.GetBookAuthors(context.Background(), bookID)
+	if err != nil {
+		t.Fatalf("GetBookAuthors(%d) returned error: %v", bookID, err)
+	}
+	got := make([]int64, 0, len(authors))
+	for _, author := range authors {
+		got = append(got, author.AuthorID)
+	}
+	assertInt64Set(t, got, want)
+}
+
+func assertBookCategoryIDs(t *testing.T, repo *BookRepository, bookID int64, want []int64) {
+	t.Helper()
+
+	got, err := repo.GetBookCategories(context.Background(), bookID)
+	if err != nil {
+		t.Fatalf("GetBookCategories(%d) returned error: %v", bookID, err)
+	}
+	assertInt64Set(t, got, want)
+}
+
+func assertBookTagIDs(t *testing.T, repo *BookRepository, bookID int64, want []int64) {
+	t.Helper()
+
+	got, err := repo.GetBookTags(context.Background(), bookID)
+	if err != nil {
+		t.Fatalf("GetBookTags(%d) returned error: %v", bookID, err)
+	}
+	assertInt64Set(t, got, want)
+}
+
+func assertInt64Set(t *testing.T, got, want []int64) {
+	t.Helper()
+
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	sort.Slice(want, func(i, j int) bool { return want[i] < want[j] })
+	if len(got) != len(want) {
+		t.Fatalf("ids = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ids = %v, want %v", got, want)
+		}
+	}
+}
+
+func assertBookSearchIDs(t *testing.T, got []models.Book, wantIDs []int64) {
+	t.Helper()
+
+	gotIDs := make([]int64, 0, len(got))
+	for _, book := range got {
+		gotIDs = append(gotIDs, book.ID)
+	}
+	assertInt64Set(t, gotIDs, wantIDs)
+}
+
+func assertBookNotFound(t *testing.T, repo *BookRepository, id int64) {
+	t.Helper()
+
+	got, err := repo.GetByID(context.Background(), id)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByID(%d) error = %v, want ErrNotFound", id, err)
+	}
+	if got != nil {
+		t.Fatalf("GetByID(%d) book = %+v, want nil", id, got)
+	}
+}

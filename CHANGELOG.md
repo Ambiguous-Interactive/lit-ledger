@@ -146,6 +146,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   SQLite stream; author CRUD is now covered by the first dual-DB repository
   contract while broader repository SQL remains SQLite-shaped pending the full
   planned harness.
+- Postgres book search now stores the catalog document in a generated
+  `books.search_vector` column with a GIN index, and the repository search SQL
+  computes `plainto_tsquery` once before reusing it for both filtering and
+  ranking. Fresh Postgres schemas include the column in the Phase 3 baseline,
+  while migration `028_books_search_vector.sql` upgrades schemas that already
+  applied migration 027.
 - Dialect-aware database migration runner scaffold for Phase 3 portability:
   `RunMigrations` remains the SQLite wrapper, while
   `RunMigrationsWithDialect` selects a per-dialect migration stream, emits

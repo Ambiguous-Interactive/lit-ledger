@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/sources"
 )
@@ -91,6 +92,10 @@ func NewBookRepository(db *DB) *BookRepository {
 	return &BookRepository{db: db}
 }
 
+func (r *BookRepository) rewrite(query string) string {
+	return r.db.Dialect().RewritePlaceholders(query)
+}
+
 // Create inserts a new book and returns its ID.
 func (r *BookRepository) Create(ctx context.Context, book *models.Book) (int64, error) {
 	return r.createWith(ctx, nil, book)
@@ -135,13 +140,18 @@ func (r *BookRepository) createWith(ctx context.Context, tx *sql.Tx, book *model
 	}
 
 	ex := r.pickExecer(tx)
-	result, err := ex.ExecContext(ctx,
-		`INSERT INTO books (
+	query := r.rewrite(`
+		INSERT INTO books (
 			title, subtitle, description, page_count, language, publication_date,
 			cover_image_path, summary, rating, cover_image_url,
 			publisher_id, series_id, series_position,
 			source, media_type, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book fields are still bound as parameters
+	err := ex.QueryRowContext(ctx,
+		query,
 		book.Title,
 		nullString(book.Subtitle),
 		nullString(book.Description),
@@ -159,23 +169,20 @@ func (r *BookRepository) createWith(ctx context.Context, tx *sql.Tx, book *model
 		book.MediaType,
 		book.CreatedAt,
 		book.UpdatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting book: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	book.ID = id
 	return id, nil
 }
 
 // GetByID retrieves a single book by ID.
 func (r *BookRepository) GetByID(ctx context.Context, id int64) (*models.Book, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT `+bookSelectColumns+` FROM books WHERE id = ?`, id)
+	query := r.rewrite(`SELECT ` + bookSelectColumns + ` FROM books WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, id)
 
 	b, err := scanBook(row)
 	if err != nil {
@@ -221,7 +228,7 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 		args = append(args, *filter.TagID)
 	}
 	if filter.Language != "" {
-		conditions = append(conditions, "b.language COLLATE NOCASE = ?")
+		conditions = append(conditions, "LOWER(b.language) = LOWER(?)")
 		args = append(args, filter.Language)
 	}
 	if filter.ReadingStatus != "" {
@@ -250,8 +257,9 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 		whereClause = " WHERE " + strings.Join(conditions, " AND ")
 	}
 
-	countQuery := "SELECT COUNT(*)" + fromClause.String() + whereClause
+	countQuery := r.rewrite("SELECT COUNT(*)" + fromClause.String() + whereClause)
 	var total int
+	//#nosec G701 -- countQuery is built from repository-owned fragments and passed through the fixed dialect placeholder rewriter; filter values are still bound as parameters
 	if err := r.db.Reader().QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting books for list (limit=%d offset=%d sort=%q): %w", limit, offset, filter.Sort, err)
 	}
@@ -264,9 +272,9 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 
 	switch filter.Sort {
 	case "title":
-		query.WriteString(" ORDER BY b.title COLLATE NOCASE ASC")
+		query.WriteString(" ORDER BY LOWER(b.title) ASC, b.title ASC, b.id ASC")
 	case "-title":
-		query.WriteString(" ORDER BY b.title COLLATE NOCASE DESC")
+		query.WriteString(" ORDER BY LOWER(b.title) DESC, b.title DESC, b.id DESC")
 	case "created":
 		query.WriteString(" ORDER BY b.created_at ASC")
 	case "-created":
@@ -281,8 +289,10 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 
 	query.WriteString(" LIMIT ? OFFSET ?")
 	pagedArgs := append(append([]any{}, args...), limit, offset)
+	listQuery := r.rewrite(query.String())
 
-	rows, err := r.db.Reader().QueryContext(ctx, query.String(), pagedArgs...)
+	//#nosec G701 -- listQuery is built from repository-owned fragments and passed through the fixed dialect placeholder rewriter; filter/pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, pagedArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing books (limit=%d offset=%d sort=%q): %w", limit, offset, filter.Sort, err)
 	}
@@ -386,12 +396,15 @@ func (r *BookRepository) ReattributeManualSource(ctx context.Context, target str
 		return 0, fmt.Errorf("fromMs=%d must be <= toMs=%d", fromMs, toMs)
 	}
 
+	query := r.rewrite(`
+		UPDATE books
+		SET    source = ?, updated_at = ?
+		WHERE  source = 'manual'
+		  AND  created_at >= ?
+		  AND  created_at <= ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; target/window values are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE books
-		 SET    source = ?, updated_at = ?
-		 WHERE  source = 'manual'
-		   AND  created_at >= ?
-		   AND  created_at <= ?`,
+		query,
 		target, models.Now(), fromMs, toMs)
 	if err != nil {
 		return 0, fmt.Errorf("reattributing manual books to %q: %w", target, err)
@@ -430,13 +443,16 @@ func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *model
 	}
 
 	ex := r.pickExecer(tx)
-	result, err := ex.ExecContext(ctx,
-		`UPDATE books SET
+	query := r.rewrite(`
+		UPDATE books SET
 			title = ?, subtitle = ?, description = ?, page_count = ?, language = ?,
 			publication_date = ?, cover_image_path = ?, summary = ?, rating = ?,
 			cover_image_url = ?, publisher_id = ?, series_id = ?, series_position = ?,
 			source = ?, media_type = ?, updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book fields are still bound as parameters
+	result, err := ex.ExecContext(ctx,
+		query,
 		book.Title,
 		nullString(book.Subtitle),
 		nullString(book.Description),
@@ -532,11 +548,13 @@ func (r *BookRepository) UpsertPublisher(ctx context.Context, tx *sql.Tx, name s
 	// is the canonical SQLite upsert-with-id pattern: the DO UPDATE is a no-op
 	// on the row's content but makes RETURNING fire for both insert and
 	// conflict paths, giving us the id in one round-trip either way.
+	query := r.rewrite(`
+		INSERT INTO publishers (name) VALUES (?)
+		ON CONFLICT(name) DO UPDATE SET name = excluded.name
+		RETURNING id`)
 	var id int64
-	err := ex.QueryRowContext(ctx,
-		`INSERT INTO publishers (name) VALUES (?)
-		 ON CONFLICT(name) DO UPDATE SET name = excluded.name
-		 RETURNING id`, name).Scan(&id)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; name is still bound as a parameter
+	err := ex.QueryRowContext(ctx, query, name).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("upsert publisher %q: %w", name, err)
 	}
@@ -559,11 +577,13 @@ func (r *BookRepository) UpsertSeries(ctx context.Context, tx *sql.Tx, name stri
 	}
 
 	ex := r.pickExecer(tx)
+	query := r.rewrite(`
+		INSERT INTO series (name, sort_name) VALUES (?, ?)
+		ON CONFLICT(name) DO UPDATE SET name = excluded.name
+		RETURNING id`)
 	var id int64
-	err := ex.QueryRowContext(ctx,
-		`INSERT INTO series (name, sort_name) VALUES (?, ?)
-		 ON CONFLICT(name) DO UPDATE SET name = excluded.name
-		 RETURNING id`, name, nullString(strings.TrimSpace(sortName))).Scan(&id)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; series values are still bound as parameters
+	err := ex.QueryRowContext(ctx, query, name, nullString(strings.TrimSpace(sortName))).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("upsert series %q: %w", name, err)
 	}
@@ -577,8 +597,9 @@ func (r *BookRepository) UpsertSeries(ctx context.Context, tx *sql.Tx, name stri
 // publisher-CRUD API materializes.
 func (r *BookRepository) GetPublisherByID(ctx context.Context, id int64) (*models.Publisher, error) {
 	var p models.Publisher
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name FROM publishers WHERE id = ?`, id).Scan(&p.ID, &p.Name)
+	query := r.rewrite(`SELECT id, name FROM publishers WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(&p.ID, &p.Name)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -598,8 +619,9 @@ type Series = models.Series
 func (r *BookRepository) GetSeriesByID(ctx context.Context, id int64) (*models.Series, error) {
 	var s models.Series
 	var sortName sql.NullString
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name, sort_name FROM series WHERE id = ?`, id).Scan(&s.ID, &s.Name, &sortName)
+	query := r.rewrite(`SELECT id, name, sort_name FROM series WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(&s.ID, &s.Name, &sortName)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -612,7 +634,9 @@ func (r *BookRepository) GetSeriesByID(ctx context.Context, id int64) (*models.S
 
 // Delete removes a book by ID.
 func (r *BookRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM books WHERE id = ?", id)
+	query := r.rewrite("DELETE FROM books WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting book: %w", err)
 	}
@@ -637,15 +661,18 @@ func sanitizeFTSQuery(query string) string {
 	return strings.Join(tokens, " ")
 }
 
-// Search performs full-text search using FTS5. Returns matching books.
+// Search performs full-text search using the database's native search path.
+// SQLite uses the existing FTS5 table; Postgres uses the generated tsvector
+// column indexed by the Postgres migration baseline.
 func (r *BookRepository) Search(ctx context.Context, query string, limit, offset int) ([]models.Book, error) {
-	sanitized := sanitizeFTSQuery(query)
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT `+bookSelectColumnsAliased+`
-		FROM books_fts fts JOIN books b ON b.id = fts.rowid
-		WHERE books_fts MATCH ?
-		ORDER BY rank LIMIT ? OFFSET ?`,
-		sanitized, limit, offset)
+	if strings.TrimSpace(query) == "" {
+		return []models.Book{}, nil
+	}
+
+	searchQuery, args := r.searchQueryAndArgs(query, limit, offset)
+	searchQuery = r.rewrite(searchQuery)
+	//#nosec G701 -- searchQuery is selected from repository-owned dialect branches and passed through the fixed dialect placeholder rewriter; search/pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, searchQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("searching books: %w", err)
 	}
@@ -665,6 +692,26 @@ func (r *BookRepository) Search(ctx context.Context, query string, limit, offset
 	return books, nil
 }
 
+func (r *BookRepository) searchQueryAndArgs(query string, limit, offset int) (string, []any) {
+	switch r.db.Dialect().Name() {
+	case dialect.NamePostgres:
+		return `WITH q AS (
+					SELECT plainto_tsquery('simple', ?) AS ts_query
+				)
+				SELECT ` + bookSelectColumnsAliased + `
+				FROM books b
+				CROSS JOIN q
+				WHERE b.search_vector @@ q.ts_query
+				ORDER BY ts_rank(b.search_vector, q.ts_query) DESC, b.id ASC
+				LIMIT ? OFFSET ?`, []any{query, limit, offset}
+	default:
+		return `SELECT ` + bookSelectColumnsAliased + `
+				FROM books_fts fts JOIN books b ON b.id = fts.rowid
+			WHERE books_fts MATCH ?
+			ORDER BY rank LIMIT ? OFFSET ?`, []any{sanitizeFTSQuery(query), limit, offset}
+	}
+}
+
 // FindByWorkKey returns the book whose `work_key` column exactly matches the
 // supplied key. Used by the cross-source dedupe path (PR-4 Workstream 4c):
 // the ingest helper computes services.WorkKey for the incoming row, looks
@@ -679,12 +726,13 @@ func (r *BookRepository) FindByWorkKey(ctx context.Context, workKey string) (*mo
 	if workKey == "" {
 		return nil, ErrNotFound
 	}
-	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT `+bookSelectColumns+`
-		   FROM books
-		  WHERE work_key = ?
-		  ORDER BY id ASC
-		  LIMIT 1`, workKey)
+	query := r.rewrite(`SELECT ` + bookSelectColumns + `
+		FROM books
+		WHERE work_key = ?
+		ORDER BY id ASC
+		LIMIT 1`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; workKey is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, workKey)
 	return scanBook(row)
 }
 
@@ -698,8 +746,10 @@ func (r *BookRepository) SetWorkKey(ctx context.Context, bookID int64, workKey s
 	if workKey != "" {
 		val = workKey
 	}
+	query := r.rewrite(`UPDATE books SET work_key = ? WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; workKey/bookID are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE books SET work_key = ? WHERE id = ?`,
+		query,
 		val, bookID,
 	)
 	if err != nil {
@@ -722,8 +772,10 @@ func (r *BookRepository) SetWorkKey(ctx context.Context, bookID int64, workKey s
 // can `errors.Is(...)` the underlying SQL failure if needed.
 func (r *BookRepository) BumpCoverGeneration(ctx context.Context, tx *sql.Tx, bookID int64) error {
 	ex := r.pickExecer(tx)
+	query := r.rewrite(`UPDATE books SET cover_generation = cover_generation + 1 WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
 	result, err := ex.ExecContext(ctx,
-		`UPDATE books SET cover_generation = cover_generation + 1 WHERE id = ?`,
+		query,
 		bookID)
 	if err != nil {
 		return fmt.Errorf("bumping cover_generation on book %d: %w", bookID, err)
@@ -749,8 +801,10 @@ func (r *BookRepository) UpdateMediaType(ctx context.Context, bookID int64, medi
 	if mt == "" {
 		mt = models.MediaTypeUnknown
 	}
+	query := r.rewrite(`UPDATE books SET media_type = ? WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; mediaType/bookID are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE books SET media_type = ? WHERE id = ?`,
+		query,
 		mt, bookID,
 	)
 	if err != nil {
@@ -773,13 +827,14 @@ func (r *BookRepository) FindByISBN(ctx context.Context, isbn string) (*models.B
 	if norm == "" {
 		return nil, ErrNotFound
 	}
-	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT `+bookSelectColumnsAliased+`
-		   FROM books b
-		   JOIN identifiers i ON i.book_id = b.id
-		  WHERE i.type IN ('isbn10','isbn13') AND i.value = ?
-		  ORDER BY b.id ASC
-		  LIMIT 1`, norm)
+	query := r.rewrite(`SELECT ` + bookSelectColumnsAliased + `
+		FROM books b
+		JOIN identifiers i ON i.book_id = b.id
+		WHERE i.type IN ('isbn10','isbn13') AND i.value = ?
+		ORDER BY b.id ASC
+		LIMIT 1`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ISBN is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, norm)
 	return scanBook(row)
 }
 
@@ -794,15 +849,16 @@ func (r *BookRepository) FindByTitleAndAuthor(ctx context.Context, title, author
 	if normTitle == "" || normAuthor == "" {
 		return nil, ErrNotFound
 	}
-	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT `+bookSelectColumnsAliased+`
-		   FROM books b
-		   JOIN book_authors ba ON ba.book_id = b.id
-		   JOIN authors      a  ON a.id = ba.author_id
-		  WHERE LOWER(TRIM(b.title)) = ?
-		    AND LOWER(TRIM(a.name))  = ?
-		  ORDER BY b.id ASC
-		  LIMIT 1`, normTitle, normAuthor)
+	query := r.rewrite(`SELECT ` + bookSelectColumnsAliased + `
+		FROM books b
+		JOIN book_authors ba ON ba.book_id = b.id
+		JOIN authors      a  ON a.id = ba.author_id
+		WHERE LOWER(TRIM(b.title)) = ?
+		  AND LOWER(TRIM(a.name))  = ?
+		ORDER BY b.id ASC
+		LIMIT 1`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; title/author values are still bound as parameters
+	row := r.db.Reader().QueryRowContext(ctx, query, normTitle, normAuthor)
 	return scanBook(row)
 }
 
@@ -919,8 +975,9 @@ func scanBookRows(rows *sql.Rows) (*models.Book, error) {
 
 // GetBookAuthors returns all authors linked to a book.
 func (r *BookRepository) GetBookAuthors(ctx context.Context, bookID int64) ([]models.BookAuthor, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT book_id, author_id, role FROM book_authors WHERE book_id = ? ORDER BY role, author_id`, bookID)
+	query := r.rewrite(`SELECT book_id, author_id, role FROM book_authors WHERE book_id = ? ORDER BY role, author_id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing book authors: %w", err)
 	}
@@ -948,12 +1005,16 @@ func (r *BookRepository) SetBookAuthors(ctx context.Context, bookID int64, autho
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM book_authors WHERE book_id = ?`, bookID); err != nil {
+	deleteQuery := r.rewrite(`DELETE FROM book_authors WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	if _, err := tx.ExecContext(ctx, deleteQuery, bookID); err != nil {
 		return fmt.Errorf("deleting book authors: %w", err)
 	}
 
+	insertQuery := r.rewrite(`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; link values are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')`)
+		insertQuery)
 	if err != nil {
 		return fmt.Errorf("preparing book_authors insert: %w", err)
 	}
@@ -973,8 +1034,9 @@ func (r *BookRepository) SetBookAuthors(ctx context.Context, bookID int64, autho
 
 // GetBookCategories returns all category IDs linked to a book.
 func (r *BookRepository) GetBookCategories(ctx context.Context, bookID int64) ([]int64, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT category_id FROM book_categories WHERE book_id = ?`, bookID)
+	query := r.rewrite(`SELECT category_id FROM book_categories WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing book categories: %w", err)
 	}
@@ -1002,12 +1064,16 @@ func (r *BookRepository) SetBookCategories(ctx context.Context, bookID int64, ca
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM book_categories WHERE book_id = ?`, bookID); err != nil {
+	deleteQuery := r.rewrite(`DELETE FROM book_categories WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	if _, err := tx.ExecContext(ctx, deleteQuery, bookID); err != nil {
 		return fmt.Errorf("deleting book categories: %w", err)
 	}
 
+	insertQuery := r.rewrite(`INSERT INTO book_categories (book_id, category_id) VALUES (?, ?)`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; link values are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO book_categories (book_id, category_id) VALUES (?, ?)`)
+		insertQuery)
 	if err != nil {
 		return fmt.Errorf("preparing book_categories insert: %w", err)
 	}
@@ -1027,8 +1093,9 @@ func (r *BookRepository) SetBookCategories(ctx context.Context, bookID int64, ca
 
 // GetBookTags returns all tag IDs linked to a book.
 func (r *BookRepository) GetBookTags(ctx context.Context, bookID int64) ([]int64, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT tag_id FROM book_tags WHERE book_id = ?`, bookID)
+	query := r.rewrite(`SELECT tag_id FROM book_tags WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing book tags: %w", err)
 	}
@@ -1056,12 +1123,16 @@ func (r *BookRepository) SetBookTags(ctx context.Context, bookID int64, tagIDs [
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM book_tags WHERE book_id = ?`, bookID); err != nil {
+	deleteQuery := r.rewrite(`DELETE FROM book_tags WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	if _, err := tx.ExecContext(ctx, deleteQuery, bookID); err != nil {
 		return fmt.Errorf("deleting book tags: %w", err)
 	}
 
+	insertQuery := r.rewrite(`INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; link values are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)`)
+		insertQuery)
 	if err != nil {
 		return fmt.Errorf("preparing book_tags insert: %w", err)
 	}
@@ -1088,23 +1159,29 @@ func (r *BookRepository) SetBookRelationships(ctx context.Context, bookID int64,
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, "DELETE FROM book_authors WHERE book_id = ? AND role = 'author'", bookID); err != nil {
+	deleteAuthors := r.rewrite("DELETE FROM book_authors WHERE book_id = ? AND role = 'author'")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	if _, err := tx.ExecContext(ctx, deleteAuthors, bookID); err != nil {
 		return fmt.Errorf("deleting book authors: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM book_categories WHERE book_id = ?", bookID); err != nil {
+	deleteCategories := r.rewrite("DELETE FROM book_categories WHERE book_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	if _, err := tx.ExecContext(ctx, deleteCategories, bookID); err != nil {
 		return fmt.Errorf("deleting book categories: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM book_tags WHERE book_id = ?", bookID); err != nil {
+	deleteTags := r.rewrite("DELETE FROM book_tags WHERE book_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; bookID is still bound as a parameter
+	if _, err := tx.ExecContext(ctx, deleteTags, bookID); err != nil {
 		return fmt.Errorf("deleting book tags: %w", err)
 	}
 
-	if err := insertBookAuthorLinks(ctx, tx, bookID, authorIDs); err != nil {
+	if err := r.insertBookAuthorLinks(ctx, tx, bookID, authorIDs); err != nil {
 		return err
 	}
-	if err := insertBookCategoryLinks(ctx, tx, bookID, categoryIDs); err != nil {
+	if err := r.insertBookCategoryLinks(ctx, tx, bookID, categoryIDs); err != nil {
 		return err
 	}
-	if err := insertBookTagLinks(ctx, tx, bookID, tagIDs); err != nil {
+	if err := r.insertBookTagLinks(ctx, tx, bookID, tagIDs); err != nil {
 		return err
 	}
 
@@ -1115,12 +1192,14 @@ func (r *BookRepository) SetBookRelationships(ctx context.Context, bookID int64,
 // (role='author') and executes it for every author id. The prepared statement
 // is closed before the helper returns so the next helper can prepare its own
 // without overlapping resources.
-func insertBookAuthorLinks(ctx context.Context, tx *sql.Tx, bookID int64, authorIDs []int64) error {
+func (r *BookRepository) insertBookAuthorLinks(ctx context.Context, tx *sql.Tx, bookID int64, authorIDs []int64) error {
 	if len(authorIDs) == 0 {
 		return nil
 	}
+	query := r.rewrite("INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; link values are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx,
-		"INSERT INTO book_authors (book_id, author_id, role) VALUES (?, ?, 'author')")
+		query)
 	if err != nil {
 		return fmt.Errorf("preparing book_authors insert: %w", err)
 	}
@@ -1136,12 +1215,14 @@ func insertBookAuthorLinks(ctx context.Context, tx *sql.Tx, bookID int64, author
 // insertBookCategoryLinks prepares a single INSERT statement for book_categories
 // and executes it for every category id, closing the prepared statement before
 // returning.
-func insertBookCategoryLinks(ctx context.Context, tx *sql.Tx, bookID int64, categoryIDs []int64) error {
+func (r *BookRepository) insertBookCategoryLinks(ctx context.Context, tx *sql.Tx, bookID int64, categoryIDs []int64) error {
 	if len(categoryIDs) == 0 {
 		return nil
 	}
+	query := r.rewrite("INSERT INTO book_categories (book_id, category_id) VALUES (?, ?)")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; link values are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx,
-		"INSERT INTO book_categories (book_id, category_id) VALUES (?, ?)")
+		query)
 	if err != nil {
 		return fmt.Errorf("preparing book_categories insert: %w", err)
 	}
@@ -1157,12 +1238,14 @@ func insertBookCategoryLinks(ctx context.Context, tx *sql.Tx, bookID int64, cate
 // insertBookTagLinks prepares a single INSERT statement for book_tags and
 // executes it for every tag id, closing the prepared statement before
 // returning.
-func insertBookTagLinks(ctx context.Context, tx *sql.Tx, bookID int64, tagIDs []int64) error {
+func (r *BookRepository) insertBookTagLinks(ctx context.Context, tx *sql.Tx, bookID int64, tagIDs []int64) error {
 	if len(tagIDs) == 0 {
 		return nil
 	}
+	query := r.rewrite("INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; link values are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx,
-		"INSERT INTO book_tags (book_id, tag_id) VALUES (?, ?)")
+		query)
 	if err != nil {
 		return fmt.Errorf("preparing book_tags insert: %w", err)
 	}

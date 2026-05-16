@@ -217,10 +217,7 @@ Three rounds of adversarial review reached consensus before merge:
 
 ## What's left in Phase 3
 
-- `BookRepository` (1209 LOC; carries the catalog FTS5 search debt — needs
-  a Postgres FTS strategy lined up first).
-- `CalibreRepository` (1578 LOC; carries scalar MAX upserts and JSON
-  aggregation debt).
-- `books_enrichment_filter.go` (185 LOC; COLLATE NOCASE debt).
+- `BookRepository`, `CalibreRepository`, and the bulk-enrichment filter were
+  completed in sessions 049-051.
 - Service-layer dual-DB parity coverage (none yet — repository contracts
   remain the harness's focus).

@@ -53,6 +53,9 @@ CREATE TABLE books (
     title            TEXT   NOT NULL,
     subtitle         TEXT,
     description      TEXT,
+    search_vector    tsvector GENERATED ALWAYS AS (
+        to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(subtitle, '') || ' ' || coalesce(description, ''))
+    ) STORED,
     page_count       BIGINT,
     language         TEXT,
     publication_date TEXT,
@@ -79,9 +82,7 @@ CREATE INDEX idx_books_series_id ON books(series_id) WHERE series_id IS NOT NULL
 CREATE INDEX idx_books_media_type ON books(media_type);
 CREATE INDEX idx_books_work_key ON books(work_key) WHERE work_key IS NOT NULL;
 CREATE UNIQUE INDEX idx_books_work_key_unique ON books(work_key) WHERE work_key IS NOT NULL;
-CREATE INDEX idx_books_search_vector ON books USING GIN (
-    to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(subtitle, '') || ' ' || coalesce(description, ''))
-);
+CREATE INDEX idx_books_search_vector ON books USING GIN (search_vector);
 
 CREATE TABLE book_authors (
     book_id   BIGINT NOT NULL REFERENCES books(id)   ON DELETE CASCADE,
