@@ -409,7 +409,7 @@ jobs:
           host_port="${{ job.services.postgres.ports['5432'] }}"
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
-          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract)$'
+          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract|TestSourceConfigRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract|TestReadingStatusRepositoryContract|TestPersonalRecommendationRepositoryContract|TestRecommendationCacheRepositoryContract)$'
           go test -tags fts5 ./internal/db \
             -run "$repository_contracts" \
             -count=1

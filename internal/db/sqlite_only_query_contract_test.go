@@ -134,13 +134,6 @@ var sqliteOnlyQueryAllowList = []sqliteOnlyQueryAllowEntry{
 		reason:      "SQLite migration metadata table strictness is emitted only when the selected dialect reports STRICT support.",
 		expectedHit: 1,
 	},
-	{
-		pathSuffix:  "internal/db/source_configs.go",
-		snippet:     "SET last_run = MAX(COALESCE(last_run, ''), ?)",
-		detector:    "scalar_minmax",
-		reason:      "Known Phase 3 debt: source schedule updates use SQLite scalar MAX as a GREATEST equivalent until dual-dialect repository SQL exists.",
-		expectedHit: 1,
-	},
 }
 
 // TestNoNewSQLiteOnlyRepositorySQL walks production Go string literals under

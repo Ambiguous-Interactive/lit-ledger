@@ -436,8 +436,8 @@ is explicitly supported and tested.
       `Create` (replacing `LastInsertId`, which lib/pq does not support),
       and replaces the previous SQLite-only `INSERT OR IGNORE` upsert
       with portable `INSERT ... ON CONFLICT (book_id, source_id,
-    COALESCE(NULLIF(TRIM(format), ''), 'other')) WHERE source_id IS
-    NOT NULL DO NOTHING RETURNING id` plus a fallback SELECT keyed on
+COALESCE(NULLIF(TRIM(format), ''), 'other')) WHERE source_id IS
+NOT NULL DO NOTHING RETURNING id` plus a fallback SELECT keyed on
       the same canonical expression so the row resolves correctly when
       `DO NOTHING` suppresses the RETURNING row. The corresponding
       `editions.go INSERT OR IGNORE` entry is REMOVED from
@@ -468,6 +468,381 @@ is explicitly supported and tested.
       `ErrNotFound`), and decoy isolation that survives every `Delete`
       on the contract book, all across SQLite locally and the
       CI-provisioned Postgres service.
+- [x] Add a fifteenth dual-DB repository contract slice. ✅
+      `SourceConfigRepository` now routes every statement through the
+      selected dialect (config CRUD, schedule CRUD, and the clock-skew
+      clamp), uses portable `INSERT ... RETURNING id` for `Create`
+      (replacing `LastInsertId`, which lib/pq does not support), binds
+      `created_at` / `updated_at` / `last_run` / `next_run` as
+      Go-formatted `YYYY-MM-DD HH:MM:SS` UTC strings so the stored TEXT
+      is byte-identical to the Postgres baseline 027 column DEFAULT and
+      remains `parseSQLiteTime`-parseable on read, and replaces the
+      previous SQLite-only scalar
+      `SET last_run = MAX(COALESCE(last_run, ''), ?)` clamp with a
+      portable atomic `CASE WHEN existing.last_run IS NULL OR
+existing.last_run < ? THEN ? ELSE existing.last_run END`
+      self-referencing subquery (works on both dialects because the
+      fixed-width TEXT layout makes lexicographic comparison equivalent
+      to chronological comparison). The corresponding
+      `source_configs.go SET last_run = MAX(COALESCE(last_run, ''), ?)`
+      entry is REMOVED from `sqliteOnlyQueryAllowList`.
+      `TestSourceConfigRepositoryContract` covers missing-row paths
+      (`Get(0)`, `Get(unknown)`, `GetSchedule(unknown)`,
+      `ClearSchedule(unknown)`, `Delete(unknown)`, `Update(unknown)` all
+      returning `ErrNotFound`), `Create` validation (nil cfg, empty
+      SourceID, empty Label all rejected with `cfg.ID == 0` post-error),
+      `Create` happy path with empty-Settings → canonical `"{}"` sentinel
+      round-trip and non-empty JSON round-trip, `CreatedAt` /
+      `UpdatedAt` populated within 1s of the wall clock and equal on
+      first write, `UNIQUE(source_id, label)` collision returning an
+      error with `collider.ID == 0`, `Get` field-for-field round-trip,
+      `List` ORDER BY `(source_id ASC, label ASC)` across two source_ids
+      with set-membership isolation against a non-contract decoy row,
+      `ListBySource` ORDER BY `label ASC` with source-id filter
+      correctness, `Update` happy path using a deterministic past-
+      `created_at`/`updated_at` injector (`forceSourceConfigTimestamps`)
+      so the post-Update `UpdatedAt.After(CreatedAt)` assertion cannot
+      silently regress when Create and Update fall in the same second,
+      `Update` validation (nil cfg, ID=0), `SetSchedule` insert path
+      with `LastRun == NextRun == nil` on fresh row, `SetSchedule` empty
+      cron rejected, `SetSchedule` upsert preserving `last_run` across
+      cron changes (pinning the `ON CONFLICT(config_id) DO UPDATE SET
+cron = excluded.cron` contract), `UpdateScheduleRun` round-trip
+      with nil and populated `nextRun`, a raw-SQL `CAST(last_run AS
+TEXT)` probe pinning the on-disk `YYYY-MM-DD HH:MM:SS` UTC format
+      so a regression to RFC3339 / fractional seconds / timezone-suffixed
+      representation is caught immediately (the modernc SQLite driver
+      auto-parses DATETIME affinity values into time.Time before Scan,
+      so only the affinity-stripping CAST probe makes the actual stored
+      bytes visible from Go), `UpdateScheduleRun` clock-skew clamp
+      `t=100, t=50→clamp@100, t=200→advance` sequence, the
+      `assertSourceConfigScheduleNextRunIsNULL` raw probe pinning the
+      docstring contract that `next_run` is unconditionally written
+      (including NULL on a skewed call with `nextRun=nil`) so a
+      regression that conditionally wraps `next_run` in the same CASE
+      WHEN would be caught immediately, `ListWithSchedules`
+      set-membership isolation with one scheduled row and three
+      unscheduled rows, `ClearSchedule` happy path and missing →
+      `ErrNotFound`, `Delete` happy path and double-delete → `ErrNotFound`,
+      and the FK CASCADE contract (schedule rows die with their parent
+      config), all across SQLite locally and the CI-provisioned Postgres
+      service.
+- [x] Add a sixteenth dual-DB repository contract slice. ✅
+      `UserRatingRepository` now routes every CRUD placeholder through
+      the selected dialect (Create / Get / Update / Upsert / Delete /
+      List), uses portable `INSERT ... RETURNING id` for `Create`
+      (replacing `LastInsertId`, which lib/pq does not support), and
+      collapses the previous double `models.Now()` in `Create` into a
+      single shared `now` so `CreatedAt == UpdatedAt` on first write
+      across both dialects. `TestUserRatingRepositoryContract` covers
+      `GetByBookID(missing)` / `Delete(missing)` / `Update(missing)`
+      returning `ErrNotFound`, `Create` happy path with id + model
+      population and `CreatedAt == UpdatedAt` within 1s of wall clock,
+      `UNIQUE(book_id)` collision on `Create` returning an error with
+      `collider.ID == 0` (pinning the "Create is not an upsert"
+      contract), `Update` happy path using a deterministic past
+      `created_at` / `updated_at` raw injector
+      (`forceUserRatingTimestamps`) so the post-Update
+      `UpdatedAt.After(CreatedAt)` assertion cannot silently regress,
+      `Upsert` first-call insertion plus a second-call update that
+      preserves `id` and `book_id` per the `ON CONFLICT DO UPDATE` SET
+      list, `List` baseline-delta total against a non-contract decoy
+      with `ORDER BY created_at DESC` exercised via the deterministic
+      injector, offset + limit clamp coverage for negative limit /
+      negative offset / limit > 1000, `Delete` happy path plus
+      double-delete returning `ErrNotFound`, and `CHECK(rating >= 1
+AND rating <= 5)` rejection of `Rating=0` and `Rating=6` Creates
+      (exact error text intentionally not pinned because driver
+      wrappers differ), all across SQLite locally and the CI-provisioned
+      Postgres service.
+- [x] Add a seventeenth dual-DB repository contract slice. ✅
+      `UserReviewRepository` now routes every CRUD placeholder through
+      the selected dialect, uses portable `INSERT ... RETURNING id`
+      for `Create`, and shares a single `now` across `CreatedAt` /
+      `UpdatedAt` on first write so the timestamps round-trip equal
+      byte-for-byte. `TestUserReviewRepositoryContract` covers
+      `GetByBookID(missing)` / `Delete(missing)` / `Update(missing)`
+      returning `ErrNotFound`, `Create` happy path with both
+      `ContainsSpoilers=true` and `ContainsSpoilers=false` rows
+      including a raw-SQL on-disk probe
+      (`assertUserReviewContainsSpoilersOnDisk`) that scans
+      `contains_spoilers` as `int64` so a regression to a text-shaped
+      `'true'`/`'false'` encoding would be caught immediately (the Go
+      read path normalizes `!= 0` and would still hand callers a bool),
+      long review text (4 KiB) round-trip, empty review text round-
+      trip (`review_text TEXT NOT NULL` accepts `""` on both dialects),
+      `Create` rejecting a duplicate `book_id` with `collider.ID == 0`,
+      `Update` happy path that flips `ContainsSpoilers` from true →
+      false via a deterministic past-`created_at` injector
+      (`forceUserReviewTimestamps`) and the raw probe pinning the new
+      on-disk 0 byte, `List` baseline-delta total + `ORDER BY
+created_at DESC` with deterministic timestamps across three
+      forced rows, offset + limit clamp coverage, and `Delete` happy
+      path plus double-delete returning `ErrNotFound`, all across
+      SQLite locally and the CI-provisioned Postgres service.
+- [x] Add an eighteenth dual-DB repository contract slice. ✅
+      `ReadingStatusRepository` now routes every statement through the
+      selected dialect (Upsert / Get / Delete / ListByStatus / List /
+      CountByStatus). The repository has no `Create` method — Upsert
+      is the only write path — and `TestReadingStatusRepositoryContract`
+      pins the documented auto-set rules and `COALESCE` preservation
+      contract: `Upsert` with `status="want_to_read"` and nil
+      `StartedAt` / `FinishedAt` leaves both columns SQL NULL on disk
+      (verified by raw probes `assertReadingStatusStartedAtIsNULL` /
+      `assertReadingStatusFinishedAtIsNULL`, shaped as `CASE WHEN col
+IS NULL THEN 1 ELSE 0 END` so both dialects return a portable
+      integer because SQLite's `(col IS NULL)` is integer but Postgres
+      is boolean — the CASE normalizes), `status="reading"` auto-sets
+      `StartedAt`, `status="read"` and `status="abandoned"` auto-set
+      `FinishedAt`, a caller-provided non-nil `StartedAt` wins over
+      the auto-set because the implementation only auto-sets `if
+status.StartedAt == nil`, the full transition matrix `reading →
+read` (pre-transition `started_at` preserved via
+      `forceReadingStatusStartedAt` and exact-equality re-fetch),
+      `abandoned → reading` (explicit non-nil `StartedAt` wins over
+      auto-set), `want_to_read → reading` (pre-transition NULL
+      `started_at` verified by raw probe, post-transition auto-set
+      verified by wall-clock proximity), and `reading → abandoned`
+      (auto-set `finished_at` + `COALESCE`-preserved auto-set
+      `started_at` captured via re-fetch and asserted exact-equal on
+      the second Upsert), all routed through
+      `COALESCE(excluded.started_at, reading_status.started_at)` so a
+      regression that overwrites a populated column with the new row's
+      NULL would be caught. `ListByStatus("reading", ...)` baseline-
+      delta total with set-membership isolation against a
+      `status="want_to_read"` decoy that must NOT leak into the
+      `reading` filter, deterministic DESC ordering across two contract
+      rows pinned via `forceReadingStatusUpdatedAt`, a positive
+      assertion that `bookWantID` is surfaced after the
+      `want_to_read → reading` transition, `List` baseline-delta total + deterministic DESC ordering across three forced contract rows
+      that DOES include the decoy, offset + limit clamp coverage on
+      both,
+      `CountByStatus` baseline-delta accounting across the mixed-status
+      contract after the `want_to_read → reading` and `reading →
+abandoned` transition exercises (`want_to_read`:+0,
+      `reading`:+2, `read`:+2, `abandoned`:+1; the `want_to_read`
+      delta is intentionally 0 because `bookWantID` transitions out
+      while the decoy stays in baseline), `Delete(missing)` returning
+      `ErrNotFound`, and CHECK rejection of `status="invalid_status"`
+      (exact error text not pinned), all across SQLite locally and the
+      CI-provisioned Postgres service.
+- [x] Add a nineteenth dual-DB repository contract slice. ✅
+      `PersonalRecommendationRepository` now routes every CRUD placeholder
+      through the selected dialect (Create / GetByID / ListByBookID /
+      ListByContactID / Delete) and uses portable `INSERT ... RETURNING
+  id` for `Create` (replacing `LastInsertId`, which lib/pq does not
+      support). `TestPersonalRecommendationRepositoryContract` covers
+      `GetByID(missing)` / `Delete(missing)` returning `ErrNotFound`,
+      `Create` happy path with `CreatedAt` populated within 1s of wall
+      clock and `rec.ID == returned id`, `Note=""` → `nullString` →
+      SQL NULL on disk pinned by raw probes
+      (`assertPersonalRecommendationNoteIsNull` /
+      `assertPersonalRecommendationNoteNotNull`) so both branches of
+      the empty-vs-stored write are caught (the Go read path would
+      resolve NULL into `""` via `sql.NullString` and miss a regression
+      either way), `UNIQUE(book_id, contact_id)` collision on `Create`
+      returning an error with `collider.ID == 0` pinning the
+      "Create is not an upsert" contract, `ListByBookID` and
+      `ListByContactID` `ORDER BY created_at DESC` exercised via a
+      deterministic `forcePersonalRecommendationCreatedAt` injector
+      across four named-constant millisecond values (alpha-one /
+      alpha-two / beta / gamma) with re-fetch verification that the
+      forced on-disk timestamp survives the read path, set-membership
+      isolation against a non-contract decoy rooted on a contract-titled
+      book + contract-prefixed contact that must survive every contract
+      `Delete`, `ListByBookID(missing)` / `ListByContactID(missing)`
+      returning empty slice + nil error, `ListByBookID` singleton scope
+      pinning that the WHERE targets `book_id` (not `contact_id`),
+      `Delete` happy path plus double-delete returning `ErrNotFound`,
+      and positive survivor re-assertions after `Delete(gamma)`, all
+      across SQLite locally and the CI-provisioned Postgres service.
+- [x] Add a twentieth dual-DB repository contract slice. ✅
+      `RecommendationCacheRepository` now routes every CRUD placeholder
+      through the selected dialect (Upsert / ListByBookID / ListBySource /
+      DeleteByBookID / DeleteBySource / DeleteOlderThan). The repository
+      has no `Create` method (Upsert is the only write path) and the
+      `Upsert` SQL never relied on `LastInsertId`, so no `RETURNING id`
+      swap was needed; the `ON CONFLICT(book_id, recommended_title,
+  source) DO UPDATE SET ...` clause is portable across both
+      dialects. `TestRecommendationCacheRepositoryContract` covers
+      `Upsert` first-call insertion with non-empty
+      `RecommendedAuthor` + `Reason` plus the documented "repo overwrites caller-provided
+      `FetchedAt` with `models.Now()`" rule asserted within 1s of wall
+      clock against a deliberately stale caller value, three more
+      first-call inserts that pin both branches of `nullString` on
+      `recommended_author` and `reason` via raw probes
+      (`assertRecommendationCacheRecommendedAuthorIsNull` /
+      `...NotNull`, `assertRecommendationCacheReasonIsNull` /
+      `...NotNull`), `Upsert` second-call update on the same
+      `(book_id, recommended_title, source)` tuple preserving `id`
+      and refreshing `RecommendedAuthor` / `Score` / `Reason` /
+      `FetchedAt` per the SET-list (id invariant verified by re-fetch
+      via `findCacheEntryByTitle`), `ListByBookID` `ORDER BY score
+DESC` with three contract rows on the Alpha book whose scores
+      strictly differ, `ListBySource` `ORDER BY fetched_at DESC` pinned
+      by a deterministic `forceRecommendationCacheFetchedAt` injector
+      across four named-constant strictly-ascending millisecond values
+      (alpha-OL-1 / alpha-OL-2 / alpha-GB / beta) so the DESC ordering
+      is unambiguous, offset + limit clamp coverage on both
+      `ListByBookID` and `ListBySource` (negative limit → 20, limit >
+      1000 → 1000, negative offset → 0), `ListByBookID(missing)` /
+      `ListBySource(missing)` returning empty page + total=0,
+      `DeleteBySource` removing only the matching source's rows with
+      positive survivor re-fetch on Alpha-OL + Beta + decoy,
+      `DeleteOlderThan(cutoff between alpha-OL-1 and alpha-OL-2)`
+      returning `affected=1` and a post-delete survivor scan asserting
+      every remaining row has `fetched_at >= cutoff`,
+      `DeleteOlderThan(ancient cutoff)` returning `affected=0`,
+      `DeleteByBookID` happy path leaving the other contract book and
+      decoy intact, and the documented zero-rows-affected behavior of
+      `DeleteByBookID(missing)` / `DeleteBySource(missing)` (no
+      `ErrNotFound`). The decoy is rooted on a contract-titled book +
+      non-contract source and its `fetched_at` is forced via
+      `forceRecommendationCacheFetchedAt` to a deterministic-far-future
+      millis (`1_800_000_000_000`) so it survives every contract
+      `DeleteOlderThan` regardless of wall-clock skew, all across
+      SQLite locally and the CI-provisioned Postgres service.
+- [x] Add a twenty-first dual-DB repository contract slice. ✅
+      `BackupRepository` now routes every CRUD placeholder through the
+      selected dialect (Create / Update / GetByID / List count + page /
+      Delete) and uses portable `INSERT ... RETURNING id` for `Create`
+      (replacing `LastInsertId`, which `lib/pq` does not support). The
+      `Status` validation switch, the `nullUnixTimePtr` / `nullString`
+      wrapping, the `Reader()` read-only transaction in `List`, and the
+      `ErrNotFound` wrapping on `Update` / `Delete` are preserved
+      verbatim. `TestBackupRepositoryContract` covers `GetByID(-1)`
+      returning `ErrNotFound`, `Create(nil)` rejected with id=0,
+      `Create` with a disallowed `Status` rejected with id=0 plus a
+      DB-level `SELECT COUNT(*) FROM backup_history WHERE filename = ?`
+      probe that pins zero rows leaked (catches a regression that moved
+      the validation switch below the INSERT), empty-`Status` auto-correction to
+      `BackupStatusRunning` round-tripped through `GetByID`, three
+      contract rows with strictly-descending `started_at` derived from
+      `minBackupStartedAtMillis(database) - 1, -2, -3` so contract rows
+      sort AFTER pre-existing rows under `ORDER BY started_at DESC`
+      (making `offset = baselineTotal` land on the contract page) and
+      so DESC yields `third > second > first` even after Update bumps
+      `second.StartedAt = secondStartedAt + 1`, the
+      `minBackupStartedAtMillis` helper scanning into `sql.NullInt64`
+      and failing explicitly when `!Valid` so the empty-table branch
+      surfaces a clear error instead of an opaque scan-failure,
+      `assertBackupFields` covering every `BackupRecord` field
+      including pointer-nilness + millis-equality on `CompletedAt`,
+      paired raw probes `assertBackupColumnIsNull` /
+      `assertBackupColumnIsNotNull` shaped as
+      `SELECT CASE WHEN <col> IS NULL THEN 1 ELSE 0 END FROM backup_history WHERE id = ?`
+      so SQLite (integer) and Postgres (boolean→int via CASE) both
+      return a portable integer (`sql.NullString.String == ""` would
+      otherwise normalize a regression to `""` away in the Go read
+      path) — both branches exercised: IS NULL on the freshly-created
+      empty-fields row, IS NOT NULL on the populated row after the
+      happy-path `Update` sets `CompletedAt` non-nil, `ErrorMessage`,
+      and `Notes`, then IS NULL again after a second `Update` clears
+      all three back to nullables, `Update(missing)` returning
+      `ErrNotFound` via `errors.Is`, two-page pagination with
+      `total == baselineTotal + 3` on both pages and the documented
+      DESC ordering across pages, clamp coverage with
+      `List(ctx, -1, -1)` asserting `len(clamped) == baselineTotal + 3`
+      (negative limit clamps to 20, negative offset clamps to 0) and
+      `List(ctx, 5000, 0)` asserting `len(upperPage) == baselineTotal + 3`
+      and `len(upperPage) <= 1000` (clamp intent pinned even if the
+      table grows), `Delete` happy path plus double-delete returning
+      `ErrNotFound`, all across SQLite locally and the CI-provisioned
+      Postgres service.
+- [x] Add a twenty-second dual-DB repository contract slice. ✅
+      `MetadataRepository` now routes every CRUD placeholder through
+      the selected dialect (`CreateSource` / `GetSourcesByBookID` /
+      `DeleteSourcesByBookID` / `ReplaceSourcesByBookID` inner DELETE
+      AND prepared INSERT / `GetIdentifiersByBookID` /
+      `CreateIdentifier` / `GetIdentifierByTypeAndValue`) and uses
+      portable `INSERT ... RETURNING id` for both `CreateSource` and
+      `CreateIdentifier` (replacing `LastInsertId`, which `lib/pq` does
+      not support). The `nullString` wrapping on `ExternalID` and
+      `RawData`, the transaction semantics in `ReplaceSourcesByBookID`
+      (Begin → defer Rollback → DELETE → Prepare → defer Close → loop
+      Exec → Commit), and all error wrapping are preserved. The
+      production `ReplaceSourcesByBookID` now gates
+      `tx.PrepareContext`, the loop body, and `defer stmt.Close()`
+      behind `if len(sources) > 0` so the empty-slice path (which must
+      still run the inner DELETE + Commit unconditionally) does not
+      waste a prepare. `TestMetadataRepositoryContract` covers, via a
+      `books`-rooted cleanup helper that relies on `ON DELETE CASCADE`
+      to take dependent rows out: `MetadataSource` lifecycle —
+      `GetSourcesByBookID(missingBookID = -1)` returning empty slice +
+      nil error, `CreateSource` happy path with populated `ExternalID`
+      / `RawData` plus paired raw probes
+      `assertMetadataSourceExternalIDIsNULL` /
+      `...NotNULL` and `assertMetadataSourceRawDataIsNULL` /
+      `...NotNULL` shaped as
+      `SELECT CASE WHEN <col> IS NULL THEN 1 ELSE 0 END FROM metadata_sources WHERE id = ?`
+      (dialect-portable integer return; the Go read path normalizes
+      NULL into `""` via `sql.NullString` so only the raw probe
+      catches a regression that wrote "" instead of NULL),
+      `CreateSource` with empty `ExternalID` AND empty `RawData`
+      writing SQL NULL on disk per `nullString("") = nil` (pinned by
+      both IS NULL probes plus `nullable.ID == nullableID` after
+      `RETURNING id`), `GetSourcesByBookID(alpha)` returning sources
+      ordered by `id` ASC with strictly-ascending ids, cross-book
+      isolation against a `beta` contact (an `isbndb` source on beta
+      must not leak into alpha's read), duplicate `Source` allowed on
+      the same `book_id` with different `ExternalID`s (no UNIQUE
+      constraint on `metadata_sources`), `ReplaceSourcesByBookID`
+      happy path replacing 3 alpha sources with 3 new entries — one of
+      which has empty `ExternalID` AND empty `RawData` so the
+      prepared-loop `nullString` wiring is pinned by raw NULL probes
+      on disk (a regression that dropped `nullString` from the loop
+      body would write "" instead and pass any Go-level field
+      comparison), `assertMetadataSourceFields` called on EVERY
+      replacement row so `ExternalID`, `RawData`, and `FetchedAt` are
+      also pinned (not just `Source`), beta's row untouched after the
+      replace, empty-slice `ReplaceSourcesByBookID(alpha, [])`
+      deletes all of alpha's sources and re-fetch returns empty + nil
+      error with beta still intact, empty-prior + non-empty-new
+      Replace path exercised (insert-only path) by replacing a known-empty
+      alpha with a 2-row slice, asserting field-equality on every
+      row, then collapsing alpha back to empty before the rollback
+      test — pins that a regression that conditionally skipped the
+      inner DELETE on empty-prior or skipped the prepared insert
+      block on empty-new would be caught,
+      `ReplaceSourcesByBookID` transaction-rollback contract with a
+      seeded `isbndb` row in alpha + a 2-element slice containing a
+      valid `google` entry and a CHECK-violating `not_in_check`
+      entry: expects non-nil error, then re-fetches alpha and
+      asserts `len == 1 && Source == "isbndb" && ExternalID == "seed"`
+      survives (proves the inner DELETE + the valid INSERT both
+      rolled back), then re-fetches beta and asserts
+      `len == 1 && Source == "manual" && ExternalID == "beta-ext"`
+      survives (pins the cross-book contract on the failure path so
+      a regression that DELETEd from a wider scope and rolled back
+      would still be caught), `DeleteSourcesByBookID(alpha)` happy
+      path pre-seeds alpha with `>= 2` rows and asserts the
+      pre-condition count (pins that Delete actually wiped multiple
+      rows, not zero), `DeleteSourcesByBookID(missingBookID = -1)`
+      returning nil error per the documented no-`ErrNotFound`
+      behavior; `Identifier` lifecycle —
+      `GetIdentifierByTypeAndValue("isbn13", metadataContractMissingIdentifierValue)`
+      returning `nil, ErrNotFound`,
+      `GetIdentifiersByBookID(missingBookID = -1)` returning empty
+      slice + nil error, `CreateIdentifier` happy path with
+      `ident.ID == returnedID` for `identAlpha`, `identBeta`,
+      `identBetaSameValue`, and `identAlphaSameValue`,
+      `CreateIdentifier` rejecting a duplicate `(book_id, type, value)`
+      UNIQUE collision with `collider.ID == 0` pinning the
+      "Create is not an upsert" contract, same `value` accepted on a
+      different `book_id` (UNIQUE is composite, not `(type, value)`),
+      `GetIdentifierByTypeAndValue` correctly returning each book's
+      row when alpha and beta have different values for the same type
+      (deterministic lookup via distinct values), and
+      `GetIdentifiersByBookID(alpha)` ordered by id ASC with full
+      field round-trip via `assertIdentifierFields`; plus an explicit
+      CASCADE sub-test that creates a fresh `cascade` book with one
+      source + one identifier, sanity-checks both child reads, runs
+      a dialect-routed `DELETE FROM books WHERE id = ?`, and re-asserts
+      both `GetSourcesByBookID(cascadeID)` and
+      `GetIdentifiersByBookID(cascadeID)` return empty slices —
+      pinning that `ON DELETE CASCADE` actually fires for both child
+      tables on both dialects, all across SQLite locally and the
+      CI-provisioned Postgres service.
 - Add Postgres migrations for new platform resources as Phase 4-8 auth,
   membership, upload, asset, and variant schemas are introduced.
 - Add a repository/service contract test harness that runs against:
@@ -475,9 +850,11 @@ is explicitly supported and tested.
   - Postgres test container/service in CI.
     Initial author, tag, category, config, embedding, contact, push
     subscription, import history, device registration, notification, book
-    format, recommendation, loan, and edition coverage exists through a
-    reusable repository contract harness; service-layer parity remains
-    open.
+    format, recommendation, loan, edition, source config, user rating,
+    user review, reading status, personal recommendation,
+    recommendation cache, backup, and metadata (metadata sources +
+    identifiers) coverage exists through a reusable repository contract
+    harness; service-layer parity remains open.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - Use Postgres full-text search for core catalog search.
   - Add trigram/fuzzy matching only where needed for dedupe/search quality.
@@ -487,8 +864,15 @@ is explicitly supported and tested.
   `PushSubscriptionRepository`, `ImportHistoryRepository`,
   `DeviceRegistrationRepository`, `NotificationRepository`,
   `BookFormatRepository`, `RecommendationRepository`, `LoanRepository`,
-  and `EditionsRepository` are converted slices; most repositories are
-  still SQLite-shaped and explicitly deferred — see ADR 0003 status log).
+  `EditionsRepository`, `SourceConfigRepository`, `UserRatingRepository`,
+  `UserReviewRepository`, `ReadingStatusRepository`,
+  `PersonalRecommendationRepository`, `RecommendationCacheRepository`,
+  `BackupRepository`, and `MetadataRepository` are converted slices;
+  remaining repositories (`BookRepository`, `CalibreRepository`,
+  `EnrichmentJobsRepository`, `MegaBackupRepository`, `SyncRepository`,
+  and the enrichment filter SQL in `books_enrichment_filter.go`) are
+  still SQLite-shaped and explicitly deferred — see ADR 0003 status
+  log).
 - Review remaining behavior for portability:
   - `STRICT` table assumptions.
   - `ON CONFLICT` syntax and unique-null behavior.
@@ -621,6 +1005,266 @@ ASC` verified by deterministic timestamps including a raw-injected
   `INSERT ... ON CONFLICT (...) WHERE source_id IS NOT NULL DO NOTHING
 RETURNING id` retires the `editions.go INSERT OR IGNORE` allowlist
   entry in `sqliteOnlyQueryAllowList`.
+  `TestSourceConfigRepositoryContract` extends the harness further:
+  source config CRUD plus the related `source_config_schedules`
+  CRUD, validation rejection on `Create` (nil cfg, empty SourceID,
+  empty Label all reject with `cfg.ID == 0` post-error), empty-Settings
+  → canonical `"{}"` sentinel round-trip and non-empty JSON round-trip,
+  `CreatedAt` / `UpdatedAt` populated within 1s of the wall clock and
+  equal on first write, `UNIQUE(source_id, label)` collision returning
+  an error with `collider.ID == 0`, `Update` happy path using a
+  deterministic past-`created_at`/`updated_at` raw injector
+  (`forceSourceConfigTimestamps`) so the post-Update
+  `UpdatedAt.After(CreatedAt)` assertion cannot silently regress when
+  Create and Update fall in the same wall-clock second, `SetSchedule`
+  upsert preserving `last_run` across cron changes (pinning the
+  `ON CONFLICT(config_id) DO UPDATE SET cron = excluded.cron` contract),
+  `UpdateScheduleRun` round-trip with nil and populated `nextRun`, a
+  raw-SQL `CAST(last_run AS TEXT)` probe pinning the on-disk
+  `YYYY-MM-DD HH:MM:SS` UTC format so a regression to RFC3339 /
+  fractional seconds / timezone-suffixed representation is caught
+  immediately (the modernc SQLite driver auto-parses DATETIME affinity
+  values into time.Time before Scan, so only the affinity-stripping
+  CAST probe makes the actual stored bytes visible from Go),
+  `UpdateScheduleRun` clock-skew clamp `t=100, t=50→clamp@100,
+t=200→advance` sequence pinning the portable `CASE WHEN
+existing.last_run IS NULL OR existing.last_run < ? THEN ? ELSE
+existing.last_run END` self-referencing subquery clamp (replacing the
+  SQLite-only `MAX(COALESCE(last_run, ''), ?)` scalar form), the
+  `assertSourceConfigScheduleNextRunIsNULL` raw probe pinning the
+  docstring contract that `next_run` is unconditionally written
+  (including NULL on a skewed call with `nextRun=nil`) so a regression
+  that conditionally wraps `next_run` in the same CASE WHEN would be
+  caught immediately, `ListWithSchedules` set-membership isolation
+  against a non-contract decoy with one scheduled row and three
+  unscheduled rows, `ClearSchedule` happy path and missing →
+  `ErrNotFound`, double-delete returning `ErrNotFound`, and the FK
+  CASCADE contract (schedule rows die with their parent config). The
+  migration to portable `RETURNING id` plus the `CASE WHEN` clamp
+  retires the `source_configs.go SET last_run = MAX(COALESCE(...), ?)`
+  allowlist entry in `sqliteOnlyQueryAllowList`.
+  `TestUserRatingRepositoryContract` extends the harness further:
+  `UserRatingRepository` CRUD with `Create` returning the auto-assigned
+  id via portable `INSERT ... RETURNING id` (replacing `LastInsertId`,
+  which lib/pq does not support), `CreatedAt` / `UpdatedAt` populated
+  within 1s of wall clock and equal on first write (the Create path
+  now uses a single `now := models.Now()` shared across both columns
+  so dual-DB round-trip equality is byte-identical), `UNIQUE(book_id)`
+  collision on `Create` returning an error with `collider.ID == 0`
+  pinning the "Create is not an upsert" contract, `Update` happy path
+  using a deterministic past-`created_at` raw injector
+  (`forceUserRatingTimestamps`) so the post-Update
+  `UpdatedAt.After(CreatedAt)` assertion cannot silently regress when
+  Create and Update fall in the same wall-clock millisecond, `Upsert`
+  first-call insertion plus a second-call update that preserves `id`
+  and `book_id` per the `ON CONFLICT(book_id) DO UPDATE SET rating =
+  excluded.rating, updated_at = excluded.updated_at` SET-list (id
+  invariant verified by re-fetch), `List` baseline-delta total
+  accounting against a non-contract decoy with `ORDER BY created_at
+  DESC` exercised via the deterministic injector, offset+limit clamp
+  coverage (negative limit → 20, limit > 1000 → 1000, negative offset
+  → 0), `Delete` happy path plus double-delete returning `ErrNotFound`,
+  and `CHECK(rating >= 1 AND rating <= 5)` rejection of `Rating=0` and
+  `Rating=6` Creates (exact error text not pinned because different
+  drivers wrap differently).
+  `TestUserReviewRepositoryContract` extends the harness further:
+  `UserReviewRepository` CRUD with portable `INSERT ... RETURNING id`,
+  `Create` round-trip of both `ContainsSpoilers=true` and
+  `ContainsSpoilers=false` rows, a raw-SQL probe
+  (`assertUserReviewContainsSpoilersOnDisk`) that `SELECT
+  contains_spoilers FROM user_reviews WHERE id = ?` into an int64 scan
+  target to pin the on-disk 0/1 integer encoding (a regression to
+  text-shaped `'true'`/`'false'` would be caught immediately because
+  the Go read path normalizes `!= 0` and would still hand callers a
+  bool), long review text (4 KiB) round-trip, empty review text round-
+  trip (schema allows the empty string for `review_text TEXT NOT NULL`
+  on both dialects), `Create` rejecting a duplicate `book_id` with
+  `collider.ID == 0`, `Update` happy path that flips `ContainsSpoilers`
+  from true → false via the deterministic past-`created_at` injector
+  (`forceUserReviewTimestamps`) and the raw probe pins the resulting
+  on-disk 0 byte, `List` baseline-delta total + `ORDER BY created_at
+  DESC` with deterministic timestamps across three forced rows,
+  offset+limit clamp coverage, and `Delete` happy path plus
+  double-delete returning `ErrNotFound`.
+  `TestReadingStatusRepositoryContract` extends the harness further:
+  `ReadingStatusRepository` is Upsert-only (no `Create` method), so
+  the contract leans on Upsert sequences. Coverage pins the documented
+  status auto-set rules — `status="reading"` auto-sets `StartedAt`
+  when nil, `status="read"` and `status="abandoned"` auto-set
+  `FinishedAt` when nil, and a caller-provided non-nil `StartedAt`
+  wins over the auto-set because the implementation only auto-sets
+  `if status.StartedAt == nil`. The `COALESCE(excluded.started_at,
+  reading_status.started_at)` preservation contract is pinned by a
+  full transition matrix: `reading → read` (uses
+  `forceReadingStatusStartedAt` to inject a deterministic past
+  `started_at` then transitions without supplying a new `StartedAt`
+  so the existing value must survive — exact-equality re-fetch),
+  `abandoned → reading` (explicit non-nil `StartedAt` wins over
+  auto-set), `want_to_read → reading` (pre-transition NULL
+  `started_at` verified by raw probe, post-transition auto-set
+  verified by wall-clock proximity within 1s), and `reading →
+  abandoned` (re-fetched auto-set `started_at` from the seed Upsert
+  is asserted exact-equal after the second Upsert that supplies nil
+  `FinishedAt`, simultaneously confirming the `finished_at` auto-set
+  fires and that `COALESCE` preserves the prior `started_at`). Raw
+  probes (`assertReadingStatusStartedAtIsNULL` /
+  `assertReadingStatusFinishedAtIsNULL`) shape their query as `CASE
+  WHEN col IS NULL THEN 1 ELSE 0 END` so both dialects return a
+  portable integer (SQLite `(col IS NULL)` is integer but Postgres is
+  boolean; the CASE normalizes). This pins the on-disk NULL branch of
+  `unixTimeToNullInt64` — a regression that wrote a 0 sentinel would
+  still round-trip as nil via `sql.NullInt64`, so only the raw probe
+  catches it. `ListByStatus("reading", ...)` baseline-delta total +
+  deterministic `ORDER BY updated_at DESC` pinned via
+  `forceReadingStatusUpdatedAt` across two forced contract rows, plus
+  a positive assertion that `bookWantID` surfaces after the
+  `want_to_read → reading` transition, plus set-membership isolation
+  against a `status="want_to_read"` decoy that must NOT appear in the
+  `reading` filter. `List` baseline-delta total + deterministic
+  `ORDER BY updated_at DESC` across three forced contract rows that
+  DOES include the decoy (List has no status filter). Offset+limit
+  clamp coverage on both `List` and `ListByStatus`. `CountByStatus`
+  baseline-delta accounting across the final mixed-status contract
+  (`want_to_read`:+0 because `bookWantID` transitioned out while the
+  decoy stays in baseline, `reading`:+2, `read`:+2, `abandoned`:+1).
+  `Delete(missing)` returning `ErrNotFound`, and CHECK rejection of
+  `status="invalid_status"` (exact error text not pinned).
+  `TestPersonalRecommendationRepositoryContract` extends the harness
+  further: `PersonalRecommendationRepository` CRUD with `Create`
+  returning the auto-assigned id via portable `INSERT ... RETURNING id`
+  (replacing `LastInsertId`, which lib/pq does not support),
+  `GetByID(missing)` and `Delete(missing)` returning `ErrNotFound`,
+  `Create` happy path with `CreatedAt` populated within 1s of wall
+  clock and `rec.ID == returned id`, `Note=""` writes SQL NULL on disk
+  via `nullString` pinned by paired raw probes
+  (`assertPersonalRecommendationNoteIsNull` /
+  `assertPersonalRecommendationNoteNotNull`) so both branches of the
+  empty-vs-stored write are caught (the Go read path would resolve
+  NULL into `""` via `sql.NullString` and miss a regression either
+  way), `UNIQUE(book_id, contact_id)` collision on `Create` returning
+  an error with `collider.ID == 0` pinning the "Create is not an
+  upsert" contract, `ListByBookID` and `ListByContactID` `ORDER BY
+  created_at DESC` exercised via a deterministic
+  `forcePersonalRecommendationCreatedAt` injector across four
+  named-constant strictly-ascending millisecond values
+  (alpha-one / alpha-two / beta / gamma) with a re-fetch verification
+  that the forced on-disk timestamp survives the read path,
+  set-membership isolation against a non-contract decoy rooted on a
+  contract-titled book + contract-prefixed contact that must survive
+  every contract `Delete`, `ListByBookID(missing)` /
+  `ListByContactID(missing)` returning empty slice + nil error,
+  `ListByBookID` singleton scope pinning that the WHERE targets
+  `book_id` (not `contact_id`), `Delete` happy path plus double-delete
+  returning `ErrNotFound`, and positive survivor re-assertions on the
+  three remaining contract rows + the decoy after `Delete(gamma)`.
+  `TestRecommendationCacheRepositoryContract` extends the harness
+  further: `RecommendationCacheRepository` Upsert-only writes (no
+  `Create` method) routed through the dialect placeholder rewriter
+  with the portable `ON CONFLICT(book_id, recommended_title, source)
+  DO UPDATE SET ...` clause unchanged. The `Upsert` SQL never relied
+  on `LastInsertId`, so no `RETURNING id` swap was needed. Coverage
+  pins `Upsert` first-call insertion with non-empty
+  `RecommendedAuthor` + `Reason`, plus the documented "repo overwrites caller-provided
+  `FetchedAt` with `models.Now()`" rule asserted within 1s of wall
+  clock against a deliberately stale caller value (`1_500_000_000_000`)
+  that round-trips into the in-memory model as a fresh wall-clock
+  stamp, three additional first-call inserts that pin both branches of
+  `nullString` on `recommended_author` and `reason` via paired raw
+  probes (`assertRecommendationCacheRecommendedAuthorIsNull` /
+  `...NotNull`, `assertRecommendationCacheReasonIsNull` / `...NotNull`),
+  `Upsert` second-call update on the same `(book_id,
+  recommended_title, source)` tuple preserving `id` and refreshing
+  `RecommendedAuthor` / `Score` / `Reason` / `FetchedAt` per the
+  SET-list (id invariant verified by re-fetch via
+  `findCacheEntryByTitle` since the repository exposes no `GetByID`),
+  `ListByBookID` `ORDER BY score DESC` across three Alpha-book contract
+  rows whose scores strictly differ (0.95 > 0.8 > 0.7), `ListBySource`
+  `ORDER BY fetched_at DESC` pinned via a deterministic
+  `forceRecommendationCacheFetchedAt` injector across four
+  named-constant strictly-ascending millisecond values
+  (alpha-OL-1 / alpha-OL-2 / alpha-GB / beta), offset + limit clamp
+  coverage on both `ListByBookID` and `ListBySource` (negative limit
+  → 20, limit > 1000 → 1000, negative offset → 0),
+  `ListByBookID(missing)` / `ListBySource(missing)` returning empty
+  page + total=0, `DeleteBySource` removing only the matching source's
+  entries on Alpha (alphaGB) with positive survivor re-fetch on
+  Alpha-OL + Beta + decoy, `DeleteOlderThan(cutoff between alpha-OL-1
+  and alpha-OL-2)` returning `affected=1` and a post-delete survivor
+  scan asserting every remaining row has `fetched_at >= cutoff`,
+  `DeleteOlderThan(ancient cutoff)` returning `affected=0`,
+  `DeleteByBookID` happy path leaving the other contract book and the
+  decoy intact, and the documented zero-rows-affected behavior of
+  `DeleteByBookID(missing)` / `DeleteBySource(missing)` (no
+  `ErrNotFound`). The decoy is rooted on a contract-titled book +
+  non-contract source and its `fetched_at` is forced via
+  `forceRecommendationCacheFetchedAt` to a deterministic-far-future
+  millis (`1_800_000_000_000`) immediately after the seed Upsert so it
+  survives every contract `DeleteOlderThan` regardless of wall-clock
+  skew.
+  `TestBackupRepositoryContract` extends the harness further:
+  `BackupRepository` CRUD with portable `INSERT ... RETURNING id` on
+  `Create` (replacing `LastInsertId`, which `lib/pq` does not support),
+  `Status` validation switch preserved ahead of any DB call (nil-record
+  rejection and disallowed-status rejection both pinned with
+  `record.ID == 0` AND a DB-level row-count probe that catches a
+  regression which moved the validation switch below the INSERT),
+  empty-`Status` auto-correction to `BackupStatusRunning` round-trip,
+  paired raw probes (`assertBackupColumnIsNull` /
+  `assertBackupColumnIsNotNull`) shaped as
+  `SELECT CASE WHEN <col> IS NULL THEN 1 ELSE 0 END` so SQLite and
+  Postgres both return a portable integer — both branches exercised on
+  `completed_at` / `error_message` / `notes` after Create (IS NULL),
+  after happy-path Update (IS NOT NULL), and after a follow-up clearing
+  Update (IS NULL again), `minBackupStartedAtMillis` helper scanning
+  into `sql.NullInt64` so an empty-table call surfaces a clear error
+  rather than an opaque scan failure, three contract rows with
+  strictly-descending `started_at` derived from
+  `minBackupStartedAtMillis(database) - 1, -2, -3` so DESC order yields
+  `third > second > first` and contract rows sort after pre-existing
+  rows (making `offset = baselineTotal` land on the contract page),
+  two-page pagination with `total == baselineTotal + 3` on both pages,
+  and clamp coverage on both ends asserting full row count is returned
+  (negative limit clamps to 20, negative offset to 0; oversized limit
+  clamps to 1000 with both `len <= 1000` and exact-count assertions
+  pinning intent).
+  `TestMetadataRepositoryContract` extends the harness further:
+  `MetadataRepository` CRUD across both `metadata_sources` and
+  `identifiers` with portable `INSERT ... RETURNING id` on
+  `CreateSource` and `CreateIdentifier`, the `ReplaceSourcesByBookID`
+  prepared-statement loop now routes its SQL through
+  `RewritePlaceholders` before `tx.PrepareContext` (the only
+  prepared-statement contract in the harness so far), the
+  prepared-loop `nullString` wiring on `ExternalID` / `RawData` pinned
+  by paired raw NULL probes against an empty-fields replacement row
+  (a regression that dropped `nullString` would write "" instead of
+  NULL on disk and pass any Go-level equality check), happy-path
+  Replace asserting field-equality on EVERY replacement row (not just
+  `Source`) with cross-book isolation against beta, the empty-prior +
+  non-empty-new insert-only Replace path exercised (insert-only path
+  pins a regression that conditionally skipped the inner DELETE on
+  empty-prior or skipped the prepared insert block on empty-new),
+  empty-slice `ReplaceSourcesByBookID` deleting all of alpha's
+  sources while beta survives, a transaction-rollback contract using
+  a CHECK-violating `not_in_check` source value with
+  exact-state-survival assertions on both alpha (seeded `isbndb`
+  unchanged) and beta (cross-book contract on the failure path
+  pinned), the documented no-`ErrNotFound` behavior of
+  `DeleteSourcesByBookID(missing)` plus a pre-seeded `>= 2` row
+  count before the happy-path Delete that pins multi-row wipe,
+  identifier CRUD with `UNIQUE(book_id, type, value)` collision
+  pinning the "Create is not an upsert" contract via `collider.ID == 0`,
+  same `value` accepted on a different `book_id` proving the UNIQUE is
+  composite, `ident.ID == returnedID` pinned for all four
+  `CreateIdentifier` call sites, `GetIdentifierByTypeAndValue`
+  deterministic per-book lookup driven by distinct values, an
+  explicit CASCADE sub-test that creates a fresh book with one source
+  and one identifier, runs a dialect-routed `DELETE FROM books WHERE id = ?`,
+  and re-asserts both child reads return empty slices — pinning that
+  `ON DELETE CASCADE` actually fires for both child tables on both
+  dialects. The production `ReplaceSourcesByBookID` now gates
+  `tx.PrepareContext`, the loop body, and `defer stmt.Close()` behind
+  `if len(sources) > 0` so the empty-slice path runs DELETE + Commit
+  unconditionally without preparing an unused statement.
 - Broader dual-DB repository contract tests.
 - Search parity tests.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.

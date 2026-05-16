@@ -20,32 +20,37 @@ func NewMetadataRepository(db *DB) *MetadataRepository {
 
 // CreateSource inserts a new metadata source and returns its ID.
 func (r *MetadataRepository) CreateSource(ctx context.Context, src *models.MetadataSource) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO metadata_sources (book_id, source, external_id, fetched_at, raw_data)
-		VALUES (?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO metadata_sources (book_id, source, external_id, fetched_at, raw_data)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; source fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		src.BookID,
 		src.Source,
 		nullString(src.ExternalID),
 		src.FetchedAt,
 		nullString(src.RawData),
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting metadata source: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	src.ID = id
 	return id, nil
 }
 
 // GetSourcesByBookID retrieves all metadata sources for a given book.
 func (r *MetadataRepository) GetSourcesByBookID(ctx context.Context, bookID int64) ([]models.MetadataSource, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, book_id, source, external_id, fetched_at, raw_data
-		FROM metadata_sources WHERE book_id = ? ORDER BY id`, bookID)
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, book_id, source, external_id, fetched_at, raw_data
+		FROM metadata_sources WHERE book_id = ? ORDER BY id`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing metadata sources: %w", err)
 	}
@@ -72,7 +77,9 @@ func (r *MetadataRepository) GetSourcesByBookID(ctx context.Context, bookID int6
 
 // DeleteSourcesByBookID removes all metadata sources for a given book.
 func (r *MetadataRepository) DeleteSourcesByBookID(ctx context.Context, bookID int64) error {
-	_, err := r.db.Writer().ExecContext(ctx, "DELETE FROM metadata_sources WHERE book_id = ?", bookID)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM metadata_sources WHERE book_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	_, err := r.db.Writer().ExecContext(ctx, query, bookID)
 	if err != nil {
 		return fmt.Errorf("deleting metadata sources: %w", err)
 	}
@@ -87,22 +94,28 @@ func (r *MetadataRepository) ReplaceSourcesByBookID(ctx context.Context, bookID 
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, "DELETE FROM metadata_sources WHERE book_id = ?", bookID); err != nil {
+	deleteQuery := r.db.Dialect().RewritePlaceholders("DELETE FROM metadata_sources WHERE book_id = ?")
+	//#nosec G701 -- deleteQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	if _, err := tx.ExecContext(ctx, deleteQuery, bookID); err != nil {
 		return fmt.Errorf("deleting metadata sources: %w", err)
 	}
 
-	stmt, err := tx.PrepareContext(ctx,
-		"INSERT INTO metadata_sources (book_id, source, external_id, fetched_at, raw_data) VALUES (?, ?, ?, ?, ?)")
-	if err != nil {
-		return fmt.Errorf("preparing metadata_sources insert: %w", err)
-	}
-	defer stmt.Close()
+	if len(sources) > 0 {
+		insertQuery := r.db.Dialect().RewritePlaceholders(
+			"INSERT INTO metadata_sources (book_id, source, external_id, fetched_at, raw_data) VALUES (?, ?, ?, ?, ?)")
+		//#nosec G701 -- insertQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; source fields are still bound as parameters
+		stmt, err := tx.PrepareContext(ctx, insertQuery)
+		if err != nil {
+			return fmt.Errorf("preparing metadata_sources insert: %w", err)
+		}
+		defer stmt.Close()
 
-	for _, src := range sources {
-		if _, err := stmt.ExecContext(ctx,
-			src.BookID, src.Source, nullString(src.ExternalID), src.FetchedAt, nullString(src.RawData),
-		); err != nil {
-			return fmt.Errorf("inserting metadata source: %w", err)
+		for _, src := range sources {
+			if _, err := stmt.ExecContext(ctx,
+				src.BookID, src.Source, nullString(src.ExternalID), src.FetchedAt, nullString(src.RawData),
+			); err != nil {
+				return fmt.Errorf("inserting metadata source: %w", err)
+			}
 		}
 	}
 
@@ -111,8 +124,10 @@ func (r *MetadataRepository) ReplaceSourcesByBookID(ctx context.Context, bookID 
 
 // GetIdentifiersByBookID retrieves all identifiers for a given book.
 func (r *MetadataRepository) GetIdentifiersByBookID(ctx context.Context, bookID int64) ([]models.Identifier, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, book_id, type, value FROM identifiers WHERE book_id = ? ORDER BY id`, bookID)
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT id, book_id, type, value FROM identifiers WHERE book_id = ? ORDER BY id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing identifiers: %w", err)
 	}
@@ -134,29 +149,33 @@ func (r *MetadataRepository) GetIdentifiersByBookID(ctx context.Context, bookID 
 
 // CreateIdentifier inserts a new identifier and returns its ID.
 func (r *MetadataRepository) CreateIdentifier(ctx context.Context, ident *models.Identifier) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO identifiers (book_id, type, value) VALUES (?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(
+		`INSERT INTO identifiers (book_id, type, value) VALUES (?, ?, ?) RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; identifier fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		ident.BookID, ident.Type, ident.Value,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting identifier: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	ident.ID = id
 	return id, nil
 }
 
 // GetIdentifierByTypeAndValue retrieves a single identifier by its type and value.
 func (r *MetadataRepository) GetIdentifierByTypeAndValue(ctx context.Context, idType, value string) (*models.Identifier, error) {
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT id, book_id, type, value FROM identifiers WHERE type = ? AND value = ?`)
+
 	var ident models.Identifier
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, book_id, type, value FROM identifiers WHERE type = ? AND value = ?`,
-		idType, value,
-	).Scan(&ident.ID, &ident.BookID, &ident.Type, &ident.Value)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; type and value are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, idType, value).Scan(
+		&ident.ID, &ident.BookID, &ident.Type, &ident.Value,
+	)
 
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound

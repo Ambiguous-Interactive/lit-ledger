@@ -31,9 +31,15 @@ func (r *BackupRepository) Create(ctx context.Context, record *models.BackupReco
 		return 0, fmt.Errorf("new backup record must have status %q, got %q", models.BackupStatusRunning, record.Status)
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO backup_history (filename, size_bytes, type, status, started_at, completed_at, error_message, notes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO backup_history (filename, size_bytes, type, status, started_at, completed_at, error_message, notes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		record.Filename,
 		record.SizeBytes,
 		record.Type,
@@ -42,24 +48,24 @@ func (r *BackupRepository) Create(ctx context.Context, record *models.BackupReco
 		nullUnixTimePtr(record.CompletedAt),
 		nullString(record.ErrorMessage),
 		nullString(record.Notes),
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting backup record: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	record.ID = id
 	return id, nil
 }
 
 // Update updates a backup record (typically to set status, size, completed_at).
 func (r *BackupRepository) Update(ctx context.Context, record *models.BackupRecord) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE backup_history SET filename = ?, size_bytes = ?, type = ?, status = ?, started_at = ?, completed_at = ?, error_message = ?, notes = ?
+		WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields and ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE backup_history SET filename = ?, size_bytes = ?, type = ?, status = ?, started_at = ?, completed_at = ?, error_message = ?, notes = ?
-		WHERE id = ?`,
+		query,
 		record.Filename,
 		record.SizeBytes,
 		record.Type,
@@ -90,9 +96,12 @@ func (r *BackupRepository) GetByID(ctx context.Context, id int64) (*models.Backu
 	var completedAt sql.NullInt64
 	var errorMessage, notes sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, filename, size_bytes, type, status, started_at, completed_at, error_message, notes
-		FROM backup_history WHERE id = ?`, id).Scan(
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, filename, size_bytes, type, status, started_at, completed_at, error_message, notes
+		FROM backup_history WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&rec.ID, &rec.Filename, &rec.SizeBytes, &rec.Type, &rec.Status,
 		&rec.StartedAt, &completedAt, &errorMessage, &notes,
 	)
@@ -136,16 +145,21 @@ func (r *BackupRepository) List(ctx context.Context, limit, offset int) ([]model
 		_ = tx.Rollback()
 	}()
 
+	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM backup_history")
 	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM backup_history`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := tx.QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting backup records: %w", err)
 	}
 
-	rows, err := tx.QueryContext(ctx,
-		`SELECT id, filename, size_bytes, type, status, started_at, completed_at, error_message, notes
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, filename, size_bytes, type, status, started_at, completed_at, error_message, notes
 		FROM backup_history
 		ORDER BY started_at DESC
-		LIMIT ? OFFSET ?`, limit, offset)
+		LIMIT ? OFFSET ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := tx.QueryContext(ctx, query, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing backup records: %w", err)
 	}
@@ -187,7 +201,9 @@ func (r *BackupRepository) List(ctx context.Context, limit, offset int) ([]model
 
 // Delete removes a backup record by ID.
 func (r *BackupRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM backup_history WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM backup_history WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting backup record: %w", err)
 	}

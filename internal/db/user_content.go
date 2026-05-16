@@ -32,25 +32,28 @@ func NewUserRatingRepository(db *DB) *UserRatingRepository {
 
 // Create inserts a new user rating and returns its ID.
 func (r *UserRatingRepository) Create(ctx context.Context, rating *models.UserRating) (int64, error) {
-	rating.CreatedAt = models.Now()
-	rating.UpdatedAt = models.Now()
+	now := models.Now()
+	rating.CreatedAt = now
+	rating.UpdatedAt = now
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO user_ratings (book_id, rating, created_at, updated_at)
-		VALUES (?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; rating fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		rating.BookID,
 		rating.Rating,
 		rating.CreatedAt,
 		rating.UpdatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting user rating: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	rating.ID = id
 	return id, nil
 }
@@ -59,9 +62,11 @@ func (r *UserRatingRepository) Create(ctx context.Context, rating *models.UserRa
 func (r *UserRatingRepository) GetByBookID(ctx context.Context, bookID int64) (*models.UserRating, error) {
 	var rating models.UserRating
 
-	err := r.db.Reader().QueryRowContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, rating, created_at, updated_at
-		FROM user_ratings WHERE book_id = ?`, bookID).Scan(
+		FROM user_ratings WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, bookID).Scan(
 		&rating.ID, &rating.BookID, &rating.Rating, &rating.CreatedAt, &rating.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -77,8 +82,11 @@ func (r *UserRatingRepository) GetByBookID(ctx context.Context, bookID int64) (*
 func (r *UserRatingRepository) Update(ctx context.Context, rating *models.UserRating) error {
 	rating.UpdatedAt = models.Now()
 
+	query := r.db.Dialect().RewritePlaceholders(
+		`UPDATE user_ratings SET rating = ?, updated_at = ? WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; rating fields and book id are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE user_ratings SET rating = ?, updated_at = ? WHERE book_id = ?`,
+		query,
 		rating.Rating,
 		rating.UpdatedAt,
 		rating.BookID,
@@ -98,17 +106,29 @@ func (r *UserRatingRepository) Update(ctx context.Context, rating *models.UserRa
 }
 
 // Upsert inserts or updates a user rating for a book, preserving created_at on updates.
+//
+// Note: `rating.CreatedAt` on the caller's in-memory struct is unconditionally set
+// to `now` regardless of whether this call inserts a new row or updates an existing
+// one. The on-disk `created_at` column, however, is preserved on the UPDATE branch
+// because the `ON CONFLICT(book_id) DO UPDATE SET ...` clause does not include
+// `created_at = excluded.created_at`. As a result, after an UPDATE-branch upsert
+// the caller's `rating.CreatedAt` will diverge from the on-disk value; callers
+// that need the persisted `created_at` after Upsert should re-fetch via
+// `GetByBookID`.
 func (r *UserRatingRepository) Upsert(ctx context.Context, rating *models.UserRating) error {
 	now := models.Now()
 	rating.CreatedAt = now
 	rating.UpdatedAt = now
 
-	_, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO user_ratings (book_id, rating, created_at, updated_at)
 		VALUES (?, ?, ?, ?)
 		ON CONFLICT(book_id) DO UPDATE SET
 			rating = excluded.rating,
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; rating fields are still bound as parameters
+	_, err := r.db.Writer().ExecContext(ctx,
+		query,
 		rating.BookID,
 		rating.Rating,
 		rating.CreatedAt,
@@ -122,8 +142,10 @@ func (r *UserRatingRepository) Upsert(ctx context.Context, rating *models.UserRa
 
 // Delete removes a user rating by book ID.
 func (r *UserRatingRepository) Delete(ctx context.Context, bookID int64) error {
-	result, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM user_ratings WHERE book_id = ?", bookID)
+	query := r.db.Dialect().RewritePlaceholders(
+		"DELETE FROM user_ratings WHERE book_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, bookID)
 	if err != nil {
 		return fmt.Errorf("deleting user rating: %w", err)
 	}
@@ -150,16 +172,20 @@ func (r *UserRatingRepository) List(ctx context.Context, limit, offset int) ([]m
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM user_ratings`)
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM user_ratings`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting user ratings for list (limit=%d offset=%d): %w", limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, rating, created_at, updated_at
 		FROM user_ratings
 		ORDER BY created_at DESC
-		LIMIT ? OFFSET ?`, limit, offset)
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing user ratings (limit=%d offset=%d): %w", limit, offset, err)
 	}
@@ -199,26 +225,29 @@ func NewUserReviewRepository(db *DB) *UserReviewRepository {
 
 // Create inserts a new user review and returns its ID.
 func (r *UserReviewRepository) Create(ctx context.Context, review *models.UserReview) (int64, error) {
-	review.CreatedAt = models.Now()
-	review.UpdatedAt = models.Now()
+	now := models.Now()
+	review.CreatedAt = now
+	review.UpdatedAt = now
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO user_reviews (book_id, review_text, contains_spoilers, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; review fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		review.BookID,
 		review.ReviewText,
 		boolToInt(review.ContainsSpoilers),
 		review.CreatedAt,
 		review.UpdatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting user review: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	review.ID = id
 	return id, nil
 }
@@ -228,9 +257,11 @@ func (r *UserReviewRepository) GetByBookID(ctx context.Context, bookID int64) (*
 	var review models.UserReview
 	var containsSpoilersInt int64
 
-	err := r.db.Reader().QueryRowContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, review_text, contains_spoilers, created_at, updated_at
-		FROM user_reviews WHERE book_id = ?`, bookID).Scan(
+		FROM user_reviews WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, bookID).Scan(
 		&review.ID, &review.BookID, &review.ReviewText, &containsSpoilersInt,
 		&review.CreatedAt, &review.UpdatedAt,
 	)
@@ -249,8 +280,11 @@ func (r *UserReviewRepository) GetByBookID(ctx context.Context, bookID int64) (*
 func (r *UserReviewRepository) Update(ctx context.Context, review *models.UserReview) error {
 	review.UpdatedAt = models.Now()
 
+	query := r.db.Dialect().RewritePlaceholders(
+		`UPDATE user_reviews SET review_text = ?, contains_spoilers = ?, updated_at = ? WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; review fields and book id are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE user_reviews SET review_text = ?, contains_spoilers = ?, updated_at = ? WHERE book_id = ?`,
+		query,
 		review.ReviewText,
 		boolToInt(review.ContainsSpoilers),
 		review.UpdatedAt,
@@ -272,8 +306,10 @@ func (r *UserReviewRepository) Update(ctx context.Context, review *models.UserRe
 
 // Delete removes a user review by book ID.
 func (r *UserReviewRepository) Delete(ctx context.Context, bookID int64) error {
-	result, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM user_reviews WHERE book_id = ?", bookID)
+	query := r.db.Dialect().RewritePlaceholders(
+		"DELETE FROM user_reviews WHERE book_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, bookID)
 	if err != nil {
 		return fmt.Errorf("deleting user review: %w", err)
 	}
@@ -300,16 +336,20 @@ func (r *UserReviewRepository) List(ctx context.Context, limit, offset int) ([]m
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM user_reviews`)
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM user_reviews`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting user reviews for list (limit=%d offset=%d): %w", limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, review_text, contains_spoilers, created_at, updated_at
 		FROM user_reviews
 		ORDER BY created_at DESC
-		LIMIT ? OFFSET ?`, limit, offset)
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing user reviews (limit=%d offset=%d): %w", limit, offset, err)
 	}
@@ -365,14 +405,17 @@ func (r *ReadingStatusRepository) Upsert(ctx context.Context, status *models.Rea
 		status.FinishedAt = &now
 	}
 
-	_, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO reading_status (book_id, status, started_at, finished_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(book_id) DO UPDATE SET
 			status = excluded.status,
 			started_at = COALESCE(excluded.started_at, reading_status.started_at),
 			finished_at = COALESCE(excluded.finished_at, reading_status.finished_at),
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; reading status fields are still bound as parameters
+	_, err := r.db.Writer().ExecContext(ctx,
+		query,
 		status.BookID,
 		status.Status,
 		unixTimeToNullInt64(status.StartedAt),
@@ -390,9 +433,11 @@ func (r *ReadingStatusRepository) GetByBookID(ctx context.Context, bookID int64)
 	var status models.ReadingStatus
 	var startedAt, finishedAt sql.NullInt64
 
-	err := r.db.Reader().QueryRowContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, status, started_at, finished_at, updated_at
-		FROM reading_status WHERE book_id = ?`, bookID).Scan(
+		FROM reading_status WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, bookID).Scan(
 		&status.ID, &status.BookID, &status.Status, &startedAt, &finishedAt, &status.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -415,8 +460,10 @@ func (r *ReadingStatusRepository) GetByBookID(ctx context.Context, bookID int64)
 
 // Delete removes a reading status by book ID.
 func (r *ReadingStatusRepository) Delete(ctx context.Context, bookID int64) error {
-	result, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM reading_status WHERE book_id = ?", bookID)
+	query := r.db.Dialect().RewritePlaceholders(
+		"DELETE FROM reading_status WHERE book_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, bookID)
 	if err != nil {
 		return fmt.Errorf("deleting reading status: %w", err)
 	}
@@ -443,19 +490,22 @@ func (r *ReadingStatusRepository) ListByStatus(ctx context.Context, status strin
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT COUNT(*) FROM reading_status WHERE status = ?`)
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM reading_status WHERE status = ?`, status,
-	).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; status filter is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, status).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting reading statuses by status for list (status=%q limit=%d offset=%d): %w", status, limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, status, started_at, finished_at, updated_at
 		FROM reading_status
 		WHERE status = ?
 		ORDER BY updated_at DESC
-		LIMIT ? OFFSET ?`, status, limit, offset)
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; status filter and pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, status, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing reading statuses by status (status=%q limit=%d offset=%d): %w", status, limit, offset, err)
 	}
@@ -500,16 +550,20 @@ func (r *ReadingStatusRepository) List(ctx context.Context, limit, offset int) (
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM reading_status`)
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM reading_status`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting reading statuses for list (limit=%d offset=%d): %w", limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, status, started_at, finished_at, updated_at
 		FROM reading_status
 		ORDER BY updated_at DESC
-		LIMIT ? OFFSET ?`, limit, offset)
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing reading statuses (limit=%d offset=%d): %w", limit, offset, err)
 	}
@@ -544,8 +598,10 @@ func (r *ReadingStatusRepository) List(ctx context.Context, limit, offset int) (
 
 // CountByStatus returns a map of status to count for all reading statuses.
 func (r *ReadingStatusRepository) CountByStatus(ctx context.Context) (map[string]int, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT status, COUNT(*) FROM reading_status GROUP BY status`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("counting reading statuses: %w", err)
 	}
@@ -584,22 +640,24 @@ func NewPersonalRecommendationRepository(db *DB) *PersonalRecommendationReposito
 func (r *PersonalRecommendationRepository) Create(ctx context.Context, rec *models.PersonalRecommendation) (int64, error) {
 	rec.CreatedAt = models.Now()
 
-	result, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO personal_recommendations (book_id, contact_id, note, created_at)
-		VALUES (?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; recommendation fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		rec.BookID,
 		rec.ContactID,
 		nullString(rec.Note),
 		rec.CreatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting personal recommendation: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	rec.ID = id
 	return id, nil
 }
@@ -609,9 +667,11 @@ func (r *PersonalRecommendationRepository) GetByID(ctx context.Context, id int64
 	var rec models.PersonalRecommendation
 	var note sql.NullString
 
-	err := r.db.Reader().QueryRowContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, contact_id, note, created_at
-		FROM personal_recommendations WHERE id = ?`, id).Scan(
+		FROM personal_recommendations WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&rec.ID, &rec.BookID, &rec.ContactID, &note, &rec.CreatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -627,10 +687,12 @@ func (r *PersonalRecommendationRepository) GetByID(ctx context.Context, id int64
 
 // ListByBookID returns all personal recommendations for a book.
 func (r *PersonalRecommendationRepository) ListByBookID(ctx context.Context, bookID int64) ([]models.PersonalRecommendation, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, contact_id, note, created_at
 		FROM personal_recommendations WHERE book_id = ?
-		ORDER BY created_at DESC`, bookID)
+		ORDER BY created_at DESC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing personal recommendations by book: %w", err)
 	}
@@ -658,10 +720,12 @@ func (r *PersonalRecommendationRepository) ListByBookID(ctx context.Context, boo
 
 // ListByContactID returns all personal recommendations for a contact.
 func (r *PersonalRecommendationRepository) ListByContactID(ctx context.Context, contactID int64) ([]models.PersonalRecommendation, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, contact_id, note, created_at
 		FROM personal_recommendations WHERE contact_id = ?
-		ORDER BY created_at DESC`, contactID)
+		ORDER BY created_at DESC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; contact id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, contactID)
 	if err != nil {
 		return nil, fmt.Errorf("listing personal recommendations by contact: %w", err)
 	}
@@ -689,8 +753,10 @@ func (r *PersonalRecommendationRepository) ListByContactID(ctx context.Context, 
 
 // Delete removes a personal recommendation by ID.
 func (r *PersonalRecommendationRepository) Delete(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM personal_recommendations WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders(
+		"DELETE FROM personal_recommendations WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting personal recommendation: %w", err)
 	}
@@ -723,14 +789,17 @@ func NewRecommendationCacheRepository(db *DB) *RecommendationCacheRepository {
 func (r *RecommendationCacheRepository) Upsert(ctx context.Context, entry *models.RecommendationCacheEntry) error {
 	entry.FetchedAt = models.Now()
 
-	_, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO recommendation_cache (book_id, recommended_title, recommended_author, source, score, reason, fetched_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(book_id, recommended_title, source) DO UPDATE SET
 			recommended_author = excluded.recommended_author,
 			score = excluded.score,
 			reason = excluded.reason,
-			fetched_at = excluded.fetched_at`,
+			fetched_at = excluded.fetched_at`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; cache entry fields are still bound as parameters
+	_, err := r.db.Writer().ExecContext(ctx,
+		query,
 		entry.BookID,
 		entry.RecommendedTitle,
 		nullString(entry.RecommendedAuthor),
@@ -757,18 +826,21 @@ func (r *RecommendationCacheRepository) ListByBookID(ctx context.Context, bookID
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT COUNT(*) FROM recommendation_cache WHERE book_id = ?`)
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM recommendation_cache WHERE book_id = ?`, bookID,
-	).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, bookID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting recommendation cache entries by book for list (book_id=%d limit=%d offset=%d): %w", bookID, limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, recommended_title, recommended_author, source, score, reason, fetched_at
 		FROM recommendation_cache WHERE book_id = ?
 		ORDER BY score DESC
-		LIMIT ? OFFSET ?`, bookID, limit, offset)
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id and pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, bookID, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing recommendation cache by book (book_id=%d limit=%d offset=%d): %w", bookID, limit, offset, err)
 	}
@@ -808,19 +880,22 @@ func (r *RecommendationCacheRepository) ListBySource(ctx context.Context, source
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT COUNT(*) FROM recommendation_cache WHERE source = ?`)
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM recommendation_cache WHERE source = ?`, source,
-	).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; source filter is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, source).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting recommendation cache entries by source for list (source=%q limit=%d offset=%d): %w", source, limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, recommended_title, recommended_author, source, score, reason, fetched_at
 		FROM recommendation_cache
 		WHERE source = ?
 		ORDER BY fetched_at DESC
-		LIMIT ? OFFSET ?`, source, limit, offset)
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; source filter and pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, source, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing recommendation cache by source (source=%q limit=%d offset=%d): %w", source, limit, offset, err)
 	}
@@ -850,8 +925,10 @@ func (r *RecommendationCacheRepository) ListBySource(ctx context.Context, source
 
 // DeleteByBookID removes all cached recommendations for a book.
 func (r *RecommendationCacheRepository) DeleteByBookID(ctx context.Context, bookID int64) error {
-	_, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM recommendation_cache WHERE book_id = ?", bookID)
+	query := r.db.Dialect().RewritePlaceholders(
+		"DELETE FROM recommendation_cache WHERE book_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	_, err := r.db.Writer().ExecContext(ctx, query, bookID)
 	if err != nil {
 		return fmt.Errorf("deleting recommendation cache for book %d: %w", bookID, err)
 	}
@@ -860,8 +937,10 @@ func (r *RecommendationCacheRepository) DeleteByBookID(ctx context.Context, book
 
 // DeleteBySource removes all cached recommendations from a specific source.
 func (r *RecommendationCacheRepository) DeleteBySource(ctx context.Context, source string) error {
-	_, err := r.db.Writer().ExecContext(ctx,
-		"DELETE FROM recommendation_cache WHERE source = ?", source)
+	query := r.db.Dialect().RewritePlaceholders(
+		"DELETE FROM recommendation_cache WHERE source = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; source filter is still bound as a parameter
+	_, err := r.db.Writer().ExecContext(ctx, query, source)
 	if err != nil {
 		return fmt.Errorf("deleting recommendation cache for source %q: %w", source, err)
 	}
@@ -871,8 +950,10 @@ func (r *RecommendationCacheRepository) DeleteBySource(ctx context.Context, sour
 // DeleteOlderThan removes all cached recommendations fetched before the given timestamp
 // and returns the number of deleted rows.
 func (r *RecommendationCacheRepository) DeleteOlderThan(ctx context.Context, before models.UnixTime) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`DELETE FROM recommendation_cache WHERE fetched_at < ?`, before)
+	query := r.db.Dialect().RewritePlaceholders(
+		`DELETE FROM recommendation_cache WHERE fetched_at < ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; cutoff timestamp is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, before)
 	if err != nil {
 		return 0, fmt.Errorf("deleting old recommendation cache entries: %w", err)
 	}
