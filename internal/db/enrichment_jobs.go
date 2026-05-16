@@ -126,19 +126,24 @@ func (r *EnrichmentJobsRepository) CreateJob(ctx context.Context, job *models.En
 	if job.MergeStrategy != nil && *job.MergeStrategy != "" {
 		strategyVal = sql.NullString{String: *job.MergeStrategy, Valid: true}
 	}
-	res, err := tx.ExecContext(ctx,
+	insertJobQuery := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO enrichment_jobs (
 			status, filter_json, total_books,
 			processed_books, succeeded_books, failed_books,
 			created_at, confidence_floor, merge_strategy
-		) VALUES (?, ?, ?, 0, 0, 0, ?, ?, ?)`,
+		) VALUES (?, ?, ?, 0, 0, 0, ?, ?, ?)
+		RETURNING id`)
+	var jobID int64
+	//#nosec G701 -- insertJobQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; job fields are still bound as parameters
+	err = tx.QueryRowContext(ctx,
+		insertJobQuery,
 		string(job.Status),
 		string(filterJSON),
 		job.TotalBooks,
 		job.CreatedAt,
 		floorVal,
 		strategyVal,
-	)
+	).Scan(&jobID)
 	if err != nil {
 		// idx_enrichment_jobs_one_active (migration 024) is a partial
 		// UNIQUE index that closes the GetActiveJob → CreateJob race
@@ -151,14 +156,12 @@ func (r *EnrichmentJobsRepository) CreateJob(ctx context.Context, job *models.En
 		}
 		return fmt.Errorf("enrichment repo: insert job: %w", err)
 	}
-	jobID, err := res.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("enrichment repo: job LastInsertId: %w", err)
-	}
 	job.ID = jobID
 
-	stmt, err := tx.PrepareContext(ctx,
+	childInsertQuery := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO enrichment_job_books (job_id, book_id, status) VALUES (?, ?, 'pending')`)
+	//#nosec G701 -- childInsertQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; job/book ids are still bound as parameters
+	stmt, err := tx.PrepareContext(ctx, childInsertQuery)
 	if err != nil {
 		return fmt.Errorf("enrichment repo: prepare child insert: %w", err)
 	}
@@ -189,10 +192,10 @@ func (r *EnrichmentJobsRepository) MarkRunning(ctx context.Context, jobID int64)
 		return fmt.Errorf("enrichment repo: cannot transition job %d from %s to running", jobID, current)
 	}
 	startedAt := models.Now()
-	res, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE enrichment_jobs SET status='running', started_at=? WHERE id=? AND status='queued'`,
-		startedAt, jobID,
-	)
+	query := r.db.Dialect().RewritePlaceholders(
+		`UPDATE enrichment_jobs SET status='running', started_at=? WHERE id=? AND status='queued'`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	res, err := r.db.Writer().ExecContext(ctx, query, startedAt, jobID)
 	if err != nil {
 		return fmt.Errorf("enrichment repo: mark running: %w", err)
 	}
@@ -246,10 +249,12 @@ func (r *EnrichmentJobsRepository) MarkBookProcessed(
 		errVal = sql.NullString{String: errStr, Valid: true}
 	}
 
-	res, err := tx.ExecContext(ctx,
+	childUpdateQuery := r.db.Dialect().RewritePlaceholders(
 		`UPDATE enrichment_job_books
 		   SET status=?, error=?, processed_at=?
-		 WHERE job_id=? AND book_id=? AND status='pending'`,
+		 WHERE job_id=? AND book_id=? AND status='pending'`)
+	//#nosec G701 -- childUpdateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	res, err := tx.ExecContext(ctx, childUpdateQuery,
 		string(status), errVal, now, jobID, bookID,
 	)
 	if err != nil {
@@ -278,12 +283,14 @@ func (r *EnrichmentJobsRepository) MarkBookProcessed(
 		failInc = 1
 	}
 
-	if _, err := tx.ExecContext(ctx,
+	parentUpdateQuery := r.db.Dialect().RewritePlaceholders(
 		`UPDATE enrichment_jobs
 		    SET processed_books = processed_books + 1,
 		        succeeded_books = succeeded_books + ?,
 		        failed_books    = failed_books    + ?
-		  WHERE id = ?`,
+		  WHERE id = ?`)
+	//#nosec G701 -- parentUpdateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; counter increments and id are still bound as parameters
+	if _, err := tx.ExecContext(ctx, parentUpdateQuery,
 		succInc, failInc, jobID,
 	); err != nil {
 		return fmt.Errorf("enrichment repo: update parent counters: %w", err)
@@ -322,10 +329,12 @@ func (r *EnrichmentJobsRepository) MarkJobCompleted(
 	if lastErr != nil && *lastErr != "" {
 		errVal = sql.NullString{String: *lastErr, Valid: true}
 	}
-	if _, err := r.db.Writer().ExecContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`UPDATE enrichment_jobs
 		    SET status=?, finished_at=?, last_error=?
-		  WHERE id=?`,
+		  WHERE id=?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	if _, err := r.db.Writer().ExecContext(ctx, query,
 		string(status), finishedAt, errVal, jobID,
 	); err != nil {
 		return fmt.Errorf("enrichment repo: mark job completed: %w", err)
@@ -345,10 +354,10 @@ func (r *EnrichmentJobsRepository) CancelJob(ctx context.Context, jobID int64) e
 		return fmt.Errorf("enrichment repo: cannot cancel job %d in state %s", jobID, current)
 	}
 	finishedAt := models.Now()
-	if _, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE enrichment_jobs SET status='cancelled', finished_at=? WHERE id=?`,
-		finishedAt, jobID,
-	); err != nil {
+	query := r.db.Dialect().RewritePlaceholders(
+		`UPDATE enrichment_jobs SET status='cancelled', finished_at=? WHERE id=?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	if _, err := r.db.Writer().ExecContext(ctx, query, finishedAt, jobID); err != nil {
 		return fmt.Errorf("enrichment repo: cancel job: %w", err)
 	}
 	return nil
@@ -364,13 +373,14 @@ func (r *EnrichmentJobsRepository) CancelJob(ctx context.Context, jobID int64) e
 // either a partial unique index or a trigger, both of which add cost
 // without buying more than the application-level guard already provides.
 func (r *EnrichmentJobsRepository) GetActiveJob(ctx context.Context) (*models.EnrichmentJob, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT `+enrichmentJobColumns+`
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT ` + enrichmentJobColumns + `
 		   FROM enrichment_jobs
 		  WHERE status IN ('queued','running')
 		  ORDER BY id ASC
-		  LIMIT 1`,
-	)
+		  LIMIT 1`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	row := r.db.Reader().QueryRowContext(ctx, query)
 	job, err := scanEnrichmentJob(row)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -384,10 +394,10 @@ func (r *EnrichmentJobsRepository) GetActiveJob(ctx context.Context) (*models.En
 // GetJob returns the job with the given id. Returns ErrNotFound when the
 // row does not exist.
 func (r *EnrichmentJobsRepository) GetJob(ctx context.Context, jobID int64) (*models.EnrichmentJob, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT `+enrichmentJobColumns+` FROM enrichment_jobs WHERE id=?`,
-		jobID,
-	)
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT ` + enrichmentJobColumns + ` FROM enrichment_jobs WHERE id=?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, jobID)
 	return scanEnrichmentJob(row)
 }
 
@@ -402,20 +412,20 @@ func (r *EnrichmentJobsRepository) ListJobs(ctx context.Context, limit, offset i
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM enrichment_jobs`)
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM enrichment_jobs`,
-	).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("enrichment repo: count jobs: %w", err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT `+enrichmentJobColumns+`
+	listQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT ` + enrichmentJobColumns + `
 		   FROM enrichment_jobs
 		  ORDER BY created_at DESC, id DESC
-		  LIMIT ? OFFSET ?`,
-		limit, offset,
-	)
+		  LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("enrichment repo: list jobs: %w", err)
 	}
@@ -449,22 +459,22 @@ func (r *EnrichmentJobsRepository) ListJobBooks(ctx context.Context, jobID int64
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT COUNT(*) FROM enrichment_job_books WHERE job_id=?`)
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM enrichment_job_books WHERE job_id=?`,
-		jobID,
-	).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; job id is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, jobID).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("enrichment repo: count job books: %w", err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
+	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT job_id, book_id, status, error, processed_at
 		   FROM enrichment_job_books
 		  WHERE job_id=?
 		  ORDER BY book_id ASC
-		  LIMIT ? OFFSET ?`,
-		jobID, limit, offset,
-	)
+		  LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; job id and pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, jobID, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("enrichment repo: list job books: %w", err)
 	}
@@ -506,12 +516,12 @@ func (r *EnrichmentJobsRepository) ListJobBooks(ctx context.Context, jobID int64
 // run (and after a process restart, where some pending rows may already
 // exist on a 'queued' job).
 func (r *EnrichmentJobsRepository) ListPendingBookIDs(ctx context.Context, jobID int64) ([]int64, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
+	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT book_id FROM enrichment_job_books
 		  WHERE job_id=? AND status='pending'
-		  ORDER BY book_id ASC`,
-		jobID,
-	)
+		  ORDER BY book_id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; job id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, jobID)
 	if err != nil {
 		return nil, fmt.Errorf("enrichment repo: list pending book ids: %w", err)
 	}
@@ -555,14 +565,14 @@ func (r *EnrichmentJobsRepository) RepairOrphans(ctx context.Context) (int, erro
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx,
+	parentUpdateQuery := r.db.Dialect().RewritePlaceholders(
 		`UPDATE enrichment_jobs
 		    SET status='failed',
 		        finished_at=?,
 		        last_error='interrupted by process restart'
-		  WHERE status='running'`,
-		finishedAt,
-	)
+		  WHERE status='running'`)
+	//#nosec G701 -- parentUpdateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; finished_at is still bound as a parameter
+	res, err := tx.ExecContext(ctx, parentUpdateQuery, finishedAt)
 	if err != nil {
 		return 0, fmt.Errorf("enrichment repo: repair orphans: %w", err)
 	}
@@ -576,14 +586,16 @@ func (r *EnrichmentJobsRepository) RepairOrphans(ctx context.Context) (int, erro
 	// rows this sweep just transitioned (idempotent across boots: a
 	// previously-repaired job whose finished_at differs is left alone).
 	if affected > 0 {
-		if _, err := tx.ExecContext(ctx,
+		childUpdateQuery := r.db.Dialect().RewritePlaceholders(
 			`UPDATE enrichment_job_books
 			    SET status='skipped', processed_at=?
 			  WHERE status='pending'
 			    AND job_id IN (
 			        SELECT id FROM enrichment_jobs
 			         WHERE status='failed' AND finished_at=?
-			    )`,
+			    )`)
+		//#nosec G701 -- childUpdateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; finished_at is still bound as a parameter (twice)
+		if _, err := tx.ExecContext(ctx, childUpdateQuery,
 			finishedAt, finishedAt,
 		); err != nil {
 			return 0, fmt.Errorf("enrichment repo: repair orphan child rows: %w", err)
@@ -613,12 +625,12 @@ func (r *EnrichmentJobsRepository) MarkRemainingSkipped(ctx context.Context, job
 	defer tx.Rollback()
 
 	now := models.Now()
-	res, err := tx.ExecContext(ctx,
+	childUpdateQuery := r.db.Dialect().RewritePlaceholders(
 		`UPDATE enrichment_job_books
 		    SET status='skipped', processed_at=?
-		  WHERE job_id=? AND status='pending'`,
-		now, jobID,
-	)
+		  WHERE job_id=? AND status='pending'`)
+	//#nosec G701 -- childUpdateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	res, err := tx.ExecContext(ctx, childUpdateQuery, now, jobID)
 	if err != nil {
 		return 0, fmt.Errorf("enrichment repo: mark remaining skipped: %w", err)
 	}
@@ -632,12 +644,12 @@ func (r *EnrichmentJobsRepository) MarkRemainingSkipped(ctx context.Context, job
 		// MarkBookProcessed no-op path.
 		return 0, nil
 	}
-	if _, err := tx.ExecContext(ctx,
+	parentUpdateQuery := r.db.Dialect().RewritePlaceholders(
 		`UPDATE enrichment_jobs
 		    SET processed_books = processed_books + ?
-		  WHERE id = ?`,
-		affected, jobID,
-	); err != nil {
+		  WHERE id = ?`)
+	//#nosec G701 -- parentUpdateQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	if _, err := tx.ExecContext(ctx, parentUpdateQuery, affected, jobID); err != nil {
 		return 0, fmt.Errorf("enrichment repo: mark-skipped parent counter: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -649,10 +661,11 @@ func (r *EnrichmentJobsRepository) MarkRemainingSkipped(ctx context.Context, job
 // statusOf returns the row's current status. Returns ErrNotFound when the
 // row does not exist.
 func (r *EnrichmentJobsRepository) statusOf(ctx context.Context, jobID int64) (models.EnrichmentJobStatus, error) {
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT status FROM enrichment_jobs WHERE id=?`)
 	var s string
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT status FROM enrichment_jobs WHERE id=?`, jobID,
-	).Scan(&s)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, jobID).Scan(&s)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrNotFound

@@ -630,7 +630,7 @@ abandoned` transition exercises (`want_to_read`:+0,
       `PersonalRecommendationRepository` now routes every CRUD placeholder
       through the selected dialect (Create / GetByID / ListByBookID /
       ListByContactID / Delete) and uses portable `INSERT ... RETURNING
-  id` for `Create` (replacing `LastInsertId`, which lib/pq does not
+id` for `Create` (replacing `LastInsertId`, which lib/pq does not
       support). `TestPersonalRecommendationRepositoryContract` covers
       `GetByID(missing)` / `Delete(missing)` returning `ErrNotFound`,
       `Create` happy path with `CreatedAt` populated within 1s of wall
@@ -843,6 +843,300 @@ DESC` with three contract rows on the Alpha book whose scores
       pinning that `ON DELETE CASCADE` actually fires for both child
       tables on both dialects, all across SQLite locally and the
       CI-provisioned Postgres service.
+- [x] Add a twenty-third dual-DB repository contract slice. ✅
+      `SyncRepository` now routes every CRUD placeholder through the
+      selected dialect (`CreateConfig` / `GetConfig` / `ListConfigs` /
+      `UpdateConfig` / `DeleteConfig` / `CreateEvent` / `UpdateEvent` /
+      `GetEvent` / `ListEvents` count + page) and uses portable
+      `INSERT ... RETURNING id` for both `CreateConfig` and `CreateEvent`
+      (replacing `LastInsertId`, which `lib/pq` does not support). The
+      `CompletedAt *UnixTime` binding now flows through
+      `nullUnixTimePtr(evt.CompletedAt)` on both `CreateEvent` and
+      `UpdateEvent` so a nil pointer never crashes under `lib/pq`'s
+      value-coercion path. `TestSyncRepositoryContract` covers
+      `GetConfig(missing)` / `GetEvent(missing)` / `UpdateConfig(missing)`
+      / `UpdateEvent(missing)` / `DeleteConfig(missing)` returning
+      `ErrNotFound`, `CreateConfig` happy path with paired raw probes
+      `assertSyncConfigColumnIsNull` / `...IsNotNull` shaped as
+      `SELECT CASE WHEN <col> IS NULL THEN 1 ELSE 0 END FROM ebook_sync_configs WHERE id = ?`
+      (dialect-portable integer return; the Go read path normalizes
+      NULL into `""` via `sql.NullString`, so only the raw probe
+      catches a regression that wrote `""` instead of NULL) on
+      `folder_path` and `webhook_secret` — both branches exercised,
+      raw `is_active` BIGINT 0/1 probe scanning into int64 with both
+      branches pinned, `CreateConfig` preserve-when-non-zero contract
+      asserting that an explicit caller-supplied `CreatedAt`/`UpdatedAt`
+      survives both the in-memory struct AND the read-back through
+      `GetConfig`, `ListConfigs` baseline-delta total + `ORDER BY id`
+      with set-membership isolation against a non-contract decoy that
+      must survive every contract operation, `UpdateConfig` flip+clear
+      +repopulate cycle (paired raw probes pinning both `NULL` and
+      `NOT NULL` on disk after both directions), `forceSyncConfigUpdatedAt`
+      deterministic past-`updated_at` injector so the post-Update
+      `UpdatedAt.After(pre)` assertion cannot silently pass when Create
+      and Update fall in the same wall-clock millisecond, explicit
+      `CreatedAt` preservation across Update verified by re-fetch (a
+      regression that added `created_at = ?` to the UPDATE SET list
+      would be caught immediately); `CreateEvent` happy path with
+      `nullUnixTimePtr` / `nullString` pinning on `config_id`,
+      `book_id`, `file_path`, `error_message`, `completed_at` via paired
+      `IS NULL` / `IS NOT NULL` raw probes — both branches exercised,
+      `CreateEvent` with empty `Status` ("") writing `""` on disk via
+      raw status probe (the schema's `DEFAULT 'pending'` does NOT fire
+      because Go binds the empty string explicitly; the contract is
+      pinned), `UpdateEvent` populate+clear cycle with both directions
+      probed, `ListEvents(configID=0)` baseline-delta total +
+      deterministic `forceSyncEventCreatedAt` past-`created_at` injector
+      eliminating the same-ms-Create race that would otherwise let DESC
+      ordering pass non-deterministically, `ListEvents(configID=fullID)`
+      filter correctness with cross-config and cross-event isolation
+      against a second contract config + event under a non-contract
+      config (the decoy lives under `decoyCfgID` whose name is NOT
+      prefixed by `syncContractConfigNamePrefix`, so it stays out of
+      the contract config's `ListEvents` page),
+      `ListEvents(missing configID)` returning empty page + total=0,
+      offset+limit clamp coverage (negative limit → 20, negative offset
+      → 0, limit > 1000 → 1000) with `len <= 1000 AND len == total`
+      pinned for the upper clamp, and a two-page traversal at
+      `(0, 2, 1)` and `(0, 2, 3)` that pins the documented `LIMIT ? OFFSET ?`
+      argument order — a regression that swapped LIMIT/OFFSET binding
+      would return wrong rows on the second page. `ON DELETE SET NULL`
+      pinned for BOTH `config_id` (create event with config FK, delete
+      the config, re-fetch event, assert `evt.ConfigID == nil`) and
+      `book_id` (create event with book FK, delete the book, re-fetch
+      event, assert `evt.BookID == nil`), all across SQLite locally and
+      the CI-provisioned Postgres service.
+- [x] Add a twenty-fourth dual-DB repository contract slice. ✅
+      `MegaBackupRepository` now routes every CRUD placeholder through
+      the selected dialect (`CreateHistory` / `UpdateHistory` /
+      `GetHistory` / `ListHistory` count + page / `DeleteHistory` /
+      `CreateManifestEntry` / `CreateManifestEntries` prepared bulk
+      insert with SQL rewritten BEFORE `tx.PrepareContext` /
+      `GetManifestEntries` / `GetLatestManifest`) and uses portable
+      `INSERT ... RETURNING id` for both `CreateHistory` and
+      `CreateManifestEntry` (replacing `LastInsertId`, which `lib/pq`
+      does not support). `nullUnixTimePtr(record.CompletedAt)` is
+      preserved on both `CreateHistory` and `UpdateHistory`; the NOT
+      NULL DEFAULT '' columns (`verification_status` /
+      `verification_details` / `error_message` / `sha256_hash`) are
+      bound as plain strings and NOT wrapped in `nullString` because
+      they are not nullable on either dialect. `TestMegaBackupRepositoryContract`
+      covers `GetHistory(-1)` / `UpdateHistory(missing)` /
+      `DeleteHistory(missing)` returning `ErrNotFound` via `errors.Is`,
+      `GetLatestManifest` on an empty DB returning `(nil, nil)`,
+      `CreateHistory` round-tripping `MetadataDBBackedUp=true` and
+      `=false` (raw int64 probe `assertMegaBackupMetadataDBBackedUpOnDisk`
+      pinning the on-disk 0/1 encoding for both branches), `CreateHistory`
+      with nil `CompletedAt` writing SQL NULL on disk via paired raw
+      probes `assertMegaBackupCompletedAtIsNull` /
+      `assertMegaBackupCompletedAtIsNotNull` shaped as
+      `SELECT CASE WHEN completed_at IS NULL THEN 1 ELSE 0 END FROM mega_backup_history WHERE id = ?`,
+      `CreateHistory` with empty `Status` ("") writing `""` on disk via
+      raw status probe (the schema's `DEFAULT 'pending'` does NOT fire),
+      `GetHistory` field-for-field round-trip via
+      `assertMegaBackupHistoryFields`, `ListHistory` baseline-delta
+      total + `ORDER BY started_at DESC` across three contract rows
+      whose `started_at` is derived from
+      `minMegaBackupStartedAtMillis(database) - 1, -2, -3` so contract
+      rows sort AFTER pre-existing rows (the helper scans into
+      `sql.NullInt64` and fails explicitly when `!Valid` so the
+      empty-table branch surfaces a clear error rather than an opaque
+      scan failure), two-page pagination with `total == baselineTotal + 3`
+      on both pages and pinned per-page IDs, clamp coverage on both
+      ends asserting full row count is returned (`(-1, -1)` clamps
+      `len == min(20, total)`, `(5000, 0)` clamps `len <= 1000` AND
+      `len == total`), `UpdateHistory` three-stage cycle —
+      populate-and-flip-`MetadataDBBackedUp`-false (full
+      `assertMegaBackupHistoryFields` round-trip), clear `CompletedAt`
+      back to nil (full `assertMegaBackupHistoryFields` round-trip
+      covering the IS NULL branch + every other column to catch a
+      regression in column-binding order on the second Update),
+      flip-`MetadataDBBackedUp`-back-true (full
+      `assertMegaBackupHistoryFields` round-trip plus raw int64 probe
+      pinning the Update path's 0→1 encoding — a regression that broke
+      bool→int64 only on the Update flip-up path would be caught here),
+      `DeleteHistory` happy path + double-delete returning `ErrNotFound`
+      via `errors.Is`, `CreateManifestEntry` single-entry happy path,
+      `CreateManifestEntries` empty-slice (`nil` and `[]{}`) → nil
+      error and no rows, `CreateManifestEntries` 3-entry batch inserted
+      in deliberately OUT-OF-SORT order (`c.epub`, `a.epub`, `b.pdf`)
+      so the `ORDER BY relative_path` ASC contract is actually exercised
+      (insertion order ≠ natural sort order), transaction rollback
+      contract via `CreateManifestEntries(ctx, -999, [2 entries])` —
+      FK violation on the shared `backupID = -999` rolls the whole
+      transaction back; pre-seeded entry under a real parent survives
+      unchanged, `GetManifestEntries(freshEmptyParentID)` returning
+      empty slice + nil error against a freshly-allocated parent that
+      has zero manifest children of its own (pinning the
+      "valid but empty parent id" branch distinct from the
+      "id that never existed" rollback re-probe), cross-backup
+      isolation (manifest from backup A does not surface in
+      `GetManifestEntries(B)`), an explicit CASCADE sub-test that
+      creates a fresh parent + child, sanity-checks pre-delete, runs
+      `DeleteHistory(parent)`, and re-asserts `GetManifestEntries(child)`
+      returns empty (pinning `ON DELETE CASCADE` actually fires for
+      `mega_backup_manifest` on both dialects), and a `GetLatestManifest`
+      "latest completed" adversarial phase that creates three
+      `status="completed"` parents with strictly-ascending `started_at`
+      plus a `status="running"` parent with a NEWER `started_at` plus a
+      `status="pending"` parent with an EVEN NEWER `started_at` — both
+      adversarial parents have their own marker manifest entries — and
+      asserts `GetLatestManifest` returns ONLY the third completed
+      parent's marker (pinning the WHERE filter is strict equality to
+      `'completed'`, not a negative `!= 'failed'` match), all across
+      SQLite locally and the CI-provisioned Postgres service.
+- [x] Add a twenty-fifth dual-DB repository contract slice. ✅
+      `EnrichmentJobsRepository` now routes every CRUD placeholder
+      through the selected dialect (`CreateJob` parent INSERT and the
+      prepared bulk child INSERT, `MarkRunning`, `MarkBookProcessed`
+      child + parent counter UPDATEs, `MarkJobCompleted`, `CancelJob`,
+      `GetActiveJob`, `GetJob`, `ListJobs` count + page, `ListJobBooks`
+      count + page, `ListPendingBookIDs`, `RepairOrphans` parent +
+      finished-at-scoped child sweep, `MarkRemainingSkipped` child +
+      parent UPDATEs, `statusOf`) and uses portable
+      `INSERT ... RETURNING id` for `CreateJob` (replacing
+      `LastInsertId`, which `lib/pq` does not support). The
+      `CreateManifestEntries`-style prepared-statement bulk child
+      INSERT routes its SQL through `RewritePlaceholders` BEFORE
+      `tx.PrepareContext` (this slice is the harness's third
+      prepared-statement contract after metadata's
+      `ReplaceSourcesByBookID` and mega backup's
+      `CreateManifestEntries`). `IsUniqueConstraintErr` is extended to
+      recognize the Postgres `pgconn.PgError` SQLSTATE 23505 typed
+      branch (with the substring fallback gated on the absence of a
+      typed driver error) so the `CreateJob` `idx_enrichment_jobs_one_active`
+      partial unique index path correctly returns `ErrDuplicate` on
+      Postgres — the helper previously only recognized SQLite
+      `SQLITE_CONSTRAINT_UNIQUE` (2067), silently breaking the
+      single-active-job contract on Postgres. The new typed Postgres
+      branch is unit-tested by `TestIsUniqueConstraintErrPostgresTyped`
+      across nil, wrapped 23505 (via `errors.As`), three sibling
+      23-class codes (23503 FK, 23514 CHECK, 23502 NOT NULL) that
+      must NOT classify as unique, an adversarial worst case
+      (typed 23503 whose Message embeds the unique-violation phrase —
+      the typed-error-gated fallback prevents misclassification), the
+      Postgres English substring fallback for un-typed drivers, two
+      SQLite English fallback shapes, and two negative cases.
+      `TestEnrichmentJobsRepositoryContract` covers missing-row paths
+      (`GetJob(missing)` / `MarkRunning(missing)` /
+      `MarkJobCompleted(missing, terminal)` /
+      `CancelJob(missing)` all returning `ErrNotFound`,
+      `MarkJobCompleted(missing, non-terminal)` returning the
+      terminal-rejection error rather than `ErrNotFound` so the
+      precedence of the terminal gate before `statusOf` is pinned,
+      `GetActiveJob(empty)` returning `(nil, nil)`); `CreateJob`
+      validation rejecting nil job / nil bookIDs / empty bookIDs /
+      zero-or-negative bookIDs before any DB call, with a follow-up
+      baseline-delta `ListJobs` total assertion proving the validation
+      aborted BEFORE any row leaked; `CreateJob` happy path with caller-
+      supplied `Status='running'` forced to `queued`, counters all
+      zeroed, caller-supplied `CreatedAt` preserved when non-zero,
+      `StartedAt` / `FinishedAt` / `LastError` forced to nil, paired
+      raw probes `assertEnrichmentJobColumnIsNull` /
+      `assertEnrichmentJobColumnIsNotNull` shaped as
+      `SELECT CASE WHEN <col> IS NULL THEN 1 ELSE 0 END FROM enrichment_jobs WHERE id = ?`
+      (dialect-portable integer return) pinning all five nullable
+      columns (`started_at`, `finished_at`, `last_error`,
+      `confidence_floor`, `merge_strategy`) on both populated and nil
+      branches; default-clock branch populating `CreatedAt` within 1s
+      of wall clock; nil `ConfidenceFloor` / nil `MergeStrategy` and
+      empty-string `MergeStrategy` (`MergeStrategy: &""` → SQL NULL on
+      disk per the `*MergeStrategy != ""` guard) writing SQL NULL on
+      disk plus a `GetJob` round-trip pinning that NULL round-trips
+      as `*MergeStrategy == nil` (not `&""`); `ConfidenceFloor=0.0`
+      explicit round-trip with paired on-disk NOT-NULL probe AND
+      `GetJob` round-trip confirming `*float64(0)` is non-NULL with
+      value `0.0` (a regression that switched the CreateJob branch
+      from `!= nil` to `> 0` would silently flip 0.0 to NULL — only
+      this explicit zero case catches it); child-row count + atomicity
+      across `len(bookIDs)` rows each at `status='pending'` with NULL
+      `error` / NULL `processed_at` on disk; full state-transition
+      matrix exercising `queued → running` (stamps `started_at` within
+      1s of wall clock, verified by re-fetch),
+      `queued → completed via MarkJobCompleted` rejected (must go
+      through running first), `queued → failed` direct via
+      `MarkJobCompleted` AND `queued → cancelled` direct via
+      `CancelJob` both allowed by `legalTransition` (pinning the
+      direct-to-terminal paths with raw `started_at IS NULL` probes
+      confirming neither path stamps `started_at`), `running → failed`
+      with non-nil `lastErr` (raw `last_error` NOT NULL probe),
+      `running → failed` with empty-string `&""` `lastErr` AND nil
+      `lastErr` (both leave `last_error` NULL on disk pinning the
+      `errVal.Valid = false` branch in `MarkJobCompleted`),
+      `running → completed` with non-nil `lastErr` (raw NOT NULL
+      probe + `GetJob` round-trip confirming the in-memory model
+      surfaces the wrap-up message), `running → cancelled` via
+      `CancelJob`, `completed → running` rejected, `failed → cancelled`
+      rejected, terminal-to-terminal rejected, same-state rejected,
+      and a `MarkRunning` race-loss path via the `forceEnrichmentJobStatus`
+      raw injector that flips a job to `running` out-of-band so
+      `statusOf` sees `running` and `legalTransition(running, running)`
+      rejects; `MarkBookProcessed` validation (invalid status, pending
+      status rejected), happy-path `succeeded` with NULL `error` on
+      disk + parent `processed_books+1, succeeded_books+1`, `failed`
+      with non-empty `errStr` pinning child `error` NOT NULL + parent
+      `processed_books+1, failed_books+1`, `skipped` with non-empty
+      `errStr` pinning that skipped rows ALSO use the `error` column
+      for the reason string AND that the parent `succeeded_books` /
+      `failed_books` counters do NOT advance (only `processed_books`
+      does), `failed` with empty `errStr` leaving `error` NULL on disk,
+      no-op short-circuit on missing bookID (returns nil, no parent
+      counter advance, no child row inserted), no-op short-circuit on
+      missing jobID (the WHERE clause filter rejects, returns nil, no
+      parent counter advance), no-op short-circuit on already-processed
+      row (re-marking a `succeeded` row to `failed` returns nil with no
+      parent counter advance because the WHERE `status='pending'`
+      filter rejects); `MarkRemainingSkipped` single-pending row + bulk
+      3-pending-row paths transitioning to `skipped` with `processed_at`
+      NOT NULL on disk AND `error` STILL NULL on disk (the bulk UPDATE
+      explicitly does NOT touch the `error` column), parent
+      `processed_books` bumped by the affected count while
+      `succeeded_books` / `failed_books` UNCHANGED, idempotent re-run
+      on a fully-processed job returning 0 with no counter drift;
+      `RepairOrphans` covering empty-running-set returning 0, single
+      `running → failed` orphan with all pending children transitioning
+      to `skipped` and the parent's `last_error` set to the documented
+      `'interrupted by process restart'` string, `queuedSurvivor` and
+      `completedSurvivor` companions UNTOUCHED by a second sweep that
+      has nothing to repair, AND a child-sweep-scope contract that
+      stands up a `forceEnrichmentJobStatus`-flipped `failed` job with a
+      far-past `finished_at` (deliberately distinct from any plausible
+      sweep wall-clock timestamp) and one pending child row, then runs
+      `RepairOrphans` with a fresh `running` orphan in the same DB —
+      the scope filter `WHERE status='failed' AND finished_at=?` MUST
+      exclude the pre-existing failed job's pending child, which the
+      contract pins explicitly (a regression that broadened the scope
+      to `WHERE status='failed'` alone would sweep the legitimate prior-
+      failure job's children into `skipped` and the test would catch it);
+      `GetActiveJob` queued-then-running-then-terminal lifecycle;
+      `ListJobs` baseline-delta total + `ORDER BY created_at DESC, id
+    DESC` with the `forceEnrichmentJobCreatedAt` deterministic
+      far-future injector across three page jobs (so DESC ordering is
+      race-free), two-page pagination with pinned per-page IDs, clamp
+      coverage on both ends (negative limit → 20, negative offset → 0,
+      oversized limit returns at most 1000 with `len == total` when
+      total <= 1000); `ListJobBooks` ASC ordering exercised across an
+      OUT-OF-SORT `[5003, 5001, 5002]` insertion that proves natural
+      sort order is not coincidentally exercised by insertion order,
+      two-page pagination with pinned per-page IDs, default-limit-50
+      clamp coverage, and `ListJobBooks(missing jobID)` returning
+      empty + total=0; `ListPendingBookIDs` ASC ordering + post-process
+      disappearance (processing a book moves it out of pending) +
+      missing-jobID empty path; and the single-active-job partial
+      unique index path (migration 024) covering `CreateJob` while a
+      queued job is active returning `ErrDuplicate` via
+      `errors.Is(err, ErrDuplicate)`, the same path while a running job
+      is active also returning `ErrDuplicate`, `ListJobs` baseline-delta
+      total proving the failed insert did NOT leak a parent row, and a
+      post-terminal `CreateJob` succeeding (proving the partial index
+      allows multiple terminal rows). The non-contract decoy job is
+      registered with an explicit per-id `t.Cleanup` IMMEDIATELY after
+      `CreateJob` success, has its `Filter.TitleContains` set to a
+      marker that DOES NOT match the `filter_json LIKE '%<marker>%'`
+      cleanup filter, and is transitioned to `completed` BEFORE any
+      contract row is inserted so it never trips the partial unique
+      index, all across SQLite locally and the CI-provisioned Postgres
+      service.
 - Add Postgres migrations for new platform resources as Phase 4-8 auth,
   membership, upload, asset, and variant schemas are introduced.
 - Add a repository/service contract test harness that runs against:
@@ -852,9 +1146,16 @@ DESC` with three contract rows on the Alpha book whose scores
     subscription, import history, device registration, notification, book
     format, recommendation, loan, edition, source config, user rating,
     user review, reading status, personal recommendation,
-    recommendation cache, backup, and metadata (metadata sources +
-    identifiers) coverage exists through a reusable repository contract
-    harness; service-layer parity remains open.
+    recommendation cache, backup, metadata (metadata sources +
+    identifiers), ebook sync (configs + events with `ON DELETE SET
+NULL` semantics), mega backup (history + manifest CASCADE
+    children + `GetLatestManifest` `status='completed'` filter), and
+    enrichment jobs (parent + per-book child rows with
+    `ON DELETE CASCADE` children, server-side state-machine validation,
+    single-active-job partial unique index from migration 024, and
+    `RepairOrphans` finished-at-scoped child sweep) coverage exists
+    through a reusable repository contract harness; service-layer
+    parity remains open.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - Use Postgres full-text search for core catalog search.
   - Add trigram/fuzzy matching only where needed for dedupe/search quality.
@@ -867,9 +1168,9 @@ DESC` with three contract rows on the Alpha book whose scores
   `EditionsRepository`, `SourceConfigRepository`, `UserRatingRepository`,
   `UserReviewRepository`, `ReadingStatusRepository`,
   `PersonalRecommendationRepository`, `RecommendationCacheRepository`,
-  `BackupRepository`, and `MetadataRepository` are converted slices;
-  remaining repositories (`BookRepository`, `CalibreRepository`,
-  `EnrichmentJobsRepository`, `MegaBackupRepository`, `SyncRepository`,
+  `BackupRepository`, `MetadataRepository`, `SyncRepository`,
+  `MegaBackupRepository`, and `EnrichmentJobsRepository` are converted
+  slices; remaining repositories (`BookRepository`, `CalibreRepository`,
   and the enrichment filter SQL in `books_enrichment_filter.go`) are
   still SQLite-shaped and explicitly deferred — see ADR 0003 status
   log).
@@ -1265,6 +1566,96 @@ existing.last_run END` self-referencing subquery clamp (replacing the
   `tx.PrepareContext`, the loop body, and `defer stmt.Close()` behind
   `if len(sources) > 0` so the empty-slice path runs DELETE + Commit
   unconditionally without preparing an unused statement.
+  `TestSyncRepositoryContract` extends the harness further:
+  `SyncRepository` CRUD across both `ebook_sync_configs` and
+  `ebook_sync_events` with portable `INSERT ... RETURNING id` on
+  both `CreateConfig` and `CreateEvent`, `nullUnixTimePtr(evt.CompletedAt)`
+  wiring on both `CreateEvent` and `UpdateEvent` so a nil pointer
+  never crashes under `lib/pq`'s value-coercion path, paired raw
+  probes `assertSyncConfigColumnIsNull` / `...IsNotNull` (shaped as
+  `SELECT CASE WHEN <col> IS NULL THEN 1 ELSE 0 END FROM ebook_sync_configs WHERE id = ?`)
+  pinning both NULL and NOT NULL branches of every nullable column on
+  configs (`folder_path`, `webhook_secret`) and events (`config_id`,
+  `book_id`, `file_path`, `error_message`, `completed_at`), raw int64
+  `is_active` BIGINT 0/1 probe with both branches, `CreateConfig`
+  preserve-when-non-zero contract verifying that an explicit
+  caller-supplied `CreatedAt`/`UpdatedAt` survives both the in-memory
+  struct AND the read-back through `GetConfig`, `ListConfigs`
+  baseline-delta total + `ORDER BY id` with set-membership isolation
+  against a non-contract decoy, `UpdateConfig` flip+clear+repopulate
+  cycle with paired raw probes both directions, `forceSyncConfigUpdatedAt`
+  deterministic past-`updated_at` injector so the post-Update
+  `UpdatedAt.After(pre)` assertion cannot silently pass when Create
+  and Update fall in the same wall-clock millisecond, explicit
+  `CreatedAt` preservation across Update verified by re-fetch (a
+  regression that added `created_at = ?` to the UPDATE SET list
+  would be caught immediately), `CreateEvent` with empty `Status`
+  ("") writing `""` on disk via raw status probe (the schema's
+  `DEFAULT 'pending'` does NOT fire because Go binds the empty
+  string explicitly), `ListEvents` deterministic `forceSyncEventCreatedAt`
+  past-`created_at` injector eliminating the same-ms-Create race,
+  cross-config and cross-event isolation against a second contract
+  config + event under a non-contract config, `ListEvents(missing)`
+  returning empty page + total=0, offset+limit clamp coverage with
+  pinned intent on the upper clamp (`len <= 1000 AND len == total`),
+  a two-page traversal at `(0, 2, 1)` and `(0, 2, 3)` that pins the
+  documented `LIMIT ? OFFSET ?` argument order — a regression that
+  swapped LIMIT/OFFSET binding would return wrong rows on the second
+  page, and `ON DELETE SET NULL` pinned for BOTH `config_id` and
+  `book_id` (create event with FK populated, delete the parent,
+  re-fetch event, assert the pointer becomes nil — pins the
+  documented FK action on both dialects).
+  `TestMegaBackupRepositoryContract` extends the harness further:
+  `MegaBackupRepository` CRUD across both `mega_backup_history` and
+  `mega_backup_manifest` with portable `INSERT ... RETURNING id` on
+  both `CreateHistory` and `CreateManifestEntry`. The
+  `CreateManifestEntries` prepared-statement bulk insert routes its
+  SQL through `RewritePlaceholders` BEFORE `tx.PrepareContext` (this
+  slice is the harness's second prepared-statement contract after
+  metadata's `ReplaceSourcesByBookID`); `nullUnixTimePtr(record.CompletedAt)`
+  preserved on both `CreateHistory` and `UpdateHistory`; the NOT
+  NULL DEFAULT '' columns (`verification_status`,
+  `verification_details`, `error_message`, `sha256_hash`) are bound
+  as plain strings and NOT wrapped in `nullString`. Coverage
+  includes paired raw `assertMegaBackupCompletedAtIsNull` /
+  `...IsNotNull` probes pinning both branches on disk, raw int64
+  `assertMegaBackupMetadataDBBackedUpOnDisk` probe pinning the
+  bool→int64 0/1 encoding on both `Create` AND `Update` paths
+  (via a three-stage Update cycle: populate-and-flip-false, clear
+  CompletedAt, flip-back-true — full `assertMegaBackupHistoryFields`
+  round-trip on every stage so a regression in column-binding order
+  on any Update would be caught), `CreateHistory` with empty `Status`
+  ("") writing `""` on disk via raw status probe (the schema
+  `DEFAULT 'pending'` does NOT fire), `ListHistory` baseline-delta
+  total + `ORDER BY started_at DESC` across three contract rows
+  derived from `minMegaBackupStartedAtMillis(database) - 1, -2, -3`
+  (the helper scans into `sql.NullInt64` and fails explicitly when
+  `!Valid` so the empty-table branch surfaces a clear error rather
+  than an opaque scan failure), two-page pagination with pinned
+  per-page IDs, clamp coverage on both ends asserting full row count
+  is returned, `CreateManifestEntries` empty-slice (`nil` and `[]{}`)
+  → nil error and no rows, `CreateManifestEntries` 3-entry batch
+  inserted in deliberately OUT-OF-SORT order so `ORDER BY
+  relative_path` ASC is actually exercised (insertion order ≠
+  natural sort order), transaction rollback contract via
+  `CreateManifestEntries(ctx, -999, [2 entries])` — FK violation on
+  the shared `backupID = -999` rolls the whole transaction back and
+  pre-seeded entries under a real parent survive unchanged,
+  `GetManifestEntries(freshEmptyParentID)` returning empty slice +
+  nil error against a freshly-allocated parent that has zero
+  manifest children (pinning the "valid but empty parent id"
+  branch distinct from the "id that never existed" rollback
+  re-probe), cross-backup isolation, an explicit CASCADE sub-test
+  pinning that `ON DELETE CASCADE` fires for `mega_backup_manifest`
+  on both dialects, and a `GetLatestManifest` "latest completed"
+  adversarial phase that creates three `status="completed"` parents
+  with strictly-ascending `started_at` plus a `status="running"`
+  parent with a NEWER `started_at` plus a `status="pending"` parent
+  with an EVEN NEWER `started_at` (both adversarial parents have
+  their own marker manifest entries) — asserts `GetLatestManifest`
+  returns ONLY the third completed parent's marker, pinning the
+  WHERE filter is strict equality to `'completed'`, not a negative
+  `!= 'failed'` match.
 - Broader dual-DB repository contract tests.
 - Search parity tests.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.

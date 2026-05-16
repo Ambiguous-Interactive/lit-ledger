@@ -32,9 +32,15 @@ func (r *SyncRepository) CreateConfig(ctx context.Context, cfg *models.EbookSync
 		isActive = 1
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO ebook_sync_configs (name, method, folder_path, file_patterns, webhook_secret, is_active, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO ebook_sync_configs (name, method, folder_path, file_patterns, webhook_secret, is_active, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; config fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		cfg.Name,
 		cfg.Method,
 		nullString(cfg.FolderPath),
@@ -43,14 +49,9 @@ func (r *SyncRepository) CreateConfig(ctx context.Context, cfg *models.EbookSync
 		isActive,
 		cfg.CreatedAt,
 		cfg.UpdatedAt,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting sync config: %w", err)
-	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
 	}
 	cfg.ID = id
 	return id, nil
@@ -58,9 +59,11 @@ func (r *SyncRepository) CreateConfig(ctx context.Context, cfg *models.EbookSync
 
 // GetConfig retrieves a single sync config by ID.
 func (r *SyncRepository) GetConfig(ctx context.Context, id int64) (*models.EbookSyncConfig, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, name, method, folder_path, file_patterns, webhook_secret, is_active, created_at, updated_at
-		FROM ebook_sync_configs WHERE id = ?`, id)
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, method, folder_path, file_patterns, webhook_secret, is_active, created_at, updated_at
+		FROM ebook_sync_configs WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, id)
 
 	cfg, err := scanSyncConfig(row)
 	if err != nil {
@@ -71,9 +74,11 @@ func (r *SyncRepository) GetConfig(ctx context.Context, id int64) (*models.Ebook
 
 // ListConfigs retrieves all sync configs.
 func (r *SyncRepository) ListConfigs(ctx context.Context) ([]models.EbookSyncConfig, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, name, method, folder_path, file_patterns, webhook_secret, is_active, created_at, updated_at
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, method, folder_path, file_patterns, webhook_secret, is_active, created_at, updated_at
 		FROM ebook_sync_configs ORDER BY id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing sync configs: %w", err)
 	}
@@ -113,9 +118,12 @@ func (r *SyncRepository) UpdateConfig(ctx context.Context, cfg *models.EbookSync
 		isActive = 1
 	}
 
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE ebook_sync_configs SET name = ?, method = ?, folder_path = ?, file_patterns = ?, webhook_secret = ?, is_active = ?, updated_at = ?
+		WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; config fields and ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE ebook_sync_configs SET name = ?, method = ?, folder_path = ?, file_patterns = ?, webhook_secret = ?, is_active = ?, updated_at = ?
-		WHERE id = ?`,
+		query,
 		cfg.Name,
 		cfg.Method,
 		nullString(cfg.FolderPath),
@@ -141,7 +149,9 @@ func (r *SyncRepository) UpdateConfig(ctx context.Context, cfg *models.EbookSync
 
 // DeleteConfig removes a sync config by ID.
 func (r *SyncRepository) DeleteConfig(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM ebook_sync_configs WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM ebook_sync_configs WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting sync config: %w", err)
 	}
@@ -162,9 +172,15 @@ func (r *SyncRepository) CreateEvent(ctx context.Context, evt *models.EbookSyncE
 		evt.CreatedAt = models.Now()
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO ebook_sync_events (config_id, source, file_path, file_name, format, status, book_id, error_message, created_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO ebook_sync_events (config_id, source, file_path, file_name, format, status, book_id, error_message, created_at, completed_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; event fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		nullInt64Ptr(evt.ConfigID),
 		evt.Source,
 		nullString(evt.FilePath),
@@ -174,15 +190,10 @@ func (r *SyncRepository) CreateEvent(ctx context.Context, evt *models.EbookSyncE
 		nullInt64Ptr(evt.BookID),
 		nullString(evt.ErrorMessage),
 		evt.CreatedAt,
-		evt.CompletedAt,
-	)
+		nullUnixTimePtr(evt.CompletedAt),
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting sync event: %w", err)
-	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
 	}
 	evt.ID = id
 	return id, nil
@@ -190,13 +201,16 @@ func (r *SyncRepository) CreateEvent(ctx context.Context, evt *models.EbookSyncE
 
 // UpdateEvent modifies an existing sync event.
 func (r *SyncRepository) UpdateEvent(ctx context.Context, evt *models.EbookSyncEvent) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE ebook_sync_events SET status = ?, book_id = ?, error_message = ?, completed_at = ?
+		WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; event fields and ID are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE ebook_sync_events SET status = ?, book_id = ?, error_message = ?, completed_at = ?
-		WHERE id = ?`,
+		query,
 		evt.Status,
 		nullInt64Ptr(evt.BookID),
 		nullString(evt.ErrorMessage),
-		evt.CompletedAt,
+		nullUnixTimePtr(evt.CompletedAt),
 		evt.ID,
 	)
 	if err != nil {
@@ -215,9 +229,11 @@ func (r *SyncRepository) UpdateEvent(ctx context.Context, evt *models.EbookSyncE
 
 // GetEvent retrieves a single sync event by ID.
 func (r *SyncRepository) GetEvent(ctx context.Context, id int64) (*models.EbookSyncEvent, error) {
-	row := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, config_id, source, file_path, file_name, format, status, book_id, error_message, created_at, completed_at
-		FROM ebook_sync_events WHERE id = ?`, id)
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, config_id, source, file_path, file_name, format, status, book_id, error_message, created_at, completed_at
+		FROM ebook_sync_events WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, id)
 
 	evt, err := scanSyncEvent(row)
 	if err != nil {
@@ -247,16 +263,18 @@ func (r *SyncRepository) ListEvents(ctx context.Context, configID int64, limit, 
 		queryArgs = append(queryArgs, configID)
 	}
 
-	countQuery := `SELECT COUNT(*) FROM ebook_sync_events` + whereClause
-	query := `SELECT id, config_id, source, file_path, file_name, format, status, book_id, error_message, created_at, completed_at
-		FROM ebook_sync_events` + whereClause + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM ebook_sync_events` + whereClause)
+	query := r.db.Dialect().RewritePlaceholders(`SELECT id, config_id, source, file_path, file_name, format, status, book_id, error_message, created_at, completed_at
+		FROM ebook_sync_events` + whereClause + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`)
 	queryArgs = append(queryArgs, limit, offset)
 
 	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; configID is still bound as a parameter when the WHERE clause is present
 	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting sync events for list (configID=%d limit=%d offset=%d): %w", configID, limit, offset, err)
 	}
 
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; configID/limit/offset are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing sync events (configID=%d limit=%d offset=%d): %w", configID, limit, offset, err)

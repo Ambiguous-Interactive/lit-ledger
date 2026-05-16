@@ -25,12 +25,18 @@ func (r *MegaBackupRepository) CreateHistory(ctx context.Context, record *models
 		metadataDB = 1
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO mega_backup_history
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO mega_backup_history
 		(source_path, destination_path, backup_type, status, total_files, total_size,
 		 files_copied, bytes_copied, files_skipped, metadata_db_backed_up,
 		 verification_status, verification_details, error_message, started_at, completed_at, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		record.SourcePath,
 		record.DestinationPath,
 		record.BackupType,
@@ -47,15 +53,11 @@ func (r *MegaBackupRepository) CreateHistory(ctx context.Context, record *models
 		record.StartedAt,
 		nullUnixTimePtr(record.CompletedAt),
 		record.DurationMs,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting mega backup history: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	record.ID = id
 	return id, nil
 }
@@ -67,14 +69,18 @@ func (r *MegaBackupRepository) UpdateHistory(ctx context.Context, record *models
 		metadataDB = 1
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx,
-		`UPDATE mega_backup_history SET
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE mega_backup_history SET
 		 source_path = ?, destination_path = ?, backup_type = ?, status = ?,
 		 total_files = ?, total_size = ?, files_copied = ?, bytes_copied = ?,
 		 files_skipped = ?, metadata_db_backed_up = ?,
 		 verification_status = ?, verification_details = ?, error_message = ?,
 		 started_at = ?, completed_at = ?, duration_ms = ?
-		WHERE id = ?`,
+		WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields and ID are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx,
+		query,
 		record.SourcePath,
 		record.DestinationPath,
 		record.BackupType,
@@ -113,12 +119,15 @@ func (r *MegaBackupRepository) GetHistory(ctx context.Context, id int64) (*model
 	var completedAt sql.NullInt64
 	var metadataDB int64
 
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id, source_path, destination_path, backup_type, status,
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, source_path, destination_path, backup_type, status,
 		 total_files, total_size, files_copied, bytes_copied, files_skipped,
 		 metadata_db_backed_up, verification_status, verification_details,
 		 error_message, started_at, completed_at, duration_ms
-		FROM mega_backup_history WHERE id = ?`, id).Scan(
+		FROM mega_backup_history WHERE id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
 		&rec.ID, &rec.SourcePath, &rec.DestinationPath, &rec.BackupType, &rec.Status,
 		&rec.TotalFiles, &rec.TotalSize, &rec.FilesCopied, &rec.BytesCopied, &rec.FilesSkipped,
 		&metadataDB, &rec.VerificationStatus, &rec.VerificationDetails,
@@ -154,19 +163,24 @@ func (r *MegaBackupRepository) ListHistory(ctx context.Context, limit, offset in
 		offset = 0
 	}
 
+	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM mega_backup_history")
 	var total int
-	if err := r.db.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM mega_backup_history`).Scan(&total); err != nil {
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting mega backup history for list (limit=%d offset=%d): %w", limit, offset, err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, source_path, destination_path, backup_type, status,
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, source_path, destination_path, backup_type, status,
 		 total_files, total_size, files_copied, bytes_copied, files_skipped,
 		 metadata_db_backed_up, verification_status, verification_details,
 		 error_message, started_at, completed_at, duration_ms
 		FROM mega_backup_history
 		ORDER BY started_at DESC
-		LIMIT ? OFFSET ?`, limit, offset)
+		LIMIT ? OFFSET ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing mega backup history (limit=%d offset=%d): %w", limit, offset, err)
 	}
@@ -206,7 +220,9 @@ func (r *MegaBackupRepository) ListHistory(ctx context.Context, limit, offset in
 // DeleteHistory removes a mega backup history record by ID. Associated manifest entries
 // are deleted by ON DELETE CASCADE.
 func (r *MegaBackupRepository) DeleteHistory(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, "DELETE FROM mega_backup_history WHERE id = ?", id)
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM mega_backup_history WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting mega backup history: %w", err)
 	}
@@ -223,25 +239,27 @@ func (r *MegaBackupRepository) DeleteHistory(ctx context.Context, id int64) erro
 
 // CreateManifestEntry inserts a single manifest entry and returns its ID.
 func (r *MegaBackupRepository) CreateManifestEntry(ctx context.Context, entry *models.MegaBackupManifestEntry) (int64, error) {
-	result, err := r.db.Writer().ExecContext(ctx,
-		`INSERT INTO mega_backup_manifest
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO mega_backup_manifest
 		(backup_id, file_path, relative_path, file_size, mod_time, sha256_hash)
-		VALUES (?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; entry fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
 		entry.BackupID,
 		entry.FilePath,
 		entry.RelativePath,
 		entry.FileSize,
 		entry.ModTime,
 		entry.SHA256Hash,
-	)
+	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting mega backup manifest entry: %w", err)
 	}
 
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("getting last insert id: %w", err)
-	}
 	entry.ID = id
 	return id, nil
 }
@@ -258,10 +276,13 @@ func (r *MegaBackupRepository) CreateManifestEntries(ctx context.Context, backup
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO mega_backup_manifest
+	insertQuery := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO mega_backup_manifest
 		(backup_id, file_path, relative_path, file_size, mod_time, sha256_hash)
 		VALUES (?, ?, ?, ?, ?, ?)`)
+
+	//#nosec G701 -- insertQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; entry fields are still bound as parameters
+	stmt, err := tx.PrepareContext(ctx, insertQuery)
 	if err != nil {
 		return fmt.Errorf("preparing manifest insert: %w", err)
 	}
@@ -289,11 +310,14 @@ func (r *MegaBackupRepository) CreateManifestEntries(ctx context.Context, backup
 
 // GetManifestEntries retrieves all manifest entries for a given backup.
 func (r *MegaBackupRepository) GetManifestEntries(ctx context.Context, backupID int64) ([]models.MegaBackupManifestEntry, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		`SELECT id, backup_id, file_path, relative_path, file_size, mod_time, sha256_hash, created_at
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, backup_id, file_path, relative_path, file_size, mod_time, sha256_hash, created_at
 		FROM mega_backup_manifest
 		WHERE backup_id = ?
-		ORDER BY relative_path`, backupID)
+		ORDER BY relative_path`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; backup id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, backupID)
 	if err != nil {
 		return nil, fmt.Errorf("querying manifest entries: %w", err)
 	}
@@ -319,12 +343,15 @@ func (r *MegaBackupRepository) GetManifestEntries(ctx context.Context, backupID 
 // GetLatestManifest retrieves manifest entries from the most recent completed backup.
 func (r *MegaBackupRepository) GetLatestManifest(ctx context.Context) ([]models.MegaBackupManifestEntry, error) {
 	// Find the latest completed backup ID.
-	var latestID int64
-	err := r.db.Reader().QueryRowContext(ctx,
-		`SELECT id FROM mega_backup_history
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id FROM mega_backup_history
 		WHERE status = 'completed'
 		ORDER BY started_at DESC
-		LIMIT 1`).Scan(&latestID)
+		LIMIT 1`)
+
+	var latestID int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	err := r.db.Reader().QueryRowContext(ctx, query).Scan(&latestID)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
