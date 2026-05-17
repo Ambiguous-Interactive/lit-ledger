@@ -102,7 +102,7 @@ func (r *DeviceRegistrationRepository) GetByID(ctx context.Context, id int64) (*
 func (r *DeviceRegistrationRepository) List(ctx context.Context) ([]models.DeviceRegistration, error) {
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
-		FROM device_registrations ORDER BY created_at DESC`)
+		FROM device_registrations ORDER BY created_at DESC, id DESC`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
 	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
@@ -135,7 +135,7 @@ func (r *DeviceRegistrationRepository) List(ctx context.Context) ([]models.Devic
 func (r *DeviceRegistrationRepository) ListByPlatform(ctx context.Context, platform string) ([]models.DeviceRegistration, error) {
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
-		FROM device_registrations WHERE platform = ? ORDER BY created_at DESC`)
+		FROM device_registrations WHERE platform = ? ORDER BY created_at DESC, id DESC`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; platform is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, platform)
 	if err != nil {

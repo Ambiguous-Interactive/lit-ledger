@@ -139,12 +139,16 @@ CREATE VIRTUAL TABLE books_fts USING fts5(
 Three triggers (`books_ai`, `books_ad`, `books_au`) keep FTS in sync on INSERT/DELETE/UPDATE. Query via:
 
 ```sql
-SELECT b.* FROM books_fts fts
+SELECT b.id, b.title, b.subtitle, b.description, b.page_count, b.language,
+       b.publication_date, b.cover_image_path, b.summary, b.rating,
+       b.cover_image_url, b.publisher_id, b.series_id, b.series_position,
+       b.source, b.media_type, b.created_at, b.updated_at, b.cover_generation
+FROM books_fts fts
 JOIN books b ON b.id = fts.rowid
-WHERE books_fts MATCH ? ORDER BY rank
+WHERE books_fts MATCH ? ORDER BY rank, b.id ASC
 ```
 
-Always sanitize user input for FTS5 MATCH (see `sanitizeFTSQuery` in `internal/db/books.go`).
+Always sanitize user input for FTS5 MATCH (see `sanitizeFTSQuery` in `internal/db/books.go`). Repository SQL must enumerate projections; avoid `SELECT *` / `b.*` so added columns cannot change scan arity or order during rolling deploys.
 
 ---
 
@@ -214,7 +218,7 @@ func NewBookRepository(db *DB) *BookRepository
 - **Reads** use `db.Reader()` (multi-connection pool)
 - **Writes** use `db.Writer()` (single-connection pool)
 - **Set-style joins**: Delete-all-then-insert in a transaction (e.g., `SetBookAuthors`, `SetBookTags`)
-- **Pagination**: `LIMIT ? OFFSET ?` with `COUNT(*) OVER()` window function for total
+- **Pagination**: call `normalizePagination` / `normalizeUnboundedPagination`; use `LIMIT ? OFFSET ?` with a unique `ORDER BY` tie-breaker plus a separate `SELECT COUNT(*)` query for totals
 - **Filtering**: Dynamic query building with `strings.Builder` and conditional JOINs
 - **ErrNotFound**: Returned when `sql.ErrNoRows` or `RowsAffected() == 0`
 

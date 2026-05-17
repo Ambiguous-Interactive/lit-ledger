@@ -83,7 +83,7 @@ func (r *RecommendationRepository) ListByBookID(ctx context.Context, bookID int6
 	if !includeDismissed {
 		query += " AND dismissed = 0"
 	}
-	query += " ORDER BY confidence DESC LIMIT 100"
+	query += " ORDER BY confidence DESC, id DESC LIMIT 100"
 
 	query = r.db.Dialect().RewritePlaceholders(query)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
@@ -125,15 +125,7 @@ func (r *RecommendationRepository) ListByBookID(ctx context.Context, bookID int6
 // engine's contributions. This lets the frontend engine switcher surface
 // a meaningful per-engine history while preserving cross-engine default.
 func (r *RecommendationRepository) ListRecent(ctx context.Context, limit, offset int, source string) ([]models.Recommendation, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := `SELECT COUNT(*) FROM recommendations WHERE dismissed = 0`
 	listQuery := `SELECT id, book_id, title, author, reason, confidence, source, generated_at, dismissed
@@ -147,7 +139,7 @@ func (r *RecommendationRepository) ListRecent(ctx context.Context, limit, offset
 		countArgs = append(countArgs, source)
 		listArgs = append(listArgs, source)
 	}
-	listQuery += ` ORDER BY generated_at DESC LIMIT ? OFFSET ?`
+	listQuery += ` ORDER BY generated_at DESC, id DESC LIMIT ? OFFSET ?`
 	listArgs = append(listArgs, limit, offset)
 
 	countQuery = r.db.Dialect().RewritePlaceholders(countQuery)

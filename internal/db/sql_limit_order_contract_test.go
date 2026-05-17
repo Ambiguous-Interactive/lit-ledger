@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -37,6 +38,22 @@ var limitPattern = regexp.MustCompile(`(?i)\bLIMIT\s+\d+\b|\bLIMIT\s+\?`)
 
 // orderByPattern detects an ORDER BY clause anywhere in the same literal.
 var orderByPattern = regexp.MustCompile(`(?i)\bORDER\s+BY\b`)
+
+// stableIDOrderTermPattern matches a bare final ORDER BY term that is unique
+// across the result set. Expressions such as "id % 10" must not match.
+var stableIDOrderTermPattern = regexp.MustCompile(`(?i)^(([[:alpha:]_][[:alnum:]_]*)\.)?id(\s+(ASC|DESC))?$`)
+
+// stableRelationshipOrderTermPattern matches the one non-id relationship key
+// accepted by stableLimitOrderByHasTieBreaker after checking the query shape.
+var stableRelationshipOrderTermPattern = regexp.MustCompile(`(?i)^book_id(\s+(ASC|DESC))?$`)
+
+// stableRelationshipParentFilterPattern matches the exact parent equality
+// filter shape that makes ListJobBooks' ORDER BY book_id unique.
+var stableRelationshipParentFilterPattern = regexp.MustCompile(`(?i)\bWHERE\s+JOB_ID\s*=\s*\?`)
+
+// stableRelationshipTablePattern matches only the real relationship table, not
+// suffix/prefix table names with the same token.
+var stableRelationshipTablePattern = regexp.MustCompile(`(?i)\bFROM\s+ENRICHMENT_JOB_BOOKS\b`)
 
 // limitOrderAllowEntry matches a string literal where LIMIT without ORDER BY
 // is provably deterministic (for example, a lookup by a UNIQUE key). The
@@ -182,6 +199,86 @@ func TestSQLLimitRequiresOrderBy(t *testing.T) {
 	}
 }
 
+func TestSQLLimitOrderByIncludesUniqueTieBreaker(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
+	internalRoot := filepath.Join(repoRoot, "internal")
+
+	var violations []string
+	files := testutil.WalkGoSourceFiles(t, []string{internalRoot}, testutil.WalkOptions{})
+	for _, path := range files {
+		fset := token.NewFileSet()
+		fileAST, parseErr := parser.ParseFile(fset, path, nil, parser.ParseComments)
+		if parseErr != nil {
+			t.Errorf("parser.ParseFile(%q): %v", path, parseErr)
+			continue
+		}
+
+		ast.Inspect(fileAST, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			value, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			if !limitPattern.MatchString(value) || !orderByPattern.MatchString(value) {
+				return true
+			}
+			if stableLimitOrderByHasTieBreaker(value) {
+				return true
+			}
+			pos := fset.Position(lit.Pos())
+			violations = append(violations,
+				pos.String()+`: SQL "ORDER BY" before "LIMIT" lacks unique tie-breaker: `+firstLine(value))
+			return true
+		})
+	}
+
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf(
+			"SQL LIMIT ORDER BY clauses without a unique tie-breaker:\n%s\n\nFix: add a unique final key such as id ASC/DESC so equal-rank pages stay deterministic.",
+			strings.Join(violations, "\n"),
+		)
+	}
+}
+
+func TestBookRepositoryListSortFragmentsIncludeTieBreakers(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	booksPath := filepath.Join(filepath.Dir(thisFile), "books.go")
+	content, err := os.ReadFile(booksPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) returned unexpected error: %v", booksPath, err)
+	}
+
+	required := []string{
+		`query.WriteString(" ORDER BY LOWER(b.title) ASC, b.title ASC, b.id ASC")`,
+		`query.WriteString(" ORDER BY LOWER(b.title) DESC, b.title DESC, b.id DESC")`,
+		`query.WriteString(" ORDER BY b.created_at ASC, b.id ASC")`,
+		`query.WriteString(" ORDER BY b.created_at DESC, b.id DESC")`,
+		`query.WriteString(" ORDER BY b.updated_at ASC, b.id ASC")`,
+		`query.WriteString(" ORDER BY b.updated_at DESC, b.id DESC")`,
+		`query.WriteString(" ORDER BY b.id ASC")`,
+	}
+	for _, want := range required {
+		if !strings.Contains(string(content), want) {
+			t.Fatalf("%s missing deterministic BookRepository.List sort fragment %q", booksPath, want)
+		}
+	}
+}
+
 // TestSQLLimitContractRegexSmoke keeps the detector regexes honest against a
 // few in-line fixtures so a future regex refactor cannot silently disarm the
 // contract test. Kept alongside the main test so the intent is immediate.
@@ -257,6 +354,109 @@ func TestSQLLimitContractRegexSmoke(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSQLLimitOrderTieBreakerRegexSmoke(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		sql  string
+		want bool
+	}{
+		{
+			name: "timestamp only order is unstable",
+			sql:  "SELECT id FROM t ORDER BY created_at DESC LIMIT ? OFFSET ?",
+			want: false,
+		},
+		{
+			name: "standalone id tie-breaker",
+			sql:  "SELECT id FROM t ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+			want: true,
+		},
+		{
+			name: "qualified id tie-breaker",
+			sql:  "SELECT b.id FROM books b ORDER BY rank, b.id ASC LIMIT ? OFFSET ?",
+			want: true,
+		},
+		{
+			name: "book_id relationship key",
+			sql:  "SELECT job_id, book_id FROM enrichment_job_books WHERE job_id=? ORDER BY book_id ASC LIMIT ? OFFSET ?",
+			want: true,
+		},
+		{
+			name: "book_id without parent filter is not unique",
+			sql:  "SELECT book_id FROM books ORDER BY book_id ASC LIMIT ? OFFSET ?",
+			want: false,
+		},
+		{
+			name: "book_id with broad parent predicate is not unique",
+			sql:  "SELECT book_id FROM enrichment_job_books WHERE job_id IS NOT NULL ORDER BY book_id ASC LIMIT ? OFFSET ?",
+			want: false,
+		},
+		{
+			name: "book_id suffix table is not allowlisted",
+			sql:  "SELECT book_id FROM enrichment_job_books_archive WHERE job_id=? ORDER BY book_id ASC LIMIT ? OFFSET ?",
+			want: false,
+		},
+		{
+			name: "id expression is not a unique tie-breaker",
+			sql:  "SELECT id FROM t ORDER BY id % 10 LIMIT ? OFFSET ?",
+			want: false,
+		},
+		{
+			name: "identifier suffix is not standalone id",
+			sql:  "SELECT id FROM t ORDER BY grid DESC LIMIT ? OFFSET ?",
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := stableLimitOrderByHasTieBreaker(tc.sql)
+			if got != tc.want {
+				t.Fatalf("stableLimitOrderByHasTieBreaker(%q) = %v, want %v", tc.sql, got, tc.want)
+			}
+		})
+	}
+}
+
+func stableLimitOrderByHasTieBreaker(sql string) bool {
+	orderClause, ok := orderByClause(sql)
+	if !ok {
+		return false
+	}
+	term := finalOrderTerm(orderClause)
+	if stableIDOrderTermPattern.MatchString(term) {
+		return true
+	}
+	if !stableRelationshipOrderTermPattern.MatchString(term) {
+		return false
+	}
+	return stableRelationshipTablePattern.MatchString(sql) &&
+		stableRelationshipParentFilterPattern.MatchString(sql)
+}
+
+func finalOrderTerm(orderClause string) string {
+	parts := strings.Split(orderClause, ",")
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(parts[len(parts)-1])
+}
+
+func orderByClause(sql string) (string, bool) {
+	orderMatch := orderByPattern.FindStringIndex(sql)
+	if orderMatch == nil {
+		return "", false
+	}
+	limitMatch := limitPattern.FindStringIndex(sql[orderMatch[1]:])
+	if limitMatch == nil {
+		return sql[orderMatch[1]:], true
+	}
+	return sql[orderMatch[1] : orderMatch[1]+limitMatch[0]], true
 }
 
 func firstLine(s string) string {

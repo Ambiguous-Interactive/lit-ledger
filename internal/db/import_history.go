@@ -108,15 +108,7 @@ func (r *ImportHistoryRepository) GetByID(ctx context.Context, id int64) (*model
 
 // List retrieves import history records with pagination, newest first.
 func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) ([]models.ImportHistory, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM import_history")
 	var total int
@@ -128,7 +120,7 @@ func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) (
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT id, source, filename, record_count, imported_at, status, errors
 		FROM import_history
-		ORDER BY imported_at DESC
+		ORDER BY imported_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
 
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters

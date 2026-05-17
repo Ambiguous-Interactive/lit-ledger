@@ -162,15 +162,7 @@ func (r *UserRatingRepository) Delete(ctx context.Context, bookID int64) error {
 
 // List retrieves user ratings with pagination, newest first.
 func (r *UserRatingRepository) List(ctx context.Context, limit, offset int) ([]models.UserRating, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM user_ratings`)
 	var total int
@@ -182,7 +174,7 @@ func (r *UserRatingRepository) List(ctx context.Context, limit, offset int) ([]m
 	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, rating, created_at, updated_at
 		FROM user_ratings
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
 	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination params are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, listQuery, limit, offset)
@@ -326,15 +318,7 @@ func (r *UserReviewRepository) Delete(ctx context.Context, bookID int64) error {
 
 // List retrieves user reviews with pagination, newest first.
 func (r *UserReviewRepository) List(ctx context.Context, limit, offset int) ([]models.UserReview, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM user_reviews`)
 	var total int
@@ -346,7 +330,7 @@ func (r *UserReviewRepository) List(ctx context.Context, limit, offset int) ([]m
 	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, review_text, contains_spoilers, created_at, updated_at
 		FROM user_reviews
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
 	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination params are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, listQuery, limit, offset)
@@ -480,15 +464,7 @@ func (r *ReadingStatusRepository) Delete(ctx context.Context, bookID int64) erro
 
 // ListByStatus retrieves reading statuses filtered by status with pagination.
 func (r *ReadingStatusRepository) ListByStatus(ctx context.Context, status string, limit, offset int) ([]models.ReadingStatus, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT COUNT(*) FROM reading_status WHERE status = ?`)
@@ -502,7 +478,7 @@ func (r *ReadingStatusRepository) ListByStatus(ctx context.Context, status strin
 		`SELECT id, book_id, status, started_at, finished_at, updated_at
 		FROM reading_status
 		WHERE status = ?
-		ORDER BY updated_at DESC
+		ORDER BY updated_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
 	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; status filter and pagination params are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, listQuery, status, limit, offset)
@@ -540,15 +516,7 @@ func (r *ReadingStatusRepository) ListByStatus(ctx context.Context, status strin
 
 // List retrieves all reading statuses with pagination, newest updated_at first.
 func (r *ReadingStatusRepository) List(ctx context.Context, limit, offset int) ([]models.ReadingStatus, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM reading_status`)
 	var total int
@@ -560,7 +528,7 @@ func (r *ReadingStatusRepository) List(ctx context.Context, limit, offset int) (
 	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, status, started_at, finished_at, updated_at
 		FROM reading_status
-		ORDER BY updated_at DESC
+		ORDER BY updated_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
 	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination params are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, listQuery, limit, offset)
@@ -690,7 +658,7 @@ func (r *PersonalRecommendationRepository) ListByBookID(ctx context.Context, boo
 	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, contact_id, note, created_at
 		FROM personal_recommendations WHERE book_id = ?
-		ORDER BY created_at DESC`)
+		ORDER BY created_at DESC, id DESC`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
 	if err != nil {
@@ -723,7 +691,7 @@ func (r *PersonalRecommendationRepository) ListByContactID(ctx context.Context, 
 	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, contact_id, note, created_at
 		FROM personal_recommendations WHERE contact_id = ?
-		ORDER BY created_at DESC`)
+		ORDER BY created_at DESC, id DESC`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; contact id is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, contactID)
 	if err != nil {
@@ -816,15 +784,7 @@ func (r *RecommendationCacheRepository) Upsert(ctx context.Context, entry *model
 
 // ListByBookID returns cached recommendations for a book with pagination.
 func (r *RecommendationCacheRepository) ListByBookID(ctx context.Context, bookID int64, limit, offset int) ([]models.RecommendationCacheEntry, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT COUNT(*) FROM recommendation_cache WHERE book_id = ?`)
@@ -837,7 +797,7 @@ func (r *RecommendationCacheRepository) ListByBookID(ctx context.Context, bookID
 	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, recommended_title, recommended_author, source, score, reason, fetched_at
 		FROM recommendation_cache WHERE book_id = ?
-		ORDER BY score DESC
+		ORDER BY score DESC, id ASC
 		LIMIT ? OFFSET ?`)
 	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id and pagination params are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, listQuery, bookID, limit, offset)
@@ -870,15 +830,7 @@ func (r *RecommendationCacheRepository) ListByBookID(ctx context.Context, bookID
 
 // ListBySource returns cached recommendations filtered by source with pagination.
 func (r *RecommendationCacheRepository) ListBySource(ctx context.Context, source string, limit, offset int) ([]models.RecommendationCacheEntry, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT COUNT(*) FROM recommendation_cache WHERE source = ?`)
@@ -892,7 +844,7 @@ func (r *RecommendationCacheRepository) ListBySource(ctx context.Context, source
 		`SELECT id, book_id, recommended_title, recommended_author, source, score, reason, fetched_at
 		FROM recommendation_cache
 		WHERE source = ?
-		ORDER BY fetched_at DESC
+		ORDER BY fetched_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
 	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; source filter and pagination params are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, listQuery, source, limit, offset)

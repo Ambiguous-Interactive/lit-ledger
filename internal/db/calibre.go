@@ -97,6 +97,7 @@ func (r *CalibreRepository) InsertDigitalFileForEdition(
 		 VALUES (?, ?, ?, ?)
 		 RETURNING id`)
 	var dfID int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; digital file fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		editionID, filePath, hashVal, calibreBookID,
@@ -130,6 +131,7 @@ func (r *CalibreRepository) CreateLibrary(ctx context.Context, lib *models.Calib
 		`INSERT INTO calibre_libraries (name, library_path, is_active, last_sync_at, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		RETURNING id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		lib.Name,
@@ -148,9 +150,11 @@ func (r *CalibreRepository) CreateLibrary(ctx context.Context, lib *models.Calib
 
 // GetLibrary retrieves a Calibre library by ID.
 func (r *CalibreRepository) GetLibrary(ctx context.Context, id int64) (*models.CalibreLibrary, error) {
-	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
-		FROM calibre_libraries WHERE id = ?`), id)
+		FROM calibre_libraries WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, id)
 
 	lib, err := scanCalibreLibrary(row)
 	if err != nil {
@@ -161,9 +165,11 @@ func (r *CalibreRepository) GetLibrary(ctx context.Context, id int64) (*models.C
 
 // GetLibraryByPath retrieves a Calibre library by its library path.
 func (r *CalibreRepository) GetLibraryByPath(ctx context.Context, path string) (*models.CalibreLibrary, error) {
-	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
-		FROM calibre_libraries WHERE library_path = ?`), path)
+		FROM calibre_libraries WHERE library_path = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; path is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, path)
 
 	lib, err := scanCalibreLibrary(row)
 	if err != nil {
@@ -174,9 +180,10 @@ func (r *CalibreRepository) GetLibraryByPath(ctx context.Context, path string) (
 
 // ListLibraries returns all Calibre libraries.
 func (r *CalibreRepository) ListLibraries(ctx context.Context) ([]models.CalibreLibrary, error) {
-	rows, err := r.db.Reader().QueryContext(ctx,
-		r.rewrite(`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
-		FROM calibre_libraries ORDER BY id`))
+	query := r.rewrite(`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
+		FROM calibre_libraries ORDER BY id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing calibre libraries: %w", err)
 	}
@@ -223,9 +230,11 @@ func (r *CalibreRepository) UpdateLibrary(ctx context.Context, lib *models.Calib
 		lastSyncAt = sql.NullInt64{Int64: lib.LastSyncAt.Time.UnixMilli(), Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`UPDATE calibre_libraries SET name = ?, library_path = ?, is_active = ?, last_sync_at = ?, updated_at = ?
-		WHERE id = ?`),
+		WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library fields are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query,
 		lib.Name,
 		lib.LibraryPath,
 		isActive,
@@ -249,7 +258,9 @@ func (r *CalibreRepository) UpdateLibrary(ctx context.Context, lib *models.Calib
 
 // DeleteLibrary removes a Calibre library by ID.
 func (r *CalibreRepository) DeleteLibrary(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, r.rewrite("DELETE FROM calibre_libraries WHERE id = ?"), id)
+	query := r.rewrite("DELETE FROM calibre_libraries WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting calibre library: %w", err)
 	}
@@ -266,8 +277,10 @@ func (r *CalibreRepository) DeleteLibrary(ctx context.Context, id int64) error {
 
 // UpdateLastSyncAt updates the last_sync_at timestamp for a Calibre library.
 func (r *CalibreRepository) UpdateLastSyncAt(ctx context.Context, libraryID int64, syncAt models.UnixTime) error {
+	query := r.rewrite(`UPDATE calibre_libraries SET last_sync_at = ?, updated_at = ? WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; timestamps and id are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		r.rewrite(`UPDATE calibre_libraries SET last_sync_at = ?, updated_at = ? WHERE id = ?`),
+		query,
 		syncAt, models.Now(), libraryID,
 	)
 	if err != nil {
@@ -302,6 +315,7 @@ func (r *CalibreRepository) CreateSyncLog(ctx context.Context, log *models.Calib
 		`INSERT INTO calibre_sync_log (library_id, status, books_added, books_updated, books_skipped, error_message, started_at, completed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; sync log fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		log.LibraryID,
@@ -327,9 +341,11 @@ func (r *CalibreRepository) UpdateSyncLog(ctx context.Context, log *models.Calib
 		completedAt = sql.NullInt64{Int64: log.CompletedAt.Time.UnixMilli(), Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`UPDATE calibre_sync_log SET status = ?, books_added = ?, books_updated = ?, books_skipped = ?, error_message = ?, completed_at = ?
-		WHERE id = ?`),
+		WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; sync log fields are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query,
 		log.Status,
 		log.BooksAdded,
 		log.BooksUpdated,
@@ -354,29 +370,25 @@ func (r *CalibreRepository) UpdateSyncLog(ctx context.Context, log *models.Calib
 
 // ListSyncLogs returns paginated sync logs for a library with total count.
 func (r *CalibreRepository) ListSyncLogs(ctx context.Context, libraryID int64, limit, offset int) ([]models.CalibreSyncLog, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	var total int
+	countQuery := r.rewrite(`SELECT COUNT(*) FROM calibre_sync_log WHERE library_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library id is still bound as a parameter
 	if err := r.db.Reader().QueryRowContext(ctx,
-		r.rewrite(`SELECT COUNT(*) FROM calibre_sync_log WHERE library_id = ?`),
+		countQuery,
 		libraryID,
 	).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting calibre sync logs: %w", err)
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
+	listQuery := r.rewrite(
 		`SELECT id, library_id, status, books_added, books_updated, books_skipped, error_message, started_at, completed_at
 		FROM calibre_sync_log WHERE library_id = ?
-		ORDER BY started_at DESC
-		LIMIT ? OFFSET ?`),
+		ORDER BY started_at DESC, id DESC
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery,
 		libraryID, limit, offset,
 	)
 	if err != nil {
@@ -425,6 +437,7 @@ func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *mode
 		`INSERT INTO calibre_book_mappings (library_id, calibre_book_id, book_id, last_sync_at)
 		VALUES (?, ?, ?, ?)
 		RETURNING id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; mapping fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		mapping.LibraryID,
@@ -441,9 +454,11 @@ func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *mode
 
 // GetBookMappingByCalibreID retrieves a book mapping by library ID and Calibre book ID.
 func (r *CalibreRepository) GetBookMappingByCalibreID(ctx context.Context, libraryID, calibreBookID int64) (*models.CalibreBookMapping, error) {
-	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
-		FROM calibre_book_mappings WHERE library_id = ? AND calibre_book_id = ?`),
+		FROM calibre_book_mappings WHERE library_id = ? AND calibre_book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; mapping ids are still bound as parameters
+	row := r.db.Reader().QueryRowContext(ctx, query,
 		libraryID, calibreBookID,
 	)
 
@@ -460,10 +475,11 @@ func (r *CalibreRepository) GetBookMappingByCalibreID(ctx context.Context, libra
 
 // GetBookMappingByBookID retrieves a book mapping by book ID.
 func (r *CalibreRepository) GetBookMappingByBookID(ctx context.Context, bookID int64) (*models.CalibreBookMapping, error) {
-	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
-		FROM calibre_book_mappings WHERE book_id = ?`), bookID,
-	)
+		FROM calibre_book_mappings WHERE book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	row := r.db.Reader().QueryRowContext(ctx, query, bookID)
 
 	var m models.CalibreBookMapping
 	err := row.Scan(&m.ID, &m.LibraryID, &m.CalibreBookID, &m.BookID, &m.LastSyncAt)
@@ -478,8 +494,10 @@ func (r *CalibreRepository) GetBookMappingByBookID(ctx context.Context, bookID i
 
 // UpdateBookMappingLastSync updates the last_sync_at timestamp for a book mapping.
 func (r *CalibreRepository) UpdateBookMappingLastSync(ctx context.Context, id int64, syncAt models.UnixTime) error {
+	query := r.rewrite(`UPDATE calibre_book_mappings SET last_sync_at = ? WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; timestamp and id are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		r.rewrite(`UPDATE calibre_book_mappings SET last_sync_at = ? WHERE id = ?`),
+		query,
 		syncAt, id,
 	)
 	if err != nil {
@@ -498,11 +516,12 @@ func (r *CalibreRepository) UpdateBookMappingLastSync(ctx context.Context, id in
 
 // ListBookMappings returns all book mappings for a library.
 func (r *CalibreRepository) ListBookMappings(ctx context.Context, libraryID int64) ([]models.CalibreBookMapping, error) {
-	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
 		FROM calibre_book_mappings WHERE library_id = ?
-		ORDER BY id`), libraryID,
-	)
+		ORDER BY id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("listing calibre book mappings: %w", err)
 	}
@@ -524,7 +543,9 @@ func (r *CalibreRepository) ListBookMappings(ctx context.Context, libraryID int6
 
 // DeleteBookMapping removes a book mapping by ID.
 func (r *CalibreRepository) DeleteBookMapping(ctx context.Context, id int64) error {
-	result, err := r.db.Writer().ExecContext(ctx, r.rewrite("DELETE FROM calibre_book_mappings WHERE id = ?"), id)
+	query := r.rewrite("DELETE FROM calibre_book_mappings WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
 	if err != nil {
 		return fmt.Errorf("deleting calibre book mapping: %w", err)
 	}
@@ -569,6 +590,7 @@ func (r *CalibreRepository) CreateBookPresence(ctx context.Context, presence *mo
 		    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
 		 VALUES (?, ?, ?, ?, ?, ?)
 		 RETURNING id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; presence fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		presence.SyncLogID,
@@ -611,6 +633,7 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 		    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
 		 VALUES (?, ?, ?, ?, ?, ?)
 		 RETURNING id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; prepared presence fields are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx, insertPresenceQuery)
 	if err != nil {
 		return fmt.Errorf("prepare bulk presence insert: %w", err)
@@ -651,9 +674,11 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 // an error) when the library has no completed sync yet.
 func (r *CalibreRepository) ListPresenceForLastCompletedSync(ctx context.Context, libraryID int64) ([]models.CalibreBookPresence, error) {
 	var lastSyncLogID sql.NullInt64
+	lastSyncQuery := r.rewrite(`SELECT MAX(id) FROM calibre_sync_log
+	  WHERE library_id = ? AND status = 'completed'`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library id is still bound as a parameter
 	if err := r.db.Reader().QueryRowContext(ctx,
-		r.rewrite(`SELECT MAX(id) FROM calibre_sync_log
-		  WHERE library_id = ? AND status = 'completed'`),
+		lastSyncQuery,
 		libraryID,
 	).Scan(&lastSyncLogID); err != nil {
 		return nil, fmt.Errorf("locating last completed sync for library %d: %w", libraryID, err)
@@ -662,11 +687,13 @@ func (r *CalibreRepository) ListPresenceForLastCompletedSync(ctx context.Context
 		return []models.CalibreBookPresence{}, nil
 	}
 
-	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
+	listQuery := r.rewrite(
 		`SELECT id, sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at
 		 FROM calibre_book_presence
 		 WHERE library_id = ? AND sync_log_id = ?
-		 ORDER BY id`),
+		 ORDER BY id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library and sync ids are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery,
 		libraryID, lastSyncLogID.Int64,
 	)
 	if err != nil {
@@ -714,9 +741,11 @@ func (r *CalibreRepository) GetFirstSeenForCalibreBook(
 	libraryID, calibreBookID int64,
 ) (models.UnixTime, error) {
 	var minObserved sql.NullInt64
+	query := r.rewrite(`SELECT MIN(observed_at) FROM calibre_book_presence
+	 WHERE library_id = ? AND calibre_book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library and Calibre book ids are still bound as parameters
 	if err := r.db.Reader().QueryRowContext(ctx,
-		r.rewrite(`SELECT MIN(observed_at) FROM calibre_book_presence
-		 WHERE library_id = ? AND calibre_book_id = ?`),
+		query,
 		libraryID, calibreBookID,
 	).Scan(&minObserved); err != nil {
 		return models.UnixTime{}, fmt.Errorf("computing MIN(observed_at) for calibre_book_id %d: %w", calibreBookID, err)
@@ -738,13 +767,14 @@ func (r *CalibreRepository) ListActiveTombstones(
 	ctx context.Context,
 	libraryID int64,
 ) ([]models.CalibreBookTombstone, error) {
-	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
 		        first_seen_at, last_seen_at, removed_at
-		 FROM calibre_book_tombstones
-		 WHERE library_id = ? AND removed_at IS NOT NULL
-		 ORDER BY id`), libraryID,
-	)
+	 FROM calibre_book_tombstones
+	 WHERE library_id = ? AND removed_at IS NOT NULL
+	 ORDER BY id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("listing active tombstones: %w", err)
 	}
@@ -827,8 +857,9 @@ func (r *CalibreRepository) UpsertTombstone(ctx context.Context, t *models.Calib
 		     -- The dialect-specific greatest expression relies on last_seen_at being NOT NULL on both sides; the
 		     -- schema enforces NOT NULL on the column and the struct scan
 		     -- fills excluded.last_seen_at from a non-nil UnixTime.
-		     last_seen_at = ` + lastSeenExpr + `,
-		     removed_at   = excluded.removed_at`)
+			     last_seen_at = ` + lastSeenExpr + `,
+			     removed_at   = excluded.removed_at`)
+	//#nosec G701 -- query is repository-owned SQL with a dialect-owned greatest expression; tombstone fields are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
 		query,
 		t.LibraryID, t.CalibreBookID, bookID, lastHash,
@@ -851,6 +882,7 @@ func (r *CalibreRepository) ClearTombstone(ctx context.Context, libraryID, calib
 		    SET removed_at   = NULL,
 		        last_seen_at = ` + lastSeenExpr + `
 		  WHERE library_id = ? AND calibre_book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL with a dialect-owned greatest expression; timestamp and ids are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
 		query,
 		newLastSeenAt, libraryID, calibreBookID,
@@ -865,12 +897,13 @@ func (r *CalibreRepository) ClearTombstone(ctx context.Context, libraryID, calib
 // ErrNotFound when none exists. Used by the sync diff to decide whether a
 // re-appearance needs a ClearTombstone call.
 func (r *CalibreRepository) GetTombstone(ctx context.Context, libraryID, calibreBookID int64) (*models.CalibreBookTombstone, error) {
-	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
 		        first_seen_at, last_seen_at, removed_at
-		 FROM calibre_book_tombstones
-		 WHERE library_id = ? AND calibre_book_id = ?`,
-	),
+	 FROM calibre_book_tombstones
+	 WHERE library_id = ? AND calibre_book_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ids are still bound as parameters
+	row := r.db.Reader().QueryRowContext(ctx, query,
 		libraryID, calibreBookID,
 	)
 
@@ -955,11 +988,13 @@ func (r *CalibreRepository) ListOverlap(ctx context.Context) ([]models.CalibreOv
 // Rows whose book_id has been cleared by ON DELETE SET NULL cascade are not
 // returned; query by (library_id, calibre_book_id) for raw forensic access.
 func (r *CalibreRepository) ListPresenceForBook(ctx context.Context, bookID int64) ([]models.CalibreBookPresence, error) {
-	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at
-		 FROM calibre_book_presence
-		 WHERE book_id = ?
-		 ORDER BY observed_at ASC, id ASC`),
+	 FROM calibre_book_presence
+	 WHERE book_id = ?
+	 ORDER BY observed_at ASC, id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query,
 		bookID,
 	)
 	if err != nil {
@@ -1002,12 +1037,14 @@ func (r *CalibreRepository) ListPresenceForBook(ctx context.Context, bookID int6
 // Rows whose book_id has been cleared by ON DELETE SET NULL cascade are not
 // returned; query by (library_id, calibre_book_id) for raw forensic access.
 func (r *CalibreRepository) ListTombstonesForBook(ctx context.Context, bookID int64) ([]models.CalibreBookTombstone, error) {
-	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
+	query := r.rewrite(
 		`SELECT id, library_id, calibre_book_id, book_id, last_hash,
 		        first_seen_at, last_seen_at, removed_at
-		 FROM calibre_book_tombstones
-		 WHERE book_id = ?
-		 ORDER BY last_seen_at ASC, id ASC`),
+	 FROM calibre_book_tombstones
+	 WHERE book_id = ?
+	 ORDER BY last_seen_at ASC, id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query,
 		bookID,
 	)
 	if err != nil {
@@ -1065,8 +1102,9 @@ func (r *CalibreRepository) ListVersionsForBook(ctx context.Context, bookID int6
 		        ` + aggregateExpr + ` AS library_ids
 		 FROM   calibre_book_presence
 		 WHERE  book_id = ? AND file_hash IS NOT NULL
-		 GROUP  BY file_hash
-		 ORDER  BY first_seen_at ASC, file_hash ASC`)
+	 GROUP  BY file_hash
+	 ORDER  BY first_seen_at ASC, file_hash ASC`)
+	//#nosec G701 -- query is repository-owned SQL with a dialect-owned aggregate expression; book id is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx,
 		query,
 		bookID,
@@ -1125,8 +1163,10 @@ func (r *CalibreRepository) UpdateDigitalFileHash(ctx context.Context, digitalFi
 		return fmt.Errorf("calibre repo: update digital file hash: hash must be 64 lowercase hex characters")
 	}
 
+	query := r.rewrite(`UPDATE digital_files SET file_hash = ? WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; hash and id are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		r.rewrite(`UPDATE digital_files SET file_hash = ? WHERE id = ?`),
+		query,
 		hash, digitalFileID,
 	)
 	if err != nil {
@@ -1236,8 +1276,10 @@ const calibreScheduleColumns = `id, library_id, kind, cron, interval_seconds, en
 // Empty result is an empty slice (not nil) so callers can range without a
 // nil-check.
 func (r *CalibreRepository) ListSchedules(ctx context.Context) ([]models.CalibreSchedule, error) {
+	query := r.rewrite(`SELECT ` + calibreScheduleColumns + ` FROM calibre_schedules ORDER BY id`)
+	//#nosec G701 -- query is repository-owned SQL using fixed schedule columns and contains no caller-controlled text
 	rows, err := r.db.Reader().QueryContext(ctx,
-		r.rewrite(`SELECT `+calibreScheduleColumns+` FROM calibre_schedules ORDER BY id`),
+		query,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing calibre schedules: %w", err)
@@ -1261,8 +1303,10 @@ func (r *CalibreRepository) ListSchedules(ctx context.Context) ([]models.Calibre
 // ListEnabledSchedules returns every calibre_schedules row whose enabled=1.
 // Used by the scheduler service at startup to build its in-memory job table.
 func (r *CalibreRepository) ListEnabledSchedules(ctx context.Context) ([]models.CalibreSchedule, error) {
+	query := r.rewrite(`SELECT ` + calibreScheduleColumns + ` FROM calibre_schedules WHERE enabled = 1 ORDER BY id`)
+	//#nosec G701 -- query is repository-owned SQL using fixed schedule columns and contains no caller-controlled text
 	rows, err := r.db.Reader().QueryContext(ctx,
-		r.rewrite(`SELECT `+calibreScheduleColumns+` FROM calibre_schedules WHERE enabled = 1 ORDER BY id`),
+		query,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing enabled calibre schedules: %w", err)
@@ -1287,9 +1331,11 @@ func (r *CalibreRepository) ListEnabledSchedules(ctx context.Context) ([]models.
 // library ordered by kind ascending. The (library_id, kind) UNIQUE index means
 // at most two rows will come back.
 func (r *CalibreRepository) ListSchedulesForLibrary(ctx context.Context, libraryID int64) ([]models.CalibreSchedule, error) {
-	rows, err := r.db.Reader().QueryContext(ctx, r.rewrite(
-		`SELECT `+calibreScheduleColumns+`
-		 FROM calibre_schedules WHERE library_id = ? ORDER BY kind`),
+	query := r.rewrite(
+		`SELECT ` + calibreScheduleColumns + `
+		 FROM calibre_schedules WHERE library_id = ? ORDER BY kind`)
+	//#nosec G701 -- query is repository-owned SQL using fixed schedule columns; library id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query,
 		libraryID,
 	)
 	if err != nil {
@@ -1313,8 +1359,10 @@ func (r *CalibreRepository) ListSchedulesForLibrary(ctx context.Context, library
 
 // GetSchedule returns a single calibre_schedules row by id, or ErrNotFound.
 func (r *CalibreRepository) GetSchedule(ctx context.Context, id int64) (*models.CalibreSchedule, error) {
+	query := r.rewrite(`SELECT ` + calibreScheduleColumns + ` FROM calibre_schedules WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL using fixed schedule columns; id is still bound as a parameter
 	row := r.db.Reader().QueryRowContext(ctx,
-		r.rewrite(`SELECT `+calibreScheduleColumns+` FROM calibre_schedules WHERE id = ?`), id,
+		query, id,
 	)
 	s, err := scanCalibreSchedule(row)
 	if err == sql.ErrNoRows {
@@ -1334,9 +1382,11 @@ func (r *CalibreRepository) GetSchedule(ctx context.Context, id int64) (*models.
 func (r *CalibreRepository) GetScheduleByLibraryAndKind(
 	ctx context.Context, libraryID int64, kind models.ScheduleKind,
 ) (*models.CalibreSchedule, error) {
-	row := r.db.Reader().QueryRowContext(ctx, r.rewrite(
-		`SELECT `+calibreScheduleColumns+`
-		 FROM calibre_schedules WHERE library_id = ? AND kind = ?`),
+	query := r.rewrite(
+		`SELECT ` + calibreScheduleColumns + `
+		 FROM calibre_schedules WHERE library_id = ? AND kind = ?`)
+	//#nosec G701 -- query is repository-owned SQL using fixed schedule columns; library id and kind are still bound as parameters
+	row := r.db.Reader().QueryRowContext(ctx, query,
 		libraryID, string(kind),
 	)
 	s, err := scanCalibreSchedule(row)
@@ -1387,6 +1437,7 @@ func (r *CalibreRepository) CreateSchedule(ctx context.Context, s *models.Calibr
 		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 RETURNING id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; schedule fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
@@ -1441,9 +1492,10 @@ func (r *CalibreRepository) UpsertSchedule(ctx context.Context, s *models.Calibr
 		 ON CONFLICT(library_id, kind) DO UPDATE SET
 		     cron             = excluded.cron,
 		     interval_seconds = excluded.interval_seconds,
-		     enabled          = excluded.enabled,
-		     updated_at       = excluded.updated_at
-		 RETURNING id`)
+			     enabled          = excluded.enabled,
+			     updated_at       = excluded.updated_at
+			 RETURNING id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; schedule fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		s.LibraryID, string(s.Kind), cron, intervalSeconds, enabled,
@@ -1494,8 +1546,10 @@ func (r *CalibreRepository) UpdateScheduleTick(
 	// not support in older versions, and doing it here keeps the clamp
 	// testable in isolation.
 	var createdAtMs int64
+	createdAtQuery := r.rewrite(`SELECT created_at FROM calibre_schedules WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
 	if err := r.db.Reader().QueryRowContext(ctx,
-		r.rewrite(`SELECT created_at FROM calibre_schedules WHERE id = ?`), id,
+		createdAtQuery, id,
 	).Scan(&createdAtMs); err != nil {
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("calibre schedule %d: %w", id, ErrNotFound)
@@ -1515,14 +1569,16 @@ func (r *CalibreRepository) UpdateScheduleTick(
 		lastErrVal = sql.NullString{String: *lastError, Valid: true}
 	}
 
-	result, err := r.db.Writer().ExecContext(ctx, r.rewrite(
+	updateQuery := r.rewrite(
 		`UPDATE calibre_schedules
 		    SET last_run_at = ?,
 		        next_run_at = ?,
 		        last_status = ?,
 		        last_error  = ?,
 		        updated_at  = ?
-		  WHERE id = ?`),
+		  WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; tick fields are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, updateQuery,
 		lastRunAt, nextRunVal, status, lastErrVal, models.Now(), id,
 	)
 	if err != nil {
@@ -1540,8 +1596,10 @@ func (r *CalibreRepository) UpdateScheduleTick(
 
 // DeleteSchedule removes a calibre_schedules row by id.
 func (r *CalibreRepository) DeleteSchedule(ctx context.Context, id int64) error {
+	query := r.rewrite(`DELETE FROM calibre_schedules WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
 	result, err := r.db.Writer().ExecContext(ctx,
-		r.rewrite(`DELETE FROM calibre_schedules WHERE id = ?`), id,
+		query, id,
 	)
 	if err != nil {
 		return fmt.Errorf("deleting calibre schedule: %w", err)
@@ -1562,8 +1620,10 @@ func (r *CalibreRepository) DeleteSchedule(ctx context.Context, id int64) error 
 // schedule that belongs to library B when ids happen to collide in a
 // caller's URL builder. Returns ErrNotFound if no row matches the pair.
 func (r *CalibreRepository) DeleteScheduleForLibrary(ctx context.Context, libraryID, id int64) error {
+	query := r.rewrite(`DELETE FROM calibre_schedules WHERE id = ? AND library_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ids are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx,
-		r.rewrite(`DELETE FROM calibre_schedules WHERE id = ? AND library_id = ?`), id, libraryID,
+		query, id, libraryID,
 	)
 	if err != nil {
 		return fmt.Errorf("deleting calibre schedule %d for library %d: %w", id, libraryID, err)

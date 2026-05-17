@@ -77,15 +77,7 @@ func (r *ContactRepository) GetByID(ctx context.Context, id int64) (*models.Cont
 
 // List retrieves contacts with pagination (limit/offset). Returns the contacts and total count.
 func (r *ContactRepository) List(ctx context.Context, limit, offset int) ([]models.Contact, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM contacts")
 	var total int

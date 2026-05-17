@@ -66,10 +66,10 @@ Run through these five categories for every security-relevant change:
 
 ```go
 // WRONG — SQL injection
-db.Query("SELECT * FROM books WHERE title = '" + title + "'")
+db.Query("SELECT id, title FROM books WHERE title = '" + title + "'")
 
 // RIGHT — parameterized
-db.Query("SELECT * FROM books WHERE title = ?", title)
+db.Query("SELECT id, title FROM books WHERE title = ?", title)
 ```
 
 ```go
@@ -108,10 +108,10 @@ token := base64.URLEncoding.EncodeToString(b)
 
 ```python
 # WRONG — SQL injection
-cursor.execute(f"SELECT * FROM books WHERE title = '{title}'")
+cursor.execute(f"SELECT id, title FROM books WHERE title = '{title}'")
 
 # RIGHT — parameterized
-cursor.execute("SELECT * FROM books WHERE title = %s", (title,))
+cursor.execute("SELECT id, title FROM books WHERE title = %s", (title,))
 ```
 
 ```python

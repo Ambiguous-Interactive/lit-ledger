@@ -70,15 +70,7 @@ func (r *AuthorRepository) GetByID(ctx context.Context, id int64) (*models.Autho
 
 // List retrieves authors with pagination (limit/offset). Returns the authors and total count.
 func (r *AuthorRepository) List(ctx context.Context, limit, offset int) ([]models.Author, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM authors")
 	var total int

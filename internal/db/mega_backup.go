@@ -153,15 +153,7 @@ func (r *MegaBackupRepository) GetHistory(ctx context.Context, id int64) (*model
 
 // ListHistory retrieves mega backup history records with pagination, newest first.
 func (r *MegaBackupRepository) ListHistory(ctx context.Context, limit, offset int) ([]models.MegaBackupRecord, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM mega_backup_history")
 	var total int
@@ -176,7 +168,7 @@ func (r *MegaBackupRepository) ListHistory(ctx context.Context, limit, offset in
 		 metadata_db_backed_up, verification_status, verification_details,
 		 error_message, started_at, completed_at, duration_ms
 		FROM mega_backup_history
-		ORDER BY started_at DESC
+		ORDER BY started_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
 
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
@@ -346,7 +338,7 @@ func (r *MegaBackupRepository) GetLatestManifest(ctx context.Context) ([]models.
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT id FROM mega_backup_history
 		WHERE status = 'completed'
-		ORDER BY started_at DESC
+		ORDER BY started_at DESC, id DESC
 		LIMIT 1`)
 
 	var latestID int64

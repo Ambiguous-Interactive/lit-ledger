@@ -91,7 +91,7 @@ func (r *LoanRepository) GetByID(ctx context.Context, id int64) (*models.Loan, e
 func (r *LoanRepository) ListByContact(ctx context.Context, contactID int64) ([]models.Loan, error) {
 	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_instance_id, contact_id, type, date_out, expected_return_date, actual_return_date, notes, created_at
-		FROM loans WHERE contact_id = ? ORDER BY date_out DESC`)
+		FROM loans WHERE contact_id = ? ORDER BY date_out DESC, id DESC`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; contact id is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, contactID)
 	if err != nil {
@@ -111,15 +111,7 @@ func (r *LoanRepository) ListByContact(ctx context.Context, contactID int64) ([]
 // is clamped to [0, ∞). The total counter and page rows are read inside one
 // read-only transaction so both values come from the same snapshot.
 func (r *LoanRepository) ListActive(ctx context.Context, limit, offset int) ([]models.Loan, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	tx, err := r.db.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -139,7 +131,7 @@ func (r *LoanRepository) ListActive(ctx context.Context, limit, offset int) ([]m
 
 	listQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_instance_id, contact_id, type, date_out, expected_return_date, actual_return_date, notes, created_at
-		FROM loans WHERE actual_return_date IS NULL ORDER BY date_out DESC LIMIT ? OFFSET ?`)
+		FROM loans WHERE actual_return_date IS NULL ORDER BY date_out DESC, id DESC LIMIT ? OFFSET ?`)
 	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
 	rows, err := tx.QueryContext(ctx, listQuery, limit, offset)
 	if err != nil {

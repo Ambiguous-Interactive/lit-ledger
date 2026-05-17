@@ -68,3 +68,44 @@ func TestDBPaginationQueriesAvoidWindowTotalCount(t *testing.T) {
 		})
 	}
 }
+
+func TestLLMPaginationGuidanceAvoidsWindowTotalCount(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller(0) failed")
+	}
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
+	paths := []string{
+		filepath.Join(repoRoot, ".llm", "context.md"),
+		filepath.Join(repoRoot, ".llm", "skills", "library-data-model.md"),
+		filepath.Join(repoRoot, ".llm", "skills", "go-sqlite-operations.md"),
+	}
+
+	var violations []string
+	for _, path := range paths {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile(%q) returned unexpected error: %v", path, err)
+		}
+		for lineNumber, line := range strings.Split(string(content), "\n") {
+			if !strings.Contains(strings.ToUpper(line), "COUNT(*) OVER()") {
+				continue
+			}
+			if strings.Contains(strings.ToLower(line), "avoid") ||
+				strings.Contains(strings.ToLower(line), "wrong") ||
+				strings.Contains(strings.ToLower(line), "must not") ||
+				strings.Contains(strings.ToLower(line), "forbidden") {
+				continue
+			}
+			violations = append(violations, filepath.ToSlash(path)+":"+strconv.Itoa(lineNumber+1))
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf(
+			"LLM pagination guidance recommends COUNT(*) OVER() for totals:\n%s\n\nFix: document a separate SELECT COUNT(*) query for paginated totals so docs match repository contracts.",
+			strings.Join(violations, "\n"),
+		)
+	}
+}

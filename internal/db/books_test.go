@@ -191,6 +191,80 @@ func TestBookRepository_List(t *testing.T) {
 	}
 }
 
+func TestBookRepositoryListTimestampSortsUseIDTieBreaker(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewBookRepository(database)
+	categoryRepo := NewCategoryRepository(database)
+	ctx := context.Background()
+
+	categoryID, err := categoryRepo.Create(ctx, &models.Category{Name: "Timestamp Tie Category", Slug: "timestamp-tie-category"})
+	if err != nil {
+		t.Fatalf("Create(category) returned unexpected error: %v", err)
+	}
+
+	if _, err := repo.Create(ctx, &models.Book{Title: "Timestamp Tie Decoy"}); err != nil {
+		t.Fatalf("Create(decoy) returned unexpected error: %v", err)
+	}
+	firstID, err := repo.Create(ctx, &models.Book{Title: "Timestamp Tie Same"})
+	if err != nil {
+		t.Fatalf("Create(first) returned unexpected error: %v", err)
+	}
+	secondID, err := repo.Create(ctx, &models.Book{Title: "Timestamp Tie Same"})
+	if err != nil {
+		t.Fatalf("Create(second) returned unexpected error: %v", err)
+	}
+	if err := repo.SetBookCategories(ctx, firstID, []int64{categoryID}); err != nil {
+		t.Fatalf("SetBookCategories(first) returned unexpected error: %v", err)
+	}
+	if err := repo.SetBookCategories(ctx, secondID, []int64{categoryID}); err != nil {
+		t.Fatalf("SetBookCategories(second) returned unexpected error: %v", err)
+	}
+
+	const tiedMillis = int64(1700000000000)
+	query := database.Dialect().RewritePlaceholders(
+		`UPDATE books SET created_at = ?, updated_at = ? WHERE id IN (?, ?)`)
+	if _, err := database.Writer().ExecContext(ctx, query, tiedMillis, tiedMillis, firstID, secondID); err != nil {
+		t.Fatalf("forcing tied timestamps returned unexpected error: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		sort string
+		want []int64
+	}{
+		{name: "title ascending", sort: "title", want: []int64{firstID, secondID}},
+		{name: "title descending", sort: "-title", want: []int64{secondID, firstID}},
+		{name: "created ascending", sort: "created", want: []int64{firstID, secondID}},
+		{name: "created descending", sort: "-created", want: []int64{secondID, firstID}},
+		{name: "updated ascending", sort: "updated", want: []int64{firstID, secondID}},
+		{name: "updated descending", sort: "-updated", want: []int64{secondID, firstID}},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			page, total, err := repo.List(ctx, 2, 0, BookFilter{CategoryID: &categoryID, Sort: tc.sort})
+			if err != nil {
+				t.Fatalf("List(sort=%q) returned unexpected error: %v", tc.sort, err)
+			}
+			if total != len(tc.want) {
+				t.Fatalf("List(sort=%q) total = %d, want %d", tc.sort, total, len(tc.want))
+			}
+			if len(page) != len(tc.want) {
+				t.Fatalf("List(sort=%q) len = %d, want %d", tc.sort, len(page), len(tc.want))
+			}
+			for i, wantID := range tc.want {
+				if page[i].ID != wantID {
+					t.Fatalf("List(sort=%q)[%d].ID = %d, want %d; page=%+v", tc.sort, i, page[i].ID, wantID, page)
+				}
+			}
+		})
+	}
+}
+
 func TestBookRepository_List_WithFilters(t *testing.T) {
 	t.Parallel()
 
@@ -679,6 +753,94 @@ func TestBookRepository_Search(t *testing.T) {
 	}
 }
 
+func TestNormalizePagination(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		limit      int
+		offset     int
+		wantLimit  int
+		wantOffset int
+	}{
+		{
+			name:       "positive values unchanged",
+			limit:      25,
+			offset:     5,
+			wantLimit:  25,
+			wantOffset: 5,
+		},
+		{
+			name:       "zero limit defaults",
+			limit:      0,
+			offset:     3,
+			wantLimit:  20,
+			wantOffset: 3,
+		},
+		{
+			name:       "negative limit defaults",
+			limit:      -1,
+			offset:     3,
+			wantLimit:  20,
+			wantOffset: 3,
+		},
+		{
+			name:       "oversized limit caps",
+			limit:      1001,
+			offset:     3,
+			wantLimit:  1000,
+			wantOffset: 3,
+		},
+		{
+			name:       "negative offset clamps",
+			limit:      15,
+			offset:     -1,
+			wantLimit:  15,
+			wantOffset: 0,
+		},
+		{
+			name:       "limit and offset normalize together",
+			limit:      0,
+			offset:     -10,
+			wantLimit:  20,
+			wantOffset: 0,
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			gotLimit, gotOffset := normalizePagination(tc.limit, tc.offset)
+			if gotLimit != tc.wantLimit || gotOffset != tc.wantOffset {
+				t.Fatalf("normalizePagination(%d, %d) = (%d, %d), want (%d, %d)",
+					tc.limit, tc.offset, gotLimit, gotOffset, tc.wantLimit, tc.wantOffset)
+			}
+		})
+	}
+}
+
+func TestBookRepositorySearchSQLiteOrderByTieBreaker(t *testing.T) {
+	t.Parallel()
+
+	repo := NewBookRepository(&DB{dialect: dialect.NewSQLite()})
+	query, args := repo.searchQueryAndArgs("Python", 25, 5)
+
+	if !strings.Contains(query, "ORDER BY rank, b.id ASC LIMIT ? OFFSET ?") {
+		t.Fatalf("SQLite search SQL missing deterministic rank tie-breaker:\n%s", query)
+	}
+	if strings.Contains(query, "ts_rank(") {
+		t.Fatalf("SQLite search SQL must not use Postgres ranking:\n%s", query)
+	}
+	if len(args) != 3 {
+		t.Fatalf("SQLite search args len = %d, want 3: %#v", len(args), args)
+	}
+	if args[0] != `"Python"` || args[1] != 25 || args[2] != 5 {
+		t.Fatalf("SQLite search args = %#v, want sanitized query, limit, offset", args)
+	}
+}
+
 func TestBookRepositorySearchPostgresFactorsFullTextExpressions(t *testing.T) {
 	t.Parallel()
 
@@ -697,7 +859,7 @@ func TestBookRepositorySearchPostgresFactorsFullTextExpressions(t *testing.T) {
 	for _, want := range []string{
 		"WITH q AS",
 		"WHERE b.search_vector @@ q.ts_query",
-		"ORDER BY ts_rank(b.search_vector, q.ts_query) DESC",
+		"ORDER BY ts_rank(b.search_vector, q.ts_query) DESC, b.id ASC",
 	} {
 		if !strings.Contains(query, want) {
 			t.Fatalf("Postgres search SQL missing %q:\n%s", want, query)

@@ -1213,8 +1213,11 @@ DESC` with three contract rows on the Alpha book whose scores
     book catalog behavior (books, publishers, series, relationships,
     filtering, search, counts, work keys, and source/media updates), and
     bulk-enrichment book filtering coverage exists
-    through a reusable repository contract harness; service-layer
-    parity remains open.
+    through a reusable repository contract harness. CI now runs every current
+    live dual-DB repository contract slice in the `postgres-migrations` job;
+    repository search parity is backed by focused pagination-normalization
+    and SQLite ORDER BY assertions plus the dual-DB behavior checks;
+    service-layer parity remains open.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - Use Postgres full-text search for core catalog search. ✅ Initial
     `BookRepository.Search` dialect branch added.
@@ -1739,12 +1742,34 @@ existing.last_run END` self-referencing subquery clamp (replacing the
   case-insensitive language filtering and title ordering without
   SQLite-only `COLLATE NOCASE`, dialect-selected SQLite FTS5 versus
   Postgres full-text search, source/media count baseline deltas, source
-  reattribution window bounds, relationship replacement, and missing-row
-  `ErrNotFound` paths across SQLite locally and the CI-provisioned
-  Postgres service.
-- Broader dual-DB repository contract tests.
-- Search parity tests.
+  reattribution window bounds, search page behavior, relationship
+  replacement, and missing-row `ErrNotFound` paths across SQLite locally
+  and the CI-provisioned Postgres service; focused unit tests separately pin
+  search pagination normalization (`limit <= 0`, oversized limits, and
+  negative offsets) and the SQLite equal-rank ORDER BY tie-breaker without a
+  live database.
+- Broader dual-DB repository contract tests. ✅ The CI
+  `postgres-migrations` job now includes every current live repository
+  contract slice: backup, metadata, sync, mega backup, enrichment jobs,
+  Calibre, book catalog, and enrichment-filter coverage in addition to the
+  earlier repository contracts.
+- Search parity tests. ✅ `BookRepository.Search` now normalizes pagination
+  before SQL execution, SQLite search adds `b.id ASC` as a deterministic
+  equal-rank tie-breaker, focused unit/query-builder tests pin those exact
+  normalization and ORDER BY contracts, and the dual-DB book repository
+  contract covers page shape and empty-query behavior.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.
+  ✅ Initial guard slice added: a dual-DB legacy book insert contract now
+  proves old INSERT shapes that omit post-migration `books` columns still work
+  after all migrations and default `source`, `media_type`, and
+  `cover_generation` correctly on SQLite locally and Postgres in CI. A
+  migration source contract now rejects obvious single-step destructive or
+  tightening migration shapes (`DROP`, `RENAME`, `ALTER ... SET NOT NULL`,
+  trigger additions in SQLite) unless narrowly allowlisted, requires
+  `ADD COLUMN ... NOT NULL` to have a non-NULL default, and prevents repository
+  SQL from using wildcard projections that are brittle under added columns.
+  Broader frozen old-binary/new-schema compatibility fixtures across service
+  write paths remain open.
 
 ## Phase 4: Identity, Invites, Sessions, And Auth
 

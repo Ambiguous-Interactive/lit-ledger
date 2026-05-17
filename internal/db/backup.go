@@ -127,15 +127,7 @@ func (r *BackupRepository) GetByID(ctx context.Context, id int64) (*models.Backu
 
 // List retrieves backup records with pagination, newest first.
 func (r *BackupRepository) List(ctx context.Context, limit, offset int) ([]models.BackupRecord, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	tx, err := r.db.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -155,7 +147,7 @@ func (r *BackupRepository) List(ctx context.Context, limit, offset int) ([]model
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT id, filename, size_bytes, type, status, started_at, completed_at, error_message, notes
 		FROM backup_history
-		ORDER BY started_at DESC
+		ORDER BY started_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
 
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters

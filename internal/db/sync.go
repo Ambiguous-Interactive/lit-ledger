@@ -244,15 +244,7 @@ func (r *SyncRepository) GetEvent(ctx context.Context, id int64) (*models.EbookS
 
 // ListEvents retrieves sync events with optional config_id filter and pagination.
 func (r *SyncRepository) ListEvents(ctx context.Context, configID int64, limit, offset int) ([]models.EbookSyncEvent, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	whereClause := ""
 	countArgs := []any{}
@@ -265,7 +257,7 @@ func (r *SyncRepository) ListEvents(ctx context.Context, configID int64, limit, 
 
 	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM ebook_sync_events` + whereClause)
 	query := r.db.Dialect().RewritePlaceholders(`SELECT id, config_id, source, file_path, file_name, format, status, book_id, error_message, created_at, completed_at
-		FROM ebook_sync_events` + whereClause + ` ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+		FROM ebook_sync_events` + whereClause + ` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
 	queryArgs = append(queryArgs, limit, offset)
 
 	var total int

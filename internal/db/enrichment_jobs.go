@@ -405,12 +405,7 @@ func (r *EnrichmentJobsRepository) GetJob(ctx context.Context, jobID int64) (*mo
 // row count. The total count enables the UI's pagination controls without
 // a separate request.
 func (r *EnrichmentJobsRepository) ListJobs(ctx context.Context, limit, offset int) ([]models.EnrichmentJob, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizeUnboundedPagination(limit, offset, defaultPaginationLimit)
 
 	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM enrichment_jobs`)
 	var total int
@@ -452,12 +447,7 @@ func (r *EnrichmentJobsRepository) ListJobs(ctx context.Context, limit, offset i
 // and the total child count for that job. Ordering is by book_id ASC for
 // stable paginate-and-render behavior in the UI.
 func (r *EnrichmentJobsRepository) ListJobBooks(ctx context.Context, jobID int64, limit, offset int) ([]models.EnrichmentJobBook, int, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizeUnboundedPagination(limit, offset, 50)
 
 	countQuery := r.db.Dialect().RewritePlaceholders(
 		`SELECT COUNT(*) FROM enrichment_job_books WHERE job_id=?`)

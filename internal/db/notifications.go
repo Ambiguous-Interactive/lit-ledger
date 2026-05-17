@@ -77,15 +77,7 @@ func (r *NotificationRepository) GetByID(ctx context.Context, id int64) (*models
 // List retrieves notifications with pagination, newest first. If unreadOnly is
 // true, only unread notifications are returned.
 func (r *NotificationRepository) List(ctx context.Context, limit, offset int, unreadOnly bool) ([]models.Notification, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	countQuery := `SELECT COUNT(*)
 		FROM notifications`
@@ -105,7 +97,7 @@ func (r *NotificationRepository) List(ctx context.Context, limit, offset int, un
 		return nil, 0, fmt.Errorf("counting notifications for list (limit=%d offset=%d unreadOnly=%t): %w", limit, offset, unreadOnly, err)
 	}
 
-	query += ` ORDER BY created_at DESC LIMIT ? OFFSET ?`
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
 	query = r.db.Dialect().RewritePlaceholders(query)
 

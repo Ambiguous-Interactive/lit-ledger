@@ -193,15 +193,7 @@ func (r *BookRepository) GetByID(ctx context.Context, id int64) (*models.Book, e
 
 // List retrieves books with pagination and optional filters. Returns the books and total count.
 func (r *BookRepository) List(ctx context.Context, limit, offset int, filter BookFilter) ([]models.Book, int, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	if offset < 0 {
-		offset = 0
-	}
+	limit, offset = normalizePagination(limit, offset)
 
 	var fromClause strings.Builder
 	var args []any
@@ -276,15 +268,15 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 	case "-title":
 		query.WriteString(" ORDER BY LOWER(b.title) DESC, b.title DESC, b.id DESC")
 	case "created":
-		query.WriteString(" ORDER BY b.created_at ASC")
+		query.WriteString(" ORDER BY b.created_at ASC, b.id ASC")
 	case "-created":
-		query.WriteString(" ORDER BY b.created_at DESC")
+		query.WriteString(" ORDER BY b.created_at DESC, b.id DESC")
 	case "updated":
-		query.WriteString(" ORDER BY b.updated_at ASC")
+		query.WriteString(" ORDER BY b.updated_at ASC, b.id ASC")
 	case "-updated":
-		query.WriteString(" ORDER BY b.updated_at DESC")
+		query.WriteString(" ORDER BY b.updated_at DESC, b.id DESC")
 	default:
-		query.WriteString(" ORDER BY b.id")
+		query.WriteString(" ORDER BY b.id ASC")
 	}
 
 	query.WriteString(" LIMIT ? OFFSET ?")
@@ -693,6 +685,8 @@ func (r *BookRepository) Search(ctx context.Context, query string, limit, offset
 }
 
 func (r *BookRepository) searchQueryAndArgs(query string, limit, offset int) (string, []any) {
+	limit, offset = normalizePagination(limit, offset)
+
 	switch r.db.Dialect().Name() {
 	case dialect.NamePostgres:
 		return `WITH q AS (
@@ -708,7 +702,7 @@ func (r *BookRepository) searchQueryAndArgs(query string, limit, offset int) (st
 		return `SELECT ` + bookSelectColumnsAliased + `
 				FROM books_fts fts JOIN books b ON b.id = fts.rowid
 			WHERE books_fts MATCH ?
-			ORDER BY rank LIMIT ? OFFSET ?`, []any{sanitizeFTSQuery(query), limit, offset}
+			ORDER BY rank, b.id ASC LIMIT ? OFFSET ?`, []any{sanitizeFTSQuery(query), limit, offset}
 	}
 }
 

@@ -73,7 +73,7 @@ func (r *PushSubscriptionRepository) GetByEndpoint(ctx context.Context, endpoint
 func (r *PushSubscriptionRepository) List(ctx context.Context) ([]models.PushSubscription, error) {
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT id, endpoint, key_p256dh, key_auth, user_agent, created_at
-		FROM push_subscriptions ORDER BY created_at DESC`)
+		FROM push_subscriptions ORDER BY created_at DESC, id DESC`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
 	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {

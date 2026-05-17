@@ -201,6 +201,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Book search now normalizes repository-level pagination before SQL execution,
+  matching list behavior and avoiding SQLite/Postgres drift for negative
+  limits, oversized limits, and negative offsets.
+- Book search ordering now uses the book ID as a deterministic tie-breaker
+  after equal full-text rank scores, keeping paged search results stable.
 - Main-push CI now handles the previously failing gate set: the frontend ESLint
   declarations and lockfile are back on the enforced ESLint 9 stack, mobile
   TypeScript resolves hoisted React types, Unix-socket API tests use the short

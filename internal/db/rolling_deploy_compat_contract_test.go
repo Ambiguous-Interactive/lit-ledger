@@ -1,0 +1,1444 @@
+package db
+
+import (
+	"context"
+	"go/ast"
+	"go/constant"
+	"go/importer"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/sources"
+	"github.com/wallstop/lit-ledger/internal/testutil"
+)
+
+const rollingDeployCompatContractSlug = "rolling_deploy_compat"
+
+type rollingDeployMigrationAllowEntry struct {
+	pathSuffix string
+	detector   string
+	snippet    string
+	reason     string
+}
+
+var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
+	{
+		pathSuffix: "internal/db/migrations/001_initial_schema.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER books_ai",
+		reason:     "Initial schema baseline trigger, not a rolling deploy schema contraction.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/001_initial_schema.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER books_ad",
+		reason:     "Initial schema baseline trigger, not a rolling deploy schema contraction.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/001_initial_schema.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER books_au",
+		reason:     "Initial schema baseline trigger, not a rolling deploy schema contraction.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/013_file_hash_index.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER digital_files_file_hash_format_insert",
+		reason:     "Accepted validation trigger for an existing nullable column; it does not remove or rename app-visible schema.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/013_file_hash_index.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER digital_files_file_hash_format_update",
+		reason:     "Accepted validation trigger for an existing nullable column; it does not remove or rename app-visible schema.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/014_calibre_presence.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER calibre_book_presence_no_update",
+		reason:     "Accepted invariant trigger on a table introduced by the same migration.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/014_calibre_presence.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER calibre_book_presence_observed_at_monotonic",
+		reason:     "Accepted invariant trigger on a table introduced by the same migration.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/014_calibre_presence.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER calibre_book_tombstones_first_seen_monotonic",
+		reason:     "Accepted invariant trigger on a table introduced by the same migration.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/015_calibre_schedules.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER calibre_schedules_next_run_monotonic",
+		reason:     "Accepted invariant trigger on a table introduced by the same migration.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/021_editions.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE _editions_021_survivors",
+		reason:     "Drops only a migration-local scratch table after the data rewrite has completed.",
+	},
+}
+
+type rollingDeployMigrationFinding struct {
+	path      string
+	line      int
+	detector  string
+	statement string
+	message   string
+}
+
+type sqlToken struct {
+	text   string
+	start  int
+	line   int
+	quoted bool
+}
+
+func TestRollingDeployLegacyBookInsertDefaultsAddedColumns(t *testing.T) {
+	t.Parallel()
+
+	runRepositoryContract(t, rollingDeployCompatContractSlug, runRollingDeployLegacyBookInsertDefaultsAddedColumnsContract)
+}
+
+func runRollingDeployLegacyBookInsertDefaultsAddedColumnsContract(t *testing.T, database *DB) {
+	t.Helper()
+
+	ctx := context.Background()
+	now := int64(1_700_000_000_000)
+	insertQuery := database.Dialect().RewritePlaceholders(`
+		INSERT INTO books (title, created_at, updated_at)
+		VALUES (?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(ctx, insertQuery,
+		"rolling deploy legacy insert", now, now).Scan(&id); err != nil {
+		t.Fatalf("legacy INSERT omitting added columns failed after all migrations: %v", err)
+	}
+
+	var source, mediaType string
+	var coverGeneration int64
+	readQuery := database.Dialect().RewritePlaceholders(
+		`SELECT source, media_type, cover_generation FROM books WHERE id = ?`)
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(ctx, readQuery, id).
+		Scan(&source, &mediaType, &coverGeneration); err != nil {
+		t.Fatalf("read defaulted columns: %v", err)
+	}
+	if source != sources.DefaultID {
+		t.Errorf("source = %q, want %q", source, sources.DefaultID)
+	}
+	if mediaType != models.MediaTypeUnknown {
+		t.Errorf("media_type = %q, want %q", mediaType, models.MediaTypeUnknown)
+	}
+	if coverGeneration != 0 {
+		t.Errorf("cover_generation = %d, want 0", coverGeneration)
+	}
+
+	got, err := NewBookRepository(database).GetByID(ctx, id)
+	if err != nil {
+		t.Fatalf("BookRepository.GetByID legacy row: %v", err)
+	}
+	if got.Source != sources.DefaultID || got.MediaType != models.MediaTypeUnknown || got.CoverGeneration != 0 {
+		t.Fatalf("repository scan defaults = source %q media_type %q cover_generation %d; want %q %q 0",
+			got.Source, got.MediaType, got.CoverGeneration, sources.DefaultID, models.MediaTypeUnknown)
+	}
+}
+
+func TestMigrationSourceRollingDeployCompatibilityGuard(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
+	migrationsRoot := filepath.Join(repoRoot, "internal", "db", "migrations")
+
+	for i, entry := range rollingDeployMigrationAllowList {
+		if entry.pathSuffix == "" {
+			t.Fatalf("allowlist entry #%d missing pathSuffix", i)
+		}
+		if entry.detector == "" {
+			t.Fatalf("allowlist entry %s %q missing detector", entry.pathSuffix, entry.snippet)
+		}
+		if entry.snippet == "" {
+			t.Fatalf("allowlist entry %s missing snippet", entry.pathSuffix)
+		}
+		if entry.reason == "" {
+			t.Fatalf("allowlist entry %s %q missing reason", entry.pathSuffix, entry.snippet)
+		}
+	}
+
+	hits := make([]int, len(rollingDeployMigrationAllowList))
+	var violations []string
+	files := testutil.WalkGoSourceFiles(t, []string{migrationsRoot}, testutil.WalkOptions{Extensions: []string{".sql"}})
+	for _, path := range files {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read migration %q: %v", path, err)
+		}
+
+		isSQLiteMigration := !strings.Contains(filepath.ToSlash(path), "/migrations/postgres/")
+		for _, finding := range rollingDeployMigrationFindings(path, string(raw), isSQLiteMigration) {
+			if rollingDeployMigrationFindingAllowed(finding, hits) {
+				continue
+			}
+			violations = append(violations,
+				finding.path+":"+strconv.Itoa(finding.line)+": "+finding.message+": "+firstLine(strings.TrimSpace(finding.statement)))
+		}
+	}
+
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf(
+			"migration rolling-deploy compatibility violations:\n%s\n\nFix: use expand/contract migrations. ADD COLUMN ... NOT NULL must carry a DEFAULT in the same added-column clause; destructive/tightening operations require a narrow allowlist entry.",
+			strings.Join(violations, "\n"),
+		)
+	}
+
+	var stale []string
+	for i, count := range hits {
+		entry := rollingDeployMigrationAllowList[i]
+		if count != 1 {
+			stale = append(stale, entry.pathSuffix+" "+entry.detector+" "+strconv.Quote(entry.snippet)+" expected hits 1 got "+strconv.Itoa(count))
+		}
+	}
+	if len(stale) > 0 {
+		sort.Strings(stale)
+		t.Fatalf("rollingDeployMigrationAllowList entries did not match exactly one finding:\n%s", strings.Join(stale, "\n"))
+	}
+}
+
+func TestDBRepositorySQLAvoidsWildcardSelects(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	dbRoot := filepath.Dir(thisFile)
+
+	var violations []string
+	files := testutil.WalkGoSourceFiles(t, []string{dbRoot}, testutil.WalkOptions{})
+	var scannedFiles []string
+	for _, path := range files {
+		if filepath.Base(path) == filepath.Base(thisFile) {
+			continue
+		}
+		scannedFiles = append(scannedFiles, path)
+	}
+	violations = append(violations, wildcardSelectViolationsForFiles(t, scannedFiles)...)
+
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf(
+			"repository wildcard SELECT compatibility violations:\n%s\n\nFix: enumerate the SELECT projection explicitly. SELECT * changes scan order/arity when migrations add columns.",
+			strings.Join(violations, "\n"),
+		)
+	}
+}
+
+func TestNotNullAddColumnDefaultDetectorSmoke(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		sql  string
+		want bool
+	}{
+		{
+			name: "not null with default",
+			sql:  "ALTER TABLE books ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';",
+			want: false,
+		},
+		{
+			name: "not null with null default",
+			sql:  "ALTER TABLE books ADD COLUMN source TEXT NOT NULL DEFAULT NULL;",
+			want: true,
+		},
+		{
+			name: "not null with parenthesized null default",
+			sql:  "ALTER TABLE books ADD COLUMN source TEXT NOT NULL DEFAULT (NULL);",
+			want: true,
+		},
+		{
+			name: "not null without default",
+			sql:  "ALTER TABLE books ADD COLUMN source TEXT NOT NULL;",
+			want: true,
+		},
+		{
+			name: "postgres add column without column keyword",
+			sql:  "ALTER TABLE books ADD source TEXT NOT NULL;",
+			want: true,
+		},
+		{
+			name: "postgres add column if not exists",
+			sql:  "ALTER TABLE IF EXISTS books ADD COLUMN IF NOT EXISTS source TEXT NOT NULL;",
+			want: true,
+		},
+		{
+			name: "postgres add if not exists without column keyword",
+			sql:  "ALTER TABLE IF EXISTS books ADD IF NOT EXISTS source TEXT NOT NULL;",
+			want: true,
+		},
+		{
+			name: "quoted default column name does not satisfy default keyword",
+			sql:  `ALTER TABLE books ADD COLUMN "DEFAULT" TEXT NOT NULL;`,
+			want: true,
+		},
+		{
+			name: "default in line comment does not satisfy",
+			sql:  "ALTER TABLE books ADD COLUMN source TEXT NOT NULL; -- DEFAULT 'manual'",
+			want: true,
+		},
+		{
+			name: "default in string does not satisfy",
+			sql:  "ALTER TABLE books ADD COLUMN source TEXT NOT NULL CHECK (source <> 'DEFAULT');",
+			want: true,
+		},
+		{
+			name: "default in check expression does not satisfy",
+			sql:  "ALTER TABLE books ADD COLUMN source TEXT NOT NULL CHECK (DEFAULT <> 'manual');",
+			want: true,
+		},
+		{
+			name: "each add column clause checked",
+			sql:  "ALTER TABLE books ADD COLUMN source TEXT NOT NULL DEFAULT 'manual', ADD COLUMN media_type TEXT NOT NULL;",
+			want: true,
+		},
+		{
+			name: "nullable add column",
+			sql:  "ALTER TABLE books ADD COLUMN subtitle TEXT;",
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := hasFinding(rollingDeployMigrationFindings("fixture.sql", tc.sql, true), "add_column_not_null_without_default")
+			if got != tc.want {
+				t.Fatalf("not null add column finding = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMigrationDestructiveDetectorSmoke(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		sql      string
+		detector string
+	}{
+		{name: "drop table", sql: "DROP TABLE old_books;", detector: "drop_table"},
+		{name: "drop column", sql: "ALTER TABLE books DROP COLUMN old_title;", detector: "drop_column"},
+		{name: "postgres drop column without column keyword", sql: "ALTER TABLE IF EXISTS books DROP old_title;", detector: "drop_column"},
+		{name: "postgres drop column if exists", sql: "ALTER TABLE books DROP COLUMN IF EXISTS old_title;", detector: "drop_column"},
+		{name: "postgres drop if exists without column keyword", sql: "ALTER TABLE books DROP IF EXISTS old_title;", detector: "drop_column"},
+		{name: "rename table", sql: "ALTER TABLE books RENAME TO library_books;", detector: "rename_table"},
+		{name: "rename column", sql: "ALTER TABLE books RENAME COLUMN title TO display_title;", detector: "rename_column"},
+		{name: "postgres rename column without column keyword", sql: "ALTER TABLE IF EXISTS books RENAME title TO display_title;", detector: "rename_column"},
+		{name: "set not null", sql: "ALTER TABLE books ALTER COLUMN title SET NOT NULL;", detector: "alter_column_set_not_null"},
+		{name: "postgres set not null without column keyword", sql: "ALTER TABLE IF EXISTS books ALTER title SET NOT NULL;", detector: "alter_column_set_not_null"},
+		{name: "drop constraint", sql: "ALTER TABLE books DROP CONSTRAINT books_title_check;", detector: "drop_constraint"},
+		{name: "sqlite create trigger", sql: "CREATE TRIGGER books_no_update BEFORE UPDATE ON books BEGIN SELECT RAISE(ABORT, 'x'); END;", detector: "create_trigger"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !hasFinding(rollingDeployMigrationFindings("fixture.sql", tc.sql, true), tc.detector) {
+				t.Fatalf("missing detector %q for %s", tc.detector, tc.sql)
+			}
+		})
+	}
+
+	if hasFinding(rollingDeployMigrationFindings("fixture.sql", "CREATE TRIGGER pg_trigger BEFORE UPDATE ON books EXECUTE FUNCTION update();", false), "create_trigger") {
+		t.Fatal("Postgres CREATE TRIGGER should not be reported by the SQLite trigger detector")
+	}
+}
+
+func TestRollingDeployInlineAllowMarkerIgnoredInStringLiteral(t *testing.T) {
+	t.Parallel()
+
+	sql := `ALTER TABLE books DROP COLUMN old_title, ADD CHECK ('lit-ledger:rolling-deploy-compat allow drop_column' <> '');`
+	findings := rollingDeployMigrationFindings("fixture.sql", sql, true)
+	var dropColumnFinding rollingDeployMigrationFinding
+	for _, finding := range findings {
+		if finding.detector == "drop_column" {
+			dropColumnFinding = finding
+			break
+		}
+	}
+	if dropColumnFinding.detector == "" {
+		t.Fatalf("missing drop_column finding for %s", sql)
+	}
+
+	hits := make([]int, len(rollingDeployMigrationAllowList))
+	if rollingDeployMigrationFindingAllowed(dropColumnFinding, hits) {
+		t.Fatal("string literal inline allow marker bypassed drop_column finding")
+	}
+}
+
+func TestRollingDeployAllowListSnippetIgnoresCommentsAndStrings(t *testing.T) {
+	t.Parallel()
+
+	findings := rollingDeployMigrationFindings(
+		"internal/db/migrations/021_editions.sql",
+		"DROP TABLE books /* DROP TABLE _editions_021_survivors */;",
+		true,
+	)
+	var dropTableFinding rollingDeployMigrationFinding
+	for _, finding := range findings {
+		if finding.detector == "drop_table" {
+			dropTableFinding = finding
+			break
+		}
+	}
+	if dropTableFinding.detector == "" {
+		t.Fatal("missing drop_table finding for spoof fixture")
+	}
+
+	hits := make([]int, len(rollingDeployMigrationAllowList))
+	if rollingDeployMigrationFindingAllowed(dropTableFinding, hits) {
+		t.Fatal("allowlist snippet in comment bypassed drop_table finding")
+	}
+}
+
+func TestWildcardSelectDetectorSmoke(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		sql  string
+		want bool
+	}{
+		{name: "select star", sql: "SELECT * FROM books", want: true},
+		{name: "select star then column", sql: "SELECT *, id FROM books", want: true},
+		{name: "select alias star", sql: "SELECT b.*, a.name FROM books b JOIN authors a ON a.id = b.id", want: true},
+		{name: "select quoted alias star", sql: `SELECT "b".*, a.name FROM books b`, want: true},
+		{name: "select wildcard after expression", sql: "SELECT id, * FROM books", want: true},
+		{name: "select distinct on star", sql: "SELECT DISTINCT ON (book_id) * FROM book_formats", want: true},
+		{name: "select distinct on alias star", sql: "SELECT DISTINCT ON (b.id) b.*, a.name FROM books b JOIN authors a ON a.id = b.id", want: true},
+		{name: "count star false positive", sql: "SELECT COUNT(*) FROM books", want: false},
+		{name: "distinct on count star false positive", sql: "SELECT DISTINCT ON (COUNT(*)) id FROM books", want: false},
+		{name: "string star false positive", sql: "SELECT '*' AS marker FROM books", want: false},
+		{name: "quoted star identifier false positive", sql: `SELECT "*" FROM books`, want: false},
+		{name: "qualified quoted star identifier false positive", sql: `SELECT books."*" FROM books`, want: false},
+		{name: "multiplication false positive", sql: "SELECT price * quantity FROM line_items", want: false},
+		{name: "numeric multiplication false positive", sql: "SELECT 1 * quantity FROM line_items", want: false},
+		{name: "positional parameter multiplication false positive", sql: "SELECT $1 * quantity FROM line_items", want: false},
+		{name: "question parameter multiplication false positive", sql: "SELECT ? * quantity FROM line_items", want: false},
+		{name: "parenthesized expression multiplication false positive", sql: "SELECT (price + tax) * quantity FROM line_items", want: false},
+		{name: "where glob false positive", sql: "SELECT id FROM books WHERE title GLOB '*'", want: false},
+		{name: "subquery wildcard", sql: "SELECT id FROM (SELECT * FROM books) b", want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := len(wildcardSelectMatches(tc.sql)) > 0
+			if got != tc.want {
+				t.Fatalf("wildcardSelectMatches(%q) found match = %v, want %v", tc.sql, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSQLLexerSkipsDollarQuotedBodies(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		sql  string
+	}{
+		{
+			name: "empty tag",
+			sql: `CREATE FUNCTION compat_fixture() RETURNS void
+AS $$
+BEGIN
+	DROP TABLE books;
+	SELECT * FROM books;
+END
+$$ LANGUAGE plpgsql;`,
+		},
+		{
+			name: "named tag",
+			sql: `CREATE FUNCTION compat_fixture() RETURNS void
+AS $body$
+BEGIN
+	DROP TABLE books;
+	SELECT * FROM books;
+END
+$body$ LANGUAGE plpgsql;`,
+		},
+		{
+			name: "nested different tag",
+			sql: `CREATE FUNCTION compat_fixture() RETURNS void
+AS $function$
+BEGIN
+	PERFORM $q$SELECT * FROM books$q$;
+END
+$function$ LANGUAGE plpgsql;`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if hasFinding(rollingDeployMigrationFindings("fixture.sql", tc.sql, false), "drop_table") {
+				t.Fatalf("dollar-quoted body was scanned for destructive migration SQL:\n%s", tc.sql)
+			}
+			if matches := wildcardSelectMatches(tc.sql); len(matches) > 0 {
+				t.Fatalf("dollar-quoted body was scanned for wildcard SELECTs: %+v", matches)
+			}
+		})
+	}
+}
+
+func TestMigrationDoBlockRequiresExplicitException(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		sql  string
+	}{
+		{
+			name: "dollar quoted block",
+			sql: `DO $$
+BEGIN
+	ALTER TABLE books DROP COLUMN old_title;
+END
+$$;`,
+		},
+		{
+			name: "single quoted block",
+			sql:  "DO 'BEGIN ALTER TABLE books DROP COLUMN old_title; END';",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			findings := rollingDeployMigrationFindings("fixture.sql", tc.sql, false)
+			if !hasFinding(findings, "do_block") {
+				t.Fatalf("missing do_block finding for executable migration block: %#v", findings)
+			}
+		})
+	}
+}
+
+func TestSQLStatementAroundIgnoresDollarQuotedSemicolons(t *testing.T) {
+	t.Parallel()
+
+	sql := `CREATE FUNCTION compat_fixture() RETURNS void
+AS $$
+BEGIN
+	PERFORM 1;
+END
+$$ LANGUAGE plpgsql;
+ALTER TABLE books DROP COLUMN old_title;`
+
+	findings := rollingDeployMigrationFindings("fixture.sql", sql, false)
+	var dropColumnFinding rollingDeployMigrationFinding
+	for _, finding := range findings {
+		if finding.detector == "drop_column" {
+			dropColumnFinding = finding
+			break
+		}
+	}
+	if dropColumnFinding.detector == "" {
+		t.Fatalf("missing drop_column finding for %s", sql)
+	}
+	if dropColumnFinding.line != 7 {
+		t.Fatalf("drop_column line = %d, want 7", dropColumnFinding.line)
+	}
+	if !strings.HasPrefix(dropColumnFinding.statement, "ALTER TABLE books DROP COLUMN old_title") {
+		t.Fatalf("statement = %q, want ALTER TABLE statement only", dropColumnFinding.statement)
+	}
+}
+
+func TestWildcardSelectViolationsDetectsConstantConcatenation(t *testing.T) {
+	t.Parallel()
+
+	source := `package fixture
+
+func query() string {
+	return "SELECT " + "*" + " FROM books"
+}
+`
+	violations := wildcardSelectViolationsInSource(t, "fixture.go", []byte(source))
+	if len(violations) != 1 {
+		t.Fatalf("wildcardSelectViolationsInSource returned %d violations, want 1: %#v", len(violations), violations)
+	}
+}
+
+func TestWildcardSelectViolationsDetectsConstantIdentifierConcatenation(t *testing.T) {
+	t.Parallel()
+
+	source := `package fixture
+
+const star = "*"
+const query = "SELECT " + star + " FROM books"
+`
+	violations := wildcardSelectViolationsInSource(t, "fixture.go", []byte(source))
+	if len(violations) != 1 {
+		t.Fatalf("wildcardSelectViolationsInSource returned %d violations, want 1: %#v", len(violations), violations)
+	}
+}
+
+func TestWildcardSelectViolationsSkipsConcatenatedDollarQuote(t *testing.T) {
+	t.Parallel()
+
+	source := `package fixture
+
+func query() string {
+	return "SELECT " + "$$*$$" + " AS marker FROM books"
+}
+`
+	violations := wildcardSelectViolationsInSource(t, "fixture.go", []byte(source))
+	if len(violations) != 0 {
+		t.Fatalf("wildcardSelectViolationsInSource returned violations for dollar-quoted marker: %#v", violations)
+	}
+}
+
+func TestDoBlockAllowSnippetMatchesBodyOnly(t *testing.T) {
+	t.Parallel()
+
+	if !doBlockBodyContains(`DO $body$
+BEGIN
+	ALTER TABLE books DROP COLUMN old_title;
+END
+$body$;`, "ALTER TABLE books DROP COLUMN old_title") {
+		t.Fatal("expected DO allow snippet to match the procedural body")
+	}
+	if doBlockBodyContains(`DO $body$
+BEGIN
+	PERFORM 1;
+END
+$body$;`, "DO $body$") {
+		t.Fatal("DO allow snippet matched outer block delimiter instead of body")
+	}
+	if !doBlockBodyContains("DO 'BEGIN ALTER TABLE books DROP COLUMN old_title; END';", "ALTER TABLE books DROP COLUMN old_title") {
+		t.Fatal("expected single-quoted DO allow snippet to match the procedural body")
+	}
+	if doBlockBodyContains(`DO $body$
+BEGIN
+	-- ALTER TABLE books DROP COLUMN old_title;
+	PERFORM 1;
+END
+$body$;`, "ALTER TABLE books DROP COLUMN old_title") {
+		t.Fatal("DO allow snippet matched a comment inside the procedural body")
+	}
+	if doBlockBodyContains(`DO $body$
+BEGIN
+	PERFORM 'ALTER TABLE books DROP COLUMN old_title';
+END
+$body$;`, "ALTER TABLE books DROP COLUMN old_title") {
+		t.Fatal("DO allow snippet matched a string literal inside the procedural body")
+	}
+	if !doBlockBodyContains(`DO -- '$fake$'
+$$
+BEGIN
+	ALTER TABLE books DROP COLUMN old_title;
+END
+$$;`, "ALTER TABLE books DROP COLUMN old_title") {
+		t.Fatal("DO allow snippet did not skip a line comment before the procedural body")
+	}
+	if !doBlockBodyContains(`DO /* '$fake$' */
+$$
+BEGIN
+	ALTER TABLE books DROP COLUMN old_title;
+END
+$$;`, "ALTER TABLE books DROP COLUMN old_title") {
+		t.Fatal("DO allow snippet did not skip a block comment before the procedural body")
+	}
+}
+
+func TestBookProjectionConstantsAvoidWildcards(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		projection string
+	}{
+		{name: "bookSelectColumns", projection: bookSelectColumns},
+		{name: "bookSelectColumnsAliased", projection: bookSelectColumnsAliased},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			query := "SELECT " + tc.projection + " FROM books"
+			if matches := wildcardSelectMatches(query); len(matches) > 0 {
+				t.Fatalf("%s contains wildcard SELECT projection tokens: %+v", tc.name, matches)
+			}
+		})
+	}
+}
+
+func rollingDeployMigrationFindings(path, sqlText string, isSQLiteMigration bool) []rollingDeployMigrationFinding {
+	tokens := lexSQLTokens(sqlText)
+	var findings []rollingDeployMigrationFinding
+
+	for i := 0; i < len(tokens); i++ {
+		stmtEnd := sqlStatementEnd(tokens, i)
+
+		if tokenKeyword(tokens, i, "DO") && sqlTokenStartsStatement(tokens, i) {
+			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "do_block", "DO blocks execute procedural SQL during migration and require an explicit rolling-deploy compatibility exception"))
+		}
+		if tokenKeyword(tokens, i, "DROP") && tokenKeyword(tokens, i+1, "TABLE") {
+			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "drop_table", "DROP TABLE requires an explicit rolling-deploy compatibility exception"))
+		}
+		if isSQLiteMigration && tokenKeyword(tokens, i, "CREATE") {
+			triggerIndex := i + 1
+			if tokenKeyword(tokens, triggerIndex, "TEMP") || tokenKeyword(tokens, triggerIndex, "TEMPORARY") {
+				triggerIndex++
+			}
+			if tokenKeyword(tokens, triggerIndex, "TRIGGER") {
+				findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "create_trigger", "CREATE TRIGGER in a SQLite migration requires an explicit rolling-deploy compatibility exception"))
+			}
+		}
+		if tokenKeyword(tokens, i, "ALTER") && tokenKeyword(tokens, i+1, "TABLE") {
+			findings = append(findings, alterTableRollingDeployFindings(path, sqlText, tokens, i, stmtEnd)...)
+		}
+	}
+
+	return findings
+}
+
+func alterTableRollingDeployFindings(path, sqlText string, tokens []sqlToken, stmtStart, stmtEnd int) []rollingDeployMigrationFinding {
+	var findings []rollingDeployMigrationFinding
+	for i := alterTableActionStart(tokens, stmtStart, stmtEnd); i < stmtEnd; {
+		clauseEnd := addColumnClauseEnd(tokens, i+1, stmtEnd)
+		switch {
+		case tokenKeyword(tokens, i, "ADD"):
+			clauseStart, _, ok := addColumnActionBounds(tokens, i, clauseEnd)
+			if ok && addColumnClauseHasTopLevelNotNull(tokens, clauseStart, clauseEnd) &&
+				!addColumnClauseHasTopLevelNonNullDefault(tokens, clauseStart, clauseEnd) {
+				findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "add_column_not_null_without_default", "ADD COLUMN NOT NULL without DEFAULT"))
+			}
+		case tokenKeyword(tokens, i, "DROP") && tokenKeyword(tokens, i+1, "CONSTRAINT"):
+			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "drop_constraint", "DROP CONSTRAINT requires an explicit rolling-deploy compatibility exception"))
+		case tokenKeyword(tokens, i, "DROP") && dropColumnAction(tokens, i, clauseEnd):
+			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "drop_column", "DROP COLUMN requires an explicit rolling-deploy compatibility exception"))
+		case tokenKeyword(tokens, i, "RENAME") && renameColumnAction(tokens, i, clauseEnd):
+			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "rename_column", "RENAME COLUMN requires an explicit rolling-deploy compatibility exception"))
+		case tokenKeyword(tokens, i, "RENAME") && tokenKeyword(tokens, i+1, "TO"):
+			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "rename_table", "RENAME TABLE requires an explicit rolling-deploy compatibility exception"))
+		case tokenKeyword(tokens, i, "ALTER") && alterColumnActionSetsNotNull(tokens, i, clauseEnd):
+			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "alter_column_set_not_null", "ALTER COLUMN SET NOT NULL requires an explicit rolling-deploy compatibility exception"))
+		}
+		i = clauseEnd
+		if i < stmtEnd && tokens[i].text == "," {
+			i++
+		}
+	}
+	return findings
+}
+
+func alterTableActionStart(tokens []sqlToken, stmtStart, stmtEnd int) int {
+	i := stmtStart + 2
+	if tokenKeyword(tokens, i, "IF") && tokenKeyword(tokens, i+1, "EXISTS") {
+		i += 2
+	}
+	if tokenKeyword(tokens, i, "ONLY") {
+		i++
+	}
+	if i < stmtEnd {
+		i++
+	}
+	for i+1 < stmtEnd && tokens[i].text == "." {
+		i += 2
+	}
+	if i < stmtEnd && tokens[i].text == "*" {
+		i++
+	}
+	return i
+}
+
+func addColumnActionBounds(tokens []sqlToken, addIndex, stmtEnd int) (int, int, bool) {
+	columnIndex := addIndex + 1
+	if tokenKeyword(tokens, columnIndex, "COLUMN") {
+		columnIndex++
+	}
+	if tokenKeyword(tokens, columnIndex, "IF") && tokenKeyword(tokens, columnIndex+1, "NOT") && tokenKeyword(tokens, columnIndex+2, "EXISTS") {
+		columnIndex += 3
+	}
+	if columnIndex >= stmtEnd || !tokenLooksLikeIdentifier(tokens[columnIndex]) || tokenKeyword(tokens, columnIndex, "CONSTRAINT") {
+		return 0, 0, false
+	}
+	clauseStart := columnIndex + 1
+	return clauseStart, addColumnClauseEnd(tokens, clauseStart, stmtEnd), true
+}
+
+func dropColumnAction(tokens []sqlToken, dropIndex, stmtEnd int) bool {
+	columnIndex := dropIndex + 1
+	if tokenKeyword(tokens, columnIndex, "COLUMN") {
+		columnIndex++
+	}
+	if tokenKeyword(tokens, columnIndex, "IF") && tokenKeyword(tokens, columnIndex+1, "EXISTS") {
+		columnIndex += 2
+	}
+	return columnIndex < stmtEnd &&
+		tokenLooksLikeIdentifier(tokens[columnIndex]) &&
+		!tokenKeyword(tokens, columnIndex, "CONSTRAINT")
+}
+
+func renameColumnAction(tokens []sqlToken, renameIndex, stmtEnd int) bool {
+	columnIndex := renameIndex + 1
+	if tokenKeyword(tokens, columnIndex, "COLUMN") {
+		columnIndex++
+	}
+	if columnIndex >= stmtEnd ||
+		tokenKeyword(tokens, columnIndex, "CONSTRAINT") ||
+		tokenKeyword(tokens, columnIndex, "TO") ||
+		!tokenLooksLikeIdentifier(tokens[columnIndex]) {
+		return false
+	}
+	clauseEnd := addColumnClauseEnd(tokens, columnIndex+1, stmtEnd)
+	for i := columnIndex + 1; i < clauseEnd; i++ {
+		if tokenKeyword(tokens, i, "TO") {
+			return true
+		}
+	}
+	return false
+}
+
+func alterColumnActionSetsNotNull(tokens []sqlToken, alterIndex, stmtEnd int) bool {
+	columnIndex := alterIndex + 1
+	if tokenKeyword(tokens, columnIndex, "COLUMN") {
+		columnIndex++
+	}
+	if columnIndex >= stmtEnd ||
+		tokenKeyword(tokens, columnIndex, "TABLE") ||
+		tokenKeyword(tokens, columnIndex, "CONSTRAINT") ||
+		!tokenLooksLikeIdentifier(tokens[columnIndex]) {
+		return false
+	}
+	clauseEnd := addColumnClauseEnd(tokens, columnIndex+1, stmtEnd)
+	return alterColumnSetsNotNull(tokens, columnIndex+1, clauseEnd)
+}
+
+func addColumnClauseEnd(tokens []sqlToken, start, stmtEnd int) int {
+	depth := 0
+	for i := start; i < stmtEnd; i++ {
+		switch tokens[i].text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		case ",":
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return stmtEnd
+}
+
+func addColumnClauseHasTopLevelNotNull(tokens []sqlToken, start, end int) bool {
+	depth := 0
+	for i := start; i < end; i++ {
+		switch tokens[i].text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && tokenKeyword(tokens, i, "NOT") && tokenKeyword(tokens, i+1, "NULL") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func addColumnClauseHasTopLevelNonNullDefault(tokens []sqlToken, start, end int) bool {
+	depth := 0
+	for i := start; i < end; i++ {
+		switch tokens[i].text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && tokenKeyword(tokens, i, "DEFAULT") {
+				return !defaultExpressionIsNull(tokens, i+1, end)
+			}
+		}
+	}
+	return false
+}
+
+func defaultExpressionIsNull(tokens []sqlToken, start, end int) bool {
+	i := start
+	for i < end && tokens[i].text == "(" {
+		i++
+	}
+	if !tokenKeyword(tokens, i, "NULL") {
+		return false
+	}
+	i++
+	for i < end && tokens[i].text == ")" {
+		i++
+	}
+	return i <= end
+}
+
+func alterColumnSetsNotNull(tokens []sqlToken, start, stmtEnd int) bool {
+	for i := start; i < stmtEnd; i++ {
+		if tokenKeyword(tokens, i, "SET") && tokenKeyword(tokens, i+1, "NOT") && tokenKeyword(tokens, i+2, "NULL") {
+			return true
+		}
+		if tokens[i].text == "," {
+			return false
+		}
+	}
+	return false
+}
+
+func newRollingDeployMigrationFinding(path, sqlText string, tok sqlToken, detector, message string) rollingDeployMigrationFinding {
+	return rollingDeployMigrationFinding{
+		path:      path,
+		line:      tok.line,
+		detector:  detector,
+		statement: sqlStatementAround(sqlText, tok.start),
+		message:   message,
+	}
+}
+
+func rollingDeployMigrationFindingAllowed(finding rollingDeployMigrationFinding, hits []int) bool {
+	for i, entry := range rollingDeployMigrationAllowList {
+		if !strings.HasSuffix(filepath.ToSlash(finding.path), entry.pathSuffix) ||
+			entry.detector != finding.detector {
+			continue
+		}
+		matched := sqlTokenSequenceContains(finding.statement, entry.snippet)
+		if finding.detector == "do_block" {
+			matched = doBlockBodyContains(finding.statement, entry.snippet)
+		}
+		if matched {
+			hits[i]++
+			return true
+		}
+	}
+	return false
+}
+
+func doBlockBodyContains(statement, snippet string) bool {
+	body, ok := sqlDoBlockBody(statement)
+	return ok && sqlTokenSequenceContains(body, snippet)
+}
+
+func sqlDoBlockBody(statement string) (string, bool) {
+	for i := 0; i < len(statement); i++ {
+		switch statement[i] {
+		case '\'':
+			body, _ := sqlSingleQuotedStringBody(statement, i)
+			return body, true
+		case '$':
+			openEnd, ok := sqlDollarQuoteOpenEnd(statement, i)
+			if !ok {
+				continue
+			}
+			closeEnd := sqlDollarQuoteEnd(statement, i)
+			if closeEnd <= openEnd {
+				return "", false
+			}
+			tag := statement[i:openEnd]
+			return statement[openEnd : closeEnd-len(tag)], true
+		case '-':
+			if i+1 < len(statement) && statement[i+1] == '-' {
+				i += 2
+				for i < len(statement) && statement[i] != '\n' {
+					i++
+				}
+			}
+		case '/':
+			if i+1 < len(statement) && statement[i+1] == '*' {
+				i += 2
+				for i < len(statement) && !strings.HasPrefix(statement[i:], "*/") {
+					i++
+				}
+				if i < len(statement) {
+					i++
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func sqlSingleQuotedStringBody(sqlText string, start int) (string, int) {
+	i := start + 1
+	var body strings.Builder
+	for i < len(sqlText) {
+		if sqlText[i] == '\'' {
+			i++
+			if i < len(sqlText) && sqlText[i] == '\'' {
+				body.WriteByte('\'')
+				i++
+				continue
+			}
+			return body.String(), i
+		}
+		body.WriteByte(sqlText[i])
+		i++
+	}
+	return body.String(), i
+}
+
+func sqlTokenSequenceContains(sqlText, snippet string) bool {
+	tokens := lexSQLTokens(sqlText)
+	want := lexSQLTokens(snippet)
+	if len(want) == 0 || len(want) > len(tokens) {
+		return false
+	}
+	for i := 0; i <= len(tokens)-len(want); i++ {
+		match := true
+		for j := range want {
+			if !sqlTokensEquivalent(tokens[i+j], want[j]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func sqlTokensEquivalent(a, b sqlToken) bool {
+	if a.quoted || b.quoted {
+		return a.quoted == b.quoted && a.text == b.text
+	}
+	if tokenLooksLikeIdentifier(a) && tokenLooksLikeIdentifier(b) {
+		return strings.EqualFold(a.text, b.text)
+	}
+	return a.text == b.text
+}
+
+func hasFinding(findings []rollingDeployMigrationFinding, detector string) bool {
+	for _, finding := range findings {
+		if finding.detector == detector {
+			return true
+		}
+	}
+	return false
+}
+
+func wildcardSelectViolationsInSource(t *testing.T, path string, source []byte) []string {
+	t.Helper()
+
+	fset := token.NewFileSet()
+	fileAST, err := parser.ParseFile(fset, path, source, 0)
+	if err != nil {
+		t.Fatalf("parser.ParseFile(%q): %v", path, err)
+	}
+	info := typeInfoForFiles(fset, []*ast.File{fileAST})
+	return wildcardSelectViolationsInAST(t, fset, path, fileAST, info)
+}
+
+type wildcardSelectParsedFile struct {
+	path string
+	file *ast.File
+}
+
+func wildcardSelectViolationsForFiles(t *testing.T, paths []string) []string {
+	t.Helper()
+
+	fset := token.NewFileSet()
+	groups := map[string][]wildcardSelectParsedFile{}
+	for _, path := range paths {
+		fileAST, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parser.ParseFile(%q): %v", path, err)
+		}
+		key := filepath.Dir(path) + string(filepath.ListSeparator) + fileAST.Name.Name
+		groups[key] = append(groups[key], wildcardSelectParsedFile{path: path, file: fileAST})
+	}
+
+	var violations []string
+	for _, group := range groups {
+		files := make([]*ast.File, 0, len(group))
+		for _, parsed := range group {
+			files = append(files, parsed.file)
+		}
+		info := typeInfoForFiles(fset, files)
+		for _, parsed := range group {
+			violations = append(violations, wildcardSelectViolationsInAST(t, fset, parsed.path, parsed.file, info)...)
+		}
+	}
+	return violations
+}
+
+func typeInfoForFiles(fset *token.FileSet, files []*ast.File) *types.Info {
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
+	if len(files) == 0 {
+		return info
+	}
+	config := types.Config{
+		Importer: importer.Default(),
+		Error:    func(error) {},
+	}
+	_, _ = config.Check(files[0].Name.Name, fset, files, info)
+	return info
+}
+
+func wildcardSelectViolationsInAST(t *testing.T, fset *token.FileSet, path string, fileAST *ast.File, info *types.Info) []string {
+	t.Helper()
+
+	var violations []string
+	ast.Inspect(fileAST, func(n ast.Node) bool {
+		expr, ok := n.(ast.Expr)
+		if !ok {
+			return true
+		}
+		value, ok := staticStringExprValue(expr, info)
+		if !ok {
+			return true
+		}
+		if len(wildcardSelectMatches(value)) == 0 {
+			return false
+		}
+		violations = append(violations, fset.Position(expr.Pos()).String()+": wildcard SELECT in repository SQL: "+firstLine(value))
+		return false
+	})
+	return violations
+}
+
+func staticStringExprValue(expr ast.Expr, info *types.Info) (string, bool) {
+	typeValue, ok := info.Types[expr]
+	if !ok || typeValue.Value == nil || typeValue.Value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(typeValue.Value), true
+}
+
+func wildcardSelectMatches(sql string) []sqlToken {
+	tokens := lexSQLTokens(sql)
+	var matches []sqlToken
+	for i := 0; i < len(tokens); i++ {
+		if !tokenKeyword(tokens, i, "SELECT") {
+			continue
+		}
+		depth := 0
+		selectItemStarted := false
+		for j := selectProjectionStart(tokens, i); j < len(tokens); j++ {
+			if depth == 0 && tokenKeyword(tokens, j, "FROM") {
+				break
+			}
+			if depth == 0 && tokens[j].text == "," {
+				selectItemStarted = false
+				continue
+			}
+			switch tokens[j].text {
+			case "(":
+				if depth == 0 {
+					selectItemStarted = true
+				}
+				depth++
+				continue
+			case ")":
+				if depth > 0 {
+					depth--
+				}
+				continue
+			}
+			if depth != 0 {
+				continue
+			}
+			if !tokens[j].quoted && tokens[j].text == "*" && !selectItemStarted {
+				matches = append(matches, tokens[j])
+			}
+			if tokens[j].text == "." && j+1 < len(tokens) && !tokens[j+1].quoted && tokens[j+1].text == "*" {
+				matches = append(matches, tokens[j+1])
+			}
+			selectItemStarted = true
+		}
+	}
+	return matches
+}
+
+func selectProjectionStart(tokens []sqlToken, selectIndex int) int {
+	i := selectIndex + 1
+	if tokenKeyword(tokens, i, "ALL") {
+		return i + 1
+	}
+	if !tokenKeyword(tokens, i, "DISTINCT") {
+		return i
+	}
+	i++
+	if tokenKeyword(tokens, i, "ON") && i+1 < len(tokens) && tokens[i+1].text == "(" {
+		i += 2
+		depth := 1
+		for i < len(tokens) && depth > 0 {
+			switch tokens[i].text {
+			case "(":
+				depth++
+			case ")":
+				depth--
+			}
+			i++
+		}
+	}
+	return i
+}
+
+func sqlStatementEnd(tokens []sqlToken, start int) int {
+	for i := start; i < len(tokens); i++ {
+		if tokens[i].text == ";" {
+			return i
+		}
+	}
+	return len(tokens)
+}
+
+func sqlTokenStartsStatement(tokens []sqlToken, index int) bool {
+	if index <= 0 || index >= len(tokens) {
+		return index == 0
+	}
+	return tokens[index-1].text == ";"
+}
+
+func sqlStatementAround(sqlText string, offset int) string {
+	start, end := 0, len(sqlText)
+	for _, tok := range lexSQLTokens(sqlText) {
+		if tok.text != ";" {
+			continue
+		}
+		if tok.start < offset {
+			start = tok.start + 1
+			continue
+		}
+		end = tok.start
+		break
+	}
+	return strings.TrimSpace(sqlText[start:end])
+}
+
+func tokenKeyword(tokens []sqlToken, index int, keyword string) bool {
+	return index >= 0 && index < len(tokens) && sqlTokenKeyword(tokens[index], keyword)
+}
+
+func sqlTokenKeyword(tok sqlToken, keyword string) bool {
+	return !tok.quoted && strings.EqualFold(tok.text, keyword)
+}
+
+func tokenLooksLikeIdentifier(tok sqlToken) bool {
+	return tok.quoted || (tok.text != "" && isSQLIdentStart(tok.text[0]))
+}
+
+func lexSQLTokens(sqlText string) []sqlToken {
+	var tokens []sqlToken
+	line := 1
+	for i := 0; i < len(sqlText); {
+		switch {
+		case sqlText[i] == '\n':
+			line++
+			i++
+		case isSQLSpace(sqlText[i]):
+			i++
+		case strings.HasPrefix(sqlText[i:], "--"):
+			i += 2
+			for i < len(sqlText) && sqlText[i] != '\n' {
+				i++
+			}
+		case strings.HasPrefix(sqlText[i:], "/*"):
+			i += 2
+			for i < len(sqlText) && !strings.HasPrefix(sqlText[i:], "*/") {
+				if sqlText[i] == '\n' {
+					line++
+				}
+				i++
+			}
+			if i < len(sqlText) {
+				i += 2
+			}
+		case sqlText[i] == '\'':
+			i++
+			for i < len(sqlText) {
+				if sqlText[i] == '\n' {
+					line++
+				}
+				if sqlText[i] == '\'' {
+					i++
+					if i < len(sqlText) && sqlText[i] == '\'' {
+						i++
+						continue
+					}
+					break
+				}
+				i++
+			}
+		case sqlText[i] == '"':
+			start, tokenLine := i, line
+			i++
+			var text strings.Builder
+			for i < len(sqlText) {
+				if sqlText[i] == '\n' {
+					line++
+				}
+				if sqlText[i] == '"' {
+					i++
+					if i < len(sqlText) && sqlText[i] == '"' {
+						text.WriteByte('"')
+						i++
+						continue
+					}
+					break
+				}
+				text.WriteByte(sqlText[i])
+				i++
+			}
+			tokens = append(tokens, sqlToken{text: text.String(), start: start, line: tokenLine, quoted: true})
+		case sqlText[i] == '$':
+			if end := sqlDollarQuoteEnd(sqlText, i); end > i {
+				line += strings.Count(sqlText[i:end], "\n")
+				i = end
+				continue
+			}
+			if i+1 < len(sqlText) && isSQLDigit(sqlText[i+1]) {
+				start, tokenLine := i, line
+				i += 2
+				for i < len(sqlText) && isSQLDigit(sqlText[i]) {
+					i++
+				}
+				tokens = append(tokens, sqlToken{text: sqlText[start:i], start: start, line: tokenLine})
+				continue
+			}
+			i++
+		case isSQLNumberStart(sqlText, i):
+			start, tokenLine := i, line
+			i = sqlNumberEnd(sqlText, i)
+			tokens = append(tokens, sqlToken{text: sqlText[start:i], start: start, line: tokenLine})
+		case isSQLIdentStart(sqlText[i]):
+			start, tokenLine := i, line
+			i++
+			for i < len(sqlText) && isSQLIdentPart(sqlText[i]) {
+				i++
+			}
+			tokens = append(tokens, sqlToken{text: sqlText[start:i], start: start, line: tokenLine})
+		case strings.ContainsRune("(),;.*?", rune(sqlText[i])):
+			tokens = append(tokens, sqlToken{text: sqlText[i : i+1], start: i, line: line})
+			i++
+		default:
+			i++
+		}
+	}
+	return tokens
+}
+
+func sqlDollarQuoteEnd(sqlText string, start int) int {
+	openEnd, ok := sqlDollarQuoteOpenEnd(sqlText, start)
+	if !ok {
+		return -1
+	}
+	tag := sqlText[start:openEnd]
+	if endRel := strings.Index(sqlText[openEnd:], tag); endRel >= 0 {
+		return openEnd + endRel + len(tag)
+	}
+	return len(sqlText)
+}
+
+func sqlDollarQuoteOpenEnd(sqlText string, start int) (int, bool) {
+	i := start + 1
+	if i < len(sqlText) && sqlText[i] != '$' {
+		if !isSQLIdentStart(sqlText[i]) {
+			return 0, false
+		}
+		i++
+		for i < len(sqlText) && isSQLDollarQuoteTagPart(sqlText[i]) {
+			i++
+		}
+	}
+	if i >= len(sqlText) || sqlText[i] != '$' {
+		return 0, false
+	}
+	return i + 1, true
+}
+
+func isSQLNumberStart(sqlText string, index int) bool {
+	return isSQLDigit(sqlText[index]) ||
+		(sqlText[index] == '.' && index+1 < len(sqlText) && isSQLDigit(sqlText[index+1]))
+}
+
+func sqlNumberEnd(sqlText string, start int) int {
+	i := start
+	if sqlText[i] == '.' {
+		i++
+	}
+	for i < len(sqlText) && isSQLDigit(sqlText[i]) {
+		i++
+	}
+	if i < len(sqlText) && sqlText[i] == '.' {
+		i++
+		for i < len(sqlText) && isSQLDigit(sqlText[i]) {
+			i++
+		}
+	}
+	if i < len(sqlText) && (sqlText[i] == 'e' || sqlText[i] == 'E') {
+		exp := i + 1
+		if exp < len(sqlText) && (sqlText[exp] == '+' || sqlText[exp] == '-') {
+			exp++
+		}
+		if exp < len(sqlText) && isSQLDigit(sqlText[exp]) {
+			i = exp + 1
+			for i < len(sqlText) && isSQLDigit(sqlText[i]) {
+				i++
+			}
+		}
+	}
+	return i
+}
+
+func isSQLSpace(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\v', '\f':
+		return true
+	default:
+		return false
+	}
+}
+
+func isSQLIdentStart(b byte) bool {
+	return b == '_' || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isSQLIdentPart(b byte) bool {
+	return isSQLIdentStart(b) || (b >= '0' && b <= '9') || b == '$'
+}
+
+func isSQLDollarQuoteTagPart(b byte) bool {
+	return isSQLIdentStart(b) || isSQLDigit(b)
+}
+
+func isSQLDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}

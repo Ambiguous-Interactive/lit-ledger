@@ -28,7 +28,7 @@ func recordCommandContext(t *testing.T) *[][]string {
 	commandContext = func(ctx context.Context, name string, arg ...string) *exec.Cmd {
 		captured := append([]string{name}, arg...)
 		*calls = append(*calls, captured)
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWriterCommandStub$", "--") //#nosec G204 -- test-only helper process; runs this test binary itself for deterministic argv capture
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWriterCommandStub$", "--") //#nosec G204,G702 -- test-only helper process; runs this test binary itself for deterministic argv capture
 		cmd.Env = append(os.Environ(), writerCommandStubEnv+"=1")
 		return cmd
 	}

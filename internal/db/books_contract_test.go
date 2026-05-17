@@ -300,6 +300,33 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Search(zephyrterm) returned error: %v", err)
 	}
 	assertBookSearchIDs(t, searchResults, []int64{alphaID, gammaID})
+	searchWithDefaultPagination, err := books.Search(ctx, "zephyrterm", -1, -1)
+	if err != nil {
+		t.Fatalf("Search(zephyrterm, negative pagination) returned error: %v", err)
+	}
+	assertBookSearchIDs(t, searchWithDefaultPagination, []int64{alphaID, gammaID})
+	searchWithCappedLimit, err := books.Search(ctx, "zephyrterm", 5000, 0)
+	if err != nil {
+		t.Fatalf("Search(zephyrterm, capped limit) returned error: %v", err)
+	}
+	assertBookSearchIDs(t, searchWithCappedLimit, []int64{alphaID, gammaID})
+	searchFirstTwo, err := books.Search(ctx, "zephyrterm", 2, 0)
+	if err != nil {
+		t.Fatalf("Search(zephyrterm, first page) returned error: %v", err)
+	}
+	if len(searchFirstTwo) != 2 {
+		t.Fatalf("Search(zephyrterm, first page) len = %d, want 2", len(searchFirstTwo))
+	}
+	searchOffsetPage, err := books.Search(ctx, "zephyrterm", 1, 1)
+	if err != nil {
+		t.Fatalf("Search(zephyrterm, offset page) returned error: %v", err)
+	}
+	if len(searchOffsetPage) != 1 {
+		t.Fatalf("Search(zephyrterm, offset page) len = %d, want 1", len(searchOffsetPage))
+	}
+	if searchOffsetPage[0].ID != searchFirstTwo[1].ID {
+		t.Fatalf("Search(zephyrterm, offset page) id = %d, want second first-page id %d", searchOffsetPage[0].ID, searchFirstTwo[1].ID)
+	}
 	emptySearch, err := books.Search(ctx, "   ", 10, 0)
 	if err != nil {
 		t.Fatalf("Search(empty) returned error: %v", err)
