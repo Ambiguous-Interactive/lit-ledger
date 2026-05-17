@@ -37,7 +37,7 @@ services:
       SUPERVISOR_OLLAMA_STORAGE_MODE: volume
       LIT_LEDGER_OLLAMA_VOLUME_MOUNT: /ollama-data
     volumes:
-      - ${PWD}:/host-repo
+      - ${LIT_LEDGER_REPO_ROOT:-..}:/host-repo
       - ollama-data:/ollama-data
     networks:
       - lit-ledger-deps
@@ -64,7 +64,7 @@ services:
     security_opt:
       - seccomp:unconfined
     volumes:
-      - ${PWD}/data/calibre-config:/config
+      - ${LIT_LEDGER_REPO_ROOT:-..}/data/calibre-config:/config
     ports:
       # The documented LinuxServer GUI surface is HTTPS on 8181. External
       # port mapping is convenience only — production deployments may delete

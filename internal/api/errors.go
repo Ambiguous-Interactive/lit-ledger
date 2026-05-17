@@ -27,6 +27,20 @@ type ErrorDetail struct {
 func handleError(c echo.Context, err error) error {
 	var valErr *services.ValidationError
 	switch {
+	case errors.Is(err, services.ErrUnauthenticated):
+		return c.JSON(http.StatusUnauthorized, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusUnauthorized,
+				Message: "unauthorized",
+			},
+		})
+	case errors.Is(err, services.ErrBootstrapAlreadyCompleted):
+		return c.JSON(http.StatusConflict, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusConflict,
+				Message: "identity bootstrap already completed",
+			},
+		})
 	case errors.Is(err, services.ErrSyncAlreadyRunning):
 		// Sentinel error authored in-house; its text is intentionally
 		// client-safe.

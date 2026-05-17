@@ -31,7 +31,7 @@ func TestDependenciesComposeParityContract(t *testing.T) {
 	}
 
 	calibreSvc := composeMap(t, "services.calibre", services["calibre"])
-	assertComposeShortMount(t, calibreSvc, "${PWD}/data/calibre-config", "/config")
+	assertComposeShortMount(t, calibreSvc, "${LIT_LEDGER_REPO_ROOT:-..}/data/calibre-config", "/config")
 	assertComposePortMapping(t, calibreSvc, "8181:8181")
 	assertComposeHealthcheck(t, calibreSvc, "curl -kfsS https://localhost:8181/ || exit 1")
 	assertComposeSecurityOpt(t, calibreSvc, "seccomp=unconfined")

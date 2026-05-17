@@ -33,6 +33,25 @@ version: 1
 
 classifications:
   # ---------------------------------------------------------------
+  # Auth / first-admin bootstrap
+  # ---------------------------------------------------------------
+  - method: POST
+    path: /api/auth/bootstrap
+    classification: public
+    rationale: >-
+      First-run endpoint that creates the initial instance_admin exactly
+      once. After bootstrap completion it returns conflict without
+      requiring an existing principal.
+  - method: GET
+    path: /api/auth/me
+    classification: authenticated
+    rationale: Returns the current bearer-session principal.
+  - method: POST
+    path: /api/auth/logout
+    classification: authenticated
+    rationale: Revokes the current bearer session.
+
+  # ---------------------------------------------------------------
   # Books
   # ---------------------------------------------------------------
   - method: GET

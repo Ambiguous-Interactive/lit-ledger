@@ -59,6 +59,15 @@ const (
 	healthProbeTimeout = 5 * time.Second
 )
 
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatalf("runtime.Caller(0) failed; cannot locate test source")
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
+}
+
 func skipUnlessOptedIn(t *testing.T) {
 	t.Helper()
 	if os.Getenv("RUN_DOCKER_INTEGRATION") != "1" {
@@ -87,19 +96,46 @@ func composeFile(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "docker", "docker-compose.yml"))
 }
 
-// dumpLogs writes the last few hundred lines of `docker logs` for both
-// containers to test output. Called from the failure path so a CI run is
-// self-debugging instead of forcing the maintainer to repro locally.
-func dumpLogs(t *testing.T) {
+// composeDiagnostics writes focused compose state, container state, and logs
+// to test output. Called from failure paths so a CI run is self-debugging
+// instead of forcing the maintainer to repro locally.
+func composeDiagnostics(t *testing.T, cf string) {
 	t.Helper()
-	for _, name := range []string{mainContainer, supervisorContainer} {
-		cmd := exec.Command("docker", "logs", "--tail=200", name)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	commands := []struct {
+		label string
+		args  []string
+	}{
+		{
+			label: "docker compose ps",
+			args:  []string{"compose", "-p", composeProject, "-f", cf, "ps", "-a"},
+		},
+		{
+			label: "docker inspect init/supervisor/app state",
+			args: []string{
+				"inspect",
+				"--format", "name={{.Name}} state={{json .State}} mounts={{json .Mounts}}",
+				"lit-ledger-dep-state-init", "lit-ledger-supervisor", "lit-ledger",
+			},
+		},
+		{
+			label: "docker compose logs",
+			args: []string{
+				"compose", "-p", composeProject, "-f", cf, "logs", "--no-color", "--tail=200",
+				"lit-ledger-dep-state-init", "lit-ledger-supervisor", "lit-ledger", "lit-ledger-otel",
+			},
+		},
+	}
+	for _, command := range commands {
+		cmd := exec.CommandContext(ctx, "docker", command.args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Logf("docker logs %s: %v\n%s", name, err, out)
+			t.Logf("%s failed: %v\n%s", command.label, err, out)
 			continue
 		}
-		t.Logf("--- docker logs %s (last 200 lines) ---\n%s", name, out)
+		t.Logf("--- %s ---\n%s", command.label, out)
 	}
 }
 
@@ -123,6 +159,7 @@ func setupCompose(t *testing.T) {
 	t.Helper()
 
 	cf := composeFile(t)
+	root := repoRoot(t)
 	if _, err := os.Stat(cf); err != nil {
 		t.Fatalf("docker-compose.yml not found at %s: %v", cf, err)
 	}
@@ -136,6 +173,8 @@ func setupCompose(t *testing.T) {
 			"docker", "compose", "-p", composeProject, "-f", cf,
 			"down", "-v", "--remove-orphans",
 		)
+		downCmd.Dir = root
+		downCmd.Env = composeEnv(root)
 		if out, err := downCmd.CombinedOutput(); err != nil {
 			t.Logf("docker compose down -v --remove-orphans failed: %v\n%s", err, out)
 		}
@@ -148,10 +187,18 @@ func setupCompose(t *testing.T) {
 		"docker", "compose", "-p", composeProject, "-f", cf,
 		"up", "-d", "--build",
 	)
-	upCmd.Env = os.Environ()
+	upCmd.Dir = root
+	upCmd.Env = composeEnv(root)
 	if out, err := upCmd.CombinedOutput(); err != nil {
+		composeDiagnostics(t, cf)
 		t.Fatalf("docker compose up failed: %v\n%s", err, out)
 	}
+}
+
+func composeEnv(root string) []string {
+	env := os.Environ()
+	env = append(env, "LIT_LEDGER_REPO_ROOT="+root, "PWD="+root)
+	return env
 }
 
 // waitForSocket polls `docker exec lit-ledger stat /run/lit-ledger/supervisor.sock`
@@ -176,7 +223,7 @@ func waitForSocket(t *testing.T) {
 		lastOut = out
 		time.Sleep(500 * time.Millisecond)
 	}
-	dumpLogs(t)
+	composeDiagnostics(t, composeFile(t))
 	t.Fatalf("supervisor socket %s never appeared inside %s within %s: %v\n%s",
 		socketPath, mainContainer, socketWaitTimeout, lastErr, lastOut)
 }
@@ -229,12 +276,12 @@ func probeHealthOverSocket(t *testing.T) {
 
 	mp := volumeMountpoint(t, "lit-ledger_supervisor-socket")
 	if mp == "" {
-		dumpLogs(t)
+		composeDiagnostics(t, composeFile(t))
 		t.Fatalf("could not resolve supervisor-socket mountpoint; supervisor /health unreachable")
 	}
 	hostSocket := filepath.Join(mp, "supervisor.sock")
 	if err := dialHealthOverUnix(ctx, hostSocket); err != nil {
-		dumpLogs(t)
+		composeDiagnostics(t, composeFile(t))
 		t.Fatalf("host-side dial to %s failed: %v", hostSocket, err)
 	}
 }

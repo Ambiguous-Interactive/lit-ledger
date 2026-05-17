@@ -22,14 +22,33 @@ const httpMethods = new Set([
   "trace",
 ]);
 
+const successResponse = (operation) =>
+  operation?.responses?.["200"] ??
+  operation?.responses?.[200] ??
+  operation?.responses?.["201"] ??
+  operation?.responses?.[201];
+
 const operationResponseType = (operation) => {
   const schema =
-    operation?.responses?.["200"]?.content?.["application/json"]?.schema ??
-    operation?.responses?.[200]?.content?.["application/json"]?.schema;
+    successResponse(operation)?.content?.["application/json"]?.schema;
   const ref = schema?.$ref;
   if (typeof ref !== "string" || !ref.startsWith("#/components/schemas/")) {
     throw new Error(
-      `operation ${operation?.operationId ?? "<unknown>"} must reference a 200 JSON component schema`,
+      `operation ${operation?.operationId ?? "<unknown>"} must reference a 200 or 201 JSON component schema`,
+    );
+  }
+  return ref.slice("#/components/schemas/".length);
+};
+
+const operationRequestType = (path, method, operation) => {
+  if (!operation?.requestBody) {
+    return undefined;
+  }
+  const schema = operation.requestBody?.content?.["application/json"]?.schema;
+  const ref = schema?.$ref;
+  if (typeof ref !== "string" || !ref.startsWith("#/components/schemas/")) {
+    throw new Error(
+      `${method.toUpperCase()} ${path} requestBody must reference a JSON component schema`,
     );
   }
   return ref.slice("#/components/schemas/".length);
@@ -47,14 +66,10 @@ const ensureSupportedOperationShape = (path, method, pathItem, operation) => {
       `${label} uses parameters, but the generator only supports parameterless 200 JSON routes`,
     );
   }
-  if (operation?.requestBody) {
-    throw new Error(
-      `${label} uses a request body, but the generator only supports parameterless 200 JSON routes`,
-    );
-  }
+  operationRequestType(path, method, operation);
 
   for (const [status, response] of Object.entries(operation?.responses ?? {})) {
-    if (status === "200") {
+    if (status === "200" || status === "201") {
       continue;
     }
     if (response?.content?.["application/json"]) {
@@ -96,6 +111,7 @@ const operationRows = (document) => {
         method: normalizedMethod.toUpperCase(),
         functionName: operation.operationId,
         path,
+        requestType: operationRequestType(path, normalizedMethod, operation),
         responseType: operationResponseType(operation),
       });
     }
@@ -134,15 +150,23 @@ const assertSchemaDomainParity = (document, domainSource) => {
 
 const renderClient = (rows) => {
   const importedTypes = [
-    ...new Set(rows.map((row) => row.responseType)),
+    ...new Set(
+      rows.flatMap((row) =>
+        row.requestType
+          ? [row.requestType, row.responseType]
+          : [row.responseType],
+      ),
+    ),
   ].sort();
   const imports = importedTypes.map((name) => `  ${name},`).join("\n");
   const paths = rows.map((row) => `  "${row.path}",`).join("\n");
   const functions = rows
-    .map(
-      (
-        row,
-      ) => `export function ${row.functionName}(options: ApiClientOptions = {}): Promise<${row.responseType}> {
+    .map((row) =>
+      row.requestType
+        ? `export function ${row.functionName}(body: ${row.requestType}, options: ApiClientOptions = {}): Promise<${row.responseType}> {
+  return requestJson<${row.responseType}>("${row.method}", "${row.path}", options, body);
+}`
+        : `export function ${row.functionName}(options: ApiClientOptions = {}): Promise<${row.responseType}> {
   return requestJson<${row.responseType}>("${row.method}", "${row.path}", options);
 }`,
     )
@@ -185,6 +209,7 @@ async function requestJson<T>(
   method: string,
   path: ApiPath,
   options: ApiClientOptions,
+  requestBody?: unknown,
 ): Promise<T> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (!fetchImpl) {
@@ -192,16 +217,23 @@ async function requestJson<T>(
   }
 
   const init: RequestInit = { method };
-  if (options.headers) {
-    init.headers = options.headers;
+  const headers = headersToPlainObject(options.headers);
+  if (requestBody !== undefined) {
+    if (!hasHeader(headers, "Content-Type")) {
+      headers["Content-Type"] = "application/json";
+    }
+    init.body = JSON.stringify(requestBody);
+  }
+  if (Object.keys(headers).length > 0) {
+    init.headers = headers;
   }
 
   const response = await fetchImpl(apiUrl(options.baseUrl, path), init);
-  const body = await readJson(response);
+  const responseBody = await readJson(response);
   if (!response.ok) {
-    throw new ApiError(response.status, body);
+    throw new ApiError(response.status, responseBody);
   }
-  return body as T;
+  return responseBody as T;
 }
 
 function apiUrl(baseUrl: string | undefined, path: string): string {
@@ -209,6 +241,31 @@ function apiUrl(baseUrl: string | undefined, path: string): string {
     return path;
   }
   return \`\${baseUrl.replace(/\\/$/, "")}\${path}\`;
+}
+
+function headersToPlainObject(headers: HeadersInit | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!headers) {
+    return result;
+  }
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      result[key] = value;
+    });
+    return result;
+  }
+  if (Array.isArray(headers)) {
+    for (const [key, value] of headers) {
+      result[key] = value;
+    }
+    return result;
+  }
+  return { ...(headers as Record<string, string>) };
+}
+
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const normalizedName = name.toLowerCase();
+  return Object.keys(headers).some((key) => key.toLowerCase() === normalizedName);
 }
 
 async function readJson(response: Response): Promise<unknown> {

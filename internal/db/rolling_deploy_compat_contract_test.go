@@ -114,6 +114,18 @@ func TestRollingDeployLegacyBookInsertDefaultsAddedColumns(t *testing.T) {
 	runRepositoryContract(t, rollingDeployCompatContractSlug, runRollingDeployLegacyBookInsertDefaultsAddedColumnsContract)
 }
 
+func TestRollingDeployLegacyEditionInsertDefaultsAddedColumns(t *testing.T) {
+	t.Parallel()
+
+	runRepositoryContract(t, rollingDeployCompatContractSlug, runRollingDeployLegacyEditionInsertDefaultsAddedColumnsContract)
+}
+
+func TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns(t *testing.T) {
+	t.Parallel()
+
+	runRepositoryContract(t, rollingDeployCompatContractSlug, runRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumnsContract)
+}
+
 func runRollingDeployLegacyBookInsertDefaultsAddedColumnsContract(t *testing.T, database *DB) {
 	t.Helper()
 
@@ -157,6 +169,169 @@ func runRollingDeployLegacyBookInsertDefaultsAddedColumnsContract(t *testing.T, 
 	if got.Source != sources.DefaultID || got.MediaType != models.MediaTypeUnknown || got.CoverGeneration != 0 {
 		t.Fatalf("repository scan defaults = source %q media_type %q cover_generation %d; want %q %q 0",
 			got.Source, got.MediaType, got.CoverGeneration, sources.DefaultID, models.MediaTypeUnknown)
+	}
+}
+
+func runRollingDeployLegacyEditionInsertDefaultsAddedColumnsContract(t *testing.T, database *DB) {
+	t.Helper()
+
+	ctx := context.Background()
+	now := int64(1_700_000_001_000)
+	bookID := insertRollingDeployCompatBook(t, database, "rolling deploy legacy edition insert", now)
+
+	insertEditionQuery := database.Dialect().RewritePlaceholders(`
+		INSERT INTO editions (book_id, format, is_physical)
+		VALUES (?, ?, ?)
+		RETURNING id`)
+	var editionID int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(ctx, insertEditionQuery, bookID, "epub", int64(0)).Scan(&editionID); err != nil {
+		t.Fatalf("legacy editions INSERT omitting added columns failed after all migrations: %v", err)
+	}
+
+	insertDigitalFileQuery := database.Dialect().RewritePlaceholders(`
+		INSERT INTO digital_files (edition_id, file_path)
+		VALUES (?, ?)
+		RETURNING id`)
+	var digitalFileID int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(ctx, insertDigitalFileQuery,
+		editionID, "/rolling-deploy-compat/legacy-edition.epub").Scan(&digitalFileID); err != nil {
+		t.Fatalf("legacy digital_files child INSERT against legacy edition failed: %v", err)
+	}
+
+	insertBookInstanceQuery := database.Dialect().RewritePlaceholders(`
+		INSERT INTO book_instances (edition_id)
+		VALUES (?)
+		RETURNING id`)
+	var bookInstanceID int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(ctx, insertBookInstanceQuery, editionID).Scan(&bookInstanceID); err != nil {
+		t.Fatalf("legacy book_instances child INSERT against legacy edition failed: %v", err)
+	}
+
+	var sourceIDNull, externalIDNull, createdAtNull bool
+	readQuery := database.Dialect().RewritePlaceholders(
+		`SELECT source_id IS NULL, external_id IS NULL, created_at IS NULL FROM editions WHERE id = ?`)
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(ctx, readQuery, editionID).
+		Scan(&sourceIDNull, &externalIDNull, &createdAtNull); err != nil {
+		t.Fatalf("read defaulted edition columns: %v", err)
+	}
+	if !sourceIDNull || !externalIDNull || !createdAtNull {
+		t.Fatalf("legacy edition added-column NULL state = source_id:%v external_id:%v created_at:%v; want all true",
+			sourceIDNull, externalIDNull, createdAtNull)
+	}
+
+	editions, err := NewEditionsRepository(database).ListByBookID(ctx, bookID)
+	if err != nil {
+		t.Fatalf("EditionsRepository.ListByBookID legacy row: %v", err)
+	}
+	if len(editions) != 1 {
+		t.Fatalf("legacy edition list length = %d, want 1: %+v", len(editions), editions)
+	}
+	gotEdition := editions[0]
+	if gotEdition.ID != editionID || gotEdition.BookID != bookID || gotEdition.SourceID != "" ||
+		gotEdition.ExternalID != "" || gotEdition.Format != "epub" || gotEdition.IsPhysical || gotEdition.CreatedAt != nil {
+		t.Fatalf("repository scan legacy edition = %+v, want id=%d book_id=%d source/external empty format epub physical false created_at nil",
+			gotEdition, editionID, bookID)
+	}
+
+	assertRollingDeployCompatChildFK(t, database, "digital_files", digitalFileID, editionID)
+	assertRollingDeployCompatChildFK(t, database, "book_instances", bookInstanceID, editionID)
+}
+
+func runRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumnsContract(t *testing.T, database *DB) {
+	t.Helper()
+
+	ctx := context.Background()
+	now := int64(1_700_000_002_000)
+	insertJobQuery := database.Dialect().RewritePlaceholders(`
+		INSERT INTO enrichment_jobs (
+			status, filter_json, total_books,
+			processed_books, succeeded_books, failed_books,
+			created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	var jobID int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(ctx, insertJobQuery,
+		string(models.EnrichmentJobStatusQueued), `{"query":"rolling-deploy-compat"}`,
+		int64(1), int64(0), int64(0), int64(0), now).Scan(&jobID); err != nil {
+		t.Fatalf("legacy enrichment_jobs INSERT omitting policy columns failed after all migrations: %v", err)
+	}
+
+	insertChildQuery := database.Dialect().RewritePlaceholders(`
+		INSERT INTO enrichment_job_books (job_id, book_id, status)
+		VALUES (?, ?, ?)`)
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if _, err := database.Writer().ExecContext(ctx, insertChildQuery,
+		jobID, int64(42), string(models.EnrichmentJobBookStatusPending)); err != nil {
+		t.Fatalf("legacy enrichment_job_books child INSERT against legacy job failed: %v", err)
+	}
+
+	var confidenceFloorNull, mergeStrategyNull bool
+	readQuery := database.Dialect().RewritePlaceholders(
+		`SELECT confidence_floor IS NULL, merge_strategy IS NULL FROM enrichment_jobs WHERE id = ?`)
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(ctx, readQuery, jobID).
+		Scan(&confidenceFloorNull, &mergeStrategyNull); err != nil {
+		t.Fatalf("read defaulted enrichment job columns: %v", err)
+	}
+	if !confidenceFloorNull || !mergeStrategyNull {
+		t.Fatalf("legacy enrichment job added-column NULL state = confidence_floor:%v merge_strategy:%v; want both true",
+			confidenceFloorNull, mergeStrategyNull)
+	}
+
+	repo := NewEnrichmentJobsRepository(database)
+	gotJob, err := repo.GetJob(ctx, jobID)
+	if err != nil {
+		t.Fatalf("EnrichmentJobsRepository.GetJob legacy row: %v", err)
+	}
+	if gotJob.ConfidenceFloor != nil || gotJob.MergeStrategy != nil {
+		t.Fatalf("repository scan legacy enrichment job policy columns = confidence_floor:%v merge_strategy:%v; want nil nil",
+			gotJob.ConfidenceFloor, gotJob.MergeStrategy)
+	}
+
+	children, total, err := repo.ListJobBooks(ctx, jobID, 10, 0)
+	if err != nil {
+		t.Fatalf("EnrichmentJobsRepository.ListJobBooks legacy child row: %v", err)
+	}
+	if total != 1 || len(children) != 1 {
+		t.Fatalf("legacy enrichment child rows total=%d len=%d, want 1/1: %+v", total, len(children), children)
+	}
+	if children[0].JobID != jobID || children[0].BookID != 42 || children[0].Status != models.EnrichmentJobBookStatusPending {
+		t.Fatalf("legacy enrichment child row = %+v, want job_id=%d book_id=42 status=pending", children[0], jobID)
+	}
+}
+
+func insertRollingDeployCompatBook(t *testing.T, database *DB, title string, now int64) int64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO books (title, created_at, updated_at)
+		VALUES (?, ?, ?)
+		RETURNING id`)
+	var id int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(context.Background(), query, title, now, now).Scan(&id); err != nil {
+		t.Fatalf("insert rolling deploy compat book %q: %v", title, err)
+	}
+	return id
+}
+
+func assertRollingDeployCompatChildFK(t *testing.T, database *DB, table string, id, wantEditionID int64) {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(
+		`SELECT edition_id FROM ` + table + ` WHERE id = ?`)
+	var gotEditionID int64
+	//#nosec G201,G701 -- table is a test-owned literal selected by callers in this file; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&gotEditionID); err != nil {
+		t.Fatalf("read %s child %d edition_id: %v", table, id, err)
+	}
+	if gotEditionID != wantEditionID {
+		t.Fatalf("%s child %d edition_id = %d, want %d", table, id, gotEditionID, wantEditionID)
 	}
 }
 

@@ -152,6 +152,10 @@ export interface ItemResponse<T> {
   data: T;
 }
 
+export interface StatusPayload {
+  status: string;
+}
+
 export interface HealthPayload {
   status: "ok";
 }
@@ -181,3 +185,48 @@ export interface SystemStatusPayload {
 }
 
 export type SystemStatusResponse = ItemResponse<SystemStatusPayload>;
+
+export type UserStatus = "active" | "disabled" | "deleted";
+
+export interface AuthUserPayload {
+  id: number;
+  displayName: string;
+  email?: string;
+  avatarUrl?: string;
+  avatarAssetRef?: string;
+  status: UserStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthSessionPayload {
+  id: number;
+  userId: number;
+  expiresAt: string;
+  revokedAt?: string;
+  userAgent?: string;
+  ipAddress?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthPrincipalPayload {
+  user: AuthUserPayload;
+  session: AuthSessionPayload;
+  instanceAdmin: boolean;
+}
+
+export type AuthMeResponse = ItemResponse<AuthPrincipalPayload>;
+
+export interface BootstrapAdminRequest {
+  displayName: string;
+  email?: string;
+}
+
+export interface BootstrapAdminPayload extends AuthPrincipalPayload {
+  sessionToken: string;
+}
+
+export type BootstrapAdminResponse = ItemResponse<BootstrapAdminPayload>;
+
+export type LogoutResponse = ItemResponse<StatusPayload>;

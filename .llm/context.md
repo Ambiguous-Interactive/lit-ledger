@@ -194,6 +194,8 @@ Significant changes go through multi-stage review:
 ### Documentation Rules
 
 - Update README.md for user-facing changes
+- OpenAPI object schemas closed with `additionalProperties: false` MUST NOT be
+  extended via `allOf`; flatten the final schema or close only the final object.
 - All exported Go symbols require doc comments
 - Markdown code blocks require language specifiers
 

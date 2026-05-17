@@ -8,8 +8,37 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Fixed
+
+- First-admin bootstrap OpenAPI schema now describes the closed response
+  payload as a flat object instead of extending a closed principal schema via
+  `allOf`, and contract coverage now rejects future `allOf` extensions of
+  `additionalProperties: false` object schemas.
+- Production and standalone dependency Compose files now resolve repository
+  bind mounts through `LIT_LEDGER_REPO_ROOT` with compose-file-relative
+  fallbacks instead of `${PWD}`-only mounts. This keeps
+  `docker compose -f docker/docker-compose.yml ...` and the supervisor socket
+  integration test from mounting a package subdirectory as `/host-repo`, which
+  made the `lit-ledger-dep-state-init` sidecar fail before the supervisor
+  could start. The integration test also exports the resolved repo root and
+  now dumps compose/container state plus logs on compose startup failures.
+
 ### Added
 
+- Phase 4 identity foundation and first-admin bootstrap: new SQLite and
+  Postgres migrations add `users`, `instance_admins`,
+  `identity_bootstrap`, `external_identities`, `sessions`, and
+  `invitations`, with canonical `sha256:<64 lowercase hex>` verifier
+  storage enforced for both session and invitation tokens at the repository
+  and DB CHECK-constraint boundaries. New auth routes
+  `POST /api/auth/bootstrap`, `GET /api/auth/me`, and
+  `POST /api/auth/logout` are documented in OpenAPI and generated into the
+  TypeScript API client. Bootstrap creates exactly one initial
+  `instance_admin`, returns a one-time raw bearer session token, rejects
+  later bootstrap attempts with conflict before body parsing, and never
+  serializes token hashes. Bearer-session `me` and logout flows reject
+  missing, expired, revoked, and disabled-user sessions. OIDC, invite
+  membership redemption, and global auth middleware remain deferred.
 - Editions repository persistence now participates in the Phase 3 dual-DB
   portability contract: `EditionsRepository` routes every CRUD SQL template
   through the selected dialect's placeholder rewriter, swaps `Create` from

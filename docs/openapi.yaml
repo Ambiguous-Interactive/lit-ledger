@@ -5,6 +5,59 @@ info:
 servers:
   - url: /
 paths:
+  /api/auth/bootstrap:
+    post:
+      operationId: bootstrapFirstAdmin
+      summary: Create the first instance admin and initial session.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BootstrapAdminRequest"
+      responses:
+        "201":
+          description: First instance admin created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BootstrapAdminResponse"
+        "400":
+          description: Invalid bootstrap request.
+        "409":
+          description: First-admin bootstrap has already completed.
+  /api/auth/me:
+    get:
+      operationId: getAuthMe
+      summary: Get the current authenticated principal.
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Current authenticated principal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthMeResponse"
+        "401":
+          description: Missing or invalid bearer session.
+  /api/auth/logout:
+    post:
+      operationId: logout
+      summary: Revoke the current bearer session.
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Session revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogoutResponse"
+        "401":
+          description: Missing or invalid bearer session.
   /api/health:
     get:
       operationId: getHealth
@@ -33,6 +86,146 @@ paths:
                 $ref: "#/components/schemas/SystemStatusResponse"
 components:
   schemas:
+    BootstrapAdminRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - displayName
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+        email:
+          type: string
+          format: email
+    AuthUserPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - displayName
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        displayName:
+          type: string
+        email:
+          type: string
+        avatarUrl:
+          type: string
+        avatarAssetRef:
+          type: string
+        status:
+          type: string
+          enum:
+            - active
+            - disabled
+            - deleted
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AuthSessionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - userId
+        - expiresAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        expiresAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+        userAgent:
+          type: string
+        ipAddress:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    AuthPrincipalPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+    AuthMeResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/AuthPrincipalPayload"
+    BootstrapAdminPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        sessionToken:
+          type: string
+    BootstrapAdminResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/BootstrapAdminPayload"
+    StatusPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+    LogoutResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/StatusPayload"
     HealthPayload:
       type: object
       additionalProperties: false

@@ -48,9 +48,13 @@ case is documented in the dev-no-supervisor remediation flow, not here.
 
    In dev they should resolve to
    `${LIT_LEDGER_REPO_ROOT}/data/calibre-config` and
-   `${LIT_LEDGER_REPO_ROOT}/.dev/state/ollama`. In production, Calibre should
-   resolve to `${PWD}/data/calibre-config` and Ollama should usually stay on
-   `SUPERVISOR_OLLAMA_STORAGE_MODE=volume` with
+   `${LIT_LEDGER_REPO_ROOT}/.dev/state/ollama`. In production, set
+   `LIT_LEDGER_REPO_ROOT` to the absolute repository root when invoking
+   compose outside the repo root, or set
+   `SUPERVISOR_CALIBRE_CONFIG_HOST_PATH` directly. The default production
+   Calibre path resolves as
+   `${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-${LIT_LEDGER_REPO_ROOT:-${PWD}}/data/calibre-config}`.
+   Ollama should usually stay on `SUPERVISOR_OLLAMA_STORAGE_MODE=volume` with
    `SUPERVISOR_OLLAMA_DATA_VOLUME_NAME=ollama-data` instead of a host bind.
 
 2. The host paths must exist on disk before `docker compose up`. The dev
@@ -75,6 +79,7 @@ Render the resolved compose config and confirm both env values are
 absolute host paths when bind mode is in use:
 
 ```bash
+LIT_LEDGER_REPO_ROOT="$(pwd)" \
 docker compose -f docker/docker-compose.dev-deps.yml config \
   | grep -E 'SUPERVISOR_(CALIBRE_CONFIG_HOST_PATH|OLLAMA_(STORAGE_MODE|DATA_HOST_PATH|DATA_VOLUME_NAME))'
 ```
@@ -109,8 +114,9 @@ whether the env reached the binary.
   — pins dev to `${LIT_LEDGER_REPO_ROOT}/data/calibre-config`,
   `${LIT_LEDGER_REPO_ROOT}/.dev/state/ollama`, and `bind` storage mode.
 - `docker/supervisor_compose_contract_test.go::TestProductionComposeHostPathEnvs`
-  — pins production to `${PWD}/data/calibre-config` and default Ollama
-  volume storage (`ollama-data`).
+  — pins production to the `SUPERVISOR_CALIBRE_CONFIG_HOST_PATH` override,
+  then `LIT_LEDGER_REPO_ROOT`, then `PWD` fallback expression and default
+  Ollama volume storage (`ollama-data`).
 - `scripts/dev.test.sh::test_start_deps_stack_fails_on_compose_env_drift`
   — asserts `start_deps_stack` aborts before `docker compose up` when the
   resolved host-path envs disagree with what dev.sh just `mkdir`'d.

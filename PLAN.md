@@ -1759,17 +1759,21 @@ existing.last_run END` self-referencing subquery clamp (replacing the
   normalization and ORDER BY contracts, and the dual-DB book repository
   contract covers page shape and empty-query behavior.
 - Old-app/new-schema compatibility tests for rolling deploy readiness.
-  ✅ Initial guard slice added: a dual-DB legacy book insert contract now
-  proves old INSERT shapes that omit post-migration `books` columns still work
-  after all migrations and default `source`, `media_type`, and
-  `cover_generation` correctly on SQLite locally and Postgres in CI. A
-  migration source contract now rejects obvious single-step destructive or
-  tightening migration shapes (`DROP`, `RENAME`, `ALTER ... SET NOT NULL`,
-  trigger additions in SQLite) unless narrowly allowlisted, requires
-  `ADD COLUMN ... NOT NULL` to have a non-NULL default, and prevents repository
-  SQL from using wildcard projections that are brittle under added columns.
-  Broader frozen old-binary/new-schema compatibility fixtures across service
-  write paths remain open.
+  ✅ Expanded guard slices added: dual-DB legacy insert contracts now prove old
+  INSERT shapes that omit post-migration `books`, `editions`, and
+  `enrichment_jobs` columns still work after all migrations. Coverage pins
+  defaulted `books.source` / `books.media_type` / `books.cover_generation`,
+  nullable legacy `editions.source_id` / `editions.external_id` /
+  `editions.created_at` with `digital_files` and `book_instances` child FK
+  compatibility, and nullable legacy `enrichment_jobs.confidence_floor` /
+  `enrichment_jobs.merge_strategy` with `enrichment_job_books` child
+  compatibility. A migration source contract now rejects obvious single-step
+  destructive or tightening migration shapes (`DROP`, `RENAME`,
+  `ALTER ... SET NOT NULL`, trigger additions in SQLite) unless narrowly
+  allowlisted, requires `ADD COLUMN ... NOT NULL` to have a non-NULL default,
+  and prevents repository SQL from using wildcard projections that are brittle
+  under added columns. Broader frozen old-binary/new-schema compatibility
+  fixtures across service write paths remain open.
 
 ## Phase 4: Identity, Invites, Sessions, And Auth
 
@@ -1779,25 +1783,41 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
 
 ### Implementation
 
-- Add `users` with profile fields:
+- [x] Foundation schema/repository slice added. ✅ SQLite migration
+      `027_identity.sql` and Postgres migration `029_identity.sql` create
+      additive `users`, `instance_admins`, `identity_bootstrap`,
+      `external_identities`, `sessions`, and `invitations` tables without
+      migrating existing global user-content tables. `UserRepository`,
+      `IdentityBootstrapRepository`, `InstanceAdminRepository`,
+      `ExternalIdentityRepository`, `SessionRepository`, and
+      `InvitationRepository` use dialect placeholder rewriting,
+      UnixTime-millis storage, nullable pointer round-trips, and portable
+      `INSERT ... RETURNING id`. `TestIdentityRepositoryContract` runs on
+      the reusable SQLite/Postgres harness and covers profile updates, atomic
+      first-admin bootstrap, stable provider issuer/subject identity lookup,
+      canonical `sha256:<64 lowercase hex>` session/invitation token-hash
+      storage and DB boundaries, raw token rejection/non-exposure, trusted-
+      clock invite redemption/revocation state guards, locked invitation
+      roles, uniqueness checks, and decoy-isolated list assertions.
+- [x] Add `users` with profile fields:
   - display name.
   - email.
   - avatar URL or local avatar asset reference.
   - status: active, disabled, deleted.
   - created/updated timestamps.
-- Add `external_identities`:
+- [x] Add `external_identities`:
   - user ID.
   - provider/issuer.
   - subject.
   - email snapshot.
   - last login time.
-- Add `sessions` or equivalent token/session records:
+- [x] Add `sessions` or equivalent token/session records:
   - session ID.
   - user ID.
   - expiry.
   - revocation timestamp.
   - device/client metadata.
-- Add `invitations`:
+- [x] Add `invitations`:
   - target email or open invite label.
   - library scope.
   - role.
@@ -1806,9 +1826,14 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   - single-use redemption.
   - revoked timestamp.
   - created by.
-- Add first-admin bootstrap:
-  - First launch can create the first instance admin.
-  - After bootstrap, admin creation requires an existing instance admin.
+- [x] Add first-admin bootstrap:
+  - First launch can create the first instance admin. ✅
+    `POST /api/auth/bootstrap` atomically creates a user, instance-admin
+    grant, bootstrap completion marker, and initial bearer session.
+  - After bootstrap, admin creation requires an existing instance admin. ✅
+    Subsequent bootstrap calls return `409 Conflict` before body parsing;
+    future non-bootstrap admin creation remains tied to the membership/admin
+    APIs.
 - Add emergency self-hosted recovery:
   - Local-only recovery mode or operator-provided emergency token.
   - Must be disabled or highly constrained for public requests.
@@ -1830,15 +1855,16 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
 
 ### Public Interfaces
 
-- `GET /api/auth/me`
-- `POST /api/auth/logout`
+- `POST /api/auth/bootstrap` ✅ Initial first-admin bootstrap route.
+- `GET /api/auth/me` ✅ Bearer-session principal route.
+- `POST /api/auth/logout` ✅ Bearer-session revocation route.
 - OIDC start/callback endpoints.
 - Invitation creation/list/revoke/redeem endpoints.
 - Admin bootstrap endpoint or first-run wizard extension.
 
 ### Acceptance Criteria
 
-- A first admin can bootstrap the server.
+- A first admin can bootstrap the server. ✅
 - An admin can invite a user to a library role.
 - Invited user can sign in through OIDC and redeem membership.
 - Revoked/expired/reused invites fail safely.
@@ -1854,7 +1880,8 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   - revoked.
   - wrong audience/email when constrained.
   - concurrent redemption.
-- Session revocation tests.
+- Session revocation tests. ✅ Initial bearer logout and invalid-session
+  coverage added.
 - Route authentication contract test.
 - CSRF tests if cookie sessions are used.
 

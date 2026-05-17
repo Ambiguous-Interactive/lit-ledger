@@ -35,12 +35,12 @@
 
 # Pin the compose project name so resource prefixes (volumes, networks,
 # default container names) are stable regardless of the cwd from which
-# `docker compose` is invoked. Without this, running compose from inside
-# docker/ yields project name "docker" and the supervisor-socket volume is
-# created as "docker_supervisor-socket" — silently breaking any operator
-# tooling (scripts/supervisor-doctor.sh, scripts/supervisor-reset.sh) that
-# expects "lit-ledger_supervisor-socket". Compose v2 honors the top-level
-# `name:` key per the spec.
+# `docker compose` is invoked. Bind mounts use LIT_LEDGER_REPO_ROOT with a
+# compose-file-relative fallback so `docker compose -f docker/docker-compose.yml`
+# works from subdirectories and CI package test directories. The supervisor
+# Calibre bind-source env still must be absolute because the supervisor forwards
+# it to the host Docker daemon; set LIT_LEDGER_REPO_ROOT when invoking from
+# outside the repo root.
 name: lit-ledger
 
 services:
@@ -59,7 +59,7 @@ services:
       - "8080:8080"
     volumes:
       # The host ./data directory must be writable by the container's appuser.
-      - ./data:/app/data
+      - ${LIT_LEDGER_REPO_ROOT:-..}/data:/app/data
       # Shared socket dir with the supervisor sidecar. The supervisor owns
       # the dir (chmod 0770) and creates the socket (chmod 0660); the main
       # image accesses it via group membership at runtime. THIS DIR IS THE
@@ -115,7 +115,7 @@ services:
       SUPERVISOR_OLLAMA_STORAGE_MODE: volume
       LIT_LEDGER_OLLAMA_VOLUME_MOUNT: /ollama-data
     volumes:
-      - ${PWD}:/host-repo
+      - ${LIT_LEDGER_REPO_ROOT:-..}:/host-repo
       - ollama-data:/ollama-data
     networks:
       - lit-ledger-deps
@@ -160,10 +160,11 @@ services:
       SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.22.1}
       # Calibre persists on a repo-backed host bind so operators can inspect
       # the LinuxServer /config tree directly. Ollama defaults to a Docker
-      # named volume so mutable model/runtime state stays out of git.
-      # ${PWD} expansion requires the operator to invoke `docker compose`
-      # from the repo root (the canonical deployment workflow).
-      SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: ${PWD}/data/calibre-config
+      # named volume so mutable model/runtime state stays out of git. The
+      # supervisor passes this path to the host Docker daemon, so it must be
+      # absolute. Set LIT_LEDGER_REPO_ROOT to the absolute repo root when
+      # invoking compose outside the repository root.
+      SUPERVISOR_CALIBRE_CONFIG_HOST_PATH: ${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-${LIT_LEDGER_REPO_ROOT:-${PWD}}/data/calibre-config}
       SUPERVISOR_OLLAMA_STORAGE_MODE: volume
       SUPERVISOR_OLLAMA_DATA_VOLUME_NAME: ollama-data
     depends_on:

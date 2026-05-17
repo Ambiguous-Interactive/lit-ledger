@@ -15,7 +15,7 @@ import (
 // expectedMigrationCount is the total number of SQL files under
 // internal/db/migrations/ that RunMigrations must apply. Keep this in sync
 // when adding a new migration.
-const expectedMigrationCount = 26
+const expectedMigrationCount = 27
 
 // newTestDB is a test helper that creates a fresh SQLite database for testing.
 func newTestDB(t *testing.T) *DB {
@@ -142,6 +142,7 @@ func TestRunMigrationsWithDialectPostgresUsesDedicatedStream(t *testing.T) {
 	want := []string{
 		"027_postgres_schema_baseline.sql",
 		"028_books_search_vector.sql",
+		"029_identity.sql",
 	}
 	if len(names) != len(want) {
 		t.Fatalf("Postgres migration names = %v, want %v", names, want)
@@ -1180,6 +1181,7 @@ func TestRunMigrationsRecordsMigrations(t *testing.T) {
 		"024_enrichment_jobs_unique_active.sql",
 		"025_enrichment_jobs_policy_columns.sql",
 		"026_book_cover_generation.sql",
+		"027_identity.sql",
 	}
 	for _, name := range expectedMigrations {
 		if !applied[name] {

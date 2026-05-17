@@ -1,0 +1,875 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+// UserRepository provides database operations for authenticated user profiles.
+type UserRepository struct {
+	db *DB
+}
+
+// NewUserRepository returns a UserRepository backed by the given DB.
+func NewUserRepository(db *DB) *UserRepository {
+	return &UserRepository{db: db}
+}
+
+// Create inserts a new user and returns its ID.
+func (r *UserRepository) Create(ctx context.Context, user *models.User) (int64, error) {
+	if user == nil {
+		return 0, fmt.Errorf("user is nil")
+	}
+	now := models.Now()
+	if user.Status == "" {
+		user.Status = models.UserStatusActive
+	}
+	user.CreatedAt = now
+	user.UpdatedAt = now
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
+		user.DisplayName,
+		nullString(user.Email),
+		nullString(user.AvatarURL),
+		nullString(user.AvatarAssetRef),
+		user.Status,
+		user.CreatedAt,
+		user.UpdatedAt,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("inserting user: %w", err)
+	}
+	user.ID = id
+	return id, nil
+}
+
+// GetByID retrieves a user by ID.
+func (r *UserRepository) GetByID(ctx context.Context, id int64) (*models.User, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at
+		FROM users WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	return scanUser(r.db.Reader().QueryRowContext(ctx, query, id))
+}
+
+// List retrieves users with pagination, ordered by ID.
+func (r *UserRepository) List(ctx context.Context, limit, offset int) ([]models.User, int, error) {
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM users")
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting users for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at
+		FROM users
+		ORDER BY id ASC
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing users (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var users []models.User
+	for rows.Next() {
+		user, err := scanUserRow(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		users = append(users, *user)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating user rows: %w", err)
+	}
+	return users, total, nil
+}
+
+// Update modifies an existing user profile and status.
+func (r *UserRepository) Update(ctx context.Context, user *models.User) error {
+	if user == nil {
+		return fmt.Errorf("user is nil")
+	}
+	user.UpdatedAt = models.Now()
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE users
+		SET display_name = ?, email = ?, avatar_url = ?, avatar_asset_ref = ?, status = ?, updated_at = ?
+		WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields and id are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx,
+		query,
+		user.DisplayName,
+		nullString(user.Email),
+		nullString(user.AvatarURL),
+		nullString(user.AvatarAssetRef),
+		user.Status,
+		user.UpdatedAt,
+		user.ID,
+	)
+	if err != nil {
+		return fmt.Errorf("updating user: %w", err)
+	}
+	return requireRowsAffected(result, "user", user.ID)
+}
+
+// IdentityBootstrapRepository provides atomic first-admin bootstrap operations.
+type IdentityBootstrapRepository struct {
+	db *DB
+}
+
+// NewIdentityBootstrapRepository returns an IdentityBootstrapRepository backed by the given DB.
+func NewIdentityBootstrapRepository(db *DB) *IdentityBootstrapRepository {
+	return &IdentityBootstrapRepository{db: db}
+}
+
+// Status reports whether first-admin bootstrap has already completed.
+func (r *IdentityBootstrapRepository) Status(ctx context.Context) (bool, error) {
+	query := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM identity_bootstrap WHERE id = ?")
+	var count int
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, query, 1).Scan(&count); err != nil {
+		return false, fmt.Errorf("checking identity bootstrap status: %w", err)
+	}
+	return count > 0, nil
+}
+
+// BootstrapFirstAdmin creates the first instance admin and its initial session
+// in a single transaction. If bootstrap has already completed, ErrDuplicate is
+// returned and no user/session/admin rows are committed.
+func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, user *models.User, session *models.Session) (*models.InstanceAdmin, error) {
+	if user == nil {
+		return nil, fmt.Errorf("user is nil")
+	}
+	if session == nil {
+		return nil, fmt.Errorf("session is nil")
+	}
+	if err := validateSessionTokenHash(session.TokenHash); err != nil {
+		return nil, err
+	}
+	now := models.Now()
+	if user.Status == "" {
+		user.Status = models.UserStatusActive
+	}
+	user.CreatedAt = now
+	user.UpdatedAt = now
+	session.CreatedAt = now
+	session.UpdatedAt = now
+
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin identity bootstrap transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	insertUser := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	var userID int64
+	//#nosec G701 -- insertUser is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
+	if err := tx.QueryRowContext(ctx,
+		insertUser,
+		user.DisplayName,
+		nullString(user.Email),
+		nullString(user.AvatarURL),
+		nullString(user.AvatarAssetRef),
+		user.Status,
+		user.CreatedAt,
+		user.UpdatedAt,
+	).Scan(&userID); err != nil {
+		return nil, fmt.Errorf("inserting bootstrap user: %w", err)
+	}
+
+	admin := &models.InstanceAdmin{
+		UserID:    userID,
+		Bootstrap: true,
+		GrantedAt: now,
+	}
+	insertAdmin := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO instance_admins (user_id, granted_by_user_id, bootstrap, granted_at)
+		VALUES (?, ?, ?, ?)`)
+	//#nosec G701 -- insertAdmin is repository-owned SQL passed through the fixed dialect placeholder rewriter; admin fields are still bound as parameters
+	if _, err := tx.ExecContext(ctx, insertAdmin, admin.UserID, nullInt64Ptr(admin.GrantedByUserID), boolToInt(admin.Bootstrap), admin.GrantedAt); err != nil {
+		return nil, fmt.Errorf("inserting bootstrap instance admin: %w", err)
+	}
+
+	insertSession := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	var sessionID int64
+	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+	if err := tx.QueryRowContext(ctx,
+		insertSession,
+		session.TokenHash,
+		userID,
+		session.ExpiresAt,
+		nullUnixTimePtr(session.RevokedAt),
+		nullString(session.UserAgent),
+		nullString(session.IPAddress),
+		session.CreatedAt,
+		session.UpdatedAt,
+	).Scan(&sessionID); err != nil {
+		return nil, fmt.Errorf("inserting bootstrap session: %w", err)
+	}
+
+	insertBootstrap := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO identity_bootstrap (id, completed_by_user_id, completed_at)
+		VALUES (?, ?, ?)`)
+	//#nosec G701 -- insertBootstrap is repository-owned SQL passed through the fixed dialect placeholder rewriter; singleton id and user id are still bound as parameters
+	if _, err := tx.ExecContext(ctx, insertBootstrap, 1, userID, now); err != nil {
+		if IsUniqueConstraintErr(err) || isIdentityBootstrapSingletonErr(err) {
+			return nil, fmt.Errorf("identity bootstrap: %w", ErrDuplicate)
+		}
+		return nil, fmt.Errorf("marking identity bootstrap complete: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit identity bootstrap transaction: %w", err)
+	}
+	user.ID = userID
+	session.UserID = userID
+	session.ID = sessionID
+	return admin, nil
+}
+
+func isIdentityBootstrapSingletonErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "identity_bootstrap") &&
+		(strings.Contains(msg, "UNIQUE constraint failed") ||
+			strings.Contains(msg, "duplicate key value violates unique constraint"))
+}
+
+// InstanceAdminRepository provides database operations for instance-wide admins.
+type InstanceAdminRepository struct {
+	db *DB
+}
+
+// NewInstanceAdminRepository returns an InstanceAdminRepository backed by the given DB.
+func NewInstanceAdminRepository(db *DB) *InstanceAdminRepository {
+	return &InstanceAdminRepository{db: db}
+}
+
+// GetByUserID retrieves an instance-admin grant by user ID.
+func (r *InstanceAdminRepository) GetByUserID(ctx context.Context, userID int64) (*models.InstanceAdmin, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT user_id, granted_by_user_id, bootstrap, granted_at
+		FROM instance_admins WHERE user_id = ?`)
+	var admin models.InstanceAdmin
+	var grantedBy sql.NullInt64
+	var bootstrap int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, userID).Scan(&admin.UserID, &grantedBy, &bootstrap, &admin.GrantedAt)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning instance admin: %w", err)
+	}
+	admin.GrantedByUserID = toInt64Ptr(grantedBy)
+	admin.Bootstrap = bootstrap != 0
+	return &admin, nil
+}
+
+func scanUser(row interface {
+	Scan(dest ...any) error
+}) (*models.User, error) {
+	user, err := scanUserRow(row)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning user: %w", err)
+	}
+	return user, nil
+}
+
+func scanUserRow(row interface {
+	Scan(dest ...any) error
+}) (*models.User, error) {
+	var user models.User
+	var email, avatarURL, avatarAssetRef sql.NullString
+	if err := row.Scan(
+		&user.ID,
+		&user.DisplayName,
+		&email,
+		&avatarURL,
+		&avatarAssetRef,
+		&user.Status,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	user.Email = email.String
+	user.AvatarURL = avatarURL.String
+	user.AvatarAssetRef = avatarAssetRef.String
+	return &user, nil
+}
+
+// ExternalIdentityRepository provides database operations for provider identities.
+type ExternalIdentityRepository struct {
+	db *DB
+}
+
+// NewExternalIdentityRepository returns an ExternalIdentityRepository backed by the given DB.
+func NewExternalIdentityRepository(db *DB) *ExternalIdentityRepository {
+	return &ExternalIdentityRepository{db: db}
+}
+
+// Create inserts a new external identity and returns its ID.
+func (r *ExternalIdentityRepository) Create(ctx context.Context, identity *models.ExternalIdentity) (int64, error) {
+	if identity == nil {
+		return 0, fmt.Errorf("external identity is nil")
+	}
+	now := models.Now()
+	identity.CreatedAt = now
+	identity.UpdatedAt = now
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO external_identities (user_id, provider, issuer, subject, email_snapshot, last_login_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; identity fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
+		identity.UserID,
+		identity.Provider,
+		identity.Issuer,
+		identity.Subject,
+		nullString(identity.EmailSnapshot),
+		nullUnixTimePtr(identity.LastLoginAt),
+		identity.CreatedAt,
+		identity.UpdatedAt,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("inserting external identity: %w", err)
+	}
+	identity.ID = id
+	return id, nil
+}
+
+// GetByID retrieves an external identity by ID.
+func (r *ExternalIdentityRepository) GetByID(ctx context.Context, id int64) (*models.ExternalIdentity, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, user_id, provider, issuer, subject, email_snapshot, last_login_at, created_at, updated_at
+		FROM external_identities WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	return scanExternalIdentity(r.db.Reader().QueryRowContext(ctx, query, id))
+}
+
+// GetByProviderIssuerSubject retrieves an external identity by its stable provider key.
+func (r *ExternalIdentityRepository) GetByProviderIssuerSubject(ctx context.Context, provider, issuer, subject string) (*models.ExternalIdentity, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, user_id, provider, issuer, subject, email_snapshot, last_login_at, created_at, updated_at
+		FROM external_identities
+		WHERE provider = ? AND issuer = ? AND subject = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; identity key values are still bound as parameters
+	return scanExternalIdentity(r.db.Reader().QueryRowContext(ctx, query, provider, issuer, subject))
+}
+
+// ListByUserID retrieves all external identities for a user.
+func (r *ExternalIdentityRepository) ListByUserID(ctx context.Context, userID int64) ([]models.ExternalIdentity, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, user_id, provider, issuer, subject, email_snapshot, last_login_at, created_at, updated_at
+		FROM external_identities
+		WHERE user_id = ?
+		ORDER BY id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing external identities for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var identities []models.ExternalIdentity
+	for rows.Next() {
+		identity, err := scanExternalIdentityRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		identities = append(identities, *identity)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating external identity rows: %w", err)
+	}
+	return identities, nil
+}
+
+// UpdateLastLogin updates the email snapshot and login timestamp for an identity.
+func (r *ExternalIdentityRepository) UpdateLastLogin(ctx context.Context, id int64, emailSnapshot string, lastLoginAt models.UnixTime) error {
+	updatedAt := models.Now()
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE external_identities
+		SET email_snapshot = ?, last_login_at = ?, updated_at = ?
+		WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; login fields and id are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, nullString(emailSnapshot), lastLoginAt, updatedAt, id)
+	if err != nil {
+		return fmt.Errorf("updating external identity last login: %w", err)
+	}
+	return requireRowsAffected(result, "external identity", id)
+}
+
+// Delete removes an external identity by ID.
+func (r *ExternalIdentityRepository) Delete(ctx context.Context, id int64) error {
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM external_identities WHERE id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, id)
+	if err != nil {
+		return fmt.Errorf("deleting external identity: %w", err)
+	}
+	return requireRowsAffected(result, "external identity", id)
+}
+
+func scanExternalIdentity(row interface {
+	Scan(dest ...any) error
+}) (*models.ExternalIdentity, error) {
+	identity, err := scanExternalIdentityRow(row)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning external identity: %w", err)
+	}
+	return identity, nil
+}
+
+func scanExternalIdentityRow(row interface {
+	Scan(dest ...any) error
+}) (*models.ExternalIdentity, error) {
+	var identity models.ExternalIdentity
+	var emailSnapshot sql.NullString
+	var lastLoginAt sql.NullInt64
+	if err := row.Scan(
+		&identity.ID,
+		&identity.UserID,
+		&identity.Provider,
+		&identity.Issuer,
+		&identity.Subject,
+		&emailSnapshot,
+		&lastLoginAt,
+		&identity.CreatedAt,
+		&identity.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	identity.EmailSnapshot = emailSnapshot.String
+	identity.LastLoginAt = toUnixTimePtr(lastLoginAt)
+	return &identity, nil
+}
+
+// SessionRepository provides database operations for revocable sessions.
+type SessionRepository struct {
+	db *DB
+}
+
+// NewSessionRepository returns a SessionRepository backed by the given DB.
+func NewSessionRepository(db *DB) *SessionRepository {
+	return &SessionRepository{db: db}
+}
+
+// Create inserts a new session and returns its ID.
+func (r *SessionRepository) Create(ctx context.Context, session *models.Session) (int64, error) {
+	if session == nil {
+		return 0, fmt.Errorf("session is nil")
+	}
+	if err := validateSessionTokenHash(session.TokenHash); err != nil {
+		return 0, err
+	}
+	now := models.Now()
+	session.CreatedAt = now
+	session.UpdatedAt = now
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
+		session.TokenHash,
+		session.UserID,
+		session.ExpiresAt,
+		nullUnixTimePtr(session.RevokedAt),
+		nullString(session.UserAgent),
+		nullString(session.IPAddress),
+		session.CreatedAt,
+		session.UpdatedAt,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("inserting session: %w", err)
+	}
+	session.ID = id
+	return id, nil
+}
+
+// GetByTokenHash retrieves a session by its token hash.
+func (r *SessionRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*models.Session, error) {
+	if err := validateSessionTokenHash(tokenHash); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at
+		FROM sessions WHERE session_token_hash = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; token hash is still bound as a parameter
+	return scanSession(r.db.Reader().QueryRowContext(ctx, query, tokenHash))
+}
+
+// ListByUserID retrieves sessions for a user, optionally including revoked sessions.
+func (r *SessionRepository) ListByUserID(ctx context.Context, userID int64, includeRevoked bool) ([]models.Session, error) {
+	queryText := `
+		SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at
+		FROM sessions
+		WHERE user_id = ?
+		ORDER BY created_at DESC, id DESC`
+	if !includeRevoked {
+		queryText = `
+			SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at
+			FROM sessions
+			WHERE user_id = ? AND revoked_at IS NULL
+			ORDER BY created_at DESC, id DESC`
+	}
+	query := r.db.Dialect().RewritePlaceholders(queryText)
+	//#nosec G701 -- query is selected from fixed repository-owned SQL and passed through the dialect placeholder rewriter; user id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing sessions for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var sessions []models.Session
+	for rows.Next() {
+		session, err := scanSessionRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, *session)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating session rows: %w", err)
+	}
+	return sessions, nil
+}
+
+// Revoke marks a session revoked by token hash.
+func (r *SessionRepository) Revoke(ctx context.Context, tokenHash string, revokedAt models.UnixTime) error {
+	if err := validateSessionTokenHash(tokenHash); err != nil {
+		return err
+	}
+	updatedAt := models.Now()
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE sessions
+		SET revoked_at = ?, updated_at = ?
+		WHERE session_token_hash = ? AND revoked_at IS NULL`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and token hash are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, revokedAt, updatedAt, tokenHash)
+	if err != nil {
+		return fmt.Errorf("revoking session: %w", err)
+	}
+	return requireRowsAffectedByKey(result, "session", tokenHash)
+}
+
+func scanSession(row interface {
+	Scan(dest ...any) error
+}) (*models.Session, error) {
+	session, err := scanSessionRow(row)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning session: %w", err)
+	}
+	return session, nil
+}
+
+func scanSessionRow(row interface {
+	Scan(dest ...any) error
+}) (*models.Session, error) {
+	var session models.Session
+	var revokedAt sql.NullInt64
+	var userAgent, ipAddress sql.NullString
+	if err := row.Scan(
+		&session.ID,
+		&session.TokenHash,
+		&session.UserID,
+		&session.ExpiresAt,
+		&revokedAt,
+		&userAgent,
+		&ipAddress,
+		&session.CreatedAt,
+		&session.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	session.RevokedAt = toUnixTimePtr(revokedAt)
+	session.UserAgent = userAgent.String
+	session.IPAddress = ipAddress.String
+	return &session, nil
+}
+
+func validateSessionTokenHash(tokenHash string) error {
+	if !models.IsCanonicalSessionTokenHash(tokenHash) {
+		return fmt.Errorf("session token hash must use canonical %s<64 lowercase hex> format", models.SessionTokenHashPrefix)
+	}
+	return nil
+}
+
+func validateInvitationTokenHash(tokenHash string) error {
+	if !models.IsCanonicalInvitationTokenHash(tokenHash) {
+		return fmt.Errorf("invitation token hash must use canonical %s<64 lowercase hex> format", models.InvitationTokenHashPrefix)
+	}
+	return nil
+}
+
+// InvitationRepository provides database operations for invite records.
+type InvitationRepository struct {
+	db  *DB
+	now func() models.UnixTime
+}
+
+// NewInvitationRepository returns an InvitationRepository backed by the given DB.
+func NewInvitationRepository(db *DB) *InvitationRepository {
+	return NewInvitationRepositoryWithClock(db, models.Now)
+}
+
+// NewInvitationRepositoryWithClock returns an InvitationRepository with a
+// caller-supplied trusted clock.
+func NewInvitationRepositoryWithClock(db *DB, now func() models.UnixTime) *InvitationRepository {
+	if now == nil {
+		now = models.Now
+	}
+	return &InvitationRepository{db: db, now: now}
+}
+
+func (r *InvitationRepository) trustedNow() models.UnixTime {
+	if r.now == nil {
+		return models.Now()
+	}
+	return r.now()
+}
+
+// Create inserts a new invitation and returns its ID.
+func (r *InvitationRepository) Create(ctx context.Context, invitation *models.Invitation) (int64, error) {
+	if invitation == nil {
+		return 0, fmt.Errorf("invitation is nil")
+	}
+	if err := validateInvitationTokenHash(invitation.TokenHash); err != nil {
+		return 0, err
+	}
+	now := models.Now()
+	invitation.CreatedAt = now
+	invitation.UpdatedAt = now
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO invitations (
+			target_email, label, library_scope, role, token_hash, expires_at,
+			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id,
+			created_at, updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; invitation fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
+		nullString(invitation.TargetEmail),
+		nullString(invitation.Label),
+		nullString(invitation.LibraryScope),
+		invitation.Role,
+		invitation.TokenHash,
+		invitation.ExpiresAt,
+		nullUnixTimePtr(invitation.RedeemedAt),
+		nullInt64Ptr(invitation.RedeemedByUserID),
+		nullUnixTimePtr(invitation.RevokedAt),
+		nullInt64Ptr(invitation.CreatedByUserID),
+		invitation.CreatedAt,
+		invitation.UpdatedAt,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("inserting invitation: %w", err)
+	}
+	invitation.ID = id
+	return id, nil
+}
+
+// GetByTokenHash retrieves an invitation by token hash.
+func (r *InvitationRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*models.Invitation, error) {
+	if err := validateInvitationTokenHash(tokenHash); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, target_email, label, library_scope, role, token_hash, expires_at,
+			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id, created_at, updated_at
+		FROM invitations WHERE token_hash = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; token hash is still bound as a parameter
+	return scanInvitation(r.db.Reader().QueryRowContext(ctx, query, tokenHash))
+}
+
+// List retrieves invitations with pagination, newest first.
+func (r *InvitationRepository) List(ctx context.Context, limit, offset int) ([]models.Invitation, int, error) {
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM invitations")
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting invitations for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, target_email, label, library_scope, role, token_hash, expires_at,
+			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id, created_at, updated_at
+		FROM invitations
+		ORDER BY created_at DESC, id DESC
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing invitations (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var invitations []models.Invitation
+	for rows.Next() {
+		invitation, err := scanInvitationRow(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		invitations = append(invitations, *invitation)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating invitation rows: %w", err)
+	}
+	return invitations, total, nil
+}
+
+// MarkRedeemed marks an active invitation redeemed by a user.
+func (r *InvitationRepository) MarkRedeemed(ctx context.Context, tokenHash string, redeemedByUserID int64) error {
+	if err := validateInvitationTokenHash(tokenHash); err != nil {
+		return err
+	}
+	redeemedAt := r.trustedNow()
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE invitations
+		SET redeemed_at = ?, redeemed_by_user_id = ?, updated_at = ?
+		WHERE token_hash = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; redemption fields and token hash are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, redeemedAt, redeemedByUserID, redeemedAt, tokenHash, redeemedAt)
+	if err != nil {
+		return fmt.Errorf("marking invitation redeemed: %w", err)
+	}
+	return requireRowsAffectedByKey(result, "invitation", tokenHash)
+}
+
+// Revoke marks an invitation revoked by token hash.
+func (r *InvitationRepository) Revoke(ctx context.Context, tokenHash string, revokedAt models.UnixTime) error {
+	if err := validateInvitationTokenHash(tokenHash); err != nil {
+		return err
+	}
+	updatedAt := models.Now()
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE invitations
+		SET revoked_at = ?, updated_at = ?
+		WHERE token_hash = ? AND revoked_at IS NULL AND redeemed_at IS NULL`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and token hash are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, revokedAt, updatedAt, tokenHash)
+	if err != nil {
+		return fmt.Errorf("revoking invitation: %w", err)
+	}
+	return requireRowsAffectedByKey(result, "invitation", tokenHash)
+}
+
+func scanInvitation(row interface {
+	Scan(dest ...any) error
+}) (*models.Invitation, error) {
+	invitation, err := scanInvitationRow(row)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning invitation: %w", err)
+	}
+	return invitation, nil
+}
+
+func scanInvitationRow(row interface {
+	Scan(dest ...any) error
+}) (*models.Invitation, error) {
+	var invitation models.Invitation
+	var targetEmail, label, libraryScope sql.NullString
+	var redeemedAt, revokedAt sql.NullInt64
+	var redeemedByUserID, createdByUserID sql.NullInt64
+	if err := row.Scan(
+		&invitation.ID,
+		&targetEmail,
+		&label,
+		&libraryScope,
+		&invitation.Role,
+		&invitation.TokenHash,
+		&invitation.ExpiresAt,
+		&redeemedAt,
+		&redeemedByUserID,
+		&revokedAt,
+		&createdByUserID,
+		&invitation.CreatedAt,
+		&invitation.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	invitation.TargetEmail = targetEmail.String
+	invitation.Label = label.String
+	invitation.LibraryScope = libraryScope.String
+	invitation.RedeemedAt = toUnixTimePtr(redeemedAt)
+	invitation.RedeemedByUserID = toInt64Ptr(redeemedByUserID)
+	invitation.RevokedAt = toUnixTimePtr(revokedAt)
+	invitation.CreatedByUserID = toInt64Ptr(createdByUserID)
+	return &invitation, nil
+}
+
+func requireRowsAffected(result sql.Result, label string, id int64) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%s %d: %w", label, id, ErrNotFound)
+	}
+	return nil
+}
+
+func requireRowsAffectedByKey(result sql.Result, label, key string) error {
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%s %q: %w", label, key, ErrNotFound)
+	}
+	return nil
+}

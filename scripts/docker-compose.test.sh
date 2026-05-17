@@ -69,7 +69,7 @@ fi
 if [[ -f "$COMPOSE_FILE" ]]; then
   compose_data_dir="$(awk '/^[[:space:]]+DATA_DIR:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
   compose_db_path="$(awk '/^[[:space:]]+DB_PATH:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
-  compose_mount_target="$(sed -nE 's|^[[:space:]]*-[[:space:]]*\./data:([^[:space:]]+).*|\1|p' "$COMPOSE_FILE" | head -n1)"
+  compose_mount_target="$(sed -nE 's|^[[:space:]]*-[[:space:]]*([^[:space:]]*/)?data:([^[:space:]]+).*|\2|p' "$COMPOSE_FILE" | head -n1)"
 
   compose_images=()
   while IFS= read -r image; do
@@ -118,8 +118,8 @@ if [[ -f "$DOCKERFILE" && ( -z "$docker_data_dir" || -z "$docker_db_path" ) ]]; 
 fi
 
 if [[ -f "$COMPOSE_FILE" && ( -z "$compose_data_dir" || -z "$compose_db_path" || -z "$compose_mount_target" ) ]]; then
-  contract_record_failure "could not parse DATA_DIR/DB_PATH/./data mount from compose file" \
-      "$COMPOSE_FILE" "pattern" "DATA_DIR: ... / DB_PATH: ... / - ./data:<target>"
+  contract_record_failure "could not parse DATA_DIR/DB_PATH/data bind mount from compose file" \
+      "$COMPOSE_FILE" "pattern" "DATA_DIR: ... / DB_PATH: ... / - <repo-root>/data:<target>"
 fi
 
 if [[ -n "$compose_data_dir" && -n "$docker_data_dir" && "$compose_data_dir" != "$docker_data_dir" ]]; then
@@ -128,7 +128,7 @@ if [[ -n "$compose_data_dir" && -n "$docker_data_dir" && "$compose_data_dir" != 
 fi
 
 if [[ -n "$compose_mount_target" && -n "$compose_data_dir" && "$compose_mount_target" != "$compose_data_dir" ]]; then
-  contract_record_failure "compose ./data mount target does not match DATA_DIR" \
+  contract_record_failure "compose data bind mount target does not match DATA_DIR" \
       "$COMPOSE_FILE" "mismatch" "mount=$compose_mount_target data_dir=$compose_data_dir"
 fi
 

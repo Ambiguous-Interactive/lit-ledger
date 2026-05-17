@@ -104,6 +104,7 @@ migrate_calibre() {
   if dir_has_entries "$config_root"; then
     new_has_data=1
   fi
+  log "Calibre migration state: legacy_dir=$legacy_dir legacy_has_data=$legacy_has_data config_root=$config_root new_has_data=$new_has_data library_dir=$library_dir"
 
   if [ -f "$marker_path" ]; then
     if [ "$legacy_has_data" -eq 1 ]; then
@@ -148,6 +149,7 @@ migrate_ollama_bind() {
     legacy_has_data=1
   fi
   target_state="$(ollama_bind_target_state "$bind_dir")"
+  log "Ollama bind migration state: legacy_dir=$legacy_dir legacy_has_data=$legacy_has_data bind_dir=$bind_dir target_state=$target_state"
 
   if [ -f "$marker_path" ]; then
     if [ "$legacy_has_data" -eq 1 ]; then
@@ -200,6 +202,7 @@ migrate_ollama_volume() {
   if dir_has_entries "$volume_dir"; then
     volume_has_data=1
   fi
+  log "Ollama volume migration state: legacy_dir=$legacy_dir legacy_has_data=$legacy_has_data volume_dir=$volume_dir volume_has_data=$volume_has_data"
 
   if [ -f "$marker_path" ]; then
     if [ "$legacy_has_data" -eq 1 ]; then
@@ -226,6 +229,7 @@ migrate_ollama_volume() {
 main() {
   repo_root="${LIT_LEDGER_REPO_ROOT:-$(repo_root_default)}"
   storage_mode="${SUPERVISOR_OLLAMA_STORAGE_MODE:-bind}"
+  log "starting dep state init: repo_root=$repo_root storage_mode=$storage_mode uid=$(id -u 2>/dev/null || printf '%s' unknown) gid=$(id -g 2>/dev/null || printf '%s' unknown)"
 
   if [ -n "${SUPERVISOR_CALIBRE_LIBRARY_HOST_PATH:-}" ]; then
     die "SUPERVISOR_CALIBRE_LIBRARY_HOST_PATH has been removed; use SUPERVISOR_CALIBRE_CONFIG_HOST_PATH instead"

@@ -369,7 +369,7 @@ func TestProductionComposeHostPathEnvs(t *testing.T) {
 		if !ok {
 			t.Fatalf("services.lit-ledger-supervisor.environment.SUPERVISOR_CALIBRE_CONFIG_HOST_PATH missing")
 		}
-		const want = "${PWD}/data/calibre-config"
+		const want = "${SUPERVISOR_CALIBRE_CONFIG_HOST_PATH:-${LIT_LEDGER_REPO_ROOT:-${PWD}}/data/calibre-config}"
 		if got != want {
 			t.Fatalf("SUPERVISOR_CALIBRE_CONFIG_HOST_PATH=%q, want %q", got, want)
 		}
@@ -395,6 +395,78 @@ func TestProductionComposeHostPathEnvs(t *testing.T) {
 			t.Fatalf("SUPERVISOR_OLLAMA_DATA_VOLUME_NAME=%q, want ollama-data", volumeName)
 		}
 	})
+}
+
+func TestComposeRepoRootBindsAreCwdIndependent(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name      string
+		path      string
+		forbidden []string
+		required  []string
+	}{
+		{
+			name: "production compose",
+			path: composeFilePath(t),
+			forbidden: []string{
+				"${PWD}:/host-repo",
+				"${PWD}/data:/app/data",
+			},
+			required: []string{
+				"${LIT_LEDGER_REPO_ROOT:-..}:/host-repo",
+				"${LIT_LEDGER_REPO_ROOT:-..}/data:/app/data",
+				"${LIT_LEDGER_REPO_ROOT:-${PWD}}/data/calibre-config",
+			},
+		},
+		{
+			name: "standalone dependencies compose",
+			path: filepath.Join(filepath.Dir(composeFilePath(t)), "docker-compose.dependencies.yml"),
+			forbidden: []string{
+				"${PWD}:/host-repo",
+				"${PWD}/data/calibre-config:/config",
+			},
+			required: []string{
+				"${LIT_LEDGER_REPO_ROOT:-..}:/host-repo",
+				"${LIT_LEDGER_REPO_ROOT:-..}/data/calibre-config:/config",
+			},
+		},
+		{
+			name: "dev deps compose",
+			path: filepath.Join(filepath.Dir(composeFilePath(t)), "docker-compose.dev-deps.yml"),
+			forbidden: []string{
+				"${PWD}:/host-repo",
+				"${PWD}/.dev/run:/run/lit-ledger",
+				"${PWD}/data/calibre-config",
+			},
+			required: []string{
+				"${LIT_LEDGER_REPO_ROOT}:/host-repo",
+				"${LIT_LEDGER_REPO_ROOT}/.dev/run:/run/lit-ledger",
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatalf("reading %s: %v", tc.path, err)
+			}
+			content := string(data)
+			for _, forbidden := range tc.forbidden {
+				if strings.Contains(content, forbidden) {
+					t.Fatalf("%s contains cwd-sensitive repo-root bind %q; use LIT_LEDGER_REPO_ROOT with a compose-file-relative fallback instead", tc.path, forbidden)
+				}
+			}
+			for _, required := range tc.required {
+				if !strings.Contains(content, required) {
+					t.Fatalf("%s missing repo-root bind contract %q", tc.path, required)
+				}
+			}
+		})
+	}
 }
 
 func TestProductionComposeOllamaURLTargetsStandaloneFallback(t *testing.T) {
