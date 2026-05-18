@@ -332,6 +332,7 @@ func TestCORSConfigAllowHeaders(t *testing.T) {
 		echo.HeaderAuthorization,
 		"X-Requested-With",
 		"X-Admin-Token",
+		"X-Recovery-Token",
 		"X-Signature-256",
 	} {
 		if !gotHeaders[strings.ToLower(expected)] {
@@ -352,7 +353,7 @@ func TestCORSPreflightAllowsConfiguredHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodOptions, "/api/webhooks/ebook-ready", nil)
 	req.Header.Set(echo.HeaderOrigin, "http://localhost:5173")
 	req.Header.Set(echo.HeaderAccessControlRequestMethod, http.MethodPost)
-	req.Header.Set(echo.HeaderAccessControlRequestHeaders, "Authorization, X-Admin-Token, X-Signature-256")
+	req.Header.Set(echo.HeaderAccessControlRequestHeaders, "Authorization, X-Admin-Token, X-Recovery-Token, X-Signature-256")
 
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
@@ -369,7 +370,7 @@ func TestCORSPreflightAllowsConfiguredHeaders(t *testing.T) {
 		}
 	}
 
-	for _, expected := range []string{"authorization", "x-admin-token", "x-signature-256"} {
+	for _, expected := range []string{"authorization", "x-admin-token", "x-recovery-token", "x-signature-256"} {
 		if !allowed[expected] {
 			keys := make([]string, 0, len(allowed))
 			for key := range allowed {

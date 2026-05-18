@@ -45,6 +45,7 @@ type Config struct {
 	TrustedProxyCIDRs    []netip.Prefix
 	UnsafeAdminEndpoints bool
 	AdminToken           string
+	RecoveryToken        string
 	OllamaURL            string
 	OllamaModel          string
 	OllamaEmbedModel     string
@@ -92,6 +93,7 @@ func Load() (*Config, error) {
 		TrustedProxyCIDRs:    nil,
 		UnsafeAdminEndpoints: false,
 		AdminToken:           "",
+		RecoveryToken:        "",
 		OllamaURL:            "http://localhost:11434",
 		OllamaModel:          "llama3.2",
 		OllamaEmbedModel:     "nomic-embed-text",
@@ -153,6 +155,9 @@ func Load() (*Config, error) {
 
 	if v := os.Getenv("ADMIN_TOKEN"); v != "" {
 		cfg.AdminToken = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("RECOVERY_TOKEN"); v != "" {
+		cfg.RecoveryToken = strings.TrimSpace(v)
 	}
 
 	if v := os.Getenv("OLLAMA_URL"); v != "" {

@@ -5,8 +5,14 @@ import type {
   AuthMeResponse,
   BootstrapAdminRequest,
   BootstrapAdminResponse,
+  CreateInvitationRequest,
+  CreateInvitationResponse,
   HealthResponse,
+  ListInvitationsResponse,
   LogoutResponse,
+  RecoverySessionResponse,
+  RevokeInvitationRequest,
+  RevokeInvitationResponse,
   SystemStatusResponse,
 } from "@lit-ledger/domain";
 
@@ -30,8 +36,11 @@ export class ApiError extends Error {
 
 export const apiPaths = [
   "/api/auth/bootstrap",
+  "/api/auth/invitations",
+  "/api/auth/invitations/revoke",
   "/api/auth/logout",
   "/api/auth/me",
+  "/api/auth/recovery-session",
   "/api/health",
   "/api/system/status",
 ] as const;
@@ -50,6 +59,44 @@ export function bootstrapFirstAdmin(
   );
 }
 
+export function listInvitations(
+  query: { limit?: number; offset?: number } = {},
+  options: ApiClientOptions = {},
+): Promise<ListInvitationsResponse> {
+  return requestJson<ListInvitationsResponse>(
+    "GET",
+    withQuery("/api/auth/invitations", {
+      limit: query.limit,
+      offset: query.offset,
+    }),
+    options,
+  );
+}
+
+export function createInvitation(
+  body: CreateInvitationRequest,
+  options: ApiClientOptions = {},
+): Promise<CreateInvitationResponse> {
+  return requestJson<CreateInvitationResponse>(
+    "POST",
+    "/api/auth/invitations",
+    options,
+    body,
+  );
+}
+
+export function revokeInvitation(
+  body: RevokeInvitationRequest,
+  options: ApiClientOptions = {},
+): Promise<RevokeInvitationResponse> {
+  return requestJson<RevokeInvitationResponse>(
+    "POST",
+    "/api/auth/invitations/revoke",
+    options,
+    body,
+  );
+}
+
 export function logout(
   options: ApiClientOptions = {},
 ): Promise<LogoutResponse> {
@@ -60,6 +107,17 @@ export function getAuthMe(
   options: ApiClientOptions = {},
 ): Promise<AuthMeResponse> {
   return requestJson<AuthMeResponse>("GET", "/api/auth/me", options);
+}
+
+export function createRecoverySession(
+  xRecoveryToken: string,
+  options: ApiClientOptions = {},
+): Promise<RecoverySessionResponse> {
+  return requestJson<RecoverySessionResponse>(
+    "POST",
+    "/api/auth/recovery-session",
+    withHeaders(options, { "X-Recovery-Token": xRecoveryToken }),
+  );
 }
 
 export function getHealth(
@@ -80,7 +138,7 @@ export function getSystemStatus(
 
 async function requestJson<T>(
   method: string,
-  path: ApiPath,
+  path: string,
   options: ApiClientOptions,
   requestBody?: unknown,
 ): Promise<T> {
@@ -116,6 +174,20 @@ function apiUrl(baseUrl: string | undefined, path: string): string {
   return `${baseUrl.replace(/\/$/, "")}${path}`;
 }
 
+function withQuery(
+  path: ApiPath,
+  query: Record<string, number | undefined>,
+): string {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(query)) {
+    if (value !== undefined) {
+      params.set(name, String(value));
+    }
+  }
+  const encoded = params.toString();
+  return encoded === "" ? path : `${path}?${encoded}`;
+}
+
 function headersToPlainObject(
   headers: HeadersInit | undefined,
 ): Record<string, string> {
@@ -143,6 +215,23 @@ function hasHeader(headers: Record<string, string>, name: string): boolean {
   return Object.keys(headers).some(
     (key) => key.toLowerCase() === normalizedName,
   );
+}
+
+function withHeaders(
+  options: ApiClientOptions,
+  headers: Record<string, string>,
+): ApiClientOptions {
+  const result = headersToPlainObject(options.headers);
+  for (const [name, value] of Object.entries(headers)) {
+    const normalizedName = name.toLowerCase();
+    for (const existingName of Object.keys(result)) {
+      if (existingName.toLowerCase() === normalizedName) {
+        delete result[existingName];
+      }
+    }
+    result[name] = value;
+  }
+  return { ...options, headers: result };
 }
 
 async function readJson(response: Response): Promise<unknown> {

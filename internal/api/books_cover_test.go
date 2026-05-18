@@ -55,6 +55,7 @@ func setupCoverTestServer(t *testing.T) (*echo.Echo, string, *db.DB) {
 
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
+	installDefaultAuthHeaderMiddlewareForTest(t, e)
 	cfg := &config.Config{
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),

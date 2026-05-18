@@ -113,6 +113,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	userRepo := db.NewUserRepository(database)
 	sessionRepo := db.NewSessionRepository(database)
 	instanceAdminRepo := db.NewInstanceAdminRepository(database)
+	invitationRepo := db.NewInvitationRepository(database)
 
 	// Services. The shared `services.WithBus(bus)` option wires every
 	// entity-CRUD service into the in-process event bus so create/update/
@@ -131,7 +132,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	categorySvc := services.NewCategoryService(categoryRepo, commonOpts...)
 	tagSvc := services.NewTagService(tagRepo, commonOpts...)
 	configSvc := services.NewConfigService(configRepo, commonOpts...)
-	identitySvc := services.NewIdentityService(identityBootstrapRepo, userRepo, sessionRepo, instanceAdminRepo)
+	identitySvc := services.NewIdentityService(identityBootstrapRepo, userRepo, sessionRepo, instanceAdminRepo, invitationRepo)
 
 	const configReadTimeout = 2 * time.Second
 	readConfigValue := func(key string) (string, bool) {
@@ -160,12 +161,18 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	categories := NewCategoryHandler(categorySvc)
 	tags := NewTagHandler(tagSvc)
 	config := NewConfigHandler(configSvc)
-	auth := NewAuthHandler(identitySvc)
+	auth := NewAuthHandler(identitySvc, cfg)
+
+	e.Use(routeAuthenticationMiddleware(identitySvc))
 
 	// Auth routes
 	e.POST("/api/auth/bootstrap", auth.BootstrapFirstAdmin)
+	e.POST("/api/auth/recovery-session", auth.CreateRecoverySession)
 	e.GET("/api/auth/me", auth.Me)
 	e.POST("/api/auth/logout", auth.Logout)
+	e.POST("/api/auth/invitations", auth.CreateInvitation)
+	e.GET("/api/auth/invitations", auth.ListInvitations)
+	e.POST("/api/auth/invitations/revoke", auth.RevokeInvitation)
 
 	// Book routes
 	e.GET("/api/books", books.List)

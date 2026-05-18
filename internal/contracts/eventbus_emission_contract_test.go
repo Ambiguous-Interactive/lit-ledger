@@ -115,6 +115,13 @@ func TestEntityServiceEmitsBusEventContract(t *testing.T) {
 		// target without mutating the backup record itself. The
 		// dashboard does not subscribe to restore transitions today.
 		{file: "mega_backup_service.go", method: "Restore"}: "restore is read-only against the backup record; no realtime subscriber",
+		// auth_service.go identity session/invitation mutations are
+		// security surfaces with no realtime entity topic today. The
+		// API returns one-time bearer/invitation tokens synchronously,
+		// and broad bus fan-out would risk accidental secret handling
+		// without a subscriber contract to consume it.
+		{file: "auth_service.go", method: "CreateRecoverySession"}: "identity token issuance has no realtime subscriber and must stay narrowly returned",
+		{file: "auth_service.go", method: "CreateInvitation"}:      "invitation token issuance has no realtime subscriber and must stay narrowly returned",
 		// config_service.go Set/SetMany/Delete publish via
 		// publishConfigEvent which the contract recognises by prefix.
 		// No allowlist entry needed.

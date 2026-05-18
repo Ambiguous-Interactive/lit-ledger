@@ -369,6 +369,31 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Revoke(missing session) error = %v, want ErrNotFound", err)
 	}
 
+	revokeByIDSession := &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "session-revoke-by-id-token-hash"),
+		UserID:    admin.ID,
+		ExpiresAt: models.FromUnixMilli(1_800_000_000_000),
+	}
+	if _, err := sessionRepo.Create(ctx, revokeByIDSession); err != nil {
+		t.Fatalf("Create(revoke-by-id session) returned error: %v", err)
+	}
+	revokeByIDTime := models.FromUnixMilli(1_700_000_500_700)
+	if err := sessionRepo.RevokeByID(ctx, revokeByIDSession.ID, revokeByIDTime); err != nil {
+		t.Fatalf("RevokeByID(active session) returned error: %v", err)
+	}
+	revokeByIDSession.RevokedAt = &revokeByIDTime
+	gotRevokeByIDSession, err := sessionRepo.GetByTokenHash(ctx, revokeByIDSession.TokenHash)
+	if err != nil {
+		t.Fatalf("GetByTokenHash(revoke-by-id session) returned error: %v", err)
+	}
+	assertSessionFields(t, gotRevokeByIDSession, revokeByIDSession)
+	if err := sessionRepo.RevokeByID(ctx, revokeByIDSession.ID, revokeByIDTime); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RevokeByID(already revoked session) error = %v, want ErrNotFound", err)
+	}
+	if err := sessionRepo.RevokeByID(ctx, -1, revokeByIDTime); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RevokeByID(missing session) error = %v, want ErrNotFound", err)
+	}
+
 	rawInviteTokenHash := identityContractPrefix + "raw-invite-token"
 	rawInvite := &models.Invitation{
 		Label:     identityContractPrefix + "Raw Invite",
@@ -456,6 +481,22 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 	assertInvitationFields(t, gotExpiredInvite, expiredInvite)
 	if gotExpiredInvite.RedeemedAt != nil || gotExpiredInvite.RedeemedByUserID != nil {
 		t.Fatalf("expired invitation was redeemed: %+v", gotExpiredInvite)
+	}
+	expiredInviteRevokedAt := models.FromUnixMilli(1_700_000_600_250)
+	if err := invitationRepo.RevokeByID(ctx, expiredInvite.ID, expiredInviteRevokedAt); err != nil {
+		t.Fatalf("RevokeByID(expired invite) returned error: %v", err)
+	}
+	expiredInvite.RevokedAt = &expiredInviteRevokedAt
+	gotExpiredInvite, err = invitationRepo.GetByTokenHash(ctx, expiredInvite.TokenHash)
+	if err != nil {
+		t.Fatalf("GetByTokenHash(expired invite after RevokeByID) returned error: %v", err)
+	}
+	assertInvitationFields(t, gotExpiredInvite, expiredInvite)
+	if err := invitationRepo.RevokeByID(ctx, expiredInvite.ID, expiredInviteRevokedAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RevokeByID(expired invite twice) error = %v, want ErrNotFound", err)
+	}
+	if err := invitationRepo.RevokeByID(ctx, 0, expiredInviteRevokedAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RevokeByID(0) error = %v, want ErrNotFound", err)
 	}
 
 	if err := invitationRepo.MarkRedeemed(ctx, invite.TokenHash, member.ID); err != nil {

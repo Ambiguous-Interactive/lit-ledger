@@ -62,7 +62,7 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 			// Tokenless mode must remain a strict loopback-only boundary based on
 			// the direct remote peer; forwarded headers are ignored by design.
 			clientIP, resolutionReason, ok := requestUnsafeAdminClientIP(c.Request(), false, cfg.TrustedProxyCIDRs)
-			if ok && clientIP.IsLoopback() {
+			if ok && isLoopbackAddr(clientIP) {
 				return next(c)
 			}
 			if !ok {
@@ -114,6 +114,10 @@ func requestRemoteIP(r *http.Request) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	return addr.Unmap(), true
+}
+
+func isLoopbackAddr(addr netip.Addr) bool {
+	return addr.Unmap().IsLoopback()
 }
 
 func requestRemoteIdentifier(r *http.Request) string {
@@ -194,17 +198,99 @@ func isTrustedProxySource(remoteIP netip.Addr, trustedProxyCIDRs []netip.Prefix)
 	return false
 }
 
+// rateLimitBucketKey returns a canonical bucket identifier for the
+// given client address, designed so equivalent network locations share a
+// single rate-limit bucket. Returning the raw IP string (or a port-split
+// form) lets a caller alternate between equivalent representations of
+// the same host to multiply the allowed attempt rate; this helper
+// collapses those families.
+//
+// Branches:
+//
+//   - Invalid addr → "" so callers can short-circuit to a less specific
+//     fallback (e.g. raw RemoteAddr) without bucketing on a zero value.
+//   - addr.Unmap is applied up front so an IPv4-mapped IPv6 literal
+//     (`::ffff:127.0.0.1`) collapses onto its plain IPv4 form and
+//     shares the bucket of the equivalent IPv4 caller.
+//   - addr.IsLoopback → the literal "loopback". 127.0.0.0/8 and ::1
+//     name the same host (and post-Unmap include ::ffff:127.0.0.0/8),
+//     so an attacker with local access alternating between 127.0.0.1
+//     and [::1] (or any 127/8 alias) must NOT get independent buckets
+//     during a cooldown.
+//   - addr.Is4 → the exact IPv4 string. IPv4 allocations are typically
+//     single-host so per-address bucketing matches the real attack
+//     surface; collapsing further would penalise innocent neighbors
+//     behind CGNAT.
+//   - IPv6 (default) → the /64 prefix in canonical form. Standard
+//     end-user IPv6 customer allocations are at least a /64 — without
+//     prefix bucketing, an attacker holding a single /64 can cycle
+//     through 2^64 distinct addresses to bypass a per-IP cooldown.
+//     IPv6 zone IDs (`fe80::1%eth0`) are stripped by
+//     `netip.PrefixFrom(addr, 64).Masked().String()`, so `fe80::1%eth0`
+//     and `fe80::1%eth1` collapse to the same `fe80::/64` bucket. This
+//     is the safer choice (more aggressive grouping) but worth knowing
+//     for operators reading 429 log lines.
+func rateLimitBucketKey(addr netip.Addr) string {
+	if !addr.IsValid() {
+		return ""
+	}
+	addr = addr.Unmap()
+	if isLoopbackAddr(addr) {
+		return "loopback"
+	}
+	if addr.Is4() {
+		return addr.String()
+	}
+	// netip.PrefixFrom never errors here: addr is post-Unmap IPv6 (the
+	// Is4 branch above caught IPv4, and IsValid was checked at entry),
+	// so PrefixFrom + Masked is a total function on this branch and the
+	// dead error path from the old addr.Prefix(64) form is gone.
+	return netip.PrefixFrom(addr, 64).Masked().String()
+}
+
+// rateLimitFallbackPrefix tags non-canonical fallback bucket keys so they
+// can never look like a parseable IP address. requestRateLimitIdentifier
+// emits this prefix when requestUnsafeAdminClientIP cannot resolve a
+// usable IP (unparseable RemoteAddr, oversized forwarded-for from a
+// trusted proxy) and we have to fall back to the raw remote identifier.
+// Without the prefix two malformed RemoteAddr variants would re-bucket
+// independently and mirror the original loopback-alternation bypass.
+// Operators grepping 429 log lines will see `identifier="unparsed:…"`.
+const rateLimitFallbackPrefix = "unparsed:"
+
+// requestRateLimitIdentifier returns the canonical limiter bucket key
+// for the request. The happy path resolves an IP via
+// requestUnsafeAdminClientIP and routes it through rateLimitBucketKey so
+// equivalent representations share one bucket.
+//
+// When IP resolution fails (unparseable RemoteAddr, oversized
+// forwarded-for from a trusted proxy) the helper falls back to the raw
+// remote identifier — but prepends rateLimitFallbackPrefix ("unparsed:")
+// so the fallback can never look like a parseable IP. Without the
+// prefix, two malformed RemoteAddr variants would re-bucket
+// independently and mirror the original loopback-alternation bypass.
+// Empty input stays empty so the limiter no-ops (rather than bucketing
+// every empty-RemoteAddr caller into one shared bucket).
+//
+// Operators reading 429 log lines should expect three identifier shapes:
+//   - canonical: "loopback", "203.0.113.42", "2001:db8::/64"
+//   - fallback: "unparsed:<raw>" (resolution failed; same caller is
+//     stably bucketed but no longer mirrors any real IP shape)
+//   - empty: "" (request was nil / RemoteAddr was empty; limiter no-ops)
 func requestRateLimitIdentifier(r *http.Request, trustProxyHeaders bool, trustedProxyCIDRs []netip.Prefix) string {
 	if clientIP, _, ok := requestUnsafeAdminClientIP(r, trustProxyHeaders, trustedProxyCIDRs); ok {
-		return clientIP.String()
-	}
-
-	if identifier := requestRemoteIdentifier(r); identifier != "" {
-		return identifier
+		if key := rateLimitBucketKey(clientIP); key != "" {
+			return key
+		}
 	}
 	if r == nil {
 		return ""
 	}
-
-	return strings.TrimSpace(r.RemoteAddr)
+	if raw := strings.TrimSpace(requestRemoteIdentifier(r)); raw != "" {
+		return rateLimitFallbackPrefix + raw
+	}
+	if raw := strings.TrimSpace(r.RemoteAddr); raw != "" {
+		return rateLimitFallbackPrefix + raw
+	}
+	return ""
 }

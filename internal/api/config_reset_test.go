@@ -99,6 +99,16 @@ func newResetTestFixture(t *testing.T) *resetTestFixture {
 
 func (f *resetTestFixture) do(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return f.doRemote(t, method, path, body, "")
+}
+
+// doRemote dispatches a request through the test echo instance with an
+// explicit RemoteAddr override. An empty remoteAddr falls back to
+// httptest.NewRequest's default ("192.0.2.1:1234") so existing call
+// sites that go through (*resetTestFixture).do retain their original
+// bucket-key identity.
+func (f *resetTestFixture) doRemote(t *testing.T, method, path, body, remoteAddr string) *httptest.ResponseRecorder {
+	t.Helper()
 	var reader *strings.Reader
 	if body == "" {
 		reader = strings.NewReader("")
@@ -106,6 +116,9 @@ func (f *resetTestFixture) do(t *testing.T, method, path, body string) *httptest
 		reader = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(method, path, reader)
+	if remoteAddr != "" {
+		req.RemoteAddr = remoteAddr
+	}
 	if method == http.MethodPost || method == http.MethodPut {
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	}
@@ -579,6 +592,73 @@ func TestConfigResetRateLimit_AllowsAfterCooldownExpires(t *testing.T) {
 	rec := f.do(t, http.MethodPost, "/api/config/reset", `{}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestConfigResetRateLimitSharedAcrossLoopbackFamilies locks in the
+// canonical bucket-key behavior for the reset endpoint: a caller that
+// already tripped the limiter from 127.0.0.1 cannot circumvent the
+// cooldown by switching to ::1 (and vice versa). Both addresses share
+// the literal "loopback" bucket via rateLimitBucketKey.
+func TestConfigResetRateLimitSharedAcrossLoopbackFamilies(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		firstAddr   string
+		secondAddr  string
+		sharedBuck  string
+		decoyAddrV4 string
+	}{
+		{
+			name:        "ipv4 loopback then ipv6 loopback",
+			firstAddr:   "127.0.0.1:1234",
+			secondAddr:  "[::1]:5678",
+			sharedBuck:  "loopback",
+			decoyAddrV4: "127.0.0.5:9999",
+		},
+		{
+			name:        "ipv6 loopback then ipv4 loopback",
+			firstAddr:   "[::1]:1234",
+			secondAddr:  "127.0.0.1:5678",
+			sharedBuck:  "loopback",
+			decoyAddrV4: "127.0.0.99:9999",
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newResetTestFixture(t)
+
+			first := f.doRemote(t, http.MethodPost, "/api/config/reset", `{}`, tc.firstAddr)
+			if first.Code != http.StatusOK {
+				t.Fatalf("first status = %d, want 200. body=%s", first.Code, first.Body.String())
+			}
+
+			second := f.doRemote(t, http.MethodPost, "/api/config/reset", `{}`, tc.secondAddr)
+			if second.Code != http.StatusTooManyRequests {
+				t.Fatalf("second status = %d, want 429 (loopback families MUST share a bucket). body=%s", second.Code, second.Body.String())
+			}
+
+			// Different 127/8 alias must also be rate-limited — every
+			// loopback address collapses onto the same bucket key.
+			third := f.doRemote(t, http.MethodPost, "/api/config/reset", `{}`, tc.decoyAddrV4)
+			if third.Code != http.StatusTooManyRequests {
+				t.Fatalf("decoy 127/8 status = %d, want 429 (entire 127/8 MUST share the loopback bucket). body=%s", third.Code, third.Body.String())
+			}
+
+			// Sanity check: the shared bucket is the literal "loopback".
+			limiter := f.handler.rateLimiter()
+			limiter.mu.Lock()
+			_, present := limiter.hits[tc.sharedBuck]
+			limiter.mu.Unlock()
+			if !present {
+				t.Fatalf("limiter.hits missing expected shared bucket key %q", tc.sharedBuck)
+			}
+		})
 	}
 }
 

@@ -607,6 +607,9 @@ jobs:
       - name: Typecheck shared packages
         run: npm run typecheck:packages
 
+      - name: Test generated API client header handling
+        run: npm run test:api-client-headers
+
       - name: Typecheck mobile shell
         run: npm run typecheck:mobile
 

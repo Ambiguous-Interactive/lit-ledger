@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ func setupTestServer(t *testing.T) (*echo.Echo, *db.DB) {
 
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
+	installDefaultAuthHeaderMiddlewareForTest(t, e)
 	cfg := &config.Config{
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),
@@ -53,7 +55,15 @@ func parseJSON(t *testing.T, body *bytes.Buffer, target any) {
 	}
 }
 
+var defaultAuthTokens sync.Map
+var defaultAuthTokensMu sync.Mutex
+
 func doRequest(t *testing.T, e *echo.Echo, method, path string, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doRequestRaw(t, e, method, path, body, "", nil)
+}
+
+func doRequestRaw(t *testing.T, e *echo.Echo, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	var reader *strings.Reader
 	if body != "" {
@@ -62,12 +72,90 @@ func doRequest(t *testing.T, e *echo.Echo, method, path string, body string) *ht
 		reader = strings.NewReader("")
 	}
 	req := httptest.NewRequest(method, path, reader)
+	if remoteAddr != "" {
+		req.RemoteAddr = remoteAddr
+	}
 	if method == http.MethodPost || method == http.MethodPut {
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
 	}
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	return rec
+}
+
+func installDefaultAuthHeaderMiddlewareForTest(t *testing.T, e *echo.Echo) {
+	t.Helper()
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if c.Request().Header.Get(echo.HeaderAuthorization) == "" &&
+				testRequestUsesDefaultBearer(c.Request().Method, c.Request().URL.Path) {
+				c.Request().Header.Set(echo.HeaderAuthorization, "Bearer "+defaultAuthTokenForTest(t, e))
+			}
+			return next(c)
+		}
+	})
+}
+
+func testRequestUsesDefaultBearer(method, path string) bool {
+	if strings.EqualFold(method, http.MethodOptions) {
+		return false
+	}
+	requestPath := path
+	if before, _, ok := strings.Cut(requestPath, "?"); ok {
+		requestPath = before
+	}
+	if !strings.HasPrefix(requestPath, "/api/") {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(requestPath, "/api/auth/"):
+		return false
+	case requestPath == "/api/webhooks/ebook-ready":
+		return false
+	case requestPath == "/api/health":
+		return false
+	case requestPath == "/api/push/test":
+		return false
+	case requestPath == "/api/admin/reattribute-source":
+		return false
+	case requestPath == "/api/push/devices/test":
+		return false
+	default:
+		return true
+	}
+}
+
+func defaultAuthTokenForTest(t *testing.T, e *echo.Echo) string {
+	t.Helper()
+	if token, ok := defaultAuthTokens.Load(e); ok {
+		return token.(string)
+	}
+	defaultAuthTokensMu.Lock()
+	defer defaultAuthTokensMu.Unlock()
+	if token, ok := defaultAuthTokens.Load(e); ok {
+		return token.(string)
+	}
+
+	rec := doRequestRaw(t, e, http.MethodPost, "/api/auth/bootstrap",
+		`{"displayName":"API Test Admin","email":"api-test-admin@example.test"}`,
+		"", nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("default auth bootstrap status = %d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			SessionToken string `json:"sessionToken"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &resp)
+	if resp.Data.SessionToken == "" {
+		t.Fatal("default auth bootstrap returned empty sessionToken")
+	}
+	actual, _ := defaultAuthTokens.LoadOrStore(e, resp.Data.SessionToken)
+	return actual.(string)
 }
 
 // ---------------------------------------------------------------------------

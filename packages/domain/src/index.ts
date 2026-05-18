@@ -229,4 +229,59 @@ export interface BootstrapAdminPayload extends AuthPrincipalPayload {
 
 export type BootstrapAdminResponse = ItemResponse<BootstrapAdminPayload>;
 
+export interface RecoverySessionPayload extends AuthPrincipalPayload {
+  sessionToken: string;
+}
+
+export type RecoverySessionResponse = ItemResponse<RecoverySessionPayload>;
+
 export type LogoutResponse = ItemResponse<StatusPayload>;
+
+export type InvitationRole = Exclude<LibraryRole, "revoked">;
+
+export interface InvitationPayload {
+  id: number;
+  targetEmail?: string;
+  label?: string;
+  libraryScope?: string;
+  role: LibraryRole;
+  expiresAt: string;
+  redeemedAt?: string;
+  redeemedByUserId?: number;
+  revokedAt?: string;
+  createdByUserId?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type CreateInvitationRequest = {
+  libraryScope?: string;
+  role: InvitationRole;
+  expiresAt?: string;
+} & (
+  | { targetEmail: string; label?: string }
+  | { targetEmail?: string; label: string }
+);
+
+export interface CreateInvitationPayload extends InvitationPayload {
+  invitationToken: string;
+}
+
+export type CreateInvitationResponse = ItemResponse<CreateInvitationPayload>;
+
+export interface ListMeta {
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ListInvitationsResponse {
+  data: InvitationPayload[];
+  meta: ListMeta;
+}
+
+export interface RevokeInvitationRequest {
+  id: number;
+}
+
+export type RevokeInvitationResponse = ItemResponse<StatusPayload>;

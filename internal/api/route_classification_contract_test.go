@@ -156,6 +156,45 @@ func TestRouteClassificationCoversEveryRegisteredRoute(t *testing.T) {
 	}
 }
 
+func TestRouteAuthenticationMiddlewareMatchesClassificationFixture(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := repositoryRoot(t)
+	fixture := loadRouteClassificationFixture(t, filepath.Join(repoRoot, "docs", "permissions", "route-classification.yaml"))
+
+	for _, entry := range fixture.Classifications {
+		entry := entry
+		t.Run(entry.Method+" "+entry.Path, func(t *testing.T) {
+			requestPath := entry.Path
+			if requestPath == "/*" {
+				requestPath = "/"
+			}
+			requiresBearer := routeRequiresBearerSession(entry.Method, entry.Path, requestPath)
+			requiresAdminScopedSession := routeRequiresAdminScopedSession(entry.Method, entry.Path, requestPath)
+			switch entry.Classification {
+			case "public", "unsafe-admin":
+				if requiresBearer {
+					t.Fatalf("%s route requires bearer session, want public/delegated bypass", entry.Classification)
+				}
+			default:
+				if !requiresBearer {
+					t.Fatalf("%s route does not require bearer session", entry.Classification)
+				}
+			}
+
+			if entry.Classification == "admin-scoped" {
+				if !requiresAdminScopedSession {
+					t.Fatalf("admin-scoped route does not require admin-scoped session")
+				}
+				return
+			}
+			if requiresAdminScopedSession {
+				t.Fatalf("%s route with admin_scope=%q unexpectedly requires instance admin session", entry.Classification, entry.AdminScope)
+			}
+		})
+	}
+}
+
 // TestPermissionMatrixFixtureIsInternallyConsistent loads
 // docs/permissions/permission-matrix.yaml and verifies role IDs are
 // unique, permission IDs are unique, every role in `matrix` is

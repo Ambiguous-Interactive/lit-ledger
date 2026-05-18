@@ -42,6 +42,15 @@ classifications:
       First-run endpoint that creates the initial instance_admin exactly
       once. After bootstrap completion it returns conflict without
       requiring an existing principal.
+  - method: POST
+    path: /api/auth/recovery-session
+    classification: public
+    rationale: >-
+      Emergency self-hosted recovery endpoint. It is disabled unless an
+      operator recovery token is configured and separately requires a
+      loopback request source before issuing a short-lived session for
+      an existing active instance_admin. Public reverse proxies must deny
+      this path; see docs/runbooks/emergency-recovery.md.
   - method: GET
     path: /api/auth/me
     classification: authenticated
@@ -50,6 +59,21 @@ classifications:
     path: /api/auth/logout
     classification: authenticated
     rationale: Revokes the current bearer session.
+  - method: GET
+    path: /api/auth/invitations
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Lists invitation state for instance-admin account management.
+  - method: POST
+    path: /api/auth/invitations
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Creates one-time invitation tokens; only instance admins may invite.
+  - method: POST
+    path: /api/auth/invitations/revoke
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: Revokes pending invitations; only instance admins may revoke.
 
   # ---------------------------------------------------------------
   # Books

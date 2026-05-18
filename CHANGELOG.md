@@ -10,6 +10,32 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Rate limiters now bucket clients through a canonical bucket-key helper
+  (`rateLimitBucketKey`) so loopback families (`127.0.0.1`, `::1`,
+  `::ffff:127.0.0.1`, any `127/8` alias) collapse to one shared bucket
+  and public IPv6 callers are grouped by `/64`. The recovery-session
+  limiter previously bucketed by the raw remote IP string, which let a
+  local attacker alternate between `127.0.0.1` and `[::1]` to double the
+  allowed attempt rate during the cooldown window. The config-reset
+  limiter's home-rolled identifier (which also mis-handled `[::1]:port`)
+  is removed in favor of the shared helper. Audit-log IP fields keep
+  using the real client address. Operator note: 429 log lines now show
+  `identifier="loopback"`, `identifier="203.0.113.42"`,
+  `identifier="2001:db8::/64"`, or `identifier="unparsed:<raw>"` instead
+  of raw IPs, so existing log-grep tooling should be updated.
+- Auth handlers now reuse the bearer principal established by the route
+  middleware instead of re-authenticating inside each handler, invitation
+  validation now reports invalid `targetEmail` values against the
+  client-facing field name, and identity service outputs no longer carry
+  session or invitation token verifier hashes across API boundaries. The
+  stale raw-token `IdentityService.Logout` wrapper was removed, with contract
+  coverage to keep bearer re-authentication centralized in route middleware.
+- Admin-scoped API routes now require an admin-scoped bearer principal in
+  the central route authentication middleware. Routes classified as
+  `admin-scoped` in `docs/permissions/route-classification.yaml`, including
+  operator config, dependency, filesystem, observability, backup, import, sync,
+  source-config, and enrichment-job surfaces, fail closed to `instance_admin`
+  until library-admin principals are implemented.
 - First-admin bootstrap OpenAPI schema now describes the closed response
   payload as a flat object instead of extending a closed principal schema via
   `allOf`, and contract coverage now rejects future `allOf` extensions of
@@ -25,6 +51,21 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Phase 4 invitation management: instance admins can now create, list, and
+  revoke invitations through bearer-gated auth endpoints. Create returns the
+  raw invitation token only once, list/revoke never expose token hashes, library
+  roles require a `libraryScope`, `instance_admin` invites reject
+  `libraryScope`, and OpenAPI plus the generated TypeScript client now model
+  invitation DTOs and typed list pagination.
+- Phase 4 emergency recovery sessions: operators can set `RECOVERY_TOKEN`
+  and call `POST /api/auth/recovery-session` from a direct loopback source
+  with `X-Recovery-Token` to mint a short-lived bearer session for an
+  existing active instance admin. Missing config, missing/invalid tokens,
+  forwarded client headers, non-loopback callers, rate-limited retries, and
+  missing active admins fail without exposing token hashes. The generated API
+  client now models the required recovery header, CORS allows it for local
+  development origins, and the recovery runbook documents mandatory public
+  reverse-proxy deny rules.
 - Phase 4 identity foundation and first-admin bootstrap: new SQLite and
   Postgres migrations add `users`, `instance_admins`,
   `identity_bootstrap`, `external_identities`, `sessions`, and

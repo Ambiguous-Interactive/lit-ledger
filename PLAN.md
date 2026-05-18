@@ -1834,41 +1834,76 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
     Subsequent bootstrap calls return `409 Conflict` before body parsing;
     future non-bootstrap admin creation remains tied to the membership/admin
     APIs.
-- Add emergency self-hosted recovery:
-  - Local-only recovery mode or operator-provided emergency token.
-  - Must be disabled or highly constrained for public requests.
+- [x] Add emergency self-hosted recovery:
+  - Local-only recovery mode or operator-provided emergency token. ✅
+    `POST /api/auth/recovery-session` is disabled unless `RECOVERY_TOKEN`
+    is configured, requires `X-Recovery-Token`, and issues a short-lived
+    bearer session for an existing active instance admin.
+  - Must be disabled or highly constrained for public requests. ✅
+    The route rejects non-loopback request sources with generic forbidden
+    before issuing any session, rejects forwarded client headers, rate-limits
+    local attempts, does not expose token hashes, and is documented with a
+    reverse-proxy deny rule in `docs/runbooks/emergency-recovery.md`.
 - Implement OIDC login:
   - Web session flow.
   - Native/mobile authorization code with PKCE.
   - Do not use email as stable identity.
+- [x] Add invitation management endpoints:
+  - Instance admins can create invitation records with a one-time raw invite
+    token returned only on creation. ✅ `POST /api/auth/invitations` requires
+    an active instance-admin bearer session, validates `targetEmail` or
+    `label`, rejects `revoked` invites, requires `libraryScope` for library
+    roles, and rejects `libraryScope` for `instance_admin` invites.
+  - Instance admins can list and revoke pending invitations. ✅
+    `GET /api/auth/invitations` returns a token-hash-free `ListResponse`
+    with typed `limit`/`offset` support in OpenAPI and the generated
+    TypeScript client. `POST /api/auth/invitations/revoke` revokes by
+    invitation ID without exposing token verifier material.
 - Implement invite redemption:
   - Accept invite.
   - Authenticate via OIDC.
   - Bind user to membership.
   - Mark invite redeemed.
-- Add auth middleware:
-  - Public routes stay public: health, static assets, OIDC callback/start,
-    invite landing, selected discovery metadata.
-  - All other API routes require an authenticated principal.
+- [x] Add auth middleware:
+  - Public routes stay public: health, static assets, first-admin bootstrap,
+    local recovery, and the ebook-ready webhook's payload-auth surface. ✅
+    Future OIDC callback/start and invite landing routes still need to be
+    added as public routes when those flows are implemented.
+  - All other current API routes require an authenticated bearer-session
+    principal, except `unsafe-admin` break-glass routes, which remain
+    delegated to the existing unsafe-admin token/loopback guard while disabled
+    deployments keep returning 404/405. ✅ Library membership filtering remains
+    Phase 6 service/repository work.
 - Add CSRF/session strategy for web if using cookies.
 - Add rate limits for login, invite redemption, and token refresh.
 
 ### Public Interfaces
 
 - `POST /api/auth/bootstrap` ✅ Initial first-admin bootstrap route.
+- `POST /api/auth/recovery-session` ✅ Local-only emergency recovery route
+  gated by `RECOVERY_TOKEN` and `X-Recovery-Token`.
 - `GET /api/auth/me` ✅ Bearer-session principal route.
 - `POST /api/auth/logout` ✅ Bearer-session revocation route.
 - OIDC start/callback endpoints.
-- Invitation creation/list/revoke/redeem endpoints.
+- Invitation creation/list/revoke endpoints. ✅ Initial instance-admin
+  management slice added.
+- Invitation redeem endpoint.
 - Admin bootstrap endpoint or first-run wizard extension.
 
 ### Acceptance Criteria
 
 - A first admin can bootstrap the server. ✅
-- An admin can invite a user to a library role.
+- An admin can invite a user to a library role. ✅ Initial invitation record
+  creation/list/revoke APIs added; membership binding remains part of invite
+  redemption.
 - Invited user can sign in through OIDC and redeem membership.
-- Revoked/expired/reused invites fail safely.
-- All non-public routes reject unauthenticated requests.
+- Revoked/expired/reused invites fail safely. ✅ Initial repository and
+  management API coverage rejects unsafe reuse/revocation states; full
+  redemption concurrency remains open.
+- Current session-protected routes reject unauthenticated requests. ✅
+  `unsafe-admin` break-glass routes remain gated by their existing
+  token/loopback guard rather than bearer sessions; library-scoped filtering is
+  still Phase 6.
 
 ### Tests
 
@@ -1880,9 +1915,12 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   - revoked.
   - wrong audience/email when constrained.
   - concurrent redemption.
+- Invitation management tests. ✅ Create/list/revoke, instance-admin gating,
+  validation, no token-hash leakage, generated client pagination, and dual-DB
+  repository revoke-by-ID coverage added.
 - Session revocation tests. ✅ Initial bearer logout and invalid-session
   coverage added.
-- Route authentication contract test.
+- Route authentication contract test. ✅
 - CSRF tests if cookie sessions are used.
 
 ## Phase 5: Per-User Profiles And Data Migration

@@ -453,18 +453,22 @@ func TestParseCIDRList(t *testing.T) {
 
 func TestLoadUnsafeAdminEndpointParsing(t *testing.T) {
 	tests := []struct {
-		name      string
-		envValue  string
-		token     string
-		wantFlag  bool
-		wantToken string
-		wantErr   bool
+		name              string
+		envValue          string
+		token             string
+		recoveryToken     string
+		wantFlag          bool
+		wantToken         string
+		wantRecoveryToken string
+		wantErr           bool
 	}{
 		{name: "defaults", envValue: "", token: "", wantFlag: false, wantToken: ""},
 		{name: "enabled", envValue: "true", token: "secret-token", wantFlag: true, wantToken: "secret-token"},
 		{name: "disabled", envValue: "false", token: "", wantFlag: false, wantToken: ""},
 		{name: "trim token", envValue: "true", token: "  spaced-token  ", wantFlag: true, wantToken: "spaced-token"},
 		{name: "whitespace-only token treated as empty", envValue: "true", token: "   ", wantFlag: true, wantToken: ""},
+		{name: "trim recovery token", recoveryToken: "  recovery-token  ", wantRecoveryToken: "recovery-token"},
+		{name: "whitespace-only recovery token treated as empty", recoveryToken: "   ", wantRecoveryToken: ""},
 		{name: "invalid", envValue: "not-bool", wantErr: true},
 	}
 
@@ -479,6 +483,7 @@ func TestLoadUnsafeAdminEndpointParsing(t *testing.T) {
 
 			t.Setenv("ENABLE_UNSAFE_ADMIN_ENDPOINTS", tc.envValue)
 			t.Setenv("ADMIN_TOKEN", tc.token)
+			t.Setenv("RECOVERY_TOKEN", tc.recoveryToken)
 
 			cfg, err := Load()
 			if tc.wantErr {
@@ -499,6 +504,9 @@ func TestLoadUnsafeAdminEndpointParsing(t *testing.T) {
 			}
 			if cfg.AdminToken != tc.wantToken {
 				t.Fatalf("AdminToken = %q, want %q", cfg.AdminToken, tc.wantToken)
+			}
+			if cfg.RecoveryToken != tc.wantRecoveryToken {
+				t.Fatalf("RecoveryToken = %q, want %q", cfg.RecoveryToken, tc.wantRecoveryToken)
 			}
 		})
 	}

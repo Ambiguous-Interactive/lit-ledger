@@ -579,10 +579,16 @@ func TestRequestRateLimitIdentifier(t *testing.T) {
 		want              string
 	}{
 		{name: "ipv4 host port", remoteAddr: "198.51.100.7:40001", want: "198.51.100.7"},
-		{name: "ipv6 host port", remoteAddr: "[::1]:4444", want: "::1"},
+		{name: "ipv6 loopback collapses to loopback bucket", remoteAddr: "[::1]:4444", want: "loopback"},
+		{name: "ipv4 loopback collapses to loopback bucket", remoteAddr: "127.0.0.1:80", want: "loopback"},
+		{name: "ipv4 loopback any 127/8 collapses to loopback bucket", remoteAddr: "127.0.0.5:80", want: "loopback"},
+		{name: "ipv4 mapped ipv6 loopback collapses to loopback bucket", remoteAddr: "[::ffff:127.0.0.1]:80", want: "loopback"},
+		{name: "ipv6 public buckets to /64", remoteAddr: "[2001:db8::1]:80", want: "2001:db8::/64"},
+		{name: "ipv6 public same /64 with different host bits", remoteAddr: "[2001:db8:0:0:1:2:3:4]:80", want: "2001:db8::/64"},
+		{name: "ipv6 public different /64 buckets separately", remoteAddr: "[2001:db8:1::1]:80", want: "2001:db8:1::/64"},
 		{name: "trusted proxy forwarded caller", remoteAddr: "127.0.0.1:4444", xForwardedFor: "10.0.0.2", trustProxyHeaders: true, trustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, want: "10.0.0.2"},
-		{name: "unparseable identifier fallback", remoteAddr: "unknown-remote", want: "unknown-remote"},
-		{name: "empty fallback", remoteAddr: "", want: ""},
+		{name: "unparseable identifier fallback prefixed", remoteAddr: "unknown-remote", want: "unparsed:unknown-remote"},
+		{name: "empty fallback stays empty", remoteAddr: "", want: ""},
 	}
 
 	for _, tc := range tests {
@@ -602,6 +608,45 @@ func TestRequestRateLimitIdentifier(t *testing.T) {
 
 	if got := requestRateLimitIdentifier(nil, false, nil); got != "" {
 		t.Fatalf("requestRateLimitIdentifier(nil) = %q, want empty string", got)
+	}
+}
+
+func TestRateLimitBucketKey(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		addr netip.Addr
+		want string
+	}{
+		{name: "invalid addr returns empty", addr: netip.Addr{}, want: ""},
+		{name: "ipv4 loopback collapses to loopback", addr: netip.MustParseAddr("127.0.0.1"), want: "loopback"},
+		{name: "ipv4 loopback any 127/8 collapses to loopback", addr: netip.MustParseAddr("127.99.42.17"), want: "loopback"},
+		// 127.255.255.255 is the high end of 127/8 — still loopback per
+		// netip.Addr.IsLoopback. Locks the upper boundary so a future
+		// regression does not narrow the loopback test to /24 or /16.
+		{name: "ipv4 loopback high end of 127/8 collapses to loopback", addr: netip.MustParseAddr("127.255.255.255"), want: "loopback"},
+		// 0.0.0.0 is the "unspecified" address, NOT loopback. Locks the
+		// boundary against a future regression that confuses 0/8 with
+		// 127/8 or with "wildcard" listening.
+		{name: "ipv4 unspecified is not loopback", addr: netip.MustParseAddr("0.0.0.0"), want: "0.0.0.0"},
+		{name: "ipv6 loopback collapses to loopback", addr: netip.MustParseAddr("::1"), want: "loopback"},
+		{name: "ipv4 mapped ipv6 loopback collapses to loopback", addr: netip.MustParseAddr("::ffff:127.0.0.1"), want: "loopback"},
+		{name: "public ipv4 returns exact address", addr: netip.MustParseAddr("198.51.100.7"), want: "198.51.100.7"},
+		{name: "ipv4 mapped ipv6 public returns exact ipv4", addr: netip.MustParseAddr("::ffff:198.51.100.7"), want: "198.51.100.7"},
+		{name: "ipv6 public buckets to /64", addr: netip.MustParseAddr("2001:db8::1"), want: "2001:db8::/64"},
+		{name: "ipv6 public same /64 different host bits", addr: netip.MustParseAddr("2001:db8:0:0:1:2:3:4"), want: "2001:db8::/64"},
+		{name: "ipv6 public different /64 buckets separately", addr: netip.MustParseAddr("2001:db8:1::1"), want: "2001:db8:1::/64"},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := rateLimitBucketKey(tc.addr); got != tc.want {
+				t.Fatalf("rateLimitBucketKey(%v) = %q, want %q", tc.addr, got, tc.want)
+			}
+		})
 	}
 }
 

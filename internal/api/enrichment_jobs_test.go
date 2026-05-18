@@ -46,22 +46,7 @@ func seedEnrichmentBook(t *testing.T, database *db.DB, title string) int64 {
 // in-test calls would otherwise share the limiter bucket.
 func doRequestRemote(t *testing.T, e *echo.Echo, method, path, body, remoteAddr string) *httptest.ResponseRecorder {
 	t.Helper()
-	var reader *strings.Reader
-	if body != "" {
-		reader = strings.NewReader(body)
-	} else {
-		reader = strings.NewReader("")
-	}
-	req := httptest.NewRequest(method, path, reader)
-	if method == http.MethodPost || method == http.MethodPut {
-		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	}
-	if remoteAddr != "" {
-		req.RemoteAddr = remoteAddr
-	}
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	return rec
+	return doRequestRaw(t, e, method, path, body, remoteAddr, nil)
 }
 
 func TestEnrichmentJobsPreviewReturnsCount(t *testing.T) {
@@ -185,6 +170,7 @@ func setupTestServerForProxyTest(t *testing.T) (*echo.Echo, *db.DB) {
 
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
+	installDefaultAuthHeaderMiddlewareForTest(t, e)
 	cfg := &config.Config{
 		DBPath:            dbPath,
 		DataDir:           t.TempDir(),

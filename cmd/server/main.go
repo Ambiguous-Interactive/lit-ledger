@@ -615,6 +615,7 @@ func newCORSConfig() middleware.CORSConfig {
 			echo.HeaderAuthorization,
 			"X-Requested-With",
 			"X-Admin-Token",
+			"X-Recovery-Token",
 			"X-Signature-256",
 		},
 	}

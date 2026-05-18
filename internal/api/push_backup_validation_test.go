@@ -31,6 +31,7 @@ func setupTestServerWithConfig(t *testing.T, cfg *config.Config) (*echo.Echo, *d
 
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
+	installDefaultAuthHeaderMiddlewareForTest(t, e)
 	api.RegisterRoutes(e, database, cfg, nil, nil, nil)
 	return e, database
 }
@@ -38,20 +39,10 @@ func setupTestServerWithConfig(t *testing.T, cfg *config.Config) (*echo.Echo, *d
 func doRequestWithRemoteAndHeaders(t *testing.T, e *echo.Echo, method, path, body, remoteAddr string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if remoteAddr != "" {
-		req.RemoteAddr = remoteAddr
+	if headers == nil {
+		headers = map[string]string{}
 	}
-	if method == http.MethodPost || method == http.MethodPut {
-		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-	return rec
+	return doRequestRaw(t, e, method, path, body, remoteAddr, headers)
 }
 
 func TestPushSubscribeValidationUsesStructuredError(t *testing.T) {

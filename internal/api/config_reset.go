@@ -149,31 +149,20 @@ func (h *ConfigHandler) rateLimiter() *resetRateLimiter {
 	return h.resetLimiter
 }
 
-// rateLimitIdentifier extracts the client IP for rate-limit bucketing.
-// We deliberately use RemoteAddr only (not X-Forwarded-For) because the
-// reset endpoint is exposed to localhost-only callers in the standard
-// deployment shape; trusting forwarded headers here would let a single
-// proxied attacker rotate IPs and bypass the cooldown.
-func (h *ConfigHandler) rateLimitIdentifier(c echo.Context) string {
-	addr := strings.TrimSpace(c.Request().RemoteAddr)
-	if addr == "" {
-		return ""
-	}
-	// Strip port: net.RemoteAddr is host:port; the limiter buckets by
-	// host only so a client cycling through ephemeral ports counts as
-	// one IP.
-	if idx := strings.LastIndex(addr, ":"); idx > 0 {
-		return strings.TrimSpace(addr[:idx])
-	}
-	return addr
-}
-
 // rejectIfRateLimited writes a 429 response and returns true when the
 // caller's IP is currently in cooldown. Handlers must check the return
 // value and short-circuit when true.
+//
+// The bucket identifier comes from requestRateLimitIdentifier with
+// trustProxyHeaders=false and nil trustedProxyCIDRs because the reset
+// endpoint is documented as localhost-only — trusting forwarded headers
+// here would let a single proxied attacker rotate IPs and bypass the
+// cooldown. Using the shared helper also collapses loopback-family
+// aliases (127/8, ::1, ::ffff:127.0.0.1) into one bucket so a local
+// attacker cannot alternate between them to double the allowed rate.
 func (h *ConfigHandler) rejectIfRateLimited(c echo.Context) bool {
 	limiter := h.rateLimiter()
-	identifier := h.rateLimitIdentifier(c)
+	identifier := requestRateLimitIdentifier(c.Request(), false, nil)
 	if limiter.allow(identifier) {
 		return false
 	}

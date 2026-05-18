@@ -291,6 +291,28 @@ func (r *InstanceAdminRepository) GetByUserID(ctx context.Context, userID int64)
 	return &admin, nil
 }
 
+// GetFirstActiveUserID returns the deterministic first active instance-admin
+// user ID for emergency recovery session issuance.
+func (r *InstanceAdminRepository) GetFirstActiveUserID(ctx context.Context) (int64, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT u.id
+		FROM instance_admins ia
+		JOIN users u ON u.id = ia.user_id
+		WHERE u.status = ?
+		ORDER BY ia.bootstrap DESC, ia.granted_at ASC, u.id ASC
+		LIMIT 1`)
+
+	var userID int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user status is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, query, models.UserStatusActive).Scan(&userID); err != nil {
+		if err == sql.ErrNoRows {
+			return 0, ErrNotFound
+		}
+		return 0, fmt.Errorf("scanning active instance admin: %w", err)
+	}
+	return userID, nil
+}
+
 func scanUser(row interface {
 	Scan(dest ...any) error
 }) (*models.User, error) {
@@ -594,6 +616,21 @@ func (r *SessionRepository) Revoke(ctx context.Context, tokenHash string, revoke
 	return requireRowsAffectedByKey(result, "session", tokenHash)
 }
 
+// RevokeByID marks a session revoked by ID.
+func (r *SessionRepository) RevokeByID(ctx context.Context, id int64, revokedAt models.UnixTime) error {
+	updatedAt := models.Now()
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE sessions
+		SET revoked_at = ?, updated_at = ?
+		WHERE id = ? AND revoked_at IS NULL`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and id are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, revokedAt, updatedAt, id)
+	if err != nil {
+		return fmt.Errorf("revoking session %d: %w", id, err)
+	}
+	return requireRowsAffected(result, "session", id)
+}
+
 func scanSession(row interface {
 	Scan(dest ...any) error
 }) (*models.Session, error) {
@@ -803,6 +840,24 @@ func (r *InvitationRepository) Revoke(ctx context.Context, tokenHash string, rev
 		return fmt.Errorf("revoking invitation: %w", err)
 	}
 	return requireRowsAffectedByKey(result, "invitation", tokenHash)
+}
+
+// RevokeByID marks an invitation revoked by ID.
+func (r *InvitationRepository) RevokeByID(ctx context.Context, id int64, revokedAt models.UnixTime) error {
+	if id <= 0 {
+		return ErrNotFound
+	}
+	updatedAt := models.Now()
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE invitations
+		SET revoked_at = ?, updated_at = ?
+		WHERE id = ? AND revoked_at IS NULL AND redeemed_at IS NULL`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and id are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, revokedAt, updatedAt, id)
+	if err != nil {
+		return fmt.Errorf("revoking invitation by id: %w", err)
+	}
+	return requireRowsAffected(result, "invitation", id)
 }
 
 func scanInvitation(row interface {

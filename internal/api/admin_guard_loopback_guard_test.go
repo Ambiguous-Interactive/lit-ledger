@@ -67,6 +67,9 @@ func TestUnsafeAdminMiddlewareTokenlessModeIsLoopbackOnly(t *testing.T) {
 					}
 				}
 			}
+			if ident, ok := call.Fun.(*ast.Ident); ok && ident.Name == "isLoopbackAddr" {
+				usesLoopbackCheck = true
+			}
 		}
 
 		selector, ok := n.(*ast.SelectorExpr)
