@@ -250,6 +250,149 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 	return admin, nil
 }
 
+// RedeemInvitation atomically materializes an invited account from a
+// single-use invitation: it inserts the user, optionally inserts an
+// instance-admin grant, guards the invitation update (so concurrent
+// redemptions collapse to one winner), and inserts the initial bearer
+// session. All inserts share one transaction so a guard miss
+// (already-redeemed, revoked, or expired invitation) rolls back the
+// freshly-inserted user/admin/session rows.
+//
+// Concurrency guarantee: the UPDATE on `invitations` is the single
+// source of truth for redemption uniqueness. Two concurrent
+// transactions both see the row as redeemable in their snapshot, but
+// only one succeeds the conditional UPDATE: the loser's
+// `RowsAffected()` returns 0 and the loser receives ErrNotFound, which
+// the service layer translates into "already redeemed" once it
+// re-reads the row. Postgres sequence gaps left by rolled-back user
+// inserts are acceptable.
+//
+// Library role/scope membership grants are deferred to Phase 6 — see
+// the TODO marker below for the exact insertion point.
+func (r *IdentityBootstrapRepository) RedeemInvitation(
+	ctx context.Context,
+	invitationTokenHash string,
+	user *models.User,
+	session *models.Session,
+	grantInstanceAdmin bool,
+	grantedByUserID *int64,
+) (*models.InstanceAdmin, error) {
+	if user == nil {
+		return nil, fmt.Errorf("user is nil")
+	}
+	if session == nil {
+		return nil, fmt.Errorf("session is nil")
+	}
+	if err := validateInvitationTokenHash(invitationTokenHash); err != nil {
+		return nil, err
+	}
+	if err := validateSessionTokenHash(session.TokenHash); err != nil {
+		return nil, err
+	}
+
+	now := models.Now()
+	if user.Status == "" {
+		user.Status = models.UserStatusActive
+	}
+	user.CreatedAt = now
+	user.UpdatedAt = now
+	session.CreatedAt = now
+	session.UpdatedAt = now
+
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin invitation redemption transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	insertUser := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	var userID int64
+	//#nosec G701 -- insertUser is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
+	if err := tx.QueryRowContext(ctx,
+		insertUser,
+		user.DisplayName,
+		nullString(user.Email),
+		nullString(user.AvatarURL),
+		nullString(user.AvatarAssetRef),
+		user.Status,
+		user.CreatedAt,
+		user.UpdatedAt,
+	).Scan(&userID); err != nil {
+		return nil, fmt.Errorf("inserting redeemed invitation user: %w", err)
+	}
+
+	var admin *models.InstanceAdmin
+	if grantInstanceAdmin {
+		admin = &models.InstanceAdmin{
+			UserID:          userID,
+			GrantedByUserID: grantedByUserID,
+			Bootstrap:       false,
+			GrantedAt:       now,
+		}
+		insertAdmin := r.db.Dialect().RewritePlaceholders(`
+			INSERT INTO instance_admins (user_id, granted_by_user_id, bootstrap, granted_at)
+			VALUES (?, ?, ?, ?)`)
+		//#nosec G701 -- insertAdmin is repository-owned SQL passed through the fixed dialect placeholder rewriter; admin fields are still bound as parameters
+		if _, err := tx.ExecContext(ctx, insertAdmin, admin.UserID, nullInt64Ptr(admin.GrantedByUserID), boolToInt(admin.Bootstrap), admin.GrantedAt); err != nil {
+			return nil, fmt.Errorf("inserting redeemed invitation instance admin: %w", err)
+		}
+	}
+
+	// TODO(PHASE_6_MEMBERSHIP_BACKFILL): For non-instance-admin roles
+	// (library_admin/contributor/reader), insert the corresponding
+	// library role/scope membership row here once the membership
+	// repository lands. Until then, library-role redemptions create the
+	// user/session but defer the actual library grant.
+
+	redeemQuery := r.db.Dialect().RewritePlaceholders(`
+		UPDATE invitations
+		SET redeemed_at = ?, redeemed_by_user_id = ?, updated_at = ?
+		WHERE token_hash = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`)
+	//#nosec G701 -- redeemQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; redemption fields and token hash are still bound as parameters
+	result, err := tx.ExecContext(ctx, redeemQuery, now, userID, now, invitationTokenHash, now)
+	if err != nil {
+		return nil, fmt.Errorf("marking invitation redeemed: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("getting rows affected for invitation redemption: %w", err)
+	}
+	if affected != 1 {
+		return nil, ErrNotFound
+	}
+
+	insertSession := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	var sessionID int64
+	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+	if err := tx.QueryRowContext(ctx,
+		insertSession,
+		session.TokenHash,
+		userID,
+		session.ExpiresAt,
+		nullUnixTimePtr(session.RevokedAt),
+		nullString(session.UserAgent),
+		nullString(session.IPAddress),
+		session.CreatedAt,
+		session.UpdatedAt,
+	).Scan(&sessionID); err != nil {
+		return nil, fmt.Errorf("inserting redeemed invitation session: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit invitation redemption transaction: %w", err)
+	}
+	user.ID = userID
+	session.UserID = userID
+	session.ID = sessionID
+	return admin, nil
+}
+
 func isIdentityBootstrapSingletonErr(err error) bool {
 	if err == nil {
 		return false

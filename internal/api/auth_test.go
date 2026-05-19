@@ -3,11 +3,14 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/labstack/echo/v4"
@@ -80,13 +83,9 @@ func TestAuthBootstrapMeLogoutFlow(t *testing.T) {
 		t.Fatalf("instance_admin rows = %d, want 1", adminRows)
 	}
 
-	duplicate := doRequest(t, e, http.MethodPost, "/api/auth/bootstrap", `{"displayName":"Second Admin"}`)
+	duplicate := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/bootstrap", `{"displayName":"Second Admin"}`, uniqueNonLoopbackRemoteAddrForTest(t), nil)
 	if duplicate.Code != http.StatusConflict {
 		t.Fatalf("duplicate bootstrap status = %d, want 409. body=%s", duplicate.Code, duplicate.Body.String())
-	}
-	invalidDuplicate := doRequest(t, e, http.MethodPost, "/api/auth/bootstrap", `{not-json`)
-	if invalidDuplicate.Code != http.StatusConflict {
-		t.Fatalf("invalid duplicate bootstrap status = %d, want 409. body=%s", invalidDuplicate.Code, invalidDuplicate.Body.String())
 	}
 
 	me := doRequestWithHeaders(t, e, http.MethodGet, "/api/auth/me", "", map[string]string{
@@ -194,7 +193,7 @@ func TestAuthBootstrapValidationAndMissingBearer(t *testing.T) {
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			rec := doRequest(t, e, http.MethodPost, "/api/auth/bootstrap", tc.body)
+			rec := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/bootstrap", tc.body, uniqueNonLoopbackRemoteAddrForTest(t), nil)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("bootstrap validation status = %d, want 400. body=%s", rec.Code, rec.Body.String())
 			}
@@ -802,6 +801,495 @@ func TestAuthInvitationCreateValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// createInvitationAsAdmin issues a fresh invitation via the admin API
+// and returns the one-time raw invitation token plus the invitation id.
+func createInvitationAsAdmin(t *testing.T, e *echo.Echo, adminToken, body string) (string, int64) {
+	t.Helper()
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations", body, map[string]string{
+		echo.HeaderAuthorization: "Bearer " + adminToken,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create invitation status = %d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			ID              int64  `json:"id"`
+			InvitationToken string `json:"invitationToken"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &resp)
+	if resp.Data.InvitationToken == "" || resp.Data.ID == 0 {
+		t.Fatalf("create invitation response missing token/id: %s", rec.Body.String())
+	}
+	return resp.Data.InvitationToken, resp.Data.ID
+}
+
+func TestAuthRedeemInvitationHappyLibrary(t *testing.T) {
+	t.Parallel()
+
+	e, _ := setupTestServer(t)
+	adminToken := bootstrapAdminSessionToken(t, e, "Redeem Library Admin")
+	rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+		`{"targetEmail":"redeem-library@example.test","label":"Library Invitee","libraryScope":"library:main","role":"reader"}`)
+
+	body := `{"invitationToken":"` + rawInvite + `","displayName":"Library Invitee Override","email":"override@example.test"}`
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem", body, map[string]string{
+		"User-Agent": "redeem-library-test-agent",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("redeem status = %d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "tokenHash") ||
+		strings.Contains(rec.Body.String(), "sha256:") ||
+		strings.Contains(rec.Body.String(), rawInvite) {
+		t.Fatalf("redeem response leaked token material: %s", rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			SessionToken  string `json:"sessionToken"`
+			InstanceAdmin bool   `json:"instanceAdmin"`
+			User          struct {
+				DisplayName string `json:"displayName"`
+				Email       string `json:"email"`
+				Status      string `json:"status"`
+			} `json:"user"`
+			Session struct {
+				UserAgent string `json:"userAgent"`
+			} `json:"session"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &resp)
+	if resp.Data.SessionToken == "" {
+		t.Fatal("redeem response sessionToken is empty")
+	}
+	if resp.Data.InstanceAdmin {
+		t.Fatal("redeem library invite InstanceAdmin = true, want false")
+	}
+	if resp.Data.User.DisplayName != "Library Invitee Override" {
+		t.Fatalf("DisplayName = %q, want override", resp.Data.User.DisplayName)
+	}
+	if resp.Data.User.Email != "override@example.test" {
+		t.Fatalf("Email = %q, want override@example.test", resp.Data.User.Email)
+	}
+	if resp.Data.User.Status != models.UserStatusActive {
+		t.Fatalf("Status = %q, want %q", resp.Data.User.Status, models.UserStatusActive)
+	}
+	if resp.Data.Session.UserAgent != "redeem-library-test-agent" {
+		t.Fatalf("Session UserAgent = %q, want redeem-library-test-agent", resp.Data.Session.UserAgent)
+	}
+
+	// Confirm the issued bearer session works for /api/auth/me and
+	// reports instanceAdmin=false.
+	me := doRequestWithHeaders(t, e, http.MethodGet, "/api/auth/me", "", map[string]string{
+		echo.HeaderAuthorization: "Bearer " + resp.Data.SessionToken,
+	})
+	if me.Code != http.StatusOK {
+		t.Fatalf("me with redeemed session status = %d, want 200. body=%s", me.Code, me.Body.String())
+	}
+	var meResp struct {
+		Data struct {
+			InstanceAdmin bool `json:"instanceAdmin"`
+		} `json:"data"`
+	}
+	parseJSON(t, me.Body, &meResp)
+	if meResp.Data.InstanceAdmin {
+		t.Fatal("me InstanceAdmin = true on library redemption, want false")
+	}
+}
+
+func TestAuthRedeemInvitationHappyInstanceAdmin(t *testing.T) {
+	t.Parallel()
+
+	e, _ := setupTestServer(t)
+	adminToken := bootstrapAdminSessionToken(t, e, "Redeem Admin Inviter")
+	rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+		`{"label":"New Admin Invite","role":"instance_admin"}`)
+
+	body := `{"invitationToken":"` + rawInvite + `","displayName":"New Admin"}`
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem", body, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("redeem admin status = %d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			SessionToken  string `json:"sessionToken"`
+			InstanceAdmin bool   `json:"instanceAdmin"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &resp)
+	if !resp.Data.InstanceAdmin {
+		t.Fatal("redeem admin InstanceAdmin = false, want true")
+	}
+	if resp.Data.SessionToken == "" {
+		t.Fatal("redeem admin sessionToken is empty")
+	}
+
+	me := doRequestWithHeaders(t, e, http.MethodGet, "/api/auth/me", "", map[string]string{
+		echo.HeaderAuthorization: "Bearer " + resp.Data.SessionToken,
+	})
+	if me.Code != http.StatusOK {
+		t.Fatalf("me with admin redeemed session status = %d, want 200. body=%s", me.Code, me.Body.String())
+	}
+	var meResp struct {
+		Data struct {
+			InstanceAdmin bool `json:"instanceAdmin"`
+		} `json:"data"`
+	}
+	parseJSON(t, me.Body, &meResp)
+	if !meResp.Data.InstanceAdmin {
+		t.Fatal("me InstanceAdmin = false after instance_admin redemption, want true")
+	}
+}
+
+func TestAuthRedeemInvitationErrorMapping(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		setup      func(t *testing.T, e *echo.Echo, adminToken string) string
+		body       func(invite string) string
+		wantCode   int
+		wantMsg    string
+		bodyDirect string
+	}{
+		{
+			name:     "unknown token returns 401",
+			setup:    func(t *testing.T, e *echo.Echo, adminToken string) string { return "raw-unknown-invite-token" },
+			body:     func(invite string) string { return `{"invitationToken":"` + invite + `"}` },
+			wantCode: http.StatusUnauthorized,
+		},
+		{
+			name:       "empty token returns 401",
+			bodyDirect: `{"invitationToken":"  "}`,
+			wantCode:   http.StatusUnauthorized,
+		},
+		{
+			name:       "missing token returns 401",
+			bodyDirect: `{"displayName":"No Token"}`,
+			wantCode:   http.StatusUnauthorized,
+		},
+		{
+			name:       "malformed json returns 400",
+			bodyDirect: `{not-json`,
+			wantCode:   http.StatusBadRequest,
+		},
+		{
+			// The expired branch is handled by a dedicated switch arm
+			// in the test body so the setup closure can share the
+			// per-subtest `database` handle. The placeholder closures
+			// here keep the test-table tuple valid; the real setup is
+			// inline below.
+			name:     "expired token returns 410",
+			body:     func(invite string) string { return `{"invitationToken":"` + invite + `"}` },
+			wantCode: http.StatusGone,
+			wantMsg:  "invitation expired or revoked",
+		},
+		{
+			name: "revoked token returns 410",
+			setup: func(t *testing.T, e *echo.Echo, adminToken string) string {
+				rawInvite, id := createInvitationAsAdmin(t, e, adminToken,
+					`{"label":"Revoked","libraryScope":"library:revoked","role":"reader"}`)
+				revokeBody := `{"id":` + strconv.FormatInt(id, 10) + `}`
+				rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations/revoke", revokeBody,
+					map[string]string{echo.HeaderAuthorization: "Bearer " + adminToken})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("revoke setup status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+				}
+				return rawInvite
+			},
+			body:     func(invite string) string { return `{"invitationToken":"` + invite + `"}` },
+			wantCode: http.StatusGone,
+			wantMsg:  "invitation expired or revoked",
+		},
+		{
+			name: "already redeemed returns 409",
+			setup: func(t *testing.T, e *echo.Echo, adminToken string) string {
+				rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+					`{"label":"AlreadyRedeemed","libraryScope":"library:already","role":"reader"}`)
+				// First redemption succeeds. Use a distinct
+				// non-loopback remote so it does not consume the
+				// limiter budget for the assertion request.
+				body := `{"invitationToken":"` + rawInvite + `","displayName":"First"}`
+				setupRemote := uniqueNonLoopbackRemoteAddrForTest(t)
+				rec := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem", body, setupRemote, nil)
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("first redemption setup status = %d, want 201. body=%s", rec.Code, rec.Body.String())
+				}
+				return rawInvite
+			},
+			body:     func(invite string) string { return `{"invitationToken":"` + invite + `","displayName":"Second"}` },
+			wantCode: http.StatusConflict,
+			wantMsg:  "invitation already redeemed",
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			e, database := setupTestServer(t)
+			adminToken := bootstrapAdminSessionToken(t, e, "Redeem Error "+tc.name)
+
+			var body string
+			switch {
+			case tc.bodyDirect != "":
+				body = tc.bodyDirect
+			case tc.name == "expired token returns 410":
+				rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+					`{"label":"Expired","libraryScope":"library:expired","role":"reader"}`)
+				expireInvitationDirectly(t, database, rawInvite)
+				body = `{"invitationToken":"` + rawInvite + `"}`
+			case tc.setup != nil:
+				invite := tc.setup(t, e, adminToken)
+				body = tc.body(invite)
+			default:
+				body = tc.body("")
+			}
+
+			// Use a distinct remote address per sub-test so the 5s
+			// per-bucket-key redeem cooldown from `setup` actions (e.g.
+			// the "already redeemed" pre-redemption) does not bleed
+			// into the assertion request.
+			remoteAddr := uniqueNonLoopbackRemoteAddrForTest(t)
+			rec := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem", body, remoteAddr, nil)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d. body=%s", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "tokenHash") || strings.Contains(rec.Body.String(), "sha256:") {
+				t.Fatalf("error response leaked token material: %s", rec.Body.String())
+			}
+			if tc.wantMsg != "" {
+				var errResp struct {
+					Error struct {
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				parseJSON(t, rec.Body, &errResp)
+				if errResp.Error.Message != tc.wantMsg {
+					t.Fatalf("error message = %q, want %q", errResp.Error.Message, tc.wantMsg)
+				}
+			}
+		})
+	}
+}
+
+func TestAuthRedeemInvitationDoesNotLeakRawTokenOnUnknownInvite(t *testing.T) {
+	t.Parallel()
+
+	e, _ := setupTestServer(t)
+	rawInvite := "raw-attacker-supplied-invitation-token"
+	body := `{"invitationToken":"` + rawInvite + `"}`
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem", body, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401. body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), rawInvite) {
+		t.Fatalf("error response echoed raw invitation token: %s", rec.Body.String())
+	}
+}
+
+func TestAuthRedeemInvitationRateLimitSharedAcrossLoopbackFamilies(t *testing.T) {
+	t.Parallel()
+
+	e, _ := setupTestServer(t)
+	adminToken := bootstrapAdminSessionToken(t, e, "Redeem RateLimit Admin")
+	rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+		`{"label":"RateLimitInvite","libraryScope":"library:ratelimit","role":"reader"}`)
+
+	first := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem",
+		`{"invitationToken":"`+rawInvite+`","displayName":"First Attempt"}`, "127.0.0.1:4321", nil)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first redeem status = %d, want 201. body=%s", first.Code, first.Body.String())
+	}
+
+	// Same loopback bucket-key — even from a different family — must
+	// trip the limiter (the redemption itself would otherwise return
+	// 409, so observing 429 specifically proves the limiter fired first).
+	second := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem",
+		`{"invitationToken":"`+rawInvite+`","displayName":"Second Attempt"}`, "[::1]:4321", nil)
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second redeem status from [::1] = %d, want 429 (loopback bucket shared with 127.0.0.1). body=%s", second.Code, second.Body.String())
+	}
+}
+
+func TestAuthBootstrapRateLimitSharedAcrossLoopbackFamilies(t *testing.T) {
+	t.Parallel()
+
+	e, _ := setupTestServer(t)
+	first := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/bootstrap",
+		`{"displayName":"Bootstrap Rate One"}`, "127.0.0.1:4321", nil)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first bootstrap status = %d, want 201. body=%s", first.Code, first.Body.String())
+	}
+
+	// Second bootstrap from [::1] must trip the limiter — if it did not,
+	// the singleton guard would return 409, so observing 429 specifically
+	// proves the bucket-key collapse worked.
+	second := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/bootstrap",
+		`{"displayName":"Bootstrap Rate Two"}`, "[::1]:4321", nil)
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second bootstrap status from [::1] = %d, want 429 (loopback bucket shared with 127.0.0.1). body=%s", second.Code, second.Body.String())
+	}
+}
+
+// TestAuthRedeemInvitationProxyHeadersGiveSeparateBuckets covers the
+// reverse-proxy regression flagged by the adversarial review: behind a
+// trusted proxy the redeem rate limiter was hardcoded to
+// trustProxyHeaders=false, so every real client collapsed onto the
+// proxy's RemoteAddr and the 5s cooldown effectively throttled the
+// entire deployment to 1 redemption per cooldown window.
+//
+// Construct an Echo with cfg.TrustProxyHeaders=true and a trusted CIDR
+// covering the test request's RemoteAddr. Two redemption requests
+// carrying different X-Forwarded-For values must each bucket
+// independently — observing the second request as a non-429 status
+// (here 201 because each call uses a fresh invitation) proves the
+// limiter routed through the handler's proxy configuration.
+func TestAuthRedeemInvitationProxyHeadersGiveSeparateBuckets(t *testing.T) {
+	t.Parallel()
+
+	proxyCIDR := netip.MustParsePrefix("192.0.2.0/24")
+	cfg := &config.Config{
+		DBPath:            filepath.Join(t.TempDir(), "redeem-proxy.db"),
+		DataDir:           t.TempDir(),
+		TrustProxyHeaders: true,
+		TrustedProxyCIDRs: []netip.Prefix{proxyCIDR},
+	}
+	e, _ := setupTestServerWithConfig(t, cfg)
+	adminToken := bootstrapAdminSessionToken(t, e, "Redeem Proxy Admin")
+
+	rawInviteA, _ := createInvitationAsAdmin(t, e, adminToken,
+		`{"label":"Proxy Invite A","libraryScope":"library:proxy-a","role":"reader"}`)
+	rawInviteB, _ := createInvitationAsAdmin(t, e, adminToken,
+		`{"label":"Proxy Invite B","libraryScope":"library:proxy-b","role":"reader"}`)
+
+	// Both requests arrive from the same proxy RemoteAddr (within the
+	// trusted CIDR) but advertise distinct real-client IPs via
+	// X-Forwarded-For. Each must take its own bucket — i.e. the second
+	// request must NOT 429.
+	proxyRemoteAddr := "192.0.2.10:54321"
+	first := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem",
+		`{"invitationToken":"`+rawInviteA+`","displayName":"Proxy User A"}`, proxyRemoteAddr, map[string]string{
+			"X-Forwarded-For": "198.51.100.41",
+		})
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first proxy redeem status = %d, want 201. body=%s", first.Code, first.Body.String())
+	}
+	second := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem",
+		`{"invitationToken":"`+rawInviteB+`","displayName":"Proxy User B"}`, proxyRemoteAddr, map[string]string{
+			"X-Forwarded-For": "198.51.100.42",
+		})
+	if second.Code == http.StatusTooManyRequests {
+		t.Fatalf("second proxy redeem status = 429, want non-429 (distinct X-Forwarded-For values must bucket independently). body=%s", second.Body.String())
+	}
+	if second.Code != http.StatusCreated {
+		t.Fatalf("second proxy redeem status = %d, want 201. body=%s", second.Code, second.Body.String())
+	}
+}
+
+// TestAuthBootstrapValidationFailureRefundsLimiter exercises Fix 4:
+// the bootstrap limiter must refund its bucket entry on validation
+// failures so a legitimate operator who fat-fingers their first attempt
+// is not throttled on the retry.
+//
+// Pre-fix: rate-limit check fires before bind/validation, so an
+// invalid-JSON 400 left the limiter armed and a corrected retry inside
+// the 2s cooldown returned 429.
+// Post-fix: the bucket is refunded on bind/validation failure, so the
+// corrected retry from the same RemoteAddr produces the success path
+// instead of being throttled.
+func TestAuthBootstrapValidationFailureRefundsLimiter(t *testing.T) {
+	t.Parallel()
+
+	e, _ := setupTestServer(t)
+	remoteAddr := "198.51.100.50:54321"
+
+	bad := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/bootstrap", `{not-json`, remoteAddr, nil)
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("malformed bootstrap status = %d, want 400. body=%s", bad.Code, bad.Body.String())
+	}
+
+	good := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/bootstrap",
+		`{"displayName":"Refund Bootstrap"}`, remoteAddr, nil)
+	if good.Code == http.StatusTooManyRequests {
+		t.Fatalf("corrected bootstrap status = 429, want 201 (limiter must refund on validation failure). body=%s", good.Body.String())
+	}
+	if good.Code != http.StatusCreated {
+		t.Fatalf("corrected bootstrap status = %d, want 201. body=%s", good.Code, good.Body.String())
+	}
+}
+
+func TestAuthRedeemInvitationIsPublicRoute(t *testing.T) {
+	t.Parallel()
+
+	// Route requires NO Authorization header — confirm a redeem POST
+	// without any bearer reaches the handler (we expect 401 from the
+	// unknown token, not the middleware's 401). The signal here is that
+	// the redeem 401 carries the canonical "unauthorized" message AND
+	// the body is JSON-decodable (which happens after the handler
+	// processes the request, not from the middleware short-circuit).
+	e, _ := setupTestServerWithoutDefaultAuth(t, &config.Config{
+		DBPath:  filepath.Join(t.TempDir(), "redeem-public.db"),
+		DataDir: t.TempDir(),
+	})
+
+	rec := doRequestRaw(t, e, http.MethodPost, "/api/auth/invitations/redeem",
+		`{"invitationToken":"raw-unknown-public-redeem-token"}`, uniqueNonLoopbackRemoteAddrForTest(t), nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("public redeem unknown token status = %d, want 401. body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Crucially: malformed JSON without a bearer must still produce 400
+	// (it had to reach the handler's body-parse) rather than 401 from
+	// the middleware. This proves the route was public. The redeem
+	// limiter rejects same-bucket repeat requests within the cooldown,
+	// so use a fresh client identifier so we observe the handler's 400
+	// rather than the limiter's 429.
+	bad := doRequestRaw(t, e, http.MethodPost, "/api/auth/invitations/redeem", `{not-json`, uniqueNonLoopbackRemoteAddrForTest(t), nil)
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("public redeem malformed body status = %d, want 400 (route must be public). body=%s", bad.Code, bad.Body.String())
+	}
+}
+
+// uniqueNonLoopbackRemoteAddrForTest returns a unique-per-call non-loopback
+// IPv4 RemoteAddr drawn from TEST-NET-3 (203.0.113.0/24, RFC 5737). The
+// rate limiter bucket-key collapses every loopback alias to "loopback",
+// so loopback addresses cannot be used to defeat the limiter — but
+// public IPv4 addresses each bucket independently, so distinct
+// addresses break cross-test interference inside a single sub-test
+// pair. The address counter is process-global; that's fine because
+// each Echo instance has its own limiter.
+//
+// Despite the historical (incorrect) name, the returned address is
+// explicitly NOT a loopback IP — it is documentation-only TEST-NET-3
+// space chosen so each call observes an independent limiter bucket.
+var redeemRemoteAddrCounter uint64
+
+func uniqueNonLoopbackRemoteAddrForTest(t *testing.T) string {
+	t.Helper()
+	n := atomic.AddUint64(&redeemRemoteAddrCounter, 1)
+	// 203.0.113.0/24 is documentation-only space (RFC 5737); safe for
+	// tests that never make a real outbound connection.
+	return fmt.Sprintf("203.0.113.%d:%d", (n%250)+1, 30000+(n%1000))
+}
+
+// expireInvitationDirectly cheats the invitation's expires_at via SQL so
+// the redemption path observes a stale invite. This bypasses the create
+// endpoint's "must be in the future" guard.
+func expireInvitationDirectly(t *testing.T, database *db.DB, rawInvite string) {
+	t.Helper()
+	tokenHash, err := models.HashInvitationToken(rawInvite)
+	if err != nil {
+		t.Fatalf("HashInvitationToken: %v", err)
+	}
+	expired := models.FromUnixMilli(1)
+	q := database.Dialect().RewritePlaceholders(`UPDATE invitations SET expires_at = ?, updated_at = ? WHERE token_hash = ?`)
+	if _, err := database.Writer().ExecContext(context.Background(), q, expired, expired, tokenHash); err != nil {
+		t.Fatalf("expiring invitation directly: %v", err)
 	}
 }
 

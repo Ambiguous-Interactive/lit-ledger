@@ -1,4 +1,4 @@
-.PHONY: build dev test lint docker migrate generate generate-settings-registry clean help quick-launch test-scripts check-coverage lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services check-dep-images lint-runtime-gid-shared lint-ensure-running-callers lint-provider-tagged-clients lint-frontend check-db-portability-policy check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-staticcheck-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-docker-workspace-manifests test-db-portability-policy test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-pgx-driver-registration-contract test-actionlint-install-contracts test-devcontainer-contracts test-install-hooks-contracts test-eslint-major-guard test-supervisor-dockerfile-gid-contract release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks supervisor-doctor supervisor-reset check-vuln check-nil fuzz-smoke test-shuffle
+.PHONY: build dev test lint docker migrate generate generate-settings-registry clean help quick-launch test-scripts check-coverage lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services check-dep-images lint-runtime-gid-shared lint-ensure-running-callers lint-provider-tagged-clients lint-frontend check-db-portability-policy check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-staticcheck-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-ci-workflow-guards test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-docker-workspace-manifests test-db-portability-policy test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-pgx-driver-registration-contract test-actionlint-install-contracts test-devcontainer-contracts test-install-hooks-contracts test-eslint-major-guard test-supervisor-dockerfile-gid-contract release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes lint-plan-checkboxes test-plan-checkbox-linter generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks supervisor-doctor supervisor-reset check-vuln check-nil fuzz-smoke test-shuffle
 
 # Default target
 help: ## Show this help
@@ -61,6 +61,10 @@ check-workflow-lint-deps: ## Verify dependencies required by workflow lint check
 
 lint-workflows: check-workflow-lint-deps ## Run GitHub workflow/action YAML linters
 	bash scripts/check-workflows.sh
+
+test-ci-workflow-guards: ## Verify CI workflow trigger/cancellation/job-if policy
+	node scripts/check-ci-workflow-guards.mjs
+	node --test scripts/check-ci-workflow-guards.test.mjs
 
 lint-backend: check-backend-lint-deps lint-ensure-running-callers lint-provider-tagged-clients ## Run Go linters
 	bash scripts/check-go-format.sh
@@ -180,6 +184,12 @@ lint-llm-instructions-fix: ## Auto-fix .llm instruction index drift
 
 lint-skill-sizes: ## Enforce .llm skill/context size limits
 	bash scripts/run-pwsh.sh -NoProfile -File scripts/lint-skill-sizes.ps1
+
+lint-plan-checkboxes: ## Run PLAN.md checkbox-consistency linter (warning-only)
+	node scripts/check-plan-checkbox-consistency.mjs
+
+test-plan-checkbox-linter: ## Run unit tests for the PLAN.md checkbox-consistency linter
+	node --test scripts/check-plan-checkbox-consistency.test.mjs
 
 generate-skills-index: ## Regenerate .llm/skills-index.md
 	bash scripts/run-pwsh.sh -NoProfile -File scripts/generate-skills-index.ps1

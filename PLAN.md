@@ -116,15 +116,15 @@ contract and shared domain definitions.
       source types, import/export states, and dependency health states.
 - [x] Create `docs/openapi.yaml` as the source of truth for external API
       surfaces, starting with health and system status.
-- Add OpenAPI generation scripts:
+- [x] Add OpenAPI generation scripts:
   - [x] Generate `packages/api-client`.
   - [x] Check generated client freshness locally.
   - [x] Compile generated client in CI.
   - [x] Fail CI when generated output is stale.
 - [x] Add registration checks proving documented `docs/openapi.yaml` routes
       are wired into Echo.
-- Start moving web API calls toward `packages/api-client` for new surfaces.
-  Do not rewrite all existing web client code in one large refactor.
+- [ ] Start moving web API calls toward `packages/api-client` for new surfaces.
+      Do not rewrite all existing web client code in one large refactor.
 
 ### Public Interfaces
 
@@ -1191,8 +1191,8 @@ DESC` with three contract rows on the Alpha book whose scores
       explicit ID placeholder rewriting, title/author case-insensitive
       matching, author join deduplication, source/author AND semantics,
       media-type filtering, and missing-description filtering.
-- Add Postgres migrations for new platform resources as Phase 4-8 auth,
-  membership, upload, asset, and variant schemas are introduced.
+- [ ] Add Postgres migrations for new platform resources as Phase 4-8 auth,
+      membership, upload, asset, and variant schemas are introduced.
 - Add a repository/service contract test harness that runs against:
   - SQLite.
   - Postgres test container/service in CI.
@@ -1219,22 +1219,22 @@ DESC` with three contract rows on the Alpha book whose scores
     and SQLite ORDER BY assertions plus the dual-DB behavior checks;
     service-layer parity remains open.
 - Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
-  - Use Postgres full-text search for core catalog search. ✅ Initial
-    `BookRepository.Search` dialect branch added.
-  - Add trigram/fuzzy matching only where needed for dedupe/search quality.
-- Refactor repository SQL to use the dialect's placeholder rewriter and upsert
-  helpers (`AuthorRepository`, `TagRepository`, `CategoryRepository`,
-  `ConfigRepository`, `EmbeddingRepository`, `ContactRepository`,
-  `PushSubscriptionRepository`, `ImportHistoryRepository`,
-  `DeviceRegistrationRepository`, `NotificationRepository`,
-  `BookFormatRepository`, `RecommendationRepository`, `LoanRepository`,
-  `EditionsRepository`, `SourceConfigRepository`, `UserRatingRepository`,
-  `UserReviewRepository`, `ReadingStatusRepository`,
-  `PersonalRecommendationRepository`, `RecommendationCacheRepository`,
-  `BackupRepository`, `MetadataRepository`, `SyncRepository`,
-  `MegaBackupRepository`, `EnrichmentJobsRepository`,
-  `CalibreRepository`, `BookRepository`, and the bulk-enrichment filter
-  helper in `books_enrichment_filter.go` are converted slices).
+  - [x] Use Postgres full-text search for core catalog search. ✅ Initial
+        `BookRepository.Search` dialect branch added.
+  - [ ] Add trigram/fuzzy matching only where needed for dedupe/search quality.
+- [ ] Refactor repository SQL to use the dialect's placeholder rewriter and upsert
+      helpers (`AuthorRepository`, `TagRepository`, `CategoryRepository`,
+      `ConfigRepository`, `EmbeddingRepository`, `ContactRepository`,
+      `PushSubscriptionRepository`, `ImportHistoryRepository`,
+      `DeviceRegistrationRepository`, `NotificationRepository`,
+      `BookFormatRepository`, `RecommendationRepository`, `LoanRepository`,
+      `EditionsRepository`, `SourceConfigRepository`, `UserRatingRepository`,
+      `UserReviewRepository`, `ReadingStatusRepository`,
+      `PersonalRecommendationRepository`, `RecommendationCacheRepository`,
+      `BackupRepository`, `MetadataRepository`, `SyncRepository`,
+      `MegaBackupRepository`, `EnrichmentJobsRepository`,
+      `CalibreRepository`, `BookRepository`, and the bulk-enrichment filter
+      helper in `books_enrichment_filter.go` are converted slices).
 - Review remaining behavior for portability:
   - `STRICT` table assumptions.
   - `ON CONFLICT` syntax and unique-null behavior.
@@ -1860,22 +1860,42 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
     TypeScript client. `POST /api/auth/invitations/revoke` revokes by
     invitation ID without exposing token verifier material.
 - Implement invite redemption:
-  - Accept invite.
-  - Authenticate via OIDC.
-  - Bind user to membership.
-  - Mark invite redeemed.
-- [x] Add auth middleware:
-  - Public routes stay public: health, static assets, first-admin bootstrap,
-    local recovery, and the ebook-ready webhook's payload-auth surface. ✅
-    Future OIDC callback/start and invite landing routes still need to be
-    added as public routes when those flows are implemented.
-  - All other current API routes require an authenticated bearer-session
-    principal, except `unsafe-admin` break-glass routes, which remain
-    delegated to the existing unsafe-admin token/loopback guard while disabled
-    deployments keep returning 404/405. ✅ Library membership filtering remains
-    Phase 6 service/repository work.
-- Add CSRF/session strategy for web if using cookies.
-- Add rate limits for login, invite redemption, and token refresh.
+  - [x] Accept invite. ✅ `POST /api/auth/invitations/redeem` is a public
+        route gated by the invitation token itself; rate-limited via the
+        canonical `requestRateLimitIdentifier` bucket key.
+  - [ ] Authenticate via OIDC. (Deferred: invitation token is the credential
+        until OIDC login lands; the redeem endpoint will then accept an
+        OIDC-bound subject as an alternative authenticator.)
+  - [x] Bind user to instance-admin membership for instance_admin invites. ✅
+        `instance_admin` invitations grant the new account `InstanceAdmin`
+        (atomic with user+session insert).
+  - [ ] Bind user to library role/scope memberships. (Deferred to Phase 6 —
+        `TODO(PHASE_6_MEMBERSHIP_BACKFILL)` marker pins the insertion point.)
+  - [x] Mark invite redeemed. ✅ The guarded
+        `UPDATE invitations ... WHERE redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`
+        is atomic with user/session/admin inserts; concurrent redeemers
+        collapse to one winner (loser sees ErrNotFound → service maps to
+        `ErrInvitationAlreadyRedeemed`). Expired and revoked invites surface
+        as HTTP 410, already-redeemed as HTTP 409, unknown tokens as HTTP 401.
+- Add auth middleware:
+  - [x] Public, principal-required, and unsafe-admin route gating. ✅ Public
+        routes stay public: health, static assets, first-admin bootstrap, local
+        recovery, and the ebook-ready webhook's payload-auth surface. All other
+        current API routes require an authenticated bearer-session principal,
+        except `unsafe-admin` break-glass routes, which remain delegated to the
+        existing unsafe-admin token/loopback guard.
+  - [ ] OIDC callback/start and invite landing public-route additions.
+        (Deferred until OIDC login lands.)
+  - [ ] Library membership filtering at service/repository layer. (Deferred
+        to Phase 6.)
+- [ ] Add CSRF/session strategy for web if using cookies.
+- [ ] Add rate limits for login, invite redemption, and token refresh.
+  - [x] Invite redemption + bootstrap rate limits: both
+        `POST /api/auth/bootstrap` and `POST /api/auth/invitations/redeem`
+        bucket through `requestRateLimitIdentifier` so loopback aliases and
+        IPv6 `/64` neighbours share one cooldown window. Login (OIDC start/
+        callback) and token refresh limits remain open pending the OIDC
+        flow.
 
 ### Public Interfaces
 
@@ -1884,22 +1904,25 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   gated by `RECOVERY_TOKEN` and `X-Recovery-Token`.
 - `GET /api/auth/me` ✅ Bearer-session principal route.
 - `POST /api/auth/logout` ✅ Bearer-session revocation route.
-- OIDC start/callback endpoints.
+- OIDC start/callback endpoints. (Deferred until OIDC login slice lands.)
 - Invitation creation/list/revoke endpoints. ✅ Initial instance-admin
   management slice added.
-- Invitation redeem endpoint.
-- Admin bootstrap endpoint or first-run wizard extension.
+- `POST /api/auth/invitations/redeem` ✅ Invitation redeem endpoint.
+- Admin bootstrap endpoint or first-run wizard extension. (Future work — admin self-service tooling.)
 
 ### Acceptance Criteria
 
 - A first admin can bootstrap the server. ✅
 - An admin can invite a user to a library role. ✅ Initial invitation record
-  creation/list/revoke APIs added; membership binding remains part of invite
-  redemption.
-- Invited user can sign in through OIDC and redeem membership.
-- Revoked/expired/reused invites fail safely. ✅ Initial repository and
-  management API coverage rejects unsafe reuse/revocation states; full
-  redemption concurrency remains open.
+  creation/list/revoke APIs added; library-scope membership binding stays
+  Phase 6 (`TODO(PHASE_6_MEMBERSHIP_BACKFILL)` marker in repo/service).
+- Invited user can sign in through OIDC and redeem membership. (Redeem path
+  exists via `POST /api/auth/invitations/redeem`; OIDC binding deferred until
+  the OIDC login flow lands.)
+- Revoked/expired/reused invites fail safely. ✅ Redemption endpoint maps
+  expired/revoked → 410, already-redeemed → 409, unknown token → 401;
+  repository concurrency test fans 8 goroutines through SQLite + Postgres and
+  asserts exactly one winner with deferred-rollback cleanup of loser inserts.
 - Current session-protected routes reject unauthenticated requests. ✅
   `unsafe-admin` break-glass routes remain gated by their existing
   token/loopback guard rather than bearer sessions; library-scoped filtering is
@@ -1907,21 +1930,26 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
 
 ### Tests
 
-- OIDC callback tests with mocked provider.
+- [ ] OIDC callback tests with mocked provider.
 - Invite redemption tests:
-  - valid.
-  - expired.
-  - reused.
-  - revoked.
-  - wrong audience/email when constrained.
-  - concurrent redemption.
-- Invitation management tests. ✅ Create/list/revoke, instance-admin gating,
-  validation, no token-hash leakage, generated client pagination, and dual-DB
-  repository revoke-by-ID coverage added.
-- Session revocation tests. ✅ Initial bearer logout and invalid-session
-  coverage added.
-- Route authentication contract test. ✅
-- CSRF tests if cookie sessions are used.
+  - [x] valid (library role + instance-admin role). ✅
+  - [x] expired. ✅
+  - [x] reused / already-redeemed. ✅
+  - [x] revoked. ✅
+  - [ ] wrong audience/email when constrained. (Phase 4 redeem accepts caller-
+        supplied displayName/email override; cross-OIDC audience binding lands
+        with the OIDC slice.)
+  - [x] concurrent redemption (8 goroutines, SQLite + Postgres). ✅
+- [x] Invitation redemption rate-limit + bootstrap rate-limit tests. ✅
+      Loopback-family bucket sharing, proxy-aware bucket separation, bootstrap
+      refund on validation failure.
+- [x] Invitation management tests. ✅ Create/list/revoke, instance-admin gating,
+      validation, no token-hash leakage, generated client pagination, and dual-DB
+      repository revoke-by-ID coverage added.
+- [x] Session revocation tests. ✅ Initial bearer logout and invalid-session
+      coverage added.
+- [x] Route authentication contract test. ✅
+- [ ] CSRF tests if cookie sessions are used.
 
 ## Phase 5: Per-User Profiles And Data Migration
 

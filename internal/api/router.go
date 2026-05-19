@@ -173,6 +173,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.POST("/api/auth/invitations", auth.CreateInvitation)
 	e.GET("/api/auth/invitations", auth.ListInvitations)
 	e.POST("/api/auth/invitations/revoke", auth.RevokeInvitation)
+	e.POST("/api/auth/invitations/redeem", auth.RedeemInvitation)
 
 	// Book routes
 	e.GET("/api/books", books.List)

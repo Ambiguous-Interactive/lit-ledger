@@ -64,7 +64,7 @@ is_changelog_contract_path() {
 is_workflow_contract_path() {
     local path="$1"
     case "$path" in
-        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/workflow-contracts.test.sh)
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/workflow-contracts.test.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs)
             return 0
             ;;
         *)

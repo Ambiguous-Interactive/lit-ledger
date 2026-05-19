@@ -102,7 +102,7 @@ assert_hook_executable_mode "$PRE_COMMIT"
 assert_hook_executable_mode "$PRE_PUSH"
 
 assert_pattern_in_file 'classify_hook_files\(\)' "hook category classifier function missing" "$CATEGORY_SCRIPT"
-assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|Makefile' "workflow category patterns missing" "$CATEGORY_SCRIPT"
+assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|scripts/check-ci-workflow-guards\.mjs\|scripts/check-ci-workflow-guards\.test\.mjs\|Makefile' "workflow category patterns missing" "$CATEGORY_SCRIPT"
 assert_pattern_in_file '\.llm/\*\|scripts/lint-llm-instructions\.ps1' "LLM category patterns missing" "$CATEGORY_SCRIPT"
 assert_pattern_in_file 'scripts/\*\.sh\|\.devcontainer/\*\|scripts/dev\.ps1\|scripts/dev\.ps1\.test\.ps1\|web/vite\.config\.ts\|\.githooks/pre-commit' "dev reliability category patterns missing" "$CATEGORY_SCRIPT"
 

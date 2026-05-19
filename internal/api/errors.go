@@ -11,6 +11,17 @@ import (
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
+// invitationGoneMessage is the canonical HTTP 410 body for invitation
+// redemption requests against expired or revoked invitations. It is a
+// string literal so Rule 15 (no leaking internals) and the validation-
+// error message contract are trivially satisfied.
+const invitationGoneMessage = "invitation expired or revoked"
+
+// invitationAlreadyRedeemedMessage is the canonical HTTP 409 body for
+// invitation redemption requests that race with a prior winner or
+// re-submit an already-consumed token.
+const invitationAlreadyRedeemedMessage = "invitation already redeemed"
+
 // ErrorResponse is the JSON envelope for API errors.
 type ErrorResponse struct {
 	Error ErrorDetail `json:"error"`
@@ -39,6 +50,20 @@ func handleError(c echo.Context, err error) error {
 			Error: ErrorDetail{
 				Code:    http.StatusConflict,
 				Message: "identity bootstrap already completed",
+			},
+		})
+	case errors.Is(err, services.ErrInvitationAlreadyRedeemed):
+		return c.JSON(http.StatusConflict, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusConflict,
+				Message: invitationAlreadyRedeemedMessage,
+			},
+		})
+	case errors.Is(err, services.ErrInvitationGone):
+		return c.JSON(http.StatusGone, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusGone,
+				Message: invitationGoneMessage,
 			},
 		})
 	case errors.Is(err, services.ErrSyncAlreadyRunning):

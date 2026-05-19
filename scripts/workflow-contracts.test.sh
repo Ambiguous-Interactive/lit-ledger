@@ -8,6 +8,8 @@ source "$SCRIPT_DIR/lib/contract-assertions.sh"
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly DEPENDABOT_WORKFLOW=".github/workflows/dependabot-auto-merge.yml"
 readonly CHECK_WORKFLOWS_SCRIPT="scripts/check-workflows.sh"
+readonly CI_WORKFLOW_GUARD_SCRIPT="scripts/check-ci-workflow-guards.mjs"
+readonly CI_WORKFLOW_GUARD_TEST_SCRIPT="scripts/check-ci-workflow-guards.test.mjs"
 readonly -a WORKFLOW_FILE_GLOBS=(
     '.github/workflows/*.yml'
     '.github/workflows/*.yaml'
@@ -18,6 +20,8 @@ contract_init "workflow contracts"
 contract_assert_file_exists "$CI_WORKFLOW" "ci workflow file must exist"
 contract_assert_file_exists "$DEPENDABOT_WORKFLOW" "dependabot workflow file must exist"
 contract_assert_file_exists "$CHECK_WORKFLOWS_SCRIPT" "workflow lint script must exist"
+contract_assert_file_exists "$CI_WORKFLOW_GUARD_SCRIPT" "ci workflow semantic guard must exist"
+contract_assert_file_exists "$CI_WORKFLOW_GUARD_TEST_SCRIPT" "ci workflow semantic guard tests must exist"
 if [[ "${WORKFLOW_FILE_GLOBS[*]}" != ".github/workflows/*.yml .github/workflows/*.yaml" ]]; then
     contract_record_failure \
         "workflow PIPESTATUS sweep must scan both .yml and .yaml workflow files" \
@@ -34,6 +38,30 @@ assert_pattern_in_file 'actionlint "\$\{workflow_files\[@\]\}"' \
 assert_pattern_in_file 'yamllint --strict -c \.yamllint \.github/workflows \.github/dependabot\.yml' \
     "workflow lint must fail on yamllint warnings instead of treating them as hook-time noise" \
     "$CHECK_WORKFLOWS_SCRIPT"
+
+ci_guard_output=""
+if ! ci_guard_output="$(node "$CI_WORKFLOW_GUARD_SCRIPT" 2>&1)"; then
+    printf '%s\n' "$ci_guard_output" >&2
+    contract_record_failure \
+        "CI workflow semantic guard must pass" \
+        "$CI_WORKFLOW_GUARD_SCRIPT" \
+        "node-check" \
+        "node $CI_WORKFLOW_GUARD_SCRIPT"
+else
+    printf '%s\n' "$ci_guard_output"
+fi
+
+ci_guard_test_output=""
+if ! ci_guard_test_output="$(node --test "$CI_WORKFLOW_GUARD_TEST_SCRIPT" 2>&1)"; then
+    printf '%s\n' "$ci_guard_test_output" >&2
+    contract_record_failure \
+        "CI workflow semantic guard regression tests must pass" \
+        "$CI_WORKFLOW_GUARD_TEST_SCRIPT" \
+        "node-test" \
+        "node --test $CI_WORKFLOW_GUARD_TEST_SCRIPT"
+else
+    printf '%s\n' "$ci_guard_test_output"
+fi
 
 # Data-driven contract checks for CI workflow invariants.
 while IFS='|' read -r pattern description; do

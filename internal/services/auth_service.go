@@ -20,6 +20,16 @@ var ErrUnauthenticated = errors.New("unauthenticated")
 // ErrBootstrapAlreadyCompleted is returned after first-admin bootstrap is complete.
 var ErrBootstrapAlreadyCompleted = errors.New("identity bootstrap already completed")
 
+// ErrInvitationGone is returned when an invitation is expired, revoked,
+// or otherwise no longer usable. Distinct from ErrInvitationAlreadyRedeemed
+// so the API layer can map to HTTP 410 vs 409.
+var ErrInvitationGone = errors.New("invitation expired or revoked")
+
+// ErrInvitationAlreadyRedeemed is returned when an invitation has already
+// been consumed by a prior redemption. Distinct from ErrInvitationGone so
+// the API layer can map to HTTP 409.
+var ErrInvitationAlreadyRedeemed = errors.New("invitation already redeemed")
+
 const bootstrapSessionTTL = 7 * 24 * time.Hour
 const recoverySessionTTL = 15 * time.Minute
 const invitationTTL = 7 * 24 * time.Hour
@@ -116,6 +126,10 @@ type IdentityService struct {
 	invitationRepo *db.InvitationRepository
 	now            func() models.UnixTime
 	token          func() (string, error)
+	// invitationLookupFn defaults to invitationRepo.GetByTokenHash and
+	// is overridable in tests so the redemption guard's re-fetch error
+	// path can be exercised without spinning down the live database.
+	invitationLookupFn func(ctx context.Context, tokenHash string) (*models.Invitation, error)
 }
 
 // NewIdentityService returns an IdentityService backed by identity repositories.
@@ -127,13 +141,14 @@ func NewIdentityService(
 	invitationRepo *db.InvitationRepository,
 ) *IdentityService {
 	return &IdentityService{
-		bootstrapRepo:  bootstrapRepo,
-		userRepo:       userRepo,
-		sessionRepo:    sessionRepo,
-		adminRepo:      adminRepo,
-		invitationRepo: invitationRepo,
-		now:            models.Now,
-		token:          newSessionToken,
+		bootstrapRepo:      bootstrapRepo,
+		userRepo:           userRepo,
+		sessionRepo:        sessionRepo,
+		adminRepo:          adminRepo,
+		invitationRepo:     invitationRepo,
+		now:                models.Now,
+		token:              newSessionToken,
+		invitationLookupFn: invitationRepo.GetByTokenHash,
 	}
 }
 
@@ -303,6 +318,149 @@ func (s *IdentityService) LogoutPrincipal(ctx context.Context, principal *AuthPr
 		return err
 	}
 	return nil
+}
+
+// RedeemInvitationInput carries an invitation redemption request along
+// with the optional invitee profile overrides and request metadata.
+type RedeemInvitationInput struct {
+	InvitationToken string
+	DisplayName     string
+	Email           string
+	UserAgent       string
+	IPAddress       string
+}
+
+// RedeemInvitationResult carries the materialized principal and the
+// one-time raw bearer session token issued to the new account.
+type RedeemInvitationResult struct {
+	Principal    AuthPrincipal
+	SessionToken string
+}
+
+// RedeemInvitation consumes a single-use invitation token, materializes
+// the invitee account, and issues an initial bearer session. Library
+// role/scope membership grants are deferred to Phase 6; the redemption
+// currently writes the user/session (and an instance_admin row when the
+// invitation role is instance_admin) atomically with the invitation
+// state update.
+func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvitationInput) (*RedeemInvitationResult, error) {
+	rawToken := strings.TrimSpace(input.InvitationToken)
+	if rawToken == "" {
+		return nil, ErrUnauthenticated
+	}
+	tokenHash, err := models.HashInvitationToken(rawToken)
+	if err != nil {
+		// Hashing only fails for empty input; an empty rawToken was already
+		// rejected above. Collapse any unexpected error into the same
+		// caller-facing response shape so we never leak malformed-vs-unknown.
+		return nil, ErrUnauthenticated
+	}
+
+	invitation, err := s.invitationLookupFn(ctx, tokenHash)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
+		return nil, err
+	}
+
+	now := s.now()
+	if invitation.RevokedAt != nil {
+		return nil, ErrInvitationGone
+	}
+	if !invitation.ExpiresAt.Time.After(now.Time) {
+		return nil, ErrInvitationGone
+	}
+	if invitation.RedeemedAt != nil {
+		return nil, ErrInvitationAlreadyRedeemed
+	}
+	if !validInvitationRole(invitation.Role) {
+		return nil, ErrInvitationGone
+	}
+
+	displayName := strings.TrimSpace(input.DisplayName)
+	if displayName == "" {
+		displayName = strings.TrimSpace(invitation.Label)
+	}
+	if displayName == "" {
+		displayName = "Invited User"
+	}
+
+	emailSource := input.Email
+	if strings.TrimSpace(emailSource) == "" {
+		emailSource = invitation.TargetEmail
+	}
+	email, err := normalizeOptionalEmail(emailSource, "email")
+	if err != nil {
+		return nil, err
+	}
+
+	rawSessionToken, err := s.token()
+	if err != nil {
+		return nil, fmt.Errorf("generating redemption session token: %w", err)
+	}
+	sessionTokenHash, err := models.HashSessionToken(rawSessionToken)
+	if err != nil {
+		return nil, fmt.Errorf("hashing redemption session token: %w", err)
+	}
+
+	user := &models.User{
+		DisplayName: displayName,
+		Email:       email,
+		Status:      models.UserStatusActive,
+	}
+	session := &models.Session{
+		TokenHash: sessionTokenHash,
+		ExpiresAt: models.UnixTime{Time: now.Time.Add(bootstrapSessionTTL)},
+		UserAgent: strings.TrimSpace(input.UserAgent),
+		IPAddress: strings.TrimSpace(input.IPAddress),
+	}
+
+	grantInstanceAdmin := invitation.Role == models.InvitationRoleInstanceAdmin
+	grantedBy := invitation.CreatedByUserID
+
+	admin, err := s.bootstrapRepo.RedeemInvitation(ctx, tokenHash, user, session, grantInstanceAdmin, grantedBy)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			// Concurrent redemption (or a state change between pre-fetch
+			// and the guarded UPDATE). Re-fetch so we can distinguish
+			// "another redeemer won" from "invitation was revoked/expired
+			// between the two reads".
+			//
+			// Re-fetch error classification:
+			//   - non-ErrNotFound (transient DB failure, pool exhaustion,
+			//     context cancellation, etc.) → propagate wrapped so the
+			//     caller sees the real failure as a 500 and operators can
+			//     observe the log line. Collapsing this to "already
+			//     redeemed" would tell a user their invitation was
+			//     consumed when really the DB hiccuped.
+			//   - ErrNotFound (the row vanished — not possible under
+			//     current schema, but defended) → ErrInvitationGone.
+			//   - success → RedeemedAt != nil ⇒ ErrInvitationAlreadyRedeemed,
+			//     otherwise ErrInvitationGone (revoked/expired race).
+			fresh, refetchErr := s.invitationLookupFn(ctx, tokenHash)
+			if refetchErr != nil {
+				if errors.Is(refetchErr, db.ErrNotFound) {
+					return nil, ErrInvitationGone
+				}
+				return nil, fmt.Errorf("classify redemption guard failure: %w", refetchErr)
+			}
+			if fresh.RedeemedAt != nil {
+				return nil, ErrInvitationAlreadyRedeemed
+			}
+			return nil, ErrInvitationGone
+		}
+		return nil, err
+	}
+
+	return &RedeemInvitationResult{
+		Principal: AuthPrincipal{
+			User:          userView(*user),
+			Session:       sessionView(*session),
+			InstanceAdmin: grantInstanceAdmin && admin != nil,
+		},
+		SessionToken: rawSessionToken,
+	}, nil
 }
 
 // CreateInvitation creates an invitation and returns the one-time raw token.

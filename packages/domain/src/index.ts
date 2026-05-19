@@ -269,6 +269,21 @@ export interface CreateInvitationPayload extends InvitationPayload {
 
 export type CreateInvitationResponse = ItemResponse<CreateInvitationPayload>;
 
+export interface RedeemInvitationRequest {
+  invitationToken: string;
+  displayName?: string;
+  email?: string;
+}
+
+export interface RedeemInvitationPayload {
+  user: AuthUserPayload;
+  session: AuthSessionPayload;
+  instanceAdmin: boolean;
+  sessionToken: string;
+}
+
+export type RedeemInvitationResponse = ItemResponse<RedeemInvitationPayload>;
+
 export interface ListMeta {
   total: number;
   limit: number;

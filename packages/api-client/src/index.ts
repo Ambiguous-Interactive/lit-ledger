@@ -11,6 +11,8 @@ import type {
   ListInvitationsResponse,
   LogoutResponse,
   RecoverySessionResponse,
+  RedeemInvitationRequest,
+  RedeemInvitationResponse,
   RevokeInvitationRequest,
   RevokeInvitationResponse,
   SystemStatusResponse,
@@ -37,6 +39,7 @@ export class ApiError extends Error {
 export const apiPaths = [
   "/api/auth/bootstrap",
   "/api/auth/invitations",
+  "/api/auth/invitations/redeem",
   "/api/auth/invitations/revoke",
   "/api/auth/logout",
   "/api/auth/me",
@@ -80,6 +83,18 @@ export function createInvitation(
   return requestJson<CreateInvitationResponse>(
     "POST",
     "/api/auth/invitations",
+    options,
+    body,
+  );
+}
+
+export function redeemInvitation(
+  body: RedeemInvitationRequest,
+  options: ApiClientOptions = {},
+): Promise<RedeemInvitationResponse> {
+  return requestJson<RedeemInvitationResponse>(
+    "POST",
+    "/api/auth/invitations/redeem",
     options,
     body,
   );

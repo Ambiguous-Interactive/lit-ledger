@@ -74,6 +74,16 @@ classifications:
     classification: admin-scoped
     admin_scope: instance
     rationale: Revokes pending invitations; only instance admins may revoke.
+  - method: POST
+    path: /api/auth/invitations/redeem
+    classification: public
+    rationale: >-
+      Invitation redemption endpoint. The one-time invitation token is the
+      credential, presented in the JSON body; there is no bearer principal
+      yet because the redemption is what materializes the account. The
+      handler is rate-limited per canonical client identifier and the
+      invitation token's revocation/expiry/single-use guards live in the
+      repository transaction.
 
   # ---------------------------------------------------------------
   # Books

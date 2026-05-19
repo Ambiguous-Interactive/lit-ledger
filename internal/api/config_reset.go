@@ -130,6 +130,25 @@ func (l *resetRateLimiter) allow(identifier string) bool {
 	return true
 }
 
+// refund clears the last-attempt timestamp for identifier so a future
+// allow(identifier) call within the cooldown window succeeds. Use this
+// when a request was rate-limit-counted but turned out to be malformed
+// or otherwise non-meaningful (e.g. a bootstrap caller whose JSON failed
+// to parse) so a legitimate retry within the cooldown is not punished
+// for the operator's typo. A no-op on nil limiters and empty
+// identifiers, mirroring allow().
+func (l *resetRateLimiter) refund(identifier string) {
+	if l == nil {
+		return
+	}
+	if identifier == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.hits, identifier)
+}
+
 // ConfigHandler.resetLimiter is the per-handler limiter. It is created
 // lazily on first use so test callers that never trigger the reset path
 // don't allocate the table.

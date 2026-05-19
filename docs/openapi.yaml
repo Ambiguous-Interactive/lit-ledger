@@ -28,6 +28,10 @@ paths:
           description: Invalid bootstrap request.
         "409":
           description: First-admin bootstrap has already completed.
+        "429":
+          description: Bootstrap attempts are rate-limited.
+        "500":
+          description: Internal server error during first-admin bootstrap.
   /api/auth/recovery-session:
     post:
       operationId: createRecoverySession
@@ -60,6 +64,8 @@ paths:
           description: No active instance admin exists.
         "429":
           description: Recovery session attempts are rate-limited.
+        "500":
+          description: Internal server error during recovery session issuance.
   /api/auth/me:
     get:
       operationId: getAuthMe
@@ -75,6 +81,8 @@ paths:
                 $ref: "#/components/schemas/AuthMeResponse"
         "401":
           description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while resolving the authenticated principal.
   /api/auth/logout:
     post:
       operationId: logout
@@ -90,6 +98,8 @@ paths:
                 $ref: "#/components/schemas/LogoutResponse"
         "401":
           description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error during session revocation.
   /api/auth/invitations:
     get:
       operationId: listInvitations
@@ -118,6 +128,8 @@ paths:
           description: Missing or invalid bearer session.
         "403":
           description: Caller is not an instance admin.
+        "500":
+          description: Internal server error while listing invitations.
     post:
       operationId: createInvitation
       summary: Create an invitation.
@@ -142,6 +154,46 @@ paths:
           description: Missing or invalid bearer session.
         "403":
           description: Caller is not an instance admin.
+        "500":
+          description: Internal server error during invitation creation.
+  /api/auth/invitations/redeem:
+    post:
+      operationId: redeemInvitation
+      summary: Redeem a single-use invitation token.
+      description: >
+        Consumes a one-time invitation token and materializes the invited
+        account. The endpoint is public because the invitation token itself
+        is the credential; the response returns a fresh bearer session token
+        for the newly-created account. Rate-limited per canonical client
+        identifier; replay/concurrent redemptions of the same token are
+        rejected by the atomic repository guard.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RedeemInvitationRequest"
+      responses:
+        "201":
+          description: Invitation redeemed and initial session issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RedeemInvitationResponse"
+        "400":
+          description: Invalid redemption request body.
+        "401":
+          description: Invitation token missing or unknown.
+        "409":
+          description: Invitation has already been redeemed.
+        "410":
+          description: Invitation has expired or been revoked.
+        "429":
+          description: Redemption attempts are rate-limited.
+        "500":
+          description: Internal server error during invitation redemption.
   /api/auth/invitations/revoke:
     post:
       operationId: revokeInvitation
@@ -169,6 +221,8 @@ paths:
           description: Caller is not an instance admin.
         "404":
           description: Invitation is missing, redeemed, or already revoked.
+        "500":
+          description: Internal server error during invitation revocation.
   /api/health:
     get:
       operationId: getHealth
@@ -502,6 +556,49 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/CreateInvitationPayload"
+    RedeemInvitationRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - invitationToken
+      description: >
+        The invitation token is the one-time raw token issued at invitation
+        creation time. displayName and email are optional overrides; when
+        omitted the server falls back to the invitation's stored label and
+        target email (and finally to a placeholder display name).
+      properties:
+        invitationToken:
+          type: string
+        displayName:
+          type: string
+        email:
+          type: string
+          format: email
+    RedeemInvitationPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        sessionToken:
+          type: string
+    RedeemInvitationResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/RedeemInvitationPayload"
     ListMeta:
       type: object
       additionalProperties: false

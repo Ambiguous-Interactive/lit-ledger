@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -605,6 +607,208 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 	if _, err := userRepo.GetByID(ctx, secondBootstrapUser.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetByID(second bootstrap user id=%d) error = %v, want ErrNotFound", secondBootstrapUser.ID, err)
 	}
+
+	runIdentityRedemptionSubCases(t, database, bootstrapRepo, invitationRepo, userRepo, adminRepo, admin.ID)
+}
+
+// runIdentityRedemptionSubCases extends the identity repository contract
+// with `RedeemInvitation` coverage: happy library role, happy
+// instance-admin role grants admin row, expired rejected, revoked
+// rejected, already-redeemed rejected, and missing-token rejected.
+func runIdentityRedemptionSubCases(
+	t *testing.T,
+	database *DB,
+	bootstrapRepo *IdentityBootstrapRepository,
+	invitationRepo *InvitationRepository,
+	userRepo *UserRepository,
+	adminRepo *InstanceAdminRepository,
+	inviterUserID int64,
+) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	// Pick expiry well in the future relative to models.Now() (the clock
+	// the RedeemInvitation method observes). 4_102_444_800_000 = 2100-01-01.
+	farFuture := models.FromUnixMilli(4_102_444_800_000)
+	farPast := models.FromUnixMilli(1)
+
+	// 1. Happy library redemption.
+	libraryInvite := &models.Invitation{
+		TargetEmail:     identityContractPrefix + "redeem-library@example.test",
+		LibraryScope:    "library:contract-redeem",
+		Role:            models.InvitationRoleReader,
+		TokenHash:       mustIdentityContractInvitationHash(t, "redeem-library-invite-token-hash"),
+		ExpiresAt:       farFuture,
+		CreatedByUserID: &inviterUserID,
+	}
+	if _, err := invitationRepo.Create(ctx, libraryInvite); err != nil {
+		t.Fatalf("Create(library redeem invitation) returned error: %v", err)
+	}
+	libraryUser := &models.User{DisplayName: "Contract Redeem Library User", Email: identityContractPrefix + "redeem-library-user@example.test"}
+	librarySession := &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "redeem-library-session-token-hash"),
+		ExpiresAt: farFuture,
+		UserAgent: "identity-contract-redeem-library",
+		IPAddress: "127.0.0.1",
+	}
+	gotAdmin, err := bootstrapRepo.RedeemInvitation(ctx, libraryInvite.TokenHash, libraryUser, librarySession, false, &inviterUserID)
+	if err != nil {
+		t.Fatalf("RedeemInvitation(library) returned error: %v", err)
+	}
+	if gotAdmin != nil {
+		t.Fatalf("RedeemInvitation(library) admin = %+v, want nil for library role", gotAdmin)
+	}
+	if libraryUser.ID <= 0 || librarySession.ID <= 0 || librarySession.UserID != libraryUser.ID {
+		t.Fatalf("library redemption IDs not populated: user=%+v session=%+v", libraryUser, librarySession)
+	}
+	freshLibraryUser, err := userRepo.GetByID(ctx, libraryUser.ID)
+	if err != nil {
+		t.Fatalf("GetByID(redeemed library user) returned error: %v", err)
+	}
+	if freshLibraryUser.Status != models.UserStatusActive {
+		t.Fatalf("redeemed library user status = %q, want %q", freshLibraryUser.Status, models.UserStatusActive)
+	}
+	if _, err := adminRepo.GetByUserID(ctx, libraryUser.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("library redemption created instance-admin row for non-admin role: err=%v", err)
+	}
+	gotLibraryInvite, err := invitationRepo.GetByTokenHash(ctx, libraryInvite.TokenHash)
+	if err != nil {
+		t.Fatalf("GetByTokenHash(library invite after redeem) returned error: %v", err)
+	}
+	if gotLibraryInvite.RedeemedAt == nil || gotLibraryInvite.RedeemedByUserID == nil || *gotLibraryInvite.RedeemedByUserID != libraryUser.ID {
+		t.Fatalf("library invite not marked redeemed by new user: %+v", gotLibraryInvite)
+	}
+
+	// 1a. Already-redeemed rejected with ErrNotFound.
+	replayUser := &models.User{DisplayName: "Contract Redeem Replay User", Email: identityContractPrefix + "redeem-replay-user@example.test"}
+	replaySession := &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "redeem-replay-session-token-hash"),
+		ExpiresAt: farFuture,
+	}
+	if _, err := bootstrapRepo.RedeemInvitation(ctx, libraryInvite.TokenHash, replayUser, replaySession, false, &inviterUserID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RedeemInvitation(already-redeemed) error = %v, want ErrNotFound", err)
+	}
+	if replayUser.ID != 0 || replaySession.ID != 0 {
+		t.Fatalf("replay redemption leaked IDs: user=%+v session=%+v", replayUser, replaySession)
+	}
+
+	// 2. Happy instance-admin redemption: grants admin row.
+	adminInvite := &models.Invitation{
+		TargetEmail:     identityContractPrefix + "redeem-admin@example.test",
+		Role:            models.InvitationRoleInstanceAdmin,
+		TokenHash:       mustIdentityContractInvitationHash(t, "redeem-admin-invite-token-hash"),
+		ExpiresAt:       farFuture,
+		CreatedByUserID: &inviterUserID,
+	}
+	if _, err := invitationRepo.Create(ctx, adminInvite); err != nil {
+		t.Fatalf("Create(admin redeem invitation) returned error: %v", err)
+	}
+	adminUser := &models.User{DisplayName: "Contract Redeem Admin User", Email: identityContractPrefix + "redeem-admin-user@example.test"}
+	adminSession := &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "redeem-admin-session-token-hash"),
+		ExpiresAt: farFuture,
+	}
+	gotAdminGrant, err := bootstrapRepo.RedeemInvitation(ctx, adminInvite.TokenHash, adminUser, adminSession, true, &inviterUserID)
+	if err != nil {
+		t.Fatalf("RedeemInvitation(admin) returned error: %v", err)
+	}
+	if gotAdminGrant == nil || gotAdminGrant.UserID != adminUser.ID || gotAdminGrant.Bootstrap || gotAdminGrant.GrantedByUserID == nil || *gotAdminGrant.GrantedByUserID != inviterUserID {
+		t.Fatalf("admin redemption grant = %+v, want non-bootstrap grant for user %d granted by %d", gotAdminGrant, adminUser.ID, inviterUserID)
+	}
+	if _, err := adminRepo.GetByUserID(ctx, adminUser.ID); err != nil {
+		t.Fatalf("GetByUserID(redeemed admin) returned error: %v", err)
+	}
+
+	// 3. Expired invitation rejected; user/session/admin not committed.
+	expiredInvite := &models.Invitation{
+		Label:           identityContractPrefix + "Expired Redeem Invite",
+		Role:            models.InvitationRoleReader,
+		LibraryScope:    "library:contract-redeem",
+		TokenHash:       mustIdentityContractInvitationHash(t, "redeem-expired-invite-token-hash"),
+		ExpiresAt:       farPast,
+		CreatedByUserID: &inviterUserID,
+	}
+	if _, err := invitationRepo.Create(ctx, expiredInvite); err != nil {
+		t.Fatalf("Create(expired redeem invitation) returned error: %v", err)
+	}
+	expiredUser := &models.User{DisplayName: "Contract Redeem Expired User", Email: identityContractPrefix + "redeem-expired-user@example.test"}
+	expiredSession := &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "redeem-expired-session-token-hash"),
+		ExpiresAt: farFuture,
+	}
+	if _, err := bootstrapRepo.RedeemInvitation(ctx, expiredInvite.TokenHash, expiredUser, expiredSession, false, &inviterUserID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RedeemInvitation(expired) error = %v, want ErrNotFound", err)
+	}
+	if expiredUser.ID != 0 || expiredSession.ID != 0 {
+		t.Fatalf("expired redemption leaked IDs: user=%+v session=%+v", expiredUser, expiredSession)
+	}
+
+	// 4. Revoked invitation rejected; user/session not committed.
+	revokedInvite := &models.Invitation{
+		Label:           identityContractPrefix + "Revoked Redeem Invite",
+		Role:            models.InvitationRoleReader,
+		LibraryScope:    "library:contract-redeem",
+		TokenHash:       mustIdentityContractInvitationHash(t, "redeem-revoked-invite-token-hash"),
+		ExpiresAt:       farFuture,
+		CreatedByUserID: &inviterUserID,
+	}
+	if _, err := invitationRepo.Create(ctx, revokedInvite); err != nil {
+		t.Fatalf("Create(revoked redeem invitation) returned error: %v", err)
+	}
+	if err := invitationRepo.RevokeByID(ctx, revokedInvite.ID, models.Now()); err != nil {
+		t.Fatalf("RevokeByID(revoked redeem invitation) returned error: %v", err)
+	}
+	revokedUser := &models.User{DisplayName: "Contract Redeem Revoked User", Email: identityContractPrefix + "redeem-revoked-user@example.test"}
+	revokedSession := &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "redeem-revoked-session-token-hash"),
+		ExpiresAt: farFuture,
+	}
+	if _, err := bootstrapRepo.RedeemInvitation(ctx, revokedInvite.TokenHash, revokedUser, revokedSession, false, &inviterUserID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RedeemInvitation(revoked) error = %v, want ErrNotFound", err)
+	}
+	if revokedUser.ID != 0 || revokedSession.ID != 0 {
+		t.Fatalf("revoked redemption leaked IDs: user=%+v session=%+v", revokedUser, revokedSession)
+	}
+
+	// 5. Missing token returns ErrNotFound via invalid pre-fetch path
+	// (validateInvitationTokenHash fails on raw input; well-formed but
+	// unknown hash is the closer-to-real path).
+	unknownHash := mustIdentityContractInvitationHash(t, "redeem-unknown-invite-token-hash")
+	unknownUser := &models.User{DisplayName: "Contract Redeem Unknown User"}
+	unknownSession := &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "redeem-unknown-session-token-hash"),
+		ExpiresAt: farFuture,
+	}
+	if _, err := bootstrapRepo.RedeemInvitation(ctx, unknownHash, unknownUser, unknownSession, false, &inviterUserID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RedeemInvitation(unknown token) error = %v, want ErrNotFound", err)
+	}
+	if unknownUser.ID != 0 || unknownSession.ID != 0 {
+		t.Fatalf("unknown-token redemption leaked IDs: user=%+v session=%+v", unknownUser, unknownSession)
+	}
+
+	// 6. Raw (non-canonical) token hash rejected with validation error.
+	rawHashUser := &models.User{DisplayName: "Contract Redeem Raw Token User"}
+	rawHashSession := &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "redeem-raw-session-token-hash"),
+		ExpiresAt: farFuture,
+	}
+	if _, err := bootstrapRepo.RedeemInvitation(ctx, identityContractPrefix+"not-a-canonical-hash", rawHashUser, rawHashSession, false, &inviterUserID); err == nil {
+		t.Fatal("RedeemInvitation(raw token hash) returned nil error, want canonical hash validation error")
+	}
+	if rawHashUser.ID != 0 || rawHashSession.ID != 0 {
+		t.Fatalf("raw-hash redemption leaked IDs: user=%+v session=%+v", rawHashUser, rawHashSession)
+	}
+
+	// Sanity: redeemed library invite token hash is still storage-only.
+	encoded, marshalErr := json.Marshal(gotLibraryInvite)
+	if marshalErr != nil {
+		t.Fatalf("marshaling redeemed library invitation JSON: %v", marshalErr)
+	}
+	if strings.Contains(string(encoded), libraryInvite.TokenHash) {
+		t.Fatalf("redeemed library invitation JSON exposed token hash: %s", string(encoded))
+	}
+	_ = database
 }
 
 func filterIdentityContractUsers(users []models.User) []models.User {
@@ -1017,6 +1221,160 @@ func readIdentityContractFile(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(source)
+}
+
+// TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency
+// spawns multiple goroutines redeeming the same invitation token with
+// distinct session tokens and asserts that exactly one succeeds. This
+// is the load-bearing concurrency proof for the redemption guard's
+// "single source of truth" property: the WHERE clause on the UPDATE
+// must reject all but one redeemer even when the pre-fetch sees the
+// invitation as unredeemed in every goroutine's snapshot.
+func TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency(t *testing.T) {
+	runRepositoryContract(t, identityContractSlug, func(t *testing.T, database *DB) {
+		cleanIdentityContractTables(t, database)
+		t.Cleanup(func() {
+			cleanIdentityContractTables(t, database)
+		})
+
+		ctx := context.Background()
+		userRepo := NewUserRepository(database)
+		bootstrapRepo := NewIdentityBootstrapRepository(database)
+		invitationRepo := NewInvitationRepository(database)
+
+		inviter := &models.User{
+			DisplayName: "Contract Concurrency Inviter",
+			Email:       identityContractPrefix + "concurrency-inviter@example.test",
+		}
+		if _, err := userRepo.Create(ctx, inviter); err != nil {
+			t.Fatalf("Create(concurrency inviter) returned error: %v", err)
+		}
+
+		farFuture := models.FromUnixMilli(4_102_444_800_000)
+		invite := &models.Invitation{
+			TargetEmail:     identityContractPrefix + "concurrency-redeemer@example.test",
+			LibraryScope:    "library:contract-concurrency",
+			Role:            models.InvitationRoleReader,
+			TokenHash:       mustIdentityContractInvitationHash(t, "concurrency-invite-token-hash"),
+			ExpiresAt:       farFuture,
+			CreatedByUserID: &inviter.ID,
+		}
+		if _, err := invitationRepo.Create(ctx, invite); err != nil {
+			t.Fatalf("Create(concurrency invitation) returned error: %v", err)
+		}
+
+		// Baseline row counts so we can prove "exactly +1 user, +1 session"
+		// holds for the entire concurrent fan-out.
+		baselineUsers := countTableRows(t, database, "users")
+		baselineSessions := countTableRows(t, database, "sessions")
+
+		const goroutines = 8
+
+		// Pre-hash all session tokens on the caller goroutine: HashSessionToken
+		// is cheap but doing it inside the worker increases the window
+		// between fetch and update, blunting the test. The runtime racing
+		// scheduler still serializes the UPDATE.
+		type attempt struct {
+			user    *models.User
+			session *models.Session
+		}
+		attempts := make([]attempt, goroutines)
+		for i := 0; i < goroutines; i++ {
+			attempts[i] = attempt{
+				user: &models.User{
+					DisplayName: "Contract Concurrency Redeemer",
+					Email:       fmt.Sprintf("%sconcurrency-redeemer-%d@example.test", identityContractPrefix, i),
+				},
+				session: &models.Session{
+					TokenHash: mustIdentityContractSessionHash(t, fmt.Sprintf("concurrency-session-%d-token-hash", i)),
+					ExpiresAt: farFuture,
+					UserAgent: "identity-contract-concurrency",
+					IPAddress: "127.0.0.1",
+				},
+			}
+		}
+
+		results := make([]error, goroutines)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(goroutines)
+		for i := 0; i < goroutines; i++ {
+			i := i
+			go func() {
+				defer wg.Done()
+				<-start
+				_, err := bootstrapRepo.RedeemInvitation(
+					ctx,
+					invite.TokenHash,
+					attempts[i].user,
+					attempts[i].session,
+					false,
+					&inviter.ID,
+				)
+				results[i] = err
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		successes := 0
+		var winnerIndex = -1
+		for i, err := range results {
+			switch {
+			case err == nil:
+				successes++
+				winnerIndex = i
+			case errors.Is(err, ErrNotFound):
+				// expected loser path
+			default:
+				t.Fatalf("redemption goroutine %d returned unexpected error: %v", i, err)
+			}
+		}
+		if successes != 1 {
+			t.Fatalf("concurrent redemption successes = %d, want exactly 1", successes)
+		}
+		if winnerIndex < 0 {
+			t.Fatal("winnerIndex not recorded despite single success")
+		}
+
+		// Net delta MUST be exactly +1 user and +1 session — loser
+		// transactions are required to roll back their inserts.
+		afterUsers := countTableRows(t, database, "users")
+		afterSessions := countTableRows(t, database, "sessions")
+		if afterUsers-baselineUsers != 1 {
+			t.Fatalf("users delta = %d, want 1 (rolled-back loser users committed?)", afterUsers-baselineUsers)
+		}
+		if afterSessions-baselineSessions != 1 {
+			t.Fatalf("sessions delta = %d, want 1 (rolled-back loser sessions committed?)", afterSessions-baselineSessions)
+		}
+
+		// Invitation must record exactly the winner.
+		got, err := invitationRepo.GetByTokenHash(ctx, invite.TokenHash)
+		if err != nil {
+			t.Fatalf("GetByTokenHash(post-concurrency) returned error: %v", err)
+		}
+		if got.RedeemedAt == nil || got.RedeemedByUserID == nil {
+			t.Fatalf("post-concurrency invitation not marked redeemed: %+v", got)
+		}
+		winner := attempts[winnerIndex]
+		if winner.user.ID == 0 || *got.RedeemedByUserID != winner.user.ID {
+			t.Fatalf("invitation.redeemed_by_user_id = %v, want winning user %d", got.RedeemedByUserID, winner.user.ID)
+		}
+		if winner.session.ID == 0 {
+			t.Fatal("winner session ID not populated")
+		}
+	})
+}
+
+func countTableRows(t *testing.T, database *DB, table string) int {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM " + table)
+	var count int
+	//#nosec G701 -- query is test-owned with a fixed table literal and routed through the dialect placeholder rewriter
+	if err := database.Reader().QueryRowContext(context.Background(), query).Scan(&count); err != nil {
+		t.Fatalf("counting rows in %q: %v", table, err)
+	}
+	return count
 }
 
 func assertIdentitySQLiteTokenConstraint(t *testing.T, source, column, prefix string, hashLength int) {

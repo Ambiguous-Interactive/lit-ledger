@@ -10,6 +10,28 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Bootstrap and invitation-redemption rate limiters now route their bucket
+  key through the handler's reverse-proxy configuration
+  (`TrustProxyHeaders` + `TrustedProxyCIDRs`) instead of hardcoding
+  `false, nil`. Behind a reverse proxy the prior shape collapsed every
+  real client onto the proxy's `RemoteAddr`, effectively throttling the
+  whole deployment to one redemption per cooldown window. Recovery stays
+  loopback-only and continues to reject forwarded-client headers.
+- Bootstrap rate limiter refunds the per-bucket cooldown entry on
+  validation failures (malformed JSON or service-layer `ValidationError`)
+  so a legitimate operator who fat-fingers their first attempt is not
+  throttled on the corrected retry inside the cooldown window. Successful
+  bootstrap, singleton-already-completed, and unexpected internal failures
+  all keep the cooldown so a real flood remains bounded.
+- Invitation redemption now distinguishes transient DB failures from
+  "already redeemed" when the guarded UPDATE loses the concurrency race.
+  Pre-fix, any error from the post-guard re-fetch was collapsed to HTTP
+  409, which told users their invitation was consumed when really the
+  database hiccuped. Post-fix, a non-`ErrNotFound` re-fetch error
+  propagates wrapped (`classify redemption guard failure: %w`) so
+  operators see a 500 with the real failure in logs, and `ErrNotFound`
+  on the re-fetch defaults to `ErrInvitationGone`. OpenAPI now documents
+  500 on `/api/auth/invitations/redeem`.
 - Rate limiters now bucket clients through a canonical bucket-key helper
   (`rateLimitBucketKey`) so loopback families (`127.0.0.1`, `::1`,
   `::ffff:127.0.0.1`, any `127/8` alias) collapse to one shared bucket
@@ -50,6 +72,27 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   now dumps compose/container state plus logs on compose startup failures.
 
 ### Added
+
+- Phase 4 invitation redemption: new public endpoint
+  `POST /api/auth/invitations/redeem` consumes a one-time invitation token
+  and materializes the invited account inside a single repository transaction.
+  The guarded `UPDATE invitations ... WHERE redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`
+  is the single source of truth for redemption uniqueness, so concurrent
+  redeemers collapse to one winner; the loser's user/session/admin inserts
+  are rolled back. Expired and revoked invitations return HTTP 410, already-
+  redeemed invitations return HTTP 409, unknown/missing tokens return HTTP
+  401, and `instance_admin` invitations grant the new account `InstanceAdmin`
+  alongside the materialized user row. Library role membership grants
+  remain deferred to Phase 6. OpenAPI, the route-classification fixture,
+  and the route authentication middleware now treat the redeem endpoint as
+  public because the invitation token is itself the credential.
+- Bootstrap and invitation-redemption endpoints are now rate-limited per
+  canonical client identifier via the shared `requestRateLimitIdentifier`
+  bucket key, so loopback aliases (`127.0.0.1`, `::1`,
+  `::ffff:127.0.0.1`) and IPv6 `/64` neighbours share one cooldown window
+  and an attacker cannot multiply the attempt budget by alternating
+  address families. 429 responses use the canonical `"too many requests"`
+  literal.
 
 - Phase 4 invitation management: instance admins can now create, list, and
   revoke invitations through bearer-gated auth endpoints. Create returns the

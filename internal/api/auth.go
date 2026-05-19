@@ -1,7 +1,9 @@
 package api
 
 import (
+	"errors"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -16,9 +18,31 @@ const recoveryTokenHeader = "X-Recovery-Token"
 
 const recoverySessionCooldown = 10 * time.Second
 
+// redeemInvitationCooldown caps invitation-redemption attempts so an
+// attacker spraying invitation tokens against the public redeem endpoint
+// is bucket-throttled per canonical client identifier. The cooldown is
+// deliberately longer than the bootstrap cooldown because invitation
+// guessing is a credential-stuffing-shaped attack rather than the
+// once-per-install bootstrap flow.
+const redeemInvitationCooldown = 5 * time.Second
+
+// bootstrapCooldown rate-limits the public first-admin bootstrap
+// endpoint. Bootstrap is single-shot in practice (the second call
+// returns 409 before body parsing), but the limiter prevents an
+// unauthenticated attacker from amplifying CPU/disk traffic via the
+// pre-bootstrap status check + JSON decode + repository transaction
+// path before the singleton guard fires.
+const bootstrapCooldown = 2 * time.Second
+
 type bootstrapAdminRequest struct {
 	DisplayName string `json:"displayName"`
 	Email       string `json:"email,omitempty"`
+}
+
+type redeemInvitationRequest struct {
+	InvitationToken string `json:"invitationToken"`
+	DisplayName     string `json:"displayName,omitempty"`
+	Email           string `json:"email,omitempty"`
 }
 
 type createInvitationRequest struct {
@@ -66,6 +90,11 @@ type bootstrapAdminPayload struct {
 	SessionToken string `json:"sessionToken"`
 }
 
+type redeemInvitationPayload struct {
+	authPrincipalPayload
+	SessionToken string `json:"sessionToken"`
+}
+
 type invitationPayload struct {
 	ID               int64            `json:"id"`
 	TargetEmail      string           `json:"targetEmail,omitempty"`
@@ -88,10 +117,16 @@ type createInvitationPayload struct {
 
 // AuthHandler handles bootstrap and bearer-session requests.
 type AuthHandler struct {
-	svc                 *services.IdentityService
-	recoveryToken       string
-	recoveryLimiterOnce sync.Once
-	recoveryRateLimiter *resetRateLimiter
+	svc                  *services.IdentityService
+	recoveryToken        string
+	trustProxyHeaders    bool
+	trustedProxyCIDRs    []netip.Prefix
+	recoveryLimiterOnce  sync.Once
+	recoveryRateLimiter  *resetRateLimiter
+	redeemLimiterOnce    sync.Once
+	redeemRateLimiter    *resetRateLimiter
+	bootstrapLimiterOnce sync.Once
+	bootstrapRateLimiter *resetRateLimiter
 }
 
 // NewAuthHandler returns an AuthHandler backed by the given identity service.
@@ -99,13 +134,30 @@ func NewAuthHandler(svc *services.IdentityService, cfg *config.Config) *AuthHand
 	requireNonNilDependency("NewAuthHandler", "IdentityService", svc)
 	requireNonNilDependency("NewAuthHandler", "Config", cfg)
 	return &AuthHandler{
-		svc:           svc,
-		recoveryToken: strings.TrimSpace(cfg.RecoveryToken),
+		svc:               svc,
+		recoveryToken:     strings.TrimSpace(cfg.RecoveryToken),
+		trustProxyHeaders: cfg.TrustProxyHeaders,
+		trustedProxyCIDRs: cfg.TrustedProxyCIDRs,
 	}
 }
 
 // BootstrapFirstAdmin creates the first instance admin and initial session.
+//
+// The rate-limit check fires before BootstrapStatus + body parsing so an
+// unauthenticated flood cannot amplify CPU/disk traffic on the
+// pre-singleton-check path. To avoid throttling a legitimate operator
+// whose first attempt 400s on a typo, the bucket is refunded on
+// validation failures (malformed JSON or a service-layer ValidationError).
+// Successful bootstrap, singleton-already-completed, and unexpected
+// internal failures all keep the cooldown so a real flood is still bounded.
 func (h *AuthHandler) BootstrapFirstAdmin(c echo.Context) error {
+	if h.rejectBootstrapRateLimited(c) {
+		return nil
+	}
+	refundBucket := func() {
+		identifier := requestRateLimitIdentifier(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs)
+		h.bootstrapLimiter().refund(identifier)
+	}
 	completed, err := h.svc.BootstrapStatus(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -116,6 +168,7 @@ func (h *AuthHandler) BootstrapFirstAdmin(c echo.Context) error {
 
 	var req bootstrapAdminRequest
 	if err := c.Bind(&req); err != nil {
+		refundBucket()
 		return handleError(c, &services.ValidationError{
 			Field:   "body",
 			Message: "invalid request body",
@@ -129,10 +182,48 @@ func (h *AuthHandler) BootstrapFirstAdmin(c echo.Context) error {
 		IPAddress:   requestRemoteIdentifier(c.Request()),
 	})
 	if err != nil {
+		var valErr *services.ValidationError
+		if errors.As(err, &valErr) {
+			refundBucket()
+		}
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusCreated, ItemResponse[bootstrapAdminPayload]{
 		Data: bootstrapAdminPayload{
+			authPrincipalPayload: principalPayload(result.Principal),
+			SessionToken:         result.SessionToken,
+		},
+	})
+}
+
+// RedeemInvitation consumes a single-use invitation token, materializes
+// the invitee account, and returns a one-time raw bearer session token
+// for the new account.
+func (h *AuthHandler) RedeemInvitation(c echo.Context) error {
+	if h.rejectRedeemRateLimited(c) {
+		return nil
+	}
+
+	var req redeemInvitationRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{
+			Field:   "body",
+			Message: "invalid request body",
+		})
+	}
+
+	result, err := h.svc.RedeemInvitation(c.Request().Context(), services.RedeemInvitationInput{
+		InvitationToken: req.InvitationToken,
+		DisplayName:     req.DisplayName,
+		Email:           req.Email,
+		UserAgent:       c.Request().UserAgent(),
+		IPAddress:       requestRemoteIdentifier(c.Request()),
+	})
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusCreated, ItemResponse[redeemInvitationPayload]{
+		Data: redeemInvitationPayload{
 			authPrincipalPayload: principalPayload(result.Principal),
 			SessionToken:         result.SessionToken,
 		},
@@ -306,11 +397,80 @@ func (h *AuthHandler) rejectRecoveryRateLimited(c echo.Context) bool {
 	// loopback-family alternation from doubling the cooldown budget. The
 	// audit-log IP field (RecoverySessionInput.IPAddress above) still uses
 	// requestRemoteIdentifier so admin observers see the real address.
+	//
+	// trustProxyHeaders is deliberately hardcoded to false here (NOT routed
+	// through h.trustProxyHeaders) because the recovery endpoint already
+	// rejects every forwarded-client header earlier in the handler chain
+	// (forwardedClientHeader). Trusting proxy headers on this limiter would
+	// re-open the bypass via X-Forwarded-For even though the actual request
+	// would 403 — but a remote attacker could still flood-trigger 429s on
+	// every loopback caller. Keep this loopback-only.
 	identifier := requestRateLimitIdentifier(c.Request(), false, nil)
 	if h.recoveryLimiter().allow(identifier) {
 		return false
 	}
 	c.Logger().Warnf("rate limited recovery session request: identifier=%q", identifier)
+	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
+		Error: ErrorDetail{
+			Code:    http.StatusTooManyRequests,
+			Message: "too many requests",
+		},
+	}); err != nil {
+		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+	}
+	return true
+}
+
+func (h *AuthHandler) redeemLimiter() *resetRateLimiter {
+	h.redeemLimiterOnce.Do(func() {
+		h.redeemRateLimiter = newResetRateLimiter(redeemInvitationCooldown)
+	})
+	return h.redeemRateLimiter
+}
+
+func (h *AuthHandler) rejectRedeemRateLimited(c echo.Context) bool {
+	// Public, internet-facing endpoint: route through the handler's
+	// reverse-proxy configuration so a deployment behind a trusted proxy
+	// buckets the real client IP rather than collapsing every caller onto
+	// the proxy's RemoteAddr. The canonical bucket-key still collapses
+	// loopback families and groups IPv6 callers by /64 so an attacker
+	// cannot alternate equivalent representations to multiply the budget.
+	identifier := requestRateLimitIdentifier(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs)
+	if h.redeemLimiter().allow(identifier) {
+		return false
+	}
+	c.Logger().Warnf("rate limited invitation redemption request: identifier=%q", identifier)
+	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
+		Error: ErrorDetail{
+			Code:    http.StatusTooManyRequests,
+			Message: "too many requests",
+		},
+	}); err != nil {
+		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+	}
+	return true
+}
+
+func (h *AuthHandler) bootstrapLimiter() *resetRateLimiter {
+	h.bootstrapLimiterOnce.Do(func() {
+		h.bootstrapRateLimiter = newResetRateLimiter(bootstrapCooldown)
+	})
+	return h.bootstrapRateLimiter
+}
+
+func (h *AuthHandler) rejectBootstrapRateLimited(c echo.Context) bool {
+	// Bucket-key on the canonical helper so loopback aliases and IPv6
+	// /64 neighbours share one cooldown window. Bootstrap is single-shot
+	// in practice; the limiter still defends the pre-singleton-check
+	// status read + transaction path from an unauthenticated flood.
+	// Route through the handler's reverse-proxy configuration so a
+	// deployment behind a trusted proxy buckets the real client IP rather
+	// than the proxy's RemoteAddr.
+	identifier := requestRateLimitIdentifier(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs)
+	if h.bootstrapLimiter().allow(identifier) {
+		return false
+	}
+	c.Logger().Warnf("rate limited bootstrap request: identifier=%q", identifier)
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{
 			Code:    http.StatusTooManyRequests,

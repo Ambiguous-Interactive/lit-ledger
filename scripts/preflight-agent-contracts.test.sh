@@ -34,6 +34,7 @@ assert_pattern_in_file 'make -C "[$]REPO_ROOT" "[$]target"' "preflight agent con
 assert_pattern_in_file 'lint-workflows' "preflight agent contracts must be able to run workflow YAML/action lint" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_workflow_lint_path\(\)' "preflight agent contracts must keep workflow lint dispatch separate from workflow contract dispatch" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|Makefile' "preflight agent contracts must dispatch workflow lint for workflow lint inputs" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/check-ci-workflow-guards\.mjs\|scripts/check-ci-workflow-guards\.test\.mjs' "preflight agent contracts must dispatch workflow contracts for CI workflow semantic guard changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/workflows/release\.yml\|\.goreleaser\.yml\|docker/Dockerfile\|scripts/release-contracts\.test\.sh' "preflight agent contracts must dispatch release contracts for release build path changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/hook-preflight-contracts\.test\.sh' "preflight agent contracts must be able to run hook preflight contracts" "$PREFLIGHT_SCRIPT"
@@ -241,6 +242,14 @@ cat > "$tmp_repo/scripts/check-workflows.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
+cat > "$tmp_repo/scripts/check-ci-workflow-guards.mjs" <<'EOF'
+#!/usr/bin/env node
+process.exit(0);
+EOF
+cat > "$tmp_repo/scripts/check-ci-workflow-guards.test.mjs" <<'EOF'
+#!/usr/bin/env node
+process.exit(0);
+EOF
 chmod +x "$tmp_repo/scripts/check-workflows.sh"
 cat > "$tmp_repo/.goreleaser.yml" <<'EOF'
 version: 2
@@ -371,6 +380,15 @@ EOF
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for workflow lint helper changes"
     assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for workflow lint helper changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for workflow lint helper-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "// semantic guard update" >> scripts/check-ci-workflow-guards.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for CI workflow semantic guard changes"
+    assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for CI workflow semantic guard changes"
+    assert_log_not_contains "$contract_log" "lint-workflows" "preflight agent contracts should not run workflow lint for CI workflow semantic guard-only changes"
+    assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for CI workflow semantic guard-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 

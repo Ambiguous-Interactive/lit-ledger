@@ -20,6 +20,10 @@ on:
       - checks_requested
 
 concurrency:
+  # PR edited events are intentionally not allowed to cancel in-progress runs:
+  # title/body edits should not interrupt meaningful CI, while base-branch edits
+  # are handled by the job-level guards below. Push/main runs key on github.ref,
+  # and merge_group runs receive a unique queued-merge ref per checks_requested.
   group: ci-${{ github.workflow_ref }}-${{ github.event.pull_request.number ||
     github.ref }}
   cancel-in-progress: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' }}
@@ -82,6 +86,29 @@ jobs:
 
       - name: Enforce changelog policy
         run: bash scripts/check-changelog.sh
+
+  plan-doc-consistency:
+    name: PLAN.md Checkbox Consistency
+    runs-on: ubuntu-latest
+    if:
+      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
+      || github.event.changes.base != null }}
+    # Informational only: lenient mode exits 0 even on findings. Warnings
+    # are surfaced via $GITHUB_STEP_SUMMARY for reviewer visibility.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Run PLAN.md checkbox-consistency linter (warning-only)
+        run: node scripts/check-plan-checkbox-consistency.mjs
+
+      - name: Run PLAN.md checkbox-consistency linter tests
+        run: node --test scripts/check-plan-checkbox-consistency.test.mjs
 
   lint-backend:
     name: Lint Backend

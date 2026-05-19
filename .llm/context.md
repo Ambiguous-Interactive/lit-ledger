@@ -202,6 +202,12 @@ Significant changes go through multi-stage review:
   extended via `allOf`; flatten the final schema or close only the final object.
 - All exported Go symbols require doc comments
 - Markdown code blocks require language specifiers
+- PLAN.md / docs: `- [x]` claims full completion. If a sub-item is deferred,
+  split into shipped `[x]` + deferred `[ ]` halves; never check a parent whose
+  body says "deferred / TODO / still needs / remains Phase N". Linter also
+  flags sibling-style mixing and plain-parents with all-`[x]` descendants.
+  See [apply-completeness](./skills/apply-completeness.md). Run
+  `make lint-plan-checkboxes`.
 
 ### Changelog Rules
 
@@ -233,7 +239,7 @@ Use `Makefile` and `package.json` scripts as the source of truth.
 
 - Setup/reliability: `npm run hooks:install`, `npm run preflight:dev-reliability`, `make dev-reliability`
 - Guardrail preflights: `npm run preflight:all-early` (includes `npm run preflight:agent-workflow`), `npm run stage:safe -- <paths>`, `npm run check:guardrails` (`make agent-workflow-checks`, including backend lint/test)
-- Validation: `go test ./...`, `make lint-llm-instructions`, `make lint-skill-sizes`
+- Validation: `go test ./...`, `make lint-llm-instructions`, `make lint-skill-sizes`, `make lint-plan-checkboxes`
 - Formatting quick refs:
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`,
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`,
