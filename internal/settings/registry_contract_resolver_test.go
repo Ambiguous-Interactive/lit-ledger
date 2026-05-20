@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wallstop/lit-ledger/internal/pathutil"
 	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
@@ -115,6 +116,9 @@ func newConstResolver(t *testing.T, roots []string, modulePath, repoRoot string)
 // qualified import path. Returns "" if dir is outside repoRoot, in
 // which case the caller treats the directory as the lookup key.
 func (r *constResolver) deriveImportPath(repoRoot, modulePath, dir string) string {
+	if !pathutil.HasPathPrefix(dir, repoRoot) {
+		return ""
+	}
 	rel, err := filepath.Rel(repoRoot, dir)
 	if err != nil {
 		return ""
@@ -123,10 +127,23 @@ func (r *constResolver) deriveImportPath(repoRoot, modulePath, dir string) strin
 	if rel == "." {
 		return modulePath
 	}
-	if strings.HasPrefix(rel, "../") {
-		return ""
-	}
 	return modulePath + "/" + rel
+}
+
+func TestConstResolverDeriveImportPathRejectsSiblingPrefix(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	repoRoot := filepath.Join(root, "repo")
+	sibling := filepath.Join(root, "repo_extra", "internal", "settings")
+
+	resolver := &constResolver{}
+	if got := resolver.deriveImportPath(repoRoot, "github.com/example/repo", sibling); got != "" {
+		t.Fatalf("deriveImportPath sibling = %q, want empty", got)
+	}
+	if got := resolver.deriveImportPath(repoRoot, "github.com/example/repo", filepath.Join(repoRoot, "internal", "settings")); got != "github.com/example/repo/internal/settings" {
+		t.Fatalf("deriveImportPath child = %q, want module child import path", got)
+	}
 }
 
 // resolveIdent looks up bareIdent in the same package as fileDir.

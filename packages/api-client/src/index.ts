@@ -10,6 +10,9 @@ import type {
   HealthResponse,
   ListInvitationsResponse,
   LogoutResponse,
+  OidcCallbackRequest,
+  OidcCallbackResponse,
+  OidcStartResponse,
   RecoverySessionResponse,
   RedeemInvitationRequest,
   RedeemInvitationResponse,
@@ -43,6 +46,8 @@ export const apiPaths = [
   "/api/auth/invitations/revoke",
   "/api/auth/logout",
   "/api/auth/me",
+  "/api/auth/oidc/callback",
+  "/api/auth/oidc/start",
   "/api/auth/recovery-session",
   "/api/health",
   "/api/system/status",
@@ -122,6 +127,24 @@ export function getAuthMe(
   options: ApiClientOptions = {},
 ): Promise<AuthMeResponse> {
   return requestJson<AuthMeResponse>("GET", "/api/auth/me", options);
+}
+
+export function completeOidcCallback(
+  body: OidcCallbackRequest,
+  options: ApiClientOptions = {},
+): Promise<OidcCallbackResponse> {
+  return requestJson<OidcCallbackResponse>(
+    "POST",
+    "/api/auth/oidc/callback",
+    options,
+    body,
+  );
+}
+
+export function startOidcLogin(
+  options: ApiClientOptions = {},
+): Promise<OidcStartResponse> {
+  return requestJson<OidcStartResponse>("GET", "/api/auth/oidc/start", options);
 }
 
 export function createRecoverySession(

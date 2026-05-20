@@ -83,7 +83,7 @@ func run() error {
 	// read-only open does not run migrations.
 	oldDBPath := cfg.DBPath
 	peekCtx, peekCancel := context.WithTimeout(ctx, 10*time.Second)
-	if err := applyPersistedDataDirOverride(peekCtx, cfg); err != nil {
+	if err := applyPersistedDataDirOverride(peekCtx, cfg, bootLogger); err != nil {
 		bootLogger.Warn("applying persisted data_directory_override", slog.Any("err", err))
 	}
 	peekCancel()
@@ -285,6 +285,23 @@ func run() error {
 					logger.Warn("stopping enrichment job service", slog.Any("err", stopErr))
 				}
 			}()
+		}
+	}
+
+	// Identity cleanup sweeper. Bounds the growth of the ephemeral identity
+	// tables (expired OIDC auth states, terminal sessions/invitations past
+	// their retention window). Stop is deferred BEFORE Start (LIFO graceful
+	// shutdown) and cancels the sweeper goroutine then waits for it to drain.
+	if identityCleanup := routerSvcs.IdentityCleanup; identityCleanup != nil {
+		defer func() {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if stopErr := identityCleanup.Stop(stopCtx); stopErr != nil {
+				logger.Warn("stopping identity cleanup service", slog.Any("err", stopErr))
+			}
+		}()
+		if err := identityCleanup.Start(ctx); err != nil {
+			logger.Warn("starting identity cleanup service", slog.Any("err", err))
 		}
 	}
 
@@ -501,9 +518,12 @@ func isImportUploadPath(requestPath string) bool {
 //
 // On success with a valid override, cfg.DataDir and possibly cfg.DBPath are
 // mutated in place per ApplyDataDirOverride's rules.
-func applyPersistedDataDirOverride(ctx context.Context, cfg *config.Config) error {
+func applyPersistedDataDirOverride(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if cfg == nil {
 		return errors.New("applyPersistedDataDirOverride: cfg must not be nil")
+	}
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 
 	info, err := os.Stat(cfg.DBPath)
@@ -541,7 +561,7 @@ func applyPersistedDataDirOverride(ctx context.Context, cfg *config.Config) erro
 	if err := config.ApplyDataDirOverride(cfg, override); err != nil {
 		return fmt.Errorf("applying data_directory_override %q: %w", override, err)
 	}
-	slog.New(slog.NewTextHandler(os.Stderr, nil)).Info("data_directory_override applied",
+	logger.Info("data_directory_override applied",
 		slog.String("data_dir", cfg.DataDir),
 		slog.String("db_path", cfg.DBPath),
 	)

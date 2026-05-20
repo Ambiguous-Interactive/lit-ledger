@@ -18,6 +18,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/pathutil"
 	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/sources"
 )
@@ -700,21 +701,8 @@ func resolveSafeLibraryFile(root, rel string) (string, error) {
 	return resolved, nil
 }
 
-// isPathInside reports whether child is lexically a descendant of or
-// equal to parent, using the cleaned forms of both and the OS path
-// separator. Trailing separators are normalized so "/lib" matches
-// "/lib/book.epub" but not "/library".
 func isPathInside(child, parent string) bool {
-	cleanedChild := filepath.Clean(child)
-	cleanedParent := filepath.Clean(parent)
-	if cleanedChild == cleanedParent {
-		return true
-	}
-	sep := string(filepath.Separator)
-	if !strings.HasSuffix(cleanedParent, sep) {
-		cleanedParent += sep
-	}
-	return strings.HasPrefix(cleanedChild, cleanedParent)
+	return pathutil.HasPathPrefix(child, parent)
 }
 
 // coverContentType returns the MIME type for a cover file based on its

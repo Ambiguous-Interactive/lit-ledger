@@ -132,6 +132,11 @@ func TestValidateManagerInvariants(t *testing.T) {
 			wantErrSub: "must not be nil",
 		},
 		{
+			name:       "dependency id panic",
+			manager:    panickingDependencyIDManager{},
+			wantErrSub: "validation panicked",
+		},
+		{
 			name:       "empty id",
 			manager:    &fakeManager{id: "", defMode: ModeAuto, supported: []Mode{ModeAuto}, enabledKey: "dep.fake.enabled"},
 			wantErrSub: "dependency id must not be empty",

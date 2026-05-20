@@ -104,14 +104,14 @@ func NewMegaBackupService(repo *db.MegaBackupRepository, engine *backup.MegaLibr
 // validatePath checks that a path is absolute and clean (no traversal components).
 func validatePath(field, p string) error {
 	if p == "" {
-		return &ValidationError{Field: field, Message: "is required"}
+		return &ValidationError{Field: clientValidationField(field), Message: "is required"}
 	}
 	cleaned := filepath.Clean(p)
 	if !filepath.IsAbs(cleaned) {
-		return &ValidationError{Field: field, Message: "must be an absolute path"}
+		return &ValidationError{Field: clientValidationField(field), Message: "must be an absolute path"}
 	}
 	if strings.Contains(p, "..") {
-		return &ValidationError{Field: field, Message: "must not contain path traversal components"}
+		return &ValidationError{Field: clientValidationField(field), Message: "must not contain path traversal components"}
 	}
 	return nil
 }

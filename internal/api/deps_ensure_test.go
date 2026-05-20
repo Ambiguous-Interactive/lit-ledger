@@ -43,6 +43,14 @@ func newEnsureTestEcho(t *testing.T, reg *deps.Registry, trig api.EnsureTriggere
 	return e
 }
 
+type panickingStopManager struct {
+	deps.Manager
+}
+
+func (p panickingStopManager) Stop(context.Context) error {
+	panic("stop boom")
+}
+
 // TestDepsHandler_EnsureRoute_TriggersReconciler verifies the happy
 // path: a registered enabled dep returns 200 with the terminal phase
 // the triggerer reported.
@@ -209,6 +217,39 @@ func TestDepsHandler_RestartRoute_StopsAndTriggersEnsure(t *testing.T) {
 	resp := envelope.Data
 	if resp.Phase != string(deps.PhaseStarting) {
 		t.Errorf("phase = %q, want %q", resp.Phase, deps.PhaseStarting)
+	}
+}
+
+func TestDepsHandler_RestartRoute_RecoversStopPanicAndTriggersEnsure(t *testing.T) {
+	t.Parallel()
+	reg := deps.NewRegistry()
+	mgr := panickingStopManager{Manager: deps.NewNoopManager(deps.NoopManagerOptions{
+		ID:      "stop_panic",
+		Mode:    deps.ModeAuto,
+		Healthy: false,
+	})}
+	if err := reg.Register(mgr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	trig := &fakeTriggerer{phase: deps.PhaseStarting}
+	e := newEnsureTestEcho(t, reg, trig)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/deps/stop_panic/restart", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	if got := trig.calls.Load(); got != 1 {
+		t.Errorf("TriggerEnsure calls = %d, want 1 after Stop panic", got)
+	}
+	var envelope api.ItemResponse[api.EnsureResponse]
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if envelope.Data.Phase != string(deps.PhaseStarting) {
+		t.Errorf("phase = %q, want %q", envelope.Data.Phase, deps.PhaseStarting)
 	}
 }
 

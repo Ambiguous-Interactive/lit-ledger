@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 
 	"github.com/labstack/echo/v4"
@@ -192,10 +193,10 @@ func (h *DepsHandler) List(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
-	managers := h.reg.All()
-	out := make([]DepStatus, 0, len(managers))
-	for _, m := range managers {
-		out = append(out, h.buildStatus(c, m))
+	entries := h.reg.AllEntries()
+	out := make([]DepStatus, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, h.buildStatus(c, entry.ID, entry.Manager))
 	}
 	return c.JSON(http.StatusOK, ListResponse[DepStatus]{
 		Data: out,
@@ -216,24 +217,42 @@ func (h *DepsHandler) Get(c echo.Context) error {
 			},
 		})
 	}
-	return c.JSON(http.StatusOK, ItemResponse[DepStatus]{Data: h.buildStatus(c, m)})
+	return c.JSON(http.StatusOK, ItemResponse[DepStatus]{Data: h.buildStatus(c, id, m)})
 }
 
 // buildStatus is the shared projection from Manager → DepStatus used
-// by both List and Get. Health is fetched via CheckedHealth so the
+// by both List and Get. Health is fetched via CheckedHealthForID so the
 // cache absorbs duplicate hits when multiple endpoints fire in close
 // succession (the Settings page mounts /api/deps and
 // /api/system/status simultaneously).
-func (h *DepsHandler) buildStatus(c echo.Context, m deps.Manager) DepStatus {
+func (h *DepsHandler) buildStatus(c echo.Context, depID string, m deps.Manager) (status DepStatus) {
+	status = DepStatus{
+		ID:       depID,
+		Health:   deps.Health{Healthy: false, Reason: "dependency manager unavailable"},
+		Endpoint: DepEndpoint{Ready: false, Reason: "dependency manager unavailable"},
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			reason := "dependency manager panicked"
+			status.Health = deps.Health{Healthy: false, Reason: reason}
+			status.Endpoint = DepEndpoint{Ready: false, Reason: reason}
+			status.Remediation = remediationForHealth(status.Health)
+			h.logger.Error("deps status projection panicked",
+				slog.String("dep", depID),
+				slog.Any("recovered", rec),
+				slog.String("stack", string(debug.Stack())),
+			)
+		}
+	}()
 	keys := m.SettingKeys()
-	health := deps.CheckedHealth(c.Request().Context(), m, h.cache)
+	health := deps.CheckedHealthForID(c.Request().Context(), depID, m, h.cache)
 	if snapshotter, ok := h.reconciler.(phaseSnapshotter); ok {
-		overlayHealthPhase(&health, snapshotter.PhaseSnapshotFor(m.DependencyID()))
+		overlayHealthPhase(&health, snapshotter.PhaseSnapshotFor(depID))
 	}
 	url, ready, reason := m.Endpoint()
 	mode := string(m.DefaultMode())
 	return DepStatus{
-		ID:          m.DependencyID(),
+		ID:          depID,
 		EnabledKey:  keys.EnabledKey,
 		ModeKey:     keys.ModeKey,
 		Mode:        mode,
@@ -461,7 +480,7 @@ func (h *DepsHandler) Restart(c echo.Context) error {
 			},
 		})
 	}
-	if err := m.Stop(c.Request().Context()); err != nil && !errors.Is(err, context.Canceled) {
+	if err := h.stopForRestart(c.Request().Context(), id, m); err != nil && !errors.Is(err, context.Canceled) {
 		h.logger.Warn("dep restart: Stop returned",
 			slog.String("dep", id),
 			slog.Any("err", err),
@@ -485,4 +504,18 @@ func (h *DepsHandler) Restart(c echo.Context) error {
 		})
 	}
 	return c.JSON(http.StatusOK, ItemResponse[EnsureResponse]{Data: EnsureResponse{Phase: string(phase)}})
+}
+
+func (h *DepsHandler) stopForRestart(ctx context.Context, depID string, m deps.Manager) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			h.logger.Error("dep restart: Stop panicked",
+				slog.String("dep", depID),
+				slog.Any("recovered", rec),
+				slog.String("stack", string(debug.Stack())),
+			)
+			err = nil
+		}
+	}()
+	return m.Stop(ctx)
 }

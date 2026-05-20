@@ -36,6 +36,14 @@ type Registry struct {
 	stopBudget time.Duration
 }
 
+// RegistryEntry is a registered Manager paired with the stable ID captured
+// when [Registry.Register] validated it. Consumers that need to iterate
+// managers should prefer entries over re-calling Manager.DependencyID.
+type RegistryEntry struct {
+	ID      string
+	Manager Manager
+}
+
 // RegistryOption configures a Registry at construction time.
 // Constructed options are applied in order; later options shadow
 // earlier ones (e.g., a second WithEnabledFunc replaces the first).
@@ -108,10 +116,10 @@ func (r *Registry) Register(m Manager) error {
 	if r == nil {
 		return errors.New("deps: Register called on nil *Registry")
 	}
-	if err := validateManagerInvariants(m); err != nil {
+	id, err := validateManagerInvariantsWithID(m)
+	if err != nil {
 		return fmt.Errorf("deps: invalid Manager: %w", err)
 	}
-	id := m.DependencyID()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -125,7 +133,7 @@ func (r *Registry) Register(m Manager) error {
 	return nil
 }
 
-// All returns every registered Manager, sorted by DependencyID. The
+// All returns every registered Manager, sorted by registered ID. The
 // returned slice is freshly allocated; the caller may freely mutate it
 // without affecting the registry. Disabled managers are still included
 // — callers that want enabled-only semantics use AllEnabled instead.
@@ -133,35 +141,95 @@ func (r *Registry) All() []Manager {
 	if r == nil {
 		return nil
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]Manager, 0, len(r.managers))
-	for _, m := range r.managers {
-		out = append(out, m)
+	entries := r.allEntries()
+	out := make([]Manager, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, entry.Manager)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].DependencyID() < out[j].DependencyID() })
 	return out
 }
 
+// AllEntries returns every registered Manager with its stable registered ID,
+// sorted by ID. The returned slice is freshly allocated.
+func (r *Registry) AllEntries() []RegistryEntry {
+	return r.allEntries()
+}
+
 // AllEnabled returns every registered Manager whose Enabled check
-// returns true, sorted by DependencyID. When the registry has no
+// returns true, sorted by registered ID. When the registry has no
 // EnabledFunc installed, AllEnabled is equivalent to All — useful for
 // tests that don't want to wire a predicate.
 func (r *Registry) AllEnabled() []Manager {
 	if r == nil {
 		return nil
 	}
-	all := r.All()
-	if r.enabledFunc == nil {
-		return all
-	}
-	out := make([]Manager, 0, len(all))
-	for _, m := range all {
-		if r.enabledFunc(m.DependencyID()) {
-			out = append(out, m)
-		}
+	entries, _ := r.allEnabledEntries()
+	out := make([]Manager, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, entry.Manager)
 	}
 	return out
+}
+
+// AllEnabledEntries returns every enabled registered Manager with its stable
+// registered ID, sorted by ID. Enablement callback panics fail open: the entry
+// remains enabled so lifecycle and status paths do not silently drop it. Call
+// internal diagnostics-aware helpers when the caller must observe those panics.
+func (r *Registry) AllEnabledEntries() []RegistryEntry {
+	entries, _ := r.allEnabledEntries()
+	return entries
+}
+
+func (r *Registry) allEntries() []RegistryEntry {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]RegistryEntry, 0, len(r.managers))
+	for id, m := range r.managers {
+		out = append(out, RegistryEntry{ID: id, Manager: m})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func (r *Registry) allEnabledEntries() ([]RegistryEntry, []error) {
+	if r == nil {
+		return nil, nil
+	}
+	all := r.allEntries()
+	if r.enabledFunc == nil {
+		return all, nil
+	}
+	out := make([]RegistryEntry, 0, len(all))
+	var errs []error
+	for _, entry := range all {
+		enabled, err := r.enabled(entry.ID)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if enabled {
+			out = append(out, entry)
+		}
+	}
+	return out, errs
+}
+
+func (r *Registry) enabled(depID string) (enabled bool, err error) {
+	if r == nil {
+		return false, nil
+	}
+	if r.enabledFunc == nil {
+		return true, nil
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			enabled = true
+			err = fmt.Errorf("deps: EnabledFunc for Manager %q panicked: %v", depID, rec)
+		}
+	}()
+	return r.enabledFunc(depID), nil
 }
 
 // Enabled reports whether the Manager registered under depID is
@@ -180,7 +248,8 @@ func (r *Registry) Enabled(depID string) bool {
 	if r.enabledFunc == nil {
 		return true
 	}
-	return r.enabledFunc(depID)
+	enabled, err := r.enabled(depID)
+	return enabled || err != nil
 }
 
 // Get returns the Manager registered under depID, or false if none.
@@ -213,18 +282,18 @@ func (r *Registry) Stop(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
-	managers := r.AllEnabled()
+	managers, preflightErrs := r.allEnabledEntries()
 	if len(managers) == 0 {
-		return nil
+		return errors.Join(preflightErrs...)
 	}
 
 	errs := make([]error, len(managers))
 	done := make([]chan struct{}, len(managers))
 	var wg sync.WaitGroup
-	for i, m := range managers {
+	for i, entry := range managers {
 		done[i] = make(chan struct{})
 		wg.Add(1)
-		go func(idx int, mgr Manager) {
+		go func(idx int, depID string, mgr Manager) {
 			defer wg.Done()
 			defer close(done[idx])
 			defer func() {
@@ -233,13 +302,13 @@ func (r *Registry) Stop(ctx context.Context) error {
 				// goroutine. Per CLAUDE.md rule #11, external-callback
 				// goroutines must recover.
 				if rec := recover(); rec != nil {
-					errs[idx] = fmt.Errorf("deps: Manager %q Stop panicked: %v", mgr.DependencyID(), rec)
+					errs[idx] = fmt.Errorf("deps: Manager %q Stop panicked: %v", depID, rec)
 				}
 			}()
 			if err := mgr.Stop(ctx); err != nil {
-				errs[idx] = fmt.Errorf("deps: Manager %q Stop: %w", mgr.DependencyID(), err)
+				errs[idx] = fmt.Errorf("deps: Manager %q Stop: %w", depID, err)
 			}
-		}(i, m)
+		}(i, entry.ID, entry.Manager)
 	}
 
 	allDone := make(chan struct{})
@@ -256,7 +325,7 @@ func (r *Registry) Stop(ctx context.Context) error {
 
 	select {
 	case <-allDone:
-		return errors.Join(errs...)
+		return errors.Join(append(preflightErrs, errs...)...)
 	case <-budgetCtx.Done():
 		// Deadline fired. Walk the per-manager done channels and append
 		// a synthetic error for each Stop that hasn't returned, so the
@@ -268,12 +337,12 @@ func (r *Registry) Stop(ctx context.Context) error {
 			case <-ch:
 				// finished; errs[i] is whatever Stop returned (possibly nil).
 			default:
-				stalled = append(stalled, managers[i].DependencyID())
-				errs[i] = fmt.Errorf("deps: Manager %q Stop did not return before shutdown deadline (%v)", managers[i].DependencyID(), budgetCtx.Err())
+				stalled = append(stalled, managers[i].ID)
+				errs[i] = fmt.Errorf("deps: Manager %q Stop did not return before shutdown deadline (%v)", managers[i].ID, budgetCtx.Err())
 			}
 		}
 		_ = stalled // names captured in errs already; kept for readability
-		return errors.Join(errs...)
+		return errors.Join(append(preflightErrs, errs...)...)
 	}
 }
 

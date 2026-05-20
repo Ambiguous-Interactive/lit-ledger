@@ -123,14 +123,18 @@ contract and shared domain definitions.
   - [x] Fail CI when generated output is stale.
 - [x] Add registration checks proving documented `docs/openapi.yaml` routes
       are wired into Echo.
-- [ ] Start moving web API calls toward `packages/api-client` for new surfaces.
-      Do not rewrite all existing web client code in one large refactor.
+- [x] Start moving web API calls toward `packages/api-client` for new surfaces.
+      ✅ Added a focused `web/src/lib/auth-api.ts` adapter for the generated
+      auth/session client (`bootstrapFirstAdmin`, `redeemInvitation`,
+      `getAuthMe`, and `logout`) with explicit bearer-header handling. Existing
+      legacy web API calls remain intentionally untouched.
 
 ### Public Interfaces
 
 - `docs/openapi.yaml`: authoritative API contract.
 - `packages/api-client`: generated TS client for web and mobile. ✅ Initial
-  health/status client added.
+  health/status client added; web now consumes the generated auth/session
+  client through a focused adapter.
 - `packages/domain`: shared TS constants/types. ✅ Initial Phase 1 enum and
   health/status response types added.
 
@@ -151,6 +155,8 @@ contract and shared domain definitions.
 - Generated client TypeScript compile test. ✅
 - Documented OpenAPI route registration test. ✅
 - Mobile typecheck enforced in CI via `npm run typecheck:mobile`. ✅
+- Focused web auth/session adapter tests for generated-client request wiring,
+  bearer headers, response unwrapping, and `ApiError` propagation. ✅
 
 ## Phase 2: Resource, Permission, And Authorization Design
 
@@ -1845,9 +1851,16 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
     local attempts, does not expose token hashes, and is documented with a
     reverse-proxy deny rule in `docs/runbooks/emergency-recovery.md`.
 - Implement OIDC login:
-  - Web session flow.
-  - Native/mobile authorization code with PKCE.
-  - Do not use email as stable identity.
+  - [x] Backend/API authorization-code + PKCE flow for already-bound
+        identities. ✅ `GET /api/auth/oidc/start` creates a one-use state,
+        nonce, and PKCE verifier; `POST /api/auth/oidc/callback` consumes the
+        state, verifies the provider ID token, and mints a bearer session only
+        for an existing `external_identities` issuer+subject binding.
+  - [ ] Web session flow on top of the generated client.
+  - [ ] Native/mobile authorization code with PKCE app handoff.
+  - [x] Do not use email as stable identity. ✅ OIDC login resolves stable
+        issuer + subject; email is stored only as mutable profile/contact
+        metadata from the verified token.
 - [x] Add invitation management endpoints:
   - Instance admins can create invitation records with a one-time raw invite
     token returned only on creation. ✅ `POST /api/auth/invitations` requires
@@ -1863,9 +1876,10 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   - [x] Accept invite. ✅ `POST /api/auth/invitations/redeem` is a public
         route gated by the invitation token itself; rate-limited via the
         canonical `requestRateLimitIdentifier` bucket key.
-  - [ ] Authenticate via OIDC. (Deferred: invitation token is the credential
-        until OIDC login lands; the redeem endpoint will then accept an
-        OIDC-bound subject as an alternative authenticator.)
+  - [ ] Authenticate via OIDC. (Deferred: invitation token is still the redeem
+        credential; the backend OIDC login slice currently supports only
+        already-bound external identities, and invite-specific OIDC binding
+        remains open.)
   - [x] Bind user to instance-admin membership for instance_admin invites. ✅
         `instance_admin` invitations grant the new account `InstanceAdmin`
         (atomic with user+session insert).
@@ -1884,8 +1898,12 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
         current API routes require an authenticated bearer-session principal,
         except `unsafe-admin` break-glass routes, which remain delegated to the
         existing unsafe-admin token/loopback guard.
-  - [ ] OIDC callback/start and invite landing public-route additions.
-        (Deferred until OIDC login lands.)
+  - [x] OIDC callback/start public-route additions. ✅
+        `GET /api/auth/oidc/start` and `POST /api/auth/oidc/callback` are
+        registered as public routes because provider state/token material is
+        their credential.
+  - [ ] Invite landing public-route additions. (Deferred until frontend invite
+        landing and OIDC invite binding land.)
   - [ ] Library membership filtering at service/repository layer. (Deferred
         to Phase 6.)
 - [ ] Add CSRF/session strategy for web if using cookies.
@@ -1893,9 +1911,12 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   - [x] Invite redemption + bootstrap rate limits: both
         `POST /api/auth/bootstrap` and `POST /api/auth/invitations/redeem`
         bucket through `requestRateLimitIdentifier` so loopback aliases and
-        IPv6 `/64` neighbours share one cooldown window. Login (OIDC start/
-        callback) and token refresh limits remain open pending the OIDC
-        flow.
+        IPv6 `/64` neighbours share one cooldown window.
+  - [x] OIDC login start/callback rate limits: both
+        `GET /api/auth/oidc/start` and `POST /api/auth/oidc/callback` use the
+        same proxy-aware canonical bucket key helper, with a separate callback
+        limiter so provider round-trips do not consume the start bucket.
+        Token refresh limits remain open.
 
 ### Public Interfaces
 
@@ -1904,7 +1925,10 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   gated by `RECOVERY_TOKEN` and `X-Recovery-Token`.
 - `GET /api/auth/me` ✅ Bearer-session principal route.
 - `POST /api/auth/logout` ✅ Bearer-session revocation route.
-- OIDC start/callback endpoints. (Deferred until OIDC login slice lands.)
+- `GET /api/auth/oidc/start` ✅ Starts backend OIDC login with one-use state,
+  nonce, and PKCE challenge for configured providers.
+- `POST /api/auth/oidc/callback` ✅ Completes backend OIDC login for existing
+  bound issuer+subject identities and returns a bearer session.
 - Invitation creation/list/revoke endpoints. ✅ Initial instance-admin
   management slice added.
 - `POST /api/auth/invitations/redeem` ✅ Invitation redeem endpoint.
@@ -1917,8 +1941,9 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   creation/list/revoke APIs added; library-scope membership binding stays
   Phase 6 (`TODO(PHASE_6_MEMBERSHIP_BACKFILL)` marker in repo/service).
 - Invited user can sign in through OIDC and redeem membership. (Redeem path
-  exists via `POST /api/auth/invitations/redeem`; OIDC binding deferred until
-  the OIDC login flow lands.)
+  exists via `POST /api/auth/invitations/redeem`; OIDC login exists for
+  already-bound identities, but invite-specific OIDC subject binding remains
+  deferred.)
 - Revoked/expired/reused invites fail safely. ✅ Redemption endpoint maps
   expired/revoked → 410, already-redeemed → 409, unknown token → 401;
   repository concurrency test fans 8 goroutines through SQLite + Postgres and
@@ -1930,15 +1955,26 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
 
 ### Tests
 
-- [ ] OIDC callback tests with mocked provider.
-- Invite redemption tests:
+- [x] OIDC callback tests with mocked provider. ✅ Service/API tests cover
+      start URL generation, one-use state replay rejection, nonce mismatch,
+      unknown/unbound identities, disabled users, and bearer-session creation
+      for existing issuer+subject bindings.
+- [x] OIDC provider token verification tests. ✅ Provider tests cover discovery,
+      PKCE token exchange, JWKS signature verification, issuer/audience/expiry
+      validation, unknown key IDs, bad signatures, disallowed algorithms, and
+      endpoint URL hygiene.
+- [ ] Invite redemption tests.
   - [x] valid (library role + instance-admin role). ✅
   - [x] expired. ✅
   - [x] reused / already-redeemed. ✅
   - [x] revoked. ✅
-  - [ ] wrong audience/email when constrained. (Phase 4 redeem accepts caller-
-        supplied displayName/email override; cross-OIDC audience binding lands
-        with the OIDC slice.)
+  - [x] targeted-invite email mismatch. ✅ Targeted invitations now
+        require any caller-supplied redemption `email` to normalize to the
+        stored invitation `targetEmail`; mismatches return a client-safe
+        validation error before user/session creation or invite consumption.
+  - [ ] OIDC subject/audience binding when constrained. (OIDC login verifies
+        issuer, audience, nonce, and subject for already-bound identities;
+        invitation-specific subject/audience constraints remain deferred.)
   - [x] concurrent redemption (8 goroutines, SQLite + Postgres). ✅
 - [x] Invitation redemption rate-limit + bootstrap rate-limit tests. ✅
       Loopback-family bucket sharing, proxy-aware bucket separation, bootstrap

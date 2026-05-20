@@ -242,7 +242,10 @@ func (s *EnrichmentJobService) Start(ctx context.Context) error {
 	s.started = true
 	s.stopCh = make(chan struct{})
 	s.doneCh = make(chan struct{})
-	s.rootCtx, s.cancelCtx = context.WithCancel(context.Background())
+	// The worker root propagates any observability values carried on ctx
+	// (e.g. OTel baggage) but is cancelled only by Stop(): a detached copy of
+	// ctx stays immune to SIGTERM-driven cancellation of the lifecycle ctx.
+	s.rootCtx, s.cancelCtx = context.WithCancel(detachedWorkerContext(ctx))
 	s.mu.Unlock()
 
 	repaired, err := s.repo.RepairOrphans(ctx)

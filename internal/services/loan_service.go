@@ -33,13 +33,13 @@ func (s *LoanService) setBus(bus *eventbus.Bus) { s.bus = bus }
 // Create validates the loan and inserts it, returning the new ID.
 func (s *LoanService) Create(ctx context.Context, loan *models.Loan) (int64, error) {
 	if loan.BookInstanceID <= 0 {
-		return 0, &ValidationError{Field: "BookInstanceID", Message: "must be greater than zero"}
+		return 0, &ValidationError{Field: "bookInstanceId", Message: "must be greater than zero"}
 	}
 	if loan.ContactID <= 0 {
-		return 0, &ValidationError{Field: "ContactID", Message: "must be greater than zero"}
+		return 0, &ValidationError{Field: "contactId", Message: "must be greater than zero"}
 	}
 	if loan.Type != "lend" && loan.Type != "give" && loan.Type != "borrow" {
-		return 0, &ValidationError{Field: "Type", Message: "must be one of: lend, give, borrow"}
+		return 0, &ValidationError{Field: "type", Message: "must be one of: lend, give, borrow"}
 	}
 	id, err := s.repo.Create(ctx, loan)
 	if err != nil {

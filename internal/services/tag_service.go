@@ -38,7 +38,7 @@ func (s *TagService) setBus(bus *eventbus.Bus) { s.bus = bus }
 // Create validates the tag and inserts it, returning the new ID.
 func (s *TagService) Create(ctx context.Context, tag *models.Tag) (int64, error) {
 	if strings.TrimSpace(tag.Name) == "" {
-		return 0, &ValidationError{Field: "Name", Message: "must not be empty"}
+		return 0, &ValidationError{Field: "name", Message: "must not be empty"}
 	}
 	id, err := s.repo.Create(ctx, tag)
 	if err != nil {
@@ -61,7 +61,7 @@ func (s *TagService) List(ctx context.Context) ([]models.Tag, error) {
 // Update validates the tag and applies the changes.
 func (s *TagService) Update(ctx context.Context, tag *models.Tag) error {
 	if strings.TrimSpace(tag.Name) == "" {
-		return &ValidationError{Field: "Name", Message: "must not be empty"}
+		return &ValidationError{Field: "name", Message: "must not be empty"}
 	}
 	if err := s.repo.Update(ctx, tag); err != nil {
 		return err

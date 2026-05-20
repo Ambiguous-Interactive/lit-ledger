@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -72,14 +73,14 @@ const (
 func parseID(c echo.Context, param string) (int64, error) {
 	raw := c.Param(param)
 	if raw == "" {
-		return 0, &services.ValidationError{Field: param, Message: "is required"}
+		return 0, &services.ValidationError{Field: apiValidationField(param), Message: "is required"}
 	}
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		return 0, &services.ValidationError{Field: param, Message: "must be a valid integer"}
+		return 0, &services.ValidationError{Field: apiValidationField(param), Message: "must be a valid integer"}
 	}
 	if id <= 0 {
-		return 0, &services.ValidationError{Field: param, Message: "must be a positive integer"}
+		return 0, &services.ValidationError{Field: apiValidationField(param), Message: "must be a positive integer"}
 	}
 	return id, nil
 }
@@ -239,12 +240,55 @@ func rejectPaginationKey(c echo.Context, key string) error {
 		detail = "endpoint does not paginate — drop the offset param or use 0"
 	}
 	return &services.ValidationError{
-		Field: key,
+		Field: apiValidationField(key),
 		// `raw` is caller-supplied query input; echoing it names the
 		// rejected value for the client without leaking server internals.
 		Message: clientSafeMessage(fmt.Sprintf("not supported on this endpoint (got %q)", raw)),
 		Detail:  detail,
 	}
+}
+
+func apiValidationField(field string) string {
+	if !apiValidationFieldNameIsClientFacing(field) {
+		panic("invalid ValidationError.Field: " + field)
+	}
+	return field
+}
+
+func apiValidationFieldNameIsClientFacing(fieldName string) bool {
+	if fieldName == "" {
+		return false
+	}
+	if _, ok := apiValidationSnakeQueryFields[fieldName]; ok {
+		return true
+	}
+	if strings.Contains(fieldName, "_") {
+		return false
+	}
+	for _, segment := range strings.Split(fieldName, ".") {
+		if segment == "" {
+			return false
+		}
+		for i, r := range segment {
+			switch {
+			case i == 0 && r >= 'a' && r <= 'z':
+				continue
+			case i > 0 && r >= 'a' && r <= 'z':
+				continue
+			case i > 0 && r >= 'A' && r <= 'Z':
+				continue
+			case i > 0 && r >= '0' && r <= '9':
+				continue
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+var apiValidationSnakeQueryFields = map[string]struct{}{
+	"config_id": {},
 }
 
 // unpagedListMetadata is the canonical constructor for ListResponse

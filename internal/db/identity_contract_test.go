@@ -123,6 +123,7 @@ func cleanIdentityContractTables(t *testing.T, database *DB) {
 				WHERE user_id IN (SELECT id FROM users WHERE email LIKE ?)`,
 			args: []string{identityContractEmailPattern},
 		},
+		{query: "DELETE FROM oidc_auth_states WHERE user_agent LIKE ?", args: []string{identityContractEmailPattern}},
 		{query: "DELETE FROM external_identities WHERE subject LIKE ?", args: []string{identityContractEmailPattern}},
 		{query: "DELETE FROM users WHERE email LIKE ?", args: []string{identityContractEmailPattern}},
 	} {
@@ -147,6 +148,7 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 	adminRepo := NewInstanceAdminRepository(database)
 	identityRepo := NewExternalIdentityRepository(database)
 	sessionRepo := NewSessionRepository(database)
+	oidcStateRepo := NewOIDCAuthStateRepository(database)
 	trustedRedemptionNow := models.FromUnixMilli(1_700_000_600_001)
 	invitationRepo := NewInvitationRepositoryWithClock(database, func() models.UnixTime {
 		return trustedRedemptionNow
@@ -156,6 +158,7 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 	assertExternalIdentityNotFound(t, identityRepo, "oidc", "https://issuer.example.test", identityContractPrefix+"missing")
 	assertSessionNotFound(t, sessionRepo, mustIdentityContractSessionHash(t, "missing-session-token-hash"))
 	assertInvitationNotFound(t, invitationRepo, mustIdentityContractInvitationHash(t, "missing-invite-token-hash"))
+	assertOIDCStateNotFound(t, oidcStateRepo, mustIdentityContractOIDCStateHash(t, "missing-oidc-state"))
 
 	admin := &models.User{
 		DisplayName:    "Contract Identity Admin",
@@ -281,6 +284,41 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("GetByID(admin identity after login) returned error: %v", err)
 	}
 	assertExternalIdentityFields(t, gotAdminIdentity, adminIdentity)
+
+	oidcState := &models.OIDCAuthState{
+		StateHash:    mustIdentityContractOIDCStateHash(t, "oidc-state"),
+		NonceHash:    mustIdentityContractOIDCStateHash(t, "oidc-nonce"),
+		CodeVerifier: identityContractPrefix + "oidc-verifier",
+		RedirectURI:  "https://app.example.test/auth/callback",
+		ExpiresAt:    models.FromUnixMilli(4_102_444_800_000),
+		UserAgent:    identityContractPrefix + "oidc-user-agent",
+		IPAddress:    "203.0.113.20",
+	}
+	if _, err := oidcStateRepo.Create(ctx, oidcState); err != nil {
+		t.Fatalf("Create(oidc state) returned error: %v", err)
+	}
+	consumedState, err := oidcStateRepo.Consume(ctx, oidcState.StateHash)
+	if err != nil {
+		t.Fatalf("Consume(oidc state) returned error: %v", err)
+	}
+	// Consume deletes the row on consume, so it returns the verifier/nonce
+	// material without keeping any consumed marker or verifier-bearing row.
+	if consumedState.CodeVerifier != oidcState.CodeVerifier || consumedState.NonceHash != oidcState.NonceHash {
+		t.Fatalf("consumed OIDC state = %+v, want verifier/nonce round-trip", consumedState)
+	}
+	// The row must be gone after consume: a replay returns ErrNotFound and a
+	// direct count confirms zero rows for that state hash.
+	assertOIDCStateNotFound(t, oidcStateRepo, oidcState.StateHash)
+	var consumedRowCount int
+	//#nosec G701 -- constant SQL; state_hash is bound as a parameter
+	if err := database.Reader().QueryRowContext(ctx,
+		database.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM oidc_auth_states WHERE state_hash = ?"),
+		oidcState.StateHash).Scan(&consumedRowCount); err != nil {
+		t.Fatalf("counting oidc_auth_states after Consume returned error: %v", err)
+	}
+	if consumedRowCount != 0 {
+		t.Fatalf("oidc_auth_states rows for consumed state = %d, want 0 (deleted on consume)", consumedRowCount)
+	}
 
 	adminIdentities, err := identityRepo.ListByUserID(ctx, admin.ID)
 	if err != nil {
@@ -852,6 +890,16 @@ func mustIdentityContractInvitationHash(t *testing.T, label string) string {
 	return tokenHash
 }
 
+func mustIdentityContractOIDCStateHash(t *testing.T, label string) string {
+	t.Helper()
+
+	tokenHash, err := models.HashOIDCState(identityContractPrefix + label)
+	if err != nil {
+		t.Fatalf("HashOIDCState(%q) returned error: %v", label, err)
+	}
+	return tokenHash
+}
+
 func assertSessionTokenHashDBBoundary(t *testing.T, database *DB, sessionRepo *SessionRepository, userID int64) {
 	t.Helper()
 
@@ -1200,6 +1248,17 @@ func assertInvitationNotFound(t *testing.T, repo *InvitationRepository, tokenHas
 	}
 	if got != nil {
 		t.Fatalf("GetByTokenHash(%q) invitation = %+v, want nil", tokenHash, got)
+	}
+}
+
+func assertOIDCStateNotFound(t *testing.T, repo *OIDCAuthStateRepository, stateHash string) {
+	t.Helper()
+	got, err := repo.Consume(context.Background(), stateHash)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Consume(%q) error = %v, want ErrNotFound", stateHash, err)
+	}
+	if got != nil {
+		t.Fatalf("Consume(%q) state = %+v, want nil", stateHash, got)
 	}
 }
 

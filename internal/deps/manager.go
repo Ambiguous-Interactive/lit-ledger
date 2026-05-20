@@ -282,48 +282,61 @@ var dependencyIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 // failure is fatal or recoverable; tests use it directly to assert on
 // the message shape.
 func validateManagerInvariants(m Manager) error {
+	_, err := validateManagerInvariantsWithID(m)
+	return err
+}
+
+func validateManagerInvariantsWithID(m Manager) (id string, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			id = ""
+			err = fmt.Errorf("manager validation panicked: %v", rec)
+		}
+	}()
 	if m == nil {
-		return errors.New("manager must not be nil")
+		return "", errors.New("manager must not be nil")
 	}
-	id := m.DependencyID()
 	if id == "" {
-		return errors.New("dependency id must not be empty")
+		id = m.DependencyID()
+	}
+	if id == "" {
+		return "", errors.New("dependency id must not be empty")
 	}
 	if strings.ToLower(id) != id {
-		return fmt.Errorf("dependency id %q must be lowercase", id)
+		return "", fmt.Errorf("dependency id %q must be lowercase", id)
 	}
 	if !dependencyIDPattern.MatchString(id) {
-		return fmt.Errorf("dependency id %q must match %s (lowercase letter start, letters/digits/underscores only — no dots, dashes, or whitespace)", id, dependencyIDPattern.String())
+		return "", fmt.Errorf("dependency id %q must match %s (lowercase letter start, letters/digits/underscores only — no dots, dashes, or whitespace)", id, dependencyIDPattern.String())
 	}
 
 	supported := m.SupportedModes()
 	if len(supported) == 0 {
-		return fmt.Errorf("manager %q: supported modes must not be empty", id)
+		return "", fmt.Errorf("manager %q: supported modes must not be empty", id)
 	}
 	seen := make(map[Mode]struct{}, len(supported))
 	for _, mode := range supported {
 		if !mode.Valid() {
-			return fmt.Errorf("manager %q: supported modes contains invalid mode %q", id, mode)
+			return "", fmt.Errorf("manager %q: supported modes contains invalid mode %q", id, mode)
 		}
 		if _, dup := seen[mode]; dup {
-			return fmt.Errorf("manager %q: supported modes lists %q more than once", id, mode)
+			return "", fmt.Errorf("manager %q: supported modes lists %q more than once", id, mode)
 		}
 		seen[mode] = struct{}{}
 	}
 
 	defMode := m.DefaultMode()
 	if !defMode.Valid() {
-		return fmt.Errorf("manager %q: default mode %q is not a valid Mode", id, defMode)
+		return "", fmt.Errorf("manager %q: default mode %q is not a valid Mode", id, defMode)
 	}
 	if _, ok := seen[defMode]; !ok {
-		return fmt.Errorf("manager %q: default mode %q is not in supported modes %v", id, defMode, supported)
+		return "", fmt.Errorf("manager %q: default mode %q is not in supported modes %v", id, defMode, supported)
 	}
 
 	keys := m.SettingKeys()
 	if keys.EnabledKey == "" {
-		return fmt.Errorf("manager %q: enabled key must not be empty", id)
+		return "", fmt.Errorf("manager %q: enabled key must not be empty", id)
 	}
-	return nil
+	return id, nil
 }
 
 // supportedModesSorted returns SupportedModes in canonical order

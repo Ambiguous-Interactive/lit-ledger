@@ -3,6 +3,7 @@ package deps
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -53,6 +54,8 @@ type healthCache struct {
 	// The hook MUST NOT block; callers wire it to a non-blocking
 	// publisher.
 	onChange func(depID string, hadPrev bool, prev, next Health)
+	// onChangePanic is invoked after recovering a panic from onChange.
+	onChangePanic func(depID string, recovered any, stack []byte)
 }
 
 type healthEntry struct {
@@ -148,14 +151,36 @@ func (c *healthCache) getOrFetch(ctx context.Context, depID string, fetch func(c
 		prevEntry, hadPrev := c.entries[depID]
 		c.entries[depID] = healthEntry{value: got, at: stamp}
 		hook := c.onChange
+		panicHook := c.onChangePanic
 		c.mu.Unlock()
 
 		if hook != nil && healthChanged(hadPrev, prevEntry.value, got) {
-			hook(depID, hadPrev, prevEntry.value, got)
+			callHealthChangeHook(depID, hadPrev, prevEntry.value, got, hook, panicHook)
 		}
 		return got, nil
 	})
 	return v.(Health)
+}
+
+func callHealthChangeHook(
+	depID string,
+	hadPrev bool,
+	prev Health,
+	next Health,
+	hook func(depID string, hadPrev bool, prev, next Health),
+	onPanic func(depID string, recovered any, stack []byte),
+) {
+	defer func() {
+		if rec := recover(); rec != nil && onPanic != nil {
+			func() {
+				defer func() {
+					_ = recover()
+				}()
+				onPanic(depID, rec, debug.Stack())
+			}()
+		}
+	}()
+	hook(depID, hadPrev, prev, next)
 }
 
 // healthChanged reports whether a new Health snapshot differs in a way
@@ -209,14 +234,60 @@ func CheckedHealth(ctx context.Context, m Manager, cache *HealthCache) Health {
 		return Health{}
 	}
 	if cache == nil || cache.inner == nil {
-		now := time.Now()
-		got := recoveredFetch(ctx, m.HealthCheck, now)
-		if got.CheckedAt.IsZero() {
-			got.CheckedAt = now
-		}
-		return got
+		return checkedHealthForIDUncached(ctx, m)
 	}
-	return cache.inner.getOrFetch(ctx, m.DependencyID(), m.HealthCheck)
+	depID, err := dependencyIDForHealth(m)
+	if err != nil {
+		return unhealthyDependencyIDHealth(err)
+	}
+	return CheckedHealthForID(ctx, depID, m, cache)
+}
+
+// CheckedHealthForID is the registered-ID variant of [CheckedHealth]. Use it
+// when iterating managers returned from [Registry.AllEntries] or
+// [Registry.AllEnabledEntries] so callers do not re-enter Manager.DependencyID.
+func CheckedHealthForID(ctx context.Context, depID string, m Manager, cache *HealthCache) Health {
+	if m == nil {
+		return Health{}
+	}
+	if depID == "" {
+		return unhealthyDependencyIDHealth(fmt.Errorf("DependencyID returned empty id"))
+	}
+	if cache == nil || cache.inner == nil {
+		return checkedHealthForIDUncached(ctx, m)
+	}
+	return cache.inner.getOrFetch(ctx, depID, m.HealthCheck)
+}
+
+func checkedHealthForIDUncached(ctx context.Context, m Manager) Health {
+	now := time.Now()
+	got := recoveredFetch(ctx, m.HealthCheck, now)
+	if got.CheckedAt.IsZero() {
+		got.CheckedAt = now
+	}
+	return got
+}
+
+func unhealthyDependencyIDHealth(err error) Health {
+	return Health{
+		Healthy:   false,
+		Reason:    err.Error(),
+		CheckedAt: time.Now(),
+	}
+}
+
+func dependencyIDForHealth(m Manager) (id string, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			id = ""
+			err = fmt.Errorf("DependencyID panicked: %v", rec)
+		}
+	}()
+	id = m.DependencyID()
+	if id == "" {
+		return "", fmt.Errorf("DependencyID returned empty id")
+	}
+	return id, nil
 }
 
 // NewHealthCache is the exported constructor Phase 6 will use to wire
@@ -278,5 +349,17 @@ func (c *HealthCache) SetOnChange(hook func(depID string, hadPrev bool, prev, ne
 	}
 	c.inner.mu.Lock()
 	c.inner.onChange = hook
+	c.inner.mu.Unlock()
+}
+
+// SetOnChangePanicHandler installs a diagnostic hook invoked after recovering
+// an on-change callback panic. The cache still returns and stores the fetched
+// health snapshot; this hook is for operator diagnostics only.
+func (c *HealthCache) SetOnChangePanicHandler(hook func(depID string, recovered any, stack []byte)) {
+	if c == nil || c.inner == nil {
+		return
+	}
+	c.inner.mu.Lock()
+	c.inner.onChangePanic = hook
 	c.inner.mu.Unlock()
 }

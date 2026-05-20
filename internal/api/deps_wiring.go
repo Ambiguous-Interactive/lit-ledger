@@ -104,6 +104,7 @@ type devFallbackConfigReader struct {
 	inner    configReader
 	modeKeys map[string]struct{}
 	enabled  bool
+	logger   *slog.Logger
 }
 
 // newDevFallbackConfigReader wraps inner. The modeKeys slice is the set
@@ -116,15 +117,19 @@ type devFallbackConfigReader struct {
 // captured on the struct; subsequent env var mutations have no effect on
 // this wrapper's behavior. Callers who want a refreshed value must
 // construct a new wrapper.
-func newDevFallbackConfigReader(inner configReader, modeKeys []string) *devFallbackConfigReader {
+func newDevFallbackConfigReader(inner configReader, modeKeys []string, logger *slog.Logger) *devFallbackConfigReader {
 	keys := make(map[string]struct{}, len(modeKeys))
 	for _, k := range modeKeys {
 		keys[k] = struct{}{}
+	}
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 	return &devFallbackConfigReader{
 		inner:    inner,
 		modeKeys: keys,
 		enabled:  devFallbackEnabled(),
+		logger:   logger,
 	}
 }
 
@@ -160,7 +165,7 @@ func (r *devFallbackConfigReader) Get(ctx context.Context, key string) (string, 
 		// Log a warning so the offending value surfaces in operator logs;
 		// the manager's own error path tells them WHICH dep, this tells
 		// them WHAT the bad value was.
-		slog.Warn(
+		r.logger.Warn(
 			"deps: dev-fallback wrapper saw non-canonical stored mode value (passing through to manager)",
 			"key", key,
 			"value", value,
@@ -354,19 +359,22 @@ func ollamaBaseURLResolver(fallback string, readConfigValue func(key string) (st
 // The override is purely runtime — the underlying app_config table is
 // never mutated, so the operator's persisted configuration is preserved
 // across the dev session.
-func registerDependencyManagers(reg *deps.Registry, configRepo *db.ConfigRepository) []error {
+func registerDependencyManagers(reg *deps.Registry, configRepo *db.ConfigRepository, logger *slog.Logger) []error {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	baseReader := newDBConfigReader(configRepo)
 	cfgReader := newDevFallbackConfigReader(baseReader, []string{
 		depscalibre.ModeKey,
 		depsollama.ModeKey,
-	})
+	}, logger)
 	if cfgReader.enabled {
 		// Operator-visible breadcrumb: a structured log line at startup
 		// is the difference between a baffled "why is auto-mode broken"
 		// debug session and an obvious "oh, my dev script set the env
 		// var". slog ensures OTLP routing — fmt.Fprintf to stderr would
 		// bypass the structured pipeline and never reach trace context.
-		slog.Info(
+		logger.Info(
 			"deps: dev fallback active — forcing dep.<id>.mode=external for this process (no persistence)",
 			"env", depsDevFallbackEnv,
 		)

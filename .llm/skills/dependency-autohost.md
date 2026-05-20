@@ -67,12 +67,15 @@ silently fail:
      NEVER return a non-empty `url` with `ready=false`
      ([`manager.go:188-207`](../../internal/deps/manager.go#L188-L207)).
 
-7. **Panic recovery**. `HealthCheck` implementations MAY panic
-   (real-world `calibredb` and Ollama bugs do). The Manager wrapper
-   recovers via [`deps.CheckedHealth`](../../internal/deps/health.go#L164)
-   AND `recoveredFetch` inside the cache. Never bypass `CheckedHealth`
-   for an iteration that's user-visible — a bare `m.HealthCheck(ctx)`
-   call from a request goroutine puts the whole goroutine at risk.
+7. **Panic recovery + stable IDs**. `HealthCheck` implementations MAY
+   panic (real-world `calibredb` and Ollama bugs do). Use
+   [`deps.CheckedHealth`](../../internal/deps/health.go) for
+   user-visible health, and keep reconciler / registry loops keyed by
+   the ID captured at `Register` time. Do not call `DependencyID`,
+   `HealthCheck`, `EnsureRunning`, `Stop`, publisher hooks, or cache
+   change hooks before the local panic boundary is installed; one bad
+   Manager must never abort a reconcile pass, restart request, shutdown
+   fan-out, or request goroutine.
 
 8. **No raw HTTP/exec from outside Manager**. Code that needs to talk
    to Calibre or Ollama goes through the Manager's `Endpoint()` (for

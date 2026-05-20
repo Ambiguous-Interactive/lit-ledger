@@ -194,6 +194,10 @@ func routeAuthenticationIsPublic(method, routePath, requestPath string) bool {
 		return true
 	case method == http.MethodPost && routePath == "/api/auth/recovery-session":
 		return true
+	case method == http.MethodGet && routePath == "/api/auth/oidc/start":
+		return true
+	case method == http.MethodPost && routePath == "/api/auth/oidc/callback":
+		return true
 	case method == http.MethodPost && routePath == "/api/auth/invitations/redeem":
 		return true
 	case method == http.MethodPost && routePath == "/api/webhooks/ebook-ready":

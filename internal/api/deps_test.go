@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,34 @@ func (m *endpointPrimedManager) Endpoint() (string, bool, string) {
 }
 func (m *endpointPrimedManager) Stop(context.Context) error { return nil }
 func (m *endpointPrimedManager) String() string             { return "primed@auto" }
+
+type dependencyIDPanicsAfterRegisterManager struct {
+	id    string
+	calls atomic.Int32
+}
+
+func (m *dependencyIDPanicsAfterRegisterManager) DependencyID() string {
+	if m.calls.Add(1) > 1 {
+		panic("dependency id boom")
+	}
+	return m.id
+}
+func (m *dependencyIDPanicsAfterRegisterManager) DefaultMode() deps.Mode { return deps.ModeAuto }
+func (m *dependencyIDPanicsAfterRegisterManager) SupportedModes() []deps.Mode {
+	return []deps.Mode{deps.ModeAuto, deps.ModeExternal}
+}
+func (m *dependencyIDPanicsAfterRegisterManager) SettingKeys() deps.ManagedKeys {
+	return deps.ManagedKeys{EnabledKey: "dep." + m.id + ".enabled", ModeKey: "dep." + m.id + ".mode"}
+}
+func (m *dependencyIDPanicsAfterRegisterManager) EnsureRunning(context.Context) error { return nil }
+func (m *dependencyIDPanicsAfterRegisterManager) HealthCheck(context.Context) deps.Health {
+	return deps.Health{Reported: deps.ModeAuto, Effective: deps.ModeAuto, Healthy: true}
+}
+func (m *dependencyIDPanicsAfterRegisterManager) Endpoint() (string, bool, string) {
+	return "http://" + m.id + ".invalid", true, ""
+}
+func (m *dependencyIDPanicsAfterRegisterManager) Stop(context.Context) error { return nil }
+func (m *dependencyIDPanicsAfterRegisterManager) String() string             { return m.id + "@auto" }
 
 // newDepsTestEcho constructs an Echo instance with the deps endpoints
 // wired against the given Registry. The HealthCache is fresh per
@@ -149,6 +178,46 @@ func TestDepsHandler_ListWithHealthyManager(t *testing.T) {
 	}
 	if got.Mode != string(deps.ModeExternal) {
 		t.Errorf("mode = %q, want %q", got.Mode, deps.ModeExternal)
+	}
+}
+
+func TestDepsHandler_ListUsesRegisteredIDAfterRegistration(t *testing.T) {
+	t.Parallel()
+
+	reg := deps.NewRegistry()
+	mgr := &dependencyIDPanicsAfterRegisterManager{id: "stable"}
+	if err := reg.Register(mgr); err != nil {
+		t.Fatalf("Register stable: %v", err)
+	}
+	if err := reg.Register(deps.NewNoopManager(deps.NoopManagerOptions{ID: "zzz", Healthy: true})); err != nil {
+		t.Fatalf("Register zzz: %v", err)
+	}
+	e := newDepsTestEcho(t, reg)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/deps", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data []api.DepStatus `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Data) != 2 {
+		t.Fatalf("deps length = %d, want 2", len(resp.Data))
+	}
+	if resp.Data[0].ID != "stable" {
+		t.Fatalf("first dep ID = %q, want stable", resp.Data[0].ID)
+	}
+	if !resp.Data[0].Health.Healthy {
+		t.Fatalf("stable health = %+v, want healthy", resp.Data[0].Health)
+	}
+	if calls := mgr.calls.Load(); calls != 1 {
+		t.Fatalf("DependencyID calls after registration = %d, want 1", calls)
 	}
 }
 
@@ -865,5 +934,50 @@ func TestSystemStatusHandler_WithDeps(t *testing.T) {
 	}
 	if !foundFailReason {
 		t.Errorf("reasons = %v, want to contain %q", resp.Data.Reasons, "fail: container down")
+	}
+}
+
+func TestSystemStatusHandler_UsesRegisteredIDAfterRegistration(t *testing.T) {
+	t.Parallel()
+
+	reg := deps.NewRegistry()
+	mgr := &dependencyIDPanicsAfterRegisterManager{id: "stable"}
+	if err := reg.Register(mgr); err != nil {
+		t.Fatalf("Register stable: %v", err)
+	}
+	if err := reg.Register(deps.NewNoopManager(deps.NoopManagerOptions{ID: "zzz", Healthy: true})); err != nil {
+		t.Fatalf("Register zzz: %v", err)
+	}
+	handler := api.NewSystemStatusHandler(stubCalibreLister{}, stubEbookSyncLister{}).
+		WithDeps(reg, deps.NewHealthCache(time.Hour))
+
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	e.GET("/api/system/status", handler.GetStatus)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/system/status", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data api.SystemStatusPayload `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Data.Deps) != 2 {
+		t.Fatalf("deps = %d entries, want 2", len(resp.Data.Deps))
+	}
+	if resp.Data.Deps[0].ID != "stable" {
+		t.Fatalf("first dep ID = %q, want stable", resp.Data.Deps[0].ID)
+	}
+	if !resp.Data.Deps[0].Healthy {
+		t.Fatalf("stable summary = %+v, want healthy", resp.Data.Deps[0])
+	}
+	if calls := mgr.calls.Load(); calls != 1 {
+		t.Fatalf("DependencyID calls after registration = %d, want 1", calls)
 	}
 }

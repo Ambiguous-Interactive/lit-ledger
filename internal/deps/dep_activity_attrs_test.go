@@ -92,7 +92,7 @@ func TestReconciler_PerDepCtxCarriesActivityRef(t *testing.T) {
 
 	// One reconcile pass: HealthCheck runs (unhealthy ⇒ EnsureRunning
 	// fires).
-	rec.reconcile(context.Background(), mgr)
+	rec.reconcile(context.Background(), mgr.DependencyID(), mgr)
 
 	healthCtxs := mgr.healthSnapshots()
 	if len(healthCtxs) == 0 {

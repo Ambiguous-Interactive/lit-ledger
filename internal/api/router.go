@@ -67,6 +67,10 @@ type RouterServices struct {
 	// repair sweep — Stop at shutdown so any in-flight book finishes
 	// without abandoning per-book audit rows).
 	EnrichmentJobs *services.EnrichmentJobService
+	// IdentityCleanup periodically purges ephemeral identity rows (expired
+	// OIDC auth states, terminal sessions/invitations past their retention
+	// window). Always non-nil; main.go owns its Start/Stop lifecycle.
+	IdentityCleanup *services.IdentityCleanupService
 	// Bus is the in-process pub/sub spine wired into every realtime
 	// service. May be nil for legacy callers that constructed the router
 	// without observability; new code paths SHOULD always pass a non-nil
@@ -114,14 +118,18 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	sessionRepo := db.NewSessionRepository(database)
 	instanceAdminRepo := db.NewInstanceAdminRepository(database)
 	invitationRepo := db.NewInvitationRepository(database)
+	externalIdentityRepo := db.NewExternalIdentityRepository(database)
+	oidcStateRepo := db.NewOIDCAuthStateRepository(database)
 
-	// Services. The shared `services.WithBus(bus)` option wires every
-	// entity-CRUD service into the in-process event bus so create/update/
-	// delete emit realtime events. The option is a no-op when bus is nil
-	// (legacy test routers) and is silently skipped by services that have
-	// no bus hook, so the same slice is safe to thread through every
-	// constructor below.
-	commonOpts := []services.Option{}
+	// Services. Shared options wire every option-aware service into the
+	// configured logger and, when present, the in-process event bus. Both
+	// options are no-ops for services that do not implement the matching hook,
+	// so the same slice is safe to thread through heterogeneous constructors.
+	routerLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if providers != nil && providers.Slog != nil {
+		routerLogger = providers.Slog
+	}
+	commonOpts := []services.Option{services.WithLogger(routerLogger)}
 	if bus != nil {
 		commonOpts = append(commonOpts, services.WithBus(bus))
 	}
@@ -133,6 +141,32 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	tagSvc := services.NewTagService(tagRepo, commonOpts...)
 	configSvc := services.NewConfigService(configRepo, commonOpts...)
 	identitySvc := services.NewIdentityService(identityBootstrapRepo, userRepo, sessionRepo, instanceAdminRepo, invitationRepo)
+	if strings.TrimSpace(cfg.OIDCIssuerURL) != "" {
+		oidcProvider, err := services.NewHTTPClientOIDCProvider(services.HTTPClientOIDCProviderConfig{
+			IssuerURL:    cfg.OIDCIssuerURL,
+			ClientID:     cfg.OIDCClientID,
+			ClientSecret: cfg.OIDCClientSecret,
+			Scopes:       cfg.OIDCScopes,
+			Logger:       routerLogger,
+		})
+		if err != nil {
+			routerLogger.Error("failed to configure oidc provider", slog.Any("error", err))
+		} else {
+			identitySvc.WithOIDC(externalIdentityRepo, oidcStateRepo, oidcProvider)
+		}
+	}
+
+	// Identity cleanup sweeper: bounds the growth of the ephemeral identity
+	// tables (expired OIDC auth states, terminal sessions/invitations past
+	// their retention window). Always constructed so the sweeper runs
+	// regardless of whether OIDC is configured; main.go owns Start/Stop.
+	identityCleanupSvc := services.NewIdentityCleanupService(
+		oidcStateRepo,
+		sessionRepo,
+		invitationRepo,
+		services.IdentityCleanupConfig{},
+		services.WithLogger(routerLogger),
+	)
 
 	const configReadTimeout = 2 * time.Second
 	readConfigValue := func(key string) (string, bool) {
@@ -170,6 +204,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.POST("/api/auth/recovery-session", auth.CreateRecoverySession)
 	e.GET("/api/auth/me", auth.Me)
 	e.POST("/api/auth/logout", auth.Logout)
+	e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+	e.POST("/api/auth/oidc/callback", auth.CompleteOIDCCallback)
 	e.POST("/api/auth/invitations", auth.CreateInvitation)
 	e.GET("/api/auth/invitations", auth.ListInvitations)
 	e.POST("/api/auth/invitations/revoke", auth.RevokeInvitation)
@@ -285,17 +321,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// worker goroutine and the orphan-repair sweep run inside the
 	// process's request boundary.
 	enrichmentJobsRepo := db.NewEnrichmentJobsRepository(database)
-	// providers may be nil for legacy/test routers that boot without an
-	// observability stack; fall back to a no-op slog.Logger so the bulk
-	// worker always has a non-nil logger receiver without leaking output.
-	enrichmentJobsLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if providers != nil && providers.Slog != nil {
-		enrichmentJobsLogger = providers.Slog
-	}
-	enrichmentJobsOpts := []services.Option{}
-	if bus != nil {
-		enrichmentJobsOpts = append(enrichmentJobsOpts, services.WithBus(bus))
-	}
+	enrichmentJobsLogger := routerLogger
+	enrichmentJobsOpts := commonOpts
 	enrichmentJobsSvc := services.NewEnrichmentJobService(enrichmentJobsRepo, enrichmentSvc, bookRepo, enrichmentJobsLogger, enrichmentJobsOpts...)
 	enrichmentJobsHandler := NewEnrichmentJobsHandler(enrichmentJobsSvc, cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
 
@@ -309,7 +336,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// Backup routes
 	backupRepo := db.NewBackupRepository(database)
 	backupEngine := backup.NewEngine(cfg.DBPath, filepath.Join(cfg.DataDir, "backups"))
-	backupSvc := services.NewBackupService(backupRepo, backupEngine, database)
+	backupSvc := services.NewBackupService(backupRepo, backupEngine, database, commonOpts...)
 	backupHandler := NewBackupHandler(backupSvc)
 
 	e.POST("/api/backups", backupHandler.Create)
@@ -492,7 +519,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	tasteDiveClient := recommendations.NewTasteDiveClient(tasteDiveAPIKey)
 	recEngine := recommendations.NewEngine(tasteDiveClient, recCacheRepo, bookRepo, authorRepo)
 
-	recSvc := services.NewRecommendationService(recEngine, recRepo, embRepo, bookRepo, authorRepo, tagRepo, llmClient)
+	recSvc := services.NewRecommendationService(recEngine, recRepo, embRepo, bookRepo, authorRepo, tagRepo, llmClient, commonOpts...)
 	recHandler := NewRecommendationHandler(recSvc)
 	engineHandler := NewRecommendationEngineHandler(recEngine)
 
@@ -597,6 +624,13 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		deps.WithStopBudget(30*time.Second),
 	)
 	healthCache := deps.NewHealthCache(0)
+	healthCache.SetOnChangePanicHandler(func(depID string, recovered any, stack []byte) {
+		routerLogger.Error("dep health change hook panicked",
+			slog.String("dep", depID),
+			slog.Any("recovered", recovered),
+			slog.String("stack", string(stack)),
+		)
+	})
 	// Wire the dep-health change hook into the bus so a flip in any
 	// Manager.HealthCheck snapshot publishes a TopicDeps frame. The hook
 	// is a no-op when bus is nil (test routers without observability).
@@ -635,10 +669,6 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// /api/deps and /api/system/status surface the empty registry as
 	// "no deps managed" until the operator fixes whatever produced the
 	// registration error.
-	for _, depErr := range registerDependencyManagers(depsRegistry, configRepo) {
-		slog.Error("failed to register dep manager", "error", depErr)
-	}
-
 	// Lifecycle reconciler. The reconciler is the SOLE production caller
 	// of Manager.EnsureRunning (the boot-time goroutine fan-out in
 	// cmd/server/main.go was deleted in favor of this path). Start /
@@ -649,6 +679,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	reconcilerLogger := slog.New(slog.DiscardHandler)
 	if providers != nil && providers.Slog != nil {
 		reconcilerLogger = providers.Slog
+	}
+	for _, depErr := range registerDependencyManagers(depsRegistry, configRepo, reconcilerLogger) {
+		reconcilerLogger.Error("failed to register dep manager", "error", depErr)
 	}
 	var reconcilerBus deps.ReconcilerPublisher
 	if bus != nil {
@@ -668,7 +701,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// endpoint) for the Settings UI and operator dashboards. Health is
 	// computed via the shared HealthCache so concurrent requests are
 	// coalesced.
-	depsHandler := NewDepsHandler(depsRegistry, healthCache).WithReconciler(depsReconciler)
+	depsHandler := NewDepsHandler(depsRegistry, healthCache).
+		WithLogger(routerLogger).
+		WithReconciler(depsReconciler)
 	e.GET("/api/deps", depsHandler.List)
 	e.GET("/api/deps/:id", depsHandler.Get)
 	e.POST("/api/deps/:id/ensure", depsHandler.Ensure)
@@ -864,10 +899,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// providers may be nil for legacy/test routers; fall back to a
 	// no-op slog.Logger to keep the scheduler logger non-nil without
 	// leaking output.
-	sourceSchedLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if providers != nil && providers.Slog != nil {
-		sourceSchedLogger = providers.Slog
-	}
+	sourceSchedLogger := routerLogger
 	sourceSched, err := services.NewSourceSchedulerService(sourceConfigRepo, connectorRegistry, sourceSchedLogger)
 	if err != nil {
 		e.Logger.Errorf("constructing source scheduler: %v", err)
@@ -881,6 +913,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 			HealthCache:     healthCache,
 			Reconciler:      depsReconciler,
 			EnrichmentJobs:  enrichmentJobsSvc,
+			IdentityCleanup: identityCleanupSvc,
 			Bus:             bus,
 			Providers:       providers,
 		}
@@ -892,6 +925,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		HealthCache:     healthCache,
 		Reconciler:      depsReconciler,
 		EnrichmentJobs:  enrichmentJobsSvc,
+		IdentityCleanup: identityCleanupSvc,
 		Bus:             bus,
 		Providers:       providers,
 	}

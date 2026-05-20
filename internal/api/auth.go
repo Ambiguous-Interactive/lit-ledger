@@ -34,6 +34,9 @@ const redeemInvitationCooldown = 5 * time.Second
 // path before the singleton guard fires.
 const bootstrapCooldown = 2 * time.Second
 
+const oidcLoginCooldown = 2 * time.Second
+const oidcCallbackCooldown = 2 * time.Second
+
 type bootstrapAdminRequest struct {
 	DisplayName string `json:"displayName"`
 	Email       string `json:"email,omitempty"`
@@ -43,6 +46,11 @@ type redeemInvitationRequest struct {
 	InvitationToken string `json:"invitationToken"`
 	DisplayName     string `json:"displayName,omitempty"`
 	Email           string `json:"email,omitempty"`
+}
+
+type oidcCallbackRequest struct {
+	Code  string `json:"code"`
+	State string `json:"state"`
 }
 
 type createInvitationRequest struct {
@@ -95,6 +103,15 @@ type redeemInvitationPayload struct {
 	SessionToken string `json:"sessionToken"`
 }
 
+type oidcStartPayload struct {
+	AuthorizationURL string `json:"authorizationUrl"`
+}
+
+type oidcCallbackPayload struct {
+	authPrincipalPayload
+	SessionToken string `json:"sessionToken"`
+}
+
 type invitationPayload struct {
 	ID               int64            `json:"id"`
 	TargetEmail      string           `json:"targetEmail,omitempty"`
@@ -125,8 +142,13 @@ type AuthHandler struct {
 	recoveryRateLimiter  *resetRateLimiter
 	redeemLimiterOnce    sync.Once
 	redeemRateLimiter    *resetRateLimiter
+	oidcLimiterOnce      sync.Once
+	oidcRateLimiter      *resetRateLimiter
+	oidcCallbackOnce     sync.Once
+	oidcCallbackLimiter  *resetRateLimiter
 	bootstrapLimiterOnce sync.Once
 	bootstrapRateLimiter *resetRateLimiter
+	oidcRedirectURL      string
 }
 
 // NewAuthHandler returns an AuthHandler backed by the given identity service.
@@ -138,6 +160,7 @@ func NewAuthHandler(svc *services.IdentityService, cfg *config.Config) *AuthHand
 		recoveryToken:     strings.TrimSpace(cfg.RecoveryToken),
 		trustProxyHeaders: cfg.TrustProxyHeaders,
 		trustedProxyCIDRs: cfg.TrustedProxyCIDRs,
+		oidcRedirectURL:   strings.TrimSpace(cfg.OIDCRedirectURL),
 	}
 }
 
@@ -224,6 +247,54 @@ func (h *AuthHandler) RedeemInvitation(c echo.Context) error {
 	}
 	return c.JSON(http.StatusCreated, ItemResponse[redeemInvitationPayload]{
 		Data: redeemInvitationPayload{
+			authPrincipalPayload: principalPayload(result.Principal),
+			SessionToken:         result.SessionToken,
+		},
+	})
+}
+
+// StartOIDCLogin creates a one-use OIDC authorization-code flow.
+func (h *AuthHandler) StartOIDCLogin(c echo.Context) error {
+	if h.rejectOIDCRateLimited(c) {
+		return nil
+	}
+	result, err := h.svc.StartOIDCLogin(c.Request().Context(), services.OIDCStartInput{
+		RedirectURI: h.oidcRedirectURL,
+		UserAgent:   c.Request().UserAgent(),
+		IPAddress:   requestRemoteIdentifier(c.Request()),
+	})
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusOK, ItemResponse[oidcStartPayload]{
+		Data: oidcStartPayload{AuthorizationURL: result.AuthorizationURL},
+	})
+}
+
+// CompleteOIDCCallback exchanges an OIDC authorization code and returns a
+// one-time bearer session token.
+func (h *AuthHandler) CompleteOIDCCallback(c echo.Context) error {
+	if h.rejectOIDCCallbackRateLimited(c) {
+		return nil
+	}
+	var req oidcCallbackRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{
+			Field:   "body",
+			Message: "invalid request body",
+		})
+	}
+	result, err := h.svc.CompleteOIDCCallback(c.Request().Context(), services.OIDCCallbackInput{
+		Code:      req.Code,
+		State:     req.State,
+		UserAgent: c.Request().UserAgent(),
+		IPAddress: requestRemoteIdentifier(c.Request()),
+	})
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusCreated, ItemResponse[oidcCallbackPayload]{
+		Data: oidcCallbackPayload{
 			authPrincipalPayload: principalPayload(result.Principal),
 			SessionToken:         result.SessionToken,
 		},
@@ -426,6 +497,54 @@ func (h *AuthHandler) redeemLimiter() *resetRateLimiter {
 		h.redeemRateLimiter = newResetRateLimiter(redeemInvitationCooldown)
 	})
 	return h.redeemRateLimiter
+}
+
+func (h *AuthHandler) oidcLimiter() *resetRateLimiter {
+	h.oidcLimiterOnce.Do(func() {
+		h.oidcRateLimiter = newResetRateLimiter(oidcLoginCooldown)
+	})
+	return h.oidcRateLimiter
+}
+
+func (h *AuthHandler) rejectOIDCRateLimited(c echo.Context) bool {
+	identifier := requestRateLimitIdentifier(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs)
+	if h.oidcLimiter().allow(identifier) {
+		return false
+	}
+	c.Logger().Warnf("rate limited oidc auth request: identifier=%q", identifier)
+	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
+		Error: ErrorDetail{
+			Code:    http.StatusTooManyRequests,
+			Message: "too many requests",
+		},
+	}); err != nil {
+		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+	}
+	return true
+}
+
+func (h *AuthHandler) oidcCallbackRateLimit() *resetRateLimiter {
+	h.oidcCallbackOnce.Do(func() {
+		h.oidcCallbackLimiter = newResetRateLimiter(oidcCallbackCooldown)
+	})
+	return h.oidcCallbackLimiter
+}
+
+func (h *AuthHandler) rejectOIDCCallbackRateLimited(c echo.Context) bool {
+	identifier := requestRateLimitIdentifier(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs)
+	if h.oidcCallbackRateLimit().allow(identifier) {
+		return false
+	}
+	c.Logger().Warnf("rate limited oidc callback request: identifier=%q", identifier)
+	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
+		Error: ErrorDetail{
+			Code:    http.StatusTooManyRequests,
+			Message: "too many requests",
+		},
+	}); err != nil {
+		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+	}
+	return true
 }
 
 func (h *AuthHandler) rejectRedeemRateLimited(c echo.Context) bool {

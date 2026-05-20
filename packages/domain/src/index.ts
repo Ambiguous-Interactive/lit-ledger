@@ -237,6 +237,23 @@ export type RecoverySessionResponse = ItemResponse<RecoverySessionPayload>;
 
 export type LogoutResponse = ItemResponse<StatusPayload>;
 
+export interface OidcStartPayload {
+  authorizationUrl: string;
+}
+
+export type OidcStartResponse = ItemResponse<OidcStartPayload>;
+
+export interface OidcCallbackRequest {
+  code: string;
+  state: string;
+}
+
+export interface OidcCallbackPayload extends AuthPrincipalPayload {
+  sessionToken: string;
+}
+
+export type OidcCallbackResponse = ItemResponse<OidcCallbackPayload>;
+
 export type InvitationRole = Exclude<LibraryRole, "revoked">;
 
 export interface InvitationPayload {

@@ -8,8 +8,67 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Changed
+
+- OIDC auth states are now deleted the instant they are consumed, and the
+  `oidc_auth_states` schema no longer carries an unused consumed marker or
+  index. The callback path uses `DELETE ... RETURNING`, so a single-use PKCE
+  code verifier no longer lingers in the database after login. One-use replay
+  semantics are unchanged: a replayed callback finds no row and fails
+  unauthorized.
+
+- Consolidated OIDC URL validation into `internal/oidcurl`; deduplicated
+  the loopback-host helper across `internal/config` and
+  `internal/services`; symmetric trailing-slash normalization in the
+  discovery-document issuer check; literal
+  `services.ValidationError.Message` values for OIDC issuer validation
+  paths (operator diagnostics moved to `Detail`);
+  `validateOIDCProviderIdentity` now returns the normalized identity so
+  the caller no longer double-normalizes the email.
+
+- Background services (identity cleanup sweeper, enrichment job worker,
+  Calibre + source schedulers) now thread the lifecycle context through
+  their worker/tick roots via `context.WithoutCancel` instead of dropping
+  it with a bare `context.Background()`: any observability values carried
+  on that context propagate into the work, and the workers stay immune to
+  its cancellation so `Stop()` / scheduler `Shutdown()` remains the sole
+  terminator.
+
 ### Fixed
 
+- OIDC provider identity failures no longer surface provider claims as
+  client request-field validation errors: malformed provider `email` claims
+  now fail the callback as unauthorized, and missing server-side redirect
+  configuration reports OIDC as unavailable instead of blaming `redirectUri`.
+  Legacy validation fields from core CRUD services were also aligned to
+  lower-camel request names.
+- OIDC discovery-document endpoint URLs that carry surrounding whitespace
+  are now normalized to the validated form before use, so a provider whose
+  `authorization_endpoint` / `token_endpoint` / `jwks_uri` is space-padded
+  no longer makes login fail at request-construction time.
+- OIDC login is now resilient to a single malformed key in a provider's
+  JWKS document: a key with an undecodable modulus/exponent is logged and
+  skipped instead of aborting every login. Login still fails closed when no
+  usable RSA key remains.
+- Hardened RSA public-exponent parsing for OIDC JWKS keys: the exponent is
+  now validated as an odd integer in the range [3, MaxInt32] and rejected
+  if it is too large to represent, so a key with an out-of-range or
+  even-byte-encoded exponent can no longer yield a wrong-but-positive value
+  via silent truncation.
+- OIDC id_token signing keys whose RSA modulus is zero/empty or below 2048
+  bits are now rejected as cryptographically weak (the modulus is validated
+  symmetrically with the exponent). A weak key is logged and skipped; login
+  still fails closed only when no usable RSA key remains.
+- `GET /api/auth/oidc/start` no longer persists an orphaned auth-state row
+  (holding an unusable PKCE verifier) when building the provider
+  authorization URL fails; the row is created only after the URL succeeds.
+- OIDC callback and recovery-session auth failures now return unauthorized
+  instead of leaking missing/deleted user rows as not-found responses; shared
+  auth user lookup logic keeps bearer, OIDC, and recovery flows aligned.
+- Targeted invitation redemption now rejects a caller-supplied `email` that
+  does not normalize to the invitation's stored `targetEmail`, returning a
+  client-safe validation error before creating the user or consuming the invite.
+  Open/label-only invitations can still supply an email during redemption.
 - Bootstrap and invitation-redemption rate limiters now route their bucket
   key through the handler's reverse-proxy configuration
   (`TrustProxyHeaders` + `TrustedProxyCIDRs`) instead of hardcoding
@@ -73,6 +132,26 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Bounded retention for the ephemeral identity tables. A background sweeper
+  runs at process startup (and hourly thereafter) to auto-purge expired or
+  abandoned OIDC auth states immediately, and terminal (revoked/expired)
+  sessions plus terminal (redeemed/revoked/expired) invitations once they
+  pass a 30-day audit-retention window. Active sessions and pending/active
+  invitations are never touched. No new configuration or migration is
+  required.
+
+- Phase 4 OIDC backend login: deployments can configure an issuer, client ID,
+  client secret, redirect URL, and scopes, then expose
+  `GET /api/auth/oidc/start` and `POST /api/auth/oidc/callback`. Start creates
+  one-use state, nonce, and PKCE verifier records; callback consumes state
+  once, exchanges the authorization code with PKCE, verifies the provider ID
+  token against discovery/JWKS metadata, and mints a bearer session only for an
+  existing bound issuer+subject identity. Unknown OIDC subjects fail closed
+  instead of auto-provisioning users, email remains mutable profile/contact
+  metadata, OIDC endpoints must be HTTPS except loopback development URLs, and
+  start/callback are independently rate-limited through the proxy-aware
+  canonical client bucket helper. OpenAPI and the generated TypeScript client
+  now include the OIDC start/callback DTOs.
 - Phase 4 invitation redemption: new public endpoint
   `POST /api/auth/invitations/redeem` consumes a one-time invitation token
   and materializes the invited account inside a single repository transaction.
@@ -121,8 +200,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   `instance_admin`, returns a one-time raw bearer session token, rejects
   later bootstrap attempts with conflict before body parsing, and never
   serializes token hashes. Bearer-session `me` and logout flows reject
-  missing, expired, revoked, and disabled-user sessions. OIDC, invite
-  membership redemption, and global auth middleware remain deferred.
+  missing, expired, revoked, and disabled-user sessions. OIDC invite binding,
+  library-scope invite membership binding, and frontend session flows remain
+  deferred.
 - Editions repository persistence now participates in the Phase 3 dual-DB
   portability contract: `EditionsRepository` routes every CRUD SQL template
   through the selected dialect's placeholder rewriter, swaps `Create` from

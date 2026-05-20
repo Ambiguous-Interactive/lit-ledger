@@ -278,12 +278,12 @@ const depActivitySubResource = "dep"
 // before the dep actually flips to PhaseRunning (which removes the
 // row entirely on the next snapshot).
 func (s *ActivityService) fetchDepEntries(ctx context.Context) []ActivityEntry {
-	managers := s.depsReg.AllEnabled()
-	out := make([]ActivityEntry, 0, len(managers))
+	entries := s.depsReg.AllEnabledEntries()
+	out := make([]ActivityEntry, 0, len(entries))
 	now := time.Now()
-	for _, m := range managers {
-		depID := m.DependencyID()
-		health := deps.CheckedHealth(ctx, m, s.depsCache)
+	for _, entry := range entries {
+		depID := entry.ID
+		health := deps.CheckedHealthForID(ctx, depID, entry.Manager, s.depsCache)
 		var snapshot deps.PhaseSnapshot
 		// Overlay reconciler-driven Phase / AttemptStartedAt onto the
 		// snapshot. Production Manager.HealthCheck implementations do

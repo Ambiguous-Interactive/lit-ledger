@@ -42,13 +42,15 @@ const limiterMethodName = "allow"
 // go/types is infeasible across the whole repo, so the heuristic accepts
 // a few unrelated false positives in exchange for repo-wide coverage.
 var knownLimiterAccessorNames = map[string]struct{}{
-	"bootstrapLimiter":    {},
-	"rateLimit":           {},
-	"rateLimiter":         {},
-	"recoveryLimiter":     {},
-	"recoveryRateLimiter": {},
-	"redeemLimiter":       {},
-	"resetRateLimiter":    {},
+	"bootstrapLimiter":      {},
+	"oidcCallbackRateLimit": {},
+	"oidcLimiter":           {},
+	"rateLimit":             {},
+	"rateLimiter":           {},
+	"recoveryLimiter":       {},
+	"recoveryRateLimiter":   {},
+	"redeemLimiter":         {},
+	"resetRateLimiter":      {},
 }
 
 // TestRateLimitIdentifierContract is a source-level contract that

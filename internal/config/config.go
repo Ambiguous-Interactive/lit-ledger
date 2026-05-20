@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wallstop/lit-ledger/internal/oidcurl"
 	"github.com/wallstop/lit-ledger/internal/pathutil"
 )
 
@@ -46,6 +47,11 @@ type Config struct {
 	UnsafeAdminEndpoints bool
 	AdminToken           string
 	RecoveryToken        string
+	OIDCIssuerURL        string
+	OIDCClientID         string
+	OIDCClientSecret     string
+	OIDCRedirectURL      string
+	OIDCScopes           []string
 	OllamaURL            string
 	OllamaModel          string
 	OllamaEmbedModel     string
@@ -94,6 +100,7 @@ func Load() (*Config, error) {
 		UnsafeAdminEndpoints: false,
 		AdminToken:           "",
 		RecoveryToken:        "",
+		OIDCScopes:           []string{"openid", "profile", "email"},
 		OllamaURL:            "http://localhost:11434",
 		OllamaModel:          "llama3.2",
 		OllamaEmbedModel:     "nomic-embed-text",
@@ -158,6 +165,24 @@ func Load() (*Config, error) {
 	}
 	if v := os.Getenv("RECOVERY_TOKEN"); v != "" {
 		cfg.RecoveryToken = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("OIDC_ISSUER_URL"); v != "" {
+		cfg.OIDCIssuerURL = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("OIDC_CLIENT_ID"); v != "" {
+		cfg.OIDCClientID = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("OIDC_CLIENT_SECRET"); v != "" {
+		cfg.OIDCClientSecret = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("OIDC_REDIRECT_URL"); v != "" {
+		cfg.OIDCRedirectURL = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("OIDC_SCOPES"); v != "" {
+		cfg.OIDCScopes = splitOIDCScopes(v)
+	}
+	if err := validateOIDCConfig(cfg); err != nil {
+		return nil, err
 	}
 
 	if v := os.Getenv("OLLAMA_URL"); v != "" {
@@ -278,6 +303,76 @@ func ensureWritableDir(dir, settingName, settingValue string) error {
 	}
 
 	return nil
+}
+
+func validateOIDCConfig(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	enabled := cfg.OIDCIssuerURL != "" || cfg.OIDCClientID != "" || cfg.OIDCClientSecret != "" || cfg.OIDCRedirectURL != ""
+	if !enabled {
+		return nil
+	}
+	if cfg.OIDCIssuerURL == "" {
+		return fmt.Errorf("OIDC_ISSUER_URL is required when OIDC is configured")
+	}
+	if cfg.OIDCClientID == "" {
+		return fmt.Errorf("OIDC_CLIENT_ID is required when OIDC is configured")
+	}
+	if cfg.OIDCRedirectURL == "" {
+		return fmt.Errorf("OIDC_REDIRECT_URL is required when OIDC is configured")
+	}
+	if err := validateOIDCSettingURL(cfg.OIDCIssuerURL, "OIDC_ISSUER_URL", false); err != nil {
+		return err
+	}
+	if err := validateOIDCSettingURL(cfg.OIDCRedirectURL, "OIDC_REDIRECT_URL", true); err != nil {
+		return err
+	}
+	if len(cfg.OIDCScopes) == 0 {
+		cfg.OIDCScopes = []string{"openid", "profile", "email"}
+	}
+	hasOpenID := false
+	for _, scope := range cfg.OIDCScopes {
+		if scope == "openid" {
+			hasOpenID = true
+			break
+		}
+	}
+	if !hasOpenID {
+		return fmt.Errorf("OIDC_SCOPES must include openid")
+	}
+	return nil
+}
+
+// validateOIDCSettingURL delegates parsing and rule enforcement to the
+// shared oidcurl package and wraps the typed Error with the operator-facing
+// setting name so existing diagnostic substring assertions
+// ("<SETTING> must ..." / "<SETTING> must not ...") continue to hold.
+func validateOIDCSettingURL(value, settingName string, allowQuery bool) error {
+	if _, err := oidcurl.Setting(value, allowQuery); err != nil {
+		return fmt.Errorf("%s %s", settingName, err.Error())
+	}
+	return nil
+}
+
+func splitOIDCScopes(value string) []string {
+	fields := strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	scopes := make([]string, 0, len(fields))
+	seen := map[string]struct{}{}
+	for _, field := range fields {
+		scope := strings.TrimSpace(field)
+		if scope == "" {
+			continue
+		}
+		if _, ok := seen[scope]; ok {
+			continue
+		}
+		seen[scope] = struct{}{}
+		scopes = append(scopes, scope)
+	}
+	return scopes
 }
 
 func ensureDirectorySettingPath(path, settingName, settingValue string) error {

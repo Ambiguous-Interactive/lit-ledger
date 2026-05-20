@@ -130,6 +130,106 @@ func TestRegistryStopRecoversPanic(t *testing.T) {
 	}
 }
 
+func TestRegistryAllEnabledUsesRegisteredIDs(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	mgr := &panicAfterRegistrationManager{
+		fakeReconcileManager: &fakeReconcileManager{
+			id: "stable",
+			health: Health{
+				Reported:  ModeAuto,
+				Effective: ModeAuto,
+				Healthy:   true,
+			},
+		},
+	}
+	if err := reg.Register(mgr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if err := reg.Register(NewNoopManager(NoopManagerOptions{ID: "zzz"})); err != nil {
+		t.Fatalf("Register zzz: %v", err)
+	}
+
+	got := reg.AllEnabled()
+	if len(got) != 2 {
+		t.Fatalf("AllEnabled length = %d, want 2", len(got))
+	}
+	if got[0] != mgr {
+		t.Fatal("AllEnabled did not keep registered-id sort order")
+	}
+	if calls := mgr.dependencyIDCalls.Load(); calls != 1 {
+		t.Fatalf("DependencyID calls after registration = %d, want 1", calls)
+	}
+}
+
+func TestRegistryStopUsesRegisteredIDForDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	wantErr := errors.New("stop failed")
+	reg := NewRegistry()
+	mgr := &panicAfterRegistrationManager{
+		fakeReconcileManager: &fakeReconcileManager{
+			id:      "stable_stop",
+			stopErr: wantErr,
+			health: Health{
+				Reported:  ModeAuto,
+				Effective: ModeAuto,
+				Healthy:   true,
+			},
+		},
+	}
+	if err := reg.Register(mgr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	err := reg.Stop(context.Background())
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("Stop error = %v, want wrapped %v", err, wantErr)
+	}
+	if !strings.Contains(err.Error(), "stable_stop") {
+		t.Fatalf("Stop error %q missing registered id", err.Error())
+	}
+	if calls := mgr.dependencyIDCalls.Load(); calls != 1 {
+		t.Fatalf("DependencyID calls after registration = %d, want 1", calls)
+	}
+}
+
+func TestRegistryStopReportsEnabledFuncPanicAndContinues(t *testing.T) {
+	t.Parallel()
+
+	liveErr := errors.New("live stopped")
+	reg := NewRegistry(WithEnabledFunc(func(depID string) bool {
+		if depID == "panic" {
+			panic("enabled boom")
+		}
+		return true
+	}))
+	if err := reg.Register(NewNoopManager(NoopManagerOptions{ID: "panic"})); err != nil {
+		t.Fatalf("Register panic: %v", err)
+	}
+	if err := reg.Register(NewNoopManager(NoopManagerOptions{ID: "live", StopErr: liveErr})); err != nil {
+		t.Fatalf("Register live: %v", err)
+	}
+	if !reg.Enabled("panic") {
+		t.Fatal("Enabled(panic): want fail-open true after EnabledFunc panic")
+	}
+	if got := len(reg.AllEnabled()); got != 2 {
+		t.Fatalf("AllEnabled length after EnabledFunc panic = %d, want fail-open 2", got)
+	}
+
+	err := reg.Stop(context.Background())
+	if err == nil {
+		t.Fatal("Stop: want joined error, got nil")
+	}
+	if !strings.Contains(err.Error(), "EnabledFunc") || !strings.Contains(err.Error(), "enabled boom") {
+		t.Fatalf("Stop error %q missing EnabledFunc panic diagnostic", err.Error())
+	}
+	if !errors.Is(err, liveErr) {
+		t.Fatalf("Stop error = %v, want wrapped live error %v", err, liveErr)
+	}
+}
+
 func TestRegistryStopNoManagers(t *testing.T) {
 	t.Parallel()
 	reg := NewRegistry()

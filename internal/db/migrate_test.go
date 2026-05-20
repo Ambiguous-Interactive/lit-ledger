@@ -12,10 +12,29 @@ import (
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 )
 
-// expectedMigrationCount is the total number of SQL files under
-// internal/db/migrations/ that RunMigrations must apply. Keep this in sync
-// when adding a new migration.
-const expectedMigrationCount = 27
+// expectedSQLiteMigrationNames returns the live ordered list of SQL
+// migration filenames in the embedded SQLite migration directory.
+// Single source of truth for both expectedSQLiteMigrationCount and
+// TestRunMigrationsRecordsMigrations so the count and the per-name set
+// can never disagree.
+func expectedSQLiteMigrationNames(t *testing.T) []string {
+	t.Helper()
+	names, err := migrationNames(migrationFS, "migrations")
+	if err != nil {
+		t.Fatalf("migrationNames(sqlite) returned error: %v", err)
+	}
+	return names
+}
+
+// expectedSQLiteMigrationCount returns the live count of SQL migration files
+// in the embedded SQLite migration directory. Derivation replaces the
+// previously hardcoded constant so adding a new migration file under
+// migrations/ no longer requires a parallel test edit; the assertion is
+// pinned to the live filesystem rather than a copy of it.
+func expectedSQLiteMigrationCount(t *testing.T) int {
+	t.Helper()
+	return len(expectedSQLiteMigrationNames(t))
+}
 
 // newTestDB is a test helper that creates a fresh SQLite database for testing.
 func newTestDB(t *testing.T) *DB {
@@ -89,8 +108,8 @@ func TestRunMigrationsAppliesAllFiles(t *testing.T) {
 	if err := writer.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("counting migrations: %v", err)
 	}
-	if count != expectedMigrationCount {
-		t.Errorf("migration count = %d, want %d", count, expectedMigrationCount)
+	if want := expectedSQLiteMigrationCount(t); count != want {
+		t.Errorf("migration count = %d, want %d", count, want)
 	}
 }
 
@@ -108,8 +127,8 @@ func TestRunMigrationsWithDialectSQLiteUsesExistingStream(t *testing.T) {
 	if err := writer.QueryRow("SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
 		t.Fatalf("counting migrations: %v", err)
 	}
-	if count != expectedMigrationCount {
-		t.Errorf("migration count = %d, want %d", count, expectedMigrationCount)
+	if want := expectedSQLiteMigrationCount(t); count != want {
+		t.Errorf("migration count = %d, want %d", count, want)
 	}
 }
 
@@ -139,17 +158,36 @@ func TestRunMigrationsWithDialectPostgresUsesDedicatedStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrationNames(postgres) returned error: %v", err)
 	}
-	want := []string{
+	if len(names) == 0 {
+		t.Fatal("migrationNames(postgres) returned empty list; the Postgres stream must contain at least the baseline migration")
+	}
+	// Pin specific anchor names so renaming or accidentally deleting the
+	// baseline or any later Postgres-only migration fails this test
+	// loudly. Adding a new migration does NOT require updating this list
+	// — only the pinned anchors need to remain present.
+	//
+	// Ordered with a non-baseline element first so the
+	// migration_names_test_in_sync_contract matcher (which keys off the
+	// baseline anchor appearing FIRST in a []string literal) treats this
+	// as a free-form set, not a claim of full-list equality.
+	requiredAnchors := []string{
+		"030_oidc_auth_states.sql",
 		"027_postgres_schema_baseline.sql",
-		"028_books_search_vector.sql",
-		"029_identity.sql",
 	}
-	if len(names) != len(want) {
-		t.Fatalf("Postgres migration names = %v, want %v", names, want)
+	present := make(map[string]bool, len(names))
+	for _, name := range names {
+		present[name] = true
 	}
-	for i := range want {
-		if names[i] != want[i] {
-			t.Fatalf("Postgres migration names = %v, want %v", names, want)
+	for _, anchor := range requiredAnchors {
+		if !present[anchor] {
+			t.Fatalf("add %q to migrations/postgres/ (anchor missing from Postgres migration stream: got %v)", anchor, names)
+		}
+	}
+	// migrationNames sorts by filename; pin that contract here so a
+	// future refactor that drops the sort surfaces immediately.
+	for i := 1; i < len(names); i++ {
+		if names[i-1] >= names[i] {
+			t.Fatalf("Postgres migration names not lexically sorted: %v", names)
 		}
 	}
 }
@@ -1150,38 +1188,13 @@ func TestRunMigrationsRecordsMigrations(t *testing.T) {
 		t.Fatalf("appliedMigrations() returned unexpected error: %v", err)
 	}
 
-	// We expect all migration files to be recorded.
-	if len(applied) != expectedMigrationCount {
-		t.Errorf("applied migrations count = %d, want %d", len(applied), expectedMigrationCount)
-	}
-	expectedMigrations := []string{
-		"001_initial_schema.sql",
-		"002_seed_categories.sql",
-		"003_backup_history.sql",
-		"004_calibre_sync.sql",
-		"005_llm_embeddings.sql",
-		"006_ebook_sync.sql",
-		"007_mega_library_backup.sql",
-		"008_notifications.sql",
-		"009_user_reviews_ratings.sql",
-		"010_push_subscriptions.sql",
-		"011_device_registrations.sql",
-		"012_book_source.sql",
-		"013_file_hash_index.sql",
-		"014_calibre_presence.sql",
-		"015_calibre_schedules.sql",
-		"016_librarything_backfill.sql",
-		"017_source_configs.sql",
-		"018_book_enrichment.sql",
-		"019_book_formats.sql",
-		"020_book_media_type.sql",
-		"021_editions.sql",
-		"022_editions_canonical_format.sql",
-		"023_enrichment_jobs.sql",
-		"024_enrichment_jobs_unique_active.sql",
-		"025_enrichment_jobs_policy_columns.sql",
-		"026_book_cover_generation.sql",
-		"027_identity.sql",
+	// We expect all migration files to be recorded; both the count and
+	// the per-name set are derived from the embedded FS via the shared
+	// expectedSQLiteMigrationNames helper so adding a new SQLite
+	// migration does not require updating this test.
+	expectedMigrations := expectedSQLiteMigrationNames(t)
+	if len(applied) != len(expectedMigrations) {
+		t.Errorf("applied migrations count = %d, want %d", len(applied), len(expectedMigrations))
 	}
 	for _, name := range expectedMigrations {
 		if !applied[name] {

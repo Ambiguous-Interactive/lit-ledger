@@ -273,6 +273,7 @@ func (s *SourceSchedulerService) runTick(configID int64) {
 	s.mu.Lock()
 	jobTimeout := s.cfg.JobTimeout
 	writebackTimeout := s.cfg.WritebackTimeout
+	rootCtx := s.rootCtx
 	s.mu.Unlock()
 
 	tickStart := s.now().UTC()
@@ -294,7 +295,11 @@ func (s *SourceSchedulerService) runTick(configID int64) {
 	}
 	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
+	// Runner ctx: derived from rootCtx via detachedWorkerContext so it
+	// propagates any observability values carried on rootCtx but stays immune
+	// to SIGTERM-driven cancellation of rootCtx. gocron.Scheduler.Shutdown()
+	// (WithStopTimeout) is the authoritative terminator for a live tick.
+	ctx, cancel := context.WithTimeout(detachedWorkerContext(rootCtx), jobTimeout)
 	defer cancel()
 
 	var tickErr error
@@ -352,7 +357,10 @@ func (s *SourceSchedulerService) runTick(configID int64) {
 			"configID", configID, "cooldown", wait)
 	}
 
-	writeCtx, writeCancel := context.WithTimeout(context.Background(), writebackTimeout)
+	// Writeback ctx: also detached from rootCtx so the tick result row lands
+	// (carrying any observability values on rootCtx) even if rootCtx was
+	// cancelled during the Sync call.
+	writeCtx, writeCancel := context.WithTimeout(detachedWorkerContext(rootCtx), writebackTimeout)
 	defer writeCancel()
 	var nextRun *time.Time
 	s.mu.Lock()

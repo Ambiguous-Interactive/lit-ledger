@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 func TestAuthBootstrapMeLogoutFlow(t *testing.T) {
@@ -206,6 +208,434 @@ func TestAuthBootstrapValidationAndMissingBearer(t *testing.T) {
 	}
 }
 
+func TestAuthOIDCStartCallbackFlow(t *testing.T) {
+	t.Parallel()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "oidc-api-test.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	provider := &apiFakeOIDCProvider{
+		identity: services.OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "api-subject",
+			Email:       "API-OIDC@EXAMPLE.TEST",
+			DisplayName: "API OIDC User",
+		},
+	}
+	userRepo := db.NewUserRepository(database)
+	identityRepo := db.NewExternalIdentityRepository(database)
+	linkedUser := &models.User{
+		DisplayName: "API OIDC User",
+		Email:       "api-oidc@example.test",
+		Status:      models.UserStatusActive,
+	}
+	if _, err := userRepo.Create(context.Background(), linkedUser); err != nil {
+		t.Fatalf("Create(linked user): %v", err)
+	}
+	if _, err := identityRepo.Create(context.Background(), &models.ExternalIdentity{
+		UserID:        linkedUser.ID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "api-subject",
+		EmailSnapshot: "api-oidc@example.test",
+	}); err != nil {
+		t.Fatalf("Create(external identity): %v", err)
+	}
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		userRepo,
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{OIDCRedirectURL: "https://app.example.test/auth/callback"})
+	e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+	e.POST("/api/auth/oidc/callback", auth.CompleteOIDCCallback)
+
+	start := doRequestWithHeaders(t, e, http.MethodGet, "/api/auth/oidc/start", "", map[string]string{
+		"User-Agent": "oidc-api-start",
+	})
+	if start.Code != http.StatusOK {
+		t.Fatalf("oidc start status = %d, want 200. body=%s", start.Code, start.Body.String())
+	}
+	var startResp struct {
+		Data struct {
+			AuthorizationURL string `json:"authorizationUrl"`
+		} `json:"data"`
+	}
+	parseJSON(t, start.Body, &startResp)
+	if startResp.Data.AuthorizationURL == "" {
+		t.Fatal("authorizationUrl is empty")
+	}
+	if !strings.Contains(startResp.Data.AuthorizationURL, "code_challenge_method=S256") {
+		t.Fatalf("authorizationUrl missing S256 PKCE method: %s", startResp.Data.AuthorizationURL)
+	}
+	provider.identity.Nonce = provider.lastNonce
+
+	callback := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState),
+		map[string]string{"User-Agent": "oidc-api-callback"},
+	)
+	if callback.Code != http.StatusCreated {
+		t.Fatalf("oidc callback status = %d, want 201. body=%s", callback.Code, callback.Body.String())
+	}
+	if strings.Contains(callback.Body.String(), "tokenHash") || strings.Contains(callback.Body.String(), "sha256:") {
+		t.Fatalf("oidc callback leaked verifier material: %s", callback.Body.String())
+	}
+	var callbackResp struct {
+		Data struct {
+			SessionToken string `json:"sessionToken"`
+			User         struct {
+				Email       string `json:"email"`
+				DisplayName string `json:"displayName"`
+			} `json:"user"`
+			Session struct {
+				UserAgent string `json:"userAgent"`
+			} `json:"session"`
+		} `json:"data"`
+	}
+	parseJSON(t, callback.Body, &callbackResp)
+	if callbackResp.Data.SessionToken == "" {
+		t.Fatal("sessionToken is empty")
+	}
+	if callbackResp.Data.User.Email != "api-oidc@example.test" {
+		t.Fatalf("email = %q, want normalized api-oidc@example.test", callbackResp.Data.User.Email)
+	}
+	if callbackResp.Data.User.DisplayName != "API OIDC User" {
+		t.Fatalf("displayName = %q, want API OIDC User", callbackResp.Data.User.DisplayName)
+	}
+	if callbackResp.Data.Session.UserAgent != "oidc-api-callback" {
+		t.Fatalf("session userAgent = %q, want oidc-api-callback", callbackResp.Data.Session.UserAgent)
+	}
+
+	replay := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState), "198.51.100.17:4321", nil)
+	if replay.Code != http.StatusUnauthorized {
+		t.Fatalf("oidc replay status = %d, want 401. body=%s", replay.Code, replay.Body.String())
+	}
+}
+
+func TestAuthOIDCCallbackInvalidProviderEmailReturnsUnauthorized(t *testing.T) {
+	t.Parallel()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "oidc-api-bad-email-test.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	provider := &apiFakeOIDCProvider{
+		identity: services.OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "api-bad-email-subject",
+			Email:       "not-an-email",
+			DisplayName: "Bad Email User",
+		},
+	}
+	userRepo := db.NewUserRepository(database)
+	identityRepo := db.NewExternalIdentityRepository(database)
+	linkedUser := &models.User{
+		DisplayName: "Bad Email User",
+		Email:       "bad-email@example.test",
+		Status:      models.UserStatusActive,
+	}
+	if _, err := userRepo.Create(context.Background(), linkedUser); err != nil {
+		t.Fatalf("Create(linked user): %v", err)
+	}
+	if _, err := identityRepo.Create(context.Background(), &models.ExternalIdentity{
+		UserID:        linkedUser.ID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "api-bad-email-subject",
+		EmailSnapshot: "bad-email@example.test",
+	}); err != nil {
+		t.Fatalf("Create(external identity): %v", err)
+	}
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		userRepo,
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{OIDCRedirectURL: "https://app.example.test/auth/callback"})
+	e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+	e.POST("/api/auth/oidc/callback", auth.CompleteOIDCCallback)
+
+	start := doRequest(t, e, http.MethodGet, "/api/auth/oidc/start", "")
+	if start.Code != http.StatusOK {
+		t.Fatalf("oidc start status = %d, want 200. body=%s", start.Code, start.Body.String())
+	}
+	provider.identity.Nonce = provider.lastNonce
+
+	callback := doRequest(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState))
+	if callback.Code != http.StatusUnauthorized {
+		t.Fatalf("oidc callback status = %d, want 401. body=%s", callback.Code, callback.Body.String())
+	}
+	var resp api.ErrorResponse
+	parseJSON(t, callback.Body, &resp)
+	if resp.Error.Message != "unauthorized" {
+		t.Fatalf("oidc callback error message = %q, want unauthorized", resp.Error.Message)
+	}
+	if strings.Contains(callback.Body.String(), "email") || strings.Contains(callback.Body.String(), "valid email") {
+		t.Fatalf("oidc callback leaked provider email validation detail: %s", callback.Body.String())
+	}
+	var sessionCount int
+	if err := database.Reader().QueryRowContext(context.Background(), database.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM sessions WHERE user_id = ?"), linkedUser.ID).Scan(&sessionCount); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if sessionCount != 0 {
+		t.Fatalf("sessions created for invalid provider email = %d, want 0", sessionCount)
+	}
+}
+
+func TestAuthOIDCStartMissingRedirectReturnsMisconfigured(t *testing.T) {
+	t.Parallel()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "oidc-api-missing-redirect-test.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		&apiFakeOIDCProvider{},
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{OIDCRedirectURL: "   "})
+	e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+
+	rec := doRequest(t, e, http.MethodGet, "/api/auth/oidc/start", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("oidc start status = %d, want 503. body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "redirectUri") {
+		t.Fatalf("oidc start leaked server-side redirect config as request field: %s", rec.Body.String())
+	}
+}
+
+func TestAuthOIDCCallbackMissingLinkedUserReturnsUnauthorized(t *testing.T) {
+	t.Parallel()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "oidc-api-orphan-test.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	provider := &apiFakeOIDCProvider{
+		identity: services.OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "api-orphan-subject",
+			Email:       "orphan@example.test",
+			DisplayName: "Orphan User",
+		},
+	}
+	identityRepo := db.NewExternalIdentityRepository(database)
+	const missingUserID int64 = 987654
+	if _, err := database.Writer().ExecContext(context.Background(), "PRAGMA foreign_keys = OFF"); err != nil {
+		t.Fatalf("disable foreign keys: %v", err)
+	}
+	_, err = identityRepo.Create(context.Background(), &models.ExternalIdentity{
+		UserID:        missingUserID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "api-orphan-subject",
+		EmailSnapshot: "orphan@example.test",
+	})
+	if _, pragmaErr := database.Writer().ExecContext(context.Background(), "PRAGMA foreign_keys = ON"); pragmaErr != nil {
+		t.Fatalf("reenable foreign keys: %v", pragmaErr)
+	}
+	if err != nil {
+		t.Fatalf("Create(orphan external identity): %v", err)
+	}
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{OIDCRedirectURL: "https://app.example.test/auth/callback"})
+	e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+	e.POST("/api/auth/oidc/callback", auth.CompleteOIDCCallback)
+
+	start := doRequestWithHeaders(t, e, http.MethodGet, "/api/auth/oidc/start", "", nil)
+	if start.Code != http.StatusOK {
+		t.Fatalf("oidc start status = %d, want 200. body=%s", start.Code, start.Body.String())
+	}
+	provider.identity.Nonce = provider.lastNonce
+	callback := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState),
+		nil,
+	)
+	if callback.Code != http.StatusUnauthorized {
+		t.Fatalf("oidc callback status = %d, want 401 for missing linked user. body=%s", callback.Code, callback.Body.String())
+	}
+	if strings.Contains(callback.Body.String(), "not found") {
+		t.Fatalf("oidc callback leaked not-found detail: %s", callback.Body.String())
+	}
+}
+
+func TestAuthOIDCCallbackRateLimited(t *testing.T) {
+	t.Parallel()
+
+	database := newTestIdentityAPIURLDB(t)
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		&apiFakeOIDCProvider{},
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{OIDCRedirectURL: "https://app.example.test/auth/callback"})
+	e.POST("/api/auth/oidc/callback", auth.CompleteOIDCCallback)
+
+	first := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		`{"code":"provider-code","state":"missing-state"}`, "203.0.113.8:1234", nil)
+	if first.Code == http.StatusTooManyRequests {
+		t.Fatalf("first oidc callback status = 429, want first request to consume limiter after service handling")
+	}
+	second := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		`{"code":"provider-code","state":"missing-state"}`, "203.0.113.8:1234", nil)
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second oidc callback status = %d, want 429. body=%s", second.Code, second.Body.String())
+	}
+}
+
+func TestAuthOIDCStartRateLimited(t *testing.T) {
+	t.Parallel()
+
+	database := newTestIdentityAPIURLDB(t)
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		&apiFakeOIDCProvider{},
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{OIDCRedirectURL: "https://app.example.test/auth/callback"})
+	e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+
+	first := doRequestRaw(t, e, http.MethodGet, "/api/auth/oidc/start", "", "203.0.113.9:1234", nil)
+	if first.Code == http.StatusTooManyRequests {
+		t.Fatalf("first oidc start status = 429, want first request to consume limiter after service handling")
+	}
+	second := doRequestRaw(t, e, http.MethodGet, "/api/auth/oidc/start", "", "203.0.113.9:1234", nil)
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second oidc start status = %d, want 429. body=%s", second.Code, second.Body.String())
+	}
+}
+
+func TestAuthOIDCStartDisabledWhenUnconfigured(t *testing.T) {
+	t.Parallel()
+
+	database := newTestIdentityAPIURLDB(t)
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{})
+	e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+
+	rec := doRequest(t, e, http.MethodGet, "/api/auth/oidc/start", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("oidc start unconfigured status = %d, want 503. body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type apiFakeOIDCProvider struct {
+	identity  services.OIDCProviderIdentity
+	lastState string
+	lastNonce string
+}
+
+func (p *apiFakeOIDCProvider) AuthCodeURL(ctx context.Context, state, nonce, codeChallenge, redirectURI string) (string, error) {
+	p.lastState = state
+	p.lastNonce = nonce
+	return "https://issuer.example.test/auth?state=" + state + "&nonce=" + nonce + "&code_challenge=" + codeChallenge + "&code_challenge_method=S256&redirect_uri=" + redirectURI, nil
+}
+
+func (p *apiFakeOIDCProvider) Exchange(ctx context.Context, input services.OIDCExchangeInput) (services.OIDCProviderIdentity, error) {
+	if input.Code == "" || input.CodeVerifier == "" || input.RedirectURI == "" {
+		return services.OIDCProviderIdentity{}, errors.New("missing exchange input")
+	}
+	return p.identity, nil
+}
+
+func newTestIdentityAPIURLDB(t *testing.T) *db.DB {
+	t.Helper()
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "oidc-unconfigured.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+	return database
+}
+
 func TestRouteAuthenticationMiddlewareRejectsUnauthenticatedProtectedRoutes(t *testing.T) {
 	t.Parallel()
 
@@ -247,6 +677,16 @@ func TestRouteAuthenticationMiddlewareRejectsUnauthenticatedProtectedRoutes(t *t
 	bootstrap := doRequestRaw(t, e, http.MethodPost, "/api/auth/bootstrap", `{"displayName":"Route Auth Admin"}`, "", nil)
 	if bootstrap.Code != http.StatusCreated {
 		t.Fatalf("POST /api/auth/bootstrap status = %d, want 201. body=%s", bootstrap.Code, bootstrap.Body.String())
+	}
+
+	oidcStart := doRequestRaw(t, e, http.MethodGet, "/api/auth/oidc/start", "", "", nil)
+	if oidcStart.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /api/auth/oidc/start status = %d, want handler-level 503. body=%s", oidcStart.Code, oidcStart.Body.String())
+	}
+
+	oidcCallback := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback", `{}`, "", nil)
+	if oidcCallback.Code != http.StatusServiceUnavailable {
+		t.Fatalf("POST /api/auth/oidc/callback status = %d, want handler-level 503. body=%s", oidcCallback.Code, oidcCallback.Body.String())
 	}
 
 	webhook := doRequestRaw(t, e, http.MethodPost, "/api/webhooks/ebook-ready", `{}`, "", nil)
@@ -573,8 +1013,8 @@ func TestAuthRecoverySessionNoActiveAdmin(t *testing.T) {
 	rec := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/recovery-session", "", "127.0.0.1:4321", map[string]string{
 		"X-Recovery-Token": "expected-recovery-token",
 	})
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("recovery status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("recovery status = %d, want 401. body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -835,7 +1275,7 @@ func TestAuthRedeemInvitationHappyLibrary(t *testing.T) {
 	rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
 		`{"targetEmail":"redeem-library@example.test","label":"Library Invitee","libraryScope":"library:main","role":"reader"}`)
 
-	body := `{"invitationToken":"` + rawInvite + `","displayName":"Library Invitee Override","email":"override@example.test"}`
+	body := `{"invitationToken":"` + rawInvite + `","displayName":"Library Invitee Override","email":" REDEEM-LIBRARY@EXAMPLE.TEST "}`
 	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem", body, map[string]string{
 		"User-Agent": "redeem-library-test-agent",
 	})
@@ -871,8 +1311,8 @@ func TestAuthRedeemInvitationHappyLibrary(t *testing.T) {
 	if resp.Data.User.DisplayName != "Library Invitee Override" {
 		t.Fatalf("DisplayName = %q, want override", resp.Data.User.DisplayName)
 	}
-	if resp.Data.User.Email != "override@example.test" {
-		t.Fatalf("Email = %q, want override@example.test", resp.Data.User.Email)
+	if resp.Data.User.Email != "redeem-library@example.test" {
+		t.Fatalf("Email = %q, want normalized target email", resp.Data.User.Email)
 	}
 	if resp.Data.User.Status != models.UserStatusActive {
 		t.Fatalf("Status = %q, want %q", resp.Data.User.Status, models.UserStatusActive)
@@ -975,6 +1415,17 @@ func TestAuthRedeemInvitationErrorMapping(t *testing.T) {
 			name:       "malformed json returns 400",
 			bodyDirect: `{not-json`,
 			wantCode:   http.StatusBadRequest,
+		},
+		{
+			name: "targeted invite rejects mismatched email",
+			setup: func(t *testing.T, e *echo.Echo, adminToken string) string {
+				rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+					`{"targetEmail":"targeted@example.test","label":"Targeted","libraryScope":"library:targeted","role":"reader"}`)
+				return rawInvite
+			},
+			body:     func(invite string) string { return `{"invitationToken":"` + invite + `","email":"other@example.test"}` },
+			wantCode: http.StatusBadRequest,
+			wantMsg:  "email: must match invitation target email",
 		},
 		{
 			// The expired branch is handled by a dedicated switch arm

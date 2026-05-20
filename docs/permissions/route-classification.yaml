@@ -60,6 +60,20 @@ classifications:
     classification: authenticated
     rationale: Revokes the current bearer session.
   - method: GET
+    path: /api/auth/oidc/start
+    classification: public
+    rationale: >-
+      Starts an OIDC authorization-code + PKCE login flow by creating
+      one-use server-side state and returning the provider authorization URL.
+      The handler is rate-limited per canonical client identifier.
+  - method: POST
+    path: /api/auth/oidc/callback
+    classification: public
+    rationale: >-
+      Completes an OIDC authorization-code callback. The one-use state and
+      provider-verified ID token are the credentials at this point; successful
+      callbacks issue a bearer session.
+  - method: GET
     path: /api/auth/invitations
     classification: admin-scoped
     admin_scope: instance

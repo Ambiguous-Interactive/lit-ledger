@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -344,19 +345,43 @@ func (r *Reconciler) loop(ctx context.Context) {
 	}
 }
 
-// runPass iterates every enabled manager and calls reconcile. Errors
-// are absorbed into slog; the loop continues so one bad dep cannot
-// starve the others.
+// runPass iterates every enabled manager and calls reconcile. Errors and
+// manager panics are absorbed into slog; the loop continues so one bad dep
+// cannot starve the others.
 func (r *Reconciler) runPass(ctx context.Context) {
 	if r.reg == nil {
 		return
 	}
-	for _, m := range r.reg.AllEnabled() {
+	managers, errs := r.reg.allEnabledEntries()
+	for _, err := range errs {
+		r.logger.Error("deps reconciler manager enablement failed",
+			slog.Any("err", err),
+		)
+	}
+	for _, entry := range managers {
 		if ctx.Err() != nil {
 			return
 		}
-		r.reconcile(ctx, m)
+		r.reconcileSafely(ctx, entry.ID, entry.Manager)
 	}
+}
+
+// reconcileSafely wraps one manager reconciliation in its own panic boundary
+// so a buggy dependency manager cannot abort the rest of the pass.
+func (r *Reconciler) reconcileSafely(ctx context.Context, depID string, m Manager) {
+	if depID == "" {
+		depID = "<unknown>"
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.logger.Error("deps reconciler manager panicked",
+				slog.String("depID", depID),
+				slog.Any("recovered", rec),
+				slog.String("stack", string(debug.Stack())),
+			)
+		}
+	}()
+	r.reconcile(ctx, depID, m)
 }
 
 // reconcile evaluates one Manager. Phase transitions are publish-once:
@@ -371,11 +396,10 @@ func (r *Reconciler) runPass(ctx context.Context) {
 // still warming up" — no re-Ensure, no Pulling republish. Once the
 // window elapses without the dep flipping Healthy, the dep transitions
 // to Failed and the standard failure-backoff schedule takes over.
-func (r *Reconciler) reconcile(ctx context.Context, m Manager) {
+func (r *Reconciler) reconcile(ctx context.Context, depID string, m Manager) {
 	if m == nil {
 		return
 	}
-	depID := m.DependencyID()
 	// Tag ctx with the activity correlation key so every log/span
 	// emitted by CheckedHealth, EnsureRunning, and downstream calls is
 	// stamped with `lit_ledger.activity.kind=dep` +
@@ -386,7 +410,7 @@ func (r *Reconciler) reconcile(ctx context.Context, m Manager) {
 	// to keep the deps package free of the services dependency (services
 	// already imports deps; reversing it would cycle).
 	ctx = observability.WithActivity(ctx, activityKind, depID)
-	health := CheckedHealth(ctx, m, r.cache)
+	health := CheckedHealthForID(ctx, depID, m, r.cache)
 	now := r.clock()
 
 	if health.Healthy {
@@ -500,8 +524,15 @@ func (r *Reconciler) runEnsure(ctx context.Context, m Manager, depID string, now
 
 	ensureCtx, cancel := context.WithTimeout(ctx, r.ensureDeadline)
 	defer cancel()
-	err := m.EnsureRunning(ensureCtx)
+	err, panicRecovered, panicStack := runEnsureRunning(ensureCtx, m, depID)
 	end := r.clock()
+	if panicRecovered != nil {
+		r.logger.Error("dep EnsureRunning panic recovered",
+			slog.String("dep", depID),
+			slog.Any("panic", panicRecovered),
+			slog.String("stack", string(panicStack)),
+		)
+	}
 
 	if err == nil {
 		// Success: dep enters Starting. resetFailures clears the failure
@@ -555,6 +586,18 @@ func (r *Reconciler) runEnsure(ctx context.Context, m Manager, depID string, now
 		slog.Any("err", err),
 	)
 	return PhaseFailed, fmt.Errorf("deps: EnsureRunning %q: %w", depID, err)
+}
+
+func runEnsureRunning(ctx context.Context, m Manager, depID string) (err error, recovered any, stack []byte) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("manager EnsureRunning panicked for %q: %v", depID, rec)
+			recovered = rec
+			stack = debug.Stack()
+		}
+	}()
+	err = m.EnsureRunning(ctx)
+	return err, nil, nil
 }
 
 // TriggerEnsure runs one synchronous EnsureRunning attempt for depID,
@@ -804,5 +847,14 @@ func (r *Reconciler) publish(ctx context.Context, depID string, phase Phase, rea
 		),
 		eventbus.WithPayload(json.RawMessage(data)),
 	)
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.logger.Error("deps reconciler publish panicked",
+				slog.String("dep", depID),
+				slog.Any("recovered", rec),
+				slog.String("stack", string(debug.Stack())),
+			)
+		}
+	}()
 	r.bus.Publish(ctx, evt)
 }

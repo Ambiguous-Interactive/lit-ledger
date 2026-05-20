@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 func TestImportRoutesAreRegistered(t *testing.T) {
@@ -88,6 +90,140 @@ func TestImportRoutesAreRegistered(t *testing.T) {
 			t.Fatalf("route %q must be registered in RegisterRoutes", route)
 		}
 	}
+}
+
+func TestRegisterRoutesCommonOptionsThreadLogger(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+
+	routerPath := filepath.Join(filepath.Dir(thisFile), "router.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, routerPath, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("ParseFile(%q): %v", routerPath, err)
+	}
+	registerRoutes := findFunctionByName(file, "RegisterRoutes")
+	if registerRoutes == nil || registerRoutes.Body == nil {
+		t.Fatal("RegisterRoutes function must exist")
+	}
+	servicesNames, _, servicesImported := testutil.ImportLocalNames(file, "github.com/wallstop/lit-ledger/internal/services")
+	if !servicesImported {
+		t.Fatal("router.go must import internal/services")
+	}
+
+	found := false
+	ast.Inspect(registerRoutes.Body, func(node ast.Node) bool {
+		if _, ok := node.(*ast.FuncLit); ok {
+			return false
+		}
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return true
+		}
+		ident, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok || ident.Name != "commonOpts" {
+			return true
+		}
+		lit, ok := assign.Rhs[0].(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		for _, elt := range lit.Elts {
+			call, ok := elt.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel == nil || sel.Sel.Name != "WithLogger" {
+				continue
+			}
+			pkg, ok := sel.X.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			if _, bound := servicesNames[pkg.Name]; bound {
+				if len(call.Args) != 1 {
+					continue
+				}
+				arg, ok := call.Args[0].(*ast.Ident)
+				if !ok || arg.Name != "routerLogger" {
+					continue
+				}
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	if !found {
+		t.Fatal("RegisterRoutes commonOpts must include services.WithLogger(routerLogger) so option-aware services use the configured logger")
+	}
+}
+
+func TestRegisterRoutesDepsHandlerThreadsLogger(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+
+	routerPath := filepath.Join(filepath.Dir(thisFile), "router.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, routerPath, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("ParseFile(%q): %v", routerPath, err)
+	}
+	registerRoutes := findFunctionByName(file, "RegisterRoutes")
+	if registerRoutes == nil || registerRoutes.Body == nil {
+		t.Fatal("RegisterRoutes function must exist")
+	}
+
+	found := false
+	ast.Inspect(registerRoutes.Body, func(node ast.Node) bool {
+		if _, ok := node.(*ast.FuncLit); ok {
+			return false
+		}
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			return true
+		}
+		ident, ok := assign.Lhs[0].(*ast.Ident)
+		if !ok || ident.Name != "depsHandler" {
+			return true
+		}
+		if selectorChainCalls(assign.Rhs[0], "WithLogger", "routerLogger") {
+			found = true
+			return false
+		}
+		return true
+	})
+	if !found {
+		t.Fatal("RegisterRoutes depsHandler must call WithLogger(routerLogger) so dep restart diagnostics use the configured logger")
+	}
+}
+
+func selectorChainCalls(expr ast.Expr, methodName, singleIdentArg string) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel == nil {
+		return false
+	}
+	if sel.Sel.Name == methodName {
+		if len(call.Args) != 1 {
+			return false
+		}
+		arg, ok := call.Args[0].(*ast.Ident)
+		return ok && arg.Name == singleIdentArg
+	}
+	return selectorChainCalls(sel.X, methodName, singleIdentArg)
 }
 
 func buildTypeInfo(fset *token.FileSet, file *ast.File) *types.Info {

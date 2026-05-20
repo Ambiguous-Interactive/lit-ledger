@@ -66,6 +66,13 @@ func handleError(c echo.Context, err error) error {
 				Message: invitationGoneMessage,
 			},
 		})
+	case errors.Is(err, services.ErrOIDCNotConfigured):
+		return c.JSON(http.StatusServiceUnavailable, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusServiceUnavailable,
+				Message: "oidc login is not configured",
+			},
+		})
 	case errors.Is(err, services.ErrSyncAlreadyRunning):
 		// Sentinel error authored in-house; its text is intentionally
 		// client-safe.

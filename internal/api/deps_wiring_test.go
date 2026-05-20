@@ -88,7 +88,7 @@ func TestDepsWiring_DevFallbackOverridesAuto(t *testing.T) {
 		// A non-mode key the wrapper must NOT touch:
 		"dep.calibre.enabled": "true",
 	})
-	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey, depsollama.ModeKey})
+	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey, depsollama.ModeKey}, nil)
 
 	value, found, err := wrapper.Get(context.Background(), depscalibre.ModeKey)
 	if err != nil {
@@ -200,7 +200,7 @@ func TestDepsWiring_DevFallbackOverridesAutoWhenStoredValueAbsent(t *testing.T) 
 	t.Setenv(depsDevFallbackEnv, "true")
 
 	rec := newRecordingConfigReader(map[string]string{}) // no rows at all
-	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey})
+	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey}, nil)
 
 	value, found, err := wrapper.Get(context.Background(), depscalibre.ModeKey)
 	if err != nil {
@@ -225,7 +225,7 @@ func TestDepsWiring_DevFallbackIgnoredWhenNotSet(t *testing.T) {
 	rec := newRecordingConfigReader(map[string]string{
 		depscalibre.ModeKey: string(deps.ModeAuto),
 	})
-	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey})
+	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey}, nil)
 
 	value, found, err := wrapper.Get(context.Background(), depscalibre.ModeKey)
 	if err != nil {
@@ -265,7 +265,7 @@ func TestDepsWiring_DevFallbackPreservesNonAutoStoredValue(t *testing.T) {
 	rec := newRecordingConfigReader(map[string]string{
 		depscalibre.ModeKey: string(deps.ModeExternal),
 	})
-	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey})
+	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey}, nil)
 
 	value, found, err := wrapper.Get(context.Background(), depscalibre.ModeKey)
 	if err != nil {
@@ -288,7 +288,7 @@ func TestDepsWiring_FallbackStableAfterEnvMutation(t *testing.T) {
 	rec := newRecordingConfigReader(map[string]string{
 		depscalibre.ModeKey: string(deps.ModeAuto),
 	})
-	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey})
+	wrapper := newDevFallbackConfigReader(rec, []string{depscalibre.ModeKey}, nil)
 
 	// Mutate the env to a falsy literal AFTER construction. The wrapper
 	// must keep returning the captured-truthy override on subsequent

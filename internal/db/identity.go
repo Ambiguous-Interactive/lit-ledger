@@ -774,6 +774,24 @@ func (r *SessionRepository) RevokeByID(ctx context.Context, id int64, revokedAt 
 	return requireRowsAffected(result, "session", id)
 }
 
+// DeleteTerminalBefore deletes sessions that are terminal (revoked or expired)
+// and whose terminal time is at or older than cutoff; active sessions are never
+// touched. COALESCE(revoked_at, expires_at) is portable across SQLite and
+// Postgres. Returns the number of rows deleted.
+func (r *SessionRepository) DeleteTerminalBefore(ctx context.Context, cutoff models.UnixTime) (int64, error) {
+	query := r.db.Dialect().RewritePlaceholders(`DELETE FROM sessions WHERE COALESCE(revoked_at, expires_at) <= ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; the cutoff is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("deleting terminal sessions: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("getting rows affected: %w", err)
+	}
+	return affected, nil
+}
+
 func scanSession(row interface {
 	Scan(dest ...any) error
 }) (*models.Session, error) {
@@ -824,6 +842,171 @@ func validateInvitationTokenHash(tokenHash string) error {
 		return fmt.Errorf("invitation token hash must use canonical %s<64 lowercase hex> format", models.InvitationTokenHashPrefix)
 	}
 	return nil
+}
+
+func validateOIDCStateHash(stateHash string) error {
+	if !models.IsCanonicalOIDCStateHash(stateHash) {
+		return fmt.Errorf("oidc state hash must use canonical %s<64 lowercase hex> format", models.IdentityTokenHashPrefix)
+	}
+	return nil
+}
+
+// OIDCAuthStateRepository provides database operations for short-lived OIDC
+// authorization state.
+type OIDCAuthStateRepository struct {
+	db  *DB
+	now func() models.UnixTime
+}
+
+// NewOIDCAuthStateRepository returns an OIDCAuthStateRepository backed by the
+// given DB.
+func NewOIDCAuthStateRepository(db *DB) *OIDCAuthStateRepository {
+	return NewOIDCAuthStateRepositoryWithClock(db, models.Now)
+}
+
+// NewOIDCAuthStateRepositoryWithClock returns an OIDC auth-state repository
+// with a caller-supplied trusted clock.
+func NewOIDCAuthStateRepositoryWithClock(db *DB, now func() models.UnixTime) *OIDCAuthStateRepository {
+	if now == nil {
+		now = models.Now
+	}
+	return &OIDCAuthStateRepository{db: db, now: now}
+}
+
+func (r *OIDCAuthStateRepository) trustedNow() models.UnixTime {
+	if r.now == nil {
+		return models.Now()
+	}
+	return r.now()
+}
+
+// Create inserts a short-lived OIDC auth state and returns its ID.
+func (r *OIDCAuthStateRepository) Create(ctx context.Context, state *models.OIDCAuthState) (int64, error) {
+	if state == nil {
+		return 0, fmt.Errorf("oidc auth state is nil")
+	}
+	if err := validateOIDCStateHash(state.StateHash); err != nil {
+		return 0, err
+	}
+	if err := validateOIDCStateHash(state.NonceHash); err != nil {
+		return 0, fmt.Errorf("nonce hash: %w", err)
+	}
+	state.CodeVerifier = strings.TrimSpace(state.CodeVerifier)
+	state.RedirectURI = strings.TrimSpace(state.RedirectURI)
+	if state.CodeVerifier == "" {
+		return 0, fmt.Errorf("oidc code verifier is empty")
+	}
+	if state.RedirectURI == "" {
+		return 0, fmt.Errorf("oidc redirect uri is empty")
+	}
+	now := r.trustedNow()
+	state.CreatedAt = now
+	state.UpdatedAt = now
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO oidc_auth_states (
+			state_hash, nonce_hash, code_verifier, redirect_uri, expires_at,
+			user_agent, ip_address, created_at, updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; state fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx,
+		query,
+		state.StateHash,
+		state.NonceHash,
+		state.CodeVerifier,
+		state.RedirectURI,
+		state.ExpiresAt,
+		nullString(state.UserAgent),
+		nullString(state.IPAddress),
+		state.CreatedAt,
+		state.UpdatedAt,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("inserting oidc auth state: %w", err)
+	}
+	state.ID = id
+	return id, nil
+}
+
+// Consume atomically deletes an unexpired OIDC state and returns its verifier
+// material. Deleting on consume removes the PKCE code_verifier the instant it
+// is used so a replay finds no row. Expired and missing states both return
+// ErrNotFound; a second Consume of the same state also returns ErrNotFound
+// because the row no longer exists.
+func (r *OIDCAuthStateRepository) Consume(ctx context.Context, stateHash string) (*models.OIDCAuthState, error) {
+	if err := validateOIDCStateHash(stateHash); err != nil {
+		return nil, err
+	}
+	now := r.trustedNow()
+	query := r.db.Dialect().RewritePlaceholders(`
+		DELETE FROM oidc_auth_states
+		WHERE state_hash = ? AND expires_at > ?
+		RETURNING id, state_hash, nonce_hash, code_verifier, redirect_uri,
+			expires_at, user_agent, ip_address, created_at, updated_at`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; state hash and timestamp are still bound as parameters
+	state, err := scanOIDCAuthState(r.db.Writer().QueryRowContext(ctx, query, stateHash, now))
+	if err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+// DeleteExpired removes expired or abandoned OIDC auth states (consumed states
+// are already deleted on consume). Returns the number of rows deleted; a zero
+// count is not an error.
+func (r *OIDCAuthStateRepository) DeleteExpired(ctx context.Context, before models.UnixTime) (int64, error) {
+	query := r.db.Dialect().RewritePlaceholders(`DELETE FROM oidc_auth_states WHERE expires_at <= ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; the cutoff is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, before)
+	if err != nil {
+		return 0, fmt.Errorf("deleting expired oidc auth states: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("getting rows affected: %w", err)
+	}
+	return affected, nil
+}
+
+func scanOIDCAuthState(row interface {
+	Scan(dest ...any) error
+}) (*models.OIDCAuthState, error) {
+	state, err := scanOIDCAuthStateRow(row)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning oidc auth state: %w", err)
+	}
+	return state, nil
+}
+
+func scanOIDCAuthStateRow(row interface {
+	Scan(dest ...any) error
+}) (*models.OIDCAuthState, error) {
+	var state models.OIDCAuthState
+	var userAgent, ipAddress sql.NullString
+	if err := row.Scan(
+		&state.ID,
+		&state.StateHash,
+		&state.NonceHash,
+		&state.CodeVerifier,
+		&state.RedirectURI,
+		&state.ExpiresAt,
+		&userAgent,
+		&ipAddress,
+		&state.CreatedAt,
+		&state.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	state.UserAgent = userAgent.String
+	state.IPAddress = ipAddress.String
+	return &state, nil
 }
 
 // InvitationRepository provides database operations for invite records.
@@ -1001,6 +1184,25 @@ func (r *InvitationRepository) RevokeByID(ctx context.Context, id int64, revoked
 		return fmt.Errorf("revoking invitation by id: %w", err)
 	}
 	return requireRowsAffected(result, "invitation", id)
+}
+
+// DeleteTerminalBefore deletes invitations that are terminal (redeemed, revoked,
+// or expired) and whose terminal time is at or older than cutoff; pending or
+// active invitations are never touched. MarkRedeemed and Revoke are mutually
+// exclusive in this codebase, so the COALESCE precedence is unambiguous.
+// Returns the number of rows deleted.
+func (r *InvitationRepository) DeleteTerminalBefore(ctx context.Context, cutoff models.UnixTime) (int64, error) {
+	query := r.db.Dialect().RewritePlaceholders(`DELETE FROM invitations WHERE COALESCE(redeemed_at, revoked_at, expires_at) <= ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; the cutoff is still bound as a parameter
+	result, err := r.db.Writer().ExecContext(ctx, query, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("deleting terminal invitations: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("getting rows affected: %w", err)
+	}
+	return affected, nil
 }
 
 func scanInvitation(row interface {

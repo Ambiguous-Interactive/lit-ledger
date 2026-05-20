@@ -51,6 +51,12 @@ const InvitationRoleReader = "reader"
 // InvitationRoleRevoked marks a revoked membership or invitation role.
 const InvitationRoleRevoked = "revoked"
 
+// HashOIDCState hashes a raw OIDC state value into the canonical persisted
+// format.
+func HashOIDCState(rawState string) (string, error) {
+	return hashIdentityToken(rawState, "oidc state")
+}
+
 // HashSessionToken hashes a raw bearer session token into the canonical
 // persisted format.
 func HashSessionToken(rawToken string) (string, error) {
@@ -81,6 +87,12 @@ func IsCanonicalSessionTokenHash(tokenHash string) bool {
 // invitation-token storage format.
 func IsCanonicalInvitationTokenHash(tokenHash string) bool {
 	return isCanonicalIdentityTokenHash(tokenHash, InvitationTokenHashPrefix, InvitationTokenHashHexLength)
+}
+
+// IsCanonicalOIDCStateHash reports whether tokenHash is the canonical OIDC
+// state storage format.
+func IsCanonicalOIDCStateHash(tokenHash string) bool {
+	return isCanonicalIdentityTokenHash(tokenHash, IdentityTokenHashPrefix, IdentityTokenHashHexLength)
 }
 
 func isCanonicalIdentityTokenHash(tokenHash, prefix string, hexLength int) bool {
@@ -134,6 +146,20 @@ type Session struct {
 	IPAddress string    `json:"ipAddress,omitempty"`
 	CreatedAt UnixTime  `json:"createdAt"`
 	UpdatedAt UnixTime  `json:"updatedAt"`
+}
+
+// OIDCAuthState stores one short-lived authorization-code flow state.
+type OIDCAuthState struct {
+	ID           int64    `json:"id"`
+	StateHash    string   `json:"-"`
+	NonceHash    string   `json:"-"`
+	CodeVerifier string   `json:"-"`
+	RedirectURI  string   `json:"redirectUri"`
+	ExpiresAt    UnixTime `json:"expiresAt"`
+	UserAgent    string   `json:"userAgent,omitempty"`
+	IPAddress    string   `json:"ipAddress,omitempty"`
+	CreatedAt    UnixTime `json:"createdAt"`
+	UpdatedAt    UnixTime `json:"updatedAt"`
 }
 
 // Invitation represents an invite that can later be redeemed into membership.

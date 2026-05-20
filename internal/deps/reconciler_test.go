@@ -32,6 +32,7 @@ type fakeReconcileManager struct {
 	mu              sync.Mutex
 	ensureErrs      []error
 	ensureCallCount int
+	ensurePanic     bool
 	health          Health
 	stopErr         error
 }
@@ -46,11 +47,15 @@ func (f *fakeReconcileManager) EnsureRunning(_ context.Context) error {
 	f.mu.Lock()
 	idx := f.ensureCallCount
 	f.ensureCallCount++
+	shouldPanic := f.ensurePanic
 	var err error
 	if idx < len(f.ensureErrs) {
 		err = f.ensureErrs[idx]
 	}
 	f.mu.Unlock()
+	if shouldPanic {
+		panic("ensure boom")
+	}
 	return err
 }
 func (f *fakeReconcileManager) HealthCheck(_ context.Context) Health {
@@ -76,6 +81,18 @@ func (f *fakeReconcileManager) setHealth(h Health) {
 	f.health = h
 }
 
+type panicAfterRegistrationManager struct {
+	*fakeReconcileManager
+	dependencyIDCalls atomic.Int32
+}
+
+func (p *panicAfterRegistrationManager) DependencyID() string {
+	if p.dependencyIDCalls.Add(1) > 1 {
+		panic("dependency id boom")
+	}
+	return p.id
+}
+
 // recordingPublisher captures every Publish call for assertion. The
 // type satisfies ReconcilerPublisher.
 type recordingPublisher struct {
@@ -87,6 +104,12 @@ func (r *recordingPublisher) Publish(_ context.Context, event eventbus.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.frames = append(r.frames, event)
+}
+
+type panickingPublisher struct{}
+
+func (panickingPublisher) Publish(context.Context, eventbus.Event) {
+	panic("publish boom")
 }
 
 func (r *recordingPublisher) phases() []Phase {
@@ -145,7 +168,7 @@ func TestReconciler_RetriesFailedEnsure(t *testing.T) {
 
 	ctx := context.Background()
 	// First reconcile: failure 1.
-	rec.reconcile(ctx, mgr)
+	rec.reconcile(ctx, mgr.DependencyID(), mgr)
 	if got := mgr.calls(); got != 1 {
 		t.Fatalf("after 1 reconcile, EnsureRunning calls = %d, want 1", got)
 	}
@@ -154,7 +177,7 @@ func TestReconciler_RetriesFailedEnsure(t *testing.T) {
 	rec.states["retry"].nextAttempt = time.Time{}
 	rec.mu.Unlock()
 
-	rec.reconcile(ctx, mgr)
+	rec.reconcile(ctx, mgr.DependencyID(), mgr)
 	if got := mgr.calls(); got != 2 {
 		t.Fatalf("after 2 reconciles, EnsureRunning calls = %d, want 2", got)
 	}
@@ -162,9 +185,191 @@ func TestReconciler_RetriesFailedEnsure(t *testing.T) {
 	rec.states["retry"].nextAttempt = time.Time{}
 	rec.mu.Unlock()
 
-	rec.reconcile(ctx, mgr)
+	rec.reconcile(ctx, mgr.DependencyID(), mgr)
 	if got := mgr.calls(); got != 3 {
 		t.Fatalf("after 3 reconciles, EnsureRunning calls = %d, want 3", got)
+	}
+}
+
+func TestReconciler_RunPassRecoversManagerPanicAndContinues(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	panicking := &fakeReconcileManager{
+		id:          "a_panics",
+		ensurePanic: true,
+		health: Health{
+			Reported:  ModeAuto,
+			Effective: ModeAuto,
+			Healthy:   false,
+			Reason:    "fake unhealthy",
+		},
+	}
+	healthy := &fakeReconcileManager{
+		id: "b_continues",
+		health: Health{
+			Reported:  ModeAuto,
+			Effective: ModeAuto,
+			Healthy:   false,
+			Reason:    "fake unhealthy",
+		},
+	}
+	if err := reg.Register(panicking); err != nil {
+		t.Fatalf("Register panicking manager: %v", err)
+	}
+	if err := reg.Register(healthy); err != nil {
+		t.Fatalf("Register healthy manager: %v", err)
+	}
+	rec := NewReconciler(reg, NewHealthCache(0), newRecordingPublisher(), nil, nil,
+		WithReconcilerEnsureDeadline(time.Second),
+		WithReconcilerJitterSource(func() float64 { return 0.5 }),
+	)
+
+	rec.runPass(context.Background())
+
+	if got := panicking.calls(); got != 1 {
+		t.Fatalf("panicking manager EnsureRunning calls = %d, want 1", got)
+	}
+	snapshot := rec.PhaseSnapshotFor("a_panics")
+	if snapshot.Phase != PhaseFailed {
+		t.Fatalf("panicking manager phase = %q, want %q", snapshot.Phase, PhaseFailed)
+	}
+	if !strings.Contains(snapshot.Reason, "EnsureRunning panicked") {
+		t.Fatalf("panicking manager reason = %q, want panic diagnostic", snapshot.Reason)
+	}
+	if strings.Contains(snapshot.Reason, "\n") || strings.Contains(snapshot.Reason, "goroutine ") {
+		t.Fatalf("panicking manager reason leaked stack details: %q", snapshot.Reason)
+	}
+	if got := healthy.calls(); got != 1 {
+		t.Fatalf("healthy manager EnsureRunning calls = %d, want 1 after prior manager panic", got)
+	}
+}
+
+func TestReconciler_RunPassDoesNotRecallDependencyIDAfterRegistration(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	panicsOnRecall := &panicAfterRegistrationManager{
+		fakeReconcileManager: &fakeReconcileManager{
+			id: "a_panics_on_id_recall",
+			health: Health{
+				Reported:  ModeAuto,
+				Effective: ModeAuto,
+				Healthy:   false,
+				Reason:    "fake unhealthy",
+			},
+		},
+	}
+	continues := &fakeReconcileManager{
+		id: "b_continues",
+		health: Health{
+			Reported:  ModeAuto,
+			Effective: ModeAuto,
+			Healthy:   false,
+			Reason:    "fake unhealthy",
+		},
+	}
+	if err := reg.Register(panicsOnRecall); err != nil {
+		t.Fatalf("Register panicsOnRecall: %v", err)
+	}
+	if err := reg.Register(continues); err != nil {
+		t.Fatalf("Register continues: %v", err)
+	}
+	rec := NewReconciler(reg, NewHealthCache(0), newRecordingPublisher(), nil, nil,
+		WithReconcilerEnsureDeadline(time.Second),
+		WithReconcilerJitterSource(func() float64 { return 0.5 }),
+	)
+
+	rec.runPass(context.Background())
+
+	if got := panicsOnRecall.calls(); got != 1 {
+		t.Fatalf("panicsOnRecall EnsureRunning calls = %d, want 1", got)
+	}
+	if got := continues.calls(); got != 1 {
+		t.Fatalf("continues EnsureRunning calls = %d, want 1", got)
+	}
+	if got := panicsOnRecall.dependencyIDCalls.Load(); got != 1 {
+		t.Fatalf("DependencyID calls after registration = %d, want 1", got)
+	}
+}
+
+func TestReconciler_TriggerEnsureConvertsManagerPanicToFailure(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	mgr := &fakeReconcileManager{
+		id:          "manual_panic",
+		ensurePanic: true,
+		health: Health{
+			Reported:  ModeAuto,
+			Effective: ModeAuto,
+			Healthy:   false,
+			Reason:    "fake unhealthy",
+		},
+	}
+	if err := reg.Register(mgr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	rec := NewReconciler(reg, nil, newRecordingPublisher(), nil, nil,
+		WithReconcilerEnsureDeadline(time.Second),
+		WithReconcilerJitterSource(func() float64 { return 0.5 }),
+	)
+
+	phase, err := rec.TriggerEnsure(context.Background(), "manual_panic")
+	if err == nil {
+		t.Fatal("TriggerEnsure returned nil error after manager panic")
+	}
+	if phase != PhaseFailed {
+		t.Fatalf("TriggerEnsure phase = %q, want %q", phase, PhaseFailed)
+	}
+	if !strings.Contains(err.Error(), "EnsureRunning panicked") {
+		t.Fatalf("TriggerEnsure error = %q, want panic diagnostic", err)
+	}
+	if strings.Contains(err.Error(), "\n") || strings.Contains(err.Error(), "goroutine ") {
+		t.Fatalf("TriggerEnsure error leaked stack details: %q", err)
+	}
+	snapshot := rec.PhaseSnapshotFor("manual_panic")
+	if snapshot.Phase != PhaseFailed {
+		t.Fatalf("snapshot phase = %q, want %q", snapshot.Phase, PhaseFailed)
+	}
+	if !strings.Contains(snapshot.Reason, "EnsureRunning panicked") {
+		t.Fatalf("snapshot reason = %q, want panic diagnostic", snapshot.Reason)
+	}
+	if strings.Contains(snapshot.Reason, "\n") || strings.Contains(snapshot.Reason, "goroutine ") {
+		t.Fatalf("snapshot reason leaked stack details: %q", snapshot.Reason)
+	}
+}
+
+func TestReconciler_TriggerEnsureRecoversPublisherPanicAndRunsEnsure(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	mgr := &fakeReconcileManager{
+		id: "manual_publish_panic",
+		health: Health{
+			Reported:  ModeAuto,
+			Effective: ModeAuto,
+			Healthy:   false,
+			Reason:    "fake unhealthy",
+		},
+	}
+	if err := reg.Register(mgr); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	rec := NewReconciler(reg, nil, panickingPublisher{}, nil, nil,
+		WithReconcilerEnsureDeadline(time.Second),
+		WithReconcilerJitterSource(func() float64 { return 0.5 }),
+	)
+
+	phase, err := rec.TriggerEnsure(context.Background(), "manual_publish_panic")
+	if err != nil {
+		t.Fatalf("TriggerEnsure: %v", err)
+	}
+	if phase != PhaseStarting {
+		t.Fatalf("TriggerEnsure phase = %q, want %q", phase, PhaseStarting)
+	}
+	if got := mgr.calls(); got != 1 {
+		t.Fatalf("EnsureRunning calls = %d, want 1", got)
 	}
 }
 
@@ -209,12 +414,12 @@ func TestReconciler_PublishesPhaseTransitions(t *testing.T) {
 		rec, mgr, pub := newFakeReconcilerHarness(t, "ok", []error{nil})
 		ctx := context.Background()
 		// First reconcile transitions Pulling -> Starting.
-		rec.reconcile(ctx, mgr)
+		rec.reconcile(ctx, mgr.DependencyID(), mgr)
 		// Mark health healthy so the subsequent reconcile transitions to Running.
 		mgr.setHealth(Health{Reported: ModeAuto, Effective: ModeAuto, Healthy: true})
-		rec.reconcile(ctx, mgr)
+		rec.reconcile(ctx, mgr.DependencyID(), mgr)
 		// Subsequent reconcile while still healthy must NOT republish.
-		rec.reconcile(ctx, mgr)
+		rec.reconcile(ctx, mgr.DependencyID(), mgr)
 		got := pub.phases()
 		want := []Phase{PhasePulling, PhaseStarting, PhaseRunning}
 		if !equalPhases(got, want) {
@@ -226,7 +431,7 @@ func TestReconciler_PublishesPhaseTransitions(t *testing.T) {
 		t.Parallel()
 		rec, mgr, pub := newFakeReconcilerHarness(t, "fail", []error{errors.New("boom")})
 		ctx := context.Background()
-		rec.reconcile(ctx, mgr)
+		rec.reconcile(ctx, mgr.DependencyID(), mgr)
 		got := pub.phases()
 		want := []Phase{PhasePulling, PhaseFailed}
 		if !equalPhases(got, want) {
@@ -239,9 +444,9 @@ func TestReconciler_PublishesPhaseTransitions(t *testing.T) {
 		rec, mgr, pub := newFakeReconcilerHarness(t, "steady", nil)
 		ctx := context.Background()
 		mgr.setHealth(Health{Reported: ModeAuto, Effective: ModeAuto, Healthy: true})
-		rec.reconcile(ctx, mgr)
-		rec.reconcile(ctx, mgr)
-		rec.reconcile(ctx, mgr)
+		rec.reconcile(ctx, mgr.DependencyID(), mgr)
+		rec.reconcile(ctx, mgr.DependencyID(), mgr)
+		rec.reconcile(ctx, mgr.DependencyID(), mgr)
 		got := pub.phases()
 		if len(got) != 1 || got[0] != PhaseRunning {
 			t.Errorf("phases = %v, want exactly [running] (republication suppressed)", got)
@@ -252,7 +457,7 @@ func TestReconciler_PublishesPhaseTransitions(t *testing.T) {
 func TestReconciler_DepPhaseEventsCarryActivityDiagnostics(t *testing.T) {
 	t.Parallel()
 	rec, mgr, pub := newFakeReconcilerHarness(t, "ollama", []error{nil})
-	rec.reconcile(context.Background(), mgr)
+	rec.reconcile(context.Background(), mgr.DependencyID(), mgr)
 
 	pub.mu.Lock()
 	defer pub.mu.Unlock()
@@ -296,7 +501,7 @@ func TestReconciler_WarmupExpiredPreservesHealthReason(t *testing.T) {
 	state.nextAttempt = now.Add(-time.Second)
 	rec.mu.Unlock()
 
-	rec.reconcile(context.Background(), mgr)
+	rec.reconcile(context.Background(), mgr.DependencyID(), mgr)
 
 	snapshot := rec.PhaseSnapshotFor("calibre")
 	if snapshot.Phase != PhaseFailed {
@@ -331,14 +536,14 @@ func TestReconciler_PhaseUpdatedAtChangesOnlyOnPhaseChange(t *testing.T) {
 	first := time.Unix(100, 0)
 	second := first.Add(time.Minute)
 	rec.clock = func() time.Time { return first }
-	rec.reconcile(context.Background(), mgr)
+	rec.reconcile(context.Background(), mgr.DependencyID(), mgr)
 	initial := rec.PhaseSnapshotFor("steady_time").PhaseUpdatedAt
 	if !initial.Equal(first) {
 		t.Fatalf("initial PhaseUpdatedAt = %v, want %v", initial, first)
 	}
 
 	rec.clock = func() time.Time { return second }
-	rec.reconcile(context.Background(), mgr)
+	rec.reconcile(context.Background(), mgr.DependencyID(), mgr)
 	got := rec.PhaseSnapshotFor("steady_time").PhaseUpdatedAt
 	if !got.Equal(initial) {
 		t.Fatalf("PhaseUpdatedAt changed on same-phase reconcile: got %v want %v", got, initial)
@@ -525,7 +730,7 @@ func TestReconciler_PullingNotRepublished(t *testing.T) {
 		[]error{errors.New("boom1"), errors.New("boom2")})
 
 	// First pass: Idle -> Pulling -> Failed (publishes Pulling, Failed).
-	rec.reconcile(context.Background(), mgr)
+	rec.reconcile(context.Background(), mgr.DependencyID(), mgr)
 
 	// Manually rewind the per-dep state: phase=Pulling, no backoff
 	// gate. This forces the next runEnsure to fire while the previous
@@ -539,7 +744,7 @@ func TestReconciler_PullingNotRepublished(t *testing.T) {
 
 	// Second pass: prev=Pulling, runEnsure fires again. The Pulling
 	// branch must suppress the duplicate publish.
-	rec.reconcile(context.Background(), mgr)
+	rec.reconcile(context.Background(), mgr.DependencyID(), mgr)
 
 	pullingCount := 0
 	for _, p := range pub.phases() {

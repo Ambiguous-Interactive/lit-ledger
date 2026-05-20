@@ -33,7 +33,7 @@ func (s *ContactService) setBus(bus *eventbus.Bus) { s.bus = bus }
 // Create validates the contact and inserts it, returning the new ID.
 func (s *ContactService) Create(ctx context.Context, contact *models.Contact) (int64, error) {
 	if strings.TrimSpace(contact.Name) == "" {
-		return 0, &ValidationError{Field: "Name", Message: "must not be empty"}
+		return 0, &ValidationError{Field: "name", Message: "must not be empty"}
 	}
 	id, err := s.repo.Create(ctx, contact)
 	if err != nil {
@@ -56,7 +56,7 @@ func (s *ContactService) List(ctx context.Context, limit, offset int) ([]models.
 // Update validates the contact and applies the changes.
 func (s *ContactService) Update(ctx context.Context, contact *models.Contact) error {
 	if strings.TrimSpace(contact.Name) == "" {
-		return &ValidationError{Field: "Name", Message: "must not be empty"}
+		return &ValidationError{Field: "name", Message: "must not be empty"}
 	}
 	if err := s.repo.Update(ctx, contact); err != nil {
 		return err

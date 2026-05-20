@@ -172,6 +172,46 @@ func TestHealthCachePanicRecovered(t *testing.T) {
 	}
 }
 
+func TestHealthCacheOnChangePanicDoesNotEscape(t *testing.T) {
+	t.Parallel()
+
+	cache := newHealthCache(time.Second)
+	cache.onChange = func(string, bool, Health, Health) {
+		panic("onChange boom")
+	}
+	var recovered any
+	var stack []byte
+	cache.onChangePanic = func(_ string, rec any, gotStack []byte) {
+		recovered = rec
+		stack = gotStack
+	}
+	var calls int32
+	got := cache.getOrFetch(context.Background(), "boom", func(_ context.Context) Health {
+		atomic.AddInt32(&calls, 1)
+		return Health{Reported: ModeAuto, Effective: ModeAuto, Healthy: true}
+	})
+	if !got.Healthy {
+		t.Fatalf("Health after onChange panic = %+v, want healthy fetch result", got)
+	}
+
+	again := cache.getOrFetch(context.Background(), "boom", func(_ context.Context) Health {
+		atomic.AddInt32(&calls, 1)
+		return Health{Reported: ModeAuto, Effective: ModeAuto, Healthy: false}
+	})
+	if !again.Healthy {
+		t.Fatalf("cached Health after onChange panic = %+v, want original healthy result", again)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("fetch calls = %d, want 1", got)
+	}
+	if recovered != "onChange boom" {
+		t.Fatalf("recovered panic = %#v, want onChange boom", recovered)
+	}
+	if !strings.Contains(string(stack), "callHealthChangeHook") {
+		t.Fatalf("stack missing callHealthChangeHook frame: %s", stack)
+	}
+}
+
 // TestCheckedHealthRecoversManagerPanic pins B3 at the public seam: a
 // Manager whose HealthCheck panics is reported as Healthy=false with
 // the panic value in Reason.
@@ -194,6 +234,22 @@ func TestCheckedHealthRecoversManagerPanic(t *testing.T) {
 	}
 	if !strings.Contains(got.Reason, "explode") {
 		t.Fatalf("Reason %q does not contain panic value (cached path)", got.Reason)
+	}
+}
+
+func TestCheckedHealthRecoversDependencyIDPanicWithCache(t *testing.T) {
+	t.Parallel()
+
+	cache := NewHealthCache(time.Second)
+	got := CheckedHealth(context.Background(), panickingDependencyIDManager{}, cache)
+	if got.Healthy {
+		t.Fatal("Healthy = true after DependencyID panic, want false")
+	}
+	if !strings.Contains(got.Reason, "DependencyID panicked") {
+		t.Fatalf("Reason %q does not mention DependencyID panic", got.Reason)
+	}
+	if got.CheckedAt.IsZero() {
+		t.Fatal("CheckedAt is zero on DependencyID panic")
 	}
 }
 
@@ -321,3 +377,23 @@ func (c *countingManager) Endpoint() (string, bool, string) {
 }
 func (c *countingManager) Stop(ctx context.Context) error { return c.base.Stop(ctx) }
 func (c *countingManager) String() string                 { return c.base.String() }
+
+type panickingDependencyIDManager struct{}
+
+func (panickingDependencyIDManager) DependencyID() string { panic("id boom") }
+func (panickingDependencyIDManager) DefaultMode() Mode    { return ModeAuto }
+func (panickingDependencyIDManager) SupportedModes() []Mode {
+	return []Mode{ModeAuto, ModeExternal}
+}
+func (panickingDependencyIDManager) SettingKeys() ManagedKeys {
+	return ManagedKeys{EnabledKey: "dep.panicking.enabled"}
+}
+func (panickingDependencyIDManager) EnsureRunning(context.Context) error { return nil }
+func (panickingDependencyIDManager) HealthCheck(context.Context) Health {
+	return Health{Reported: ModeAuto, Effective: ModeAuto, Healthy: true}
+}
+func (panickingDependencyIDManager) Endpoint() (string, bool, string) {
+	return "http://panic.invalid", true, ""
+}
+func (panickingDependencyIDManager) Stop(context.Context) error { return nil }
+func (panickingDependencyIDManager) String() string             { return "panic@auto" }

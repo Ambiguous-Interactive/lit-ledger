@@ -100,6 +100,62 @@ paths:
           description: Missing or invalid bearer session.
         "500":
           description: Internal server error during session revocation.
+  /api/auth/oidc/start:
+    get:
+      operationId: startOidcLogin
+      summary: Start an OIDC authorization-code login flow.
+      description: >
+        Creates short-lived server-side OIDC state and returns the provider
+        authorization URL. The returned URL includes PKCE S256 challenge
+        parameters and the configured redirect URI.
+      tags:
+        - auth
+      responses:
+        "200":
+          description: OIDC authorization URL created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcStartResponse"
+        "429":
+          description: OIDC login attempts are rate-limited.
+        "503":
+          description: OIDC login is not configured.
+        "500":
+          description: Internal server error during OIDC login start.
+  /api/auth/oidc/callback:
+    post:
+      operationId: completeOidcCallback
+      summary: Complete an OIDC authorization-code callback.
+      description: >
+        Consumes one-use OIDC state, exchanges the authorization code,
+        verifies the provider ID token, resolves an existing bound stable
+        issuer/subject identity, and returns a fresh bearer session token.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OidcCallbackRequest"
+      responses:
+        "201":
+          description: OIDC login completed and bearer session issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcCallbackResponse"
+        "400":
+          description: Invalid callback request.
+        "401":
+          description: OIDC state is missing, invalid, expired, replayed, nonce validation failed, identity is unbound, or user is disabled.
+        "429":
+          description: OIDC callback attempts are rate-limited.
+        "503":
+          description: OIDC login is not configured.
+        "500":
+          description: Internal server error during OIDC callback completion.
   /api/auth/invitations:
     get:
       operationId: listInvitations
@@ -400,6 +456,59 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/RecoverySessionPayload"
+    OidcStartPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - authorizationUrl
+      properties:
+        authorizationUrl:
+          type: string
+          format: uri
+    OidcStartResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/OidcStartPayload"
+    OidcCallbackRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - state
+      properties:
+        code:
+          type: string
+        state:
+          type: string
+    OidcCallbackPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        sessionToken:
+          type: string
+    OidcCallbackResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/OidcCallbackPayload"
     StatusPayload:
       type: object
       additionalProperties: false
@@ -563,9 +672,11 @@ components:
         - invitationToken
       description: >
         The invitation token is the one-time raw token issued at invitation
-        creation time. displayName and email are optional overrides; when
-        omitted the server falls back to the invitation's stored label and
-        target email (and finally to a placeholder display name).
+        creation time. displayName is an optional profile override. email is
+        optional for open/label-only invitations; targeted invitations require
+        any supplied email to normalize to the invitation target email. When
+        fields are omitted the server falls back to the invitation's stored
+        label and target email (and finally to a placeholder display name).
       properties:
         invitationToken:
           type: string

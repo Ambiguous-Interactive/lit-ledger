@@ -38,7 +38,7 @@ func (s *AuthorService) setBus(bus *eventbus.Bus) { s.bus = bus }
 // Create validates the author and inserts it, returning the new ID.
 func (s *AuthorService) Create(ctx context.Context, author *models.Author) (int64, error) {
 	if strings.TrimSpace(author.Name) == "" {
-		return 0, &ValidationError{Field: "Name", Message: "must not be empty"}
+		return 0, &ValidationError{Field: "name", Message: "must not be empty"}
 	}
 	id, err := s.repo.Create(ctx, author)
 	if err != nil {
@@ -61,7 +61,7 @@ func (s *AuthorService) List(ctx context.Context, limit, offset int) ([]models.A
 // Update validates the author and applies the changes.
 func (s *AuthorService) Update(ctx context.Context, author *models.Author) error {
 	if strings.TrimSpace(author.Name) == "" {
-		return &ValidationError{Field: "Name", Message: "must not be empty"}
+		return &ValidationError{Field: "name", Message: "must not be empty"}
 	}
 	if err := s.repo.Update(ctx, author); err != nil {
 		return err

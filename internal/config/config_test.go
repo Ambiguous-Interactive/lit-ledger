@@ -512,6 +512,131 @@ func TestLoadUnsafeAdminEndpointParsing(t *testing.T) {
 	}
 }
 
+func TestLoadOIDCConfig(t *testing.T) {
+	t.Run("configured", func(t *testing.T) {
+		t.Setenv("DATA_DIR", t.TempDir())
+		t.Setenv("OIDC_ISSUER_URL", " https://issuer.example.test ")
+		t.Setenv("OIDC_CLIENT_ID", " lit-ledger ")
+		t.Setenv("OIDC_CLIENT_SECRET", " secret ")
+		t.Setenv("OIDC_REDIRECT_URL", " https://app.example.test/auth/callback ")
+		t.Setenv("OIDC_SCOPES", "openid,profile email")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if cfg.OIDCIssuerURL != "https://issuer.example.test" {
+			t.Fatalf("OIDCIssuerURL = %q", cfg.OIDCIssuerURL)
+		}
+		if cfg.OIDCClientID != "lit-ledger" || cfg.OIDCClientSecret != "secret" {
+			t.Fatalf("OIDC client fields = id %q secret %q", cfg.OIDCClientID, cfg.OIDCClientSecret)
+		}
+		if cfg.OIDCRedirectURL != "https://app.example.test/auth/callback" {
+			t.Fatalf("OIDCRedirectURL = %q", cfg.OIDCRedirectURL)
+		}
+		if got := strings.Join(cfg.OIDCScopes, ","); got != "openid,profile,email" {
+			t.Fatalf("OIDCScopes = %q, want openid,profile,email", got)
+		}
+	})
+
+	t.Run("loopback http allowed for local dev", func(t *testing.T) {
+		t.Setenv("DATA_DIR", t.TempDir())
+		t.Setenv("OIDC_ISSUER_URL", "http://127.0.0.1:5556")
+		t.Setenv("OIDC_CLIENT_ID", "lit-ledger")
+		t.Setenv("OIDC_REDIRECT_URL", "http://localhost:8080/auth/callback")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() returned error: %v", err)
+		}
+		if cfg.OIDCIssuerURL != "http://127.0.0.1:5556" {
+			t.Fatalf("OIDCIssuerURL = %q, want loopback issuer", cfg.OIDCIssuerURL)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "missing issuer",
+			env: map[string]string{
+				"OIDC_CLIENT_ID":    "client",
+				"OIDC_REDIRECT_URL": "https://app.example.test/auth/callback",
+			},
+			want: "OIDC_ISSUER_URL",
+		},
+		{
+			name: "invalid redirect",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":   "https://issuer.example.test",
+				"OIDC_CLIENT_ID":    "client",
+				"OIDC_REDIRECT_URL": "://bad",
+			},
+			want: "OIDC_REDIRECT_URL",
+		},
+		{
+			name: "http issuer must be loopback",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":   "http://issuer.example.test",
+				"OIDC_CLIENT_ID":    "client",
+				"OIDC_REDIRECT_URL": "https://app.example.test/auth/callback",
+			},
+			want: "OIDC_ISSUER_URL must use https unless host is loopback",
+		},
+		{
+			name: "issuer rejects query",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":   "https://issuer.example.test?tenant=a",
+				"OIDC_CLIENT_ID":    "client",
+				"OIDC_REDIRECT_URL": "https://app.example.test/auth/callback",
+			},
+			want: "OIDC_ISSUER_URL must not include a query string",
+		},
+		{
+			name: "redirect rejects fragment",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":   "https://issuer.example.test",
+				"OIDC_CLIENT_ID":    "client",
+				"OIDC_REDIRECT_URL": "https://app.example.test/auth/callback#token",
+			},
+			want: "OIDC_REDIRECT_URL must not include a fragment",
+		},
+		{
+			name: "issuer rejects userinfo",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":   "https://user:pass@issuer.example.test",
+				"OIDC_CLIENT_ID":    "client",
+				"OIDC_REDIRECT_URL": "https://app.example.test/auth/callback",
+			},
+			want: "OIDC_ISSUER_URL must not include userinfo",
+		},
+		{
+			name: "missing openid scope",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":   "https://issuer.example.test",
+				"OIDC_CLIENT_ID":    "client",
+				"OIDC_REDIRECT_URL": "https://app.example.test/auth/callback",
+				"OIDC_SCOPES":       "profile email",
+			},
+			want: "OIDC_SCOPES",
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATA_DIR", t.TempDir())
+			for key, value := range tc.env {
+				t.Setenv(key, value)
+			}
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load() error = %v, want diagnostic containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadDataDirCreation(t *testing.T) {
 	base := t.TempDir()
 	nested := filepath.Join(base, "a", "b", "c")

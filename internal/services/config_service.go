@@ -33,7 +33,7 @@ func (s *ConfigService) setBus(bus *eventbus.Bus) { s.bus = bus }
 // Get retrieves a single config entry by key.
 func (s *ConfigService) Get(ctx context.Context, key string) (*models.AppConfig, error) {
 	if key == "" {
-		return nil, &ValidationError{Field: "Key", Message: "must not be empty"}
+		return nil, &ValidationError{Field: "key", Message: "must not be empty"}
 	}
 	return s.repo.Get(ctx, key)
 }
@@ -41,7 +41,7 @@ func (s *ConfigService) Get(ctx context.Context, key string) (*models.AppConfig,
 // Set upserts a config entry.
 func (s *ConfigService) Set(ctx context.Context, key, value string) error {
 	if key == "" {
-		return &ValidationError{Field: "Key", Message: "must not be empty"}
+		return &ValidationError{Field: "key", Message: "must not be empty"}
 	}
 	if err := s.repo.Set(ctx, key, value); err != nil {
 		return err
@@ -58,7 +58,7 @@ func (s *ConfigService) Set(ctx context.Context, key, value string) error {
 func (s *ConfigService) SetMany(ctx context.Context, entries map[string]string) error {
 	for key := range entries {
 		if key == "" {
-			return &ValidationError{Field: "Key", Message: "must not be empty"}
+			return &ValidationError{Field: "key", Message: "must not be empty"}
 		}
 	}
 
@@ -84,7 +84,7 @@ func (s *ConfigService) List(ctx context.Context) ([]models.AppConfig, error) {
 // Delete removes a config entry by key.
 func (s *ConfigService) Delete(ctx context.Context, key string) error {
 	if key == "" {
-		return &ValidationError{Field: "Key", Message: "must not be empty"}
+		return &ValidationError{Field: "key", Message: "must not be empty"}
 	}
 	if err := s.repo.Delete(ctx, key); err != nil {
 		return err

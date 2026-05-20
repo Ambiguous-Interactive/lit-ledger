@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/backup"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/pathutil"
 )
 
 // BackupService orchestrates backup and restore operations.
@@ -155,11 +155,7 @@ func (s *BackupService) GetBackupFilePath(record *models.BackupRecord) (string, 
 
 	backupDir := filepath.Clean(s.engine.BackupDir())
 	resolved := filepath.Clean(filepath.Join(backupDir, record.Filename))
-	rel, err := filepath.Rel(backupDir, resolved)
-	if err != nil {
-		return "", fmt.Errorf("resolving backup %d file path: %w", record.ID, err)
-	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	if !pathutil.HasPathPrefix(resolved, backupDir) {
 		return "", fmt.Errorf("backup %d filename %q resolves outside backup directory", record.ID, record.Filename)
 	}
 

@@ -154,3 +154,47 @@ func TestRouterServices_ReconcilerWiredByRegisterRoutes(t *testing.T) {
 		t.Fatal("RouterServices.HealthCache is nil; the deps lifecycle path is unwired")
 	}
 }
+
+// TestRouterServices_IdentityCleanupWiredByRegisterRoutes is the
+// production-wiring assertion for the identity cleanup sweeper: a regression
+// that drops the IdentityCleanupService construction (or zeros the field on
+// the returned RouterServices) would let the ephemeral identity tables grow
+// unbounded with no one noticing because the sweeper "exists" only as dead
+// code. The sweeper must always run, regardless of whether OIDC is
+// configured, so this asserts the field is non-nil.
+func TestRouterServices_IdentityCleanupWiredByRegisterRoutes(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	database, err := db.NewDB(dbPath, 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	cfg := &config.Config{
+		DBPath:  dbPath,
+		DataDir: t.TempDir(),
+	}
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	if svcs == nil {
+		t.Fatal("RegisterRoutes returned nil RouterServices")
+	}
+	if svcs.IdentityCleanup == nil {
+		t.Fatal("RouterServices.IdentityCleanup is nil; the identity-retention sweeper is unwired " +
+			"(regression in RegisterRoutes) — the ephemeral identity tables would grow unbounded")
+	}
+
+	// The sweeper must be startable and cleanly stoppable through the same
+	// lifecycle main.go uses, so a wiring regression surfaces here too.
+	if err := svcs.IdentityCleanup.Start(context.Background()); err != nil {
+		t.Fatalf("IdentityCleanup.Start returned error: %v", err)
+	}
+	if err := svcs.IdentityCleanup.Stop(context.Background()); err != nil {
+		t.Fatalf("IdentityCleanup.Stop returned error: %v", err)
+	}
+}

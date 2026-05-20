@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -33,6 +34,11 @@ var ErrInvitationAlreadyRedeemed = errors.New("invitation already redeemed")
 const bootstrapSessionTTL = 7 * 24 * time.Hour
 const recoverySessionTTL = 15 * time.Minute
 const invitationTTL = 7 * 24 * time.Hour
+const oidcAuthStateTTL = 10 * time.Minute
+
+// ErrOIDCNotConfigured is returned when OIDC login is requested without a
+// configured provider.
+var ErrOIDCNotConfigured = errors.New("oidc login is not configured")
 
 // BootstrapAdminInput carries the first-admin profile and request metadata.
 type BootstrapAdminInput struct {
@@ -101,6 +107,57 @@ type CreateInvitationResult struct {
 	InvitationToken string
 }
 
+// OIDCStartInput carries request metadata for a new OIDC auth-code flow.
+type OIDCStartInput struct {
+	RedirectURI string
+	UserAgent   string
+	IPAddress   string
+}
+
+// OIDCStartResult is returned after creating an OIDC auth-code flow.
+type OIDCStartResult struct {
+	AuthorizationURL string
+}
+
+// OIDCCallbackInput carries the provider authorization-code callback.
+type OIDCCallbackInput struct {
+	Code      string
+	State     string
+	UserAgent string
+	IPAddress string
+}
+
+// OIDCCallbackResult carries the authenticated principal and one-time raw
+// bearer session token issued after a successful OIDC callback.
+type OIDCCallbackResult struct {
+	Principal    AuthPrincipal
+	SessionToken string
+}
+
+// OIDCExchangeInput is passed to the configured OIDC provider.
+type OIDCExchangeInput struct {
+	Code         string
+	CodeVerifier string
+	RedirectURI  string
+}
+
+// OIDCProviderIdentity is the stable identity extracted from a verified ID
+// token.
+type OIDCProviderIdentity struct {
+	Issuer      string
+	Subject     string
+	Email       string
+	DisplayName string
+	Nonce       string
+}
+
+// OIDCProvider defines the provider operations IdentityService needs for an
+// authorization-code + PKCE login flow.
+type OIDCProvider interface {
+	AuthCodeURL(ctx context.Context, state, nonce, codeChallenge, redirectURI string) (string, error)
+	Exchange(ctx context.Context, input OIDCExchangeInput) (OIDCProviderIdentity, error)
+}
+
 // InvitationView is an invitation representation safe for service callers.
 type InvitationView struct {
 	ID               int64
@@ -124,6 +181,9 @@ type IdentityService struct {
 	sessionRepo    *db.SessionRepository
 	adminRepo      *db.InstanceAdminRepository
 	invitationRepo *db.InvitationRepository
+	identityRepo   *db.ExternalIdentityRepository
+	oidcStateRepo  *db.OIDCAuthStateRepository
+	oidcProvider   OIDCProvider
 	now            func() models.UnixTime
 	token          func() (string, error)
 	// invitationLookupFn defaults to invitationRepo.GetByTokenHash and
@@ -150,6 +210,15 @@ func NewIdentityService(
 		token:              newSessionToken,
 		invitationLookupFn: invitationRepo.GetByTokenHash,
 	}
+}
+
+// WithOIDC enables OIDC login for this service. It returns s for constructor
+// chaining at router setup.
+func (s *IdentityService) WithOIDC(identityRepo *db.ExternalIdentityRepository, stateRepo *db.OIDCAuthStateRepository, provider OIDCProvider) *IdentityService {
+	s.identityRepo = identityRepo
+	s.oidcStateRepo = stateRepo
+	s.oidcProvider = provider
+	return s
 }
 
 // BootstrapStatus reports whether first-admin bootstrap has already completed.
@@ -238,15 +307,9 @@ func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken 
 		return nil, ErrUnauthenticated
 	}
 
-	user, err := s.userRepo.GetByID(ctx, session.UserID)
+	user, err := s.activeAuthUserByID(ctx, session.UserID)
 	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return nil, ErrUnauthenticated
-		}
 		return nil, err
-	}
-	if user.Status != models.UserStatusActive {
-		return nil, ErrUnauthenticated
 	}
 
 	_, adminErr := s.adminRepo.GetByUserID(ctx, user.ID)
@@ -265,14 +328,14 @@ func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken 
 func (s *IdentityService) CreateRecoverySession(ctx context.Context, input RecoverySessionInput) (*BootstrapAdminResult, error) {
 	userID, err := s.adminRepo.GetFirstActiveUserID(ctx)
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
 		return nil, err
 	}
-	user, err := s.userRepo.GetByID(ctx, userID)
+	user, err := s.activeAuthUserByID(ctx, userID)
 	if err != nil {
 		return nil, err
-	}
-	if user.Status != models.UserStatusActive {
-		return nil, db.ErrNotFound
 	}
 
 	rawToken, err := s.token()
@@ -318,6 +381,178 @@ func (s *IdentityService) LogoutPrincipal(ctx context.Context, principal *AuthPr
 		return err
 	}
 	return nil
+}
+
+// StartOIDCLogin creates a one-use authorization-code flow and returns the
+// provider authorization URL.
+func (s *IdentityService) StartOIDCLogin(ctx context.Context, input OIDCStartInput) (*OIDCStartResult, error) {
+	if s.oidcProvider == nil || s.oidcStateRepo == nil {
+		return nil, ErrOIDCNotConfigured
+	}
+	redirectURI := strings.TrimSpace(input.RedirectURI)
+	if redirectURI == "" {
+		return nil, ErrOIDCNotConfigured
+	}
+
+	rawState, err := s.token()
+	if err != nil {
+		return nil, fmt.Errorf("generating oidc state: %w", err)
+	}
+	stateHash, err := models.HashOIDCState(rawState)
+	if err != nil {
+		return nil, fmt.Errorf("hashing oidc state: %w", err)
+	}
+	rawNonce, err := s.token()
+	if err != nil {
+		return nil, fmt.Errorf("generating oidc nonce: %w", err)
+	}
+	nonceHash, err := models.HashOIDCState(rawNonce)
+	if err != nil {
+		return nil, fmt.Errorf("hashing oidc nonce: %w", err)
+	}
+	codeVerifier, err := s.token()
+	if err != nil {
+		return nil, fmt.Errorf("generating oidc code verifier: %w", err)
+	}
+	codeChallenge := pkceS256Challenge(codeVerifier)
+
+	// Build the authorization URL BEFORE persisting the state row. If
+	// AuthCodeURL fails (discovery/network), an early Create would leave an
+	// orphaned auth-state row holding a PKCE verifier that no callback can
+	// ever consume; persisting only once the URL is in hand avoids that.
+	authURL, err := s.oidcProvider.AuthCodeURL(ctx, rawState, rawNonce, codeChallenge, redirectURI)
+	if err != nil {
+		return nil, fmt.Errorf("building oidc authorization url: %w", err)
+	}
+
+	now := s.now()
+	state := &models.OIDCAuthState{
+		StateHash:    stateHash,
+		NonceHash:    nonceHash,
+		CodeVerifier: codeVerifier,
+		RedirectURI:  redirectURI,
+		ExpiresAt:    models.UnixTime{Time: now.Time.Add(oidcAuthStateTTL)},
+		UserAgent:    strings.TrimSpace(input.UserAgent),
+		IPAddress:    strings.TrimSpace(input.IPAddress),
+	}
+	if _, err := s.oidcStateRepo.Create(ctx, state); err != nil {
+		return nil, err
+	}
+	return &OIDCStartResult{AuthorizationURL: authURL}, nil
+}
+
+// CompleteOIDCCallback validates a one-use OIDC callback state, resolves the
+// stable external identity, and issues a bearer session.
+func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCallbackInput) (*OIDCCallbackResult, error) {
+	if s.oidcProvider == nil || s.oidcStateRepo == nil || s.identityRepo == nil {
+		return nil, ErrOIDCNotConfigured
+	}
+	code := strings.TrimSpace(input.Code)
+	rawState := strings.TrimSpace(input.State)
+	if code == "" {
+		return nil, &ValidationError{Field: "code", Message: "must not be empty"}
+	}
+	if rawState == "" {
+		return nil, ErrUnauthenticated
+	}
+	stateHash, err := models.HashOIDCState(rawState)
+	if err != nil {
+		return nil, ErrUnauthenticated
+	}
+	state, err := s.oidcStateRepo.Consume(ctx, stateHash)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
+		return nil, err
+	}
+
+	identity, err := s.oidcProvider.Exchange(ctx, OIDCExchangeInput{
+		Code:         code,
+		CodeVerifier: state.CodeVerifier,
+		RedirectURI:  state.RedirectURI,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("oidc exchange: %w", err)
+	}
+	identity, err = validateOIDCProviderIdentity(identity)
+	if err != nil {
+		return nil, err
+	}
+	nonceHash, err := models.HashOIDCState(identity.Nonce)
+	if err != nil || nonceHash != state.NonceHash {
+		return nil, ErrUnauthenticated
+	}
+
+	rawSessionToken, err := s.token()
+	if err != nil {
+		return nil, fmt.Errorf("generating oidc session token: %w", err)
+	}
+	sessionTokenHash, err := models.HashSessionToken(rawSessionToken)
+	if err != nil {
+		return nil, fmt.Errorf("hashing oidc session token: %w", err)
+	}
+
+	principal, err := s.completeOIDCIdentityLogin(ctx, identity, sessionTokenHash, input.UserAgent, input.IPAddress)
+	if err != nil {
+		return nil, err
+	}
+	return &OIDCCallbackResult{Principal: *principal, SessionToken: rawSessionToken}, nil
+}
+
+func (s *IdentityService) completeOIDCIdentityLogin(ctx context.Context, providerIdentity OIDCProviderIdentity, sessionTokenHash, userAgent, ipAddress string) (*AuthPrincipal, error) {
+	now := s.now()
+	existing, err := s.identityRepo.GetByProviderIssuerSubject(ctx, "oidc", providerIdentity.Issuer, providerIdentity.Subject)
+	if err == nil {
+		user, err := s.activeAuthUserByID(ctx, existing.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.identityRepo.UpdateLastLogin(ctx, existing.ID, providerIdentity.Email, now); err != nil {
+			return nil, err
+		}
+		session := &models.Session{
+			TokenHash: sessionTokenHash,
+			UserID:    user.ID,
+			ExpiresAt: models.UnixTime{Time: now.Time.Add(bootstrapSessionTTL)},
+			UserAgent: strings.TrimSpace(userAgent),
+			IPAddress: strings.TrimSpace(ipAddress),
+		}
+		if _, err := s.sessionRepo.Create(ctx, session); err != nil {
+			return nil, err
+		}
+		return s.principalForUserSession(ctx, user, session)
+	}
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, ErrUnauthenticated
+	}
+	return nil, err
+}
+
+func (s *IdentityService) activeAuthUserByID(ctx context.Context, userID int64) (*models.User, error) {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
+		return nil, err
+	}
+	if user.Status != models.UserStatusActive {
+		return nil, ErrUnauthenticated
+	}
+	return user, nil
+}
+
+func (s *IdentityService) principalForUserSession(ctx context.Context, user *models.User, session *models.Session) (*AuthPrincipal, error) {
+	_, adminErr := s.adminRepo.GetByUserID(ctx, user.ID)
+	if adminErr != nil && !errors.Is(adminErr, db.ErrNotFound) {
+		return nil, adminErr
+	}
+	return &AuthPrincipal{
+		User:          userView(*user),
+		Session:       sessionView(*session),
+		InstanceAdmin: adminErr == nil,
+	}, nil
 }
 
 // RedeemInvitationInput carries an invitation redemption request along
@@ -386,11 +621,7 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 		displayName = "Invited User"
 	}
 
-	emailSource := input.Email
-	if strings.TrimSpace(emailSource) == "" {
-		emailSource = invitation.TargetEmail
-	}
-	email, err := normalizeOptionalEmail(emailSource, "email")
+	email, err := redeemInvitationEmail(invitation, input.Email)
 	if err != nil {
 		return nil, err
 	}
@@ -570,9 +801,55 @@ func normalizeOptionalEmail(value, field string) (string, error) {
 	}
 	addr, err := mail.ParseAddress(trimmed)
 	if err != nil || addr.Address == "" {
-		return "", &ValidationError{Field: field, Message: "must be a valid email address"}
+		return "", &ValidationError{Field: clientValidationField(field), Message: "must be a valid email address"}
 	}
 	return strings.ToLower(addr.Address), nil
+}
+
+func redeemInvitationEmail(invitation *models.Invitation, inputEmail string) (string, error) {
+	email, err := normalizeOptionalEmail(inputEmail, "email")
+	if err != nil {
+		return "", err
+	}
+	targetEmail, err := normalizeOptionalEmail(invitation.TargetEmail, "email")
+	if err != nil {
+		return "", ErrInvitationGone
+	}
+	if targetEmail == "" {
+		return email, nil
+	}
+	if email == "" {
+		return targetEmail, nil
+	}
+	if email != targetEmail {
+		return "", &ValidationError{Field: "email", Message: "must match invitation target email"}
+	}
+	return targetEmail, nil
+}
+
+func validateOIDCProviderIdentity(identity OIDCProviderIdentity) (OIDCProviderIdentity, error) {
+	if strings.TrimSpace(identity.Issuer) == "" {
+		return OIDCProviderIdentity{}, ErrUnauthenticated
+	}
+	if strings.TrimSpace(identity.Subject) == "" {
+		return OIDCProviderIdentity{}, ErrUnauthenticated
+	}
+	if strings.TrimSpace(identity.Nonce) == "" {
+		return OIDCProviderIdentity{}, ErrUnauthenticated
+	}
+	if identity.Email != "" {
+		email, err := normalizeOptionalEmail(identity.Email, "email")
+		if err != nil {
+			return OIDCProviderIdentity{}, ErrUnauthenticated
+		}
+		identity.Email = email
+	}
+	return identity, nil
+}
+
+func pkceS256Challenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 func userView(user models.User) UserView {

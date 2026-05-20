@@ -35,7 +35,7 @@ func (s *BookService) setBus(bus *eventbus.Bus) { s.bus = bus }
 // Create validates the book and inserts it, returning the new ID.
 func (s *BookService) Create(ctx context.Context, book *models.Book) (int64, error) {
 	if strings.TrimSpace(book.Title) == "" {
-		return 0, &ValidationError{Field: "Title", Message: "must not be empty"}
+		return 0, &ValidationError{Field: "title", Message: "must not be empty"}
 	}
 	if err := validateBookSource(book); err != nil {
 		return 0, err
@@ -74,7 +74,7 @@ func (s *BookService) List(ctx context.Context, limit, offset int, filter db.Boo
 // Update validates the book and applies the changes.
 func (s *BookService) Update(ctx context.Context, book *models.Book) error {
 	if strings.TrimSpace(book.Title) == "" {
-		return &ValidationError{Field: "Title", Message: "must not be empty"}
+		return &ValidationError{Field: "title", Message: "must not be empty"}
 	}
 	if err := validateBookSource(book); err != nil {
 		return err

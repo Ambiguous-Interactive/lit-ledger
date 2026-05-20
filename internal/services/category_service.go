@@ -37,10 +37,10 @@ func (s *CategoryService) setBus(bus *eventbus.Bus) { s.bus = bus }
 // Create validates the category and inserts it, returning the new ID.
 func (s *CategoryService) Create(ctx context.Context, category *models.Category) (int64, error) {
 	if strings.TrimSpace(category.Name) == "" {
-		return 0, &ValidationError{Field: "Name", Message: "must not be empty"}
+		return 0, &ValidationError{Field: "name", Message: "must not be empty"}
 	}
 	if strings.TrimSpace(category.Slug) == "" {
-		return 0, &ValidationError{Field: "Slug", Message: "must not be empty"}
+		return 0, &ValidationError{Field: "slug", Message: "must not be empty"}
 	}
 	id, err := s.repo.Create(ctx, category)
 	if err != nil {

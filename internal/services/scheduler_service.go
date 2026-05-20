@@ -65,8 +65,8 @@ const defaultStopTimeout = 30 * time.Second
 // defaultWritebackTimeout bounds the context used to persist a tick's
 // result row. Short by design: once the runner has finished we just need
 // to stamp the row before the scheduler exits. Separate from the runner
-// context so graceful shutdown can still record outcomes even if the
-// rootCtx (which we keep only for DB loads) was cancelled by SIGTERM.
+// context, and rooted at a cancellation-immune copy of rootCtx, so graceful
+// shutdown can still record outcomes even if rootCtx was cancelled by SIGTERM.
 const defaultWritebackTimeout = 15 * time.Second
 
 // Runner abstracts a job handler so tests can inject fakes. The libraryID
@@ -202,12 +202,15 @@ type SchedulerService struct {
 	// tickClock is injectable for tests so they can simulate an NTP backward
 	// step without touching the real wall clock.
 	tickClock func() time.Time
-	// rootCtx is captured at Start() and used ONLY as the parent of the
-	// initial DB-load context. Tick handlers intentionally do NOT inherit
-	// from rootCtx: they run on context.Background() so that SIGTERM-driven
-	// cancellation of rootCtx does not kill in-flight ticks.
-	// gocron.Scheduler.Shutdown() (invoked via Stop() with StopTimeout) is
-	// the real termination signal for a live tick.
+	// rootCtx is captured at Start() and used as the parent of the initial
+	// DB-load context AND, via detachedWorkerContext, of each tick's
+	// runner/writeback contexts. Tick handlers derive from a cancellation-
+	// immune copy of rootCtx (context.WithoutCancel) so SIGTERM-driven
+	// cancellation of rootCtx does not kill in-flight ticks, while any
+	// observability values carried on rootCtx still propagate.
+	// gocron.Scheduler.Shutdown()
+	// (invoked via Stop() with StopTimeout) is the real termination signal
+	// for a live tick.
 	rootCtx context.Context
 }
 
@@ -681,20 +684,24 @@ func buildJobDefinition(schedule models.CalibreSchedule) (gocron.JobDefinition, 
 // result. A panic is recorded as a failure with the stack trace in
 // last_error so on-call engineers have a diagnostic starting point.
 //
-// Context design: tick handlers run on contexts derived from
-// context.Background(), NOT from rootCtx. The rationale: when SIGTERM
-// fires, main.go cancels the rootCtx that was passed to Start(), but we
-// want in-flight ticks to keep running (and to record their results) until
-// gocron.Scheduler.Shutdown() actively aborts them. Shutdown() -- wired
-// via WithStopTimeout in the constructor -- is the real termination
-// signal; rootCtx is kept on the struct only so the initial DB load at
-// Start() inherits request cancellation cleanly.
+// Context design: tick handlers run on contexts derived from rootCtx via
+// detachedWorkerContext (context.WithoutCancel), so they propagate any
+// observability values carried on rootCtx while staying immune to its
+// cancellation/deadline. The
+// rationale: when SIGTERM fires, main.go cancels the rootCtx that was passed
+// to Start(), but we want in-flight ticks to keep running (and to record their
+// results) until gocron.Scheduler.Shutdown() actively aborts them. Shutdown()
+// -- wired via WithStopTimeout in the constructor -- is the authoritative
+// termination signal; rootCtx is captured under s.mu and used both for the
+// initial DB load at Start() and as the value-bearing parent of each tick's
+// runner/writeback contexts.
 func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.ScheduleKind) {
 	s.mu.Lock()
 	clock := s.tickClock
 	jobTimeout := s.cfg.JobTimeout
 	writebackTimeout := s.cfg.WritebackTimeout
 	runner := s.runners[kind]
+	rootCtx := s.rootCtx
 	s.mu.Unlock()
 
 	if clock == nil {
@@ -709,10 +716,12 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 
 	tickStart := models.UnixTime{Time: clock().UTC()}
 
-	// Runner ctx: derived from Background, not rootCtx, so SIGTERM does
-	// not cancel in-flight ticks mid-run. gocron.Scheduler.Shutdown() is
-	// the authoritative termination signal via WithStopTimeout.
-	ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
+	// Runner ctx: derived from rootCtx via detachedWorkerContext, so it
+	// propagates any observability values carried on rootCtx but SIGTERM-driven
+	// cancellation of rootCtx does not cancel in-flight ticks mid-run.
+	// gocron.Scheduler.Shutdown() is the authoritative termination signal
+	// via WithStopTimeout.
+	ctx, cancel := context.WithTimeout(detachedWorkerContext(rootCtx), jobTimeout)
 	defer cancel()
 
 	status := string(models.ScheduleStatusSuccess)
@@ -757,9 +766,10 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 		lastErrStr = &msg
 	}
 
-	// Writeback ctx: also Background-derived so the tick result row is
-	// persisted even if rootCtx was cancelled during the runner call.
-	writeCtx, writeCancel := context.WithTimeout(context.Background(), writebackTimeout)
+	// Writeback ctx: also derived from rootCtx via detachedWorkerContext so
+	// the tick result row is persisted (carrying any observability values on
+	// rootCtx) even if rootCtx was cancelled during the runner call.
+	writeCtx, writeCancel := context.WithTimeout(detachedWorkerContext(rootCtx), writebackTimeout)
 	defer writeCancel()
 	if err := s.repo.UpdateScheduleTick(
 		writeCtx, scheduleID, tickStart, nextRun, status, lastErrStr,

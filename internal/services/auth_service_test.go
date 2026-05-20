@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -93,6 +94,16 @@ func TestIdentityServiceAuthPrincipalOutputsExcludeTokenVerifierMaterial(t *test
 
 	if err := svc.LogoutPrincipal(context.Background(), principal); err != nil {
 		t.Fatalf("LogoutPrincipal() returned error: %v", err)
+	}
+}
+
+func TestIdentityServiceCreateRecoverySessionNoActiveAdminReturnsUnauthenticated(t *testing.T) {
+	t.Parallel()
+
+	svc := newTestIdentityService(t)
+	result, err := svc.CreateRecoverySession(context.Background(), RecoverySessionInput{})
+	if result != nil || !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("CreateRecoverySession() result=%+v err=%v, want ErrUnauthenticated", result, err)
 	}
 }
 
@@ -205,6 +216,58 @@ func TestIdentityServiceRedeemInvitation(t *testing.T) {
 		}
 		if result.Principal.Session.UserAgent != "redeem-library-test" {
 			t.Fatalf("Session UserAgent = %q, want redeem-library-test", result.Principal.Session.UserAgent)
+		}
+	})
+
+	t.Run("targeted invite accepts matching normalized email", func(t *testing.T) {
+		t.Parallel()
+		s := newSetup(t, "redeem-target-match-session")
+		rawInvite := s.issuedRawInviteToken(models.InvitationRoleReader, "Target Match Invitee", "library:target-match", "target-match@example.test")
+		s.svc.token = func() (string, error) { return "redeem-target-match-session", nil }
+		result, err := s.svc.RedeemInvitation(ctx, RedeemInvitationInput{
+			InvitationToken: rawInvite,
+			DisplayName:     "Target Match User",
+			Email:           " TARGET-MATCH@EXAMPLE.TEST ",
+		})
+		if err != nil {
+			t.Fatalf("RedeemInvitation returned error: %v", err)
+		}
+		if result.Principal.User.Email != "target-match@example.test" {
+			t.Fatalf("Email = %q, want normalized target-match@example.test", result.Principal.User.Email)
+		}
+	})
+
+	t.Run("targeted invite rejects mismatched email", func(t *testing.T) {
+		t.Parallel()
+		s := newSetup(t, "redeem-target-mismatch-session")
+		rawInvite := s.issuedRawInviteToken(models.InvitationRoleReader, "Target Mismatch Invitee", "library:target-mismatch", "target-mismatch@example.test")
+		_, err := s.svc.RedeemInvitation(ctx, RedeemInvitationInput{
+			InvitationToken: rawInvite,
+			DisplayName:     "Wrong Target User",
+			Email:           "other@example.test",
+		})
+		var valErr *ValidationError
+		if !errors.As(err, &valErr) {
+			t.Fatalf("RedeemInvitation(target mismatch) error type = %T, want *ValidationError", err)
+		}
+		if valErr.Field != "email" {
+			t.Fatalf("ValidationError.Field = %q, want %q", valErr.Field, "email")
+		}
+		if valErr.Message != "must match invitation target email" {
+			t.Fatalf("ValidationError.Message = %q, want target-email mismatch message", valErr.Message)
+		}
+
+		s.svc.token = func() (string, error) { return "redeem-target-mismatch-retry-session", nil }
+		result, err := s.svc.RedeemInvitation(ctx, RedeemInvitationInput{
+			InvitationToken: rawInvite,
+			DisplayName:     "Right Target User",
+			Email:           "target-mismatch@example.test",
+		})
+		if err != nil {
+			t.Fatalf("RedeemInvitation(after mismatch) returned error: %v", err)
+		}
+		if result.Principal.User.Email != "target-mismatch@example.test" {
+			t.Fatalf("Email = %q, want target-mismatch@example.test", result.Principal.User.Email)
 		}
 	})
 
@@ -468,6 +531,515 @@ func TestIdentityServiceRedeemInvitation(t *testing.T) {
 			t.Fatalf("RedeemInvitation(revoked role) error = %v, want ErrInvitationGone", err)
 		}
 	})
+}
+
+func TestIdentityServiceOIDCLogin(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	provider := &fakeOIDCProvider{
+		identity: OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "subject-1",
+			Email:       "OIDC-USER@EXAMPLE.TEST",
+			DisplayName: "OIDC User",
+		},
+	}
+	userRepo := db.NewUserRepository(database)
+	identityRepo := db.NewExternalIdentityRepository(database)
+	linkedUser := &models.User{
+		DisplayName: "OIDC User",
+		Email:       "oidc-user@example.test",
+		Status:      models.UserStatusActive,
+	}
+	if _, err := userRepo.Create(ctx, linkedUser); err != nil {
+		t.Fatalf("Create(linked user) returned error: %v", err)
+	}
+	if _, err := identityRepo.Create(ctx, &models.ExternalIdentity{
+		UserID:        linkedUser.ID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "subject-1",
+		EmailSnapshot: "oidc-user@example.test",
+	}); err != nil {
+		t.Fatalf("Create(external identity) returned error: %v", err)
+	}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		userRepo,
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+
+	tokens := []string{"raw-state", "raw-nonce", "raw-verifier", "raw-session", "next-state", "next-nonce", "next-verifier", "next-session"}
+	svc.token = func() (string, error) {
+		if len(tokens) == 0 {
+			t.Fatal("token generator exhausted")
+		}
+		token := tokens[0]
+		tokens = tokens[1:]
+		return token, nil
+	}
+
+	start, err := svc.StartOIDCLogin(ctx, OIDCStartInput{
+		RedirectURI: "https://app.example.test/auth/callback",
+		UserAgent:   "oidc-start-agent",
+		IPAddress:   "203.0.113.10",
+	})
+	if err != nil {
+		t.Fatalf("StartOIDCLogin returned error: %v", err)
+	}
+	if !strings.Contains(start.AuthorizationURL, "state=raw-state") || !strings.Contains(start.AuthorizationURL, "code_challenge=") {
+		t.Fatalf("authorization URL missing state or PKCE challenge: %s", start.AuthorizationURL)
+	}
+	if provider.lastNonce != "raw-nonce" {
+		t.Fatalf("provider nonce = %q, want raw-nonce", provider.lastNonce)
+	}
+
+	provider.identity.Nonce = "raw-nonce"
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
+		Code:      "provider-code",
+		State:     "raw-state",
+		UserAgent: "oidc-callback-agent",
+		IPAddress: "203.0.113.11",
+	})
+	if err != nil {
+		t.Fatalf("CompleteOIDCCallback returned error: %v", err)
+	}
+	if result.SessionToken != "raw-session" {
+		t.Fatalf("SessionToken = %q, want raw-session", result.SessionToken)
+	}
+	if result.Principal.User.DisplayName != "OIDC User" {
+		t.Fatalf("DisplayName = %q, want OIDC User", result.Principal.User.DisplayName)
+	}
+	if result.Principal.User.Email != "oidc-user@example.test" {
+		t.Fatalf("Email = %q, want normalized email", result.Principal.User.Email)
+	}
+	if result.Principal.Session.UserAgent != "oidc-callback-agent" {
+		t.Fatalf("session UserAgent = %q, want callback agent", result.Principal.Session.UserAgent)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", result.Principal), "sha256:") {
+		t.Fatalf("principal leaked token hash: %+v", result.Principal)
+	}
+
+	replay, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "provider-code", State: "raw-state"})
+	if err == nil || replay != nil || !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("replayed callback result=%+v err=%v, want ErrUnauthenticated", replay, err)
+	}
+
+	secondStart, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"})
+	if err != nil {
+		t.Fatalf("second StartOIDCLogin returned error: %v", err)
+	}
+	if !strings.Contains(secondStart.AuthorizationURL, "state=next-state") {
+		t.Fatalf("second authorization URL = %s, want next-state", secondStart.AuthorizationURL)
+	}
+	provider.identity.DisplayName = "Changed Name"
+	provider.identity.Email = "changed@example.test"
+	provider.identity.Nonce = "next-nonce"
+	second, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "provider-code-2", State: "next-state"})
+	if err != nil {
+		t.Fatalf("second CompleteOIDCCallback returned error: %v", err)
+	}
+	if second.Principal.User.ID != result.Principal.User.ID {
+		t.Fatalf("second login user ID = %d, want existing %d", second.Principal.User.ID, result.Principal.User.ID)
+	}
+	if second.Principal.User.DisplayName != "OIDC User" {
+		t.Fatalf("second login display name = %q, want existing profile unchanged", second.Principal.User.DisplayName)
+	}
+	identities, err := identityRepo.ListByUserID(ctx, result.Principal.User.ID)
+	if err != nil {
+		t.Fatalf("ListByUserID returned error: %v", err)
+	}
+	if len(identities) != 1 || identities[0].EmailSnapshot != "changed@example.test" || identities[0].LastLoginAt == nil {
+		t.Fatalf("external identity after second login = %+v, want one updated snapshot", identities)
+	}
+}
+
+// TestIdentityServiceStartOIDCLoginAuthURLErrorPersistsNoState is the
+// orphan-prevention regression test for item 3: when the provider's
+// AuthCodeURL fails, StartOIDCLogin returns the wrapped error and persists
+// no oidc_auth_state row (the PKCE verifier is never written without a
+// usable authorization URL).
+func TestIdentityServiceStartOIDCLoginAuthURLErrorPersistsNoState(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	provider := &fakeOIDCProvider{authErr: errors.New("discovery unreachable")}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+
+	_, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"})
+	if err == nil || !strings.Contains(err.Error(), "discovery unreachable") {
+		t.Fatalf("StartOIDCLogin error = %v, want wrapped AuthCodeURL error", err)
+	}
+
+	var count int
+	if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM oidc_auth_states").Scan(&count); err != nil {
+		t.Fatalf("counting oidc_auth_states returned error: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("oidc_auth_states count = %d, want 0 (no orphan row on AuthCodeURL failure)", count)
+	}
+}
+
+func TestIdentityServiceStartOIDCLoginMissingRedirectIsMisconfigured(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		&fakeOIDCProvider{},
+	)
+
+	result, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "   "})
+	if result != nil || !errors.Is(err, ErrOIDCNotConfigured) {
+		t.Fatalf("StartOIDCLogin missing redirect result=%+v err=%v, want ErrOIDCNotConfigured", result, err)
+	}
+	var valErr *ValidationError
+	if errors.As(err, &valErr) {
+		t.Fatalf("StartOIDCLogin missing redirect error = %v, must not be *ValidationError", err)
+	}
+}
+
+func TestIdentityServiceOIDCCallbackRejectsUnknownIdentity(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	provider := &fakeOIDCProvider{
+		identity: OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "unknown-subject",
+			Email:       "unknown@example.test",
+			DisplayName: "Unknown User",
+		},
+	}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	tokens := []string{"state-unknown", "nonce-unknown", "verifier-unknown", "session-unknown"}
+	svc.token = func() (string, error) {
+		token := tokens[0]
+		tokens = tokens[1:]
+		return token, nil
+	}
+	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+		t.Fatalf("StartOIDCLogin returned error: %v", err)
+	}
+	provider.identity.Nonce = "nonce-unknown"
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-unknown"})
+	if result != nil || !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("CompleteOIDCCallback unknown identity result=%+v err=%v, want ErrUnauthenticated", result, err)
+	}
+	var userCount int
+	if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&userCount); err != nil {
+		t.Fatalf("count users: %v", err)
+	}
+	if userCount != 0 {
+		t.Fatalf("users created for unknown OIDC identity = %d, want 0", userCount)
+	}
+}
+
+func TestIdentityServiceOIDCCallbackRejectsInvalidProviderEmailAsUnauthenticated(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	provider := &fakeOIDCProvider{
+		identity: OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "bad-email-subject",
+			Email:       "not-an-email",
+			DisplayName: "Bad Email User",
+		},
+	}
+	userRepo := db.NewUserRepository(database)
+	identityRepo := db.NewExternalIdentityRepository(database)
+	linkedUser := &models.User{
+		DisplayName: "Bad Email User",
+		Email:       "bad-email@example.test",
+		Status:      models.UserStatusActive,
+	}
+	if _, err := userRepo.Create(ctx, linkedUser); err != nil {
+		t.Fatalf("Create(linked user) returned error: %v", err)
+	}
+	if _, err := identityRepo.Create(ctx, &models.ExternalIdentity{
+		UserID:        linkedUser.ID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "bad-email-subject",
+		EmailSnapshot: "bad-email@example.test",
+	}); err != nil {
+		t.Fatalf("Create(external identity) returned error: %v", err)
+	}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		userRepo,
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	tokens := []string{"state-bad-email", "nonce-bad-email", "verifier-bad-email", "session-bad-email"}
+	svc.token = func() (string, error) {
+		token := tokens[0]
+		tokens = tokens[1:]
+		return token, nil
+	}
+	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+		t.Fatalf("StartOIDCLogin returned error: %v", err)
+	}
+	provider.identity.Nonce = "nonce-bad-email"
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-bad-email"})
+	if result != nil || !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("CompleteOIDCCallback invalid provider email result=%+v err=%v, want ErrUnauthenticated", result, err)
+	}
+	var valErr *ValidationError
+	if errors.As(err, &valErr) {
+		t.Fatalf("CompleteOIDCCallback invalid provider email error = %v, must not be *ValidationError", err)
+	}
+	var sessionCount int
+	if err := database.Reader().QueryRowContext(ctx, database.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM sessions WHERE user_id = ?"), linkedUser.ID).Scan(&sessionCount); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if sessionCount != 0 {
+		t.Fatalf("sessions created for invalid provider email = %d, want 0", sessionCount)
+	}
+}
+
+func TestIdentityServiceOIDCCallbackRejectsDisabledUserWithoutSession(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	provider := &fakeOIDCProvider{
+		identity: OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "disabled-subject",
+			Email:       "disabled@example.test",
+			DisplayName: "Disabled User",
+		},
+	}
+	userRepo := db.NewUserRepository(database)
+	identityRepo := db.NewExternalIdentityRepository(database)
+	disabledUser := &models.User{
+		DisplayName: "Disabled User",
+		Email:       "disabled@example.test",
+		Status:      models.UserStatusDisabled,
+	}
+	if _, err := userRepo.Create(ctx, disabledUser); err != nil {
+		t.Fatalf("Create(disabled user) returned error: %v", err)
+	}
+	if _, err := identityRepo.Create(ctx, &models.ExternalIdentity{
+		UserID:        disabledUser.ID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "disabled-subject",
+		EmailSnapshot: "disabled@example.test",
+	}); err != nil {
+		t.Fatalf("Create(disabled external identity) returned error: %v", err)
+	}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		userRepo,
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	tokens := []string{"state-disabled", "nonce-disabled", "verifier-disabled", "session-disabled"}
+	svc.token = func() (string, error) {
+		token := tokens[0]
+		tokens = tokens[1:]
+		return token, nil
+	}
+	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+		t.Fatalf("StartOIDCLogin returned error: %v", err)
+	}
+	provider.identity.Nonce = "nonce-disabled"
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-disabled"})
+	if result != nil || !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("CompleteOIDCCallback disabled user result=%+v err=%v, want ErrUnauthenticated", result, err)
+	}
+	var sessionCount int
+	if err := database.Reader().QueryRowContext(ctx, database.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM sessions WHERE user_id = ?"), disabledUser.ID).Scan(&sessionCount); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if sessionCount != 0 {
+		t.Fatalf("sessions created for disabled OIDC user = %d, want 0", sessionCount)
+	}
+}
+
+func TestIdentityServiceOIDCCallbackRejectsMissingLinkedUserWithoutSession(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	provider := &fakeOIDCProvider{
+		identity: OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "orphan-subject",
+			Email:       "orphan@example.test",
+			DisplayName: "Orphan User",
+		},
+	}
+	identityRepo := db.NewExternalIdentityRepository(database)
+	const missingUserID int64 = 987654
+	if _, err := database.Writer().ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		t.Fatalf("disable foreign keys: %v", err)
+	}
+	_, err := identityRepo.Create(ctx, &models.ExternalIdentity{
+		UserID:        missingUserID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "orphan-subject",
+		EmailSnapshot: "orphan@example.test",
+	})
+	if _, pragmaErr := database.Writer().ExecContext(ctx, "PRAGMA foreign_keys = ON"); pragmaErr != nil {
+		t.Fatalf("reenable foreign keys: %v", pragmaErr)
+	}
+	if err != nil {
+		t.Fatalf("Create(orphan external identity): %v", err)
+	}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	tokens := []string{"state-orphan", "nonce-orphan", "verifier-orphan", "session-orphan"}
+	svc.token = func() (string, error) {
+		token := tokens[0]
+		tokens = tokens[1:]
+		return token, nil
+	}
+	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+		t.Fatalf("StartOIDCLogin returned error: %v", err)
+	}
+	provider.identity.Nonce = "nonce-orphan"
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-orphan"})
+	if result != nil || !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("CompleteOIDCCallback missing linked user result=%+v err=%v, want ErrUnauthenticated", result, err)
+	}
+	var sessionCount int
+	if err := database.Reader().QueryRowContext(ctx, database.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM sessions WHERE user_id = ?"), missingUserID).Scan(&sessionCount); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if sessionCount != 0 {
+		t.Fatalf("sessions created for missing linked OIDC user = %d, want 0", sessionCount)
+	}
+}
+
+func TestIdentityServiceOIDCCallbackRejectsNonceMismatch(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	provider := &fakeOIDCProvider{
+		identity: OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "subject-mismatch",
+			Email:       "user@example.test",
+			DisplayName: "User",
+			Nonce:       "wrong-nonce",
+		},
+	}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	tokens := []string{"state-mismatch", "nonce-mismatch", "verifier-mismatch"}
+	svc.token = func() (string, error) {
+		token := tokens[0]
+		tokens = tokens[1:]
+		return token, nil
+	}
+	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+		t.Fatalf("StartOIDCLogin returned error: %v", err)
+	}
+	_, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-mismatch"})
+	if !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("CompleteOIDCCallback nonce mismatch error = %v, want ErrUnauthenticated", err)
+	}
+	var userCount int
+	if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&userCount); err != nil {
+		t.Fatalf("count users: %v", err)
+	}
+	if userCount != 0 {
+		t.Fatalf("users created after nonce mismatch = %d, want 0", userCount)
+	}
+}
+
+type fakeOIDCProvider struct {
+	identity  OIDCProviderIdentity
+	lastNonce string
+	authErr   error
+}
+
+func (p *fakeOIDCProvider) AuthCodeURL(ctx context.Context, state, nonce, codeChallenge, redirectURI string) (string, error) {
+	if p.authErr != nil {
+		return "", p.authErr
+	}
+	p.lastNonce = nonce
+	return "https://issuer.example.test/auth?state=" + state + "&code_challenge=" + codeChallenge + "&redirect_uri=" + redirectURI, nil
+}
+
+func (p *fakeOIDCProvider) Exchange(ctx context.Context, input OIDCExchangeInput) (OIDCProviderIdentity, error) {
+	if input.Code == "" || input.CodeVerifier == "" || input.RedirectURI == "" {
+		return OIDCProviderIdentity{}, errors.New("missing exchange input")
+	}
+	return p.identity, nil
 }
 
 func newTestIdentityService(t *testing.T) *IdentityService {

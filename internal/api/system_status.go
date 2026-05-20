@@ -190,12 +190,12 @@ func (h *SystemStatusHandler) GetStatus(c echo.Context) error {
 	// turned it off. Per-dep details (including disabled ones) live at
 	// /api/deps.
 	if h.reg != nil {
-		enabled := h.reg.AllEnabled()
+		enabled := h.reg.AllEnabledEntries()
 		summaries := make([]DepStatusSummary, 0, len(enabled))
-		for _, m := range enabled {
-			health := deps.CheckedHealth(ctx, m, h.cache)
+		for _, entry := range enabled {
+			health := deps.CheckedHealthForID(ctx, entry.ID, entry.Manager, h.cache)
 			summaries = append(summaries, DepStatusSummary{
-				ID:      m.DependencyID(),
+				ID:      entry.ID,
 				Healthy: health.Healthy,
 				Mode:    string(health.Effective),
 				Reason:  health.Reason,

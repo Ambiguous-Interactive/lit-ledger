@@ -227,6 +227,56 @@ func TestDepsManagerContract(t *testing.T) {
 	}
 }
 
+func TestProductionDependencyStatusUsesRegisteredIDs(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
+	allowed := map[string]bool{
+		filepath.ToSlash(filepath.Join(repoRoot, "internal", "deps", "health.go")):  true,
+		filepath.ToSlash(filepath.Join(repoRoot, "internal", "deps", "manager.go")): true,
+	}
+	targetDirs := []string{
+		filepath.Join(repoRoot, "internal", "api"),
+		filepath.Join(repoRoot, "internal", "deps"),
+		filepath.Join(repoRoot, "internal", "services"),
+	}
+	files := testutil.WalkGoSourceFiles(t, targetDirs, testutil.WalkOptions{})
+	var violations []string
+	for _, path := range files {
+		if allowed[filepath.ToSlash(path)] {
+			continue
+		}
+		fset := token.NewFileSet()
+		fileAST, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parser.ParseFile(%q): %v", path, err)
+		}
+		ast.Inspect(fileAST, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel == nil || sel.Sel.Name != "DependencyID" {
+				return true
+			}
+			pos := fset.Position(call.Pos())
+			violations = append(violations,
+				pos.String()+": use RegistryEntry.ID or CheckedHealthForID instead of re-calling Manager.DependencyID after registration",
+			)
+			return true
+		})
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("production DependencyID call contract violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
 func hasOption(options []settings.EnumOption, value string) bool {
 	for _, opt := range options {
 		if opt.Value == value {

@@ -510,7 +510,7 @@ func TestApplyPersistedDataDirOverrideNoRowIsNoOp(t *testing.T) {
 	}
 
 	cfg := &config.Config{DataDir: dataDir, DBPath: dbPath, DBReaders: 1}
-	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+	if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
 		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
 	}
 	if cfg.DataDir != dataDir {
@@ -531,7 +531,7 @@ func TestApplyPersistedDataDirOverrideAppliesValidOverride(t *testing.T) {
 	seedOverride(t, dbPath, overrideDataDir)
 
 	cfg := &config.Config{DataDir: initialDataDir, DBPath: dbPath, DBReaders: 1}
-	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+	if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
 		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
 	}
 
@@ -555,7 +555,7 @@ func TestApplyPersistedDataDirOverrideInvalidOverrideReturnsError(t *testing.T) 
 	seedOverride(t, dbPath, filepath.Join(initialDataDir, "does-not-exist"))
 
 	cfg := &config.Config{DataDir: initialDataDir, DBPath: dbPath, DBReaders: 1}
-	err := applyPersistedDataDirOverride(context.Background(), cfg)
+	err := applyPersistedDataDirOverride(context.Background(), cfg, nil)
 	if err == nil {
 		t.Fatal("applyPersistedDataDirOverride expected error for non-existent override")
 	}
@@ -576,7 +576,7 @@ func TestApplyPersistedDataDirOverrideEmptyValueIsNoOp(t *testing.T) {
 	seedOverride(t, dbPath, "")
 
 	cfg := &config.Config{DataDir: initialDataDir, DBPath: dbPath, DBReaders: 1}
-	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+	if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
 		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
 	}
 	if cfg.DataDir != initialDataDir {
@@ -615,7 +615,7 @@ func TestApplyPersistedDataDirOverrideNoDBFileIsNoOp(t *testing.T) {
 	dbPath := filepath.Join(dataDir, "lit-ledger.db")
 
 	cfg := &config.Config{DataDir: dataDir, DBPath: dbPath, DBReaders: 1}
-	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+	if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
 		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
 	}
 	if cfg.DataDir != dataDir {
@@ -645,7 +645,7 @@ func TestApplyPersistedDataDirOverrideChangesFinalDBPath(t *testing.T) {
 	seedOverride(t, dbPath, overrideDataDir)
 
 	cfg := &config.Config{DataDir: initialDataDir, DBPath: dbPath, DBReaders: 1}
-	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+	if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
 		t.Fatalf("applyPersistedDataDirOverride returned unexpected error: %v", err)
 	}
 
@@ -678,7 +678,7 @@ func TestApplyPersistedDataDirOverrideLogsOrphanWarning(t *testing.T) {
 	cfg := &config.Config{DataDir: initialDataDir, DBPath: oldDBPath, DBReaders: 1}
 
 	output := captureLogOutput(t, func() {
-		if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+		if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
 			t.Fatalf("applyPersistedDataDirOverride: %v", err)
 		}
 		// Simulate main.go's post-apply orphan check (keeps the warning
@@ -734,7 +734,7 @@ func TestApplyPersistedDataDirOverridePreservesExternalDBPath(t *testing.T) {
 	seedOverride(t, externalDBPath, overrideDataDir)
 
 	cfg := &config.Config{DataDir: initialDataDir, DBPath: externalDBPath, DBReaders: 1}
-	if err := applyPersistedDataDirOverride(context.Background(), cfg); err != nil {
+	if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
 		t.Fatalf("applyPersistedDataDirOverride: %v", err)
 	}
 

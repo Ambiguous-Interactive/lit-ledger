@@ -23,7 +23,8 @@ import (
 // logger" discipline: every production code path must use the
 // constructor-injected *slog.Logger threaded through services.WithLogger
 // (or the OTEL-bridged logger from observability.Init), never the
-// stdlib `log` package's package-scoped functions or `slog.Default`.
+// stdlib `log` package's package-scoped functions, slog's package-scoped
+// emitters, or slog's mutable default logger.
 //
 // The forbidden surface comprises:
 //
@@ -34,9 +35,17 @@ import (
 //   - log.Default                                     (returns the
 //     package's global
 //     *log.Logger)
-//   - slog.Default                                    (returns the
+//   - slog.Debug / Info / Warn / Error / Log          (uses the package
+//     default logger)
+//   - slog.*Context / slog.LogAttrs                   (uses the package
+//     default logger)
+//   - slog.With                                       (returns a logger
+//     derived from the package default logger)
+//   - slog.Default / slog.SetDefault                  (reads or mutates the
 //     package's global
 //     *slog.Logger)
+//   - slog.SetLogLoggerLevel                          (mutates default
+//     log/slog bridge behavior)
 //
 // Detection is AST-based per project rule 17 and resolves import-local
 // names via testutil.ImportLocalNames per rule 19, so aliased imports
@@ -108,9 +117,23 @@ func TestForbiddenLogPackageCallsContract(t *testing.T) {
 		"Default": {},
 	}
 	// forbiddenSlogFns enumerates every package-level function on
-	// "log/slog" that returns process-global mutable state.
+	// "log/slog" that emits through, returns, or mutates process-global
+	// mutable logger state.
 	forbiddenSlogFns := map[string]struct{}{
-		"Default": {},
+		"Debug":             {},
+		"DebugContext":      {},
+		"Info":              {},
+		"InfoContext":       {},
+		"Warn":              {},
+		"WarnContext":       {},
+		"Error":             {},
+		"ErrorContext":      {},
+		"Log":               {},
+		"LogAttrs":          {},
+		"With":              {},
+		"Default":           {},
+		"SetDefault":        {},
+		"SetLogLoggerLevel": {},
 	}
 
 	var violations []string
@@ -136,15 +159,59 @@ func TestForbiddenLogPackageCallsContract(t *testing.T) {
 		sort.Strings(violations)
 		t.Fatalf(
 			"forbidden log/slog package-level call(s):\n  %s\n\n"+
-				"Fix: thread the constructor-injected *slog.Logger via services.WithLogger(...) or accept it as a *slog.Logger parameter; never reach for log.Printf/log.Default/slog.Default.",
+				"Fix: thread the constructor-injected *slog.Logger via services.WithLogger(...) or accept it as a *slog.Logger parameter; never reach for log.Printf/log.Default/slog package-level emitters/slog.Default.",
 			strings.Join(violations, "\n  "),
 		)
 	}
 }
 
-// forbiddenLogCalls flags every call expression whose qualified name
-// resolves to a forbidden function on the stdlib "log" or "log/slog"
-// package, honoring aliased and dot-imports per rule 19.
+func TestForbiddenLogCallsFlagsPackageSlogReferences(t *testing.T) {
+	t.Parallel()
+
+	const src = `package sample
+
+import s "log/slog"
+
+func direct() {
+	s.Info("direct")
+}
+
+func functionValue() {
+	emit := s.Warn
+	emit("aliased")
+}
+
+func derivedDefault() {
+	logger := s.With("key", "value")
+	logger.Info("derived")
+}
+
+func bridgeMutation() {
+	s.SetLogLoggerLevel(s.LevelWarn)
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "sample.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parser.ParseFile: %v", err)
+	}
+	violations := forbiddenLogCalls("sample.go", fset, file, nil, map[string]struct{}{
+		"Info":              {},
+		"Warn":              {},
+		"With":              {},
+		"SetLogLoggerLevel": {},
+	})
+	joined := strings.Join(violations, "\n")
+	for _, want := range []string{"slog.Info", "slog.Warn", "slog.With", "slog.SetLogLoggerLevel"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("violations missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+// forbiddenLogCalls flags every reference whose qualified name resolves to a
+// forbidden function on the stdlib "log" or "log/slog" package, honoring
+// aliased and dot-imports per rule 19.
 func forbiddenLogCalls(path string, fset *token.FileSet, file *ast.File, logFns, slogFns map[string]struct{}) []string {
 	logNames, logDot, logImported := testutil.ImportLocalNames(file, "log")
 	slogNames, slogDot, slogImported := testutil.ImportLocalNames(file, "log/slog")
@@ -154,12 +221,54 @@ func forbiddenLogCalls(path string, fset *token.FileSet, file *ast.File, logFns,
 
 	var out []string
 	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if name, ok := matchPackageSelector(sel, logNames); ok {
+				if _, forbidden := logFns[name]; forbidden {
+					pos := fset.Position(sel.Pos())
+					out = append(out, fmt.Sprintf(
+						"%s: forbidden reference log.%s — use the constructor-injected *slog.Logger via services.WithLogger(...)",
+						pos.String(), name,
+					))
+				}
+			}
+			if name, ok := matchPackageSelector(sel, slogNames); ok {
+				if _, forbidden := slogFns[name]; forbidden {
+					pos := fset.Position(sel.Pos())
+					out = append(out, fmt.Sprintf(
+						"%s: forbidden reference slog.%s — use the constructor-injected *slog.Logger via services.WithLogger(...)",
+						pos.String(), name,
+					))
+				}
+			}
+			return true
+		}
+		if ident, ok := n.(*ast.Ident); ok {
+			if logDot {
+				if _, forbidden := logFns[ident.Name]; forbidden {
+					pos := fset.Position(ident.Pos())
+					out = append(out, fmt.Sprintf(
+						"%s: forbidden reference log.%s — use the constructor-injected *slog.Logger via services.WithLogger(...)",
+						pos.String(), ident.Name,
+					))
+				}
+			}
+			if slogDot {
+				if _, forbidden := slogFns[ident.Name]; forbidden {
+					pos := fset.Position(ident.Pos())
+					out = append(out, fmt.Sprintf(
+						"%s: forbidden reference slog.%s — use the constructor-injected *slog.Logger via services.WithLogger(...)",
+						pos.String(), ident.Name,
+					))
+				}
+			}
+			return true
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
 		if logImported {
-			if name, ok := matchPackageCall(call, logNames, logDot); ok {
+			if name, ok := matchPackageCall(call, nil, logDot); ok {
 				if _, forbidden := logFns[name]; forbidden {
 					pos := fset.Position(call.Pos())
 					out = append(out, fmt.Sprintf(
@@ -170,7 +279,7 @@ func forbiddenLogCalls(path string, fset *token.FileSet, file *ast.File, logFns,
 			}
 		}
 		if slogImported {
-			if name, ok := matchPackageCall(call, slogNames, slogDot); ok {
+			if name, ok := matchPackageCall(call, nil, slogDot); ok {
 				if _, forbidden := slogFns[name]; forbidden {
 					pos := fset.Position(call.Pos())
 					out = append(out, fmt.Sprintf(
@@ -183,6 +292,17 @@ func forbiddenLogCalls(path string, fset *token.FileSet, file *ast.File, logFns,
 		return true
 	})
 	return out
+}
+
+func matchPackageSelector(sel *ast.SelectorExpr, names map[string]struct{}) (string, bool) {
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || sel.Sel == nil {
+		return "", false
+	}
+	if _, bound := names[pkg.Name]; !bound {
+		return "", false
+	}
+	return sel.Sel.Name, true
 }
 
 // matchPackageCall returns (selectorName, true) when call dispatches to
