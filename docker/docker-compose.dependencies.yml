@@ -44,9 +44,9 @@ services:
     restart: "no"
 
   calibre:
-    # linuxserver/calibre 9.7.0 — keep in lockstep with
+    # linuxserver/calibre 9.8.0 — keep in lockstep with
     # SUPERVISOR_IMAGE_CALIBRE default in internal/supervisor/dockerspecs.go.
-    image: linuxserver/calibre:9.7.0
+    image: linuxserver/calibre:9.8.0
     container_name: lit-ledger-calibre
     # Labels mirror those produced by the supervisor in
     # internal/supervisor/dockerspecs.go so a manually-launched container
@@ -84,9 +84,9 @@ services:
     restart: unless-stopped
 
   ollama:
-    # ollama/ollama 0.22.1 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
+    # ollama/ollama 0.24.0 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
     # default in internal/supervisor/dockerspecs.go.
-    image: ollama/ollama:0.22.1
+    image: ollama/ollama:0.24.0
     container_name: lit-ledger-ollama
     labels:
       managed-by: lit-ledger-supervisor

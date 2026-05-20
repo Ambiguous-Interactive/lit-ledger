@@ -34,6 +34,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   its cancellation so `Stop()` / scheduler `Shutdown()` remains the sole
   terminator.
 
+- Bump `grafana/otel-lgtm` from 0.27.1 to 0.28.0 in the production
+  Compose stack.
+
 ### Fixed
 
 - OIDC provider identity failures no longer surface provider claims as
@@ -129,6 +132,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   made the `lit-ledger-dep-state-init` sidecar fail before the supervisor
   could start. The integration test also exports the resolved repo root and
   now dumps compose/container state plus logs on compose startup failures.
+- Calibre and Ollama image pins now match across the supervisor defaults,
+  compose env defaults, standalone dependency compose services, and the
+  supervisor image baked ENV defaults (`linuxserver/calibre:9.8.0` and
+  `ollama/ollama:0.24.0`), restoring the auto-host/manual-dependency tag
+  consistency contract after the compose-only Dependabot bump.
 
 ### Added
 
