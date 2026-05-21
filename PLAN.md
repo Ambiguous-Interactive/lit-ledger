@@ -1906,8 +1906,20 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
         landing and OIDC invite binding land.)
   - [ ] Library membership filtering at service/repository layer. (Deferred
         to Phase 6.)
-- [ ] Add CSRF/session strategy for web if using cookies.
-- [ ] Add rate limits for login, invite redemption, and token refresh.
+- [x] Add bearer-session refresh + rotation. ✅
+      `POST /api/auth/session/refresh` rotates the caller's session (guarded
+      revoke of the current row + successor insert in one transaction) with a
+      sliding `expires_at` capped at an absolute lifetime (`absolute_expires_at`,
+      30d; recovery/legacy sessions leave it NULL = non-refreshable → 403).
+      Replaying a superseded token triggers reuse detection in
+      `AuthenticateBearerToken`, collapsing the whole rotation family
+      (`lineage_id`) via the indexable `RevokeFamily`. SQLite migration
+      `029_session_refresh.sql` + Postgres `031_session_refresh.sql`; OpenAPI +
+      generated TypeScript client + web adapter updated.
+- [ ] Add CSRF/session strategy for web if using cookies. (N/A while the
+      platform is bearer-token based; revisit only if cookie sessions are
+      adopted.)
+- [x] Add rate limits for login, invite redemption, and token refresh.
   - [x] Invite redemption + bootstrap rate limits: both
         `POST /api/auth/bootstrap` and `POST /api/auth/invitations/redeem`
         bucket through `requestRateLimitIdentifier` so loopback aliases and
@@ -1916,7 +1928,11 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
         `GET /api/auth/oidc/start` and `POST /api/auth/oidc/callback` use the
         same proxy-aware canonical bucket key helper, with a separate callback
         limiter so provider round-trips do not consume the start bucket.
-        Token refresh limits remain open.
+  - [x] Token refresh rate limit: `POST /api/auth/session/refresh` is bucketed
+        per authenticated user (`user:<id>`, not per IP) — the route is
+        unreachable without a valid principal, so the abuse subject is the
+        principal and per-user keying avoids NAT/proxy neighbours throttling
+        each other.
 
 ### Public Interfaces
 
@@ -1925,6 +1941,9 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   gated by `RECOVERY_TOKEN` and `X-Recovery-Token`.
 - `GET /api/auth/me` ✅ Bearer-session principal route.
 - `POST /api/auth/logout` ✅ Bearer-session revocation route.
+- `POST /api/auth/session/refresh` ✅ Rotates the caller's bearer session
+  (sliding expiry capped at an absolute lifetime; reuse detection collapses the
+  rotation family).
 - `GET /api/auth/oidc/start` ✅ Starts backend OIDC login with one-use state,
   nonce, and PKCE challenge for configured providers.
 - `POST /api/auth/oidc/callback` ✅ Completes backend OIDC login for existing
@@ -1984,8 +2003,16 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
       repository revoke-by-ID coverage added.
 - [x] Session revocation tests. ✅ Initial bearer logout and invalid-session
       coverage added.
+- [x] Session refresh + rotation tests. ✅ Repository `Rotate` (happy +
+      8-goroutine concurrent fan-out asserting one winner / net +1 row),
+      `RevokeFamily`, and `GetByID` on the SQLite+Postgres harness; service
+      `RefreshSession` (rotate, absolute-cap clamp, non-refreshable → 403,
+      terminal/missing → 401) and `AuthenticateBearerToken` reuse detection
+      including multi-generation flat-lineage family collapse; API handler
+      201/401/403/429; per-user rate-limit test; `ErrSessionNotRefreshable` →
+      403 error-mapping test.
 - [x] Route authentication contract test. ✅
-- [ ] CSRF tests if cookie sessions are used.
+- [ ] CSRF tests if cookie sessions are used. (N/A while bearer-token based.)
 
 ## Phase 5: Per-User Profiles And Data Migration
 

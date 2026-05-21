@@ -227,6 +227,40 @@ func TestHandleErrorMapsSQLiteConstraintCodes(t *testing.T) {
 	}
 }
 
+// TestHandleErrorMapsSessionNotRefreshableToForbidden pins the sentinel
+// mapping for ErrSessionNotRefreshable → HTTP 403. The body is the generic
+// opaque "forbidden" message (every StatusForbidden response shares it so a
+// caller cannot enumerate policy detail from the body); the 403 status —
+// distinct from the 401 returned for missing/expired/absolute-capped
+// sessions — is the documented signal that the session is not refreshable.
+func TestHandleErrorMapsSessionNotRefreshableToForbidden(t *testing.T) {
+	t.Parallel()
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	wrapped := fmt.Errorf("refresh attempt: %w", services.ErrSessionNotRefreshable)
+	if err := handleError(c, wrapped); err != nil {
+		t.Fatalf("handleError returned unexpected error: %v", err)
+	}
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+
+	var response ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("json.Unmarshal returned unexpected error: %v", err)
+	}
+	if response.Error.Code != http.StatusForbidden {
+		t.Fatalf("error code = %d, want %d", response.Error.Code, http.StatusForbidden)
+	}
+	if response.Error.Message != "forbidden" {
+		t.Fatalf("error message = %q, want %q (generic forbidden body)", response.Error.Message, "forbidden")
+	}
+}
+
 // TestHandleErrorValidationDetailLoggedButNotReturned pins the security
 // contract: when a *services.ValidationError carries a Detail payload,
 // handleError must (a) log it at Info level for operators and (b) leave it

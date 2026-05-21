@@ -21,6 +21,7 @@ func TestAuthHandlersUseMiddlewarePrincipal(t *testing.T) {
 	requiredHandlers := map[string]bool{
 		"Me":                        false,
 		"Logout":                    false,
+		"RefreshSession":            false,
 		"authenticateInstanceAdmin": false,
 	}
 

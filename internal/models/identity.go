@@ -137,15 +137,17 @@ type ExternalIdentity struct {
 
 // Session represents a revocable authenticated client session.
 type Session struct {
-	ID        int64     `json:"id"`
-	TokenHash string    `json:"-"`
-	UserID    int64     `json:"userId"`
-	ExpiresAt UnixTime  `json:"expiresAt"`
-	RevokedAt *UnixTime `json:"revokedAt,omitempty"`
-	UserAgent string    `json:"userAgent,omitempty"`
-	IPAddress string    `json:"ipAddress,omitempty"`
-	CreatedAt UnixTime  `json:"createdAt"`
-	UpdatedAt UnixTime  `json:"updatedAt"`
+	ID                int64     `json:"id"`
+	TokenHash         string    `json:"-"`
+	UserID            int64     `json:"userId"`
+	ExpiresAt         UnixTime  `json:"expiresAt"`
+	RevokedAt         *UnixTime `json:"revokedAt,omitempty"`
+	UserAgent         string    `json:"userAgent,omitempty"`
+	IPAddress         string    `json:"ipAddress,omitempty"`
+	LineageID         *int64    `json:"-"`
+	AbsoluteExpiresAt *UnixTime `json:"absoluteExpiresAt,omitempty"`
+	CreatedAt         UnixTime  `json:"createdAt"`
+	UpdatedAt         UnixTime  `json:"updatedAt"`
 }
 
 // OIDCAuthState stores one short-lived authorization-code flow state.

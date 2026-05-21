@@ -59,6 +59,14 @@ classifications:
     path: /api/auth/logout
     classification: authenticated
     rationale: Revokes the current bearer session.
+  - method: POST
+    path: /api/auth/session/refresh
+    classification: authenticated
+    rationale: >-
+      Rotates the caller's bearer session: revokes the current session and
+      issues a fresh token with sliding expiry capped at the session's
+      absolute lifetime. Requires a valid bearer principal; rate-limited per
+      authenticated user.
   - method: GET
     path: /api/auth/oidc/start
     classification: public

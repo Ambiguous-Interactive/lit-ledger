@@ -31,7 +31,8 @@ var ErrInvitationGone = errors.New("invitation expired or revoked")
 // the API layer can map to HTTP 409.
 var ErrInvitationAlreadyRedeemed = errors.New("invitation already redeemed")
 
-const bootstrapSessionTTL = 7 * 24 * time.Hour
+const sessionTTL = 7 * 24 * time.Hour          // sliding per-session window
+const sessionMaxLifetime = 30 * 24 * time.Hour // absolute cap for refreshable sessions
 const recoverySessionTTL = 15 * time.Minute
 const invitationTTL = 7 * 24 * time.Hour
 const oidcAuthStateTTL = 10 * time.Minute
@@ -39,6 +40,11 @@ const oidcAuthStateTTL = 10 * time.Minute
 // ErrOIDCNotConfigured is returned when OIDC login is requested without a
 // configured provider.
 var ErrOIDCNotConfigured = errors.New("oidc login is not configured")
+
+// ErrSessionNotRefreshable is returned when a refresh is attempted on a
+// session that is not eligible for rotation (e.g. emergency recovery
+// sessions, or legacy sessions created before refresh support).
+var ErrSessionNotRefreshable = errors.New("session is not refreshable")
 
 // BootstrapAdminInput carries the first-admin profile and request metadata.
 type BootstrapAdminInput struct {
@@ -69,14 +75,15 @@ type UserView struct {
 
 // SessionView is a bearer session representation safe for service callers.
 type SessionView struct {
-	ID        int64
-	UserID    int64
-	ExpiresAt models.UnixTime
-	RevokedAt *models.UnixTime
-	UserAgent string
-	IPAddress string
-	CreatedAt models.UnixTime
-	UpdatedAt models.UnixTime
+	ID                int64
+	UserID            int64
+	ExpiresAt         models.UnixTime
+	RevokedAt         *models.UnixTime
+	AbsoluteExpiresAt *models.UnixTime
+	UserAgent         string
+	IPAddress         string
+	CreatedAt         models.UnixTime
+	UpdatedAt         models.UnixTime
 }
 
 // BootstrapAdminResult is returned after first-admin bootstrap succeeds.
@@ -130,6 +137,19 @@ type OIDCCallbackInput struct {
 // OIDCCallbackResult carries the authenticated principal and one-time raw
 // bearer session token issued after a successful OIDC callback.
 type OIDCCallbackResult struct {
+	Principal    AuthPrincipal
+	SessionToken string
+}
+
+// RefreshSessionInput carries request metadata for a session refresh.
+type RefreshSessionInput struct {
+	UserAgent string
+	IPAddress string
+}
+
+// RefreshSessionResult carries the rotated principal and the one-time raw
+// bearer session token for the successor session.
+type RefreshSessionResult struct {
 	Principal    AuthPrincipal
 	SessionToken string
 }
@@ -262,10 +282,11 @@ func (s *IdentityService) BootstrapFirstAdmin(ctx context.Context, input Bootstr
 		Status:      models.UserStatusActive,
 	}
 	session := &models.Session{
-		TokenHash: tokenHash,
-		ExpiresAt: models.UnixTime{Time: now.Time.Add(bootstrapSessionTTL)},
-		UserAgent: strings.TrimSpace(input.UserAgent),
-		IPAddress: strings.TrimSpace(input.IPAddress),
+		TokenHash:         tokenHash,
+		ExpiresAt:         models.UnixTime{Time: now.Time.Add(sessionTTL)},
+		AbsoluteExpiresAt: &models.UnixTime{Time: now.Time.Add(sessionMaxLifetime)},
+		UserAgent:         strings.TrimSpace(input.UserAgent),
+		IPAddress:         strings.TrimSpace(input.IPAddress),
 	}
 
 	admin, err := s.bootstrapRepo.BootstrapFirstAdmin(ctx, user, session)
@@ -303,7 +324,21 @@ func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken 
 		return nil, err
 	}
 	now := s.now()
-	if session.RevokedAt != nil || !session.ExpiresAt.Time.After(now.Time) {
+	if session.RevokedAt != nil {
+		// Reuse of a revoked credential. If the rotation family still has an
+		// active successor, revoke it: replaying a superseded token is treated
+		// as potential theft and collapses the whole family. Idempotent —
+		// once the family is dead, further replays affect zero rows.
+		root := session.ID
+		if session.LineageID != nil {
+			root = *session.LineageID
+		}
+		if _, revokeErr := s.sessionRepo.RevokeFamily(ctx, root, now); revokeErr != nil {
+			return nil, revokeErr
+		}
+		return nil, ErrUnauthenticated
+	}
+	if !session.ExpiresAt.Time.After(now.Time) {
 		return nil, ErrUnauthenticated
 	}
 
@@ -348,6 +383,10 @@ func (s *IdentityService) CreateRecoverySession(ctx context.Context, input Recov
 	}
 
 	now := s.now()
+	// Recovery sessions are deliberately NOT refreshable: AbsoluteExpiresAt
+	// stays nil so RefreshSession returns ErrSessionNotRefreshable. An
+	// emergency loopback-only recovery credential must expire on its short
+	// fixed TTL and force a full re-auth rather than be slid forward.
 	session := &models.Session{
 		TokenHash: tokenHash,
 		UserID:    user.ID,
@@ -381,6 +420,87 @@ func (s *IdentityService) LogoutPrincipal(ctx context.Context, principal *AuthPr
 		return err
 	}
 	return nil
+}
+
+// RefreshSession rotates the authenticated principal's bearer session: it
+// revokes the current session and issues a fresh successor token with a
+// sliding expiry capped at the session's absolute lifetime. The current
+// token is invalid immediately on success; a later request carrying the
+// superseded token triggers reuse detection in AuthenticateBearerToken and
+// collapses the whole rotation family.
+func (s *IdentityService) RefreshSession(ctx context.Context, principal *AuthPrincipal, input RefreshSessionInput) (*RefreshSessionResult, error) {
+	if principal == nil || principal.Session.ID <= 0 {
+		return nil, ErrUnauthenticated
+	}
+
+	current, err := s.sessionRepo.GetByID(ctx, principal.Session.ID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
+		return nil, err
+	}
+
+	now := s.now()
+	if current.RevokedAt != nil || !current.ExpiresAt.Time.After(now.Time) {
+		return nil, ErrUnauthenticated
+	}
+	if current.AbsoluteExpiresAt == nil {
+		return nil, ErrSessionNotRefreshable
+	}
+	if !current.AbsoluteExpiresAt.Time.After(now.Time) {
+		// Past the absolute cap; the session can no longer be slid forward
+		// and the caller must fully re-authenticate.
+		return nil, ErrUnauthenticated
+	}
+
+	user, err := s.activeAuthUserByID(ctx, current.UserID)
+	if err != nil {
+		return nil, err
+	}
+
+	newExpiry := models.UnixTime{Time: now.Time.Add(sessionTTL)}
+	if newExpiry.Time.After(current.AbsoluteExpiresAt.Time) {
+		newExpiry = *current.AbsoluteExpiresAt
+	}
+
+	lineageRoot := current.ID
+	if current.LineageID != nil {
+		lineageRoot = *current.LineageID
+	}
+
+	rawToken, err := s.token()
+	if err != nil {
+		return nil, fmt.Errorf("generating refreshed session token: %w", err)
+	}
+	tokenHash, err := models.HashSessionToken(rawToken)
+	if err != nil {
+		return nil, fmt.Errorf("hashing refreshed session token: %w", err)
+	}
+
+	successor := &models.Session{
+		TokenHash:         tokenHash,
+		UserID:            current.UserID,
+		ExpiresAt:         newExpiry,
+		LineageID:         &lineageRoot,
+		AbsoluteExpiresAt: current.AbsoluteExpiresAt,
+		UserAgent:         strings.TrimSpace(input.UserAgent),
+		IPAddress:         strings.TrimSpace(input.IPAddress),
+	}
+
+	rotated, err := s.sessionRepo.Rotate(ctx, current.ID, successor, now)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
+		return nil, err
+	}
+
+	p, err := s.principalForUserSession(ctx, user, rotated)
+	if err != nil {
+		return nil, err
+	}
+	return &RefreshSessionResult{Principal: *p, SessionToken: rawToken}, nil
 }
 
 // StartOIDCLogin creates a one-use authorization-code flow and returns the
@@ -512,11 +632,12 @@ func (s *IdentityService) completeOIDCIdentityLogin(ctx context.Context, provide
 			return nil, err
 		}
 		session := &models.Session{
-			TokenHash: sessionTokenHash,
-			UserID:    user.ID,
-			ExpiresAt: models.UnixTime{Time: now.Time.Add(bootstrapSessionTTL)},
-			UserAgent: strings.TrimSpace(userAgent),
-			IPAddress: strings.TrimSpace(ipAddress),
+			TokenHash:         sessionTokenHash,
+			UserID:            user.ID,
+			ExpiresAt:         models.UnixTime{Time: now.Time.Add(sessionTTL)},
+			AbsoluteExpiresAt: &models.UnixTime{Time: now.Time.Add(sessionMaxLifetime)},
+			UserAgent:         strings.TrimSpace(userAgent),
+			IPAddress:         strings.TrimSpace(ipAddress),
 		}
 		if _, err := s.sessionRepo.Create(ctx, session); err != nil {
 			return nil, err
@@ -641,10 +762,11 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 		Status:      models.UserStatusActive,
 	}
 	session := &models.Session{
-		TokenHash: sessionTokenHash,
-		ExpiresAt: models.UnixTime{Time: now.Time.Add(bootstrapSessionTTL)},
-		UserAgent: strings.TrimSpace(input.UserAgent),
-		IPAddress: strings.TrimSpace(input.IPAddress),
+		TokenHash:         sessionTokenHash,
+		ExpiresAt:         models.UnixTime{Time: now.Time.Add(sessionTTL)},
+		AbsoluteExpiresAt: &models.UnixTime{Time: now.Time.Add(sessionMaxLifetime)},
+		UserAgent:         strings.TrimSpace(input.UserAgent),
+		IPAddress:         strings.TrimSpace(input.IPAddress),
 	}
 
 	grantInstanceAdmin := invitation.Role == models.InvitationRoleInstanceAdmin
@@ -867,14 +989,15 @@ func userView(user models.User) UserView {
 
 func sessionView(session models.Session) SessionView {
 	return SessionView{
-		ID:        session.ID,
-		UserID:    session.UserID,
-		ExpiresAt: session.ExpiresAt,
-		RevokedAt: session.RevokedAt,
-		UserAgent: session.UserAgent,
-		IPAddress: session.IPAddress,
-		CreatedAt: session.CreatedAt,
-		UpdatedAt: session.UpdatedAt,
+		ID:                session.ID,
+		UserID:            session.UserID,
+		ExpiresAt:         session.ExpiresAt,
+		RevokedAt:         session.RevokedAt,
+		AbsoluteExpiresAt: session.AbsoluteExpiresAt,
+		UserAgent:         session.UserAgent,
+		IPAddress:         session.IPAddress,
+		CreatedAt:         session.CreatedAt,
+		UpdatedAt:         session.UpdatedAt,
 	}
 }
 

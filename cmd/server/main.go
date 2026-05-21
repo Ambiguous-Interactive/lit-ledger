@@ -89,17 +89,7 @@ func run() error {
 	peekCancel()
 
 	if cfg.DBPath != oldDBPath {
-		if info, err := os.Stat(oldDBPath); err == nil && !info.IsDir() {
-			bootLogger.Warn("data_directory_override applied: previous DB file left in place; move or delete it manually to complete migration",
-				slog.String("active_db_path", cfg.DBPath),
-				slog.String("previous_db_path", oldDBPath),
-			)
-		}
-		if _, err := os.Stat(cfg.DBPath); errors.Is(err, os.ErrNotExist) {
-			bootLogger.Info("data_directory_override applied: a new DB will be created on this startup",
-				slog.String("db_path", cfg.DBPath),
-			)
-		}
+		logDataDirOverrideDBTransition(bootLogger, oldDBPath, cfg.DBPath)
 	}
 
 	// Initialize OpenTelemetry providers BEFORE constructing the database
@@ -566,6 +556,36 @@ func applyPersistedDataDirOverride(ctx context.Context, cfg *config.Config, logg
 		slog.String("db_path", cfg.DBPath),
 	)
 	return nil
+}
+
+// logDataDirOverrideDBTransition emits the post-apply diagnostics that
+// accompany a data_directory_override that moved the active DB path. It is
+// only meaningful when newDBPath != oldDBPath; callers gate on that.
+//
+//   - If a real (non-directory) file still sits at oldDBPath, warn that the
+//     previous DB was left in place and must be moved/deleted manually.
+//   - If nothing exists yet at newDBPath, note that a fresh DB will be
+//     created on this startup.
+//
+// Extracted from run() so the warning emission is exercised by tests against
+// a captured *slog.Logger instead of a stand-in stdlib log writer. A nil
+// logger is tolerated (logs are discarded) so the helper is safe to call
+// defensively.
+func logDataDirOverrideDBTransition(logger *slog.Logger, oldDBPath, newDBPath string) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	if info, err := os.Stat(oldDBPath); err == nil && !info.IsDir() {
+		logger.Warn("data_directory_override applied: previous DB file left in place; move or delete it manually to complete migration",
+			slog.String("active_db_path", newDBPath),
+			slog.String("previous_db_path", oldDBPath),
+		)
+	}
+	if _, err := os.Stat(newDBPath); errors.Is(err, os.ErrNotExist) {
+		logger.Info("data_directory_override applied: a new DB will be created on this startup",
+			slog.String("db_path", newDBPath),
+		)
+	}
 }
 
 // readPersistedOverrideFromConn reads the data_directory_override value

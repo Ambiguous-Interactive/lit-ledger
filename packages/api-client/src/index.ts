@@ -16,6 +16,7 @@ import type {
   RecoverySessionResponse,
   RedeemInvitationRequest,
   RedeemInvitationResponse,
+  RefreshSessionResponse,
   RevokeInvitationRequest,
   RevokeInvitationResponse,
   SystemStatusResponse,
@@ -49,6 +50,7 @@ export const apiPaths = [
   "/api/auth/oidc/callback",
   "/api/auth/oidc/start",
   "/api/auth/recovery-session",
+  "/api/auth/session/refresh",
   "/api/health",
   "/api/system/status",
 ] as const;
@@ -155,6 +157,16 @@ export function createRecoverySession(
     "POST",
     "/api/auth/recovery-session",
     withHeaders(options, { "X-Recovery-Token": xRecoveryToken }),
+  );
+}
+
+export function refreshSession(
+  options: ApiClientOptions = {},
+): Promise<RefreshSessionResponse> {
+  return requestJson<RefreshSessionResponse>(
+    "POST",
+    "/api/auth/session/refresh",
+    options,
   );
 }
 

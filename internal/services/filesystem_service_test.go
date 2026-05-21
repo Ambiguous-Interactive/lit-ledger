@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // newTestService builds a FilesystemService with exactly one allowlisted root.
@@ -57,15 +59,6 @@ func expectedHomeRoot(t *testing.T) string {
 		t.Skipf("user home not canonicalizable as existing directory: %q", home)
 	}
 	return canon
-}
-
-// requireSymlink attempts to create a symlink; skips the test when
-// unsupported (typically non-Unix CI without dev privileges).
-func requireSymlink(t *testing.T, oldname, newname string) {
-	t.Helper()
-	if err := os.Symlink(oldname, newname); err != nil {
-		t.Skipf("symlinks unsupported: %v", err)
-	}
 }
 
 // skipOnUnsupportedOS guards the few tests that rely on Unix-specific
@@ -376,7 +369,7 @@ func TestSymlinkEscapeRejected(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	link := filepath.Join(root, "escape")
-	requireSymlink(t, outside, link)
+	testutil.RequireSymlink(t, outside, link)
 	svc := newTestService(t, root)
 
 	_, err := svc.Browse(context.Background(), link, false)
@@ -400,9 +393,9 @@ func TestChainedSymlinkEscapeRejected(t *testing.T) {
 	outside := canonicalOf(t, t.TempDir())
 
 	link2 := filepath.Join(root, "link2")
-	requireSymlink(t, outside, link2)
+	testutil.RequireSymlink(t, outside, link2)
 	link1 := filepath.Join(root, "link1")
-	requireSymlink(t, link2, link1)
+	testutil.RequireSymlink(t, link2, link1)
 
 	svc := newTestService(t, root)
 
@@ -416,7 +409,7 @@ func TestBrowseReportsSymlinkEscapeEntry(t *testing.T) {
 	root := canonicalOf(t, t.TempDir())
 	outside := canonicalOf(t, t.TempDir())
 	link := filepath.Join(root, "esc")
-	requireSymlink(t, outside, link)
+	testutil.RequireSymlink(t, outside, link)
 	svc := newTestService(t, root)
 
 	resp, err := svc.Browse(context.Background(), root, false)
@@ -454,7 +447,7 @@ func TestSymlinkInsideAllowlistKeepsTarget(t *testing.T) {
 		t.Fatalf("Mkdir: %v", err)
 	}
 	link := filepath.Join(root, "alias")
-	requireSymlink(t, inside, link)
+	testutil.RequireSymlink(t, inside, link)
 	svc := newTestService(t, root)
 
 	resp, err := svc.Browse(context.Background(), root, false)
@@ -605,7 +598,7 @@ func TestBrokenSymlinkHandled(t *testing.T) {
 	t.Parallel()
 	root := canonicalOf(t, t.TempDir())
 	link := filepath.Join(root, "broken")
-	requireSymlink(t, filepath.Join(root, "missing"), link)
+	testutil.RequireSymlink(t, filepath.Join(root, "missing"), link)
 	svc := newTestService(t, root)
 
 	resp, err := svc.Browse(context.Background(), root, false)
@@ -996,7 +989,7 @@ func TestCalibreHintSymlinkSuppressed(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("stub"), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	requireSymlink(t, outside, filepath.Join(lib, "metadata.db"))
+	testutil.RequireSymlink(t, outside, filepath.Join(lib, "metadata.db"))
 	svc := newTestService(t, root)
 
 	resp, err := svc.Browse(context.Background(), root, false)

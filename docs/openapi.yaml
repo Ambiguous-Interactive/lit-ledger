@@ -100,6 +100,35 @@ paths:
           description: Missing or invalid bearer session.
         "500":
           description: Internal server error during session revocation.
+  /api/auth/session/refresh:
+    post:
+      operationId: refreshSession
+      summary: Rotate the caller's bearer session.
+      description: >
+        Rotates the authenticated bearer session: revokes the current
+        session and issues a fresh token with a sliding expiry capped at the
+        session's absolute lifetime. The previous token is invalid
+        immediately on success; clients must single-flight refresh and swap
+        the stored token before issuing further requests. Replaying the
+        superseded token triggers reuse detection and collapses the rotation
+        family. Rate-limited per authenticated user.
+      tags:
+        - auth
+      responses:
+        "201":
+          description: Session rotated and a fresh bearer session issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshSessionResponse"
+        "401":
+          description: Missing or invalid bearer session, or the session is past its absolute lifetime.
+        "403":
+          description: The session is not refreshable (recovery or legacy session).
+        "429":
+          description: Session refresh attempts are rate-limited.
+        "500":
+          description: Internal server error during session refresh.
   /api/auth/oidc/start:
     get:
       operationId: startOidcLogin
@@ -374,6 +403,9 @@ components:
         revokedAt:
           type: string
           format: date-time
+        absoluteExpiresAt:
+          type: string
+          format: date-time
         userAgent:
           type: string
         ipAddress:
@@ -509,6 +541,31 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/OidcCallbackPayload"
+    RefreshSessionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - session
+        - instanceAdmin
+        - sessionToken
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        session:
+          $ref: "#/components/schemas/AuthSessionPayload"
+        instanceAdmin:
+          type: boolean
+        sessionToken:
+          type: string
+    RefreshSessionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/RefreshSessionPayload"
     StatusPayload:
       type: object
       additionalProperties: false

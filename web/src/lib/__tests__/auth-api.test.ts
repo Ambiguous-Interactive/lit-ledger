@@ -3,6 +3,7 @@ import type {
   AuthPrincipalPayload,
   BootstrapAdminPayload,
   RedeemInvitationPayload,
+  RefreshSessionPayload,
   StatusPayload,
 } from "@lit-ledger/domain";
 import { describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import {
   getAuthMe,
   logout,
   redeemInvitation,
+  refreshSession,
   withBearerHeaders,
 } from "@/lib/auth-api";
 
@@ -71,6 +73,11 @@ const bootstrapPayload: BootstrapAdminPayload = {
 const redeemPayload: RedeemInvitationPayload = {
   ...principal,
   sessionToken: "redeemed-session-token",
+};
+
+const refreshPayload: RefreshSessionPayload = {
+  ...principal,
+  sessionToken: "refreshed-session-token",
 };
 
 describe("auth-api", () => {
@@ -166,6 +173,27 @@ describe("auth-api", () => {
     });
     expect(seen[0].headers.get("Authorization")).toBe("Bearer logout-token");
     expect(seen[0].headers.get("X-Trace-Id")).toBe("trace-2");
+  });
+
+  it("adds bearer authorization for refreshSession and unwraps the rotated payload", async () => {
+    const seen: SeenRequest[] = [];
+    const fetch = jsonFetch({ data: refreshPayload }, seen);
+
+    await expect(
+      refreshSession("refresh-token", {
+        fetch,
+        headers: { "X-Trace-Id": "trace-6" },
+      }),
+    ).resolves.toEqual(refreshPayload);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      url: "/api/auth/session/refresh",
+      method: "POST",
+      bodyText: "",
+    });
+    expect(seen[0].headers.get("Authorization")).toBe("Bearer refresh-token");
+    expect(seen[0].headers.get("X-Trace-Id")).toBe("trace-6");
   });
 
   it("overwrites an existing authorization header case-insensitively", () => {

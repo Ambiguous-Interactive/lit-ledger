@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/pathutil"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 type fakeWritableProbe struct {
@@ -1264,16 +1265,11 @@ func TestLoadFSBrowseRootsDefaultEmpty(t *testing.T) {
 }
 
 func TestValidateWritableDirectorySymlinkToValidDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation requires elevated privileges on Windows")
-	}
 	t.Parallel()
 
 	targetDir := t.TempDir()
 	linkPath := filepath.Join(t.TempDir(), "link-to-dir")
-	if err := os.Symlink(targetDir, linkPath); err != nil {
-		t.Fatalf("Symlink(%q, %q): %v", targetDir, linkPath, err)
-	}
+	testutil.RequireSymlink(t, targetDir, linkPath)
 
 	if err := ValidateWritableDirectory(linkPath, "data_directory_override"); err != nil {
 		t.Fatalf("ValidateWritableDirectory(symlink -> valid dir) returned unexpected error: %v", err)
@@ -1281,9 +1277,6 @@ func TestValidateWritableDirectorySymlinkToValidDir(t *testing.T) {
 }
 
 func TestValidateWritableDirectorySymlinkToFile(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation requires elevated privileges on Windows")
-	}
 	t.Parallel()
 
 	target := filepath.Join(t.TempDir(), "a-file")
@@ -1291,9 +1284,7 @@ func TestValidateWritableDirectorySymlinkToFile(t *testing.T) {
 		t.Fatalf("WriteFile(%q): %v", target, err)
 	}
 	linkPath := filepath.Join(t.TempDir(), "link-to-file")
-	if err := os.Symlink(target, linkPath); err != nil {
-		t.Fatalf("Symlink(%q, %q): %v", target, linkPath, err)
-	}
+	testutil.RequireSymlink(t, target, linkPath)
 
 	err := ValidateWritableDirectory(linkPath, "data_directory_override")
 	if err == nil {
@@ -1305,16 +1296,11 @@ func TestValidateWritableDirectorySymlinkToFile(t *testing.T) {
 }
 
 func TestApplyDataDirOverrideAcceptsSymlinkToValidDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation requires elevated privileges on Windows")
-	}
 	t.Parallel()
 
 	targetDir := t.TempDir()
 	linkPath := filepath.Join(t.TempDir(), "link-to-valid-dir")
-	if err := os.Symlink(targetDir, linkPath); err != nil {
-		t.Fatalf("Symlink(%q, %q): %v", targetDir, linkPath, err)
-	}
+	testutil.RequireSymlink(t, targetDir, linkPath)
 
 	previousDataDir := t.TempDir()
 	cfg := &Config{

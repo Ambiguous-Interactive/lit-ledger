@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -36,6 +37,12 @@ const bootstrapCooldown = 2 * time.Second
 
 const oidcLoginCooldown = 2 * time.Second
 const oidcCallbackCooldown = 2 * time.Second
+
+// sessionRefreshCooldown rate-limits the authenticated session-refresh
+// endpoint per principal. A correct single-flight client refreshes far less
+// often than this; the cooldown bounds a buggy or hostile client that spins
+// rotation (each refresh revokes + inserts a row).
+const sessionRefreshCooldown = 2 * time.Second
 
 type bootstrapAdminRequest struct {
 	DisplayName string `json:"displayName"`
@@ -77,14 +84,15 @@ type authUserPayload struct {
 }
 
 type authSessionPayload struct {
-	ID        int64            `json:"id"`
-	UserID    int64            `json:"userId"`
-	ExpiresAt models.UnixTime  `json:"expiresAt"`
-	RevokedAt *models.UnixTime `json:"revokedAt,omitempty"`
-	UserAgent string           `json:"userAgent,omitempty"`
-	IPAddress string           `json:"ipAddress,omitempty"`
-	CreatedAt models.UnixTime  `json:"createdAt"`
-	UpdatedAt models.UnixTime  `json:"updatedAt"`
+	ID                int64            `json:"id"`
+	UserID            int64            `json:"userId"`
+	ExpiresAt         models.UnixTime  `json:"expiresAt"`
+	RevokedAt         *models.UnixTime `json:"revokedAt,omitempty"`
+	AbsoluteExpiresAt *models.UnixTime `json:"absoluteExpiresAt,omitempty"`
+	UserAgent         string           `json:"userAgent,omitempty"`
+	IPAddress         string           `json:"ipAddress,omitempty"`
+	CreatedAt         models.UnixTime  `json:"createdAt"`
+	UpdatedAt         models.UnixTime  `json:"updatedAt"`
 }
 
 type authPrincipalPayload struct {
@@ -108,6 +116,11 @@ type oidcStartPayload struct {
 }
 
 type oidcCallbackPayload struct {
+	authPrincipalPayload
+	SessionToken string `json:"sessionToken"`
+}
+
+type refreshSessionPayload struct {
 	authPrincipalPayload
 	SessionToken string `json:"sessionToken"`
 }
@@ -148,6 +161,8 @@ type AuthHandler struct {
 	oidcCallbackLimiter  *resetRateLimiter
 	bootstrapLimiterOnce sync.Once
 	bootstrapRateLimiter *resetRateLimiter
+	refreshLimiterOnce   sync.Once
+	refreshRateLimiter   *resetRateLimiter
 	oidcRedirectURL      string
 }
 
@@ -601,6 +616,31 @@ func (h *AuthHandler) rejectBootstrapRateLimited(c echo.Context) bool {
 	return true
 }
 
+func (h *AuthHandler) refreshLimiter() *resetRateLimiter {
+	h.refreshLimiterOnce.Do(func() {
+		h.refreshRateLimiter = newResetRateLimiter(sessionRefreshCooldown)
+	})
+	return h.refreshRateLimiter
+}
+
+func (h *AuthHandler) rejectRefreshRateLimited(c echo.Context, principal *services.AuthPrincipal) bool {
+	// Authenticated endpoint: bucket per user, not per IP. The route is
+	// unreachable without a valid bearer principal (middleware 401s
+	// first), so the abuse subject is the principal. Per-user keying also
+	// avoids NAT/proxy neighbours throttling each other.
+	identifier := fmt.Sprintf("user:%d", principal.User.ID)
+	if h.refreshLimiter().allow(identifier) {
+		return false
+	}
+	c.Logger().Warnf("rate limited session refresh request: identifier=%q", identifier)
+	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
+		Error: ErrorDetail{Code: http.StatusTooManyRequests, Message: "too many requests"},
+	}); err != nil {
+		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+	}
+	return true
+}
+
 func forwardedClientHeader(r *http.Request) (string, bool) {
 	if r == nil {
 		return "", false
@@ -637,6 +677,35 @@ func (h *AuthHandler) Logout(c echo.Context) error {
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusOK, ItemResponse[StatusPayload]{Data: StatusPayload{Status: "ok"}})
+}
+
+// RefreshSession rotates the caller's bearer session: it revokes the
+// current session and issues a fresh token with sliding expiry capped at
+// the session's absolute lifetime. The previous token is invalid
+// immediately on success, so clients MUST single-flight refresh and swap
+// the stored token before issuing further requests; a concurrent request
+// carrying the superseded token triggers reuse detection and full logout.
+func (h *AuthHandler) RefreshSession(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if h.rejectRefreshRateLimited(c, principal) {
+		return nil
+	}
+	result, err := h.svc.RefreshSession(c.Request().Context(), principal, services.RefreshSessionInput{
+		UserAgent: c.Request().UserAgent(),
+		IPAddress: requestRemoteIdentifier(c.Request()),
+	})
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusCreated, ItemResponse[refreshSessionPayload]{
+		Data: refreshSessionPayload{
+			authPrincipalPayload: principalPayload(result.Principal),
+			SessionToken:         result.SessionToken,
+		},
+	})
 }
 
 func (h *AuthHandler) authenticateInstanceAdmin(c echo.Context) (*services.AuthPrincipal, error) {
@@ -688,14 +757,15 @@ func principalPayload(principal services.AuthPrincipal) authPrincipalPayload {
 			UpdatedAt:      principal.User.UpdatedAt,
 		},
 		Session: authSessionPayload{
-			ID:        principal.Session.ID,
-			UserID:    principal.Session.UserID,
-			ExpiresAt: principal.Session.ExpiresAt,
-			RevokedAt: principal.Session.RevokedAt,
-			UserAgent: principal.Session.UserAgent,
-			IPAddress: principal.Session.IPAddress,
-			CreatedAt: principal.Session.CreatedAt,
-			UpdatedAt: principal.Session.UpdatedAt,
+			ID:                principal.Session.ID,
+			UserID:            principal.Session.UserID,
+			ExpiresAt:         principal.Session.ExpiresAt,
+			RevokedAt:         principal.Session.RevokedAt,
+			AbsoluteExpiresAt: principal.Session.AbsoluteExpiresAt,
+			UserAgent:         principal.Session.UserAgent,
+			IPAddress:         principal.Session.IPAddress,
+			CreatedAt:         principal.Session.CreatedAt,
+			UpdatedAt:         principal.Session.UpdatedAt,
 		},
 		InstanceAdmin: principal.InstanceAdmin,
 	}

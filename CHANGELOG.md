@@ -140,6 +140,20 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Bearer-session refresh: new authenticated endpoint
+  `POST /api/auth/session/refresh` rotates the caller's session. It revokes the
+  current session and issues a fresh token with a sliding expiry capped at the
+  session's absolute lifetime, all inside one repository transaction. The
+  previous token is invalid immediately on success, so clients must
+  single-flight refresh and swap the stored token before issuing further
+  requests; replaying the superseded token triggers reuse detection and
+  collapses the entire rotation family (forcing a full re-auth). Recovery and
+  legacy sessions are non-refreshable and return HTTP 403; missing/expired
+  sessions and sessions past their absolute lifetime return HTTP 401; the
+  endpoint is rate-limited per authenticated user (HTTP 429). OpenAPI and the
+  generated TypeScript client (plus the `refreshSession` web adapter) now
+  include the refresh DTOs.
+
 - Bounded retention for the ephemeral identity tables. A background sweeper
   runs at process startup (and hourly thereafter) to auto-purge expired or
   abandoned OIDC auth states immediately, and terminal (revoked/expired)

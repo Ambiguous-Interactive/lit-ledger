@@ -6,7 +6,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -584,27 +584,6 @@ func TestApplyPersistedDataDirOverrideEmptyValueIsNoOp(t *testing.T) {
 	}
 }
 
-// captureLogOutput swaps the default log package writer for the duration of
-// the callback and returns everything written. It is used to assert the
-// orphan-DB warning message without coupling to the warning's log.Warnf
-// codepath.
-func captureLogOutput(t *testing.T, fn func()) string {
-	t.Helper()
-
-	originalOutput := log.Writer()
-	originalFlags := log.Flags()
-	t.Cleanup(func() {
-		log.SetOutput(originalOutput)
-		log.SetFlags(originalFlags)
-	})
-
-	var buf bytes.Buffer
-	log.SetOutput(&buf)
-	log.SetFlags(0)
-	fn()
-	return buf.String()
-}
-
 func TestApplyPersistedDataDirOverrideNoDBFileIsNoOp(t *testing.T) {
 	t.Parallel()
 
@@ -668,7 +647,8 @@ func TestApplyPersistedDataDirOverrideChangesFinalDBPath(t *testing.T) {
 }
 
 func TestApplyPersistedDataDirOverrideLogsOrphanWarning(t *testing.T) {
-	// NOT parallel: manipulates log package global writer.
+	t.Parallel()
+
 	initialDataDir := t.TempDir()
 	overrideDataDir := t.TempDir()
 	oldDBPath := filepath.Join(initialDataDir, "lit-ledger.db")
@@ -676,30 +656,31 @@ func TestApplyPersistedDataDirOverrideLogsOrphanWarning(t *testing.T) {
 	seedOverride(t, oldDBPath, overrideDataDir)
 
 	cfg := &config.Config{DataDir: initialDataDir, DBPath: oldDBPath, DBReaders: 1}
-
-	output := captureLogOutput(t, func() {
-		if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
-			t.Fatalf("applyPersistedDataDirOverride: %v", err)
-		}
-		// Simulate main.go's post-apply orphan check (keeps the warning
-		// emission under direct test without rewiring the entire server
-		// bootstrap).
-		if cfg.DBPath != oldDBPath {
-			if info, err := os.Stat(oldDBPath); err == nil && !info.IsDir() {
-				log.Printf(
-					"warning: data_directory_override applied: active DB path is now %q; previous DB file at %q has been left in place — move or delete it manually to complete migration",
-					cfg.DBPath,
-					oldDBPath,
-				)
-			}
-		}
-	})
-
-	if !strings.Contains(output, "active DB path is now") {
-		t.Fatalf("log output missing active-path marker; got: %s", output)
+	if err := applyPersistedDataDirOverride(context.Background(), cfg, nil); err != nil {
+		t.Fatalf("applyPersistedDataDirOverride: %v", err)
 	}
-	if !strings.Contains(output, "previous DB file at") {
-		t.Fatalf("log output missing previous-path marker; got: %s", output)
+	if cfg.DBPath == oldDBPath {
+		t.Fatalf("override did not move DB path; oldDBPath=%q still equals cfg.DBPath", oldDBPath)
+	}
+
+	// Exercise the REAL production helper with a captured slog.Logger. This
+	// asserts the warning emission path that run() takes, instead of a
+	// stand-in stdlib log.Printf that can pass while prod breaks.
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{}))
+	logDataDirOverrideDBTransition(logger, oldDBPath, cfg.DBPath)
+	output := buf.String()
+
+	// Assert on phrases and directory markers, NOT full path strings, so the
+	// test is robust across Windows 8.3-short paths and backslash separators.
+	if !strings.Contains(output, "previous DB file left in place") {
+		t.Fatalf("log output missing orphan-DB warning phrase; got: %s", output)
+	}
+	if !strings.Contains(output, "active_db_path") {
+		t.Fatalf("log output missing active_db_path marker; got: %s", output)
+	}
+	if !strings.Contains(output, "previous_db_path") {
+		t.Fatalf("log output missing previous_db_path marker; got: %s", output)
 	}
 	oldDirMarker := filepath.Base(filepath.Dir(oldDBPath))
 	newDirMarker := filepath.Base(filepath.Dir(cfg.DBPath))
@@ -708,9 +689,6 @@ func TestApplyPersistedDataDirOverrideLogsOrphanWarning(t *testing.T) {
 	}
 	if !strings.Contains(output, newDirMarker) {
 		t.Fatalf("log output missing new DB directory marker %q (cfg.DBPath=%q); got: %s", newDirMarker, cfg.DBPath, output)
-	}
-	if !strings.Contains(output, "left in place") {
-		t.Fatalf("log output missing orphan-DB warning phrase; got: %s", output)
 	}
 }
 

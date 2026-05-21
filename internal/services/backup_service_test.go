@@ -8,6 +8,7 @@ import (
 
 	"github.com/wallstop/lit-ledger/internal/backup"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 func TestGetBackupFilePathAllowsRegularBackupFile(t *testing.T) {
@@ -44,9 +45,7 @@ func TestGetBackupFilePathRejectsSymlink(t *testing.T) {
 
 	filename := "lit-ledger-backup-20260408-120001.tar.gz"
 	symlinkPath := filepath.Join(backupDir, filename)
-	if err := os.Symlink(target, symlinkPath); err != nil {
-		t.Fatalf("creating symlink: %v", err)
-	}
+	testutil.RequireSymlink(t, target, symlinkPath)
 
 	svc := NewBackupService(nil, backup.NewEngine("", backupDir), nil)
 	record := &models.BackupRecord{ID: 42, Filename: filename}

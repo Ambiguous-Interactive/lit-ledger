@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // setupCoverTestServer mirrors setupTestServer but additionally seeds a
@@ -149,9 +149,6 @@ func TestBookCover_ContentTypeByExtension(t *testing.T) {
 }
 
 func TestBookCover_RejectsSymlinkEscape(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks on Windows require elevated privileges")
-	}
 	t.Parallel()
 
 	e, libraryRoot, database := setupCoverTestServer(t)
@@ -165,9 +162,7 @@ func TestBookCover_RejectsSymlinkEscape(t *testing.T) {
 		t.Fatalf("seed outside cover: %v", err)
 	}
 	linkPath := filepath.Join(libraryRoot, "link")
-	if err := os.Symlink(outside, linkPath); err != nil {
-		t.Fatalf("symlink: %v", err)
-	}
+	testutil.RequireSymlink(t, outside, linkPath)
 
 	id := seedBookRow(t, database, &models.Book{
 		Title:          "Escape",

@@ -66,6 +66,19 @@ func handleError(c echo.Context, err error) error {
 				Message: invitationGoneMessage,
 			},
 		})
+	case errors.Is(err, services.ErrSessionNotRefreshable):
+		// Generic "forbidden" body: every StatusForbidden response in the API
+		// returns the same opaque message so a caller cannot enumerate policy
+		// detail from the body (enforced by the forbidden-message contract
+		// test). The 403 status itself — vs the 401 returned for
+		// missing/expired/absolute-capped sessions — is the documented signal
+		// that the session is not refreshable (see docs/openapi.yaml).
+		return c.JSON(http.StatusForbidden, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusForbidden,
+				Message: "forbidden",
+			},
+		})
 	case errors.Is(err, services.ErrOIDCNotConfigured):
 		return c.JSON(http.StatusServiceUnavailable, ErrorResponse{
 			Error: ErrorDetail{

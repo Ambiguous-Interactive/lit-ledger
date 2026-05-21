@@ -16,6 +16,7 @@ import (
 	glog "github.com/labstack/gommon/log"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // fsTestServer wires only the filesystem browser routes to an isolated Echo
@@ -27,7 +28,7 @@ func fsTestServer(t *testing.T, root string) *echo.Echo {
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
 	}
-	svc := services.NewFilesystemService([]string{canon}, "", nil)
+	svc := services.NewFilesystemServiceWithRoots([]string{canon}, nil)
 	h := api.NewFilesystemHandler(svc)
 
 	e := echo.New()
@@ -363,7 +364,10 @@ func FuzzFSBrowseHandler(f *testing.F) {
 	if err := os.WriteFile(filepath.Join(root, "seed"), nil, 0o644); err != nil {
 		f.Fatalf("WriteFile: %v", err)
 	}
-	svc := services.NewFilesystemService([]string{root}, "", nil)
+	// Use an explicit single-root allowlist (no implicit $HOME) so the fuzz
+	// harness is deterministic and never browses the CI runner's real home
+	// directory; arbitrary path inputs are still exercised against the handler.
+	svc := services.NewFilesystemServiceWithRoots([]string{root}, nil)
 	h := api.NewFilesystemHandler(svc)
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
@@ -463,7 +467,7 @@ func TestFSPropertyReStatConsistency(t *testing.T) {
 func TestFSRejectionIsLogged(t *testing.T) {
 	t.Parallel()
 	root := canonTempDir(t)
-	svc := services.NewFilesystemService([]string{root}, "", nil)
+	svc := services.NewFilesystemServiceWithRoots([]string{root}, nil)
 	h := api.NewFilesystemHandler(svc)
 
 	e := echo.New()
@@ -525,9 +529,7 @@ func TestFSHandlerSymlinkEscapeRejected(t *testing.T) {
 	root := canonTempDir(t)
 	outside := disallowedPathForRoot(root)
 	link := filepath.Join(root, "esc")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Skipf("symlinks unsupported: %v", err)
-	}
+	testutil.RequireSymlink(t, outside, link)
 	e := fsTestServer(t, root)
 
 	rec := doFSRequest(t, e, http.MethodGet, "/api/fs/browse?path="+url.QueryEscape(link), "")

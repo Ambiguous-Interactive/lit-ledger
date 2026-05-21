@@ -3,6 +3,7 @@ import {
   getAuthMe as generatedGetAuthMe,
   logout as generatedLogout,
   redeemInvitation as generatedRedeemInvitation,
+  refreshSession as generatedRefreshSession,
   type ApiClientOptions,
 } from "@lit-ledger/api-client";
 import type {
@@ -11,6 +12,7 @@ import type {
   BootstrapAdminRequest,
   RedeemInvitationPayload,
   RedeemInvitationRequest,
+  RefreshSessionPayload,
   StatusPayload,
 } from "@lit-ledger/domain";
 
@@ -54,6 +56,16 @@ export async function logout(
   options: ApiClientOptions = {},
 ): Promise<StatusPayload> {
   const response = await generatedLogout(withBearerHeaders(token, options));
+  return response.data;
+}
+
+export async function refreshSession(
+  token: string,
+  options: ApiClientOptions = {},
+): Promise<RefreshSessionPayload> {
+  const response = await generatedRefreshSession(
+    withBearerHeaders(token, options),
+  );
   return response.data;
 }
 

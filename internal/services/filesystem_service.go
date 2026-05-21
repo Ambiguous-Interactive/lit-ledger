@@ -180,25 +180,51 @@ type fsRoot struct {
 //
 // Duplicates (by canonical form) are removed, first-seen wins for label.
 func NewFilesystemService(roots []string, dataDir string, calibreValidate CalibreValidator) *FilesystemService {
-	type pending struct {
-		original string
-		label    string
-	}
-	ordered := make([]pending, 0, len(roots)+4)
+	ordered := make([]fsPendingRoot, 0, len(roots)+4)
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		ordered = append(ordered, pending{original: home, label: "$HOME"})
+		ordered = append(ordered, fsPendingRoot{original: home, label: "$HOME"})
 	}
 	if dataDir != "" {
-		ordered = append(ordered, pending{original: dataDir, label: "$DATA_DIR"})
+		ordered = append(ordered, fsPendingRoot{original: dataDir, label: "$DATA_DIR"})
 	}
 	for _, r := range roots {
-		ordered = append(ordered, pending{original: r, label: ""})
+		ordered = append(ordered, fsPendingRoot{original: r, label: ""})
 	}
 	for _, p := range platformCommonRoots() {
-		ordered = append(ordered, pending{original: p, label: ""})
+		ordered = append(ordered, fsPendingRoot{original: p, label: ""})
 	}
 
+	return newFilesystemServiceFromPending(ordered, calibreValidate)
+}
+
+// NewFilesystemServiceWithRoots composes the allowlist from ONLY the
+// supplied roots — no implicit $HOME, $DATA_DIR, or platform-common
+// roots. Use it for locked-down deployments and for tests that need a
+// deterministic, isolated allowlist (t.TempDir() lives under $HOME on
+// Windows, so the implicit $HOME root would otherwise make
+// "outside-the-allowlist" negative tests pass spuriously).
+func NewFilesystemServiceWithRoots(roots []string, calibreValidate CalibreValidator) *FilesystemService {
+	ordered := make([]fsPendingRoot, 0, len(roots))
+	for _, r := range roots {
+		ordered = append(ordered, fsPendingRoot{original: r, label: ""})
+	}
+	return newFilesystemServiceFromPending(ordered, calibreValidate)
+}
+
+// fsPendingRoot is a configured-but-not-yet-canonicalized root: original is
+// what the caller supplied (used for human-readable labels) and label is an
+// optional override ("$HOME", "$DATA_DIR") shown instead of the canonical
+// path.
+type fsPendingRoot struct {
+	original, label string
+}
+
+// newFilesystemServiceFromPending canonicalizes ordered (pruning entries that
+// are empty, do not exist, are not directories, or cannot be canonicalized),
+// removes duplicates by canonical form (first-seen wins for label), and
+// returns the assembled service. Order is preserved.
+func newFilesystemServiceFromPending(ordered []fsPendingRoot, calibreValidate CalibreValidator) *FilesystemService {
 	canonical := make([]fsRoot, 0, len(ordered))
 	seen := make(map[string]struct{}, len(ordered))
 	for _, p := range ordered {

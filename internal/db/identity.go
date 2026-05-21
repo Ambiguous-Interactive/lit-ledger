@@ -211,8 +211,8 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 	}
 
 	insertSession := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 	var sessionID int64
 	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
@@ -224,6 +224,8 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 		nullUnixTimePtr(session.RevokedAt),
 		nullString(session.UserAgent),
 		nullString(session.IPAddress),
+		nullInt64Ptr(session.LineageID),
+		nullUnixTimePtr(session.AbsoluteExpiresAt),
 		session.CreatedAt,
 		session.UpdatedAt,
 	).Scan(&sessionID); err != nil {
@@ -365,8 +367,8 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	}
 
 	insertSession := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 	var sessionID int64
 	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
@@ -378,6 +380,8 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 		nullUnixTimePtr(session.RevokedAt),
 		nullString(session.UserAgent),
 		nullString(session.IPAddress),
+		nullInt64Ptr(session.LineageID),
+		nullUnixTimePtr(session.AbsoluteExpiresAt),
 		session.CreatedAt,
 		session.UpdatedAt,
 	).Scan(&sessionID); err != nil {
@@ -669,8 +673,8 @@ func (r *SessionRepository) Create(ctx context.Context, session *models.Session)
 	session.UpdatedAt = now
 
 	query := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
@@ -683,6 +687,8 @@ func (r *SessionRepository) Create(ctx context.Context, session *models.Session)
 		nullUnixTimePtr(session.RevokedAt),
 		nullString(session.UserAgent),
 		nullString(session.IPAddress),
+		nullInt64Ptr(session.LineageID),
+		nullUnixTimePtr(session.AbsoluteExpiresAt),
 		session.CreatedAt,
 		session.UpdatedAt,
 	).Scan(&id)
@@ -699,22 +705,31 @@ func (r *SessionRepository) GetByTokenHash(ctx context.Context, tokenHash string
 		return nil, err
 	}
 	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at
+		SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at
 		FROM sessions WHERE session_token_hash = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; token hash is still bound as a parameter
 	return scanSession(r.db.Reader().QueryRowContext(ctx, query, tokenHash))
 }
 
+// GetByID retrieves a session by ID.
+func (r *SessionRepository) GetByID(ctx context.Context, id int64) (*models.Session, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at
+		FROM sessions WHERE id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	return scanSession(r.db.Reader().QueryRowContext(ctx, query, id))
+}
+
 // ListByUserID retrieves sessions for a user, optionally including revoked sessions.
 func (r *SessionRepository) ListByUserID(ctx context.Context, userID int64, includeRevoked bool) ([]models.Session, error) {
 	queryText := `
-		SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at
+		SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at
 		FROM sessions
 		WHERE user_id = ?
 		ORDER BY created_at DESC, id DESC`
 	if !includeRevoked {
 		queryText = `
-			SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, created_at, updated_at
+			SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at
 			FROM sessions
 			WHERE user_id = ? AND revoked_at IS NULL
 			ORDER BY created_at DESC, id DESC`
@@ -774,6 +789,109 @@ func (r *SessionRepository) RevokeByID(ctx context.Context, id int64, revokedAt 
 	return requireRowsAffected(result, "session", id)
 }
 
+// RevokeFamily revokes every still-active session sharing a rotation family
+// root and returns the number of rows affected. lineageRoot is the family
+// root session id; members are matched by the indexable OR form
+// `(lineage_id = root OR id = root)`, which collapses the root row
+// (lineage_id NULL, matched via its unique PK `id = root`) together with all
+// of its successors (matched via `lineage_id = root`). This is exactly
+// equivalent to the COALESCE-on-family-root predicate but, because it avoids a
+// function-wrapped column, it lets SQLite (OR-by-union over the lineage_id
+// partial index + integer PK) and Postgres (BitmapOr) use indexes on the hot
+// reuse-detection path instead of full-scanning sessions. `id` is a unique PK
+// so `id = root` matches only the root, never a successor. This is the
+// reuse-detection family revoke: replaying a superseded token kills the whole
+// family. A zero count is NOT an error — the revoke is idempotent, so once the
+// family is dead further replays affect zero rows.
+func (r *SessionRepository) RevokeFamily(ctx context.Context, lineageRoot int64, revokedAt models.UnixTime) (int64, error) {
+	updatedAt := models.Now()
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE sessions
+		SET revoked_at = ?, updated_at = ?
+		WHERE (lineage_id = ? OR id = ?) AND revoked_at IS NULL`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and lineage root are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, revokedAt, updatedAt, lineageRoot, lineageRoot)
+	if err != nil {
+		return 0, fmt.Errorf("revoking session family %d: %w", lineageRoot, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("getting rows affected: %w", err)
+	}
+	return affected, nil
+}
+
+// Rotate atomically rotates a session: it revokes currentID and inserts
+// successor in a single transaction, returning the inserted successor with
+// its assigned ID. The guarded revoke (revoked_at IS NULL) makes rotation
+// safe under concurrency — if currentID was already revoked (a lost
+// rotation race, a logout, or reuse detection that fired first) the revoke
+// affects zero rows and Rotate returns ErrNotFound without inserting a
+// successor. successor.CreatedAt/UpdatedAt are stamped from now.
+func (r *SessionRepository) Rotate(ctx context.Context, currentID int64, successor *models.Session, now models.UnixTime) (*models.Session, error) {
+	if successor == nil {
+		return nil, fmt.Errorf("successor session is nil")
+	}
+	if err := validateSessionTokenHash(successor.TokenHash); err != nil {
+		return nil, err
+	}
+	successor.CreatedAt = now
+	successor.UpdatedAt = now
+
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin session rotation transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	revokeQuery := r.db.Dialect().RewritePlaceholders(`
+		UPDATE sessions
+		SET revoked_at = ?, updated_at = ?
+		WHERE id = ? AND revoked_at IS NULL`)
+	//#nosec G701 -- revokeQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and id are still bound as parameters
+	result, err := tx.ExecContext(ctx, revokeQuery, now, now, currentID)
+	if err != nil {
+		return nil, fmt.Errorf("revoking rotated session %d: %w", currentID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("getting rows affected for session rotation: %w", err)
+	}
+	if affected != 1 {
+		// Lost a concurrent rotation race, or the session was already
+		// revoked (logout / reuse detection). No successor is inserted.
+		return nil, ErrNotFound
+	}
+
+	insertSession := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+	var successorID int64
+	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+	if err := tx.QueryRowContext(ctx,
+		insertSession,
+		successor.TokenHash,
+		successor.UserID,
+		successor.ExpiresAt,
+		nullUnixTimePtr(successor.RevokedAt),
+		nullString(successor.UserAgent),
+		nullString(successor.IPAddress),
+		nullInt64Ptr(successor.LineageID),
+		nullUnixTimePtr(successor.AbsoluteExpiresAt),
+		successor.CreatedAt,
+		successor.UpdatedAt,
+	).Scan(&successorID); err != nil {
+		return nil, fmt.Errorf("inserting rotated session successor: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit session rotation transaction: %w", err)
+	}
+	successor.ID = successorID
+	return successor, nil
+}
+
 // DeleteTerminalBefore deletes sessions that are terminal (revoked or expired)
 // and whose terminal time is at or older than cutoff; active sessions are never
 // touched. COALESCE(revoked_at, expires_at) is portable across SQLite and
@@ -809,7 +927,7 @@ func scanSessionRow(row interface {
 	Scan(dest ...any) error
 }) (*models.Session, error) {
 	var session models.Session
-	var revokedAt sql.NullInt64
+	var revokedAt, lineageID, absoluteExpiresAt sql.NullInt64
 	var userAgent, ipAddress sql.NullString
 	if err := row.Scan(
 		&session.ID,
@@ -819,6 +937,8 @@ func scanSessionRow(row interface {
 		&revokedAt,
 		&userAgent,
 		&ipAddress,
+		&lineageID,
+		&absoluteExpiresAt,
 		&session.CreatedAt,
 		&session.UpdatedAt,
 	); err != nil {
@@ -827,6 +947,8 @@ func scanSessionRow(row interface {
 	session.RevokedAt = toUnixTimePtr(revokedAt)
 	session.UserAgent = userAgent.String
 	session.IPAddress = ipAddress.String
+	session.LineageID = toInt64Ptr(lineageID)
+	session.AbsoluteExpiresAt = toUnixTimePtr(absoluteExpiresAt)
 	return &session, nil
 }
 

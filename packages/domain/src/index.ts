@@ -204,6 +204,7 @@ export interface AuthSessionPayload {
   userId: number;
   expiresAt: string;
   revokedAt?: string;
+  absoluteExpiresAt?: string;
   userAgent?: string;
   ipAddress?: string;
   createdAt: string;
@@ -300,6 +301,15 @@ export interface RedeemInvitationPayload {
 }
 
 export type RedeemInvitationResponse = ItemResponse<RedeemInvitationPayload>;
+
+export interface RefreshSessionPayload {
+  user: AuthUserPayload;
+  session: AuthSessionPayload;
+  instanceAdmin: boolean;
+  sessionToken: string;
+}
+
+export type RefreshSessionResponse = ItemResponse<RefreshSessionPayload>;
 
 export interface ListMeta {
   total: number;
