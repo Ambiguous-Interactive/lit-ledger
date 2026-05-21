@@ -409,12 +409,16 @@ function withQuery(
   return encoded === "" ? path : \`\${path}?\${encoded}\`;
 }
 
+interface HeaderForEachLike {
+  forEach(callback: (value: string, key: string) => void): void;
+}
+
 function headersToPlainObject(headers: HeadersInit | undefined): Record<string, string> {
   const result: Record<string, string> = {};
   if (!headers) {
     return result;
   }
-  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+  if (hasHeaderForEach(headers)) {
     headers.forEach((value, key) => {
       result[key] = value;
     });
@@ -426,7 +430,29 @@ function headersToPlainObject(headers: HeadersInit | undefined): Record<string, 
     }
     return result;
   }
-  return { ...(headers as Record<string, string>) };
+  const objectHeaders = { ...(headers as Record<string, string>) };
+  if (Object.keys(objectHeaders).length > 0) {
+    return objectHeaders;
+  }
+  if (typeof Headers !== "undefined") {
+    try {
+      const normalizedHeaders = new Headers(headers);
+      normalizedHeaders.forEach((value, key) => {
+        result[key] = value;
+      });
+      return result;
+    } catch {
+      // Fall through to structural handling for non-standard HeadersInit shapes.
+    }
+  }
+  return objectHeaders;
+}
+
+function hasHeaderForEach(headers: unknown): headers is HeaderForEachLike {
+  return (
+    !Array.isArray(headers) &&
+    typeof (headers as { forEach?: unknown }).forEach === "function"
+  );
 }
 
 function hasHeader(headers: Record<string, string>, name: string): boolean {

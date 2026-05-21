@@ -39,6 +39,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Auth flows now preserve the full attempted route, including query string
+  and hash, across bootstrap, invitation redemption, and OIDC redirects.
+- Frontend bearer-session retries now normalize all `HeadersInit` forms and
+  prefer a newer cross-tab-adopted token before refreshing, preventing stale
+  authorization headers on 401 retry.
 - OIDC provider identity failures no longer surface provider claims as
   client request-field validation errors: malformed provider `email` claims
   now fail the callback as unauthorized, and missing server-side redirect
@@ -139,6 +144,19 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   consistency contract after the compose-only Dependabot bump.
 
 ### Added
+
+- Web session/auth flow: the web app now signs users in and keeps them signed
+  in. A new public `GET /api/auth/status` endpoint reports whether first-admin
+  bootstrap is still required and whether OIDC login is configured, so the app
+  routes a fresh install to a first-admin setup form and a returning user to
+  OIDC sign-in. An auth context persists the bearer token in `localStorage`,
+  validates it on load, attaches it to all API calls, and transparently rotates
+  it (single-flight refresh) before expiry and on a `401`; a failed or reused
+  refresh fails closed to a full sign-out. Unauthenticated visitors are routed
+  to `/login`; `/auth/callback` completes OIDC login and `/invite` redeems an
+  invitation, each starting a session. The signed-in app now shows the current
+  account and a sign-out control. OpenAPI and the generated TypeScript client
+  include the new `getAuthStatus` operation.
 
 - Bearer-session refresh: new authenticated endpoint
   `POST /api/auth/session/refresh` rotates the caller's session. It revokes the

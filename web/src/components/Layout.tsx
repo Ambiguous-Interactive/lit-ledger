@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -19,6 +19,7 @@ import {
   X,
   Activity,
   Gauge,
+  LogOut,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { NotificationCenter } from "./NotificationCenter";
 import { RealtimeStatusBadge } from "./RealtimeStatusBadge";
 import { getConfig } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 
 // Exported so tests can derive their parametrized path lists from the single
 // source of truth — any new sidebar entry automatically gains active-state
@@ -88,7 +90,67 @@ function SidebarContent({
           );
         })}
       </nav>
+
+      {/* Account control pinned to the bottom of the sidebar: shows who's
+          signed in and exposes the sign-out action. `mt-auto` pushes it below
+          the nav list inside the flex column. */}
+      <AccountControl onNavigate={onNavigate} />
     </>
+  );
+}
+
+function AccountControl({ onNavigate }: { onNavigate?: () => void }) {
+  const { principal, logout } = useAuth();
+  const [signingOut, setSigningOut] = useState(false);
+  // Logout flips RequireAuth to `unauthenticated`, which unmounts this tree
+  // mid-await. Guard the post-await setState so an unmounted update never warns.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setSigningOut(true);
+    onNavigate?.();
+    try {
+      await logout();
+    } finally {
+      if (mountedRef.current) {
+        setSigningOut(false);
+      }
+    }
+  }, [logout, onNavigate]);
+
+  // Defensive: inside RequireAuth `principal` is always present, but render a
+  // graceful fallback rather than crashing if it is ever null.
+  const displayName =
+    principal?.user.displayName || principal?.user.email || "Account";
+
+  return (
+    <div className="mt-auto border-t border-sidebar-border px-3 py-4">
+      <div
+        className="truncate px-3 pb-2 text-sm font-medium text-sidebar-foreground"
+        title={displayName}
+        data-testid="account-display-name"
+      >
+        {displayName}
+      </div>
+      <Button
+        variant="ghost"
+        onClick={() => {
+          void handleSignOut();
+        }}
+        disabled={signingOut}
+        aria-label="Sign out"
+        className="w-full justify-start gap-3 px-3 py-2.5 text-sm font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+      >
+        <LogOut className="h-5 w-5 shrink-0" />
+        Sign out
+      </Button>
+    </div>
   );
 }
 

@@ -301,6 +301,12 @@ contract_check_pattern_in_block "$check_backend_lint_block" 'SKIP_BACKEND_LINT_D
 assert_pattern_in_file 'go env GOCACHE' \
     "backend test dependency preflight must validate Go build cache accessibility" "$MAKEFILE"
 
+assert_pattern_in_file 'await import\("yaml"\)' \
+    "dev reliability dependency preflight must validate Node workspace dependencies needed by script contracts" "$MAKEFILE"
+
+assert_pattern_in_file 'Node workspace dependencies are missing for dev-reliability' \
+    "dev reliability dependency preflight must give actionable npm install guidance" "$MAKEFILE"
+
 assert_pattern_in_file '^[[:space:]]*GOLANGCI_LINT_CACHE=.*golangci-lint run --timeout=5m' \
     "lint-backend target must run golangci-lint with explicit cache path" "$MAKEFILE"
 

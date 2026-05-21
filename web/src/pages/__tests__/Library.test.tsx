@@ -8,6 +8,7 @@ import { act, render } from "@testing-library/react";
 import {
   renderWithProviders,
   screen,
+  seedAuthenticatedSession,
   waitFor,
   userEvent,
   makeTestQueryClient,
@@ -15,6 +16,7 @@ import {
 import { server } from "@/test/msw-server";
 import Library from "@/pages/Library";
 import { AppBody } from "@/App";
+import { AuthProvider } from "@/lib/auth-context";
 import realtimeManager from "@/lib/realtime";
 
 // Probes the current router location onto `document.body` so tests can
@@ -352,12 +354,17 @@ describe("Library", () => {
 // ---------------------------------------------------------------------------
 
 function mountApp(initialEntries: string[]) {
+  // The global auth gate now wraps AppBody; seed an authenticated session so
+  // the redirect routes under test resolve past `RequireAuth`.
+  seedAuthenticatedSession();
   const queryClient = makeTestQueryClient();
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={initialEntries}>
-        <LocationProbe />
-        {children}
+        <AuthProvider>
+          <LocationProbe />
+          {children}
+        </AuthProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );

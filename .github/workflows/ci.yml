@@ -656,6 +656,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Install Node workspace dependencies
+        run: npm ci
+
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
 
@@ -667,6 +677,12 @@ jobs:
           docker --version
           docker compose version
           docker info
+
+      - name: Diagnostics (dev reliability toolchain)
+        run: |
+          node --version
+          npm --version
+          node --input-type=module -e 'await import("yaml"); console.log("yaml package import ok")'
 
       - name: Run dev reliability checks
         run: make dev-reliability

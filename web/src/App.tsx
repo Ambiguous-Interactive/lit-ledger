@@ -37,6 +37,11 @@ import SetupWizard from "@/pages/SetupWizard";
 import LibrarySeedWizard from "@/pages/LibrarySeedWizard";
 import Observability from "@/pages/Observability";
 import NotFound from "@/pages/NotFound";
+import LoginPage from "@/pages/auth/LoginPage";
+import OidcCallbackPage from "@/pages/auth/OidcCallbackPage";
+import InviteRedeemPage from "@/pages/auth/InviteRedeemPage";
+import RequireAuth from "@/components/RequireAuth";
+import { AuthProvider } from "@/lib/auth-context";
 import { getBooks, getConfig } from "@/lib/api";
 import type { AppConfig, Book, ItemResponse, ListResponse } from "@/lib/types";
 import { applyTheme, getDefaultTheme, parseTheme } from "@/lib/themes";
@@ -353,12 +358,11 @@ function AppRoutes() {
 }
 
 /**
- * The routed body of the app, extracted from the default `App` export so
- * integration tests can mount the real gate + real routes under a
- * `MemoryRouter` + test `QueryClient`. Must be rendered inside a router
- * and a `QueryClientProvider`.
+ * The authenticated app subtree: theme + realtime bootstrap and the
+ * wizard/onboard gates wrapping the real route tree. Rendered only once
+ * `<RequireAuth>` has resolved the session to `authenticated`.
  */
-export function AppBody() {
+function AuthenticatedApp() {
   return (
     <>
       <ThemeInitializer />
@@ -372,11 +376,43 @@ export function AppBody() {
   );
 }
 
+/**
+ * The routed body of the app, extracted from the default `App` export so
+ * integration tests can mount the real gate + real routes under a
+ * `MemoryRouter` + test `QueryClient`. Must be rendered inside a router, a
+ * `QueryClientProvider`, and an `<AuthProvider>`.
+ *
+ * `/login`, `/auth/callback`, and `/invite` are PUBLIC — no auth gate, no
+ * theme/realtime bootstrap, no wizard/onboard gates. Everything else routes
+ * through the catch-all whose element is wrapped in `<RequireAuth>`; the
+ * authenticated subtree then renders its own nested `<Routes>` (AppRoutes),
+ * which is the React Router v7 descendant-routes pattern.
+ */
+export function AppBody() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/auth/callback" element={<OidcCallbackPage />} />
+      <Route path="/invite" element={<InviteRedeemPage />} />
+      <Route
+        path="/*"
+        element={
+          <RequireAuth>
+            <AuthenticatedApp />
+          </RequireAuth>
+        }
+      />
+    </Routes>
+  );
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <AppBody />
+        <AuthProvider>
+          <AppBody />
+        </AuthProvider>
       </BrowserRouter>
     </QueryClientProvider>
   );

@@ -1856,7 +1856,22 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
         nonce, and PKCE verifier; `POST /api/auth/oidc/callback` consumes the
         state, verifies the provider ID token, and mints a bearer session only
         for an existing `external_identities` issuer+subject binding.
-  - [ ] Web session flow on top of the generated client.
+  - [x] Web session flow on top of the generated client. ✅ A React
+        `AuthProvider`/`useAuth` context persists the bearer token in
+        `localStorage`, validates it via `GET /api/auth/me` on boot, and
+        injects it into the legacy `fetchApi` data layer. A single-flight
+        rotate-on-use refresh (`POST /api/auth/session/refresh`) swaps the
+        token before expiry and on a `401`, retrying the original request once;
+        a failed/reused refresh fails closed to a full logout. Every async
+        session-validation path (boot, cross-tab `storage` adoption, refresh)
+        is staleness-guarded so a slow stale result never clobbers a newer
+        session or wipes shared storage. A global `<RequireAuth>` gate routes
+        unauthenticated users to a `/login` page (first-admin **bootstrap** when
+        `GET /api/auth/status` reports `bootstrapRequired`, otherwise OIDC
+        sign-in when `oidcEnabled`), an `/auth/callback` page completes the
+        one-use OIDC code/state exchange, and an `/invite` page redeems
+        invitations — each minting a session and entering the app. The
+        authenticated shell shows the signed-in identity and a sign-out control.
   - [ ] Native/mobile authorization code with PKCE app handoff.
   - [x] Do not use email as stable identity. ✅ OIDC login resolves stable
         issuer + subject; email is stored only as mutable profile/contact
@@ -1936,6 +1951,8 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
 
 ### Public Interfaces
 
+- `GET /api/auth/status` ✅ Public auth-posture probe (`bootstrapRequired`,
+  `oidcEnabled`) so an unauthenticated client routes to bootstrap vs. login.
 - `POST /api/auth/bootstrap` ✅ Initial first-admin bootstrap route.
 - `POST /api/auth/recovery-session` ✅ Local-only emergency recovery route
   gated by `RECOVERY_TOKEN` and `X-Recovery-Token`.

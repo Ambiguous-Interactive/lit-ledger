@@ -1,20 +1,28 @@
 import {
   bootstrapFirstAdmin as generatedBootstrapFirstAdmin,
+  completeOidcCallback as generatedCompleteOidcCallback,
   getAuthMe as generatedGetAuthMe,
+  getAuthStatus as generatedGetAuthStatus,
   logout as generatedLogout,
   redeemInvitation as generatedRedeemInvitation,
   refreshSession as generatedRefreshSession,
+  startOidcLogin as generatedStartOidcLogin,
   type ApiClientOptions,
 } from "@lit-ledger/api-client";
 import type {
   AuthPrincipalPayload,
+  AuthStatusPayload,
   BootstrapAdminPayload,
   BootstrapAdminRequest,
+  OidcCallbackPayload,
+  OidcCallbackRequest,
+  OidcStartPayload,
   RedeemInvitationPayload,
   RedeemInvitationRequest,
   RefreshSessionPayload,
   StatusPayload,
 } from "@lit-ledger/domain";
+import { headersToPlainObject, setHeader } from "@/lib/headers";
 
 export type AuthApiOptions = ApiClientOptions;
 
@@ -69,60 +77,24 @@ export async function refreshSession(
   return response.data;
 }
 
-interface HeaderForEachLike {
-  forEach(callback: (value: string, key: string) => void): void;
+export async function getAuthStatus(
+  options: ApiClientOptions = {},
+): Promise<AuthStatusPayload> {
+  const response = await generatedGetAuthStatus(options);
+  return response.data;
 }
 
-function headersToPlainObject(
-  headers: HeadersInit | undefined,
-): Record<string, string> {
-  const result: Record<string, string> = {};
-  if (!headers) {
-    return result;
-  }
-  if (hasHeaderForEach(headers)) {
-    headers.forEach((value, key) => {
-      result[key] = value;
-    });
-    return result;
-  }
-  if (typeof Headers !== "undefined") {
-    try {
-      const normalizedHeaders = new Headers(headers);
-      normalizedHeaders.forEach((value, key) => {
-        result[key] = value;
-      });
-      return result;
-    } catch {
-      // Fall through to structural handling for non-standard HeadersInit shapes.
-    }
-  }
-  if (Array.isArray(headers)) {
-    for (const [key, value] of headers) {
-      result[key] = value;
-    }
-    return result;
-  }
-  return { ...(headers as Record<string, string>) };
+export async function startOidcLogin(
+  options: ApiClientOptions = {},
+): Promise<OidcStartPayload> {
+  const response = await generatedStartOidcLogin(options);
+  return response.data;
 }
 
-function hasHeaderForEach(headers: unknown): headers is HeaderForEachLike {
-  return (
-    !Array.isArray(headers) &&
-    typeof (headers as { forEach?: unknown }).forEach === "function"
-  );
-}
-
-function setHeader(
-  headers: Record<string, string>,
-  name: string,
-  value: string,
-): void {
-  const normalizedName = name.toLowerCase();
-  for (const existingName of Object.keys(headers)) {
-    if (existingName.toLowerCase() === normalizedName) {
-      delete headers[existingName];
-    }
-  }
-  headers[name] = value;
+export async function completeOidcCallback(
+  payload: OidcCallbackRequest,
+  options: ApiClientOptions = {},
+): Promise<OidcCallbackPayload> {
+  const response = await generatedCompleteOidcCallback(payload, options);
+  return response.data;
 }

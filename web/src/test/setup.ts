@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 import { server } from "./msw-server";
+import { __resetAuthTokenForTests } from "@/lib/auth-token";
 
 // ---------------------------------------------------------------------------
 // MSW lifecycle
@@ -34,6 +35,14 @@ afterEach(() => {
   if (typeof sessionStorage !== "undefined") {
     sessionStorage.clear();
   }
+  // Reset the auth session between tests: clear the persisted token and the
+  // module-level token singleton so a seeded session from one test never
+  // bleeds into the next (the auth-token module holds the current bearer +
+  // refresh handler across renders).
+  if (typeof localStorage !== "undefined") {
+    localStorage.clear();
+  }
+  __resetAuthTokenForTests();
 
   const leakedRequests = unhandledRequests.splice(0);
   if (leakedRequests.length > 0) {
@@ -88,9 +97,9 @@ if (!window.matchMedia) {
 }
 
 class NoopObserver {
-  observe() { }
-  unobserve() { }
-  disconnect() { }
+  observe() {}
+  unobserve() {}
+  disconnect() {}
   takeRecords() {
     return [];
   }
@@ -135,8 +144,8 @@ class StubEventSource {
   constructor(url: string | URL) {
     this.url = url.toString();
   }
-  addEventListener() { }
-  removeEventListener() { }
+  addEventListener() {}
+  removeEventListener() {}
   dispatchEvent() {
     return true;
   }

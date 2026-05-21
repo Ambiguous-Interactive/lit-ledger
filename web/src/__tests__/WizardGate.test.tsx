@@ -5,15 +5,26 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
-import { makeTestQueryClient, screen, waitFor } from "@/test/test-utils";
+import {
+  makeTestQueryClient,
+  screen,
+  seedAuthenticatedSession,
+  waitFor,
+} from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import { AppBody } from "@/App";
+import { AuthProvider } from "@/lib/auth-context";
 
 function mount(initialEntries: string[]) {
+  // The global auth gate now wraps AppBody; seed an authenticated session so
+  // the gate resolves and the wizard/onboard subtree under test renders.
+  seedAuthenticatedSession();
   const queryClient = makeTestQueryClient();
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={initialEntries}>{children}</MemoryRouter>
+      <MemoryRouter initialEntries={initialEntries}>
+        <AuthProvider>{children}</AuthProvider>
+      </MemoryRouter>
     </QueryClientProvider>
   );
   const utils = render(<AppBody />, { wrapper: Wrapper });
@@ -33,7 +44,13 @@ describe("AppBody wizard gate", () => {
 
     mount(["/"]);
 
-    expect(screen.getByTestId("wizard-gate-loading")).toBeInTheDocument();
+    // The auth gate resolves first (it boots asynchronously via GET
+    // /api/auth/me), then the wizard gate's loader shows while the delayed
+    // wizard_completed query is still pending. Either way a loader is on
+    // screen and neither the dashboard nor the wizard may flash through.
+    await waitFor(() => {
+      expect(screen.getByTestId("wizard-gate-loading")).toBeInTheDocument();
+    });
     expect(screen.queryByTestId("dashboard-root")).toBeNull();
     expect(screen.queryByTestId("setup-wizard-root")).toBeNull();
 
@@ -208,12 +225,15 @@ describe("AppBody wizard gate", () => {
       return null;
     }
 
+    seedAuthenticatedSession();
     const queryClient = makeTestQueryClient();
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={["/setup"]}>
-          <PathRecorder />
-          <AppBody />
+          <AuthProvider>
+            <PathRecorder />
+            <AppBody />
+          </AuthProvider>
         </MemoryRouter>
       </QueryClientProvider>,
     );

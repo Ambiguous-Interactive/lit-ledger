@@ -115,6 +115,11 @@ type oidcStartPayload struct {
 	AuthorizationURL string `json:"authorizationUrl"`
 }
 
+type authStatusPayload struct {
+	BootstrapRequired bool `json:"bootstrapRequired"`
+	OIDCEnabled       bool `json:"oidcEnabled"`
+}
+
 type oidcCallbackPayload struct {
 	authPrincipalPayload
 	SessionToken string `json:"sessionToken"`
@@ -264,6 +269,26 @@ func (h *AuthHandler) RedeemInvitation(c echo.Context) error {
 		Data: redeemInvitationPayload{
 			authPrincipalPayload: principalPayload(result.Principal),
 			SessionToken:         result.SessionToken,
+		},
+	})
+}
+
+// AuthStatus reports the instance's auth posture so an unauthenticated client
+// can route a fresh install to first-admin bootstrap versus a returning user
+// to OIDC login. It exposes only low-sensitivity booleans (no secrets, no
+// PII): whether first-admin bootstrap is still required and whether OIDC login
+// is configured. No rate limiting is applied because this is a trivial single
+// indexed read with no secrets or side effects, mirroring /api/health.
+func (h *AuthHandler) AuthStatus(c echo.Context) error {
+	completed, err := h.svc.BootstrapStatus(c.Request().Context())
+	if err != nil {
+		return handleError(c, err)
+	}
+	enabled := h.svc.OIDCEnabled()
+	return c.JSON(http.StatusOK, ItemResponse[authStatusPayload]{
+		Data: authStatusPayload{
+			BootstrapRequired: !completed,
+			OIDCEnabled:       enabled,
 		},
 	})
 }

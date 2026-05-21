@@ -44,6 +44,28 @@ const baseWorkflow = () => ({
         },
       ],
     },
+    "dev-script-reliability": {
+      if: EXPECTED_GUARD,
+      "runs-on": "ubuntu-latest",
+      steps: [
+        {
+          name: "Setup Node.js",
+          uses: "actions/setup-node@v6",
+        },
+        {
+          name: "Install Node workspace dependencies",
+          run: "npm ci",
+        },
+        {
+          name: "Diagnostics (dev reliability toolchain)",
+          run: 'node --input-type=module -e \'await import("yaml"); console.log("yaml package import ok")\'',
+        },
+        {
+          name: "Run dev reliability checks",
+          run: "make dev-reliability",
+        },
+      ],
+    },
   },
 });
 
@@ -112,4 +134,68 @@ test("expression normalization tolerates multiline GitHub expressions", () => {
   workflow.jobs["test-backend"].if =
     "${{ always() && (github.event_name != 'pull_request' || github.event.action\n      != 'edited' || github.event.changes.base != null) }}";
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
+});
+
+test("dev reliability job must prepare Node dependencies before script contracts", () => {
+  const cases = [
+    {
+      name: "missing npm ci",
+      mutate: (workflow) => {
+        workflow.jobs["dev-script-reliability"].steps = workflow.jobs[
+          "dev-script-reliability"
+        ].steps.filter(
+          (step) => step.name !== "Install Node workspace dependencies",
+        );
+      },
+      want: [
+        "jobs.dev-script-reliability must run npm ci before make dev-reliability",
+      ],
+    },
+    {
+      name: "missing yaml diagnostic",
+      mutate: (workflow) => {
+        workflow.jobs["dev-script-reliability"].steps = workflow.jobs[
+          "dev-script-reliability"
+        ].steps.filter(
+          (step) => step.name !== "Diagnostics (dev reliability toolchain)",
+        );
+      },
+      want: [
+        "jobs.dev-script-reliability must verify yaml imports before make dev-reliability",
+      ],
+    },
+    {
+      name: "npm ci after reliability checks",
+      mutate: (workflow) => {
+        const steps = workflow.jobs["dev-script-reliability"].steps;
+        const install = steps.splice(1, 1)[0];
+        steps.push(install);
+      },
+      want: [
+        "jobs.dev-script-reliability must run npm ci before yaml import diagnostics",
+        "jobs.dev-script-reliability must run npm ci before make dev-reliability",
+      ],
+    },
+    {
+      name: "npm ci after yaml diagnostics",
+      mutate: (workflow) => {
+        const steps = workflow.jobs["dev-script-reliability"].steps;
+        const install = steps.splice(1, 1)[0];
+        steps.splice(2, 0, install);
+      },
+      want: [
+        "jobs.dev-script-reliability must run npm ci before yaml import diagnostics",
+      ],
+    },
+  ];
+
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(
+      checkCiWorkflowGuards(workflow),
+      want,
+      `${name} should fail with targeted diagnostic`,
+    );
+  }
 });

@@ -5,15 +5,26 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
-import { makeTestQueryClient, screen, waitFor } from "@/test/test-utils";
+import {
+  makeTestQueryClient,
+  screen,
+  seedAuthenticatedSession,
+  waitFor,
+} from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import { AppBody } from "@/App";
+import { AuthProvider } from "@/lib/auth-context";
 
 function mount(initialEntries: string[]) {
+  // The global auth gate now wraps AppBody; seed an authenticated session so
+  // the onboard subtree under test renders.
+  seedAuthenticatedSession();
   const queryClient = makeTestQueryClient();
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={initialEntries}>{children}</MemoryRouter>
+      <MemoryRouter initialEntries={initialEntries}>
+        <AuthProvider>{children}</AuthProvider>
+      </MemoryRouter>
     </QueryClientProvider>
   );
   const utils = render(<AppBody />, { wrapper: Wrapper });
@@ -174,12 +185,15 @@ describe("AppBody onboard gate", () => {
       return null;
     }
 
+    seedAuthenticatedSession();
     const queryClient = makeTestQueryClient();
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={["/onboard"]}>
-          <PathRecorder />
-          <AppBody />
+          <AuthProvider>
+            <PathRecorder />
+            <AppBody />
+          </AuthProvider>
         </MemoryRouter>
       </QueryClientProvider>,
     );

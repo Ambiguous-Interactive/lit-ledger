@@ -83,6 +83,13 @@ import {
   getHealth as getContractHealth,
   getSystemStatus as getContractSystemStatus,
 } from "@lit-ledger/api-client";
+import { getAuthToken, refreshAuthTokenOnce } from "./auth-token";
+import {
+  deleteHeader,
+  hasHeader,
+  headersToPlainObject,
+  setHeader,
+} from "./headers";
 
 const BASE_URL = "/api";
 
@@ -104,17 +111,80 @@ export async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit,
 ): Promise<T> {
+  return fetchApiInternal<T>(endpoint, options, false);
+}
+
+/**
+ * Core data fetch with the bearer-session interceptor.
+ *
+ * Before fetch: if the caller did not pass an `Authorization` header and a
+ * token is currently set, inject `Authorization: Bearer <token>`.
+ *
+ * After fetch: on a 401 that is NOT already a retry and where a token is set,
+ * single-flight a refresh via `refreshAuthTokenOnce()`. A new token retries the
+ * request exactly once; a null result (refresh failed → already logged out)
+ * lets the original 401 surface. The `isRetry` flag bounds recursion to one
+ * extra attempt and prevents an infinite refresh loop.
+ *
+ * Only legacy `fetchApi` data calls are wrapped — auth calls go through the
+ * generated client / auth-api and must never be intercepted.
+ */
+async function fetchApiInternal<T>(
+  endpoint: string,
+  options: RequestInit | undefined,
+  isRetry: boolean,
+): Promise<T> {
   const url = `${BASE_URL}${endpoint}`;
-  const headers: Record<string, string> = {
-    ...(options?.headers as Record<string, string>),
-  };
+  const headers = headersToPlainObject(options?.headers);
   if (options?.body && !(options.body instanceof FormData)) {
-    headers["Content-Type"] = "application/json";
+    setHeader(headers, "Content-Type", "application/json");
   }
+
+  const callerSuppliedAuth = hasHeader(headers, "Authorization");
+  let attemptedToken: string | null = null;
+  if (!callerSuppliedAuth) {
+    attemptedToken = getAuthToken();
+    if (attemptedToken) {
+      setHeader(headers, "Authorization", `Bearer ${attemptedToken}`);
+    }
+  }
+
   const response = await fetch(url, {
     ...options,
     headers,
   });
+
+  if (response.status === 401 && !isRetry && !callerSuppliedAuth) {
+    const currentToken = getAuthToken();
+    if (currentToken) {
+      if (currentToken !== attemptedToken) {
+        const retryHeaders = headersToPlainObject(options?.headers);
+        deleteHeader(retryHeaders, "Authorization");
+        setHeader(retryHeaders, "Authorization", `Bearer ${currentToken}`);
+        return fetchApiInternal<T>(
+          endpoint,
+          { ...options, headers: retryHeaders },
+          true,
+        );
+      } else {
+        const newToken = await refreshAuthTokenOnce();
+        if (newToken) {
+          // Retry once with the rotated token. Strip any stale Authorization the
+          // caller might have on `options.headers` so the fresh token wins.
+          const retryHeaders = headersToPlainObject(options?.headers);
+          deleteHeader(retryHeaders, "Authorization");
+          setHeader(retryHeaders, "Authorization", `Bearer ${newToken}`);
+          return fetchApiInternal<T>(
+            endpoint,
+            { ...options, headers: retryHeaders },
+            true,
+          );
+        }
+      }
+    }
+    // Refresh failed — the handler already tore down the session. Fall through
+    // and surface the original 401 to the caller.
+  }
 
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;

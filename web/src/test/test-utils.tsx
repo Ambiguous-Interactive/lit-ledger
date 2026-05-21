@@ -3,6 +3,27 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { render, type RenderOptions } from "@testing-library/react";
 
+import { AuthProvider } from "@/lib/auth-context";
+import { writeStoredSession } from "@/lib/session-storage";
+
+/** Token seeded into localStorage by `renderWithProviders` when authenticated. */
+export const TEST_SESSION_TOKEN = "test-session-token";
+
+/**
+ * Seeds an authenticated session token into localStorage so that a manually
+ * constructed `<AuthProvider>` (tests that build their own provider tree
+ * instead of using `renderWithProviders`) boots straight to `authenticated`
+ * against the default MSW `GET /api/auth/me` success handler. The token's
+ * expiry is far in the future so the proactive-refresh timer never fires.
+ */
+export function seedAuthenticatedSession(): void {
+  writeStoredSession({
+    token: TEST_SESSION_TOKEN,
+    expiresAt: "2099-01-01T00:00:00Z",
+    absoluteExpiresAt: "2099-06-01T00:00:00Z",
+  });
+}
+
 export interface RenderWithProvidersOptions extends Omit<
   RenderOptions,
   "wrapper"
@@ -19,6 +40,16 @@ export interface RenderWithProvidersOptions extends Omit<
   routePath?: string;
   /** Optional pre-configured QueryClient; otherwise a fresh one is created. */
   queryClient?: QueryClient;
+  /**
+   * Wrap the UI in an authenticated `<AuthProvider>` (default `true`). When
+   * true, a session token is seeded into localStorage before render so the
+   * provider's boot resolves to `authenticated` via the default MSW
+   * `GET /api/auth/me` success handler. App-content tests that render real
+   * pages/components rely on this. Set `false` for tests that exercise the
+   * unauthenticated boot themselves (e.g. RequireAuth / LoginPage) or that do
+   * not depend on the auth context at all.
+   */
+  authenticated?: boolean;
 }
 
 /**
@@ -48,11 +79,13 @@ function AllProviders({
   queryClient,
   initialEntries,
   routePath,
+  authenticated,
 }: {
   children: ReactNode;
   queryClient: QueryClient;
   initialEntries: string[];
   routePath?: string;
+  authenticated: boolean;
 }) {
   // When `routePath` is set, mount ONLY at that path — no wildcard fallback.
   // A mismatched `initialEntries[0]` should render nothing so tests fail
@@ -68,9 +101,18 @@ function AllProviders({
       <Route path="*" element={children} />
     </Routes>
   );
+  // The AuthProvider needs both react-query and router hooks, so it sits
+  // inside QueryClientProvider + MemoryRouter. When `authenticated` is true a
+  // token has already been seeded into localStorage (see renderWithProviders)
+  // so the provider boots straight to `authenticated`.
+  const withAuth = authenticated ? (
+    <AuthProvider>{routed}</AuthProvider>
+  ) : (
+    routed
+  );
   return (
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={initialEntries}>{routed}</MemoryRouter>
+      <MemoryRouter initialEntries={initialEntries}>{withAuth}</MemoryRouter>
     </QueryClientProvider>
   );
 }
@@ -86,15 +128,27 @@ export function renderWithProviders(
     initialEntries = ["/"],
     routePath,
     queryClient = makeTestQueryClient(),
+    authenticated = true,
     ...rtlOptions
   }: RenderWithProvidersOptions = {},
 ) {
+  // Seed a session token BEFORE render so the AuthProvider's boot effect reads
+  // it synchronously and validates it against the default MSW
+  // `GET /api/auth/me` success handler, landing on `authenticated`.
+  if (authenticated) {
+    writeStoredSession({
+      token: TEST_SESSION_TOKEN,
+      expiresAt: "2099-01-01T00:00:00Z",
+      absoluteExpiresAt: "2099-06-01T00:00:00Z",
+    });
+  }
   const result = render(ui, {
     wrapper: ({ children }) => (
       <AllProviders
         queryClient={queryClient}
         initialEntries={initialEntries}
         routePath={routePath}
+        authenticated={authenticated}
       >
         {children}
       </AllProviders>

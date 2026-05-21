@@ -1,0 +1,199 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { http, HttpResponse, delay } from "msw";
+import { StrictMode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { render } from "@testing-library/react";
+
+import { screen, waitFor } from "@/test/test-utils";
+import { server } from "@/test/msw-server";
+import { testPrincipal } from "@/test/msw-handlers";
+import OidcCallbackPage from "@/pages/auth/OidcCallbackPage";
+import { AuthProvider } from "@/lib/auth-context";
+import { __resetAuthTokenForTests } from "@/lib/auth-token";
+
+function item<T>(data: T) {
+  return { data };
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return (
+    <div data-testid="destination">
+      {location.pathname}
+      {location.search}
+      {location.hash}
+    </div>
+  );
+}
+
+function mountCallback(url: string, strict = false) {
+  const queryClient = new QueryClient();
+  const tree = (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[url]}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/auth/callback" element={<OidcCallbackPage />} />
+            <Route path="/" element={<div data-testid="home" />} />
+            <Route path="/books" element={<LocationProbe />} />
+            <Route path="/login" element={<div data-testid="login-page" />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  return render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+}
+
+describe("OidcCallbackPage", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    __resetAuthTokenForTests();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    __resetAuthTokenForTests();
+  });
+
+  it("exchanges the code+state once and navigates to the destination", async () => {
+    let exchangeCount = 0;
+    server.use(
+      http.post("/api/auth/oidc/callback", () => {
+        exchangeCount += 1;
+        return HttpResponse.json(
+          item({ ...testPrincipal, sessionToken: "oidc-session" }),
+        );
+      }),
+    );
+
+    mountCallback("/auth/callback?code=abc&state=xyz");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("home")).toBeInTheDocument();
+    });
+    expect(exchangeCount).toBe(1);
+    expect(localStorage.getItem("lit-ledger.session")).toContain(
+      "oidc-session",
+    );
+  });
+
+  it.each([false, true])(
+    "returns to the persisted full attempted URL after OIDC callback (strict=%s)",
+    async (strict) => {
+      sessionStorage.setItem(
+        "lit-ledger.oidcReturnDestination.oidc-state",
+        "/books?q=dune#row-7",
+      );
+      server.use(
+        http.post("/api/auth/oidc/callback", () =>
+          HttpResponse.json(
+            item({ ...testPrincipal, sessionToken: "oidc-session" }),
+          ),
+        ),
+      );
+
+      mountCallback("/auth/callback?code=abc&state=oidc-state", strict);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("destination")).toHaveTextContent(
+          "/books?q=dune#row-7",
+        );
+      });
+      expect(
+        sessionStorage.getItem("lit-ledger.oidcReturnDestination.oidc-state"),
+      ).toBeNull();
+    },
+  );
+
+  it("shows an error when code or state is missing", async () => {
+    mountCallback("/auth/callback?code=abc");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("oidc-callback-error")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("oidc-callback-error")).toHaveTextContent(
+      /missing required information/i,
+    );
+    expect(
+      screen.getByRole("link", { name: /back to sign in/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("maps a 401 exchange failure to a readable error", async () => {
+    server.use(
+      http.post("/api/auth/oidc/callback", () =>
+        HttpResponse.json(
+          { error: { code: 401, message: "state replayed" } },
+          { status: 401 },
+        ),
+      ),
+    );
+
+    mountCallback("/auth/callback?code=abc&state=xyz");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("oidc-callback-error")).toHaveTextContent(
+        /no longer valid/i,
+      );
+    });
+  });
+
+  it("does not warn on a setState after unmount when a failing exchange resolves late", async () => {
+    // The exchange fails (401) but only AFTER the component has unmounted. The
+    // mount guard must suppress the would-be setError so React does not warn.
+    server.use(
+      http.post("/api/auth/oidc/callback", async () => {
+        await delay(50);
+        return HttpResponse.json(
+          { error: { code: 401, message: "state replayed" } },
+          { status: 401 },
+        );
+      }),
+    );
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { unmount } = mountCallback("/auth/callback?code=abc&state=xyz");
+
+    // Unmount before the (delayed) exchange rejects.
+    unmount();
+
+    // Wait long enough for the in-flight exchange to settle post-unmount.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    // No "state update on an unmounted component" warning should have fired.
+    const warned = errorSpy.mock.calls.some((args) =>
+      args.some(
+        (arg) =>
+          typeof arg === "string" && /unmounted|not wrapped in act/i.test(arg),
+      ),
+    );
+    expect(warned).toBe(false);
+    errorSpy.mockRestore();
+  });
+
+  it("exchanges exactly once under StrictMode double-mount", async () => {
+    let exchangeCount = 0;
+    server.use(
+      http.post("/api/auth/oidc/callback", () => {
+        exchangeCount += 1;
+        return HttpResponse.json(
+          item({ ...testPrincipal, sessionToken: "oidc-strict" }),
+        );
+      }),
+    );
+
+    mountCallback("/auth/callback?code=abc&state=xyz", true);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("home")).toBeInTheDocument();
+    });
+    // The one-use state must be exchanged exactly once even though StrictMode
+    // double-invokes effects in development.
+    expect(exchangeCount).toBe(1);
+  });
+});

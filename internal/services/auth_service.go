@@ -246,6 +246,14 @@ func (s *IdentityService) BootstrapStatus(ctx context.Context) (bool, error) {
 	return s.bootstrapRepo.Status(ctx)
 }
 
+// OIDCEnabled reports whether OIDC login can be started for this service. It
+// mirrors StartOIDCLogin's not-configured precondition (provider + state repo
+// both wired by WithOIDC) so a true result means an unauthenticated client may
+// begin an OIDC flow; both are nil when OIDC_ISSUER_URL is unset.
+func (s *IdentityService) OIDCEnabled() bool {
+	return s.oidcProvider != nil && s.oidcStateRepo != nil
+}
+
 // BootstrapFirstAdmin atomically creates the first instance admin and returns
 // a one-time raw bearer token for the initial web session.
 func (s *IdentityService) BootstrapFirstAdmin(ctx context.Context, input BootstrapAdminInput) (*BootstrapAdminResult, error) {

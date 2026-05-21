@@ -129,6 +129,26 @@ paths:
           description: Session refresh attempts are rate-limited.
         "500":
           description: Internal server error during session refresh.
+  /api/auth/status:
+    get:
+      operationId: getAuthStatus
+      summary: Report the instance's auth posture.
+      description: >
+        Public, unauthenticated endpoint that reports whether first-admin
+        bootstrap is still required and whether OIDC login is configured so a
+        fresh client can route to bootstrap versus login. Exposes only
+        low-sensitivity booleans; no secrets or principal required.
+      tags:
+        - auth
+      responses:
+        "200":
+          description: Instance auth posture.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatusResponse"
+        "500":
+          description: Internal server error while reading auth posture.
   /api/auth/oidc/start:
     get:
       operationId: startOidcLogin
@@ -488,6 +508,25 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/RecoverySessionPayload"
+    AuthStatusPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - bootstrapRequired
+        - oidcEnabled
+      properties:
+        bootstrapRequired:
+          type: boolean
+        oidcEnabled:
+          type: boolean
+    AuthStatusResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/AuthStatusPayload"
     OidcStartPayload:
       type: object
       additionalProperties: false

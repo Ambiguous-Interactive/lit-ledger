@@ -58,6 +58,18 @@ assertSingleRecoveryHeader(
   await capturedHeaders(new Headers({ "x-recovery-token": "old-token" })),
 );
 
+const crossRealmHeaders = Object.create(null);
+Object.defineProperty(crossRealmHeaders, "forEach", {
+  enumerable: false,
+  value: (callback) => {
+    callback("old-token", "x-recovery-token", crossRealmHeaders);
+    callback("trace-1", "x-trace-id", crossRealmHeaders);
+  },
+});
+assert.equal(crossRealmHeaders instanceof Headers, false);
+assert.deepEqual({ ...crossRealmHeaders }, {});
+assertSingleRecoveryHeader(await capturedHeaders(crossRealmHeaders));
+
 let capturedURL;
 await listInvitations(
   { limit: 25, offset: 50 },

@@ -200,6 +200,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.Use(routeAuthenticationMiddleware(identitySvc))
 
 	// Auth routes
+	e.GET("/api/auth/status", auth.AuthStatus)
 	e.POST("/api/auth/bootstrap", auth.BootstrapFirstAdmin)
 	e.POST("/api/auth/recovery-session", auth.CreateRecoverySession)
 	e.GET("/api/auth/me", auth.Me)

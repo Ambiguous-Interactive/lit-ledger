@@ -238,6 +238,13 @@ export type RecoverySessionResponse = ItemResponse<RecoverySessionPayload>;
 
 export type LogoutResponse = ItemResponse<StatusPayload>;
 
+export interface AuthStatusPayload {
+  bootstrapRequired: boolean;
+  oidcEnabled: boolean;
+}
+
+export type AuthStatusResponse = ItemResponse<AuthStatusPayload>;
+
 export interface OidcStartPayload {
   authorizationUrl: string;
 }

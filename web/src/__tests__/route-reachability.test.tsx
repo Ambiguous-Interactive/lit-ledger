@@ -54,6 +54,19 @@ const ORPHAN_ALLOWLIST = new Set<string>([
   // discover the page when a bulk enrichment is in flight, not as a
   // standalone destination. No standalone nav entry by design.
   "enrichment/jobs",
+  // Public auth surfaces. These render OUTSIDE the authenticated app shell
+  // (no sidebar, no nav entry) and are reached pre-login: `/login` is the
+  // unauthenticated landing, `/auth/callback` is the OIDC redirect target,
+  // and `/invite` is the invitation-redemption flow. The `RequireAuth` gate
+  // sends unauthenticated users to `/login`; there is intentionally no nav
+  // entry for any of them.
+  "/login",
+  "/auth/callback",
+  "/invite",
+  // Authenticated catch-all: `<Route path="/*">` wraps the entire signed-in
+  // app subtree in `<RequireAuth>`. It is structural (the descendant-routes
+  // boundary), not a navigable destination, so it carries no nav entry.
+  "/*",
 ]);
 
 // Secondary-detail root segments — detail-route trees that have no

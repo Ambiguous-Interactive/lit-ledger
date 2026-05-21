@@ -1,16 +1,14 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { useEffect, type ReactNode } from "react";
-import {
-  MemoryRouter,
-  useLocation,
-} from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
 import {
   renderWithProviders,
   screen,
+  seedAuthenticatedSession,
   userEvent,
   waitFor,
   makeTestQueryClient,
@@ -18,6 +16,7 @@ import {
 import { server } from "@/test/msw-server";
 import Settings from "@/pages/Settings";
 import { AppBody } from "@/App";
+import { AuthProvider } from "@/lib/auth-context";
 
 function installConfig(overrides: Record<string, string> = {}) {
   server.use(
@@ -130,9 +129,7 @@ describe("Settings", () => {
         ),
       );
       renderWithProviders(<Settings />);
-      const msg = await screen.findByTestId(
-        "calibre-hidden-libraries-message",
-      );
+      const msg = await screen.findByTestId("calibre-hidden-libraries-message");
       expect(msg).toHaveTextContent(/2 libraries are configured but hidden/i);
     });
 
@@ -194,15 +191,12 @@ describe("Settings", () => {
       const user = userEvent.setup();
       let putBody: unknown = null;
       server.use(
-        http.put(
-          "/api/config/data_directory_override",
-          async ({ request }) => {
-            putBody = await request.json();
-            return HttpResponse.json({
-              data: { key: "data_directory_override", value: "/custom" },
-            });
-          },
-        ),
+        http.put("/api/config/data_directory_override", async ({ request }) => {
+          putBody = await request.json();
+          return HttpResponse.json({
+            data: { key: "data_directory_override", value: "/custom" },
+          });
+        }),
       );
       renderWithProviders(<Settings />);
 
@@ -230,13 +224,10 @@ describe("Settings", () => {
       const user = userEvent.setup();
       let deleteCalled = false;
       server.use(
-        http.delete(
-          "/api/config/data_directory_override",
-          () => {
-            deleteCalled = true;
-            return new HttpResponse(null, { status: 204 });
-          },
-        ),
+        http.delete("/api/config/data_directory_override", () => {
+          deleteCalled = true;
+          return new HttpResponse(null, { status: 204 });
+        }),
       );
       renderWithProviders(<Settings />);
 
@@ -288,7 +279,7 @@ describe("Settings", () => {
   // The two use different APIs, so the UI stacks two cards rather than
   // force-merging into one ambiguous table.
   describe("Backups section (#backups anchor)", () => {
-    it("exposes an id=\"backups\" anchor on a labelled region for deep links", async () => {
+    it('exposes an id="backups" anchor on a labelled region for deep links', async () => {
       installConfig();
       const { container } = renderWithProviders(<Settings />);
       await screen.findByText(/^settings$/i);
@@ -348,7 +339,9 @@ describe("Settings", () => {
       expect(titles.length).toBeGreaterThan(0);
       await screen.findByText("db-2026-01-01.sqlite");
       const downloadLink = screen.getByTitle(/download backup/i);
-      expect(downloadLink.getAttribute("href")).toContain("/backups/1/download");
+      expect(downloadLink.getAttribute("href")).toContain(
+        "/backups/1/download",
+      );
       expect(screen.getByTitle(/verify integrity/i)).toBeInTheDocument();
       expect(screen.getByTitle(/delete backup/i)).toBeInTheDocument();
       expect(
@@ -414,9 +407,7 @@ describe("Settings", () => {
       renderWithProviders(<Settings />);
       await screen.findByText(/calibre library backups/i);
       // Config inputs (source + destination + enable toggle) surfaced.
-      expect(
-        await screen.findByLabelText(/source path/i),
-      ).toBeInTheDocument();
+      expect(await screen.findByLabelText(/source path/i)).toBeInTheDocument();
       expect(
         await screen.findByLabelText(/destination path/i),
       ).toBeInTheDocument();
@@ -477,7 +468,7 @@ describe("Settings", () => {
   });
 
   describe("Calibre Integration card cross-link", () => {
-    it("renders a \"Manage Calibre libraries\" link to /calibre/libraries", async () => {
+    it('renders a "Manage Calibre libraries" link to /calibre/libraries', async () => {
       installConfig();
       renderWithProviders(<Settings />);
       const link = await screen.findByRole("link", {
@@ -506,12 +497,17 @@ function LocationProbe() {
 }
 
 function mountApp(initialEntries: string[]) {
+  // The global auth gate now wraps AppBody; seed an authenticated session so
+  // the redirect route under test resolves past `RequireAuth`.
+  seedAuthenticatedSession();
   const queryClient = makeTestQueryClient();
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={initialEntries}>
-        <LocationProbe />
-        {children}
+        <AuthProvider>
+          <LocationProbe />
+          {children}
+        </AuthProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );

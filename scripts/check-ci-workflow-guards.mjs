@@ -75,6 +75,29 @@ const hasPrerequisiteDiagnosticsStep = (job) => {
 export const jobRequiresAlwaysGuard = (job) =>
   Object.hasOwn(job ?? {}, "needs") && hasPrerequisiteDiagnosticsStep(job);
 
+const stepName = (step) =>
+  step && typeof step.name === "string" ? step.name.trim() : "";
+
+const stepRun = (step) =>
+  step && typeof step.run === "string" ? step.run.trim() : "";
+
+const stepUses = (step) =>
+  step && typeof step.uses === "string" ? step.uses.trim() : "";
+
+const runContainsLine = (run, line) =>
+  run
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .includes(line);
+
+const runImportsPackage = (run, packageName) =>
+  new RegExp(`await\\s+import\\(["']${packageName}["']\\)`).test(run);
+
+const findStepIndex = (job, predicate) =>
+  asArray(job?.steps).findIndex(
+    (step) => step && typeof step === "object" && predicate(step),
+  );
+
 const record = (errors, message) => {
   errors.push(message);
 };
@@ -126,6 +149,98 @@ export const checkCiWorkflowGuards = (workflow) => {
     if (actual !== expected) {
       record(errors, `jobs.${jobId}.if must be ${expectedDisplay}`);
     }
+  }
+
+  const devReliabilityJob = jobs["dev-script-reliability"];
+  if (!devReliabilityJob || typeof devReliabilityJob !== "object") {
+    record(errors, "jobs.dev-script-reliability must exist");
+    return errors;
+  }
+  const setupNodeIndex = findStepIndex(
+    devReliabilityJob,
+    (step) =>
+      stepName(step) === "Setup Node.js" &&
+      stepUses(step).startsWith("actions/setup-node@"),
+  );
+  const installNodeDepsIndex = findStepIndex(
+    devReliabilityJob,
+    (step) =>
+      stepName(step) === "Install Node workspace dependencies" &&
+      runContainsLine(stepRun(step), "npm ci"),
+  );
+  const diagnosticsIndex = findStepIndex(
+    devReliabilityJob,
+    (step) =>
+      stepName(step) === "Diagnostics (dev reliability toolchain)" &&
+      runImportsPackage(stepRun(step), "yaml"),
+  );
+  const runReliabilityIndex = findStepIndex(
+    devReliabilityJob,
+    (step) =>
+      stepName(step) === "Run dev reliability checks" &&
+      runContainsLine(stepRun(step), "make dev-reliability"),
+  );
+
+  if (setupNodeIndex === -1) {
+    record(
+      errors,
+      "jobs.dev-script-reliability must setup Node.js before npm-based script contracts",
+    );
+  }
+  if (installNodeDepsIndex === -1) {
+    record(
+      errors,
+      "jobs.dev-script-reliability must run npm ci before make dev-reliability",
+    );
+  }
+  if (diagnosticsIndex === -1) {
+    record(
+      errors,
+      "jobs.dev-script-reliability must verify yaml imports before make dev-reliability",
+    );
+  }
+  if (runReliabilityIndex === -1) {
+    record(errors, "jobs.dev-script-reliability must run make dev-reliability");
+  }
+  if (
+    setupNodeIndex !== -1 &&
+    installNodeDepsIndex !== -1 &&
+    setupNodeIndex > installNodeDepsIndex
+  ) {
+    record(
+      errors,
+      "jobs.dev-script-reliability must setup Node.js before npm ci",
+    );
+  }
+  if (
+    installNodeDepsIndex !== -1 &&
+    diagnosticsIndex !== -1 &&
+    installNodeDepsIndex > diagnosticsIndex
+  ) {
+    record(
+      errors,
+      "jobs.dev-script-reliability must run npm ci before yaml import diagnostics",
+    );
+  }
+  if (
+    installNodeDepsIndex !== -1 &&
+    runReliabilityIndex !== -1 &&
+    installNodeDepsIndex > runReliabilityIndex
+  ) {
+    record(
+      errors,
+      "jobs.dev-script-reliability must run npm ci before make dev-reliability",
+    );
+  }
+  if (
+    diagnosticsIndex !== -1 &&
+    runReliabilityIndex !== -1 &&
+    diagnosticsIndex > runReliabilityIndex
+  ) {
+    record(
+      errors,
+      "jobs.dev-script-reliability must verify yaml imports before make dev-reliability",
+    );
   }
 
   return errors;

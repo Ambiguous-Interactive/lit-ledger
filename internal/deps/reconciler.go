@@ -524,7 +524,7 @@ func (r *Reconciler) runEnsure(ctx context.Context, m Manager, depID string, now
 
 	ensureCtx, cancel := context.WithTimeout(ctx, r.ensureDeadline)
 	defer cancel()
-	err, panicRecovered, panicStack := runEnsureRunning(ensureCtx, m, depID)
+	panicRecovered, panicStack, err := runEnsureRunning(ensureCtx, m, depID)
 	end := r.clock()
 	if panicRecovered != nil {
 		r.logger.Error("dep EnsureRunning panic recovered",
@@ -588,7 +588,7 @@ func (r *Reconciler) runEnsure(ctx context.Context, m Manager, depID string, now
 	return PhaseFailed, fmt.Errorf("deps: EnsureRunning %q: %w", depID, err)
 }
 
-func runEnsureRunning(ctx context.Context, m Manager, depID string) (err error, recovered any, stack []byte) {
+func runEnsureRunning(ctx context.Context, m Manager, depID string) (recovered any, stack []byte, err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("manager EnsureRunning panicked for %q: %v", depID, rec)
@@ -597,7 +597,7 @@ func runEnsureRunning(ctx context.Context, m Manager, depID string) (err error, 
 		}
 	}()
 	err = m.EnsureRunning(ctx)
-	return err, nil, nil
+	return nil, nil, err
 }
 
 // TriggerEnsure runs one synchronous EnsureRunning attempt for depID,

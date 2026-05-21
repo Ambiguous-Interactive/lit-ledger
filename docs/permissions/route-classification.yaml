@@ -14,7 +14,7 @@
 #     cmd/server/main.go::run and assert this fixture stays in sync.
 #
 # Classification values:
-#   public          - Pre-auth (health, future OIDC start/callback,
+#   public          - Pre-auth (health, auth status, OIDC start/callback,
 #                     static assets).
 #   authenticated   - Any signed-in user; no resource scoping.
 #   library-scoped  - Caller's library memberships gate the result;
@@ -35,6 +35,14 @@ classifications:
   # ---------------------------------------------------------------
   # Auth / first-admin bootstrap
   # ---------------------------------------------------------------
+  - method: GET
+    path: /api/auth/status
+    classification: public
+    rationale: >-
+      Reports instance auth posture (whether first-admin bootstrap is still
+      required and whether OIDC login is configured) so unauthenticated
+      clients can route to bootstrap vs. login. Exposes only low-sensitivity
+      booleans; no secrets or principal required.
   - method: POST
     path: /api/auth/bootstrap
     classification: public

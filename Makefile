@@ -285,7 +285,7 @@ check-dev-reliability-deps: ## Verify dependencies required by dev startup relia
 		exit 0; \
 	fi; \
 	missing=""; \
-	for tool in shellcheck bash node; do \
+	for tool in shellcheck bash node npm; do \
 		if ! command -v $$tool >/dev/null 2>&1; then \
 			missing="$$missing $$tool"; \
 		fi; \
@@ -293,7 +293,7 @@ check-dev-reliability-deps: ## Verify dependencies required by dev startup relia
 	if [ -n "$$missing" ]; then \
 		echo "Missing required tools for dev-reliability:$$missing" >&2; \
 		echo "Install guidance:" >&2; \
-		echo "  Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y shellcheck bash nodejs" >&2; \
+		echo "  Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y shellcheck bash nodejs npm" >&2; \
 		echo "  macOS (Homebrew): brew install shellcheck bash node" >&2; \
 		echo "  PowerShell: install a working pwsh runtime (required for dev.ps1 checks)" >&2; \
 		echo "    - Debian/Ubuntu: follow Microsoft PowerShell install docs" >&2; \
@@ -301,6 +301,12 @@ check-dev-reliability-deps: ## Verify dependencies required by dev startup relia
 		echo "If you are in a dev container and tools are unexpectedly missing:" >&2; \
 		echo "  1. Rebuild/reopen container so .devcontainer/on-create.sh runs" >&2; \
 		echo "  2. Re-run: make check-dev-reliability-deps" >&2; \
+		exit 1; \
+	fi; \
+	if ! node --input-type=module -e 'await import("yaml")' >/dev/null 2>&1; then \
+		echo "Node workspace dependencies are missing for dev-reliability (cannot import package: yaml)" >&2; \
+		echo "Run: npm ci" >&2; \
+		echo "Then re-run: make check-dev-reliability-deps" >&2; \
 		exit 1; \
 	fi; \
 	if ! bash scripts/run-pwsh.sh --check >/dev/null 2>&1; then \

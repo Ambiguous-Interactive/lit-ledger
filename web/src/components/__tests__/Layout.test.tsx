@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
 import { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { Route, Routes, useLocation } from "react-router-dom";
@@ -11,6 +11,9 @@ import {
   within,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import { testPrincipal } from "@/test/msw-handlers";
+import { readStoredSession } from "@/lib/session-storage";
+import { __resetAuthTokenForTests } from "@/lib/auth-token";
 import Layout, { navItems } from "@/components/Layout";
 
 function installCalibreFlag(value: "true" | "false") {
@@ -169,7 +172,7 @@ describe("Layout Calibre nav gating", () => {
 
   it("keeps the Calibre link visible while config is still loading", () => {
     // Never-resolving config request so the flag stays in loading state.
-    server.use(http.get("/api/config/:key", () => new Promise(() => { })));
+    server.use(http.get("/api/config/:key", () => new Promise(() => {})));
     renderWithProviders(<Layout />);
     // Optimistic visibility: show Calibre entry until we know otherwise.
     expect(
@@ -436,7 +439,9 @@ describe("Layout sidebar active-state", () => {
     });
     await user.type(searchInput, "   {enter}");
 
-    expect(screen.queryByRole("button", { name: /close menu/i })).not.toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /close menu/i }),
+    ).not.toBeNull();
     expect(openMenuButton).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("location-probe")).toHaveTextContent(/^\/$/);
     expect(searchInput).toHaveValue("   ");
@@ -555,5 +560,61 @@ describe("Layout sidebar active-state", () => {
     const link = screen.getByRole("link", { name: /^recommendations$/i });
     expect(link).toHaveAttribute("href", "/recommendations");
     expect(screen.queryByRole("link", { name: /^ai recs$/i })).toBeNull();
+  });
+});
+
+describe("Layout account control", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    __resetAuthTokenForTests();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    __resetAuthTokenForTests();
+  });
+
+  it("renders the signed-in user's display name", async () => {
+    installCalibreFlag("true");
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    // The default MSW principal's displayName is shown in the sidebar.
+    const names = await screen.findAllByText(testPrincipal.user.displayName);
+    expect(names.length).toBeGreaterThan(0);
+  });
+
+  it("signs out via the sign-out button, hitting logout and clearing storage", async () => {
+    installCalibreFlag("true");
+    let logoutHit = 0;
+    server.use(
+      http.post("/api/auth/logout", () => {
+        logoutHit += 1;
+        return HttpResponse.json({ data: { status: "ok" } });
+      }),
+    );
+
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    // A real <button> with an accessible name; there's a desktop + mobile copy
+    // so target the first.
+    const signOutButton = screen.getAllByRole("button", {
+      name: /sign out/i,
+    })[0];
+    await user.click(signOutButton);
+
+    await waitFor(() => {
+      expect(logoutHit).toBe(1);
+    });
+    // logout() ran a full teardown: the shared storage session is cleared.
+    await waitFor(() => {
+      expect(readStoredSession()).toBeNull();
+    });
   });
 });

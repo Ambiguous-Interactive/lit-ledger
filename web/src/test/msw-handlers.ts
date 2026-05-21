@@ -30,7 +30,73 @@ function ok() {
 // The base URL is `/api` because `fetchApi` in `src/lib/api.ts` prefixes all
 // requests with that.
 
+// Auth fixtures -------------------------------------------------------------
+//
+// A canonical principal + session shared across the auth handlers. The
+// `expiresAt` is set far in the future so proactive-refresh timers never fire
+// during a normal page-under-test render. Tests that exercise refresh / expiry
+// override these with `server.use(...)`.
+
+const TEST_PRINCIPAL = {
+  user: {
+    id: 1,
+    displayName: "Test User",
+    email: "test@example.test",
+    status: "active",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  },
+  session: {
+    id: 10,
+    userId: 1,
+    expiresAt: "2099-01-01T00:00:00Z",
+    absoluteExpiresAt: "2099-06-01T00:00:00Z",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+  },
+  instanceAdmin: true,
+} as const;
+
+/** Stable principal fixture for tests that need to assert on auth state. */
+export const testPrincipal = TEST_PRINCIPAL;
+
 export const handlers = [
+  // Auth --------------------------------------------------------------------
+  // Default: the app is set up (no bootstrap) and SSO is available. The
+  // session token defaults to authenticated so any test that seeds a stored
+  // token resolves to `authenticated` via GET /api/auth/me. Tests that need
+  // the unauthenticated / bootstrap / error paths override with server.use().
+  http.get("/api/auth/status", () =>
+    HttpResponse.json(item({ bootstrapRequired: false, oidcEnabled: true })),
+  ),
+  http.get("/api/auth/me", () => HttpResponse.json(item(TEST_PRINCIPAL))),
+  http.post("/api/auth/bootstrap", () =>
+    HttpResponse.json(
+      item({ ...TEST_PRINCIPAL, sessionToken: "bootstrap-token" }),
+    ),
+  ),
+  http.post("/api/auth/invitations/redeem", () =>
+    HttpResponse.json(
+      item({ ...TEST_PRINCIPAL, sessionToken: "redeemed-token" }),
+    ),
+  ),
+  http.get("/api/auth/oidc/start", () =>
+    HttpResponse.json(
+      item({ authorizationUrl: "https://idp.example.test/authorize" }),
+    ),
+  ),
+  http.post("/api/auth/oidc/callback", () =>
+    HttpResponse.json(item({ ...TEST_PRINCIPAL, sessionToken: "oidc-token" })),
+  ),
+  http.post("/api/auth/session/refresh", () =>
+    HttpResponse.json(
+      item({ ...TEST_PRINCIPAL, sessionToken: "refreshed-token" }),
+    ),
+  ),
+  http.post("/api/auth/logout", () =>
+    HttpResponse.json(item({ status: "ok" })),
+  ),
+
   // Config ------------------------------------------------------------------
   http.get("/api/config/:key", ({ params }) => {
     const key = params.key as string;

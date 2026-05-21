@@ -190,6 +190,8 @@ func routeAuthenticationIsPublic(method, routePath, requestPath string) bool {
 	requestPath = strings.TrimSpace(requestPath)
 
 	switch {
+	case method == http.MethodGet && routePath == "/api/auth/status":
+		return true
 	case method == http.MethodPost && routePath == "/api/auth/bootstrap":
 		return true
 	case method == http.MethodPost && routePath == "/api/auth/recovery-session":
