@@ -13,6 +13,14 @@ const (
 	pushSubscriptionContractSlug            = "push_subscription"
 	pushSubscriptionContractEndpointPrefix  = "https://contract.push-subscriptions.example/"
 	pushSubscriptionContractEndpointPattern = pushSubscriptionContractEndpointPrefix + "%"
+
+	// Per-user (Phase 5) contract user display names. Both share the
+	// userContentContractUserDisplayNamePrefix so cleanPushSubscriptionContractTables
+	// can wipe them via a `display_name LIKE` pattern after the child rows.
+	pushSubscriptionContractUserDisplayNamePrefix  = userContentContractUserDisplayNamePrefix + "Push "
+	pushSubscriptionContractUserDisplayNamePattern = pushSubscriptionContractUserDisplayNamePrefix + "%"
+	pushSubscriptionContractUserADisplayName       = pushSubscriptionContractUserDisplayNamePrefix + "A"
+	pushSubscriptionContractUserBDisplayName       = pushSubscriptionContractUserDisplayNamePrefix + "B"
 )
 
 func TestPushSubscriptionRepositoryContract(t *testing.T) {
@@ -25,15 +33,39 @@ func TestPushSubscriptionRepositoryContract(t *testing.T) {
 	})
 }
 
+// cleanPushSubscriptionContractTables wipes the contract subscription rows (by
+// endpoint prefix and by owning contract user, so the decoy that is NOT under
+// the contract endpoint prefix is also removed), then the seeded contract users
+// — in FK order (child rows before users).
 func cleanPushSubscriptionContractTables(t *testing.T, database *DB) {
 	t.Helper()
 
 	assertRepositoryContractPostgresIsolation(t, database, pushSubscriptionContractSlug, "")
 
-	query := database.Dialect().RewritePlaceholders("DELETE FROM push_subscriptions WHERE endpoint LIKE ?")
-	//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; the contract endpoint pattern is still bound as a parameter
-	if _, err := database.Writer().ExecContext(context.Background(), query, pushSubscriptionContractEndpointPattern); err != nil {
-		t.Fatalf("cleaning push subscription contract table with %q: %v", query, err)
+	ctx := context.Background()
+	for _, cleanup := range []struct {
+		query string
+		args  []any
+	}{
+		{
+			query: "DELETE FROM push_subscriptions WHERE endpoint LIKE ?",
+			args:  []any{pushSubscriptionContractEndpointPattern},
+		},
+		{
+			query: `DELETE FROM push_subscriptions
+				WHERE user_id IN (SELECT id FROM users WHERE display_name LIKE ?)`,
+			args: []any{pushSubscriptionContractUserDisplayNamePattern},
+		},
+		{
+			query: "DELETE FROM users WHERE display_name LIKE ?",
+			args:  []any{pushSubscriptionContractUserDisplayNamePattern},
+		},
+	} {
+		query := database.Dialect().RewritePlaceholders(cleanup.query)
+		//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; contract patterns are still bound as parameters
+		if _, err := database.Writer().ExecContext(ctx, query, cleanup.args...); err != nil {
+			t.Fatalf("cleaning push subscription contract table with %q: %v", query, err)
+		}
 	}
 }
 
@@ -42,6 +74,23 @@ func runPushSubscriptionRepositoryContract(t *testing.T, database *DB) {
 
 	ctx := context.Background()
 	repo := NewPushSubscriptionRepository(database)
+
+	// Per-user (Phase 5) seed: a primary user (userA) the per-user assertions
+	// are scoped to, and a second user (userB) that owns the decoy so the
+	// ListByUser isolation assertion is meaningful.
+	userA := createUserContentContractUser(t, database, pushSubscriptionContractUserADisplayName)
+	userB := createUserContentContractUser(t, database, pushSubscriptionContractUserBDisplayName)
+
+	// --- userID guard: a non-positive principal must fail fast before the DB. ---
+	if _, err := repo.Create(ctx, &models.PushSubscription{Endpoint: pushSubscriptionContractEndpointPrefix + "guard", KeyP256dh: "k", KeyAuth: "a"}, 0); err == nil {
+		t.Fatalf("Create(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := repo.ListByUser(ctx, 0); err == nil {
+		t.Fatalf("ListByUser(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if err := repo.DeleteByEndpointAndUser(ctx, pushSubscriptionContractEndpointPrefix+"guard", 0); err == nil {
+		t.Fatalf("DeleteByEndpointAndUser(userID=0) returned nil error, want positive-userID guard failure")
+	}
 
 	assertPushSubscriptionNotFound(t, repo, pushSubscriptionContractEndpointPrefix+"missing")
 
@@ -63,7 +112,7 @@ func runPushSubscriptionRepositoryContract(t *testing.T, database *DB) {
 		UserAgent: "ContractAgent/2.0",
 	}
 	for _, sub := range []*models.PushSubscription{alpha, beta, gamma} {
-		id, err := repo.Create(ctx, sub)
+		id, err := repo.Create(ctx, sub, userA)
 		if err != nil {
 			t.Fatalf("Create(%q) returned error: %v", sub.Endpoint, err)
 		}
@@ -73,6 +122,11 @@ func runPushSubscriptionRepositoryContract(t *testing.T, database *DB) {
 		if sub.ID != id {
 			t.Fatalf("Create(%q) subscription.ID = %d, want %d", sub.Endpoint, sub.ID, id)
 		}
+	}
+
+	// --- Create stamps the owning user_id. ---
+	if got := pushSubscriptionRowUserID(t, database, alpha.ID); got != userA {
+		t.Fatalf("alpha.user_id = %d after Create(userA=%d), want %d", got, userA, userA)
 	}
 
 	gotAlpha, err := repo.GetByEndpoint(ctx, alpha.Endpoint)
@@ -87,14 +141,37 @@ func runPushSubscriptionRepositoryContract(t *testing.T, database *DB) {
 	}
 	assertPushSubscriptionFields(t, gotBeta, beta)
 
-	// non-contract decoy row keeps the List-isolation logic exercised even when no migration seeds this table
+	// Decoy row owned by a SECOND user (userB) so ListByUser isolation is
+	// meaningful. It also keeps the global List exercised even when no migration
+	// seeds this table.
 	decoy := &models.PushSubscription{
 		Endpoint:  "https://seed.decoy.push-subscriptions.example/alpha",
 		KeyP256dh: "decoy-p256dh",
 		KeyAuth:   "decoy-auth",
 	}
-	if _, err := repo.Create(ctx, decoy); err != nil {
+	if _, err := repo.Create(ctx, decoy, userB); err != nil {
 		t.Fatalf("Create(decoy) returned error: %v", err)
+	}
+
+	// --- ListByUser returns only the caller's rows; the decoy (userB) is excluded. ---
+	userARows, err := repo.ListByUser(ctx, userA)
+	if err != nil {
+		t.Fatalf("ListByUser(userA) returned error: %v", err)
+	}
+	if len(userARows) != 3 {
+		t.Fatalf("ListByUser(userA) len = %d, want 3 in %+v", len(userARows), userARows)
+	}
+	for _, sub := range userARows {
+		if sub.Endpoint == decoy.Endpoint {
+			t.Fatalf("ListByUser(userA) leaked userB's decoy subscription %q", decoy.Endpoint)
+		}
+	}
+	userBRows, err := repo.ListByUser(ctx, userB)
+	if err != nil {
+		t.Fatalf("ListByUser(userB) returned error: %v", err)
+	}
+	if len(userBRows) != 1 || userBRows[0].Endpoint != decoy.Endpoint {
+		t.Fatalf("ListByUser(userB) = %+v, want only the decoy endpoint %q", userBRows, decoy.Endpoint)
 	}
 
 	subs, err := repo.List(ctx)
@@ -123,15 +200,31 @@ func runPushSubscriptionRepositoryContract(t *testing.T, database *DB) {
 		}
 		assertPushSubscriptionFields(t, &got, want)
 	}
+	// Global List (system broadcast) still returns userB's decoy too.
+	if !pushSubscriptionListContainsEndpoint(subs, decoy.Endpoint) {
+		t.Fatalf("global List() missing decoy endpoint %q owned by userB; system broadcast must see all rows", decoy.Endpoint)
+	}
 
-	if err := repo.Delete(ctx, alpha.ID); err != nil {
-		t.Fatalf("Delete(alpha) returned error: %v", err)
+	// --- User-scoped delete cannot remove another user's row. userB cannot
+	// delete userA's alpha subscription; it must report ErrNotFound and leave
+	// the row intact. ---
+	if err := repo.DeleteByEndpointAndUser(ctx, alpha.Endpoint, userB); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteByEndpointAndUser(alpha, userB) error = %v, want ErrNotFound (cross-user delete must not succeed)", err)
+	}
+	if _, err := repo.GetByEndpoint(ctx, alpha.Endpoint); err != nil {
+		t.Fatalf("alpha subscription must remain after a cross-user delete attempt: %v", err)
+	}
+
+	// --- The owner can delete via the user-scoped path. ---
+	if err := repo.DeleteByEndpointAndUser(ctx, alpha.Endpoint, userA); err != nil {
+		t.Fatalf("DeleteByEndpointAndUser(alpha, userA) returned error: %v", err)
 	}
 	assertPushSubscriptionNotFound(t, repo, alpha.Endpoint)
-	if err := repo.Delete(ctx, alpha.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("Delete(alpha again) error = %v, want ErrNotFound", err)
+	if err := repo.DeleteByEndpointAndUser(ctx, alpha.Endpoint, userA); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteByEndpointAndUser(alpha again, userA) error = %v, want ErrNotFound", err)
 	}
 
+	// --- Global Delete / DeleteByEndpoint (system paths) still work. ---
 	if err := repo.DeleteByEndpoint(ctx, beta.Endpoint); err != nil {
 		t.Fatalf("DeleteByEndpoint(beta) returned error: %v", err)
 	}
@@ -154,7 +247,14 @@ func runPushSubscriptionRepositoryContract(t *testing.T, database *DB) {
 	}
 	assertPushSubscriptionFields(t, gotGamma, gamma)
 	if _, err := repo.GetByEndpoint(ctx, alpha.Endpoint); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetByEndpoint(alpha after id delete) error = %v, want ErrNotFound", err)
+		t.Fatalf("GetByEndpoint(alpha after delete) error = %v, want ErrNotFound", err)
+	}
+
+	if err := repo.Delete(ctx, gamma.ID); err != nil {
+		t.Fatalf("Delete(gamma) returned error: %v", err)
+	}
+	if err := repo.Delete(ctx, gamma.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete(gamma again) error = %v, want ErrNotFound", err)
 	}
 }
 
@@ -166,6 +266,30 @@ func filterPushSubscriptionContractRows(subs []models.PushSubscription) []models
 		}
 	}
 	return contractSubs
+}
+
+func pushSubscriptionListContainsEndpoint(subs []models.PushSubscription, endpoint string) bool {
+	for _, sub := range subs {
+		if sub.Endpoint == endpoint {
+			return true
+		}
+	}
+	return false
+}
+
+// pushSubscriptionRowUserID reads back the owning user_id of a single push
+// subscription row via a raw probe (the model intentionally omits user_id), so
+// the contract can prove Create stamps the caller's id.
+func pushSubscriptionRowUserID(t *testing.T, database *DB, id int64) int64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders("SELECT user_id FROM push_subscriptions WHERE id = ?")
+	var userID int64
+	//#nosec G701 -- test-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&userID); err != nil {
+		t.Fatalf("reading push_subscriptions.user_id for id %d: %v", id, err)
+	}
+	return userID
 }
 
 func assertPushSubscriptionFields(t *testing.T, got, want *models.PushSubscription) {

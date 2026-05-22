@@ -197,6 +197,36 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 		return nil, fmt.Errorf("inserting bootstrap user: %w", err)
 	}
 
+	// Phase 5 (Per-User Profiles And Data Migration): backfill existing
+	// single-user content to the bootstrap admin. This is the
+	// "migrate, THEN bootstrap" half of a dual-path backfill: when migrations
+	// 030/031 (SQLite) / 032/033 (Postgres) ran, identity_bootstrap was empty,
+	// so their own backfill subquery yielded NULL and left pre-existing rating/
+	// review/reading_status rows AND push_subscriptions/device_registrations rows
+	// orphaned (user_id = NULL). The first admin inherits all of that legacy
+	// content: stamp every orphan (NULL-user) row with the freshly-inserted
+	// admin's user id. (The complementary "already-bootstrapped, THEN migrate"
+	// path is handled inside migrations 030-033 themselves, which stamp
+	// pre-existing rows directly from the already-completed identity_bootstrap
+	// row; those instances never re-enter this function, so the migration is
+	// their only backfill.) This runs inside the same transaction as the
+	// user/admin/session inserts so backfill is atomic with bootstrap (a
+	// rollback un-stamps the rows along with the user). It cannot collide on any
+	// unique constraint: the reading-data tables' composite UNIQUE(user_id,
+	// book_id) is satisfied because the pre-migration UNIQUE(book_id) guaranteed
+	// at most one row per book, and the push/device migrations (031/033) are
+	// purely additive — endpoint/device_token stay globally unique and user_id
+	// carries no unique constraint, so stamping them all to one user is always
+	// accepted.
+	for _, table := range []string{"user_ratings", "user_reviews", "reading_status", "push_subscriptions", "device_registrations"} {
+		backfill := r.db.Dialect().RewritePlaceholders(
+			"UPDATE " + table + " SET user_id = ? WHERE user_id IS NULL")
+		//#nosec G701 -- backfill table name is a repository-owned constant from a fixed allow-list; user id is still bound as a parameter
+		if _, err := tx.ExecContext(ctx, backfill, userID); err != nil {
+			return nil, fmt.Errorf("backfilling %s to bootstrap admin: %w", table, err)
+		}
+	}
+
 	admin := &models.InstanceAdmin{
 		UserID:    userID,
 		Bootstrap: true,
@@ -419,6 +449,9 @@ func NewInstanceAdminRepository(db *DB) *InstanceAdminRepository {
 
 // GetByUserID retrieves an instance-admin grant by user ID.
 func (r *InstanceAdminRepository) GetByUserID(ctx context.Context, userID int64) (*models.InstanceAdmin, error) {
+	if err := requirePositiveUserID("instance admin repository", userID); err != nil {
+		return nil, err
+	}
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT user_id, granted_by_user_id, bootstrap, granted_at
 		FROM instance_admins WHERE user_id = ?`)
@@ -511,6 +544,9 @@ func (r *ExternalIdentityRepository) Create(ctx context.Context, identity *model
 	if identity == nil {
 		return 0, fmt.Errorf("external identity is nil")
 	}
+	if err := requirePositiveUserID("external identity repository", identity.UserID); err != nil {
+		return 0, err
+	}
 	now := models.Now()
 	identity.CreatedAt = now
 	identity.UpdatedAt = now
@@ -561,6 +597,9 @@ func (r *ExternalIdentityRepository) GetByProviderIssuerSubject(ctx context.Cont
 
 // ListByUserID retrieves all external identities for a user.
 func (r *ExternalIdentityRepository) ListByUserID(ctx context.Context, userID int64) ([]models.ExternalIdentity, error) {
+	if err := requirePositiveUserID("external identity repository", userID); err != nil {
+		return nil, err
+	}
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT id, user_id, provider, issuer, subject, email_snapshot, last_login_at, created_at, updated_at
 		FROM external_identities
@@ -668,6 +707,9 @@ func (r *SessionRepository) Create(ctx context.Context, session *models.Session)
 	if err := validateSessionTokenHash(session.TokenHash); err != nil {
 		return 0, err
 	}
+	if err := requirePositiveUserID("session repository", session.UserID); err != nil {
+		return 0, err
+	}
 	now := models.Now()
 	session.CreatedAt = now
 	session.UpdatedAt = now
@@ -722,6 +764,9 @@ func (r *SessionRepository) GetByID(ctx context.Context, id int64) (*models.Sess
 
 // ListByUserID retrieves sessions for a user, optionally including revoked sessions.
 func (r *SessionRepository) ListByUserID(ctx context.Context, userID int64, includeRevoked bool) ([]models.Session, error) {
+	if err := requirePositiveUserID("session repository", userID); err != nil {
+		return nil, err
+	}
 	queryText := `
 		SELECT id, session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at
 		FROM sessions
@@ -833,6 +878,9 @@ func (r *SessionRepository) Rotate(ctx context.Context, currentID int64, success
 		return nil, fmt.Errorf("successor session is nil")
 	}
 	if err := validateSessionTokenHash(successor.TokenHash); err != nil {
+		return nil, err
+	}
+	if err := requirePositiveUserID("session repository", successor.UserID); err != nil {
 		return nil, err
 	}
 	successor.CreatedAt = now
@@ -1257,6 +1305,9 @@ func (r *InvitationRepository) List(ctx context.Context, limit, offset int) ([]m
 // MarkRedeemed marks an active invitation redeemed by a user.
 func (r *InvitationRepository) MarkRedeemed(ctx context.Context, tokenHash string, redeemedByUserID int64) error {
 	if err := validateInvitationTokenHash(tokenHash); err != nil {
+		return err
+	}
+	if err := requirePositiveUserID("invitation repository", redeemedByUserID); err != nil {
 		return err
 	}
 	redeemedAt := r.trustedNow()

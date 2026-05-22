@@ -340,6 +340,14 @@ func (h *BookHandler) List(c echo.Context) error {
 		default:
 			return handleError(c, &services.ValidationError{Field: "readingStatus", Message: "must be one of: want_to_read, reading, read, abandoned"})
 		}
+		// reading_status is per-user (Phase 5): scope the filter join to the
+		// authenticated principal so the books list reflects only this user's
+		// reading state. The route is auth-gated, so a principal is present.
+		principal, err := requireAuthenticatedPrincipal(c)
+		if err != nil {
+			return handleError(c, err)
+		}
+		filter.UserID = principal.User.ID
 	}
 	filter.Sort = c.QueryParam("sort")
 

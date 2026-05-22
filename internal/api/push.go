@@ -52,6 +52,11 @@ func (h *PushHandler) Subscribe(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "endpoint", Message: "must be a valid HTTPS URL"})
 	}
 
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	sub := &models.PushSubscription{
 		Endpoint:  req.Endpoint,
 		KeyP256dh: req.KeyP256dh,
@@ -59,7 +64,7 @@ func (h *PushHandler) Subscribe(c echo.Context) error {
 		UserAgent: c.Request().UserAgent(),
 	}
 
-	id, err := h.svc.Subscribe(c.Request().Context(), sub)
+	id, err := h.svc.Subscribe(c.Request().Context(), sub, principal.User.ID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -82,7 +87,12 @@ func (h *PushHandler) Unsubscribe(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "endpoint", Message: "is required"})
 	}
 
-	if err := h.svc.Unsubscribe(c.Request().Context(), req.Endpoint); err != nil {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	if err := h.svc.UnsubscribeForUser(c.Request().Context(), req.Endpoint, principal.User.ID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -98,12 +108,16 @@ type subscriptionSummary struct {
 	CreatedAt models.UnixTime `json:"createdAt"`
 }
 
-// ListSubscriptions returns all push subscriptions (admin use) with keys redacted.
+// ListSubscriptions returns the caller's own push subscriptions with keys redacted.
 func (h *PushHandler) ListSubscriptions(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
-	subs, err := h.svc.ListSubscriptions(c.Request().Context())
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	subs, err := h.svc.ListSubscriptionsForUser(c.Request().Context(), principal.User.ID)
 	if err != nil {
 		return handleError(c, err)
 	}

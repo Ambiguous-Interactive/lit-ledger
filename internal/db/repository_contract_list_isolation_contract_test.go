@@ -945,10 +945,15 @@ func repositoryListRequiresBaseline(receiverType string) bool {
 		"BackupRepository",
 		"ContactRepository",
 		"ImportHistoryRepository",
-		"NotificationRepository",
-		"ReadingStatusRepository",
-		"UserRatingRepository",
-		"UserReviewRepository":
+		"NotificationRepository":
+		// NOTE: ReadingStatusRepository, UserRatingRepository, and
+		// UserReviewRepository were removed from this set in Phase 5. Their
+		// List/ListByStatus/CountByStatus now take a leading userID and filter
+		// by user_id, so they are no longer repository-wide: a fresh per-user
+		// contract scope cannot observe other users' rows or seed decoys. The
+		// per-user contract tests assert exact per-user totals and positional
+		// page order, which is deterministic precisely because the result is
+		// scoped to the seeded contract user.
 		return true
 	default:
 		return false

@@ -9,12 +9,22 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
+// seedPushSubscriptionTestUser inserts a single users row so push subscription
+// repository tests can satisfy the user_id FK added by migration 031. Each test
+// runs against its own isolated newTestDBWithMigrations database, so the fixed
+// email never collides across tests.
+func seedPushSubscriptionTestUser(t *testing.T, database *DB) int64 {
+	t.Helper()
+	return createUserContentContractUser(t, database, userContentContractUserDisplayNamePrefix+"Push Subscription")
+}
+
 func TestPushSubscriptionCreate(t *testing.T) {
 	t.Parallel()
 
 	database := newTestDBWithMigrations(t)
 	repo := NewPushSubscriptionRepository(database)
 	ctx := context.Background()
+	userID := seedPushSubscriptionTestUser(t, database)
 
 	sub := &models.PushSubscription{
 		Endpoint:  "https://fcm.googleapis.com/fcm/send/test-create-1",
@@ -23,7 +33,7 @@ func TestPushSubscriptionCreate(t *testing.T) {
 		UserAgent: "Mozilla/5.0 (Test)",
 	}
 
-	id, err := repo.Create(ctx, sub)
+	id, err := repo.Create(ctx, sub, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}
@@ -44,6 +54,7 @@ func TestPushSubscriptionGetByEndpoint(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewPushSubscriptionRepository(database)
 	ctx := context.Background()
+	userID := seedPushSubscriptionTestUser(t, database)
 
 	sub := &models.PushSubscription{
 		Endpoint:  "https://fcm.googleapis.com/fcm/send/test-get-1",
@@ -52,7 +63,7 @@ func TestPushSubscriptionGetByEndpoint(t *testing.T) {
 		UserAgent: "Mozilla/5.0 (Test)",
 	}
 
-	_, err := repo.Create(ctx, sub)
+	_, err := repo.Create(ctx, sub, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}
@@ -100,6 +111,7 @@ func TestPushSubscriptionList(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewPushSubscriptionRepository(database)
 	ctx := context.Background()
+	userID := seedPushSubscriptionTestUser(t, database)
 
 	endpoints := []string{
 		"https://fcm.googleapis.com/fcm/send/test-list-1",
@@ -115,7 +127,7 @@ func TestPushSubscriptionList(t *testing.T) {
 			KeyAuth:   "tBHItJI5svbpC7-WqL1RIQ==",
 			UserAgent: "Mozilla/5.0 (Test)",
 		}
-		id, err := repo.Create(ctx, sub)
+		id, err := repo.Create(ctx, sub, userID)
 		if err != nil {
 			t.Fatalf("Create() #%d returned unexpected error: %v", i, err)
 		}
@@ -165,6 +177,7 @@ func TestPushSubscriptionDelete(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewPushSubscriptionRepository(database)
 	ctx := context.Background()
+	userID := seedPushSubscriptionTestUser(t, database)
 
 	sub := &models.PushSubscription{
 		Endpoint:  "https://fcm.googleapis.com/fcm/send/test-delete-1",
@@ -173,7 +186,7 @@ func TestPushSubscriptionDelete(t *testing.T) {
 		UserAgent: "Mozilla/5.0 (Test)",
 	}
 
-	id, err := repo.Create(ctx, sub)
+	id, err := repo.Create(ctx, sub, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}
@@ -207,6 +220,7 @@ func TestPushSubscriptionDeleteByEndpoint(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewPushSubscriptionRepository(database)
 	ctx := context.Background()
+	userID := seedPushSubscriptionTestUser(t, database)
 
 	sub := &models.PushSubscription{
 		Endpoint:  "https://fcm.googleapis.com/fcm/send/test-delete-endpoint-1",
@@ -215,7 +229,7 @@ func TestPushSubscriptionDeleteByEndpoint(t *testing.T) {
 		UserAgent: "Mozilla/5.0 (Test)",
 	}
 
-	_, err := repo.Create(ctx, sub)
+	_, err := repo.Create(ctx, sub, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}
@@ -249,6 +263,7 @@ func TestPushSubscriptionCreateDuplicateEndpoint(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewPushSubscriptionRepository(database)
 	ctx := context.Background()
+	userID := seedPushSubscriptionTestUser(t, database)
 
 	sub := &models.PushSubscription{
 		Endpoint:  "https://fcm.googleapis.com/fcm/send/test-duplicate-1",
@@ -257,7 +272,7 @@ func TestPushSubscriptionCreateDuplicateEndpoint(t *testing.T) {
 		UserAgent: "Mozilla/5.0 (Test)",
 	}
 
-	_, err := repo.Create(ctx, sub)
+	_, err := repo.Create(ctx, sub, userID)
 	if err != nil {
 		t.Fatalf("Create() first call returned unexpected error: %v", err)
 	}
@@ -269,7 +284,7 @@ func TestPushSubscriptionCreateDuplicateEndpoint(t *testing.T) {
 		UserAgent: "Mozilla/5.0 (Different)",
 	}
 
-	_, err = repo.Create(ctx, duplicate)
+	_, err = repo.Create(ctx, duplicate, userID)
 	if err == nil {
 		t.Fatal("Create() with duplicate endpoint should have returned an error")
 	}

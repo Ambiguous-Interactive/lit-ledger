@@ -13,6 +13,15 @@ const (
 	deviceRegistrationContractSlug         = "device_registration"
 	deviceRegistrationContractTokenPrefix  = "contract.device-registration."
 	deviceRegistrationContractTokenPattern = deviceRegistrationContractTokenPrefix + "%"
+
+	// Per-user (Phase 5) contract user display names. Both share the
+	// userContentContractUserDisplayNamePrefix so
+	// cleanDeviceRegistrationContractTables can wipe them via a
+	// `display_name LIKE` pattern after the child rows.
+	deviceRegistrationContractUserDisplayNamePrefix  = userContentContractUserDisplayNamePrefix + "Device "
+	deviceRegistrationContractUserDisplayNamePattern = deviceRegistrationContractUserDisplayNamePrefix + "%"
+	deviceRegistrationContractUserADisplayName       = deviceRegistrationContractUserDisplayNamePrefix + "A"
+	deviceRegistrationContractUserBDisplayName       = deviceRegistrationContractUserDisplayNamePrefix + "B"
 )
 
 func TestDeviceRegistrationRepositoryContract(t *testing.T) {
@@ -25,15 +34,39 @@ func TestDeviceRegistrationRepositoryContract(t *testing.T) {
 	})
 }
 
+// cleanDeviceRegistrationContractTables wipes the contract device rows (by token
+// prefix and by owning contract user, so the decoy that is NOT under the
+// contract token prefix is also removed), then the seeded contract users — in
+// FK order (child rows before users).
 func cleanDeviceRegistrationContractTables(t *testing.T, database *DB) {
 	t.Helper()
 
 	assertRepositoryContractPostgresIsolation(t, database, deviceRegistrationContractSlug, "")
 
-	query := database.Dialect().RewritePlaceholders("DELETE FROM device_registrations WHERE device_token LIKE ?")
-	//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; the contract token pattern is still bound as a parameter
-	if _, err := database.Writer().ExecContext(context.Background(), query, deviceRegistrationContractTokenPattern); err != nil {
-		t.Fatalf("cleaning device registration contract table with %q: %v", query, err)
+	ctx := context.Background()
+	for _, cleanup := range []struct {
+		query string
+		args  []any
+	}{
+		{
+			query: "DELETE FROM device_registrations WHERE device_token LIKE ?",
+			args:  []any{deviceRegistrationContractTokenPattern},
+		},
+		{
+			query: `DELETE FROM device_registrations
+				WHERE user_id IN (SELECT id FROM users WHERE display_name LIKE ?)`,
+			args: []any{deviceRegistrationContractUserDisplayNamePattern},
+		},
+		{
+			query: "DELETE FROM users WHERE display_name LIKE ?",
+			args:  []any{deviceRegistrationContractUserDisplayNamePattern},
+		},
+	} {
+		query := database.Dialect().RewritePlaceholders(cleanup.query)
+		//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; contract patterns are still bound as parameters
+		if _, err := database.Writer().ExecContext(ctx, query, cleanup.args...); err != nil {
+			t.Fatalf("cleaning device registration contract table with %q: %v", query, err)
+		}
 	}
 }
 
@@ -42,6 +75,26 @@ func runDeviceRegistrationRepositoryContract(t *testing.T, database *DB) {
 
 	ctx := context.Background()
 	repo := NewDeviceRegistrationRepository(database)
+
+	// Per-user (Phase 5) seed: a primary user (userA) the per-user assertions
+	// are scoped to, and a second user (userB) that owns the decoy so the
+	// ListByUser isolation assertion is meaningful.
+	userA := createUserContentContractUser(t, database, deviceRegistrationContractUserADisplayName)
+	userB := createUserContentContractUser(t, database, deviceRegistrationContractUserBDisplayName)
+
+	// --- userID guard: a non-positive principal must fail fast before the DB. ---
+	if _, err := repo.Create(ctx, &models.DeviceRegistration{DeviceToken: deviceRegistrationContractTokenPrefix + "guard", Platform: "android"}, 0); err == nil {
+		t.Fatalf("Create(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := repo.ListByUser(ctx, 0); err == nil {
+		t.Fatalf("ListByUser(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := repo.GetByIDForUser(ctx, 1, 0); err == nil {
+		t.Fatalf("GetByIDForUser(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if err := repo.DeleteByIDForUser(ctx, 1, 0); err == nil {
+		t.Fatalf("DeleteByIDForUser(userID=0) returned nil error, want positive-userID guard failure")
+	}
 
 	assertDeviceRegistrationNotFoundByToken(t, repo, deviceRegistrationContractTokenPrefix+"missing")
 	assertDeviceRegistrationNotFoundByID(t, repo, -1)
@@ -63,7 +116,7 @@ func runDeviceRegistrationRepositoryContract(t *testing.T, database *DB) {
 		SNSEndpointARN: "arn:aws:sns:us-east-1:000000000000:endpoint/GCM/contract-gamma",
 	}
 	for _, reg := range []*models.DeviceRegistration{alpha, beta, gamma} {
-		id, err := repo.Create(ctx, reg)
+		id, err := repo.Create(ctx, reg, userA)
 		if err != nil {
 			t.Fatalf("Create(%q) returned error: %v", reg.DeviceToken, err)
 		}
@@ -73,6 +126,11 @@ func runDeviceRegistrationRepositoryContract(t *testing.T, database *DB) {
 		if reg.ID != id {
 			t.Fatalf("Create(%q) registration.ID = %d, want %d", reg.DeviceToken, reg.ID, id)
 		}
+	}
+
+	// --- Create stamps the owning user_id. ---
+	if got := deviceRegistrationRowUserID(t, database, alpha.ID); got != userA {
+		t.Fatalf("alpha.user_id = %d after Create(userA=%d), want %d", got, userA, userA)
 	}
 
 	gotAlpha, err := repo.GetByToken(ctx, alpha.DeviceToken)
@@ -87,14 +145,47 @@ func runDeviceRegistrationRepositoryContract(t *testing.T, database *DB) {
 	}
 	assertDeviceRegistrationFields(t, gotBetaByID, beta)
 
-	// non-contract decoy row keeps the List-isolation logic exercised even when no migration seeds this table
+	// --- GetByIDForUser: owner can read; another user cannot. ---
+	gotAlphaForUser, err := repo.GetByIDForUser(ctx, alpha.ID, userA)
+	if err != nil {
+		t.Fatalf("GetByIDForUser(alpha, userA) returned error: %v", err)
+	}
+	assertDeviceRegistrationFields(t, gotAlphaForUser, alpha)
+	if _, err := repo.GetByIDForUser(ctx, alpha.ID, userB); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByIDForUser(alpha, userB) error = %v, want ErrNotFound (cross-user read must fail)", err)
+	}
+
+	// Decoy row owned by a SECOND user (userB) so ListByUser isolation is
+	// meaningful. It also keeps the global List exercised even when no migration
+	// seeds this table.
 	decoy := &models.DeviceRegistration{
 		DeviceToken: "seed.decoy.device-registration.alpha",
 		Platform:    "android",
 		DeviceName:  "Decoy Device",
 	}
-	if _, err := repo.Create(ctx, decoy); err != nil {
+	if _, err := repo.Create(ctx, decoy, userB); err != nil {
 		t.Fatalf("Create(decoy) returned error: %v", err)
+	}
+
+	// --- ListByUser returns only the caller's rows; the decoy (userB) is excluded. ---
+	userARows, err := repo.ListByUser(ctx, userA)
+	if err != nil {
+		t.Fatalf("ListByUser(userA) returned error: %v", err)
+	}
+	if len(userARows) != 3 {
+		t.Fatalf("ListByUser(userA) len = %d, want 3 in %+v", len(userARows), userARows)
+	}
+	for _, reg := range userARows {
+		if reg.DeviceToken == decoy.DeviceToken {
+			t.Fatalf("ListByUser(userA) leaked userB's decoy device %q", decoy.DeviceToken)
+		}
+	}
+	userBRows, err := repo.ListByUser(ctx, userB)
+	if err != nil {
+		t.Fatalf("ListByUser(userB) returned error: %v", err)
+	}
+	if len(userBRows) != 1 || userBRows[0].DeviceToken != decoy.DeviceToken {
+		t.Fatalf("ListByUser(userB) = %+v, want only the decoy token %q", userBRows, decoy.DeviceToken)
 	}
 
 	regs, err := repo.List(ctx)
@@ -122,6 +213,10 @@ func runDeviceRegistrationRepositoryContract(t *testing.T, database *DB) {
 			t.Fatalf("List() missing contract token %q in rows %+v", want.DeviceToken, contractRegs)
 		}
 		assertDeviceRegistrationFields(t, &got, want)
+	}
+	// Global List (system broadcast) still returns userB's decoy too.
+	if !deviceRegistrationListContainsToken(regs, decoy.DeviceToken) {
+		t.Fatalf("global List() missing decoy token %q owned by userB; system broadcast must see all rows", decoy.DeviceToken)
 	}
 
 	androidRegs, err := repo.ListByPlatform(ctx, "android")
@@ -185,14 +280,26 @@ func runDeviceRegistrationRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Update(missing) error = %v, want ErrNotFound", err)
 	}
 
-	if err := repo.Delete(ctx, alpha.ID); err != nil {
-		t.Fatalf("Delete(alpha) returned error: %v", err)
+	// --- User-scoped delete cannot remove another user's row. userB cannot
+	// delete userA's alpha registration; it must report ErrNotFound and leave
+	// the row intact. ---
+	if err := repo.DeleteByIDForUser(ctx, alpha.ID, userB); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteByIDForUser(alpha, userB) error = %v, want ErrNotFound (cross-user delete must not succeed)", err)
 	}
-	assertDeviceRegistrationNotFoundByID(t, repo, alpha.ID)
-	if err := repo.Delete(ctx, alpha.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("Delete(alpha again) error = %v, want ErrNotFound", err)
+	if _, err := repo.GetByID(ctx, alpha.ID); err != nil {
+		t.Fatalf("alpha registration must remain after a cross-user delete attempt: %v", err)
 	}
 
+	// --- The owner can delete via the user-scoped path. ---
+	if err := repo.DeleteByIDForUser(ctx, alpha.ID, userA); err != nil {
+		t.Fatalf("DeleteByIDForUser(alpha, userA) returned error: %v", err)
+	}
+	assertDeviceRegistrationNotFoundByID(t, repo, alpha.ID)
+	if err := repo.DeleteByIDForUser(ctx, alpha.ID, userA); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteByIDForUser(alpha again, userA) error = %v, want ErrNotFound", err)
+	}
+
+	// --- Global DeleteByToken (system path) still works. ---
 	if err := repo.DeleteByToken(ctx, beta.DeviceToken); err != nil {
 		t.Fatalf("DeleteByToken(beta) returned error: %v", err)
 	}
@@ -214,6 +321,14 @@ func runDeviceRegistrationRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("GetByToken(gamma after deletes) returned error: %v", err)
 	}
 	assertDeviceRegistrationFields(t, gotGamma, gamma)
+
+	// --- Global Delete (system path) still works. ---
+	if err := repo.Delete(ctx, gamma.ID); err != nil {
+		t.Fatalf("Delete(gamma) returned error: %v", err)
+	}
+	if err := repo.Delete(ctx, gamma.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete(gamma again) error = %v, want ErrNotFound", err)
+	}
 }
 
 func setDeviceRegistrationUpdatedAt(t *testing.T, database *DB, id, updatedAtMs int64) {
@@ -242,6 +357,30 @@ func filterDeviceRegistrationContractRows(regs []models.DeviceRegistration) []mo
 		}
 	}
 	return contractRegs
+}
+
+func deviceRegistrationListContainsToken(regs []models.DeviceRegistration, token string) bool {
+	for _, reg := range regs {
+		if reg.DeviceToken == token {
+			return true
+		}
+	}
+	return false
+}
+
+// deviceRegistrationRowUserID reads back the owning user_id of a single device
+// registration row via a raw probe (the model intentionally omits user_id), so
+// the contract can prove Create stamps the caller's id.
+func deviceRegistrationRowUserID(t *testing.T, database *DB, id int64) int64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders("SELECT user_id FROM device_registrations WHERE id = ?")
+	var userID int64
+	//#nosec G701 -- test-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&userID); err != nil {
+		t.Fatalf("reading device_registrations.user_id for id %d: %v", id, err)
+	}
+	return userID
 }
 
 func assertDeviceRegistrationFields(t *testing.T, got, want *models.DeviceRegistration) {

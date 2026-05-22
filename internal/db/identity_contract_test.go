@@ -160,6 +160,29 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 	assertInvitationNotFound(t, invitationRepo, mustIdentityContractInvitationHash(t, "missing-invite-token-hash"))
 	assertOIDCStateNotFound(t, oidcStateRepo, mustIdentityContractOIDCStateHash(t, "missing-oidc-state"))
 
+	if _, err := adminRepo.GetByUserID(ctx, 0); err == nil {
+		t.Fatal("GetByUserID(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := identityRepo.Create(ctx, &models.ExternalIdentity{UserID: 0, Provider: "oidc", Issuer: "https://issuer.example.test", Subject: "zero-user"}); err == nil {
+		t.Fatal("Create(external identity userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := identityRepo.ListByUserID(ctx, 0); err == nil {
+		t.Fatal("ListByUserID(external identities userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := sessionRepo.Create(ctx, &models.Session{
+		TokenHash: mustIdentityContractSessionHash(t, "zero-user-session-token-hash"),
+		UserID:    0,
+		ExpiresAt: models.FromUnixMilli(1_800_000_000_000),
+	}); err == nil {
+		t.Fatal("Create(session userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := sessionRepo.ListByUserID(ctx, 0, false); err == nil {
+		t.Fatal("ListByUserID(sessions userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if err := invitationRepo.MarkRedeemed(ctx, mustIdentityContractInvitationHash(t, "zero-user-invite-token-hash"), 0); err == nil {
+		t.Fatal("MarkRedeemed(redeemedByUserID=0) returned nil error, want positive-userID guard failure")
+	}
+
 	admin := &models.User{
 		DisplayName:    "Contract Identity Admin",
 		Email:          identityContractPrefix + "admin@example.test",

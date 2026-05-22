@@ -78,6 +78,111 @@ func TestRepositoryMethodsDoNotExposeIgnoredParameters(t *testing.T) {
 	}
 }
 
+func TestRepositoryUserIDParametersRequirePositiveGuard(t *testing.T) {
+	t.Parallel()
+
+	dbRoot := filepath.Join(dbRepositoryRoot(t), "internal", "db")
+	files := testutil.WalkGoSourceFiles(t, []string{dbRoot}, testutil.WalkOptions{})
+
+	fset := token.NewFileSet()
+	var violations []string
+	for _, path := range files {
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("ParseFile(%q): %v", path, err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || !isRepositoryReceiver(fn.Recv) || fn.Type.Params == nil {
+				continue
+			}
+			for _, paramName := range int64UserIDParameterNames(fn.Type.Params) {
+				if requirePositiveUserIDCallBeforeDBAccess(fn.Body, identExprMatcher(paramName)) {
+					continue
+				}
+				pos := fset.Position(fn.Pos())
+				violations = append(violations, pos.String()+": repository method "+fn.Name.Name+" has "+paramName+" int64 but does not call requirePositiveUserID(..., "+paramName+") before DB access")
+			}
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf("repository methods accepting userID must fail fast on non-positive ids:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestBookRepositoryReadingStatusFilterRequiresPositiveUserIDGuard(t *testing.T) {
+	t.Parallel()
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filepath.Join(dbRepositoryRoot(t), "internal", "db", "books.go"), nil, 0)
+	if err != nil {
+		t.Fatalf("ParseFile(books.go): %v", err)
+	}
+
+	fn := findRepositoryMethod(file, "BookRepository", "List")
+	if fn == nil {
+		t.Fatal("BookRepository.List must exist")
+	}
+	if !requirePositiveUserIDCallBeforeDBAccess(fn.Body, selectorExprMatcher("filter", "UserID")) {
+		t.Fatal("BookRepository.List must call requirePositiveUserID(..., filter.UserID) before DB access for the per-user reading status filter")
+	}
+}
+
+func TestRepositoryModelUserIDFieldsRequirePositiveGuard(t *testing.T) {
+	t.Parallel()
+
+	expectations := []struct {
+		file         string
+		receiverType string
+		methodName   string
+		receiver     string
+		field        string
+	}{
+		{
+			file:         "identity.go",
+			receiverType: "ExternalIdentityRepository",
+			methodName:   "Create",
+			receiver:     "identity",
+			field:        "UserID",
+		},
+		{
+			file:         "identity.go",
+			receiverType: "SessionRepository",
+			methodName:   "Create",
+			receiver:     "session",
+			field:        "UserID",
+		},
+		{
+			file:         "identity.go",
+			receiverType: "SessionRepository",
+			methodName:   "Rotate",
+			receiver:     "successor",
+			field:        "UserID",
+		},
+	}
+
+	fset := token.NewFileSet()
+	var violations []string
+	for _, expectation := range expectations {
+		file, err := parser.ParseFile(fset, filepath.Join(dbRepositoryRoot(t), "internal", "db", expectation.file), nil, 0)
+		if err != nil {
+			t.Fatalf("ParseFile(%s): %v", expectation.file, err)
+		}
+		fn := findRepositoryMethod(file, expectation.receiverType, expectation.methodName)
+		if fn == nil {
+			t.Fatalf("%s.%s must exist", expectation.receiverType, expectation.methodName)
+		}
+		if requirePositiveUserIDCallBeforeDBAccess(fn.Body, selectorExprMatcher(expectation.receiver, expectation.field)) {
+			continue
+		}
+		pos := fset.Position(fn.Pos())
+		violations = append(violations, pos.String()+": "+expectation.receiverType+"."+expectation.methodName+" must call requirePositiveUserID(..., "+expectation.receiver+"."+expectation.field+") before DB access")
+	}
+	if len(violations) > 0 {
+		t.Fatalf("repository methods persisting model-carried UserID fields must fail fast:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
 func dbRepositoryRoot(t *testing.T) string {
 	t.Helper()
 
@@ -99,6 +204,107 @@ func findRepositoryMethod(file *ast.File, receiverType, methodName string) *ast.
 		}
 	}
 	return nil
+}
+
+func int64UserIDParameterNames(params *ast.FieldList) []string {
+	if params == nil {
+		return nil
+	}
+	var names []string
+	for _, param := range params.List {
+		if ident, ok := param.Type.(*ast.Ident); !ok || ident.Name != "int64" {
+			continue
+		}
+		for _, paramName := range param.Names {
+			if paramName.Name == "userID" || strings.HasSuffix(paramName.Name, "UserID") {
+				names = append(names, paramName.Name)
+			}
+		}
+	}
+	return names
+}
+
+func identExprMatcher(name string) func(ast.Expr) bool {
+	return func(expr ast.Expr) bool {
+		ident, ok := expr.(*ast.Ident)
+		return ok && ident.Name == name
+	}
+}
+
+func selectorExprMatcher(receiver, field string) func(ast.Expr) bool {
+	return func(expr ast.Expr) bool {
+		selector, ok := expr.(*ast.SelectorExpr)
+		if !ok || selector.Sel.Name != field {
+			return false
+		}
+		ident, ok := selector.X.(*ast.Ident)
+		return ok && ident.Name == receiver
+	}
+}
+
+func requirePositiveUserIDCallBeforeDBAccess(body *ast.BlockStmt, argMatches func(ast.Expr) bool) bool {
+	guardPos := requirePositiveUserIDCallPos(body, argMatches)
+	if !guardPos.IsValid() {
+		return false
+	}
+	dbAccessPos := firstRepositoryDBAccessPos(body)
+	return !dbAccessPos.IsValid() || guardPos < dbAccessPos
+}
+
+func requirePositiveUserIDCallPos(body *ast.BlockStmt, argMatches func(ast.Expr) bool) token.Pos {
+	if body == nil {
+		return token.NoPos
+	}
+	var found token.Pos
+	ast.Inspect(body, func(node ast.Node) bool {
+		if found.IsValid() {
+			return false
+		}
+		call, ok := node.(*ast.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		ident, ok := call.Fun.(*ast.Ident)
+		if !ok || ident.Name != "requirePositiveUserID" {
+			return true
+		}
+		if argMatches(call.Args[1]) {
+			found = call.Pos()
+		}
+		return !found.IsValid()
+	})
+	return found
+}
+
+func firstRepositoryDBAccessPos(body *ast.BlockStmt) token.Pos {
+	if body == nil {
+		return token.NoPos
+	}
+	var first token.Pos
+	ast.Inspect(body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || !isRepositoryDBAccessCall(call) {
+			return true
+		}
+		if !first.IsValid() || call.Pos() < first {
+			first = call.Pos()
+		}
+		return true
+	})
+	return first
+}
+
+func isRepositoryDBAccessCall(call *ast.CallExpr) bool {
+	selector, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	switch selector.Sel.Name {
+	case "BeginTx", "ExecContext", "QueryContext", "QueryRowContext":
+		return true
+	default:
+		return false
+	}
 }
 
 func parameterSignatureStrings(t *testing.T, fset *token.FileSet, params *ast.FieldList) []string {

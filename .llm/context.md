@@ -11,12 +11,9 @@ Procedural skills are in the [skills/](./skills/) directory.
 **Languages**: Go, Python, Shell, SQL, Markdown
 **License**: MIT
 
-**Description**: Library management software — manages books,
-digital media, and physical collections.
+**Description**: Library management software — manages books, digital media, and physical collections.
 
-**Design Principles**: Clean architecture, comprehensive testing,
-minimal dependencies, self-documenting code (descriptive names over
-comments), DRY patterns.
+**Design Principles**: Clean architecture, comprehensive testing, minimal dependencies, self-documenting code (descriptive names over comments), DRY patterns.
 
 ---
 
@@ -48,9 +45,7 @@ See [skills-index.md](./skills-index.md) for the generated index.
 
 ## File Size Limits
 
-All `.llm/skills/*.md` and `.llm/context.md` files have a **300-line hard limit**
-enforced by pre-commit hooks. Target ≤200 lines; split at 280. Run `make lint-skill-sizes`
-to check. See [manage-skills](./skills/manage-skills.md) for splitting guidance.
+All `.llm/skills/*.md` and `.llm/context.md` files have a **300-line hard limit** enforced by pre-commit hooks. Target ≤200 lines; split at 280. Run `make lint-skill-sizes` to check. See [manage-skills](./skills/manage-skills.md) for splitting guidance.
 
 ---
 
@@ -58,34 +53,21 @@ to check. See [manage-skills](./skills/manage-skills.md) for splitting guidance.
 
 ### Complete the Work
 
-When the marginal cost of completeness is low, do the complete thing.
-Fix a bug? Fix all similar occurrences. Add a function? Add its test.
-Update a pattern? Update all instances. Do not leave `TODO` comments
-for trivial remaining work. See
-[apply-completeness](./skills/apply-completeness.md).
+When the marginal cost of completeness is low, do the complete thing. Fix a bug? Fix all similar occurrences. Add a function? Add its test. Update a pattern? Update all instances. Do not leave `TODO` comments for trivial remaining work. See [apply-completeness](./skills/apply-completeness.md).
 
 ### Research Before Building
 
-Check existing solutions before writing new code. Search the codebase,
-the Go standard library, and well-known libraries before implementing
-from scratch. Duplication is a maintenance burden; reuse is a feature.
-See [scope-before-building](./skills/scope-before-building.md).
+Check existing solutions before writing new code. Search the codebase, the Go standard library, and well-known libraries before implementing from scratch. Duplication is a maintenance burden; reuse is a feature. See [scope-before-building](./skills/scope-before-building.md).
 
 ### Human Decides
 
-AI recommends, humans approve directional changes. For any change that
-alters architecture, removes functionality, modifies security
-boundaries, or changes user-facing behavior, present the options and
-let the user choose. See [Agent-Specific Rules](#agent-specific-rules).
+AI recommends, humans approve directional changes. For any change that alters architecture, removes functionality, modifies security boundaries, or changes user-facing behavior, present the options and let the user choose. See [Agent-Specific Rules](#agent-specific-rules).
 
 ---
 
 ## Quality Gates
 
-All code must pass mandatory quality gates before landing. Gates are
-tiered (pre-commit, pre-push, pre-merge, post-deploy) and
-non-negotiable. See [mandatory-gates](./skills/mandatory-gates.md) for
-the full gate definitions and commands.
+All code must pass mandatory quality gates before landing. Gates are tiered (pre-commit, pre-push, pre-merge, post-deploy) and non-negotiable. See [mandatory-gates](./skills/mandatory-gates.md) for the full gate definitions and commands.
 
 Before commit/push workflows for user-visible or reliability-sensitive changes, run `npm run preflight:all-early`. Required first staging action for agents: `npm run stage:safe -- <paths>` (runs `preflight:all-early`; the agent workflow preflight includes agent contracts and shell lint for staged/unstaged/untracked shell/hook files before invoking `git add`). `preflight:all-early` also runs `lint-skill-sizes` so oversize `.llm/**/*.md` files are caught before staging.
 
@@ -191,6 +173,9 @@ Significant changes go through multi-stage review:
 40. Ephemeral / secret-bearing identity tables (`oidc_auth_states`, `sessions`, `invitations`) MUST have bounded retention. One-use secret rows use DELETE-on-consume so the secret never lingers — `OIDCAuthStateRepository.Consume` is `DELETE ... RETURNING`, NOT `UPDATE ... SET consumed_at`, and `oidc_auth_states` MUST NOT carry a consumed marker column/index (a replay then finds no row, preserving one-use semantics atomically). Expired/terminal rows are purged by `services.IdentityCleanupService`, a background sweeper wired in `internal/api/router.go` (always constructed; `RouterServices.IdentityCleanup`) and started in `cmd/server/main.go` with `defer Stop(ctx)` registered BEFORE `Start` (bounded 30s shutdown ctx, mirroring `EnrichmentJobService`); sessions/invitations are deleted only once terminal AND past a retention window via `COALESCE(...) <= cutoff` (active/pending rows never match — `COALESCE(revoked_at, expires_at)` for sessions, `COALESCE(redeemed_at, revoked_at, expires_at)` for invitations). Any NEW ephemeral identity table MUST add a `DeleteExpired`/`DeleteTerminalBefore` purge method and register with the sweeper; the start-wiring regression guard is `internal/api/router_deps_lifecycle_test.go`. OIDC JWKS parsing MUST be resilient: `fetchJWKS` warn-logs and SKIPS a malformed RSA key, failing only when zero usable RSA keys remain (one bad key in a rotation set must not break every login); `rsaPublicKeyFromJWK` validates BOTH the exponent (`big.Int.IsInt64` to avoid silent truncation, range `[3, MaxInt32]`, odd) and the modulus (`Sign() > 0`, `BitLen() >= minRSAKeyModulusBits` = 2048) so a degenerate/weak key cannot enter the key set. Backend lint is two gates: `staticcheck` AND `golangci-lint` (gosec at medium); gosec on `_test.go` only excludes `G301/302/304/306/404`, so other findings (e.g. `G120` `ParseForm`, `G403` weak-key) need a per-site `//#nosec <RULE> -- <why>` — running only `staticcheck` misses these.
 41. Long-running service `Start(ctx)` methods MUST use their context parameter; worker/scheduler-tick root contexts derive from the lifecycle ctx via `services.detachedWorkerContext` (`context.WithoutCancel`) to propagate observability values while staying immune to SIGTERM cancellation (`Stop()`/`Shutdown()` is the terminator). Enforced by `internal/services/start_context_usage_contract_test.go`.
 42. Bearer-session refresh is rotate-on-use with reuse detection. `SessionRepository.Rotate` revokes the current row (guarded `WHERE id = ? AND revoked_at IS NULL`) and inserts the successor in ONE transaction; a lost guarded-revoke race returns `ErrNotFound` and inserts NO successor. The successor inherits the family root via `lineage_id = COALESCE(current.lineage_id, current.id)` and the same `absolute_expires_at`; its `expires_at` is `now + sessionTTL` clamped to never exceed `absolute_expires_at`. `IdentityService.RefreshSession` refuses sessions with nil `absolute_expires_at` (recovery/legacy) via `ErrSessionNotRefreshable` → HTTP 403; revoked/expired/past-absolute-cap sessions return `ErrUnauthenticated` → HTTP 401. Replaying a revoked token in `AuthenticateBearerToken` MUST collapse the whole rotation family via `SessionRepository.RevokeFamily` (idempotent, keyed on the session's family root — `lineage_id`, or `id` for roots — via the indexable `(lineage_id = root OR id = root)` form) before returning `ErrUnauthenticated`. The refresh endpoint is rate-limited per authenticated user (`user:<id>`, NOT per IP). Enforced by `internal/db/session_refresh_contract_test.go`, `internal/services/auth_service_refresh_test.go`, and `internal/api/auth_refresh_test.go`.
+43. DB repository methods that accept `userID int64`, or apply a per-user filter via `BookFilter.UserID`, MUST fail fast through `requirePositiveUserID` before DB access. Enforced by `internal/db/repository_signature_contract_test.go`.
+44. Nullable `user_id` rollout columns that keep old-binary INSERT compatibility MUST include post-bootstrap orphan repair for late `user_id IS NULL` writes (migration backfill/trigger plus runtime diagnostic repair before scoped repository operations). Push/device coverage is `032_push_device_legacy_owner_claim.sql`, Postgres `034`, and `legacy_user_scope_test.go`.
+45. Migration `UPDATE ... SET user_id = (SELECT completed_by_user_id FROM identity_bootstrap WHERE id = 1)` backfills MUST include `WHERE user_id IS NULL` and an `EXISTS` bootstrap guard, so fresh/not-yet-bootstrapped installs do not churn rows by rewriting NULL to NULL. Enforced by `internal/db/rolling_deploy_compat_contract_test.go`.
 
 ### Python Code Rules
 

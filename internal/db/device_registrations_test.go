@@ -9,12 +9,22 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
+// seedDeviceRegistrationTestUser inserts a single users row so device
+// registration repository tests can satisfy the user_id FK added by migration
+// 031. Each test runs against its own isolated newTestDBWithMigrations
+// database, so the fixed email never collides across tests.
+func seedDeviceRegistrationTestUser(t *testing.T, database *DB) int64 {
+	t.Helper()
+	return createUserContentContractUser(t, database, userContentContractUserDisplayNamePrefix+"Device Registration")
+}
+
 func TestDeviceRegistrationCreate(t *testing.T) {
 	t.Parallel()
 
 	database := newTestDBWithMigrations(t)
 	repo := NewDeviceRegistrationRepository(database)
 	ctx := context.Background()
+	userID := seedDeviceRegistrationTestUser(t, database)
 
 	reg := &models.DeviceRegistration{
 		DeviceToken: "test-token-create-1",
@@ -22,7 +32,7 @@ func TestDeviceRegistrationCreate(t *testing.T) {
 		DeviceName:  "Pixel 7",
 	}
 
-	id, err := repo.Create(ctx, reg)
+	id, err := repo.Create(ctx, reg, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}
@@ -46,6 +56,7 @@ func TestDeviceRegistrationCreateDuplicateToken(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewDeviceRegistrationRepository(database)
 	ctx := context.Background()
+	userID := seedDeviceRegistrationTestUser(t, database)
 
 	reg := &models.DeviceRegistration{
 		DeviceToken: "test-token-duplicate-1",
@@ -53,7 +64,7 @@ func TestDeviceRegistrationCreateDuplicateToken(t *testing.T) {
 		DeviceName:  "iPhone 15",
 	}
 
-	_, err := repo.Create(ctx, reg)
+	_, err := repo.Create(ctx, reg, userID)
 	if err != nil {
 		t.Fatalf("Create() first call returned unexpected error: %v", err)
 	}
@@ -64,7 +75,7 @@ func TestDeviceRegistrationCreateDuplicateToken(t *testing.T) {
 		DeviceName:  "Different device",
 	}
 
-	_, err = repo.Create(ctx, duplicate)
+	_, err = repo.Create(ctx, duplicate, userID)
 	if err == nil {
 		t.Fatal("Create() with duplicate token should have returned an error")
 	}
@@ -76,6 +87,7 @@ func TestDeviceRegistrationGetByToken(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewDeviceRegistrationRepository(database)
 	ctx := context.Background()
+	userID := seedDeviceRegistrationTestUser(t, database)
 
 	reg := &models.DeviceRegistration{
 		DeviceToken: "test-token-get-1",
@@ -83,7 +95,7 @@ func TestDeviceRegistrationGetByToken(t *testing.T) {
 		DeviceName:  "Galaxy S24",
 	}
 
-	_, err := repo.Create(ctx, reg)
+	_, err := repo.Create(ctx, reg, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}
@@ -131,6 +143,7 @@ func TestDeviceRegistrationList(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewDeviceRegistrationRepository(database)
 	ctx := context.Background()
+	userID := seedDeviceRegistrationTestUser(t, database)
 
 	tokens := []string{
 		"test-token-list-1",
@@ -145,7 +158,7 @@ func TestDeviceRegistrationList(t *testing.T) {
 			Platform:    "android",
 			DeviceName:  "Device",
 		}
-		id, err := repo.Create(ctx, reg)
+		id, err := repo.Create(ctx, reg, userID)
 		if err != nil {
 			t.Fatalf("Create() #%d returned unexpected error: %v", i, err)
 		}
@@ -195,6 +208,7 @@ func TestDeviceRegistrationListByPlatform(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewDeviceRegistrationRepository(database)
 	ctx := context.Background()
+	userID := seedDeviceRegistrationTestUser(t, database)
 
 	devices := []struct {
 		token    string
@@ -212,7 +226,7 @@ func TestDeviceRegistrationListByPlatform(t *testing.T) {
 			DeviceToken: d.token,
 			Platform:    d.platform,
 		}
-		if _, err := repo.Create(ctx, reg); err != nil {
+		if _, err := repo.Create(ctx, reg, userID); err != nil {
 			t.Fatalf("Create() #%d returned unexpected error: %v", i, err)
 		}
 	}
@@ -250,6 +264,7 @@ func TestDeviceRegistrationUpdate(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewDeviceRegistrationRepository(database)
 	ctx := context.Background()
+	userID := seedDeviceRegistrationTestUser(t, database)
 
 	reg := &models.DeviceRegistration{
 		DeviceToken: "test-token-update-1",
@@ -257,7 +272,7 @@ func TestDeviceRegistrationUpdate(t *testing.T) {
 		DeviceName:  "Pixel 7",
 	}
 
-	_, err := repo.Create(ctx, reg)
+	_, err := repo.Create(ctx, reg, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}
@@ -311,6 +326,7 @@ func TestDeviceRegistrationDelete(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewDeviceRegistrationRepository(database)
 	ctx := context.Background()
+	userID := seedDeviceRegistrationTestUser(t, database)
 
 	reg := &models.DeviceRegistration{
 		DeviceToken: "test-token-delete-1",
@@ -318,7 +334,7 @@ func TestDeviceRegistrationDelete(t *testing.T) {
 		DeviceName:  "iPhone 15",
 	}
 
-	id, err := repo.Create(ctx, reg)
+	id, err := repo.Create(ctx, reg, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}
@@ -352,13 +368,14 @@ func TestDeviceRegistrationDeleteByToken(t *testing.T) {
 	database := newTestDBWithMigrations(t)
 	repo := NewDeviceRegistrationRepository(database)
 	ctx := context.Background()
+	userID := seedDeviceRegistrationTestUser(t, database)
 
 	reg := &models.DeviceRegistration{
 		DeviceToken: "test-token-delete-by-token-1",
 		Platform:    "android",
 	}
 
-	_, err := repo.Create(ctx, reg)
+	_, err := repo.Create(ctx, reg, userID)
 	if err != nil {
 		t.Fatalf("Create() returned unexpected error: %v", err)
 	}

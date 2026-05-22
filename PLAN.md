@@ -2040,27 +2040,45 @@ per-user.
 
 ### Implementation
 
-- Migrate existing global user-content tables to include `user_id`:
-  - ratings.
-  - reviews.
-  - reading status.
-  - personal recommendations.
-  - recommendation dismissals.
-  - notification read state.
-  - device registrations.
-  - push subscriptions.
-  - preferences.
-- Backfill existing rows to the bootstrap admin user.
-- Change uniqueness from `book_id` to `user_id + book_id` for reading status,
-  ratings, and reviews.
-- Add profile APIs:
-  - get/update profile.
-  - notification preferences.
-  - reading preferences.
-  - export own data.
-  - delete/deactivate own account where allowed.
-- Keep admin-visible audit trails for membership, uploads, downloads, and
-  security events.
+- [ ] Migrate existing global user-content tables to include `user_id`
+      (core reading-data tables done; remaining tables are follow-ups):
+  - [x] ratings. ✅ (session 068)
+  - [x] reviews. ✅ (session 068)
+  - [x] reading status. ✅ (session 068)
+  - [ ] personal recommendations.
+  - [ ] recommendation dismissals.
+  - [ ] notification read state.
+  - [x] device registrations. ✅ (session 069)
+  - [x] push subscriptions. ✅ (session 069)
+  - [ ] preferences.
+- [ ] Backfill existing rows to the bootstrap admin user. ✅ for
+      `user_ratings` / `user_reviews` / `reading_status` (session 068) and
+      `push_subscriptions` / `device_registrations` (session 069) via a dual-path
+      backfill (SQLite migrations `030`/`031` / Postgres migrations `032`/`033`
+      stamp the completed `identity_bootstrap` admin on already-bootstrapped
+      instances; `BootstrapFirstAdmin` stamps `user_id IS NULL` rows on fresh
+      installs). Session 070 hardened the push/device rolling-deploy edge case:
+      SQLite migration `032` / Postgres migration `034` add ownership-repair
+      triggers and the repositories rerun the same repair before scoped
+      list/delete/create calls, so late old-binary inserts without `user_id` are
+      not permanently orphaned. Remaining user-content tables backfill alongside
+      their own migration.
+- [x] Change uniqueness from `book_id` to `user_id + book_id` for reading status,
+      ratings, and reviews. ✅ (session 068) `user_ratings`, `user_reviews`, and
+      `reading_status` now carry the composite `UNIQUE(user_id, book_id)`; SQLite
+      migration `030` rebuilds each leaf table, Postgres `032` swaps the
+      constraint in place. Documented as a breaking, restart-required migration
+      (the prior binary's `ON CONFLICT(book_id)` upsert is incompatible with the
+      swap); rolling-deploy-safe expand/contract for uniqueness-key changes is a
+      Phase 10 concern.
+- [ ] Add profile APIs:
+  - [ ] get/update profile.
+  - [ ] notification preferences.
+  - [ ] reading preferences.
+  - [ ] export own data.
+  - [ ] delete/deactivate own account where allowed.
+- [ ] Keep admin-visible audit trails for membership, uploads, downloads, and
+      security events.
 
 ### Public Interfaces
 
@@ -2073,17 +2091,47 @@ per-user.
 ### Acceptance Criteria
 
 - Two users can have different reading status and ratings for the same book.
+  ✅ (session 068) for ratings, reviews, and reading status.
 - One user cannot see another user's private progress or notification state.
+  ✅ for per-book reading status / ratings / reviews (cross-user reads return
+  `ErrNotFound`; `GET /api/books?readingStatus=` is user-scoped) and ✅ for web
+  push subscriptions / SNS device registrations (session 069: `ListByUser`
+  scoping, cross-user unsubscribe/delete return `ErrNotFound` → 404). The
+  `notifications` table read state becomes per-user in a later Phase 5 slice.
 - Existing single-user data remains visible to the bootstrap admin after
-  migration.
-- Device registrations and push notifications are user-owned.
+  migration. ✅ Dual-path backfill covers ratings / reviews / reading status
+  (session 068) and push subscriptions / device registrations (session 069);
+  session 070 also covers late old-binary push/device inserts after bootstrap
+  through migration triggers plus runtime repair.
+- Device registrations and push notifications are user-owned. ✅ (session 069)
+  `push_subscriptions` / `device_registrations` gain a nullable `user_id`
+  (additive migrations `031`/`033`, hardened by ownership-repair migrations
+  `032`/`034`); subscribe/register stamp the caller, list/unsubscribe/delete are
+  user-scoped, late legacy NULL-owner rows are claimed to the bootstrap admin,
+  and system broadcasts stay global.
 
 ### Tests
 
-- Migration backfill tests from old global rows.
-- Cross-user privacy tests.
-- Notification ownership tests.
-- Profile export/delete tests.
+- [x] Migration backfill tests from old global rows. ✅ (session 068)
+      `migration_030_user_scope_backfill_test.go` (already-bootstrapped, replays
+      the real migration) and `identity_bootstrap_backfill_contract_test.go`
+      (fresh-install, dual-DB) cover both upgrade orderings for
+      ratings / reviews / reading status.
+- [x] Cross-user privacy tests. ✅ (session 068) Dual-DB contract coverage:
+      cross-user isolation, composite uniqueness, cross-user `ErrNotFound`, and
+      per-user `CountByStatus` for ratings / reviews / reading status, plus
+      user-scoped `BookRepository.List` reading-status filtering.
+- [x] Device / push ownership tests. ✅ (session 069) Dual-DB contract coverage
+      for `push_subscriptions` / `device_registrations`: `Create` stamps
+      `user_id`, `ListByUser` isolation (decoy row owned by a second user),
+      cross-user `GetByIDForUser` / delete return `ErrNotFound` (victim row
+      survives), `userID <= 0` guards, plus migration-time + bootstrap-time
+      backfill tests, rolling-deploy additive-insert ownership-recovery guards,
+      and runtime NULL-owner repair diagnostics. End-to-end handler tests assert
+      per-user list isolation, cross-user 404, and unauthenticated 401.
+- [ ] Notification read-state ownership tests (the `notifications` table —
+      deferred with the per-user notification read-state slice).
+- [ ] Profile export/delete tests.
 
 ## Phase 6: Library Membership Authorization
 

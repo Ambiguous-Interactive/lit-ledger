@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"go/ast"
 	"go/constant"
 	"go/importer"
@@ -86,10 +87,76 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		reason:     "Accepted invariant trigger on a table introduced by the same migration.",
 	},
 	{
+		pathSuffix: "internal/db/migrations/032_push_device_legacy_owner_claim.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER push_subscriptions_claim_legacy_userless_ai",
+		reason:     "Additive ownership-repair trigger: old-binary inserts that omit user_id after bootstrap are stamped to the completed bootstrap admin, preserving rolling-deploy compatibility without removing or tightening any existing write shape.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/032_push_device_legacy_owner_claim.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER device_registrations_claim_legacy_userless_ai",
+		reason:     "Additive ownership-repair trigger: old-binary inserts that omit user_id after bootstrap are stamped to the completed bootstrap admin, preserving rolling-deploy compatibility without removing or tightening any existing write shape.",
+	},
+	{
 		pathSuffix: "internal/db/migrations/021_editions.sql",
 		detector:   "drop_table",
 		snippet:    "DROP TABLE _editions_021_survivors",
 		reason:     "Drops only a migration-local scratch table after the data rewrite has completed.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/030_user_content_user_scope.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE user_ratings",
+		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. SQLite cannot drop an inline UNIQUE(book_id) index, so the leaf table user_ratings is rebuilt (rows copied into user_ratings_new before the drop) to swap UNIQUE(book_id) for the composite UNIQUE(user_id, book_id). The prior binary's ON CONFLICT(book_id) upsert has no matching unique index after the swap; per-user scoping is fundamentally incompatible with UNIQUE(book_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/030_user_content_user_scope.sql",
+		detector:   "rename_table",
+		snippet:    "ALTER TABLE user_ratings_new RENAME TO user_ratings",
+		reason:     "Phase 5 per-user scope (part of the same DELIBERATE BREAKING, NOT rolling-deploy-safe rebuild as the DROP TABLE above): renames the rebuilt user_ratings_new into place. Requires a full stop/start restart because the new composite UNIQUE(user_id, book_id) no longer satisfies the old binary's ON CONFLICT(book_id) upsert.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/030_user_content_user_scope.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE user_reviews",
+		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. SQLite cannot drop an inline UNIQUE(book_id) index, so the leaf table user_reviews is rebuilt (rows copied into user_reviews_new before the drop) to swap UNIQUE(book_id) for the composite UNIQUE(user_id, book_id). The prior binary's ON CONFLICT(book_id) upsert has no matching unique index after the swap; per-user scoping is fundamentally incompatible with UNIQUE(book_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/030_user_content_user_scope.sql",
+		detector:   "rename_table",
+		snippet:    "ALTER TABLE user_reviews_new RENAME TO user_reviews",
+		reason:     "Phase 5 per-user scope (part of the same DELIBERATE BREAKING, NOT rolling-deploy-safe rebuild as the DROP TABLE above): renames the rebuilt user_reviews_new into place. Requires a full stop/start restart because the new composite UNIQUE(user_id, book_id) no longer satisfies the old binary's ON CONFLICT(book_id) upsert.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/030_user_content_user_scope.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE reading_status",
+		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. SQLite cannot drop an inline UNIQUE(book_id) index, so the leaf table reading_status is rebuilt (rows copied into reading_status_new before the drop) to swap UNIQUE(book_id) for the composite UNIQUE(user_id, book_id). The prior binary's ON CONFLICT(book_id) upsert has no matching unique index after the swap; per-user scoping is fundamentally incompatible with UNIQUE(book_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/030_user_content_user_scope.sql",
+		detector:   "rename_table",
+		snippet:    "ALTER TABLE reading_status_new RENAME TO reading_status",
+		reason:     "Phase 5 per-user scope (part of the same DELIBERATE BREAKING, NOT rolling-deploy-safe rebuild as the DROP TABLE above): renames the rebuilt reading_status_new into place. Requires a full stop/start restart because the new composite UNIQUE(user_id, book_id) no longer satisfies the old binary's ON CONFLICT(book_id) upsert.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/032_user_content_user_scope.sql",
+		detector:   "drop_constraint",
+		snippet:    "ALTER TABLE user_ratings DROP CONSTRAINT IF EXISTS user_ratings_book_id_key",
+		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. Replaces the single-column UNIQUE(book_id) with the composite UNIQUE(user_id, book_id). The prior binary's ON CONFLICT(book_id) upsert has no matching unique index once the old constraint is dropped, so an old instance running concurrently with the new schema errors on rating writes; per-user scoping is fundamentally incompatible with UNIQUE(book_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/032_user_content_user_scope.sql",
+		detector:   "drop_constraint",
+		snippet:    "ALTER TABLE user_reviews DROP CONSTRAINT IF EXISTS user_reviews_book_id_key",
+		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. Replaces the single-column UNIQUE(book_id) with the composite UNIQUE(user_id, book_id). The prior binary's ON CONFLICT(book_id) upsert has no matching unique index once the old constraint is dropped, so an old instance running concurrently with the new schema errors on review writes; per-user scoping is fundamentally incompatible with UNIQUE(book_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/032_user_content_user_scope.sql",
+		detector:   "drop_constraint",
+		snippet:    "ALTER TABLE reading_status DROP CONSTRAINT IF EXISTS reading_status_book_id_key",
+		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. Replaces the single-column UNIQUE(book_id) with the composite UNIQUE(user_id, book_id). The prior binary's ON CONFLICT(book_id) upsert has no matching unique index once the old constraint is dropped, so an old instance running concurrently with the new schema errors on status writes; per-user scoping is fundamentally incompatible with UNIQUE(book_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
 	},
 }
 
@@ -124,6 +191,18 @@ func TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns(t *testing.T
 	t.Parallel()
 
 	runRepositoryContract(t, rollingDeployCompatContractSlug, runRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumnsContract)
+}
+
+// TestRollingDeployLegacyPushDeviceInsertOwnershipRecovery proves the
+// rolling-deploy-compatibility contract of migrations 031/032 (SQLite) and
+// 033/034 (Postgres): a previously-shipped binary that INSERTs into
+// push_subscriptions / device_registrations WITHOUT a user_id keeps working,
+// pre-bootstrap rows remain nullable for BootstrapFirstAdmin, and post-bootstrap
+// late legacy inserts are attributed to the completed bootstrap admin.
+func TestRollingDeployLegacyPushDeviceInsertOwnershipRecovery(t *testing.T) {
+	t.Parallel()
+
+	runRepositoryContract(t, rollingDeployCompatContractSlug, runRollingDeployLegacyPushDeviceInsertOwnershipRecoveryContract)
 }
 
 func runRollingDeployLegacyBookInsertDefaultsAddedColumnsContract(t *testing.T, database *DB) {
@@ -305,6 +384,156 @@ func runRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumnsContract(t *te
 	}
 }
 
+func runRollingDeployLegacyPushDeviceInsertOwnershipRecoveryContract(t *testing.T, database *DB) {
+	t.Helper()
+
+	ctx := context.Background()
+	now := int64(1_700_000_003_000)
+
+	// An old binary inserts a push subscription WITHOUT user_id before first
+	// admin bootstrap (the column did not exist when it was compiled). The
+	// nullable column must accept this and default to NULL so BootstrapFirstAdmin
+	// can claim it later on fresh installs.
+	insertPushQuery := database.Dialect().RewritePlaceholders(`
+		INSERT INTO push_subscriptions (endpoint, key_p256dh, key_auth, created_at)
+		VALUES (?, ?, ?, ?)
+		RETURNING id`)
+	var pushID int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(ctx, insertPushQuery,
+		"https://rolling-deploy-compat.example/legacy-push", "legacy-p256dh", "legacy-auth", now).Scan(&pushID); err != nil {
+		t.Fatalf("legacy push_subscriptions INSERT omitting user_id failed after all migrations: %v", err)
+	}
+
+	var pushUserIDNull bool
+	readPushQuery := database.Dialect().RewritePlaceholders(
+		`SELECT user_id IS NULL FROM push_subscriptions WHERE id = ?`)
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(ctx, readPushQuery, pushID).Scan(&pushUserIDNull); err != nil {
+		t.Fatalf("read defaulted push_subscriptions.user_id: %v", err)
+	}
+	if !pushUserIDNull {
+		t.Fatalf("pre-bootstrap legacy push subscription user_id is not NULL; migrations 031/033 must leave it claimable by BootstrapFirstAdmin")
+	}
+
+	// Same for an old-binary device registration insert before bootstrap.
+	insertDeviceQuery := database.Dialect().RewritePlaceholders(`
+		INSERT INTO device_registrations (device_token, platform, created_at, updated_at)
+		VALUES (?, ?, ?, ?)
+		RETURNING id`)
+	var deviceID int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(ctx, insertDeviceQuery,
+		"rolling-deploy-compat-legacy-device", "android", now, now).Scan(&deviceID); err != nil {
+		t.Fatalf("legacy device_registrations INSERT omitting user_id failed after all migrations: %v", err)
+	}
+
+	var deviceUserIDNull bool
+	readDeviceQuery := database.Dialect().RewritePlaceholders(
+		`SELECT user_id IS NULL FROM device_registrations WHERE id = ?`)
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(ctx, readDeviceQuery, deviceID).Scan(&deviceUserIDNull); err != nil {
+		t.Fatalf("read defaulted device_registrations.user_id: %v", err)
+	}
+	if !deviceUserIDNull {
+		t.Fatalf("pre-bootstrap legacy device registration user_id is not NULL; migrations 031/033 must leave it claimable by BootstrapFirstAdmin")
+	}
+
+	adminUserID := seedRollingDeployCompletedBootstrap(t, database, now)
+	postBootstrapPushID := insertRollingDeployLegacyPushSubscription(t, database,
+		"https://rolling-deploy-compat.example/post-bootstrap-push", now+1)
+	postBootstrapDeviceID := insertRollingDeployLegacyDeviceRegistration(t, database,
+		"rolling-deploy-compat-post-bootstrap-device", now+1)
+
+	if got := rollingDeployRowUserID(t, database, "push_subscriptions", postBootstrapPushID); !got.Valid || got.Int64 != adminUserID {
+		t.Fatalf("post-bootstrap legacy push subscription user_id = %+v, want bootstrap admin id %d", got, adminUserID)
+	}
+	if got := rollingDeployRowUserID(t, database, "device_registrations", postBootstrapDeviceID); !got.Valid || got.Int64 != adminUserID {
+		t.Fatalf("post-bootstrap legacy device registration user_id = %+v, want bootstrap admin id %d", got, adminUserID)
+	}
+
+	// Clean up so this contract is re-runnable across SQLite/Postgres harnesses.
+	t.Cleanup(func() {
+		delPush := database.Dialect().RewritePlaceholders("DELETE FROM push_subscriptions WHERE id IN (?, ?)")
+		//#nosec G701 -- test-owned cleanup SQL; id is bound as a parameter
+		if _, err := database.Writer().ExecContext(context.Background(), delPush, pushID, postBootstrapPushID); err != nil {
+			t.Fatalf("cleaning rolling-deploy push subscriptions %d/%d: %v", pushID, postBootstrapPushID, err)
+		}
+		delDevice := database.Dialect().RewritePlaceholders("DELETE FROM device_registrations WHERE id IN (?, ?)")
+		//#nosec G701 -- test-owned cleanup SQL; id is bound as a parameter
+		if _, err := database.Writer().ExecContext(context.Background(), delDevice, deviceID, postBootstrapDeviceID); err != nil {
+			t.Fatalf("cleaning rolling-deploy device registrations %d/%d: %v", deviceID, postBootstrapDeviceID, err)
+		}
+	})
+}
+
+func seedRollingDeployCompletedBootstrap(t *testing.T, database *DB, now int64) int64 {
+	t.Helper()
+
+	ctx := context.Background()
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO users (display_name, email, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING id`)
+	var userID int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(ctx, query,
+		"Rolling Deploy Bootstrap Admin", "rolling-deploy-bootstrap@example.test", "active", now, now).Scan(&userID); err != nil {
+		t.Fatalf("seeding rolling-deploy bootstrap user: %v", err)
+	}
+	bootstrapQuery := database.Dialect().RewritePlaceholders(
+		`INSERT INTO identity_bootstrap (id, completed_by_user_id, completed_at) VALUES (?, ?, ?)`)
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if _, err := database.Writer().ExecContext(ctx, bootstrapQuery, int64(1), userID, now); err != nil {
+		t.Fatalf("seeding rolling-deploy identity_bootstrap: %v", err)
+	}
+	return userID
+}
+
+func insertRollingDeployLegacyPushSubscription(t *testing.T, database *DB, endpoint string, now int64) int64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO push_subscriptions (endpoint, key_p256dh, key_auth, created_at)
+		VALUES (?, ?, ?, ?)
+		RETURNING id`)
+	var id int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(context.Background(), query,
+		endpoint, "legacy-p256dh", "legacy-auth", now).Scan(&id); err != nil {
+		t.Fatalf("legacy push_subscriptions INSERT omitting user_id failed after all migrations: %v", err)
+	}
+	return id
+}
+
+func insertRollingDeployLegacyDeviceRegistration(t *testing.T, database *DB, token string, now int64) int64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO device_registrations (device_token, platform, created_at, updated_at)
+		VALUES (?, ?, ?, ?)
+		RETURNING id`)
+	var id int64
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; all row values are bound parameters
+	if err := database.Writer().QueryRowContext(context.Background(), query,
+		token, "android", now, now).Scan(&id); err != nil {
+		t.Fatalf("legacy device_registrations INSERT omitting user_id failed after all migrations: %v", err)
+	}
+	return id
+}
+
+func rollingDeployRowUserID(t *testing.T, database *DB, table string, id int64) sql.NullInt64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(`SELECT user_id FROM ` + table + ` WHERE id = ?`)
+	var userID sql.NullInt64
+	//#nosec G201,G701 -- table is a test-owned literal selected by callers in this file; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&userID); err != nil {
+		t.Fatalf("read %s.user_id for id %d: %v", table, id, err)
+	}
+	return userID
+}
+
 func insertRollingDeployCompatBook(t *testing.T, database *DB, title string, now int64) int64 {
 	t.Helper()
 
@@ -382,7 +611,7 @@ func TestMigrationSourceRollingDeployCompatibilityGuard(t *testing.T) {
 	if len(violations) > 0 {
 		sort.Strings(violations)
 		t.Fatalf(
-			"migration rolling-deploy compatibility violations:\n%s\n\nFix: use expand/contract migrations. ADD COLUMN ... NOT NULL must carry a DEFAULT in the same added-column clause; destructive/tightening operations require a narrow allowlist entry.",
+			"migration rolling-deploy compatibility violations:\n%s\n\nFix: use expand/contract migrations. ADD COLUMN ... NOT NULL must carry a DEFAULT in the same added-column clause; identity_bootstrap user_id backfills must include an EXISTS bootstrap guard; destructive/tightening operations require a narrow allowlist entry.",
 			strings.Join(violations, "\n"),
 		)
 	}
@@ -548,6 +777,65 @@ func TestMigrationDestructiveDetectorSmoke(t *testing.T) {
 
 	if hasFinding(rollingDeployMigrationFindings("fixture.sql", "CREATE TRIGGER pg_trigger BEFORE UPDATE ON books EXECUTE FUNCTION update();", false), "create_trigger") {
 		t.Fatal("Postgres CREATE TRIGGER should not be reported by the SQLite trigger detector")
+	}
+}
+
+func TestIdentityBootstrapUserIDBackfillGuardDetectorSmoke(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		sql  string
+		want bool
+	}{
+		{
+			name: "guarded backfill",
+			sql: `UPDATE push_subscriptions
+				SET user_id = (SELECT completed_by_user_id FROM identity_bootstrap WHERE id = 1)
+				WHERE user_id IS NULL AND EXISTS (SELECT 1 FROM identity_bootstrap WHERE id = 1);`,
+			want: false,
+		},
+		{
+			name: "unguarded update rewrites nulls to null before bootstrap",
+			sql:  "UPDATE push_subscriptions SET user_id = (SELECT completed_by_user_id FROM identity_bootstrap WHERE id = 1) WHERE user_id IS NULL;",
+			want: true,
+		},
+		{
+			name: "or guard still rewrites nulls before bootstrap",
+			sql: `UPDATE push_subscriptions
+				SET user_id = (SELECT completed_by_user_id FROM identity_bootstrap WHERE id = 1)
+				WHERE user_id IS NULL OR EXISTS (SELECT 1 FROM identity_bootstrap WHERE id = 1);`,
+			want: true,
+		},
+		{
+			name: "trailing or bypass still rewrites before bootstrap",
+			sql: `UPDATE push_subscriptions
+				SET user_id = (SELECT completed_by_user_id FROM identity_bootstrap WHERE id = 1)
+				WHERE user_id IS NULL AND EXISTS (SELECT 1 FROM identity_bootstrap WHERE id = 1) OR 1 = 1;`,
+			want: true,
+		},
+		{
+			name: "missing null filter",
+			sql: `UPDATE push_subscriptions
+				SET user_id = (SELECT completed_by_user_id FROM identity_bootstrap WHERE id = 1)
+				WHERE EXISTS (SELECT 1 FROM identity_bootstrap WHERE id = 1);`,
+			want: true,
+		},
+		{
+			name: "other user id update",
+			sql:  "UPDATE sessions SET user_id = 1 WHERE id = 2;",
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := hasFinding(rollingDeployMigrationFindings("fixture.sql", tc.sql, true), "identity_bootstrap_user_id_backfill_without_exists_guard")
+			if got != tc.want {
+				t.Fatalf("identity bootstrap backfill guard finding = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -880,6 +1168,12 @@ func rollingDeployMigrationFindings(path, sqlText string, isSQLiteMigration bool
 		if tokenKeyword(tokens, i, "DO") && sqlTokenStartsStatement(tokens, i) {
 			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "do_block", "DO blocks execute procedural SQL during migration and require an explicit rolling-deploy compatibility exception"))
 		}
+		if tokenKeyword(tokens, i, "UPDATE") && sqlTokenStartsStatement(tokens, i) {
+			statement := sqlStatementAround(sqlText, tokens[i].start)
+			if identityBootstrapUserIDBackfill(statement) && !identityBootstrapUserIDBackfillGuarded(statement) {
+				findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "identity_bootstrap_user_id_backfill_without_exists_guard", "identity_bootstrap user_id backfills must guard against rewriting rows to NULL before bootstrap completes"))
+			}
+		}
 		if tokenKeyword(tokens, i, "DROP") && tokenKeyword(tokens, i+1, "TABLE") {
 			findings = append(findings, newRollingDeployMigrationFinding(path, sqlText, tokens[i], "drop_table", "DROP TABLE requires an explicit rolling-deploy compatibility exception"))
 		}
@@ -898,6 +1192,49 @@ func rollingDeployMigrationFindings(path, sqlText string, isSQLiteMigration bool
 	}
 
 	return findings
+}
+
+func identityBootstrapUserIDBackfill(statement string) bool {
+	return sqlTokenSequenceContains(statement, "SET user_id = (SELECT completed_by_user_id FROM identity_bootstrap WHERE id = 1)")
+}
+
+func identityBootstrapUserIDBackfillGuarded(statement string) bool {
+	tokens := lexSQLTokens(statement)
+	whereIndex := -1
+	for i := range tokens {
+		if tokenKeyword(tokens, i, "WHERE") {
+			whereIndex = i
+			break
+		}
+	}
+	if whereIndex < 0 {
+		return false
+	}
+
+	whereTokens := tokens[whereIndex:]
+	if topLevelKeywordIndex(whereTokens, "OR") >= 0 {
+		return false
+	}
+	return sqlTokenSliceContains(whereTokens, "WHERE user_id IS NULL AND EXISTS (SELECT 1 FROM identity_bootstrap WHERE id = 1)")
+}
+
+func topLevelKeywordIndex(tokens []sqlToken, keyword string) int {
+	depth := 0
+	for i, token := range tokens {
+		switch token.text {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && sqlTokenKeyword(token, keyword) {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func alterTableRollingDeployFindings(path, sqlText string, tokens []sqlToken, stmtStart, stmtEnd int) []rollingDeployMigrationFinding {
@@ -1189,7 +1526,10 @@ func sqlSingleQuotedStringBody(sqlText string, start int) (string, int) {
 }
 
 func sqlTokenSequenceContains(sqlText, snippet string) bool {
-	tokens := lexSQLTokens(sqlText)
+	return sqlTokenSliceContains(lexSQLTokens(sqlText), snippet)
+}
+
+func sqlTokenSliceContains(tokens []sqlToken, snippet string) bool {
 	want := lexSQLTokens(snippet)
 	if len(want) == 0 || len(want) > len(tokens) {
 		return false

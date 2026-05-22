@@ -87,6 +87,28 @@ func runSessionRefreshRepositoryContract(t *testing.T, database *DB) {
 
 		now := models.FromUnixMilli(1_700_000_900_000)
 		cappedExpiry := models.FromUnixMilli(1_700_000_950_000)
+		for _, invalidUserID := range []int64{0, -1} {
+			invalidSuccessor := &models.Session{
+				TokenHash:         mustSessionRefreshHash(t, fmt.Sprintf("rotate-invalid-user-%d", invalidUserID)),
+				UserID:            invalidUserID,
+				ExpiresAt:         cappedExpiry,
+				LineageID:         &current.ID,
+				AbsoluteExpiresAt: current.AbsoluteExpiresAt,
+			}
+			if _, err := sessionRepo.Rotate(ctx, current.ID, invalidSuccessor, now); err == nil {
+				t.Fatalf("Rotate(successor userID=%d) returned nil error, want positive-userID guard failure", invalidUserID)
+			}
+			gotCurrent, err := sessionRepo.GetByID(ctx, current.ID)
+			if err != nil {
+				t.Fatalf("GetByID(current after invalid successor userID=%d) returned error: %v", invalidUserID, err)
+			}
+			if gotCurrent.RevokedAt != nil {
+				t.Fatalf("Rotate(successor userID=%d) revoked current before userID guard: revokedAt=%v", invalidUserID, *gotCurrent.RevokedAt)
+			}
+			if _, err := sessionRepo.GetByTokenHash(ctx, invalidSuccessor.TokenHash); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("Rotate(successor userID=%d) inserted invalid successor: %v", invalidUserID, err)
+			}
+		}
 		successor := &models.Session{
 			TokenHash:         mustSessionRefreshHash(t, "rotate-successor"),
 			UserID:            user.ID,

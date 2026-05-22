@@ -18,25 +18,34 @@ func NewDeviceRegistrationRepository(db *DB) *DeviceRegistrationRepository {
 	return &DeviceRegistrationRepository{db: db}
 }
 
-// Create inserts a new device registration and returns its ID.
-func (r *DeviceRegistrationRepository) Create(ctx context.Context, reg *models.DeviceRegistration) (int64, error) {
+// Create inserts a new device registration owned by the given user and returns
+// its ID. A non-positive userID is rejected before any DB access so a
+// registration is never written without an owner.
+func (r *DeviceRegistrationRepository) Create(ctx context.Context, reg *models.DeviceRegistration, userID int64) (int64, error) {
+	if err := requirePositiveUserID("device registration repository", userID); err != nil {
+		return 0, err
+	}
+	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
+		return 0, err
+	}
 	now := models.Now()
 	reg.CreatedAt = now
 	reg.UpdatedAt = now
 
 	query := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO device_registrations (device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO device_registrations (device_token, platform, device_name, sns_endpoint_arn, user_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; device registration fields are still bound as parameters
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; device registration fields and user id are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		reg.DeviceToken,
 		reg.Platform,
 		nullString(reg.DeviceName),
 		nullString(reg.SNSEndpointARN),
+		userID,
 		reg.CreatedAt,
 		reg.UpdatedAt,
 	).Scan(&id)
@@ -98,6 +107,40 @@ func (r *DeviceRegistrationRepository) GetByID(ctx context.Context, id int64) (*
 	return &reg, nil
 }
 
+// GetByIDForUser retrieves a single device registration by its ID, scoped to
+// the owning user. It returns ErrNotFound when no row matches both the id and
+// the user, so the SNS delete path can look up the endpoint ARN of a device
+// without exposing another user's registration.
+func (r *DeviceRegistrationRepository) GetByIDForUser(ctx context.Context, id, userID int64) (*models.DeviceRegistration, error) {
+	if err := requirePositiveUserID("device registration repository", userID); err != nil {
+		return nil, err
+	}
+	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
+		return nil, err
+	}
+	var reg models.DeviceRegistration
+	var deviceName, snsEndpointARN sql.NullString
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
+		FROM device_registrations WHERE id = ? AND user_id = ?`)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id and user id are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, id, userID).Scan(
+		&reg.ID, &reg.DeviceToken, &reg.Platform, &deviceName, &snsEndpointARN, &reg.CreatedAt, &reg.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning device registration: %w", err)
+	}
+
+	reg.DeviceName = deviceName.String
+	reg.SNSEndpointARN = snsEndpointARN.String
+	return &reg, nil
+}
+
 // List retrieves all device registrations ordered by creation time descending.
 func (r *DeviceRegistrationRepository) List(ctx context.Context) ([]models.DeviceRegistration, error) {
 	query := r.db.Dialect().RewritePlaceholders(`
@@ -107,6 +150,47 @@ func (r *DeviceRegistrationRepository) List(ctx context.Context) ([]models.Devic
 	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing device registrations: %w", err)
+	}
+	defer rows.Close()
+
+	var regs []models.DeviceRegistration
+	for rows.Next() {
+		var reg models.DeviceRegistration
+		var deviceName, snsEndpointARN sql.NullString
+
+		if err := rows.Scan(
+			&reg.ID, &reg.DeviceToken, &reg.Platform, &deviceName, &snsEndpointARN, &reg.CreatedAt, &reg.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning device registration row: %w", err)
+		}
+
+		reg.DeviceName = deviceName.String
+		reg.SNSEndpointARN = snsEndpointARN.String
+		regs = append(regs, reg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating device registration rows: %w", err)
+	}
+	return regs, nil
+}
+
+// ListByUser retrieves the device registrations owned by the given user,
+// ordered by creation time descending. The global List is retained for the
+// system broadcast path; this scoped variant backs the per-user device listing.
+func (r *DeviceRegistrationRepository) ListByUser(ctx context.Context, userID int64) ([]models.DeviceRegistration, error) {
+	if err := requirePositiveUserID("device registration repository", userID); err != nil {
+		return nil, err
+	}
+	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, device_token, platform, device_name, sns_endpoint_arn, created_at, updated_at
+		FROM device_registrations WHERE user_id = ? ORDER BY created_at DESC, id DESC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing device registrations by user: %w", err)
 	}
 	defer rows.Close()
 
@@ -207,6 +291,34 @@ func (r *DeviceRegistrationRepository) Delete(ctx context.Context, id int64) err
 	}
 	if affected == 0 {
 		return fmt.Errorf("device registration %d: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// DeleteByIDForUser removes a device registration by ID, scoped to the owning
+// user. It returns ErrNotFound when no row matches both the id and the user, so
+// one user cannot delete another user's device registration. The global Delete
+// is retained for system paths.
+func (r *DeviceRegistrationRepository) DeleteByIDForUser(ctx context.Context, id, userID int64) error {
+	if err := requirePositiveUserID("device registration repository", userID); err != nil {
+		return err
+	}
+	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
+		return err
+	}
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM device_registrations WHERE id = ? AND user_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id and user id are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, id, userID)
+	if err != nil {
+		return fmt.Errorf("deleting device registration by id and user: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("device registration %d for user %d: %w", id, userID, ErrNotFound)
 	}
 	return nil
 }

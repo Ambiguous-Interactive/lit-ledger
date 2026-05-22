@@ -15,6 +15,14 @@ const (
 	userRatingContractBookTitlePattern = userRatingContractBookTitlePrefix + "%"
 	userRatingContractDecoyBookTitle   = "Seed Decoy User Rating Book"
 
+	// Per-user (Phase 5) contract user display names. Both share the
+	// userContentContractUserDisplayNamePrefix so cleanUserRatingContractTables
+	// can wipe them via a `display_name LIKE` pattern after the child rows.
+	userRatingContractUserDisplayNamePrefix  = userContentContractUserDisplayNamePrefix + "Rating "
+	userRatingContractUserDisplayNamePattern = userRatingContractUserDisplayNamePrefix + "%"
+	userRatingContractUserADisplayName       = userRatingContractUserDisplayNamePrefix + "A"
+	userRatingContractUserBDisplayName       = userRatingContractUserDisplayNamePrefix + "B"
+
 	// Deterministic-past millis used by the timestamp injector to pin
 	// ORDER BY created_at DESC contract assertions. Three distinct values
 	// guarantee an unambiguous strictly-ascending sort key across the
@@ -45,10 +53,12 @@ func TestUserRatingRepositoryContract(t *testing.T) {
 }
 
 // cleanUserRatingContractTables wipes ratings rows for contract-prefixed and
-// decoy books, then the books rows themselves. `user_ratings.book_id`
-// FK-cascades from `books`, but the harness convention (mirrored from
-// source_configs_contract_test.go) is to wipe the dependent table first so a
-// future migration that drops the cascade does not silently leak.
+// decoy books, then the books rows, then the seeded contract users — in FK
+// order (child content first, then books, then users). `user_ratings.book_id`
+// FK-cascades from `books` and `user_ratings.user_id` FK-cascades from `users`,
+// but the harness convention (mirrored from source_configs_contract_test.go) is
+// to wipe the dependent table first so a future migration that drops the
+// cascade does not silently leak.
 func cleanUserRatingContractTables(t *testing.T, database *DB) {
 	t.Helper()
 
@@ -65,8 +75,17 @@ func cleanUserRatingContractTables(t *testing.T, database *DB) {
 			args: []any{userRatingContractBookTitlePattern, userRatingContractDecoyBookTitle},
 		},
 		{
+			query: `DELETE FROM user_ratings
+				WHERE user_id IN (SELECT id FROM users WHERE display_name LIKE ?)`,
+			args: []any{userRatingContractUserDisplayNamePattern},
+		},
+		{
 			query: "DELETE FROM books WHERE title LIKE ? OR title = ?",
 			args:  []any{userRatingContractBookTitlePattern, userRatingContractDecoyBookTitle},
+		},
+		{
+			query: "DELETE FROM users WHERE display_name LIKE ?",
+			args:  []any{userRatingContractUserDisplayNamePattern},
 		},
 	} {
 		query := database.Dialect().RewritePlaceholders(cleanup.query)
@@ -83,28 +102,46 @@ func runUserRatingRepositoryContract(t *testing.T, database *DB) {
 	ctx := context.Background()
 	repo := NewUserRatingRepository(database)
 
-	// --- Missing-row paths up front. ---
-	if got, err := repo.GetByBookID(ctx, 9_999_999); !errors.Is(err, ErrNotFound) {
+	// Per-user (Phase 5) seed: a primary user (userA) the CRUD/order/clamp
+	// assertions are scoped to, and a second user (userB) that owns the decoy
+	// and a same-book cross-user row to prove isolation.
+	userA := createUserContentContractUser(t, database, userRatingContractUserADisplayName)
+	userB := createUserContentContractUser(t, database, userRatingContractUserBDisplayName)
+
+	// --- userID guard: a non-positive principal must fail fast before the DB. ---
+	if _, err := repo.GetByBookID(ctx, 0, 1); err == nil {
+		t.Fatalf("GetByBookID(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := repo.Create(ctx, 0, &models.UserRating{BookID: 1, Rating: 3}); err == nil {
+		t.Fatalf("Create(userID=0) returned nil error, want positive-userID guard failure")
+	}
+
+	// --- Missing-row paths up front, scoped to userA. ---
+	if got, err := repo.GetByBookID(ctx, userA, 9_999_999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetByBookID(missing) error = %v, want ErrNotFound (got rating=%+v)", err, got)
 	}
-	if err := repo.Delete(ctx, 9_999_999); !errors.Is(err, ErrNotFound) {
+	if err := repo.Delete(ctx, userA, 9_999_999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Delete(missing) error = %v, want ErrNotFound", err)
 	}
-	if err := repo.Update(ctx, &models.UserRating{BookID: 9_999_999, Rating: 3}); !errors.Is(err, ErrNotFound) {
+	if err := repo.Update(ctx, userA, &models.UserRating{BookID: 9_999_999, Rating: 3}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Update(missing) error = %v, want ErrNotFound", err)
 	}
 
-	// --- Non-contract decoy keeps List set-membership isolation honest. ---
+	// --- Non-contract decoy belongs to userB so List(userA) excluding it
+	// proves per-user isolation, not just set membership. ---
 	decoyBookID := createUserContentContractBook(t, database, userRatingContractDecoyBookTitle)
 	decoy := &models.UserRating{BookID: decoyBookID, Rating: 4}
-	if _, err := repo.Create(ctx, decoy); err != nil {
-		t.Fatalf("Create(decoy) returned error: %v", err)
+	if _, err := repo.Create(ctx, userB, decoy); err != nil {
+		t.Fatalf("Create(userB decoy) returned error: %v", err)
 	}
 
-	// Capture pre-contract baseline so the contract delta is deterministic.
-	_, baselineTotal, err := repo.List(ctx, 1, 0)
+	// userA's List baseline must be 0 (fresh contract user, per-user scoped).
+	_, baselineTotal, err := repo.List(ctx, userA, 1, 0)
 	if err != nil {
-		t.Fatalf("List(baseline) returned error: %v", err)
+		t.Fatalf("List(userA baseline) returned error: %v", err)
+	}
+	if baselineTotal != 0 {
+		t.Fatalf("List(userA baseline) total = %d, want 0 (fresh per-user scope must not see userB's decoy)", baselineTotal)
 	}
 
 	bookAlphaID := createUserContentContractBook(t, database, userRatingContractBookTitlePrefix+"Alpha")
@@ -115,7 +152,7 @@ func runUserRatingRepositoryContract(t *testing.T, database *DB) {
 	// on first write, both within 1s of wall clock. ---
 	beforeCreate := time.Now().UTC()
 	alpha := &models.UserRating{BookID: bookAlphaID, Rating: 5}
-	id, err := repo.Create(ctx, alpha)
+	id, err := repo.Create(ctx, userA, alpha)
 	if err != nil {
 		t.Fatalf("Create(alpha) returned error: %v", err)
 	}
@@ -142,29 +179,52 @@ func runUserRatingRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Create(alpha) CreatedAt %v is more than 1s after wall clock %v", alpha.CreatedAt.Time, afterCreate)
 	}
 
-	// --- GetByBookID round-trip field-for-field. ---
-	gotAlpha, err := repo.GetByBookID(ctx, bookAlphaID)
+	// --- GetByBookID round-trip field-for-field, scoped to userA. ---
+	gotAlpha, err := repo.GetByBookID(ctx, userA, bookAlphaID)
 	if err != nil {
 		t.Fatalf("GetByBookID(alpha) returned error: %v", err)
 	}
 	assertUserRatingFields(t, gotAlpha, alpha)
 
-	// --- Create rejects duplicate book_id (UNIQUE constraint). "Create is
-	// not an upsert" — on conflict the call returns an error and `ID` stays
-	// zero on the failed call.
+	// --- Composite uniqueness: the SAME user creating a second row for the
+	// same book fails on UNIQUE(user_id, book_id); `ID` stays zero. ---
 	collider := &models.UserRating{BookID: bookAlphaID, Rating: 1}
-	if _, err := repo.Create(ctx, collider); err == nil {
-		t.Fatalf("Create(collider) returned nil error, want UNIQUE constraint failure")
+	if _, err := repo.Create(ctx, userA, collider); err == nil {
+		t.Fatalf("Create(userA collider) returned nil error, want UNIQUE(user_id, book_id) failure")
 	}
 	if collider.ID != 0 {
-		t.Fatalf("Create(collider) populated ID=%d after error; want 0", collider.ID)
+		t.Fatalf("Create(userA collider) populated ID=%d after error; want 0", collider.ID)
+	}
+
+	// --- Cross-user isolation headline: a DIFFERENT user creating a row for
+	// the SAME book SUCCEEDS, and each user reads their own value back. ---
+	bSharedAlpha := &models.UserRating{BookID: bookAlphaID, Rating: 2}
+	if _, err := repo.Create(ctx, userB, bSharedAlpha); err != nil {
+		t.Fatalf("Create(userB same book as userA) returned error: %v, want success (composite uniqueness must allow a second owner)", err)
+	}
+	gotAForShared, err := repo.GetByBookID(ctx, userA, bookAlphaID)
+	if err != nil {
+		t.Fatalf("GetByBookID(userA shared book) returned error: %v", err)
+	}
+	if gotAForShared.Rating != 5 {
+		t.Fatalf("GetByBookID(userA shared book) rating = %d, want 5 (userA's own value)", gotAForShared.Rating)
+	}
+	gotBForShared, err := repo.GetByBookID(ctx, userB, bookAlphaID)
+	if err != nil {
+		t.Fatalf("GetByBookID(userB shared book) returned error: %v", err)
+	}
+	if gotBForShared.Rating != 2 {
+		t.Fatalf("GetByBookID(userB shared book) rating = %d, want 2 (userB's own value)", gotBForShared.Rating)
+	}
+	if gotAForShared.ID == gotBForShared.ID {
+		t.Fatalf("userA and userB share rating row id %d for the same book; want distinct per-user rows", gotAForShared.ID)
 	}
 
 	// --- Update happy path: force the row's created_at/updated_at into a
 	// deterministic past so the post-Update `UpdatedAt.After(CreatedAt)`
 	// assertion cannot silently regress when Create and Update fall in the
 	// same wall-clock millisecond.
-	forceUserRatingTimestamps(t, database, bookAlphaID, userRatingForcedAlphaMillis, userRatingForcedAlphaMillis)
+	forceUserRatingTimestamps(t, database, userA, bookAlphaID, userRatingForcedAlphaMillis, userRatingForcedAlphaMillis)
 	// Sync the in-memory model to the forced on-disk created_at so the
 	// post-Update field-for-field assert via assertUserRatingFields (which
 	// compares CreatedAt.UnixMilli) sees the same value the DB stored.
@@ -172,10 +232,10 @@ func runUserRatingRepositoryContract(t *testing.T, database *DB) {
 	// matching the on-disk updated_at after the UPDATE statement.
 	alpha.CreatedAt = models.FromUnixMilli(userRatingForcedAlphaMillis)
 	alpha.Rating = 3
-	if err := repo.Update(ctx, alpha); err != nil {
+	if err := repo.Update(ctx, userA, alpha); err != nil {
 		t.Fatalf("Update(alpha) returned error: %v", err)
 	}
-	gotAlpha, err = repo.GetByBookID(ctx, bookAlphaID)
+	gotAlpha, err = repo.GetByBookID(ctx, userA, bookAlphaID)
 	if err != nil {
 		t.Fatalf("GetByBookID(alpha after update) returned error: %v", err)
 	}
@@ -187,15 +247,23 @@ func runUserRatingRepositoryContract(t *testing.T, database *DB) {
 	// UnixMilli, so the past-injected millis on the forced row matches the
 	// in-memory `alpha.CreatedAt` we synced above.
 	assertUserRatingFields(t, gotAlpha, alpha)
+	// Update on userA must not touch userB's row for the same book.
+	gotBForShared, err = repo.GetByBookID(ctx, userB, bookAlphaID)
+	if err != nil {
+		t.Fatalf("GetByBookID(userB shared book after userA update) returned error: %v", err)
+	}
+	if gotBForShared.Rating != 2 {
+		t.Fatalf("Update(userA) leaked into userB row: rating = %d, want 2", gotBForShared.Rating)
+	}
 
 	// --- Upsert: first-call insertion path. The repository's Upsert
 	// unconditionally sets CreatedAt=UpdatedAt=now, so on insert both
 	// timestamps end up equal — verified by re-fetch.
 	beta := &models.UserRating{BookID: bookBetaID, Rating: 4}
-	if err := repo.Upsert(ctx, beta); err != nil {
+	if err := repo.Upsert(ctx, userA, beta); err != nil {
 		t.Fatalf("Upsert(beta insert) returned error: %v", err)
 	}
-	gotBeta, err := repo.GetByBookID(ctx, bookBetaID)
+	gotBeta, err := repo.GetByBookID(ctx, userA, bookBetaID)
 	if err != nil {
 		t.Fatalf("GetByBookID(beta after upsert insert) returned error: %v", err)
 	}
@@ -209,15 +277,15 @@ func runUserRatingRepositoryContract(t *testing.T, database *DB) {
 
 	// --- Upsert: second-call updates rating value, advances updated_at,
 	// leaves id and book_id invariant per the
-	// `ON CONFLICT(book_id) DO UPDATE SET rating = excluded.rating,
+	// `ON CONFLICT(user_id, book_id) DO UPDATE SET rating = excluded.rating,
 	// updated_at = excluded.updated_at` SET-list. Force a deterministic
 	// past created_at first so the After-comparison is exact.
-	forceUserRatingTimestamps(t, database, bookBetaID, userRatingForcedBetaMillis, userRatingForcedBetaMillis)
+	forceUserRatingTimestamps(t, database, userA, bookBetaID, userRatingForcedBetaMillis, userRatingForcedBetaMillis)
 	betaUpdated := &models.UserRating{BookID: bookBetaID, Rating: 2}
-	if err := repo.Upsert(ctx, betaUpdated); err != nil {
+	if err := repo.Upsert(ctx, userA, betaUpdated); err != nil {
 		t.Fatalf("Upsert(beta update) returned error: %v", err)
 	}
-	gotBetaAfter, err := repo.GetByBookID(ctx, bookBetaID)
+	gotBetaAfter, err := repo.GetByBookID(ctx, userA, bookBetaID)
 	if err != nil {
 		t.Fatalf("GetByBookID(beta after upsert update) returned error: %v", err)
 	}
@@ -234,15 +302,15 @@ func runUserRatingRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Upsert second call did not advance UpdatedAt: CreatedAt=%v UpdatedAt=%v", gotBetaAfter.CreatedAt.Time, gotBetaAfter.UpdatedAt.Time)
 	}
 
-	// --- List baseline-delta total + ORDER BY created_at DESC. Inject
+	// --- List(userA) per-user total + ORDER BY created_at DESC. Inject
 	// deterministic past created_at on each contract row so the ORDER BY
-	// assertion is exact. gamma sits in the middle; alpha (oldest, forced)
-	// sorts last; beta (also forced) sorts second-to-last.
+	// assertion is exact. gamma sits newest; alpha (oldest, forced) sorts
+	// last; beta (also forced) sorts in the middle.
 	//
 	// First create the gamma row, then force timestamps on all three so
 	// gamma has the most recent created_at, alpha the oldest:
 	gamma := &models.UserRating{BookID: bookGammaID, Rating: 5}
-	if _, err := repo.Create(ctx, gamma); err != nil {
+	if _, err := repo.Create(ctx, userA, gamma); err != nil {
 		t.Fatalf("Create(gamma) returned error: %v", err)
 	}
 
@@ -250,93 +318,136 @@ func runUserRatingRepositoryContract(t *testing.T, database *DB) {
 	// beta:  t=userRatingForcedBetaMillis,
 	// gamma: t=userRatingForcedGammaMillis (strictly ascending so the
 	// ORDER BY created_at DESC assertion below is unambiguous).
-	forceUserRatingTimestamps(t, database, bookAlphaID, userRatingForcedAlphaMillis, userRatingForcedAlphaMillis)
-	forceUserRatingTimestamps(t, database, bookBetaID, userRatingForcedBetaMillis, userRatingForcedBetaMillis)
-	forceUserRatingTimestamps(t, database, bookGammaID, userRatingForcedGammaMillis, userRatingForcedGammaMillis)
+	forceUserRatingTimestamps(t, database, userA, bookAlphaID, userRatingForcedAlphaMillis, userRatingForcedAlphaMillis)
+	forceUserRatingTimestamps(t, database, userA, bookBetaID, userRatingForcedBetaMillis, userRatingForcedBetaMillis)
+	forceUserRatingTimestamps(t, database, userA, bookGammaID, userRatingForcedGammaMillis, userRatingForcedGammaMillis)
 
-	listed, total, err := repo.List(ctx, 20, 0)
+	// userA owns exactly three rows (alpha, beta, gamma); the per-user List
+	// must return exactly those, in created_at DESC order, with userB's
+	// shared-book row and decoy row excluded.
+	listed, total, err := repo.List(ctx, userA, 20, 0)
 	if err != nil {
-		t.Fatalf("List(20, 0) returned error: %v", err)
+		t.Fatalf("List(userA, 20, 0) returned error: %v", err)
 	}
 	if total != baselineTotal+3 {
-		t.Fatalf("List(20, 0) total = %d, want %d", total, baselineTotal+3)
+		t.Fatalf("List(userA, 20, 0) total = %d, want %d", total, baselineTotal+3)
 	}
-	contractRatings := filterUserRatingContractRows(listed, map[int64]bool{
-		bookAlphaID: true,
-		bookBetaID:  true,
-		bookGammaID: true,
-	})
-	if len(contractRatings) != 3 {
-		t.Fatalf("List(20, 0) contract rows len = %d, want 3 in %+v", len(contractRatings), listed)
+	if len(listed) != 3 {
+		t.Fatalf("List(userA, 20, 0) len = %d, want 3 (per-user scope) in %+v", len(listed), listed)
 	}
 	// ORDER BY created_at DESC: gamma (forced gamma millis) > beta (forced beta millis) > alpha (forced alpha millis).
-	if contractRatings[0].BookID != bookGammaID || contractRatings[1].BookID != bookBetaID || contractRatings[2].BookID != bookAlphaID {
-		t.Fatalf("List(20, 0) ORDER BY created_at DESC violated; got bookIDs [%d, %d, %d], want [%d, %d, %d]",
-			contractRatings[0].BookID, contractRatings[1].BookID, contractRatings[2].BookID,
+	if listed[0].BookID != bookGammaID || listed[1].BookID != bookBetaID || listed[2].BookID != bookAlphaID {
+		t.Fatalf("List(userA, 20, 0) ORDER BY created_at DESC violated; got bookIDs [%d, %d, %d], want [%d, %d, %d]",
+			listed[0].BookID, listed[1].BookID, listed[2].BookID,
 			bookGammaID, bookBetaID, bookAlphaID)
 	}
-
-	// Confirm decoy isolation: the decoy row's BookID must show up in
-	// unfiltered list (its presence makes the filter meaningful).
-	if !userRatingListContainsBookID(listed, decoyBookID) {
-		t.Fatalf("List(20, 0) did not include decoy book_id %d; isolation filter would be a no-op", decoyBookID)
+	// Per-user isolation: userA's list must NOT contain userB's decoy book.
+	if userRatingListContainsBookID(listed, decoyBookID) {
+		t.Fatalf("List(userA, 20, 0) leaked userB decoy book_id %d into userA's results", decoyBookID)
 	}
 
-	// --- List clamp coverage: limit<=0 → 20, limit>1000 → 1000,
-	// offset<0 → 0. Total stays at baseline+3 in every branch.
-	if _, totalNegLimit, err := repo.List(ctx, -1, 0); err != nil {
-		t.Fatalf("List(-1, 0) returned error: %v", err)
+	// Symmetric isolation: userB's list contains its decoy + its shared-alpha
+	// row, and excludes userA's beta/gamma rows.
+	listedB, totalB, err := repo.List(ctx, userB, 20, 0)
+	if err != nil {
+		t.Fatalf("List(userB, 20, 0) returned error: %v", err)
+	}
+	if totalB != 2 {
+		t.Fatalf("List(userB, 20, 0) total = %d, want 2 (decoy + shared alpha)", totalB)
+	}
+	if !userRatingListContainsBookID(listedB, decoyBookID) {
+		t.Fatalf("List(userB, 20, 0) missing userB's own decoy book_id %d", decoyBookID)
+	}
+	if !userRatingListContainsBookID(listedB, bookAlphaID) {
+		t.Fatalf("List(userB, 20, 0) missing userB's own shared-alpha book_id %d", bookAlphaID)
+	}
+	if userRatingListContainsBookID(listedB, bookBetaID) || userRatingListContainsBookID(listedB, bookGammaID) {
+		t.Fatalf("List(userB, 20, 0) leaked userA's beta/gamma rows: %+v", listedB)
+	}
+
+	// --- List clamp coverage scoped to userA: limit<=0 → 20, limit>1000 →
+	// 1000, offset<0 → 0. userA's total stays at baseline+3 in every branch.
+	if _, totalNegLimit, err := repo.List(ctx, userA, -1, 0); err != nil {
+		t.Fatalf("List(userA, -1, 0) returned error: %v", err)
 	} else if totalNegLimit != baselineTotal+3 {
-		t.Fatalf("List(-1, 0) total = %d, want %d", totalNegLimit, baselineTotal+3)
+		t.Fatalf("List(userA, -1, 0) total = %d, want %d", totalNegLimit, baselineTotal+3)
 	}
-	if got, _, err := repo.List(ctx, 2000, 0); err != nil {
-		t.Fatalf("List(2000, 0) returned error: %v", err)
+	if got, _, err := repo.List(ctx, userA, 2000, 0); err != nil {
+		t.Fatalf("List(userA, 2000, 0) returned error: %v", err)
 	} else if len(got) > 1000 {
-		t.Fatalf("List(2000, 0) len = %d, want <= 1000 (limit clamp)", len(got))
+		t.Fatalf("List(userA, 2000, 0) len = %d, want <= 1000 (limit clamp)", len(got))
 	}
-	if got, _, err := repo.List(ctx, 20, -5); err != nil {
-		t.Fatalf("List(20, -5) returned error: %v", err)
+	if got, _, err := repo.List(ctx, userA, 20, -5); err != nil {
+		t.Fatalf("List(userA, 20, -5) returned error: %v", err)
 	} else if len(got) == 0 {
-		t.Fatalf("List(20, -5) len = 0, want > 0 (negative offset must clamp to 0)")
+		t.Fatalf("List(userA, 20, -5) len = 0, want > 0 (negative offset must clamp to 0)")
+	}
+
+	// --- Cross-user negative paths: userA cannot see/delete a book only
+	// rated by userB. The decoy book is owned solely by userB. ---
+	if got, err := repo.GetByBookID(ctx, userA, decoyBookID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByBookID(userA, userB-only book) error = %v, want ErrNotFound (got %+v)", err, got)
+	}
+	if err := repo.Delete(ctx, userA, decoyBookID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete(userA, userB-only book) error = %v, want ErrNotFound", err)
+	}
+	// The failed cross-user delete must leave userB's decoy row intact.
+	if _, err := repo.GetByBookID(ctx, userB, decoyBookID); err != nil {
+		t.Fatalf("GetByBookID(userB decoy after userA failed delete) returned error: %v, want intact row", err)
+	}
+
+	// --- Delete(userA, sharedBook) leaves userB's row for that book intact. ---
+	if err := repo.Delete(ctx, userA, bookAlphaID); err != nil {
+		t.Fatalf("Delete(userA, shared alpha) returned error: %v", err)
+	}
+	if got, err := repo.GetByBookID(ctx, userA, bookAlphaID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByBookID(userA shared alpha after delete) error = %v, want ErrNotFound (got %+v)", err, got)
+	}
+	if gotBStillThere, err := repo.GetByBookID(ctx, userB, bookAlphaID); err != nil {
+		t.Fatalf("GetByBookID(userB shared alpha after userA delete) returned error: %v, want userB row intact", err)
+	} else if gotBStillThere.Rating != 2 {
+		t.Fatalf("Delete(userA shared) corrupted userB row: rating = %d, want 2", gotBStillThere.Rating)
 	}
 
 	// --- Delete happy path then GetByBookID returns ErrNotFound. ---
-	if err := repo.Delete(ctx, bookGammaID); err != nil {
+	if err := repo.Delete(ctx, userA, bookGammaID); err != nil {
 		t.Fatalf("Delete(gamma) returned error: %v", err)
 	}
-	if got, err := repo.GetByBookID(ctx, bookGammaID); !errors.Is(err, ErrNotFound) {
+	if got, err := repo.GetByBookID(ctx, userA, bookGammaID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetByBookID(gamma after delete) error = %v, want ErrNotFound (got %+v)", err, got)
 	}
-	if err := repo.Delete(ctx, bookGammaID); !errors.Is(err, ErrNotFound) {
+	if err := repo.Delete(ctx, userA, bookGammaID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Delete(gamma) second call = %v, want ErrNotFound", err)
 	}
 
 	// --- CHECK(rating >= 1 AND rating <= 5): out-of-range values are
 	// rejected by the DB. Use a fresh book per case so the failed Create
-	// cannot collide with prior rows on book_id UNIQUE.
+	// cannot collide with prior rows on UNIQUE(user_id, book_id).
 	bookUnderID := createUserContentContractBook(t, database, userRatingContractBookTitlePrefix+"Under")
-	if _, err := repo.Create(ctx, &models.UserRating{BookID: bookUnderID, Rating: 0}); err == nil {
+	if _, err := repo.Create(ctx, userA, &models.UserRating{BookID: bookUnderID, Rating: 0}); err == nil {
 		t.Fatalf("Create(rating=0) returned nil error, want CHECK constraint failure")
 	}
 	bookOverID := createUserContentContractBook(t, database, userRatingContractBookTitlePrefix+"Over")
-	if _, err := repo.Create(ctx, &models.UserRating{BookID: bookOverID, Rating: 6}); err == nil {
+	if _, err := repo.Create(ctx, userA, &models.UserRating{BookID: bookOverID, Rating: 6}); err == nil {
 		t.Fatalf("Create(rating=6) returned nil error, want CHECK constraint failure")
 	}
 }
 
 // forceUserRatingTimestamps rewrites the user_ratings created_at /
-// updated_at for a given book_id row via raw SQL. The repository's normal
-// Create / Update / Upsert path uses the Go wall clock; if two calls land
-// in the same millisecond the round-tripped timestamps would compare equal
-// and `.After` assertions would silently regress. Forcing a deterministic
-// past avoids that race.
-func forceUserRatingTimestamps(t *testing.T, database *DB, bookID, createdAt, updatedAt int64) {
+// updated_at for a given (user_id, book_id) row via raw SQL. The repository's
+// normal Create / Update / Upsert path uses the Go wall clock; if two calls
+// land in the same millisecond the round-tripped timestamps would compare
+// equal and `.After` assertions would silently regress. Forcing a
+// deterministic past avoids that race. Scoping by user_id (Phase 5) is
+// required because a book may now carry one row per user, so a book_id-only
+// UPDATE could hit more than one row.
+func forceUserRatingTimestamps(t *testing.T, database *DB, userID, bookID, createdAt, updatedAt int64) {
 	t.Helper()
 
 	query := database.Dialect().RewritePlaceholders(
-		`UPDATE user_ratings SET created_at = ?, updated_at = ? WHERE book_id = ?`)
-	//#nosec G701 -- test-owned SQL passed through the fixed dialect placeholder rewriter; timestamps and book id are still bound as parameters
-	result, err := database.Writer().ExecContext(context.Background(), query, createdAt, updatedAt, bookID)
+		`UPDATE user_ratings SET created_at = ?, updated_at = ? WHERE user_id = ? AND book_id = ?`)
+	//#nosec G701 -- test-owned SQL passed through the fixed dialect placeholder rewriter; timestamps, user id, and book id are still bound as parameters
+	result, err := database.Writer().ExecContext(context.Background(), query, createdAt, updatedAt, userID, bookID)
 	if err != nil {
 		t.Fatalf("forceUserRatingTimestamps(book=%d, created_at=%d, updated_at=%d): %v", bookID, createdAt, updatedAt, err)
 	}
@@ -347,16 +458,6 @@ func forceUserRatingTimestamps(t *testing.T, database *DB, bookID, createdAt, up
 	if affected != 1 {
 		t.Fatalf("forceUserRatingTimestamps(book=%d, created_at=%d, updated_at=%d) affected = %d, want 1", bookID, createdAt, updatedAt, affected)
 	}
-}
-
-func filterUserRatingContractRows(all []models.UserRating, contractBookIDs map[int64]bool) []models.UserRating {
-	var out []models.UserRating
-	for _, r := range all {
-		if contractBookIDs[r.BookID] {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 func userRatingListContainsBookID(all []models.UserRating, bookID int64) bool {

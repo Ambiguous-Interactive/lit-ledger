@@ -275,6 +275,10 @@ func TestBookRepository_List_WithFilters(t *testing.T) {
 	readingStatusRepo := NewReadingStatusRepository(database)
 	ctx := context.Background()
 
+	// Phase 5: reading_status is per-user, so seed an owner for the row this
+	// filter test upserts.
+	readingStatusOwnerID := createUserContentContractUser(t, database, userContentContractUserDisplayNamePrefix+"Books Filter")
+
 	categoryID, err := categoryRepo.Create(ctx, &models.Category{Name: "Sci-Fi", Slug: "sci-fi"})
 	if err != nil {
 		t.Fatalf("Create(category) returned unexpected error: %v", err)
@@ -316,8 +320,21 @@ func TestBookRepository_List_WithFilters(t *testing.T) {
 		t.Fatalf("SetBookTags(bookC) returned unexpected error: %v", err)
 	}
 
-	if err := readingStatusRepo.Upsert(ctx, &models.ReadingStatus{BookID: bookBID, Status: "reading"}); err != nil {
+	if err := readingStatusRepo.Upsert(ctx, readingStatusOwnerID, &models.ReadingStatus{BookID: bookBID, Status: "reading"}); err != nil {
 		t.Fatalf("Upsert(reading status) returned unexpected error: %v", err)
+	}
+
+	for _, invalidUserID := range []int64{0, -1} {
+		books, total, err := bookRepo.List(ctx, 10, 0, BookFilter{
+			ReadingStatus: "reading",
+			UserID:        invalidUserID,
+		})
+		if err == nil {
+			t.Fatalf("List(readingStatus with userID=%d) returned nil error, want positive-userID guard failure", invalidUserID)
+		}
+		if books != nil || total != 0 {
+			t.Fatalf("List(readingStatus with userID=%d) = (%+v, %d, %v), want nil rows and zero total on guard failure", invalidUserID, books, total, err)
+		}
 	}
 
 	tests := []struct {
@@ -346,9 +363,17 @@ func TestBookRepository_List_WithFilters(t *testing.T) {
 		},
 		{
 			name:      "reading status only",
-			filter:    BookFilter{ReadingStatus: "reading"},
+			filter:    BookFilter{ReadingStatus: "reading", UserID: readingStatusOwnerID},
 			wantCount: 1,
 			wantTotal: 1,
+		},
+		{
+			// Phase 5: the readingStatus join is user-scoped, so a different
+			// user with no reading_status row for bookB sees zero matches.
+			name:      "reading status scoped to a different user yields nothing",
+			filter:    BookFilter{ReadingStatus: "reading", UserID: readingStatusOwnerID + 1},
+			wantCount: 0,
+			wantTotal: 0,
 		},
 		{
 			name:      "category and tag intersection",
@@ -358,7 +383,7 @@ func TestBookRepository_List_WithFilters(t *testing.T) {
 		},
 		{
 			name:      "all filters intersection",
-			filter:    BookFilter{CategoryID: &categoryID, TagID: &tagID, Language: "en", ReadingStatus: "reading"},
+			filter:    BookFilter{CategoryID: &categoryID, TagID: &tagID, Language: "en", ReadingStatus: "reading", UserID: readingStatusOwnerID},
 			wantCount: 1,
 			wantTotal: 1,
 		},

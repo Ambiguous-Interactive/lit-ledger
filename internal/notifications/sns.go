@@ -73,8 +73,9 @@ func (s *SNSService) SetLogger(logger *slog.Logger) {
 	}
 }
 
-// RegisterDevice creates a platform endpoint in AWS SNS and stores the registration.
-func (s *SNSService) RegisterDevice(ctx context.Context, reg *models.DeviceRegistration) (int64, error) {
+// RegisterDevice creates a platform endpoint in AWS SNS and stores the
+// registration owned by the given user.
+func (s *SNSService) RegisterDevice(ctx context.Context, reg *models.DeviceRegistration, userID int64) (int64, error) {
 	if reg.Platform != "android" && reg.Platform != "ios" {
 		return 0, fmt.Errorf("invalid platform %q: must be android or ios", reg.Platform)
 	}
@@ -106,7 +107,7 @@ func (s *SNSService) RegisterDevice(ctx context.Context, reg *models.DeviceRegis
 
 	reg.SNSEndpointARN = createResp.Result.EndpointARN
 
-	id, err := s.deviceRepo.Create(ctx, reg)
+	id, err := s.deviceRepo.Create(ctx, reg, userID)
 	if err != nil {
 		return 0, fmt.Errorf("storing device registration: %w", err)
 	}
@@ -173,14 +174,17 @@ func (s *SNSService) SendNotificationFromModel(ctx context.Context, n *models.No
 	return s.SendNotification(ctx, payload)
 }
 
-// ListDevices returns all registered devices.
-func (s *SNSService) ListDevices(ctx context.Context) ([]models.DeviceRegistration, error) {
-	return s.deviceRepo.List(ctx)
+// ListDevicesForUser returns the devices registered by the given user.
+func (s *SNSService) ListDevicesForUser(ctx context.Context, userID int64) ([]models.DeviceRegistration, error) {
+	return s.deviceRepo.ListByUser(ctx, userID)
 }
 
-// DeleteDevice removes a device registration by ID, deleting the SNS endpoint first.
-func (s *SNSService) DeleteDevice(ctx context.Context, id int64) error {
-	reg, err := s.deviceRepo.GetByID(ctx, id)
+// DeleteDeviceForUser removes a device registration by ID, scoped to the owning
+// user, deleting the SNS endpoint first (best effort). It returns db.ErrNotFound
+// when the device does not exist or belongs to another user, so one user cannot
+// delete another user's device.
+func (s *SNSService) DeleteDeviceForUser(ctx context.Context, id, userID int64) error {
+	reg, err := s.deviceRepo.GetByIDForUser(ctx, id, userID)
 	if err != nil {
 		return fmt.Errorf("looking up device registration: %w", err)
 	}
@@ -198,7 +202,7 @@ func (s *SNSService) DeleteDevice(ctx context.Context, id int64) error {
 		}
 	}
 
-	return s.deviceRepo.Delete(ctx, id)
+	return s.deviceRepo.DeleteByIDForUser(ctx, id, userID)
 }
 
 func (s *SNSService) buildSNSMessage(payload *SNSPushPayload) (string, error) {

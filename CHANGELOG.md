@@ -10,6 +10,38 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Web push subscriptions and SNS device registrations are now per-user. The
+  `POST /api/push/subscribe`, `POST /api/push/unsubscribe`,
+  `GET /api/push/subscriptions`, `POST /api/push/devices`,
+  `GET /api/push/devices`, and `DELETE /api/push/devices/:id` endpoints are now
+  scoped to the authenticated caller: each account only sees and manages its own
+  push subscriptions / devices, and one user can no longer list, unsubscribe, or
+  delete another user's registration (a cross-user delete now returns 404).
+  System broadcasts (the test-push endpoints) still reach every registration.
+  Migrations add a nullable `user_id` column plus a supporting index to
+  `push_subscriptions` and `device_registrations`, then install ownership-repair
+  triggers for legacy binaries that still insert without `user_id`. This change
+  is ADDITIVE and rolling-deploy compatible — NOT breaking: `endpoint` and
+  `device_token` stay globally unique and no constraint is dropped. Rows present
+  at migration time are backfilled to the bootstrap admin, rows present before
+  first-admin bootstrap are claimed atomically by bootstrap, and late old-binary
+  inserts after bootstrap are stamped by the new triggers plus a runtime
+  repository repair path before per-user list/delete operations.
+
+- **BREAKING:** Ratings, reviews, and reading status are now per-user:
+  uniqueness moved from `book_id` to the composite `user_id + book_id`, so two
+  users can each hold their own rating/review/reading-status for the same book.
+  A migration adds a nullable `user_id` column to `user_ratings`,
+  `user_reviews`, and `reading_status` and replaces `UNIQUE(book_id)` with
+  `UNIQUE(user_id, book_id)`. This is a breaking schema migration requiring a
+  full stop/start restart — it is NOT rolling-deploy safe, because a
+  previously-shipped binary's `ON CONFLICT(book_id)` upsert has no matching
+  unique index after the swap. Pre-existing single-user rows are backfilled to
+  the bootstrap admin on both upgrade orderings: already-bootstrapped instances
+  are backfilled by the migration itself (from the completed
+  `identity_bootstrap` row), and not-yet-bootstrapped instances are backfilled
+  by first-admin bootstrap atomically with account creation.
+
 - OIDC auth states are now deleted the instant they are consumed, and the
   `oidc_auth_states` schema no longer carries an unused consumed marker or
   index. The callback path uses `DELETE ... RETURNING`, so a single-use PKCE
@@ -39,6 +71,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Per-user push/device repository reads now avoid steady-state ownership-repair
+  writes when no legacy `user_id IS NULL` rows remain, and bootstrap-admin
+  `user_id` migration backfills now skip entirely until first-admin bootstrap is
+  present instead of rewriting NULL-owner rows back to NULL.
 - Auth flows now preserve the full attempted route, including query string
   and hash, across bootstrap, invitation redemption, and OIDC redirects.
 - Frontend bearer-session retries now normalize all `HeadersInit` forms and

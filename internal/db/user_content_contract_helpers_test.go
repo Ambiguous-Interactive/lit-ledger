@@ -56,3 +56,51 @@ func createUserContentContractBook(t *testing.T, database *DB, title string) int
 	}
 	return id
 }
+
+// userContentContractUserDisplayNamePrefix tags every user row seeded by
+// createUserContentContractUser so the per-slice cleanup helpers can wipe the
+// seeded users (after their child content rows + books) via a
+// `display_name LIKE` pattern, mirroring the title-pattern convention used for
+// seeded books. Each slice composes a slice-specific prefix onto this base so
+// the three user_content contract files never collide on a shared user row.
+const userContentContractUserDisplayNamePrefix = "Contract User Content User "
+
+// createUserContentContractUser inserts a users row with the given display name
+// via raw SQL routed through the dialect placeholder rewriter so the test seeds
+// work on both SQLite and Postgres. It mirrors createUserContentContractBook:
+// every nullable text column is bound (email is given a value derived from the
+// display name so the per-user-content contracts can still seed multiple
+// distinct users; avatar columns are NULL), status is forced to 'active', and
+// both timestamps carry the fixed `userContentContractBookTimestampMillis` past
+// stamp so any future ORDER BY assertion over users remains deterministic.
+//
+// Per-user scoping (Phase 5) made the three reading-data tables reference
+// users(id) via a real FK, so the contract tests must seed a genuine user row
+// before they can write rating/review/reading_status rows; this helper is the
+// shared seed for that requirement.
+func createUserContentContractUser(t *testing.T, database *DB, displayName string) int64 {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`)
+
+	var id int64
+	//#nosec G701 -- query is test-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
+	err := database.Writer().QueryRowContext(
+		context.Background(),
+		query,
+		displayName,
+		displayName+"@contract.user-content.example.test",
+		nil,
+		nil,
+		"active",
+		userContentContractBookTimestampMillis,
+		userContentContractBookTimestampMillis,
+	).Scan(&id)
+	if err != nil {
+		t.Fatalf("creating user content contract user %q: %v", displayName, err)
+	}
+	return id
+}

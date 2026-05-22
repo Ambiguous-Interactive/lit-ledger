@@ -14,6 +14,11 @@ const (
 	bookContractTitlePrefix  = "Contract Book "
 	bookContractTitlePattern = bookContractTitlePrefix + "%"
 	bookContractDecoyTitle   = "Seed Decoy Book Repository Book"
+
+	// Phase 5: owner for the per-user reading_status row the book contract
+	// upserts. Shares userContentContractUserDisplayNamePrefix so the cleanup
+	// can wipe it via a `display_name LIKE` pattern.
+	bookContractReadingStatusUserDisplayName = userContentContractUserDisplayNamePrefix + "Book Contract"
 )
 
 func TestBookRepositoryContract(t *testing.T) {
@@ -80,6 +85,10 @@ func cleanBookContractTables(t *testing.T, database *DB) {
 			query: "DELETE FROM categories WHERE slug LIKE ?",
 			args:  []any{"contract-book-%"},
 		},
+		{
+			query: "DELETE FROM users WHERE display_name = ?",
+			args:  []any{bookContractReadingStatusUserDisplayName},
+		},
 	} {
 		query := database.Dialect().RewritePlaceholders(cleanup.query)
 		//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; values are still bound as parameters
@@ -98,6 +107,9 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	categories := NewCategoryRepository(database)
 	tags := NewTagRepository(database)
 	readingStatus := NewReadingStatusRepository(database)
+	// Phase 5: reading_status is per-user, so seed an owner for the row this
+	// book contract upserts to exercise the BookFilter.ReadingStatus join.
+	readingStatusOwnerID := createUserContentContractUser(t, database, bookContractReadingStatusUserDisplayName)
 
 	assertBookNotFound(t, books, -1)
 	if got, err := books.FindByWorkKey(ctx, ""); !errors.Is(err, ErrNotFound) || got != nil {
@@ -223,11 +235,11 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if err := books.SetBookCategories(ctx, gammaID, []int64{categoryID}); err != nil {
 		t.Fatalf("SetBookCategories(gamma) returned error: %v", err)
 	}
-	if err := readingStatus.Upsert(ctx, &models.ReadingStatus{BookID: betaID, Status: "reading"}); err != nil {
+	if err := readingStatus.Upsert(ctx, readingStatusOwnerID, &models.ReadingStatus{BookID: betaID, Status: "reading"}); err != nil {
 		t.Fatalf("ReadingStatus.Upsert(beta) returned error: %v", err)
 	}
 
-	assertBookContractList(t, books, categoryID, tagAID, tagBID, alphaID, betaID, gammaID)
+	assertBookContractList(t, books, readingStatusOwnerID, categoryID, tagAID, tagBID, alphaID, betaID, gammaID)
 
 	alpha.Title = bookContractTitlePrefix + "Alpha Updated"
 	alpha.Subtitle = "Updated subtitle"
@@ -467,7 +479,7 @@ func insertBookContractIdentifier(t *testing.T, database *DB, bookID int64, typ,
 	}
 }
 
-func assertBookContractList(t *testing.T, repo *BookRepository, categoryID, tagAID, tagBID, alphaID, betaID, gammaID int64) {
+func assertBookContractList(t *testing.T, repo *BookRepository, readingStatusOwnerID, categoryID, tagAID, tagBID, alphaID, betaID, gammaID int64) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -502,9 +514,20 @@ func assertBookContractList(t *testing.T, repo *BookRepository, categoryID, tagA
 			want:   []int64{alphaID},
 		},
 		{
-			name:   "reading status filter",
-			filter: BookFilter{CategoryID: &categoryID, ReadingStatus: "reading"},
+			// Phase 5: the readingStatus join is user-scoped, so the filter
+			// must carry the owning user's id to observe their reading_status
+			// row.
+			name:   "reading status filter is user scoped",
+			filter: BookFilter{CategoryID: &categoryID, ReadingStatus: "reading", UserID: readingStatusOwnerID},
 			want:   []int64{betaID},
+		},
+		{
+			// A different user has no reading_status row for beta, so the
+			// user-scoped join returns nothing — proving the filter no longer
+			// leaks another user's reading state.
+			name:   "reading status filter excludes other users",
+			filter: BookFilter{CategoryID: &categoryID, ReadingStatus: "reading", UserID: readingStatusOwnerID + 1},
+			want:   nil,
 		},
 		{
 			name:   "source filter",

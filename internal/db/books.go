@@ -17,6 +17,14 @@ type BookFilter struct {
 	TagID         *int64
 	Language      string
 	ReadingStatus string
+	// UserID scopes the ReadingStatus filter join to a single user. It applies
+	// ONLY when ReadingStatus != "": Phase 5 made reading_status per-user, so
+	// the readingStatus filter must restrict the join to the requesting user's
+	// rows (otherwise it leaks other users' reading state and can return
+	// duplicate book rows). It has no effect on any other filter. Callers that
+	// set ReadingStatus MUST set UserID to the authenticated principal's id; the
+	// readingStatus route is auth-gated, so a principal is always present.
+	UserID int64
 	// Sources restricts results to rows whose source matches one of the IDs.
 	// Nil/empty slice means no source filter. Callers MUST bound the slice
 	// length to at most len(sources.IDs()) — the API layer deduplicates
@@ -193,6 +201,11 @@ func (r *BookRepository) GetByID(ctx context.Context, id int64) (*models.Book, e
 
 // List retrieves books with pagination and optional filters. Returns the books and total count.
 func (r *BookRepository) List(ctx context.Context, limit, offset int, filter BookFilter) ([]models.Book, int, error) {
+	if filter.ReadingStatus != "" {
+		if err := requirePositiveUserID("book repository reading status filter", filter.UserID); err != nil {
+			return nil, 0, err
+		}
+	}
 	limit, offset = normalizePagination(limit, offset)
 
 	var fromClause strings.Builder
@@ -224,8 +237,12 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 		args = append(args, filter.Language)
 	}
 	if filter.ReadingStatus != "" {
-		conditions = append(conditions, "rs.status = ?")
-		args = append(args, filter.ReadingStatus)
+		// Scope the per-user reading_status join to the requesting user. With
+		// the Phase 5 composite UNIQUE(user_id, book_id), this predicate yields
+		// at most one rs row per book, so the join cannot produce duplicate
+		// book rows and the COUNT(*) stays exact — no DISTINCT is required.
+		conditions = append(conditions, "rs.status = ?", "rs.user_id = ?")
+		args = append(args, filter.ReadingStatus, filter.UserID)
 	}
 	if len(filter.Sources) > 0 {
 		placeholders := make([]string, 0, len(filter.Sources))

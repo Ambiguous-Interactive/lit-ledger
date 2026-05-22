@@ -95,22 +95,28 @@ func (s *WebPushService) GetVAPIDPublicKey(ctx context.Context) (string, error) 
 	return keys.PublicKey, nil
 }
 
-// Subscribe stores a new push subscription. If a subscription with the same
-// endpoint already exists it is replaced.
-func (s *WebPushService) Subscribe(ctx context.Context, sub *models.PushSubscription) (int64, error) {
-	// Delete existing subscription for same endpoint (re-subscribe).
+// Subscribe stores a new push subscription owned by the given user. If a
+// subscription with the same endpoint already exists it is replaced: the global
+// DeleteByEndpoint is intentional because a push endpoint is globally unique and
+// may be re-owned when a different user subscribes the same browser.
+func (s *WebPushService) Subscribe(ctx context.Context, sub *models.PushSubscription, userID int64) (int64, error) {
+	// Delete existing subscription for same endpoint (re-subscribe / re-own).
 	_ = s.subRepo.DeleteByEndpoint(ctx, sub.Endpoint)
-	return s.subRepo.Create(ctx, sub)
+	return s.subRepo.Create(ctx, sub, userID)
 }
 
-// Unsubscribe removes a push subscription by endpoint.
-func (s *WebPushService) Unsubscribe(ctx context.Context, endpoint string) error {
-	return s.subRepo.DeleteByEndpoint(ctx, endpoint)
+// UnsubscribeForUser removes a push subscription by endpoint, scoped to the
+// owning user, so one user cannot unsubscribe another user's subscription. It
+// returns db.ErrNotFound when no subscription matches both the endpoint and the
+// user.
+func (s *WebPushService) UnsubscribeForUser(ctx context.Context, endpoint string, userID int64) error {
+	return s.subRepo.DeleteByEndpointAndUser(ctx, endpoint, userID)
 }
 
-// ListSubscriptions returns all push subscriptions.
-func (s *WebPushService) ListSubscriptions(ctx context.Context) ([]models.PushSubscription, error) {
-	return s.subRepo.List(ctx)
+// ListSubscriptionsForUser returns the push subscriptions owned by the given
+// user.
+func (s *WebPushService) ListSubscriptionsForUser(ctx context.Context, userID int64) ([]models.PushSubscription, error) {
+	return s.subRepo.ListByUser(ctx, userID)
 }
 
 // PushPayload is the JSON payload sent in a web push notification.

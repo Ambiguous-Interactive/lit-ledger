@@ -43,8 +43,12 @@ func (h *UserContentHandler) GetRating(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	rating, err := h.svc.GetRating(c.Request().Context(), bookID)
+	rating, err := h.svc.GetRating(c.Request().Context(), principal.User.ID, bookID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -58,13 +62,17 @@ func (h *UserContentHandler) SetRating(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
 	var req setRatingRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	rating, err := h.svc.SetRating(c.Request().Context(), bookID, req.Rating)
+	rating, err := h.svc.SetRating(c.Request().Context(), principal.User.ID, bookID, req.Rating)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -78,19 +86,27 @@ func (h *UserContentHandler) DeleteRating(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	if err := h.svc.DeleteRating(c.Request().Context(), bookID); err != nil {
+	if err := h.svc.DeleteRating(c.Request().Context(), principal.User.ID, bookID); err != nil {
 		return handleError(c, err)
 	}
 
 	return c.NoContent(http.StatusNoContent)
 }
 
-// ListRatings returns a paginated list of all ratings.
+// ListRatings returns a paginated list of the user's ratings.
 func (h *UserContentHandler) ListRatings(c echo.Context) error {
 	limit, offset := parsePagination(c)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	ratings, total, err := h.svc.ListRatings(c.Request().Context(), limit, offset)
+	ratings, total, err := h.svc.ListRatings(c.Request().Context(), principal.User.ID, limit, offset)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -114,8 +130,12 @@ func (h *UserContentHandler) GetReview(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	review, err := h.svc.GetReview(c.Request().Context(), bookID)
+	review, err := h.svc.GetReview(c.Request().Context(), principal.User.ID, bookID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -129,13 +149,17 @@ func (h *UserContentHandler) SetReview(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
 	var req setReviewRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	review, err := h.svc.SetReview(c.Request().Context(), bookID, req.ReviewText, req.ContainsSpoilers)
+	review, err := h.svc.SetReview(c.Request().Context(), principal.User.ID, bookID, req.ReviewText, req.ContainsSpoilers)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -149,19 +173,27 @@ func (h *UserContentHandler) DeleteReview(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	if err := h.svc.DeleteReview(c.Request().Context(), bookID); err != nil {
+	if err := h.svc.DeleteReview(c.Request().Context(), principal.User.ID, bookID); err != nil {
 		return handleError(c, err)
 	}
 
 	return c.NoContent(http.StatusNoContent)
 }
 
-// ListReviews returns a paginated list of all reviews.
+// ListReviews returns a paginated list of the user's reviews.
 func (h *UserContentHandler) ListReviews(c echo.Context) error {
 	limit, offset := parsePagination(c)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	reviews, total, err := h.svc.ListReviews(c.Request().Context(), limit, offset)
+	reviews, total, err := h.svc.ListReviews(c.Request().Context(), principal.User.ID, limit, offset)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -185,8 +217,12 @@ func (h *UserContentHandler) GetReadingStatus(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	status, err := h.svc.GetReadingStatus(c.Request().Context(), bookID)
+	status, err := h.svc.GetReadingStatus(c.Request().Context(), principal.User.ID, bookID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -200,13 +236,17 @@ func (h *UserContentHandler) SetReadingStatus(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
 	var req setReadingStatusRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	status, err := h.svc.SetReadingStatus(c.Request().Context(), bookID, req.Status)
+	status, err := h.svc.SetReadingStatus(c.Request().Context(), principal.User.ID, bookID, req.Status)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -220,27 +260,35 @@ func (h *UserContentHandler) DeleteReadingStatus(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	if err := h.svc.DeleteReadingStatus(c.Request().Context(), bookID); err != nil {
+	if err := h.svc.DeleteReadingStatus(c.Request().Context(), principal.User.ID, bookID); err != nil {
 		return handleError(c, err)
 	}
 
 	return c.NoContent(http.StatusNoContent)
 }
 
-// ListReadingStatuses returns a paginated list of reading statuses, optionally filtered by status.
+// ListReadingStatuses returns a paginated list of the user's reading statuses, optionally filtered by status.
 func (h *UserContentHandler) ListReadingStatuses(c echo.Context) error {
 	limit, offset := parsePagination(c)
 	statusFilter := c.QueryParam("status")
 
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	var statuses []models.ReadingStatus
 	var total int
-	var err error
 
 	if statusFilter != "" {
-		statuses, total, err = h.svc.ListByStatus(c.Request().Context(), statusFilter, limit, offset)
+		statuses, total, err = h.svc.ListByStatus(c.Request().Context(), principal.User.ID, statusFilter, limit, offset)
 	} else {
-		statuses, total, err = h.svc.ListReadingStatuses(c.Request().Context(), limit, offset)
+		statuses, total, err = h.svc.ListReadingStatuses(c.Request().Context(), principal.User.ID, limit, offset)
 	}
 	if err != nil {
 		return handleError(c, err)
@@ -259,9 +307,14 @@ func (h *UserContentHandler) ListReadingStatuses(c echo.Context) error {
 	})
 }
 
-// ReadingStatusCounts returns the number of books in each reading status.
+// ReadingStatusCounts returns the number of the user's books in each reading status.
 func (h *UserContentHandler) ReadingStatusCounts(c echo.Context) error {
-	counts, err := h.svc.ReadingStatusCounts(c.Request().Context())
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	counts, err := h.svc.ReadingStatusCounts(c.Request().Context(), principal.User.ID)
 	if err != nil {
 		return handleError(c, err)
 	}

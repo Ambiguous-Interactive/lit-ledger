@@ -154,7 +154,7 @@ func TestRegisterDeviceValidatesPlatform(t *testing.T) {
 		Platform:    "windows",
 	}
 
-	_, err := svc.RegisterDevice(context.Background(), reg)
+	_, err := svc.RegisterDevice(context.Background(), reg, 1)
 	if err == nil {
 		t.Fatal("RegisterDevice() with invalid platform should return error")
 	}
@@ -178,7 +178,7 @@ func TestRegisterDeviceRejectsMissingPlatformARN(t *testing.T) {
 		Platform:    "android",
 	}
 
-	_, err := svc.RegisterDevice(context.Background(), reg)
+	_, err := svc.RegisterDevice(context.Background(), reg, 1)
 	if err == nil {
 		t.Fatal("RegisterDevice() with missing platform ARN should return error")
 	}

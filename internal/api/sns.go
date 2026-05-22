@@ -41,13 +41,18 @@ func (h *SNSHandler) RegisterDevice(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "platform", Message: "must be android or ios"})
 	}
 
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	reg := &models.DeviceRegistration{
 		DeviceToken: req.DeviceToken,
 		Platform:    req.Platform,
 		DeviceName:  req.DeviceName,
 	}
 
-	id, err := h.svc.RegisterDevice(c.Request().Context(), reg)
+	id, err := h.svc.RegisterDevice(c.Request().Context(), reg, principal.User.ID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -67,12 +72,16 @@ type deviceSummary struct {
 	UpdatedAt   models.UnixTime `json:"updatedAt"`
 }
 
-// ListDevices returns all registered devices with SNS ARNs redacted.
+// ListDevices returns the caller's own registered devices with SNS ARNs redacted.
 func (h *SNSHandler) ListDevices(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
-	devices, err := h.svc.ListDevices(c.Request().Context())
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	devices, err := h.svc.ListDevicesForUser(c.Request().Context(), principal.User.ID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -105,14 +114,21 @@ func maskDeviceToken(token string) string {
 	return "..." + token[len(token)-4:]
 }
 
-// DeleteDevice removes a device registration by ID.
+// DeleteDevice removes one of the caller's own device registrations by ID.
+// Another user's device id resolves to ErrNotFound (404) so devices are never
+// deletable across users.
 func (h *SNSHandler) DeleteDevice(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.DeleteDevice(c.Request().Context(), id); err != nil {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	if err := h.svc.DeleteDeviceForUser(c.Request().Context(), id, principal.User.ID); err != nil {
 		return handleError(c, err)
 	}
 

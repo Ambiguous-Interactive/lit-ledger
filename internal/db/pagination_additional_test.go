@@ -170,16 +170,20 @@ func TestPaginationTotalContract_UntestedRepositories(t *testing.T) {
 		cacheRepo := NewRecommendationCacheRepository(database)
 		ctx := context.Background()
 
+		// Phase 5: ratings/reviews/reading_status are per-user, so seed a user
+		// to own all the rows this pagination contract writes.
+		userID := createUserContentContractUser(t, database, userContentContractUserDisplayNamePrefix+"Pagination")
+
 		bookIDs := createTestBooks(t, bookRepo, 4)
 
 		for i := 0; i < 3; i++ {
 			rating := &models.UserRating{BookID: bookIDs[i], Rating: 5}
-			if err := ratingRepo.Upsert(ctx, rating); err != nil {
+			if err := ratingRepo.Upsert(ctx, userID, rating); err != nil {
 				t.Fatalf("UserRatingRepository.Upsert() #%d returned unexpected error: %v", i, err)
 			}
 
 			review := &models.UserReview{BookID: bookIDs[i], ReviewText: "great", ContainsSpoilers: false}
-			if _, err := reviewRepo.Create(ctx, review); err != nil {
+			if _, err := reviewRepo.Create(ctx, userID, review); err != nil {
 				t.Fatalf("UserReviewRepository.Create() #%d returned unexpected error: %v", i, err)
 			}
 		}
@@ -187,7 +191,7 @@ func TestPaginationTotalContract_UntestedRepositories(t *testing.T) {
 		statuses := []string{"reading", "reading", "read", "reading"}
 		for i, value := range statuses {
 			entry := &models.ReadingStatus{BookID: bookIDs[i], Status: value}
-			if err := statusRepo.Upsert(ctx, entry); err != nil {
+			if err := statusRepo.Upsert(ctx, userID, entry); err != nil {
 				t.Fatalf("ReadingStatusRepository.Upsert() #%d returned unexpected error: %v", i, err)
 			}
 		}
@@ -207,7 +211,7 @@ func TestPaginationTotalContract_UntestedRepositories(t *testing.T) {
 			}
 		}
 
-		ratings, total, err := ratingRepo.List(ctx, 2, 10)
+		ratings, total, err := ratingRepo.List(ctx, userID, 2, 10)
 		if err != nil {
 			t.Fatalf("UserRatingRepository.List() returned unexpected error: %v", err)
 		}
@@ -218,7 +222,7 @@ func TestPaginationTotalContract_UntestedRepositories(t *testing.T) {
 			t.Fatalf("UserRatingRepository.List() total = %d, want 3", total)
 		}
 
-		reviews, total, err := reviewRepo.List(ctx, 2, 10)
+		reviews, total, err := reviewRepo.List(ctx, userID, 2, 10)
 		if err != nil {
 			t.Fatalf("UserReviewRepository.List() returned unexpected error: %v", err)
 		}
@@ -229,7 +233,7 @@ func TestPaginationTotalContract_UntestedRepositories(t *testing.T) {
 			t.Fatalf("UserReviewRepository.List() total = %d, want 3", total)
 		}
 
-		statusesAll, total, err := statusRepo.List(ctx, 2, 10)
+		statusesAll, total, err := statusRepo.List(ctx, userID, 2, 10)
 		if err != nil {
 			t.Fatalf("ReadingStatusRepository.List() returned unexpected error: %v", err)
 		}
@@ -240,7 +244,7 @@ func TestPaginationTotalContract_UntestedRepositories(t *testing.T) {
 			t.Fatalf("ReadingStatusRepository.List() total = %d, want 4", total)
 		}
 
-		statusesReading, total, err := statusRepo.ListByStatus(ctx, "reading", 2, 10)
+		statusesReading, total, err := statusRepo.ListByStatus(ctx, userID, "reading", 2, 10)
 		if err != nil {
 			t.Fatalf("ReadingStatusRepository.ListByStatus() returned unexpected error: %v", err)
 		}
