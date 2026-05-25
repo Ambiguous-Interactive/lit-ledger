@@ -170,9 +170,16 @@ describe("AppBody onboard gate", () => {
   });
 
   it("post-skip flow: optimistic cache write transitions URL to / exactly once and no wizard re-mount", async () => {
+    let librarySeeded = false;
     server.use(
       http.get("/api/config/wizard_completed", () => wizardComplete()),
-      http.get("/api/config/library_seeded", () => notFound()),
+      http.get("/api/config/library_seeded", () =>
+        librarySeeded
+          ? HttpResponse.json({
+              data: { key: "library_seeded", value: "true" },
+            })
+          : notFound(),
+      ),
       http.get("/api/books", () => emptyBooks()),
     );
 
@@ -205,6 +212,7 @@ describe("AppBody onboard gate", () => {
     });
 
     // Simulate the LibrarySeedWizard skip-mutation onSuccess.
+    librarySeeded = true;
     queryClient.setQueryData(["config", "library_seeded"], {
       data: { key: "library_seeded", value: "true" },
     });

@@ -19,6 +19,7 @@ import {
 
 import {
   getBook,
+  getBookLoans,
   deleteBook,
   getBookRelationships,
   getAuthors,
@@ -30,7 +31,12 @@ import BookCover from "@/components/BookCover";
 import EnrichmentPanel from "@/components/EnrichmentPanel";
 import SafeHtml from "@/components/SafeHtml";
 import DataErrorState from "@/components/DataErrorState";
-import { formatDate, formatRelativeTime } from "@/lib/format";
+import {
+  formatDate,
+  formatRelativeTime,
+  isLoanActive,
+  loanTypeBadgeVariant,
+} from "@/lib/format";
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return "";
@@ -89,11 +95,9 @@ function BookDetail() {
   const bookId = Number(id);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  // Realtime invalidation: a `books` event (created / updated /
-  // deleted, or an enrichment-driven rewrite) re-runs the queries
-  // backing this detail view, so cover / description / metadata
-  // refresh as soon as the worker emits.
-  useRealtimeInvalidate(["books"]);
+  // Realtime invalidation: `books` events refresh metadata, while `loans`
+  // events refresh the per-book loan history through its loans-prefixed key.
+  useRealtimeInvalidate(["books", "loans"]);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   // `?history=open` is produced by the Phase 3 redirect from the retired
   // `/calibre/books/:bookId/history` route so old bookmarks still surface
@@ -131,6 +135,12 @@ function BookDetail() {
     queryKey: ["books", bookId, "relationships"],
     queryFn: () => getBookRelationships(bookId),
     enabled: !isNaN(bookId),
+  });
+
+  const bookLoansQuery = useQuery({
+    queryKey: ["loans", "book", bookId],
+    queryFn: () => getBookLoans(bookId),
+    enabled: !isNaN(bookId) && !!bookQuery.data?.data,
   });
 
   const authorsQuery = useQuery({
@@ -215,8 +225,10 @@ function BookDetail() {
           <Link
             to="/library"
             className={buttonVariants({ variant: "ghost", size: "icon" })}
+            aria-label="Back to Library"
           >
             <ArrowLeft className="h-4 w-4" />
+            <span className="sr-only">Back to Library</span>
           </Link>
           <h1 className="text-3xl font-bold text-foreground">{book.title}</h1>
           {book.source && <SourceBadge source={book.source} />}
@@ -572,15 +584,6 @@ function BookDetail() {
         </CardContent>
       </Card>
 
-      {/* Loan History.
-          /api/loans does not accept a book filter and the book detail
-          payload does not surface its `book_instances` ids, so we cannot
-          correctly narrow the list to loans for THIS book without a
-          backend change. Rather than render unrelated loans, we keep a
-          navigable placeholder linking to /loans so the section is not
-          dead. A live per-book list can be restored once the backend
-          grows `GET /api/books/:id/loans` (or the detail payload
-          includes instance ids we can filter on). */}
       <Card data-testid="book-loan-history">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -594,9 +597,56 @@ function BookDetail() {
           </div>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-muted-foreground">
-            No loan history available for this book yet.
-          </p>
+          {bookLoansQuery.isLoading ? (
+            <div className="space-y-3">
+              {Array.from({ length: 2 }).map((_, i) => (
+                <Skeleton key={i} className="h-10 w-full" />
+              ))}
+            </div>
+          ) : bookLoansQuery.isError ? (
+            <DataErrorState
+              message="Couldn't load loan history."
+              onRetry={() => bookLoansQuery.refetch()}
+              compact
+            />
+          ) : (bookLoansQuery.data?.data ?? []).length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No loan history available for this book yet.
+            </p>
+          ) : (
+            <ul className="divide-y divide-border">
+              {(bookLoansQuery.data?.data ?? []).map((loan) => {
+                const active = isLoanActive(loan);
+                return (
+                  <li
+                    key={loan.id}
+                    className="flex flex-wrap items-center gap-3 py-2 text-sm"
+                  >
+                    <Badge variant={loanTypeBadgeVariant(loan.type)}>
+                      {loan.type}
+                    </Badge>
+                    <Link
+                      to={`/contacts/${loan.contactId}`}
+                      className="font-medium text-primary underline-offset-2 hover:underline"
+                    >
+                      Contact #{loan.contactId}
+                    </Link>
+                    <span className="text-muted-foreground">
+                      Checked out {formatDate(loan.dateOut)}
+                    </span>
+                    <Badge
+                      variant={active ? "outline" : "secondary"}
+                      className={
+                        active ? "border-green-200 text-green-800" : undefined
+                      }
+                    >
+                      {active ? "Active" : "Returned"}
+                    </Badge>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </CardContent>
       </Card>
 

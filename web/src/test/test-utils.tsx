@@ -171,3 +171,8 @@ export {
   within,
 } from "@testing-library/react";
 export { default as userEvent } from "@testing-library/user-event";
+
+// Resilient interaction helpers that wait for controlled-state to flush before
+// asserting/clicking — the cure for the slow-runner "typed but not registered"
+// / "clicked a still-disabled button" flakiness class. See ./interactions.ts.
+export { typeInto, clickWhenEnabled } from "./interactions";

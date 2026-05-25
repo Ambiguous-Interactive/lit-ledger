@@ -33,7 +33,7 @@ hook_append_unique() {
 
 hook_is_workflow_path() {
     case "$1" in
-        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|Makefile)
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs|Makefile)
             return 0
             ;;
         *)

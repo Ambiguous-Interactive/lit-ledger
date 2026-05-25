@@ -49,3 +49,14 @@ Runtime configuration is persisted in the `app_config` SQLite table and can be e
 | `calibre_enabled`         | boolean (`"true"` / `"false"`) | Master toggle for Calibre integration. Defaults to `false`. When `false`, the Calibre section is hidden in the UI; existing libraries are preserved (not deleted) so re-enabling restores them. Treat missing or empty values as `false`. |
 
 The `data_directory_override` key is read by the server at startup via a minimal read-only peek at the SQLite config table before opening the primary connection. Changes take effect on the next process restart, and the UI surfaces a restart-required banner when a pending override is detected. To apply a `data_directory_override`, restart the lit-ledger server process (e.g. `systemctl restart lit-ledger`, `docker compose restart`, or re-run the binary). See the Settings page for the full list of persisted config keys.
+
+## Docker app data (named volume)
+
+The `docker/docker-compose.yml` stack stores the lit-ledger app's data (the SQLite database) in the `app-data` Docker named volume, mounted at `/app/data`. Docker seeds the fresh volume from the image's `/app/data` directory, which is owned by the non-root `appuser`, so the volume is writable with no host-permission setup. A `docker compose down` _without_ `-v` preserves it across restarts.
+
+Pre-release users upgrading from an older compose that bind-mounted the host `./data` directory at `/app/data` should copy their existing database into the named volume once, from the repository root:
+
+```sh
+docker run --rm -v lit-ledger_app-data:/app/data -v "$PWD/data":/legacy:ro \
+  alpine sh -c 'cp -av /legacy/lit-ledger.db* /app/data/'
+```

@@ -23,7 +23,13 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/dev-deps-runtime.sh"
 export RUNTIME_UID="${RUNTIME_UID:-$(id -u)}"
 export RUNTIME_GID="${RUNTIME_GID:-$(id -g)}"
-export DOCKER_GID="${DOCKER_GID:-$(getent group docker 2>/dev/null | cut -d: -f3 || echo 999)}"
+# Resolve via the shared stat-first chain (socket owner → getent group
+# docker → 999); see resolve_docker_gid in scripts/lib/dev-deps-runtime.sh.
+# Stat-first because the compose file hard-mounts /var/run/docker.sock and a
+# stale getent/999 gid on a host whose socket gid differs would re-introduce
+# the supervisor EACCES crash-loop.
+DOCKER_GID="$(resolve_docker_gid)"
+export DOCKER_GID
 OTEL_COMPOSE_FILE="$REPO_ROOT/docker/docker-compose.yml"
 OTEL_SERVICE_NAME="lit-ledger-otel"
 DEPS_COMPOSE_FILE="$REPO_ROOT/docker/docker-compose.dev-deps.yml"

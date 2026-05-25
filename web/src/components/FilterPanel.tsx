@@ -132,6 +132,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       </div>
 
       <Select
+        aria-label="Filter by category"
         value={filters.category?.toString() ?? ""}
         onChange={(e) =>
           onFiltersChange({
@@ -150,6 +151,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       </Select>
 
       <Select
+        aria-label="Filter by tag"
         value={filters.tag?.toString() ?? ""}
         onChange={(e) =>
           onFiltersChange({
@@ -169,6 +171,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       </Select>
 
       <Input
+        aria-label="Filter by language"
         value={languageInput}
         onChange={(e) => handleLanguageChange(e.target.value)}
         placeholder="Filter by language..."
@@ -176,6 +179,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       />
 
       <Select
+        aria-label="Filter by reading status"
         value={filters.readingStatus ?? ""}
         onChange={(e) =>
           onFiltersChange({
@@ -197,6 +201,7 @@ function FilterPanel({ filters, onFiltersChange }: FilterPanelProps) {
       </div>
 
       <Select
+        aria-label="Sort library"
         value={filters.sort ?? ""}
         onChange={(e) =>
           onFiltersChange({

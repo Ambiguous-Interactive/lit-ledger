@@ -34,7 +34,7 @@ assert_pattern_in_file 'make -C "[$]REPO_ROOT" "[$]target"' "preflight agent con
 assert_pattern_in_file 'lint-workflows' "preflight agent contracts must be able to run workflow YAML/action lint" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_workflow_lint_path\(\)' "preflight agent contracts must keep workflow lint dispatch separate from workflow contract dispatch" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|Makefile' "preflight agent contracts must dispatch workflow lint for workflow lint inputs" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file 'scripts/check-ci-workflow-guards\.mjs\|scripts/check-ci-workflow-guards\.test\.mjs' "preflight agent contracts must dispatch workflow contracts for CI workflow semantic guard changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/check-ci-workflow-guards\.mjs\|scripts/check-ci-workflow-guards\.test\.mjs\|scripts/check-live-required-check\.mjs\|scripts/check-live-required-check\.test\.mjs' "preflight agent contracts must dispatch workflow contracts for CI workflow semantic guard changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/workflows/release\.yml\|\.goreleaser\.yml\|docker/Dockerfile\|scripts/release-contracts\.test\.sh' "preflight agent contracts must dispatch release contracts for release build path changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/hook-preflight-contracts\.test\.sh' "preflight agent contracts must be able to run hook preflight contracts" "$PREFLIGHT_SCRIPT"
@@ -44,6 +44,9 @@ assert_pattern_in_file 'scripts/docker-workspace-manifests\.test\.sh' "preflight
 assert_pattern_in_file 'scripts/contract-assertions-lib\.test\.sh' "preflight agent contracts must be able to run the contract-assertions lib self-test" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/shell-lint-contracts\.test\.sh' "preflight agent contracts must be able to run shell lint contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dev-deps-otel-required\.test\.sh' "preflight agent contracts must be able to run the dev-deps OTEL wrapper test" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/ruleset-contracts\.test\.sh' "preflight agent contracts must be able to run ruleset contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/ruleset-status-checks\.test\.sh' "preflight agent contracts must be able to run ruleset parser tests" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/apply-rulesets\.test\.sh' "preflight agent contracts must be able to run apply-rulesets tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.devcontainer/\*\|scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must dispatch devcontainer contracts for .devcontainer and script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'docker/Dockerfile\|package\.json\|package-lock\.json\|scripts/docker-workspace-manifests\.test\.sh' "preflight agent contracts must dispatch Docker workspace manifest contracts for Docker/npm manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'web/package\.json\|packages/\*/package\.json\|apps/\*/package\.json' "preflight agent contracts must dispatch Docker workspace manifest contracts for workspace package manifest changes" "$PREFLIGHT_SCRIPT"
@@ -52,6 +55,9 @@ assert_pattern_in_file 'scripts/lint-shell-files\.sh' "preflight agent contracts
 assert_pattern_in_file 'scripts/preflight-shell-lint\.sh' "preflight agent contracts must dispatch shell lint contracts when preflight shell lint wiring changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dev-deps-up\.sh\|scripts/dev-deps\.test\.sh\|scripts/dev-deps-otel-required\.test\.sh' "preflight agent contracts must dispatch focused dev-deps launcher tests for launcher/test changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.llm/skills/dev-launcher-contracts\.md\|\.llm/skills/quick-launch-dev\.md\|\.llm/skills/quick-launch-dev-troubleshooting\.md\|\.llm/skills/dependency-autohost\.md\|\.llm/skills/otel-first-logging\.md' "preflight agent contracts must dispatch focused dev-deps launcher tests for launcher guidance changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.github/rulesets/\*\.json\|\.github/workflows/ci\.yml' "preflight agent contracts must dispatch ruleset checks for ruleset and CI gate changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/apply-rulesets\.sh\|scripts/apply-rulesets\.test\.sh' "preflight agent contracts must dispatch ruleset checks for apply-rulesets changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/lib/ruleset-status-checks\.sh' "preflight agent contracts must dispatch ruleset checks for the shared ruleset parser" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'lint-skill-sizes' "preflight agent contracts must be able to run LLM file size checks" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.llm/\*\.md' "preflight agent contracts must recognize .llm/*.md as LLM size contract paths" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/llm-context-test-refs\.test\.sh' "preflight agent contracts must dispatch the llm-context _test.go reference check" "$PREFLIGHT_SCRIPT"
@@ -167,11 +173,18 @@ stub_contract_script "$tmp_repo/scripts/shell-lint-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/lint-stat-card-link.test.sh"
 stub_contract_script "$tmp_repo/scripts/llm-context-test-refs.test.sh"
 stub_contract_script "$tmp_repo/scripts/dev-deps-otel-required.test.sh"
+stub_contract_script "$tmp_repo/scripts/ruleset-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/ruleset-status-checks.test.sh"
+stub_contract_script "$tmp_repo/scripts/apply-rulesets.test.sh"
 mkdir -p "$tmp_repo/scripts/lib"
 cat > "$tmp_repo/scripts/lib/contract-assertions.sh" <<'LIBEOF'
 #!/usr/bin/env bash
 # stub contract-assertions library for preflight dispatch tests
 LIBEOF
+cat > "$tmp_repo/scripts/lib/ruleset-status-checks.sh" <<'EOF'
+#!/usr/bin/env bash
+# stub ruleset parser helper for preflight dispatch tests
+EOF
 cat > "$tmp_repo/scripts/lib/dev-deps-runtime.sh" <<'EOF'
 #!/usr/bin/env bash
 # stub dev-deps runtime helper for preflight dispatch tests
@@ -232,6 +245,10 @@ chmod +x "$tmp_repo/.githooks/pre-push"
 cat > "$tmp_repo/.github/workflows/ci.yml" <<'EOF'
 name: CI
 EOF
+mkdir -p "$tmp_repo/.github/rulesets"
+cat > "$tmp_repo/.github/rulesets/main.json" <<'EOF'
+{"name":"main-required-checks","rules":[]}
+EOF
 cat > "$tmp_repo/.github/workflows/release.yml" <<'EOF'
 name: Release
 EOF
@@ -247,6 +264,14 @@ cat > "$tmp_repo/scripts/check-ci-workflow-guards.mjs" <<'EOF'
 process.exit(0);
 EOF
 cat > "$tmp_repo/scripts/check-ci-workflow-guards.test.mjs" <<'EOF'
+#!/usr/bin/env node
+process.exit(0);
+EOF
+cat > "$tmp_repo/scripts/check-live-required-check.mjs" <<'EOF'
+#!/usr/bin/env node
+process.exit(0);
+EOF
+cat > "$tmp_repo/scripts/check-live-required-check.test.mjs" <<'EOF'
 #!/usr/bin/env node
 process.exit(0);
 EOF
@@ -350,8 +375,21 @@ EOF
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for ci workflow changes"
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for ci workflow changes"
     assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for ci workflow changes"
+    assert_log_contains "$contract_log" "ruleset-contracts.test.sh" "preflight agent contracts must run ruleset contracts for CI gate workflow changes"
+    assert_log_contains "$contract_log" "ruleset-status-checks.test.sh" "preflight agent contracts must run ruleset parser tests for CI gate workflow changes"
+    assert_log_contains "$contract_log" "apply-rulesets.test.sh" "preflight agent contracts must run apply-rulesets tests for CI gate workflow changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for ci-only workflow changes"
     assert_log_not_contains "$contract_log" "lint-skill-sizes" "preflight agent contracts should not run LLM file size checks for ci-only workflow changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    printf '{"name":"main-required-checks","rules":[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"CI Success"}]}}]}\n' > .github/rulesets/main.json
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for ruleset JSON changes"
+    assert_log_contains "$contract_log" "ruleset-contracts.test.sh" "preflight agent contracts must run ruleset contracts for ruleset JSON changes"
+    assert_log_contains "$contract_log" "ruleset-status-checks.test.sh" "preflight agent contracts must run ruleset parser tests for ruleset JSON changes"
+    assert_log_contains "$contract_log" "apply-rulesets.test.sh" "preflight agent contracts must run apply-rulesets tests for ruleset JSON changes"
+    assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts should not run dependabot contracts for ruleset-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -389,6 +427,15 @@ EOF
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for CI workflow semantic guard changes"
     assert_log_not_contains "$contract_log" "lint-workflows" "preflight agent contracts should not run workflow lint for CI workflow semantic guard-only changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for CI workflow semantic guard-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "// live ruleset guard update" >> scripts/check-live-required-check.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for live required-check guard changes"
+    assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for live required-check guard changes"
+    assert_log_contains "$contract_log" "ruleset-contracts.test.sh" "preflight agent contracts must run ruleset contracts for live required-check guard changes"
+    assert_log_not_contains "$contract_log" "lint-workflows" "preflight agent contracts should not run workflow lint for live required-check guard-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -516,6 +563,15 @@ EOF
     assert_log_contains "$contract_log" "contract-assertions-lib.test.sh" "preflight agent contracts must run contract-assertions lib self-test for scripts/lib/contract-assertions.sh changes"
     assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts should not run dependabot contracts for lib-only changes"
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for lib-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# ruleset parser edit" >> scripts/lib/ruleset-status-checks.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for ruleset parser changes"
+    assert_log_contains "$contract_log" "ruleset-contracts.test.sh" "preflight agent contracts must run ruleset contracts for ruleset parser changes"
+    assert_log_contains "$contract_log" "ruleset-status-checks.test.sh" "preflight agent contracts must run ruleset parser tests for parser changes"
+    assert_log_contains "$contract_log" "apply-rulesets.test.sh" "preflight agent contracts must run apply-rulesets tests for parser changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 

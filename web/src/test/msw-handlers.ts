@@ -271,6 +271,7 @@ export const handlers = [
   http.put("/api/books/:id/relationships", () =>
     HttpResponse.json({ authors: [], categoryIds: [], tagIds: [] }),
   ),
+  http.get("/api/books/:id/loans", () => HttpResponse.json(emptyList())),
   http.get("/api/books/:id/metadata-sources", () =>
     HttpResponse.json(emptyList()),
   ),

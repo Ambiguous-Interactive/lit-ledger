@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
 
 import {
+  clickWhenEnabled,
   renderWithProviders,
   screen,
+  typeInto,
   userEvent,
   waitFor,
 } from "@/test/test-utils";
@@ -72,9 +74,7 @@ describe("SetupWizard", () => {
         /^override$/i,
       )) as HTMLInputElement;
       // PathInputWithBrowser is the input we expect — it has a Browse button.
-      expect(
-        screen.getByTestId("path-input-browse-btn"),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId("path-input-browse-btn")).toBeInTheDocument();
       // Override value is empty — input reflects that.
       expect(input.value).toBe("");
       // The active value is displayed explicitly.
@@ -91,15 +91,12 @@ describe("SetupWizard", () => {
       });
       let putBody: unknown = null;
       server.use(
-        http.put(
-          "/api/config/data_directory_override",
-          async ({ request }) => {
-            putBody = await request.json();
-            return HttpResponse.json({
-              data: { key: "data_directory_override", value: "/newloc" },
-            });
-          },
-        ),
+        http.put("/api/config/data_directory_override", async ({ request }) => {
+          putBody = await request.json();
+          return HttpResponse.json({
+            data: { key: "data_directory_override", value: "/newloc" },
+          });
+        }),
       );
       const user = userEvent.setup();
       renderWithProviders(<SetupWizard />, { initialEntries: ["/setup"] });
@@ -107,14 +104,10 @@ describe("SetupWizard", () => {
       const input = (await screen.findByLabelText(
         /^override$/i,
       )) as HTMLInputElement;
-      await user.clear(input);
-      await user.type(input, "/newloc");
+      await typeInto(user, input, "/newloc");
 
       const saveBtn = screen.getByRole("button", { name: /save override/i });
-      await waitFor(() => {
-        expect(saveBtn).toBeEnabled();
-      });
-      await user.click(saveBtn);
+      await clickWhenEnabled(user, saveBtn);
 
       await waitFor(() => {
         expect(putBody).toMatchObject({ value: "/newloc" });
@@ -141,10 +134,7 @@ describe("SetupWizard", () => {
 
       await screen.findByRole("heading", { name: /data directory/i });
       const clearBtn = await screen.findByRole("button", { name: /clear/i });
-      await waitFor(() => {
-        expect(clearBtn).toBeEnabled();
-      });
-      await user.click(clearBtn);
+      await clickWhenEnabled(user, clearBtn);
 
       await waitFor(() => {
         expect(deleteCalled).toBe(true);
@@ -174,13 +164,9 @@ describe("SetupWizard", () => {
       const input = (await screen.findByLabelText(
         /^override$/i,
       )) as HTMLInputElement;
-      await user.clear(input);
-      await user.type(input, "/bogus");
+      await typeInto(user, input, "/bogus");
       const saveBtn = screen.getByRole("button", { name: /save override/i });
-      await waitFor(() => {
-        expect(saveBtn).toBeEnabled();
-      });
-      await user.click(saveBtn);
+      await clickWhenEnabled(user, saveBtn);
 
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(/invalid path/i);
@@ -295,11 +281,14 @@ describe("SetupWizard", () => {
       const pathInput = (await screen.findByLabelText(
         /library path/i,
       )) as HTMLInputElement;
-      await user.clear(pathInput);
-      await user.type(pathInput, "/cal/lib");
+      // "Save & Continue" is `disabled={... || (enabled && !libraryPath.trim())}`,
+      // so wait for the typed path to register and the button to enable before
+      // clicking — otherwise a slow runner clicks a disabled button (no-op) and
+      // no library is ever created.
+      await typeInto(user, pathInput, "/cal/lib");
 
       const btn = screen.getByRole("button", { name: /save & continue/i });
-      await user.click(btn);
+      await clickWhenEnabled(user, btn);
 
       await waitFor(() => {
         expect(createdPayload).not.toBeNull();
@@ -339,23 +328,25 @@ describe("SetupWizard", () => {
             data: { key: "calibre_enabled", value: body.value },
           });
         }),
-        http.post(
-          "/api/calibre/libraries/:id/sync",
-          ({ params }) => {
-            syncCallCount += 1;
-            syncedId = Number(params.id);
-            return HttpResponse.json({ data: { accepted: true } }, { status: 202 });
-          },
-        ),
+        http.post("/api/calibre/libraries/:id/sync", ({ params }) => {
+          syncCallCount += 1;
+          syncedId = Number(params.id);
+          return HttpResponse.json(
+            { data: { accepted: true } },
+            { status: 202 },
+          );
+        }),
       );
 
       renderWithProviders(<SetupWizard />, { initialEntries: ["/setup"] });
       const pathInput = (await screen.findByLabelText(
         /library path/i,
       )) as HTMLInputElement;
-      await user.clear(pathInput);
-      await user.type(pathInput, "/cal/lib");
-      await user.click(screen.getByRole("button", { name: /save & continue/i }));
+      await typeInto(user, pathInput, "/cal/lib");
+      await clickWhenEnabled(
+        user,
+        screen.getByRole("button", { name: /save & continue/i }),
+      );
 
       await waitFor(() => {
         expect(syncCallCount).toBe(1);
@@ -396,9 +387,11 @@ describe("SetupWizard", () => {
       const pathInput = (await screen.findByLabelText(
         /library path/i,
       )) as HTMLInputElement;
-      await user.clear(pathInput);
-      await user.type(pathInput, "/cal/lib");
-      await user.click(screen.getByRole("button", { name: /save & continue/i }));
+      await typeInto(user, pathInput, "/cal/lib");
+      await clickWhenEnabled(
+        user,
+        screen.getByRole("button", { name: /save & continue/i }),
+      );
 
       const banner = await screen.findByTestId("wizard-warning-banner");
       expect(banner).toHaveTextContent(/background sync could not be started/i);
@@ -422,11 +415,10 @@ describe("SetupWizard", () => {
       const pathInput = (await screen.findByLabelText(
         /library path/i,
       )) as HTMLInputElement;
-      await user.clear(pathInput);
-      await user.type(pathInput, "/cal/lib");
+      await typeInto(user, pathInput, "/cal/lib");
 
       const btn = screen.getByRole("button", { name: /save & continue/i });
-      await user.click(btn);
+      await clickWhenEnabled(user, btn);
 
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(/bad library/i);
@@ -452,17 +444,18 @@ describe("SetupWizard", () => {
       const pathInput = (await screen.findByLabelText(
         /library path/i,
       )) as HTMLInputElement;
-      await user.clear(pathInput);
-      await user.type(pathInput, "/cal/lib");
+      await typeInto(user, pathInput, "/cal/lib");
 
       const btn = screen.getByRole("button", { name: /save & continue/i });
-      await user.click(btn);
+      await clickWhenEnabled(user, btn);
 
       // A warning/status banner appears about "already registered; continuing".
       await waitFor(() => {
         const statuses = screen.queryAllByRole("status");
         expect(
-          statuses.some((el) => /already registered/i.test(el.textContent ?? "")),
+          statuses.some((el) =>
+            /already registered/i.test(el.textContent ?? ""),
+          ),
         ).toBe(true);
       });
     });

@@ -1,4 +1,5 @@
 import { test, expect, type Route } from "@playwright/test";
+import { seedAuthenticatedSession } from "./helpers/auth";
 
 // Runs against `vite preview` with NO backend; all /api/** traffic is stubbed
 // at the network layer. Verifies the setup wizard completion flow does NOT
@@ -23,32 +24,30 @@ test.describe("Setup wizard completion flow", () => {
       }
     });
 
-    await page.route("**/api/config/wizard_completed", async (route: Route) => {
-      if (wizardCompleted) {
+    // Register broad routes first because Playwright evaluates route handlers
+    // in LIFO order.
+    await page.route("**/api/**", async (route: Route) => {
+      const method = route.request().method();
+      if (method === "GET") {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({
-            data: { key: "wizard_completed", value: "true" },
-          }),
+          body: JSON.stringify({ data: [], meta: { total: 0 } }),
         });
         return;
       }
-      await route.fulfill({
-        status: 404,
-        contentType: "application/json",
-        body: JSON.stringify({ error: { code: 404, message: "not found" } }),
-      });
+      await route.fulfill({ status: 204 });
     });
 
     await page.route("**/api/config/**", async (route: Route) => {
       const url = new URL(route.request().url());
       const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
       if (route.request().method() === "GET") {
+        const value = key === "library_seeded" ? "true" : "";
         await route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ data: { key, value: "" } }),
+          body: JSON.stringify({ data: { key, value } }),
         });
         return;
       }
@@ -65,6 +64,19 @@ test.describe("Setup wizard completion flow", () => {
         return;
       }
       await route.fallback();
+    });
+
+    await page.route("**/api/config/wizard_completed", async (route: Route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: {
+            key: "wizard_completed",
+            value: wizardCompleted ? "true" : "false",
+          },
+        }),
+      });
     });
 
     await page.route("**/api/wizard", async (route: Route) => {
@@ -99,18 +111,7 @@ test.describe("Setup wizard completion flow", () => {
       });
     });
 
-    await page.route("**/api/**", async (route: Route) => {
-      const method = route.request().method();
-      if (method === "GET") {
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ data: [], meta: { total: 0 } }),
-        });
-        return;
-      }
-      await route.fulfill({ status: 204 });
-    });
+    await seedAuthenticatedSession(page);
 
     await page.goto("/setup");
     await expect(page).toHaveURL(/\/setup$/);

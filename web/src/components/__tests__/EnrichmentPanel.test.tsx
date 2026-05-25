@@ -501,11 +501,11 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
   // resolves and shows success banner.
   it("M2: shows pending state and success banner on slow apply", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
-    let resolvePut: (() => void) | null = null;
+    const putControl: { resolve?: () => void } = {};
     server.use(
       http.put("/api/books/:id", async () => {
         await new Promise<void>((r) => {
-          resolvePut = r;
+          putControl.resolve = r;
         });
         return HttpResponse.json({ data: { id: 42 } });
       }),
@@ -529,7 +529,7 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     expect(applyBtn.querySelector(".animate-spin")).not.toBeNull();
 
     // Resolve: success banner appears.
-    resolvePut?.();
+    putControl.resolve?.();
     await waitFor(() => {
       const matches = screen.getAllByText(/Changes applied successfully\./i);
       expect(matches.length).toBeGreaterThan(0);
@@ -847,7 +847,8 @@ describe("EnrichmentPanel cache invalidation (Fix 2)", () => {
     // Each invalidateQueries call is `(filter)` where filter is
     // `{ queryKey: [...] }`. Return only the queryKeys for easy
     // arrayContains-style assertions.
-    return spy.mock.calls
+    const calls = spy.mock.calls as Array<[{ queryKey?: unknown[] }?]>;
+    return calls
       .map(
         (args) => (args[0] as { queryKey?: unknown[] } | undefined)?.queryKey,
       )

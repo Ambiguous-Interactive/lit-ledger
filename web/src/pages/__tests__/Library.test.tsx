@@ -9,6 +9,7 @@ import {
   renderWithProviders,
   screen,
   seedAuthenticatedSession,
+  typeInto,
   waitFor,
   userEvent,
   makeTestQueryClient,
@@ -278,9 +279,13 @@ describe("Library", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
+    const user = userEvent.setup();
     const input = await screen.findByPlaceholderText(/search books/i);
-    await userEvent.type(input, "foo");
-    await userEvent.keyboard("{Enter}");
+    // Wait for the typed query to register before pressing Enter: the submit
+    // handler reads `q` from controlled state, so a slow-runner race where the
+    // keystrokes haven't flushed would submit an empty query.
+    await typeInto(user, input, "foo");
+    await user.keyboard("{Enter}");
     // After submit, URL must carry BOTH mediaType=physical AND q=foo.
     await waitFor(() => {
       const loc = document.body.getAttribute("data-test-location") ?? "";
@@ -288,9 +293,7 @@ describe("Library", () => {
       expect(loc).toContain("q=foo");
     });
     // Clicking "Back to Library" clears `q` but keeps `mediaType=physical`.
-    await userEvent.click(
-      screen.getByRole("link", { name: /back to library/i }),
-    );
+    await user.click(screen.getByRole("link", { name: /back to library/i }));
     await waitFor(() => {
       const loc = document.body.getAttribute("data-test-location") ?? "";
       expect(loc).toContain("mediaType=physical");

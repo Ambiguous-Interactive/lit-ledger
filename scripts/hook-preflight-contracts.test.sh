@@ -102,7 +102,7 @@ assert_hook_executable_mode "$PRE_COMMIT"
 assert_hook_executable_mode "$PRE_PUSH"
 
 assert_pattern_in_file 'classify_hook_files\(\)' "hook category classifier function missing" "$CATEGORY_SCRIPT"
-assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|scripts/check-ci-workflow-guards\.mjs\|scripts/check-ci-workflow-guards\.test\.mjs\|Makefile' "workflow category patterns missing" "$CATEGORY_SCRIPT"
+assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|scripts/check-ci-workflow-guards\.mjs\|scripts/check-ci-workflow-guards\.test\.mjs\|scripts/check-live-required-check\.mjs\|scripts/check-live-required-check\.test\.mjs\|Makefile' "workflow category patterns missing" "$CATEGORY_SCRIPT"
 assert_pattern_in_file '\.llm/\*\|scripts/lint-llm-instructions\.ps1' "LLM category patterns missing" "$CATEGORY_SCRIPT"
 assert_pattern_in_file 'scripts/\*\.sh\|\.devcontainer/\*\|scripts/dev\.ps1\|scripts/dev\.ps1\.test\.ps1\|web/vite\.config\.ts\|\.githooks/pre-commit' "dev reliability category patterns missing" "$CATEGORY_SCRIPT"
 
@@ -199,6 +199,7 @@ assert_pattern_in_file '^check-agent-workflow-preflights:.*check-agent-contracts
 assert_pattern_in_file '^check-agent-workflow-preflights:.*check-agent-shell-guardrails-early' "check-agent-workflow-preflights must include check-agent-shell-guardrails-early" "Makefile"
 assert_pattern_in_file '^agent-workflow-checks:.*lint-backend-after-preflight' "agent-workflow-checks must include lint-backend-after-preflight" "Makefile"
 assert_pattern_in_file '^agent-workflow-checks:.*test-backend-after-preflight' "agent-workflow-checks must include test-backend-after-preflight" "Makefile"
+assert_pattern_in_file '^agent-workflow-checks:.*test-live-required-check' "agent-workflow-checks must include test-live-required-check" "Makefile"
 
 skip_output="$(make check-dev-reliability-deps SKIP_DEV_RELIABILITY_DEPS=1 2>&1 || true)"
 if [[ "$skip_output" != *"Dev startup reliability dependency preflight skipped (SKIP_DEV_RELIABILITY_DEPS=1)"* ]]; then

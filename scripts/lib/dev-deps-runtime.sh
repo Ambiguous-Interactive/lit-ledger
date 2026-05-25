@@ -13,6 +13,64 @@ DEV_DEP_STATE_PREFLIGHT_REASON=""
 # shellcheck disable=SC2034  # Read by dev.sh / dev-deps-up.sh after sourced preflight calls.
 DEV_DEP_STATE_PREFLIGHT_PATH=""
 
+# The conventional host docker daemon unix socket. docker/docker-compose.yml
+# hard-mounts exactly this path into the supervisor container regardless of
+# DOCKER_HOST, so its owning gid is the one that must be baked into the
+# supervisor image's `docker` group via the DOCKER_GID build arg.
+readonly DEV_DEPS_DOCKER_SOCKET_PATH="/var/run/docker.sock"
+# Compose's documented DOCKER_GID default (docker/docker-compose.yml,
+# docker/Dockerfile.supervisor). Used only as a last-resort fallback.
+readonly DEV_DEPS_DOCKER_GID_DEFAULT="999"
+
+# resolve_docker_gid prints the gid to bake into the supervisor image's
+# `docker` group as the DOCKER_GID build arg. Resolution order (a strict
+# superset of the historical `getent group docker` behaviour):
+#
+#   1. An already-set non-empty DOCKER_GID wins — the operator (or an outer
+#      CI step) has deliberately chosen it.
+#   2. Otherwise stat the bind-mounted host socket and use its owning gid.
+#      This is the most robust source: on some runners the socket is owned by
+#      a group that is NOT literally named "docker" (root group, a
+#      numeric-only group, …), which `getent group docker` misses entirely
+#      while a stat of the socket reflects the real owner.
+#   3. Otherwise fall back to `getent group docker` (the old behaviour, kept
+#      so hosts without a stat-able socket still resolve the named group).
+#   4. Otherwise the compose default 999.
+#
+# Shares the socket -> getent -> 999 fallback chain with resolveDockerGID in
+# internal/supervisor/compose_socket_integration_test.go. The two differ
+# DELIBERATELY on operator precedence: these launchers honor an explicit,
+# operator-set DOCKER_GID first (preserving the historical
+# `${DOCKER_GID:-...}` override contract — a strict superset of the old
+# getent-only behaviour), whereas the integration test treats any inherited
+# DOCKER_GID as potentially stale and lets the actual socket owner win so a
+# leftover value cannot silently re-introduce the EACCES crash-loop it exists
+# to catch.
+resolve_docker_gid() {
+  if [ -n "${DOCKER_GID:-}" ]; then
+    printf '%s\n' "${DOCKER_GID}"
+    return 0
+  fi
+  local socket_gid=""
+  if socket_gid="$(stat -c '%g' "$DEV_DEPS_DOCKER_SOCKET_PATH" 2>/dev/null)" \
+    && [ -n "$socket_gid" ]; then
+    printf '%s\n' "$socket_gid"
+    return 0
+  fi
+  if socket_gid="$(stat -f '%g' "$DEV_DEPS_DOCKER_SOCKET_PATH" 2>/dev/null)" \
+    && [ -n "$socket_gid" ]; then
+    printf '%s\n' "$socket_gid"
+    return 0
+  fi
+  local group_gid=""
+  if group_gid="$(getent group docker 2>/dev/null | cut -d: -f3)" \
+    && [ -n "$group_gid" ]; then
+    printf '%s\n' "$group_gid"
+    return 0
+  fi
+  printf '%s\n' "$DEV_DEPS_DOCKER_GID_DEFAULT"
+}
+
 dev_deps_container_names() {
   printf '%s\n' \
     "$DEV_DEPS_CALIBRE_CONTAINER" \

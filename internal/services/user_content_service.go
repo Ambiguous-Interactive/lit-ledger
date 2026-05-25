@@ -24,6 +24,8 @@ type UserContentService struct {
 	reviewRepo      *db.UserReviewRepository
 	statusRepo      *db.ReadingStatusRepository
 	personalRecRepo *db.PersonalRecommendationRepository
+	bookRepo        *db.BookRepository
+	contactRepo     *db.ContactRepository
 }
 
 // NewUserContentService returns a UserContentService backed by the given repositories.
@@ -32,12 +34,16 @@ func NewUserContentService(
 	reviewRepo *db.UserReviewRepository,
 	statusRepo *db.ReadingStatusRepository,
 	personalRecRepo *db.PersonalRecommendationRepository,
+	bookRepo *db.BookRepository,
+	contactRepo *db.ContactRepository,
 ) *UserContentService {
 	return &UserContentService{
 		ratingRepo:      ratingRepo,
 		reviewRepo:      reviewRepo,
 		statusRepo:      statusRepo,
 		personalRecRepo: personalRecRepo,
+		bookRepo:        bookRepo,
+		contactRepo:     contactRepo,
 	}
 }
 
@@ -45,6 +51,9 @@ func NewUserContentService(
 func (s *UserContentService) SetRating(ctx context.Context, userID, bookID int64, rating int) (*models.UserRating, error) {
 	if rating < 1 || rating > 5 {
 		return nil, &ValidationError{Field: "rating", Message: "must be between 1 and 5"}
+	}
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return nil, err
 	}
 
 	r := &models.UserRating{
@@ -60,11 +69,17 @@ func (s *UserContentService) SetRating(ctx context.Context, userID, bookID int64
 
 // GetRating retrieves the given user's rating for the given book.
 func (s *UserContentService) GetRating(ctx context.Context, userID, bookID int64) (*models.UserRating, error) {
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return nil, err
+	}
 	return s.ratingRepo.GetByBookID(ctx, userID, bookID)
 }
 
 // DeleteRating removes the given user's rating for the given book.
 func (s *UserContentService) DeleteRating(ctx context.Context, userID, bookID int64) error {
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return err
+	}
 	return s.ratingRepo.Delete(ctx, userID, bookID)
 }
 
@@ -77,6 +92,9 @@ func (s *UserContentService) ListRatings(ctx context.Context, userID int64, limi
 func (s *UserContentService) SetReview(ctx context.Context, userID, bookID int64, reviewText string, containsSpoilers bool) (*models.UserReview, error) {
 	if reviewText == "" {
 		return nil, &ValidationError{Field: "reviewText", Message: "is required"}
+	}
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return nil, err
 	}
 
 	existing, err := s.reviewRepo.GetByBookID(ctx, userID, bookID)
@@ -106,11 +124,17 @@ func (s *UserContentService) SetReview(ctx context.Context, userID, bookID int64
 
 // GetReview retrieves the given user's review for the given book.
 func (s *UserContentService) GetReview(ctx context.Context, userID, bookID int64) (*models.UserReview, error) {
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return nil, err
+	}
 	return s.reviewRepo.GetByBookID(ctx, userID, bookID)
 }
 
 // DeleteReview removes the given user's review for the given book.
 func (s *UserContentService) DeleteReview(ctx context.Context, userID, bookID int64) error {
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return err
+	}
 	return s.reviewRepo.Delete(ctx, userID, bookID)
 }
 
@@ -123,6 +147,9 @@ func (s *UserContentService) ListReviews(ctx context.Context, userID int64, limi
 func (s *UserContentService) SetReadingStatus(ctx context.Context, userID, bookID int64, status string) (*models.ReadingStatus, error) {
 	if !validReadingStatuses[status] {
 		return nil, &ValidationError{Field: "status", Message: "must be one of: want_to_read, reading, read, abandoned"}
+	}
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return nil, err
 	}
 
 	rs := &models.ReadingStatus{
@@ -138,11 +165,17 @@ func (s *UserContentService) SetReadingStatus(ctx context.Context, userID, bookI
 
 // GetReadingStatus retrieves the given user's reading status for the given book.
 func (s *UserContentService) GetReadingStatus(ctx context.Context, userID, bookID int64) (*models.ReadingStatus, error) {
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return nil, err
+	}
 	return s.statusRepo.GetByBookID(ctx, userID, bookID)
 }
 
 // DeleteReadingStatus removes the given user's reading status for the given book.
 func (s *UserContentService) DeleteReadingStatus(ctx context.Context, userID, bookID int64) error {
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return err
+	}
 	return s.statusRepo.Delete(ctx, userID, bookID)
 }
 
@@ -173,6 +206,12 @@ func (s *UserContentService) RecommendToContact(ctx context.Context, bookID, con
 	if contactID <= 0 {
 		return nil, &ValidationError{Field: "contactId", Message: "must be a positive integer"}
 	}
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return nil, err
+	}
+	if err := s.requireContactExists(ctx, contactID); err != nil {
+		return nil, err
+	}
 
 	rec := &models.PersonalRecommendation{
 		BookID:    bookID,
@@ -192,15 +231,31 @@ func (s *UserContentService) GetPersonalRecommendation(ctx context.Context, id i
 
 // ListRecommendationsForBook returns all personal recommendations for a book.
 func (s *UserContentService) ListRecommendationsForBook(ctx context.Context, bookID int64) ([]models.PersonalRecommendation, error) {
+	if err := s.requireBookExists(ctx, bookID); err != nil {
+		return nil, err
+	}
 	return s.personalRecRepo.ListByBookID(ctx, bookID)
 }
 
 // ListRecommendationsForContact returns all personal recommendations for a contact.
 func (s *UserContentService) ListRecommendationsForContact(ctx context.Context, contactID int64) ([]models.PersonalRecommendation, error) {
+	if err := s.requireContactExists(ctx, contactID); err != nil {
+		return nil, err
+	}
 	return s.personalRecRepo.ListByContactID(ctx, contactID)
 }
 
 // DeletePersonalRecommendation removes a personal recommendation by ID.
 func (s *UserContentService) DeletePersonalRecommendation(ctx context.Context, id int64) error {
 	return s.personalRecRepo.Delete(ctx, id)
+}
+
+func (s *UserContentService) requireBookExists(ctx context.Context, bookID int64) error {
+	_, err := s.bookRepo.GetByID(ctx, bookID)
+	return err
+}
+
+func (s *UserContentService) requireContactExists(ctx context.Context, contactID int64) error {
+	_, err := s.contactRepo.GetByID(ctx, contactID)
+	return err
 }

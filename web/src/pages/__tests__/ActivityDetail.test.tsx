@@ -3,7 +3,7 @@
  * params, the tab UX, and the polling contract.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, type JsonBodyType } from "msw";
 
 import {
   act,
@@ -20,7 +20,10 @@ interface CapturedRequest {
   searchParams: URLSearchParams;
 }
 
-function captureGetRequests(path: string, body: unknown): CapturedRequest[] {
+function captureGetRequests(
+  path: string,
+  body: JsonBodyType,
+): CapturedRequest[] {
   const captured: CapturedRequest[] = [];
   server.use(
     http.get(path, ({ request }) => {

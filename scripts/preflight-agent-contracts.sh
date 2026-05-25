@@ -18,6 +18,9 @@ readonly SHELL_LINT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/shell-lint-contracts.tes
 readonly STAT_CARD_LINT_SELF_TEST_SCRIPT="$REPO_ROOT/scripts/lint-stat-card-link.test.sh"
 readonly LLM_CONTEXT_TEST_REFS_SCRIPT="$REPO_ROOT/scripts/llm-context-test-refs.test.sh"
 readonly DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT="$REPO_ROOT/scripts/dev-deps-otel-required.test.sh"
+readonly RULESET_CONTRACT_SCRIPT="$REPO_ROOT/scripts/ruleset-contracts.test.sh"
+readonly RULESET_STATUS_CHECKS_TEST_SCRIPT="$REPO_ROOT/scripts/ruleset-status-checks.test.sh"
+readonly APPLY_RULESETS_TEST_SCRIPT="$REPO_ROOT/scripts/apply-rulesets.test.sh"
 
 append_unique_path() {
     local candidate="$1"
@@ -64,7 +67,7 @@ is_changelog_contract_path() {
 is_workflow_contract_path() {
     local path="$1"
     case "$path" in
-        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/workflow-contracts.test.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs)
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/workflow-contracts.test.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs)
             return 0
             ;;
         *)
@@ -294,6 +297,30 @@ is_dev_deps_launcher_contract_path() {
     esac
 }
 
+is_ruleset_contract_path() {
+    local path="$1"
+    case "$path" in
+        .github/rulesets/*.json|.github/workflows/ci.yml)
+            return 0
+            ;;
+        scripts/apply-rulesets.sh|scripts/apply-rulesets.test.sh)
+            return 0
+            ;;
+        scripts/ruleset-contracts.test.sh|scripts/ruleset-status-checks.test.sh|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs)
+            return 0
+            ;;
+        scripts/lib/ruleset-status-checks.sh)
+            return 0
+            ;;
+        .llm/skills/ci-single-gate.md|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 run_contract_if_needed() {
     local enabled="$1"
     local script_path="$2"
@@ -341,6 +368,7 @@ main() {
     local run_stat_card_lint_self_test=false
     local run_llm_context_test_refs=false
     local run_dev_deps_otel_required_test=false
+    local run_ruleset_contracts=false
 
     changed_paths=()
     collect_changed_paths
@@ -393,9 +421,12 @@ main() {
         if is_dev_deps_launcher_contract_path "$changed_path"; then
             run_dev_deps_otel_required_test=true
         fi
+        if is_ruleset_contract_path "$changed_path"; then
+            run_ruleset_contracts=true
+        fi
     done
 
-    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_workflow_lint" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false ]]; then
+    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_workflow_lint" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false && "$run_ruleset_contracts" == false ]]; then
         echo "No guardrail contract-sensitive file changes detected for preflight"
         return 0
     fi
@@ -413,6 +444,9 @@ main() {
     run_contract_if_needed "$run_stat_card_lint_self_test" "$STAT_CARD_LINT_SELF_TEST_SCRIPT" "stat-card link belt-guard self-test"
     run_contract_if_needed "$run_llm_context_test_refs" "$LLM_CONTEXT_TEST_REFS_SCRIPT" "llm-context _test.go reference contract"
     run_contract_if_needed "$run_dev_deps_otel_required_test" "$DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT" "dev-deps OTEL hard-prereq wrapper test"
+    run_contract_if_needed "$run_ruleset_contracts" "$RULESET_CONTRACT_SCRIPT" "ruleset contracts"
+    run_contract_if_needed "$run_ruleset_contracts" "$RULESET_STATUS_CHECKS_TEST_SCRIPT" "ruleset status-check parser tests"
+    run_contract_if_needed "$run_ruleset_contracts" "$APPLY_RULESETS_TEST_SCRIPT" "apply-rulesets tests"
 
     if [[ "$run_llm_size_contracts" == "true" ]]; then
         echo "Running LLM file size contracts..."

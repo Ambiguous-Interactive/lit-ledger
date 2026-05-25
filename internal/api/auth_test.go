@@ -1814,7 +1814,8 @@ func setupTestServerWithoutDefaultAuth(t *testing.T, cfg *config.Config) (*echo.
 
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
-	api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	t.Cleanup(svcs.StopBackground)
 	return e, database
 }
 

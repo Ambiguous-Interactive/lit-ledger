@@ -226,7 +226,14 @@ EOF
   local expected_uid expected_gid expected_docker_gid
   expected_uid="$(id -u)"
   expected_gid="$(id -g)"
-  expected_docker_gid="$(getent group docker 2>/dev/null | cut -d: -f3 || echo 999)"
+  # Mirror start_deps_stack's resolution exactly: it now uses the shared
+  # stat-first chain (socket owner → getent group docker → 999), a strict
+  # superset of the old getent-only behaviour. DOCKER_GID is unset here, so
+  # resolve_docker_gid (sourced via dev.sh) yields the same value the launcher
+  # exported. Asserting against the helper rather than a hardcoded getent
+  # snapshot keeps the contract honest on hosts whose socket gid differs from
+  # the named docker group.
+  expected_docker_gid="$(resolve_docker_gid)"
   local result="fail"
   if [ "$rc" -eq 0 ] \
     && [ "${RUNTIME_UID:-}" = "$expected_uid" ] \
@@ -243,6 +250,85 @@ EOF
   # shellcheck disable=SC2034  # Read by stop_deps_stack via global state.
   DEPS_STACK_STARTED=0
   report "start_deps_stack_exports_runtime_ids" "$result"
+}
+
+# Test 1c2 (non-Docker unit): pin every branch of the shared resolve_docker_gid
+# helper (sourced via dev.sh) with stubbed `stat`/`getent` so the
+# operator-wins, socket-stat, getent-fallback, and 999-final paths are each
+# exercised deterministically — independent of the host's real socket/group.
+test_resolve_docker_gid_resolution_chain() {
+  local stub_dir saved_path got result="pass"
+  stub_dir="$(mktemp -d)"
+  saved_path="$PATH"
+
+  _mk_stat_stub() { # $1 = gid to print, empty => exit 1 (stat failure)
+    if [ -n "$1" ]; then
+      printf '#!/usr/bin/env bash\necho "%s"\n' "$1" >"$stub_dir/stat"
+    else
+      printf '#!/usr/bin/env bash\nexit 1\n' >"$stub_dir/stat"
+    fi
+    chmod +x "$stub_dir/stat"
+  }
+  _mk_getent_stub() { # $1 = gid to embed, empty => exit 1 (getent failure)
+    if [ -n "$1" ]; then
+      printf '#!/usr/bin/env bash\necho "docker:x:%s:"\n' "$1" >"$stub_dir/getent"
+    else
+      printf '#!/usr/bin/env bash\nexit 1\n' >"$stub_dir/getent"
+    fi
+    chmod +x "$stub_dir/getent"
+  }
+
+  # 1. Operator-set DOCKER_GID wins outright (stat/getent must NOT override it).
+  _mk_stat_stub "1111"
+  _mk_getent_stub "2222"
+  export PATH="$stub_dir:$saved_path"
+  got="$(DOCKER_GID=4242 resolve_docker_gid)"
+  export PATH="$saved_path"
+  [ "$got" = "4242" ] || result="fail"
+
+  # 2. No operator value, socket stat succeeds -> socket owner gid.
+  _mk_stat_stub "1234"
+  _mk_getent_stub "2222"
+  export PATH="$stub_dir:$saved_path"
+  got="$(unset DOCKER_GID; resolve_docker_gid)"
+  export PATH="$saved_path"
+  [ "$got" = "1234" ] || result="fail"
+
+  # 3. GNU stat fails, BSD stat succeeds -> socket owner gid still wins.
+  cat >"$stub_dir/stat" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-f" ]; then
+  echo "3456"
+  exit 0
+fi
+exit 1
+EOF
+  chmod +x "$stub_dir/stat"
+  _mk_getent_stub "2222"
+  export PATH="$stub_dir:$saved_path"
+  got="$(unset DOCKER_GID; resolve_docker_gid)"
+  export PATH="$saved_path"
+  [ "$got" = "3456" ] || result="fail"
+
+  # 4. Socket stat fails, getent group docker succeeds -> named-group gid.
+  _mk_stat_stub ""
+  _mk_getent_stub "5678"
+  export PATH="$stub_dir:$saved_path"
+  got="$(unset DOCKER_GID; resolve_docker_gid)"
+  export PATH="$saved_path"
+  [ "$got" = "5678" ] || result="fail"
+
+  # 5. Both stat and getent fail -> compose default 999.
+  _mk_stat_stub ""
+  _mk_getent_stub ""
+  export PATH="$stub_dir:$saved_path"
+  got="$(unset DOCKER_GID; resolve_docker_gid)"
+  export PATH="$saved_path"
+  [ "$got" = "999" ] || result="fail"
+
+  unset -f _mk_stat_stub _mk_getent_stub
+  rm -rf "$stub_dir"
+  report "resolve_docker_gid_resolution_chain" "$result"
 }
 
 # Test 1d (non-Docker contract): the dev-deps compose file must wire the
@@ -2855,7 +2941,10 @@ test_compose_stack_brings_up_supervisor_socket() {
   local runtime_uid runtime_gid docker_gid
   runtime_uid="$(id -u)"
   runtime_gid="$(id -g)"
-  docker_gid="$(getent group docker 2>/dev/null | cut -d: -f3 || echo 999)"
+  # Resolve via the shared stat-first chain (socket owner → getent group
+  # docker → 999) so this real-docker bring-up bakes the gid that actually
+  # owns the bind-mounted host socket, matching the launcher contract.
+  docker_gid="$(resolve_docker_gid)"
 
   emit_failure_diagnostics() {
     local reason="$1"
@@ -2940,6 +3029,7 @@ echo "========================="
 
 test_no_deps_resolves_to_off_and_sets_fallback_env
 test_start_deps_stack_exports_runtime_ids
+test_resolve_docker_gid_resolution_chain
 test_compose_wires_relaxed_socket_dir_policy
 test_dev_deps_up_ensures_bundled_otel_service_target
 test_dev_deps_up_compose_includes_build_flag

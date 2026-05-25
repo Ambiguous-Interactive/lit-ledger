@@ -1,5 +1,6 @@
 import { test, expect, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { seedAuthenticatedSession } from "./helpers/auth";
 
 // -----------------------------------------------------------------------------
 // Accessibility regression gate for the three critical pages under this
@@ -37,7 +38,8 @@ async function stubApi(page: import("@playwright/test").Page) {
   await page.route("**/api/config/**", async (route: Route) => {
     const url = new URL(route.request().url());
     const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
-    const value = key === "wizard_completed" ? "true" : "";
+    const value =
+      key === "wizard_completed" || key === "library_seeded" ? "true" : "";
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -60,6 +62,8 @@ async function stubApi(page: import("@playwright/test").Page) {
       }),
     });
   });
+
+  await seedAuthenticatedSession(page);
 }
 
 const PAGES: { name: string; url: string }[] = [

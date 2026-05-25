@@ -69,7 +69,14 @@ fi
 if [[ -f "$COMPOSE_FILE" ]]; then
   compose_data_dir="$(awk '/^[[:space:]]+DATA_DIR:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
   compose_db_path="$(awk '/^[[:space:]]+DB_PATH:[[:space:]]+/ {print $2; exit}' "$COMPOSE_FILE")"
-  compose_mount_target="$(sed -nE 's|^[[:space:]]*-[[:space:]]*([^[:space:]]*/)?data:([^[:space:]]+).*|\2|p' "$COMPOSE_FILE" | head -n1)"
+  # App data lives in the `app-data` Docker named volume (NOT a host ./data
+  # bind): Docker seeds it from the image's chowned /app/data so the non-root
+  # appuser can write it with zero operator config. Parse the named-volume
+  # mount target (`- app-data:<target>`) and cross-check it against DATA_DIR
+  # below. A regression to a host `<repo-root>/data:/app/data` bind would leave
+  # compose_mount_target empty and fail the "could not parse" check below; the
+  # Go contract (docker/supervisor_compose_contract_test.go) also forbids it.
+  compose_mount_target="$(sed -nE 's|^[[:space:]]*-[[:space:]]*app-data:([^[:space:]]+).*|\1|p' "$COMPOSE_FILE" | head -n1)"
 
   compose_images=()
   while IFS= read -r image; do
@@ -119,7 +126,7 @@ fi
 
 if [[ -f "$COMPOSE_FILE" && ( -z "$compose_data_dir" || -z "$compose_db_path" || -z "$compose_mount_target" ) ]]; then
   contract_record_failure "could not parse DATA_DIR/DB_PATH/data bind mount from compose file" \
-      "$COMPOSE_FILE" "pattern" "DATA_DIR: ... / DB_PATH: ... / - <repo-root>/data:<target>"
+      "$COMPOSE_FILE" "pattern" "DATA_DIR: ... / DB_PATH: ... / - app-data:<target>"
 fi
 
 if [[ -n "$compose_data_dir" && -n "$docker_data_dir" && "$compose_data_dir" != "$docker_data_dir" ]]; then

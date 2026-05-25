@@ -45,6 +45,7 @@ import { AuthProvider } from "@/lib/auth-context";
 import { getBooks, getConfig } from "@/lib/api";
 import type { AppConfig, Book, ItemResponse, ListResponse } from "@/lib/types";
 import { applyTheme, getDefaultTheme, parseTheme } from "@/lib/themes";
+import { consumeLibrarySeedTarget } from "@/lib/onboarding";
 import { useAsyncGate } from "@/hooks/useAsyncGate";
 import realtimeManager from "@/lib/realtime";
 
@@ -256,7 +257,7 @@ function OnboardGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (overallStatus === "pass" && location.pathname === "/onboard") {
-      void navigate("/", { replace: true });
+      void navigate(consumeLibrarySeedTarget() ?? "/", { replace: true });
     }
   }, [overallStatus, location.pathname, navigate]);
 

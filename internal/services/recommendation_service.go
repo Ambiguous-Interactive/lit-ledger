@@ -96,6 +96,11 @@ func (s *RecommendationService) Providers(ctx context.Context) []recommendations
 
 // Suggest dispatches req to the named provider via the shared engine.
 func (s *RecommendationService) Suggest(ctx context.Context, engineID string, req recommendations.SuggestRequest) ([]recommendations.Result, error) {
+	if req.BookID > 0 {
+		if _, err := s.llmBookRepo().GetByID(ctx, req.BookID); err != nil {
+			return nil, fmt.Errorf("fetching book %d: %w", req.BookID, err)
+		}
+	}
 	return s.engine.Suggest(ctx, engineID, req)
 }
 
@@ -195,6 +200,9 @@ func (s *RecommendationService) EmbedModelName() string {
 // embeddings. Preserved as the legacy entrypoint; the Provider-aware path
 // is Suggest(ctx, "llm", …).
 func (s *RecommendationService) FindSimilarBooks(ctx context.Context, bookID int64, limit int) ([]models.Recommendation, error) {
+	if _, err := s.llmBookRepo().GetByID(ctx, bookID); err != nil {
+		return nil, fmt.Errorf("fetching book %d: %w", bookID, err)
+	}
 	return s.llm.FindSimilarBooks(ctx, bookID, limit)
 }
 
@@ -243,6 +251,9 @@ func (s *RecommendationService) GenerateAndStoreRecommendations(ctx context.Cont
 
 // ListRecommendations returns stored recommendations for a book.
 func (s *RecommendationService) ListRecommendations(ctx context.Context, bookID int64, includeDismissed bool) ([]models.Recommendation, error) {
+	if _, err := s.llmBookRepo().GetByID(ctx, bookID); err != nil {
+		return nil, fmt.Errorf("fetching book %d: %w", bookID, err)
+	}
 	return s.recRepo.ListByBookID(ctx, bookID, includeDismissed)
 }
 

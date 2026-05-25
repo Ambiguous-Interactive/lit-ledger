@@ -10,7 +10,13 @@ import {
 } from "react-router-dom";
 import { render } from "@testing-library/react";
 
-import { screen, userEvent, waitFor } from "@/test/test-utils";
+import {
+  clickWhenEnabled,
+  screen,
+  typeInto,
+  userEvent,
+  waitFor,
+} from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import { testPrincipal } from "@/test/msw-handlers";
 import InviteRedeemPage from "@/pages/auth/InviteRedeemPage";
@@ -73,12 +79,18 @@ describe("InviteRedeemPage", () => {
       }),
     );
 
+    const user = userEvent.setup();
     mountInvite("/invite?token=prefilled-code");
 
+    // The page seeds the token from the query string synchronously in
+    // useState(params.get("token")), so it is present on the first render that
+    // findByLabelText resolves. Assert the prefill before submitting so the
+    // POST provably carries it.
     const tokenInput = await screen.findByLabelText(/invitation code/i);
     expect(tokenInput).toHaveValue("prefilled-code");
 
-    await userEvent.click(
+    await clickWhenEnabled(
+      user,
       screen.getByRole("button", { name: /redeem invitation/i }),
     );
 
@@ -100,6 +112,7 @@ describe("InviteRedeemPage", () => {
       ),
     );
 
+    const user = userEvent.setup();
     mountInvite({
       pathname: "/invite",
       state: {
@@ -107,11 +120,13 @@ describe("InviteRedeemPage", () => {
       },
     });
 
-    await userEvent.type(
+    await typeInto(
+      user,
       await screen.findByLabelText(/invitation code/i),
       "some-code",
     );
-    await userEvent.click(
+    await clickWhenEnabled(
+      user,
       screen.getByRole("button", { name: /redeem invitation/i }),
     );
 
@@ -137,13 +152,16 @@ describe("InviteRedeemPage", () => {
       ),
     );
 
+    const user = userEvent.setup();
     mountInvite();
 
-    await userEvent.type(
+    await typeInto(
+      user,
       await screen.findByLabelText(/invitation code/i),
       "some-code",
     );
-    await userEvent.click(
+    await clickWhenEnabled(
+      user,
       screen.getByRole("button", { name: /redeem invitation/i }),
     );
 

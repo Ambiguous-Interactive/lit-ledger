@@ -412,6 +412,10 @@ export function getContactLoans(id: number): Promise<ListResponse<Loan>> {
   return fetchApi<ListResponse<Loan>>(`/contacts/${id}/loans`);
 }
 
+export function getBookLoans(id: number): Promise<ListResponse<Loan>> {
+  return fetchApi<ListResponse<Loan>>(`/books/${id}/loans`);
+}
+
 // Loans
 
 export function getLoans(params?: {

@@ -1,4 +1,5 @@
 import { test, expect, type Route } from "@playwright/test";
+import { seedAuthenticatedSession } from "./helpers/auth";
 
 // -----------------------------------------------------------------------------
 // Dashboard clickability e2e.
@@ -46,48 +47,48 @@ test.describe("dashboard clickability", () => {
     });
 
     // Non-empty count payloads so the stat cards render real numbers.
-    await page.route(
-      "**/api/books*",
-      async (route: Route) => {
-        const url = new URL(route.request().url());
-        if (url.pathname.endsWith("/books/source-counts")) {
-          await route.fulfill({
-            status: 200,
-            contentType: "application/json",
-            body: JSON.stringify({
-              data: [
-                { source: "calibre", count: 3 },
-                { source: "manual", count: 1 },
-              ],
-              meta: { total: 2, limit: 2, offset: 0 },
-              totalBooks: 4,
-              sum: 4,
-            }),
-          });
-          return;
-        }
-        if (url.pathname.endsWith("/books/media-type-counts")) {
-          await route.fulfill({
-            status: 200,
-            contentType: "application/json",
-            body: JSON.stringify({
-              digital: 2,
-              physical: 1,
-              both: 1,
-              unknown: 0,
-              totalBooks: 4,
-            }),
-          });
-          return;
-        }
-        // Everything else — list with a small total.
+    await page.route("**/api/books**", async (route: Route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/books/source-counts")) {
         await route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ data: [], meta: { total: 4, limit: 20, offset: 0 } }),
+          body: JSON.stringify({
+            data: [
+              { source: "calibre", count: 3 },
+              { source: "manual", count: 1 },
+            ],
+            meta: { total: 2, limit: 2, offset: 0 },
+            totalBooks: 4,
+            sum: 4,
+          }),
         });
-      },
-    );
+        return;
+      }
+      if (url.pathname.endsWith("/books/media-type-counts")) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            digital: 2,
+            physical: 1,
+            both: 1,
+            unknown: 0,
+            totalBooks: 4,
+          }),
+        });
+        return;
+      }
+      // Everything else — list with a small total.
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: [],
+          meta: { total: 4, limit: 20, offset: 0 },
+        }),
+      });
+    });
 
     await page.route("**/api/sources", async (route: Route) => {
       await route.fulfill({
@@ -103,13 +104,16 @@ test.describe("dashboard clickability", () => {
     await page.route("**/api/config/**", async (route: Route) => {
       const url = new URL(route.request().url());
       const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
-      const value = key === "wizard_completed" ? "true" : "";
+      const value =
+        key === "wizard_completed" || key === "library_seeded" ? "true" : "";
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({ data: { key, value } }),
       });
     });
+
+    await seedAuthenticatedSession(page);
   });
 
   test("every non-static stat card navigates to its target and renders a heading", async ({
@@ -117,6 +121,12 @@ test.describe("dashboard clickability", () => {
   }) => {
     await page.goto("/");
     await expect(page.getByTestId("dashboard-root")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.getByTestId("stat-card-source-calibre")).toBeVisible({
+      timeout: 10_000,
+    });
+    await expect(page.getByTestId("stat-card-media-type-digital")).toBeVisible({
       timeout: 10_000,
     });
 

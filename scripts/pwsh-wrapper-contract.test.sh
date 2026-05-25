@@ -12,7 +12,7 @@ readonly PRE_COMMIT=".githooks/pre-commit"
 readonly PRE_PUSH=".githooks/pre-push"
 readonly MAKEFILE="Makefile"
 readonly PACKAGE_JSON="package.json"
-readonly LLM_INSTRUCTIONS_WORKFLOW=".github/workflows/llm-instructions-lint.yml"
+readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly RUN_PWSH_SCRIPT="scripts/run-pwsh.sh"
 
 contract_init "pwsh wrapper contract"
@@ -21,13 +21,13 @@ contract_assert_file_exists "$PRE_COMMIT" "pre-commit hook must exist"
 contract_assert_file_exists "$PRE_PUSH" "pre-push hook must exist"
 contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
 contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
-contract_assert_file_exists "$LLM_INSTRUCTIONS_WORKFLOW" "llm-instructions-lint workflow must exist"
+contract_assert_file_exists "$CI_WORKFLOW" "ci workflow must exist"
 contract_assert_file_exists "$RUN_PWSH_SCRIPT" "run-pwsh wrapper must exist"
 
 # Orchestration files must not invoke pwsh directly; they must go through
 # the run-pwsh.sh wrapper. Use a negative ERE covering the preceding
 # whitespace-or-BOL + `pwsh -NoProfile` pattern (anchoring via grep -E).
-for file in "$PRE_COMMIT" "$PRE_PUSH" "$MAKEFILE" "$PACKAGE_JSON" "$LLM_INSTRUCTIONS_WORKFLOW"; do
+for file in "$PRE_COMMIT" "$PRE_PUSH" "$MAKEFILE" "$PACKAGE_JSON" "$CI_WORKFLOW"; do
     assert_absent_pattern_in_file '(^|[[:space:]])pwsh[[:space:]]+-NoProfile' \
         "direct pwsh invocation detected in $file" "$file"
 done
@@ -100,7 +100,8 @@ if [[ -f "$MAKEFILE" ]]; then
             test-hook-preflight-contracts \
             lint-backend-after-preflight \
             test-backend-after-preflight \
-            dev-reliability-after-preflight
+            dev-reliability-after-preflight \
+            test-live-required-check
         do
             if [[ "$agent_workflow_line" != *"$required_dep"* ]]; then
                 contract_record_failure \

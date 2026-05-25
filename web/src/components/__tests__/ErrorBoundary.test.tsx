@@ -9,7 +9,7 @@ import {
 } from "@/test/test-utils";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 
-function Boom({ message }: { message: string }) {
+function Boom({ message }: { message: string }): never {
   throw new Error(message);
 }
 

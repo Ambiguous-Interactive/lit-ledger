@@ -327,6 +327,9 @@ func (s *CalibreSyncService) publishLibraryEvent(ctx context.Context, action str
 
 // GetSyncHistory returns paginated sync history for a library with total count.
 func (s *CalibreSyncService) GetSyncHistory(ctx context.Context, libraryID int64, limit, offset int) ([]models.CalibreSyncLog, int, error) {
+	if _, err := s.calibreRepo.GetLibrary(ctx, libraryID); err != nil {
+		return nil, 0, fmt.Errorf("getting calibre library %d: %w", libraryID, err)
+	}
 	return s.calibreRepo.ListSyncLogs(ctx, libraryID, limit, offset)
 }
 

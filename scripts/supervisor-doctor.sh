@@ -102,8 +102,8 @@ if [[ ${volume_inspect_rc} -eq 0 ]]; then
     if [[ -n "${mountpoint}" ]]; then
         printf 'mountpoint: %s\n' "${mountpoint}"
         if [[ -e "${mountpoint}" ]]; then
-            inode="$(stat -c '%i' "${mountpoint}" 2>/dev/null || true)"
-            owner="$(stat -c '%U:%G uid=%u gid=%g mode=%a' "${mountpoint}" 2>/dev/null || true)"
+            inode="$(stat -c '%i' "${mountpoint}" 2>/dev/null || stat -f '%i' "${mountpoint}" 2>/dev/null || true)"
+            owner="$(stat -c '%U:%G uid=%u gid=%g mode=%a' "${mountpoint}" 2>/dev/null || stat -f '%Su:%Sg uid=%u gid=%g mode=%Lp' "${mountpoint}" 2>/dev/null || true)"
             printf 'mountpoint inode: %s\n' "${inode:-unknown}"
             printf 'mountpoint owner: %s\n' "${owner:-unknown}"
         else

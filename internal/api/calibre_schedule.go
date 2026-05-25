@@ -9,6 +9,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -70,6 +71,10 @@ func (h *CalibreScheduleHandler) ListSchedules(c echo.Context) error {
 		return handleError(c, err)
 	}
 
+	if err := h.requireLibraryExists(c.Request().Context(), libraryID); err != nil {
+		return handleError(c, err)
+	}
+
 	schedules, err := h.repo.ListSchedulesForLibrary(c.Request().Context(), libraryID)
 	if err != nil {
 		return handleError(c, err)
@@ -115,6 +120,10 @@ func (h *CalibreScheduleHandler) CreateSchedule(c echo.Context) error {
 			Field:   "body",
 			Message: clientSafeMessage(err.Error()),
 		})
+	}
+
+	if err := h.requireLibraryExists(c.Request().Context(), libraryID); err != nil {
+		return handleError(c, err)
 	}
 
 	if err := h.scheduler.CreateSchedule(c.Request().Context(), schedule); err != nil {
@@ -180,6 +189,10 @@ func (h *CalibreScheduleHandler) UpdateSchedule(c echo.Context) error {
 		})
 	}
 
+	if err := h.requireLibraryExists(c.Request().Context(), libraryID); err != nil {
+		return handleError(c, err)
+	}
+
 	// PUT is update-only: if no row exists for (libraryID, kind), return 404
 	// instead of silently creating. This preserves REST semantics and
 	// prevents operators from accidentally instantiating a schedule via a
@@ -214,8 +227,17 @@ func (h *CalibreScheduleHandler) DeleteSchedule(c echo.Context) error {
 		return handleError(c, err)
 	}
 
+	if err := h.requireLibraryExists(c.Request().Context(), libraryID); err != nil {
+		return handleError(c, err)
+	}
+
 	if err := h.scheduler.DeleteScheduleForLibrary(c.Request().Context(), libraryID, id); err != nil {
 		return handleError(c, err)
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+func (h *CalibreScheduleHandler) requireLibraryExists(ctx context.Context, libraryID int64) error {
+	_, err := h.repo.GetLibrary(ctx, libraryID)
+	return err
 }

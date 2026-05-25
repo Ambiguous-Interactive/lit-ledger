@@ -102,6 +102,26 @@ func (r *LoanRepository) ListByContact(ctx context.Context, contactID int64) ([]
 	return scanLoanRows(rows)
 }
 
+// ListByBook retrieves all loans for book instances belonging to the given
+// book, ordered by date_out DESC (newest loans first).
+func (r *LoanRepository) ListByBook(ctx context.Context, bookID int64) ([]models.Loan, error) {
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT l.id, l.book_instance_id, l.contact_id, l.type, l.date_out, l.expected_return_date, l.actual_return_date, l.notes, l.created_at
+		FROM loans l
+		JOIN book_instances bi ON bi.id = l.book_instance_id
+		JOIN editions e ON e.id = bi.edition_id
+		WHERE e.book_id = ?
+		ORDER BY l.date_out DESC, l.id DESC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
+	if err != nil {
+		return nil, fmt.Errorf("listing loans by book: %w", err)
+	}
+	defer rows.Close()
+
+	return scanLoanRows(rows)
+}
+
 // ListActive retrieves all active loans (rows with actual_return_date IS NULL),
 // ordered by date_out DESC, with SQL-level pagination. Returns the page slice
 // plus the total active-loan count so callers can render pagination controls.

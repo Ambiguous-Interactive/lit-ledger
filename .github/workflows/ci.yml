@@ -9,7 +9,6 @@ on:
       - opened
       - synchronize
       - reopened
-      - edited
       - ready_for_review
     branches:
       - main
@@ -20,13 +19,17 @@ on:
       - checks_requested
 
 concurrency:
-  # PR edited events are intentionally not allowed to cancel in-progress runs:
-  # title/body edits should not interrupt meaningful CI, while base-branch edits
-  # are handled by the job-level guards below. Push/main runs key on github.ref,
-  # and merge_group runs receive a unique queued-merge ref per checks_requested.
+  # The group is keyed so PR, push, and merge-queue runs never cross-cancel:
+  # PR runs key on the PR number, push/main runs key on github.ref, and each
+  # merge_group run receives a unique queued-merge ref per checks_requested.
+  # Because those keyspaces are disjoint, cancel-in-progress only ever
+  # supersedes a stale run of the SAME PR (or the same ref) with its newer
+  # commit, which is exactly what we want. The 'edited' pull_request activity
+  # is intentionally NOT a trigger (see on.pull_request.types), so a title/body
+  # edit cannot start — let alone cancel — a run.
   group: ci-${{ github.workflow_ref }}-${{ github.event.pull_request.number ||
     github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'pull_request' || github.event.action != 'edited' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -38,9 +41,7 @@ jobs:
   lint-workflows:
     name: Lint Workflows
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -75,9 +76,7 @@ jobs:
   changelog-gate:
     name: Changelog Gate
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -90,9 +89,7 @@ jobs:
   plan-doc-consistency:
     name: PLAN.md Checkbox Consistency
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 15
     # Informational only: lenient mode exits 0 even on findings. Warnings
     # are surfaced via $GITHUB_STEP_SUMMARY for reviewer visibility.
     steps:
@@ -113,9 +110,7 @@ jobs:
   lint-backend:
     name: Lint Backend
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 25
     needs:
       - lint-workflows
       - changelog-gate
@@ -271,9 +266,21 @@ jobs:
   test-backend:
     name: Test Backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    if:
-      ${{ always() && (github.event_name != 'pull_request' || github.event.action
-      != 'edited' || github.event.changes.base != null) }}
+    # Generous headroom over the 25m PER-PACKAGE budget below: on a cold/slow
+    # macOS or Windows -race runner, compile + the two simultaneously-heavy-but-
+    # correct packages (internal/db full-migration-per-contract, internal/services
+    # concurrent fan-out) can each legitimately approach 25m, so a 45m job cap
+    # could kill a correct-but-slow run before the real per-package guard fires
+    # (which, post false-green fix, is a genuine RED blocking a good PR). 60m
+    # bounds a true workflow-level hang without racing the per-package budget.
+    timeout-minutes: 60
+    # always() so this job still RUNS and fails loudly with attribution (via the
+    # "Verify lint prerequisite" step) when an upstream lint fails, instead of
+    # being skipped-in-needs. It must NEVER carry a job-level if that can be
+    # false on a pull_request: a skipped required check counts as passing and
+    # the latest run on a SHA wins, so a falsifiable guard could launder a red
+    # gate into a false green.
+    if: ${{ always() }}
     needs:
       - lint-workflows
       - changelog-gate
@@ -369,7 +376,21 @@ jobs:
           echo "Backend packages under test (count=${#backend_packages[@]}):"
           printf '%s\n' "${backend_packages[@]}"
 
-          go test "${race_flag[@]}" -shuffle=on -count=1 -tags fts5 -coverprofile=coverage-${{ matrix.os }}.out "${backend_packages[@]}"
+          # -timeout is the PER-PACKAGE budget (Go's default is 10m). Under
+          # the race detector (~10x slowdown + per-goroutine bookkeeping) the
+          # inherently heavy packages — internal/db runs full SQLite
+          # migrations per repository-contract test, internal/services fans
+          # out concurrent workers — can legitimately approach the default
+          # and flake on a slow runner. 25m gives generous headroom for a
+          # correct-but-slow race run without masking a real hang (a true
+          # deadlock still trips it, just later). On non-race runs the suite
+          # finishes in a fraction of this, so the larger budget is a no-op.
+          # NOTE: for internal/db this is a deliberate stopgap for the
+          # full-migration-per-contract-test cost; a future optimization is a
+          # shared migrated-DB template copied per test. The api-package
+          # blow-up (a leaked metadata.Cache cleanup goroutine per router) is
+          # fixed at the source, not papered over by this budget.
+          go test "${race_flag[@]}" -timeout=25m -shuffle=on -count=1 -tags fts5 -coverprofile=coverage-${{ matrix.os }}.out "${backend_packages[@]}"
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7
@@ -389,9 +410,12 @@ jobs:
   postgres-migrations:
     name: Postgres Migration-Up And Repository Contracts
     runs-on: ubuntu-latest
-    if:
-      ${{ always() && (github.event_name != 'pull_request' || github.event.action
-      != 'edited' || github.event.changes.base != null) }}
+    timeout-minutes: 25
+    # always() so this job still RUNS and fails loudly with attribution (via the
+    # "Verify lint prerequisite" step) when an upstream lint fails, instead of
+    # being skipped-in-needs. It must NEVER carry a job-level if that can be
+    # false on a pull_request (a skipped required check counts as passing).
+    if: ${{ always() }}
     needs:
       - lint-workflows
       - changelog-gate
@@ -444,9 +468,7 @@ jobs:
   lint-frontend:
     name: Lint Frontend
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -519,6 +541,15 @@ jobs:
       - name: Lint media-source coverage
         run: make lint-source-coverage
 
+      - name: Lint safe HTML convention
+        run: make lint-safe-html
+
+      - name: Lint media-type coverage
+        run: make lint-media-type-coverage
+
+      - name: Lint stat-card link convention
+        run: make lint-stat-card-link
+
       - name: Dependency guard
         run: npm run guard:peer-deps --workspace web
 
@@ -543,9 +574,12 @@ jobs:
   test-frontend:
     name: Test Frontend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    if:
-      ${{ always() && (github.event_name != 'pull_request' || github.event.action
-      != 'edited' || github.event.changes.base != null) }}
+    timeout-minutes: 30
+    # always() so this job still RUNS and fails loudly with attribution (via the
+    # "Verify lint prerequisite" step) when lint-frontend fails, instead of
+    # being skipped-in-needs. It must NEVER carry a job-level if that can be
+    # false on a pull_request (a skipped required check counts as passing).
+    if: ${{ always() }}
     needs: lint-frontend
     strategy:
       fail-fast: false
@@ -587,6 +621,9 @@ jobs:
       - name: Build shared frontend packages
         run: npm run build:packages
 
+      - name: Typecheck test sources
+        run: npm run typecheck:test --workspace web
+
       - name: Frontend test diagnostics
         shell: bash
         run: |
@@ -595,14 +632,51 @@ jobs:
           npm --version
 
       - name: Run tests
+        if: ${{ matrix.os != 'ubuntu-latest' }}
         run: npm run test --workspace web
+
+      - name: Run tests with coverage
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: npm run test:coverage --workspace web
+
+  test-frontend-e2e:
+    name: Test Frontend E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: lint-frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared frontend packages
+        run: npm run build:packages
+
+      - name: Typecheck Playwright specs
+        run: npm run typecheck:e2e --workspace web
+
+      - name: Build frontend
+        run: npm run build --workspace web
+
+      - name: Install Playwright browser
+        run: npm exec --workspace web -- playwright install --with-deps chromium
+
+      - name: Run Playwright tests
+        run: npm run test:e2e --workspace web
 
   api-contracts:
     name: API Contracts
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 25
     needs:
       - lint-workflows
       - changelog-gate
@@ -649,9 +723,7 @@ jobs:
   dev-script-reliability:
     name: Dev Script Reliability
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -690,9 +762,7 @@ jobs:
   vulncheck-backend:
     name: Vulnerability Scan (govulncheck)
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 25
     needs: lint-backend
     steps:
       - name: Checkout
@@ -749,9 +819,7 @@ jobs:
   supervisor-integration:
     name: Supervisor Compose Integration
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 20
     needs: lint-backend
     steps:
       - name: Checkout
@@ -778,9 +846,7 @@ jobs:
   build:
     name: Build Artifacts
     runs-on: ubuntu-latest
-    if:
-      ${{ github.event_name != 'pull_request' || github.event.action != 'edited'
-      || github.event.changes.base != null }}
+    timeout-minutes: 30
     needs:
       - test-backend
       - postgres-migrations
@@ -885,3 +951,62 @@ jobs:
           name: lit-ledger-${{ matrix.target }}
           path: ${{ steps.build-backend.outputs.artifact_path }}
           retention-days: 14
+
+  lint-llm:
+    name: Validate LLM Instructions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate PowerShell runtime
+        run: bash scripts/run-pwsh.sh --check
+
+      - name: Validate LLM instructions
+        run: make lint-llm-instructions
+
+      - name: Check skill file sizes
+        run: make lint-skill-sizes
+
+  ci-success:
+    name: CI Success
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # always() so the gate still RUNS (and turns RED via alls-green) when any
+    # dependency fails. It must be exactly always() — never a job-level if that
+    # can be false on a pull_request: GitHub treats a skipped required check as
+    # passing and the latest run on a SHA wins, so a falsifiable gate would
+    # launder a red/pending gate into a false green on a trivial PR edit.
+    if: ${{ always() }}
+    needs:
+      - lint-workflows
+      - changelog-gate
+      - plan-doc-consistency
+      - lint-backend
+      - test-backend
+      - postgres-migrations
+      - lint-frontend
+      - test-frontend
+      - test-frontend-e2e
+      - api-contracts
+      - dev-script-reliability
+      - vulncheck-backend
+      - supervisor-integration
+      - build
+      - lint-llm
+    steps:
+      - name: Verify all CI jobs succeeded
+        uses: re-actors/alls-green@release/v1
+        with:
+          jobs: ${{ toJSON(needs) }}

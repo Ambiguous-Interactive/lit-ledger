@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { seedAuthenticatedSession } from "./helpers/auth";
 
 // E2E coverage for the second-stage onboarding gate (LibrarySeedWizard).
 // Mirrors the network-stub approach used by `wizard-completion.spec.ts`:
@@ -12,6 +13,78 @@ interface SeedState {
 }
 
 async function stubApi(page: Page, state: SeedState) {
+  // Generic API catch-all: empty list / no-op write so dependent pages
+  // don't 500. Register broad routes first because Playwright evaluates
+  // route handlers in LIFO order.
+  await page.route("**/api/**", async (route: Route) => {
+    const method = route.request().method();
+    if (method === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ data: [], meta: { total: 0 } }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 204 });
+  });
+
+  // Generic config fallback for non-gate keys.
+  await page.route("**/api/config/**", async (route: Route) => {
+    const url = new URL(route.request().url());
+    const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ data: { key, value: "" } }),
+      });
+      return;
+    }
+    if (route.request().method() === "PUT") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ data: { key, value: "" } }),
+      });
+      return;
+    }
+    if (route.request().method() === "DELETE") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+    await route.fallback();
+  });
+
+  // Books: respect totalBooks for the OnboardGate count check.
+  await page.route("**/api/books**", async (route: Route) => {
+    const method = route.request().method();
+    if (method !== "GET") {
+      await route.fallback();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: [],
+        meta: { total: state.totalBooks, limit: 1, offset: 0 },
+      }),
+    });
+  });
+
+  // Wizard_completed: always true so the first-stage gate immediately
+  // delegates to OnboardGate.
+  await page.route("**/api/config/wizard_completed", async (route: Route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        data: { key: "wizard_completed", value: "true" },
+      }),
+    });
+  });
+
   // Library_seeded: 404 until flipped to true; then the PUT mirrors the
   // setConfig contract.
   await page.route("**/api/config/library_seeded", async (route: Route) => {
@@ -43,76 +116,7 @@ async function stubApi(page: Page, state: SeedState) {
     });
   });
 
-  // Wizard_completed: always true so the first-stage gate immediately
-  // delegates to OnboardGate.
-  await page.route("**/api/config/wizard_completed", async (route: Route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        data: { key: "wizard_completed", value: "true" },
-      }),
-    });
-  });
-
-  // Generic config fallback after the specific keys above.
-  await page.route("**/api/config/**", async (route: Route) => {
-    if (route.request().method() === "GET") {
-      const url = new URL(route.request().url());
-      const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ data: { key, value: "" } }),
-      });
-      return;
-    }
-    if (route.request().method() === "PUT") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ data: { key: "", value: "" } }),
-      });
-      return;
-    }
-    if (route.request().method() === "DELETE") {
-      await route.fulfill({ status: 204 });
-      return;
-    }
-    await route.fallback();
-  });
-
-  // Books: respect totalBooks for the OnboardGate count check.
-  await page.route("**/api/books**", async (route: Route) => {
-    const method = route.request().method();
-    if (method !== "GET") {
-      await route.fallback();
-      return;
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        data: [],
-        meta: { total: state.totalBooks, limit: 1, offset: 0 },
-      }),
-    });
-  });
-
-  // Generic API catch-all: empty list / no-op write so dependent pages
-  // don't 500.
-  await page.route("**/api/**", async (route: Route) => {
-    const method = route.request().method();
-    if (method === "GET") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ data: [], meta: { total: 0 } }),
-      });
-      return;
-    }
-    await route.fulfill({ status: 204 });
-  });
+  await seedAuthenticatedSession(page);
 }
 
 test.describe("Library seed wizard flow", () => {

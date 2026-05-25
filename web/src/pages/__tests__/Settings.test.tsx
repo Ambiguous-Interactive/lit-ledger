@@ -6,9 +6,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
 import {
+  clickWhenEnabled,
   renderWithProviders,
   screen,
   seedAuthenticatedSession,
+  typeInto,
   userEvent,
   waitFor,
   makeTestQueryClient,
@@ -203,11 +205,15 @@ describe("Settings", () => {
       const override = (await screen.findByLabelText(
         /override/i,
       )) as HTMLInputElement;
-      await user.clear(override);
-      await user.type(override, "/custom");
+      // The Save button is `disabled={... || dataDirValue === persistedOverride}`,
+      // so it stays disabled until the typed override differs from the persisted
+      // value. Wait for the value to register and the button to enable before
+      // clicking — a bare type-then-click races the controlled-state flush on
+      // slow runners and silently no-ops the click.
+      await typeInto(user, override, "/custom");
 
       const saveBtn = screen.getByRole("button", { name: /^save$/i });
-      await user.click(saveBtn);
+      await clickWhenEnabled(user, saveBtn);
 
       await waitFor(() => {
         expect(putBody).toMatchObject({ value: "/custom" });
@@ -232,10 +238,7 @@ describe("Settings", () => {
       renderWithProviders(<Settings />);
 
       const clearBtn = await screen.findByRole("button", { name: /clear/i });
-      await waitFor(() => {
-        expect(clearBtn).toBeEnabled();
-      });
-      await user.click(clearBtn);
+      await clickWhenEnabled(user, clearBtn);
 
       await waitFor(() => {
         expect(deleteCalled).toBe(true);
@@ -263,10 +266,9 @@ describe("Settings", () => {
       const override = (await screen.findByLabelText(
         /override/i,
       )) as HTMLInputElement;
-      await user.clear(override);
-      await user.type(override, "/bogus");
+      await typeInto(user, override, "/bogus");
       const saveBtn = screen.getByRole("button", { name: /^save$/i });
-      await user.click(saveBtn);
+      await clickWhenEnabled(user, saveBtn);
 
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent(/invalid path/i);

@@ -571,13 +571,17 @@ func (h *BookHandler) ListFormats(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
+	ctx := c.Request().Context()
+	if _, err := h.svc.GetByID(ctx, id); err != nil {
+		return handleError(c, err)
+	}
 	if h.formatRepo == nil {
 		return c.JSON(http.StatusOK, ListResponse[models.BookFormat]{
 			Data: []models.BookFormat{},
 			Meta: unpagedListMetadata(0),
 		})
 	}
-	formats, err := h.formatRepo.ListByBook(c.Request().Context(), id)
+	formats, err := h.formatRepo.ListByBook(ctx, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -1055,6 +1059,9 @@ func (h *BookHandler) GetRelationships(c echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
+	if _, err := h.svc.GetByID(ctx, id); err != nil {
+		return handleError(c, err)
+	}
 
 	authors, err := h.svc.GetBookAuthors(ctx, id)
 	if err != nil {
@@ -1114,6 +1121,10 @@ func (h *BookHandler) SetRelationships(c echo.Context) error {
 	authorIDs := req.AuthorIDs
 	categoryIDs := req.CategoryIDs
 	tagIDs := req.TagIDs
+
+	if _, err := h.svc.GetByID(ctx, id); err != nil {
+		return handleError(c, err)
+	}
 
 	if err := h.svc.SetBookRelationships(ctx, id, authorIDs, categoryIDs, tagIDs); err != nil {
 		return handleError(c, err)

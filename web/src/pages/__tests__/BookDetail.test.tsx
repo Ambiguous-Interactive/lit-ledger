@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import {
   renderWithProviders,
@@ -9,6 +9,105 @@ import {
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import BookDetail from "@/pages/BookDetail";
+import realtimeManager, { type RealtimeEvent } from "@/lib/realtime";
+
+interface MockEventSource {
+  url: string;
+  onopen: ((this: EventSource, ev: Event) => unknown) | null;
+  onmessage: ((this: EventSource, ev: MessageEvent) => unknown) | null;
+  onerror: ((this: EventSource, ev: Event) => unknown) | null;
+  listeners: Map<string, Set<(ev: Event) => void>>;
+  readyState: number;
+  close: () => void;
+  addEventListener: (type: string, handler: (ev: Event) => void) => void;
+  removeEventListener: (type: string, handler: (ev: Event) => void) => void;
+  dispatchEvent: () => boolean;
+  fireMessage: (type: string, data: unknown) => void;
+}
+
+const defaultEventSource = globalThis.EventSource;
+const mockEventSources: MockEventSource[] = [];
+
+function makeMockEventSource(url: string | URL): MockEventSource {
+  const listeners = new Map<string, Set<(ev: Event) => void>>();
+  const es: MockEventSource = {
+    url: url.toString(),
+    onopen: null,
+    onmessage: null,
+    onerror: null,
+    listeners,
+    readyState: 0,
+    close() {
+      this.readyState = 2;
+    },
+    addEventListener(type, handler) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(handler);
+    },
+    removeEventListener(type, handler) {
+      listeners.get(type)?.delete(handler);
+    },
+    dispatchEvent() {
+      return true;
+    },
+    fireMessage(type, data) {
+      const payload = typeof data === "string" ? data : JSON.stringify(data);
+      const ev = new MessageEvent(type, { data: payload });
+      if (type === "message") {
+        this.onmessage?.call(this as unknown as EventSource, ev);
+        return;
+      }
+      for (const handler of listeners.get(type) ?? []) {
+        handler(ev);
+      }
+    },
+  };
+  return es;
+}
+
+class MockEventSourceCtor {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  constructor(url: string | URL, init?: EventSourceInit) {
+    void init;
+    const es = makeMockEventSource(url);
+    mockEventSources.push(es);
+    return es as unknown as MockEventSourceCtor;
+  }
+}
+
+function latestEventSource(): MockEventSource {
+  const es = mockEventSources[mockEventSources.length - 1];
+  if (!es) throw new Error("no mock EventSource was constructed");
+  return es;
+}
+
+function realtimeEvent(overrides: Partial<RealtimeEvent>): RealtimeEvent {
+  return {
+    v: 1,
+    topic: "loans",
+    action: "updated",
+    ts: "2026-05-24T00:00:00Z",
+    seq: 1,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  mockEventSources.length = 0;
+  realtimeManager.__resetForTests();
+  vi.stubGlobal("EventSource", MockEventSourceCtor);
+});
+
+afterEach(() => {
+  realtimeManager.__resetForTests();
+  vi.stubGlobal("EventSource", defaultEventSource);
+});
 
 function bookResponse(overrides: Record<string, unknown>) {
   return {
@@ -330,6 +429,42 @@ describe("BookDetail", () => {
     const card = await screen.findByTestId("book-loan-history");
     const viewAll = within(card).getByRole("link", { name: /View all loans/i });
     expect(viewAll.getAttribute("href")).toBe("/loans");
+  });
+
+  it("refreshes loan history when a loans realtime event arrives", async () => {
+    let loansRequests = 0;
+    server.use(
+      http.get("/api/books/:id", () => HttpResponse.json(bookResponse({}))),
+      http.get("/api/books/:id/loans", () => {
+        loansRequests += 1;
+        const contactId = loansRequests === 1 ? 1 : 2;
+        return HttpResponse.json({
+          data: [
+            {
+              id: contactId,
+              bookInstanceId: 1,
+              contactId,
+              type: "loan",
+              dateOut: "2024-01-01T00:00:00Z",
+              actualReturnDate: null,
+              createdAt: "2024-01-01T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 20, offset: 0 },
+        });
+      }),
+    );
+
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+
+    await screen.findByText("Contact #1");
+    latestEventSource().fireMessage("loans", realtimeEvent({ topic: "loans" }));
+
+    await screen.findByText("Contact #2");
+    expect(loansRequests).toBeGreaterThanOrEqual(2);
   });
 
   it("opens the Calibre history dialog when the trigger is clicked on a Calibre-sourced book", async () => {

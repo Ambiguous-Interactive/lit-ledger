@@ -43,6 +43,21 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 cd "${REPO_ROOT}" || exit 1
 
+# Shared docker-gid resolver (socket owner → getent group docker → 999).
+# shellcheck source=scripts/lib/dev-deps-runtime.sh
+source "${SCRIPT_DIR}/lib/dev-deps-runtime.sh"
+
+# Bake DOCKER_GID into the supervisor image build so the in-container `docker`
+# group matches the host socket's owning gid. Without this, on any host where
+# the socket gid is not 999 (the compose default) the non-root supervisor gets
+# EACCES on /var/run/docker.sock and crash-loops — the exact failure this
+# recovery tool exists to cure. Stat-first (socket owner), then getent group
+# docker, then 999; an already-set DOCKER_GID is honored. This uses the
+# launcher resolver; the compose integration test deliberately lets the live
+# socket owner win over inherited DOCKER_GID to catch stale-shell regressions.
+DOCKER_GID="$(resolve_docker_gid)"
+export DOCKER_GID
+
 # Tolerate environments without the docker compose plugin: legacy
 # docker-compose binaries print "docker: 'compose' is not a docker command"
 # on `docker compose version`. We surface that as a refusal rather than
@@ -66,7 +81,7 @@ print_planned_commands() {
 Planned destructive commands (NOT run without CONFIRM=1):
   docker compose -p ${COMPOSE_PROJECT} -f ${COMPOSE_FILE} down --remove-orphans
   docker volume rm ${VOLUME_NAME}
-  docker compose -p ${COMPOSE_PROJECT} -f ${COMPOSE_FILE} up --build -d
+  DOCKER_GID=${DOCKER_GID} docker compose -p ${COMPOSE_PROJECT} -f ${COMPOSE_FILE} up --build -d
 
 After bringing the stack back up, this script polls up to ${POLL_TIMEOUT_SEC}s for:
   docker exec ${MAIN_CONTAINER} stat ${SOCKET_PATH}
@@ -112,7 +127,7 @@ if [[ ${rm_rc} -ne 0 ]]; then
     printf 'supervisor-reset: docker volume rm exit=%d (likely already absent — continuing)\n' "${rm_rc}" >&2
 fi
 
-printf '\n$ docker compose -p %s -f %s up --build -d\n' "${COMPOSE_PROJECT}" "${COMPOSE_FILE}"
+printf '\n$ DOCKER_GID=%s docker compose -p %s -f %s up --build -d\n' "${DOCKER_GID}" "${COMPOSE_PROJECT}" "${COMPOSE_FILE}"
 docker compose -p "${COMPOSE_PROJECT}" -f "${COMPOSE_FILE}" up --build -d
 up_rc=$?
 if [[ ${up_rc} -ne 0 ]]; then

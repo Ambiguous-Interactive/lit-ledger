@@ -188,7 +188,14 @@ func TestRecommendationsEngineParamLimitValidation(t *testing.T) {
 		if err := engine.RegisterProvider(fake); err != nil {
 			t.Fatalf("RegisterProvider: %v", err)
 		}
-		svc := services.NewRecommendationService(engine, nil, nil, nil, nil, nil, nil)
+		_, database := setupTestServer(t)
+		ctx := context.Background()
+		bookRepo := db.NewBookRepository(database)
+		bookID, err := bookRepo.Create(ctx, &models.Book{Title: "Oversize Provider Target"})
+		if err != nil {
+			t.Fatalf("create book: %v", err)
+		}
+		svc := services.NewRecommendationService(engine, nil, nil, bookRepo, nil, nil, nil)
 		handler := api.NewRecommendationHandler(svc)
 
 		ee := echo.New()
@@ -196,7 +203,7 @@ func TestRecommendationsEngineParamLimitValidation(t *testing.T) {
 		ee.GET("/api/books/:id/recommendations", handler.GetRecommendations)
 
 		rec := doRequest(t, ee, http.MethodGet,
-			"/api/books/1/recommendations?engine=oversize-fake&limit=2", "")
+			fmt.Sprintf("/api/books/%d/recommendations?engine=oversize-fake&limit=2", bookID), "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 		}

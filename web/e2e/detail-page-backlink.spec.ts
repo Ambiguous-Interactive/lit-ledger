@@ -1,4 +1,5 @@
 import { test, expect, type Route } from "@playwright/test";
+import { seedAuthenticatedSession } from "./helpers/auth";
 
 // -----------------------------------------------------------------------------
 // Back-link / breadcrumb invariant on detail pages.
@@ -31,7 +32,7 @@ async function stubCommon(page: import("@playwright/test").Page) {
     const url = new URL(route.request().url());
     const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
     const value =
-      key === "wizard_completed"
+      key === "wizard_completed" || key === "library_seeded"
         ? "true"
         : key === "calibre_enabled"
           ? "true"
@@ -61,6 +62,18 @@ async function stubCommon(page: import("@playwright/test").Page) {
           createdAt: "2024-01-01T00:00:00Z",
           updatedAt: "2024-01-01T00:00:00Z",
         },
+      }),
+    });
+  });
+
+  await page.route("**/api/books/*/relationships", async (route: Route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        authors: [],
+        categoryIds: [],
+        tagIds: [],
       }),
     });
   });
@@ -104,21 +117,26 @@ async function stubCommon(page: import("@playwright/test").Page) {
     });
   });
 
-  await page.route(`**/api/calibre/libraries/${LIBRARY_ID}`, async (route: Route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        data: {
-          id: LIBRARY_ID,
-          name: "Test Library",
-          libraryPath: "/calibre",
-          isActive: true,
-          lastSyncAt: null,
-        },
-      }),
-    });
-  });
+  await page.route(
+    `**/api/calibre/libraries/${LIBRARY_ID}`,
+    async (route: Route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: {
+            id: LIBRARY_ID,
+            name: "Test Library",
+            libraryPath: "/calibre",
+            isActive: true,
+            lastSyncAt: null,
+          },
+        }),
+      });
+    },
+  );
+
+  await seedAuthenticatedSession(page);
 }
 
 const CASES: { name: string; url: string }[] = [
@@ -138,14 +156,12 @@ test.describe("detail-page back-link / breadcrumb", () => {
       await page.waitForLoadState("networkidle");
 
       // Breadcrumb landmark?
-      const breadcrumb = page.locator(
-        'nav[aria-label*="breadcrumb" i]',
-      );
+      const breadcrumb = page.locator('nav[aria-label*="breadcrumb" i]');
       const breadcrumbCount = await breadcrumb.count();
 
       // Link whose text matches /back/i or /←/.
       const backTextLinks = page.locator(
-        'a:has-text("Back"), a:has-text("←")',
+        'a:has-text("Back"), a:has-text("←"), a[aria-label*="Back" i]',
       );
       const backCount = await backTextLinks.count();
 

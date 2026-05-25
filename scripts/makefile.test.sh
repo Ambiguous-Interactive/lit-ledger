@@ -276,11 +276,29 @@ done <<< "$observed_scripts"
 unset required_scripts required_script required_script_pattern observed_scripts observed_script listed
 
 agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
-for required_dep in lint-backend-after-preflight test-backend-after-preflight; do
+for required_dep in lint-backend-after-preflight test-backend-after-preflight test-live-required-check; do
   if [[ " $agent_workflow_deps " != *" $required_dep "* ]]; then
     record_dep_failure "agent-workflow-checks must include $required_dep" "$agent_workflow_deps"
   fi
 done
+
+ci_workflow_guard_block="$(extract_target_block "test-ci-workflow-guards")"
+if [[ "$ci_workflow_guard_block" == *"check-live-required-check.test.mjs"* ]]; then
+  contract_record_failure \
+    "test-ci-workflow-guards must stay scoped to CI workflow guard checks" \
+    "$MAKEFILE" \
+    "target-scope" \
+    "move check-live-required-check.test.mjs to test-live-required-check"
+fi
+
+live_required_check_block="$(extract_target_block "test-live-required-check")"
+if [[ "$live_required_check_block" != *"node --test scripts/check-live-required-check.test.mjs"* ]]; then
+  contract_record_failure \
+    "test-live-required-check must own the live required-check unit tests" \
+    "$MAKEFILE" \
+    "target-scope" \
+    "missing node --test scripts/check-live-required-check.test.mjs"
+fi
 
 assert_pattern_in_file '^check-backend-test-deps:.*## Verify dependencies required by backend tests' \
     "check-backend-test-deps target must exist with backend test dependency guidance" "$MAKEFILE"

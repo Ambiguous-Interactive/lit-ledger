@@ -177,7 +177,8 @@ func setupTestServerForProxyTest(t *testing.T) (*echo.Echo, *db.DB) {
 		TrustProxyHeaders: true,
 		TrustedProxyCIDRs: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
 	}
-	api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	t.Cleanup(svcs.StopBackground)
 	return e, database
 }
 

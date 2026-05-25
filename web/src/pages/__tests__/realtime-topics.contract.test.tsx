@@ -248,7 +248,7 @@ const pageCases: PageCase[] = [
     ui: <BookDetail />,
     initialEntries: ["/books/1"],
     routePath: "/books/:id",
-    expectedTopics: ["books"],
+    expectedTopics: ["books", "loans"],
   },
   {
     name: "ImportExport",

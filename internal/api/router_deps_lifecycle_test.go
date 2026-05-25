@@ -142,6 +142,7 @@ func TestRouterServices_ReconcilerWiredByRegisterRoutes(t *testing.T) {
 	if svcs == nil {
 		t.Fatal("RegisterRoutes returned nil RouterServices")
 	}
+	t.Cleanup(svcs.StopBackground)
 	if svcs.DepsRegistry == nil {
 		t.Fatal("RouterServices.DepsRegistry is nil; the deps lifecycle path is unwired")
 	}
@@ -184,6 +185,7 @@ func TestRouterServices_IdentityCleanupWiredByRegisterRoutes(t *testing.T) {
 	if svcs == nil {
 		t.Fatal("RegisterRoutes returned nil RouterServices")
 	}
+	t.Cleanup(svcs.StopBackground)
 	if svcs.IdentityCleanup == nil {
 		t.Fatal("RouterServices.IdentityCleanup is nil; the identity-retention sweeper is unwired " +
 			"(regression in RegisterRoutes) — the ephemeral identity tables would grow unbounded")

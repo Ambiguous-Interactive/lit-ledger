@@ -58,8 +58,14 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      # The host ./data directory must be writable by the container's appuser.
-      - ${LIT_LEDGER_REPO_ROOT:-..}/data:/app/data
+      # App data (SQLite DB, etc.) lives in the `app-data` named volume. Docker
+      # seeds a fresh named volume from the image's /app/data directory, which
+      # the Dockerfile already chowns appuser:appgroup, so the volume is
+      # writable by the non-root appuser with ZERO operator config. This avoids
+      # the host ./data bind-mount footgun where ./data was owned by a different
+      # host UID and appuser could not write it (startup writability self-check
+      # failed and the container crash-looped). See the top-level `volumes:`.
+      - app-data:/app/data
       # Shared socket dir with the supervisor sidecar. The supervisor owns
       # the dir (chmod 0770) and creates the socket (chmod 0660); the main
       # image accesses it via group membership at runtime. THIS DIR IS THE
@@ -282,6 +288,11 @@ networks:
     name: lit-ledger-deps
 
 volumes:
+  # Persistent app data (SQLite DB + sidecars). Named (not a host bind) so it
+  # is seeded from the image's /app/data dir (already chowned to appuser) and
+  # is writable by the non-root container user with no operator setup. A
+  # `docker compose down` WITHOUT `-v` preserves it across restarts.
+  app-data:
   ollama-data:
   # Shared dir holding the supervisor unix socket. Named (not bind) so it is
   # owned by the supervisor user inside the container and not affected by

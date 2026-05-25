@@ -16,11 +16,12 @@ import type { Setting } from "@/lib/settings-registry";
 // -----------------------------------------------------------------------------
 
 function makeSetting(overrides: Partial<Setting> & { key: string }): Setting {
+  const { key, ...rest } = overrides;
   return {
-    key: overrides.key,
+    key,
     kind: "string",
     group: "Test",
-    label: overrides.key,
+    label: key,
     description: "",
     default: "",
     required: false,
@@ -29,7 +30,7 @@ function makeSetting(overrides: Partial<Setting> & { key: string }): Setting {
     surfaced: true,
     resetable: true,
     sensitivity: "public",
-    ...overrides,
+    ...rest,
   };
 }
 

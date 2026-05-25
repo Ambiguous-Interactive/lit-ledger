@@ -1,4 +1,5 @@
 import { test, expect, type Route } from "@playwright/test";
+import { seedAuthenticatedSession } from "./helpers/auth";
 
 // -----------------------------------------------------------------------------
 // Source discoverability e2e: every Surfaced=true registry entry must be
@@ -113,15 +114,15 @@ test.describe("source discoverability", () => {
         ? [bookFor("calibre", 101, "The Calibre Book")]
         : sources.includes("librarything")
           ? [
-            bookFor("librarything", 201, "LibraryThing One"),
-            bookFor("librarything", 202, "LibraryThing Two"),
-          ]
+              bookFor("librarything", 201, "LibraryThing One"),
+              bookFor("librarything", 202, "LibraryThing Two"),
+            ]
           : [
-            bookFor("calibre", 101, "The Calibre Book"),
-            bookFor("librarything", 201, "LibraryThing One"),
-            bookFor("librarything", 202, "LibraryThing Two"),
-            bookFor("manual", 301, "Manually Added"),
-          ];
+              bookFor("calibre", 101, "The Calibre Book"),
+              bookFor("librarything", 201, "LibraryThing One"),
+              bookFor("librarything", 202, "LibraryThing Two"),
+              bookFor("manual", 301, "Manually Added"),
+            ];
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -133,25 +134,22 @@ test.describe("source discoverability", () => {
     });
 
     // Source counts.
-    await page.route(
-      "**/api/books/source-counts",
-      async (route: Route) => {
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            data: SOURCE_COUNTS,
-            meta: {
-              total: SOURCE_COUNTS.length,
-              limit: SOURCE_COUNTS.length,
-              offset: 0,
-            },
-            totalBooks: SOURCE_COUNTS.reduce((a, r) => a + r.count, 0),
-            sum: SOURCE_COUNTS.reduce((a, r) => a + r.count, 0),
-          }),
-        });
-      },
-    );
+    await page.route("**/api/books/source-counts", async (route: Route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          data: SOURCE_COUNTS,
+          meta: {
+            total: SOURCE_COUNTS.length,
+            limit: SOURCE_COUNTS.length,
+            offset: 0,
+          },
+          totalBooks: SOURCE_COUNTS.reduce((a, r) => a + r.count, 0),
+          sum: SOURCE_COUNTS.reduce((a, r) => a + r.count, 0),
+        }),
+      });
+    });
 
     // Sources registry.
     await page.route("**/api/sources", async (route: Route) => {
@@ -171,13 +169,16 @@ test.describe("source discoverability", () => {
     await page.route("**/api/config/**", async (route: Route) => {
       const url = new URL(route.request().url());
       const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
-      const value = key === "wizard_completed" ? "true" : "";
+      const value =
+        key === "wizard_completed" || key === "library_seeded" ? "true" : "";
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({ data: { key, value } }),
       });
     });
+
+    await seedAuthenticatedSession(page);
   });
 
   test("Library filters by source=calibre and renders a Calibre source badge", async ({

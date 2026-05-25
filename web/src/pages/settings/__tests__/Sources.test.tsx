@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
 
 import {
+  clickWhenEnabled,
   renderWithProviders,
   screen,
+  typeInto,
   userEvent,
   waitFor,
 } from "@/test/test-utils";
@@ -130,14 +132,30 @@ describe("Sources page", () => {
     });
     await user.click(ltButton);
 
-    // Form renders -- fill label and submit.
+    // Form renders -- fill label and submit. The label + username fields are
+    // controlled inputs and the "Create" button is `disabled` until the label
+    // has a value, so we must (a) wait for each field to actually hold its
+    // typed value and (b) wait for the button to be enabled before clicking.
+    // On a fast box React flushes these synchronously, but on a slow CI runner
+    // (macOS/Windows) the state update lags: a bare type-then-click clicks a
+    // still-disabled button (a no-op) and no POST is ever issued. `typeInto`
+    // waits for the value; `clickWhenEnabled` waits for the button.
     const labelInput = await screen.findByLabelText(/^label$/i);
-    await user.type(labelInput, "My LT");
-    await user.type(screen.getByLabelText(/username/i), "alice");
-    await user.click(screen.getByRole("button", { name: /create/i }));
+    await typeInto(user, labelInput, "My LT");
+    // The username field is rendered from the connector's settings schema, so
+    // it only exists once the connectors query has resolved — `findByLabelText`
+    // waits for that schema-driven render to complete before we type.
+    const usernameInput = await screen.findByLabelText(/username/i);
+    await typeInto(user, usernameInput, "alice");
+    // Re-query the submit button right before clicking (rather than holding a
+    // stale reference across re-renders) and only click once it is enabled.
+    const createButton = await screen.findByRole("button", { name: /create/i });
+    await clickWhenEnabled(user, createButton);
 
     // Assert the POST body carried sourceId + label + the form-collected
-    // settings object.
+    // settings object. If this fails, the messages above (input value never
+    // registered / button stayed disabled) pinpoint the step; reaching here
+    // with a null body means the click landed but the POST was never made.
     await waitFor(() => {
       expect(capturedBody).toEqual(
         expect.objectContaining({

@@ -12,6 +12,7 @@ import (
 // LoanService provides business logic for loan operations.
 type LoanService struct {
 	repo     *db.LoanRepository
+	books    *db.BookRepository
 	contacts *db.ContactRepository
 	// bus is optional; when non-nil, mutating methods publish a generic
 	// event on [eventbus.TopicLoans].
@@ -21,8 +22,8 @@ type LoanService struct {
 // NewLoanService returns a LoanService backed by the given repositories.
 // Optional functional options (currently [WithBus]) wire the in-process
 // event bus so create/update/return emit realtime events.
-func NewLoanService(repo *db.LoanRepository, contacts *db.ContactRepository, opts ...Option) *LoanService {
-	svc := &LoanService{repo: repo, contacts: contacts}
+func NewLoanService(repo *db.LoanRepository, books *db.BookRepository, contacts *db.ContactRepository, opts ...Option) *LoanService {
+	svc := &LoanService{repo: repo, books: books, contacts: contacts}
 	applyOptions(svc, opts)
 	return svc
 }
@@ -61,6 +62,16 @@ func (s *LoanService) ListByContact(ctx context.Context, contactID int64) ([]mod
 		return nil, err
 	}
 	return s.repo.ListByContact(ctx, contactID)
+}
+
+// ListByBook retrieves all loans attached to instances of a book.
+func (s *LoanService) ListByBook(ctx context.Context, bookID int64) ([]models.Loan, error) {
+	// Verify book exists so callers can distinguish a missing book from
+	// an existing book with no loan history.
+	if _, err := s.books.GetByID(ctx, bookID); err != nil {
+		return nil, err
+	}
+	return s.repo.ListByBook(ctx, bookID)
 }
 
 // ListActive retrieves a page of active loans (those without an

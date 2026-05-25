@@ -2,8 +2,10 @@ import { describe, it, expect, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 
 import {
+  clickWhenEnabled,
   renderWithProviders,
   screen,
+  typeInto,
   userEvent,
   waitFor,
   within,
@@ -497,8 +499,14 @@ describe("DirectoryBrowser", () => {
     await user.click(screen.getByTestId("fs-new-folder-btn"));
     const form = await screen.findByTestId("fs-new-folder-form");
     const nameInput = within(form).getByLabelText(/new folder name/i);
-    await user.type(nameInput, "newdir");
-    await user.click(within(form).getByRole("button", { name: /create/i }));
+    // The Create button is `disabled={... || !name.trim()}`; wait for the typed
+    // name to register and the button to enable before clicking so a slow runner
+    // doesn't click a still-disabled button (no-op) and skip the create POST.
+    await typeInto(user, nameInput, "newdir");
+    await clickWhenEnabled(
+      user,
+      within(form).getByRole("button", { name: /create/i }),
+    );
     await waitFor(() => expect(refetchCount).toBeGreaterThan(beforeCount));
   });
 
@@ -519,8 +527,11 @@ describe("DirectoryBrowser", () => {
     await user.click(screen.getByTestId("fs-new-folder-btn"));
     const form = await screen.findByTestId("fs-new-folder-form");
     const nameInput = within(form).getByLabelText(/new folder name/i);
-    await user.type(nameInput, "bad/name");
-    await user.click(within(form).getByRole("button", { name: /create/i }));
+    await typeInto(user, nameInput, "bad/name");
+    await clickWhenEnabled(
+      user,
+      within(form).getByRole("button", { name: /create/i }),
+    );
     expect(
       await within(form).findByText(/cannot contain/i),
     ).toBeInTheDocument();

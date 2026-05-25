@@ -5,18 +5,21 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
+	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/recommendations"
 )
 
 // RecommendationEngineHandler handles HTTP requests for the multi-source recommendation engine.
 type RecommendationEngineHandler struct {
 	engine *recommendations.Engine
+	books  *db.BookRepository
 }
 
 // NewRecommendationEngineHandler creates a new handler for engine-powered recommendations.
-func NewRecommendationEngineHandler(engine *recommendations.Engine) *RecommendationEngineHandler {
+func NewRecommendationEngineHandler(engine *recommendations.Engine, books *db.BookRepository) *RecommendationEngineHandler {
 	requireNonNilDependency("NewRecommendationEngineHandler", "Engine", engine)
-	return &RecommendationEngineHandler{engine: engine}
+	requireNonNilDependency("NewRecommendationEngineHandler", "BookRepository", books)
+	return &RecommendationEngineHandler{engine: engine, books: books}
 }
 
 // Recommend returns recommendations for a book from the specified source(s).
@@ -34,6 +37,9 @@ func (h *RecommendationEngineHandler) Recommend(c echo.Context) error {
 
 	limit, offset, fetchLimit, err := parseWindowedPagination(c, MaxLimit, "recommendation_engine.recommend")
 	if err != nil {
+		return handleError(c, err)
+	}
+	if _, err := h.books.GetByID(c.Request().Context(), bookID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -78,6 +84,9 @@ func (h *RecommendationEngineHandler) DiscoverAwards(c echo.Context) error {
 func (h *RecommendationEngineHandler) GetCachedRecommendations(c echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+	if _, err := h.books.GetByID(c.Request().Context(), bookID); err != nil {
 		return handleError(c, err)
 	}
 	limit, offset := parsePagination(c)

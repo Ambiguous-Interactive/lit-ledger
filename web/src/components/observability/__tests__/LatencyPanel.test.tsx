@@ -4,6 +4,7 @@ import { http, HttpResponse } from "msw";
 import {
   renderWithProviders,
   screen,
+  typeInto,
   waitFor,
   userEvent,
 } from "@/test/test-utils";
@@ -129,9 +130,7 @@ describe("LatencyPanel", () => {
     renderWithProviders(<LatencyPanel />);
     // Wait for default render.
     await waitFor(() => {
-      expect(
-        screen.getByTestId("latency-legend-all__p50"),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId("latency-legend-all__p50")).toBeInTheDocument();
     });
     await userEvent.selectOptions(
       screen.getByTestId("latency-group-by"),
@@ -146,9 +145,7 @@ describe("LatencyPanel", () => {
       screen.getByTestId("latency-legend-/api/loans__p50"),
     ).toBeInTheDocument();
     // Three percentiles by default — total 6 (2 routes × 3 percentiles).
-    expect(
-      screen.getAllByTestId(/^latency-legend-\/api\//),
-    ).toHaveLength(6);
+    expect(screen.getAllByTestId(/^latency-legend-\/api\//)).toHaveLength(6);
   });
 
   it("filters to selected route when its legend entry is clicked", async () => {
@@ -182,9 +179,7 @@ describe("LatencyPanel", () => {
     );
     renderWithProviders(<LatencyPanel />);
     await waitFor(() => {
-      expect(
-        screen.getByTestId("latency-legend-all__p50"),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId("latency-legend-all__p50")).toBeInTheDocument();
     });
     await userEvent.selectOptions(
       screen.getByTestId("latency-group-by"),
@@ -195,9 +190,7 @@ describe("LatencyPanel", () => {
         screen.getByTestId("latency-legend-/api/books__p50"),
       ).toBeInTheDocument();
     });
-    await userEvent.click(
-      screen.getByTestId("latency-legend-/api/books__p50"),
-    );
+    await userEvent.click(screen.getByTestId("latency-legend-/api/books__p50"));
     await waitFor(() => {
       expect(lastRequestUrl).not.toBeNull();
       const u = new URL(lastRequestUrl!);
@@ -227,9 +220,7 @@ describe("LatencyPanel", () => {
     );
     renderWithProviders(<LatencyPanel />);
     await waitFor(() => {
-      expect(
-        screen.getByTestId("latency-legend-all__p50"),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId("latency-legend-all__p50")).toBeInTheDocument();
     });
     await userEvent.selectOptions(
       screen.getByTestId("latency-group-by"),
@@ -240,9 +231,7 @@ describe("LatencyPanel", () => {
         screen.getByTestId("latency-legend-/api/books__p50"),
       ).toBeInTheDocument();
     });
-    await userEvent.click(
-      screen.getByTestId("latency-legend-/api/books__p50"),
-    );
+    await userEvent.click(screen.getByTestId("latency-legend-/api/books__p50"));
     await waitFor(() => {
       expect(screen.getByTestId("latency-route-filter")).toBeInTheDocument();
     });
@@ -333,13 +322,16 @@ describe("LatencyPanel", () => {
     await waitFor(() => {
       expect(screen.getByTestId("latency-legend-all__p50")).toBeInTheDocument();
     });
+    const user = userEvent.setup();
     const input = screen.getByTestId(
       "latency-percentiles-custom-input",
     ) as HTMLInputElement;
-    await userEvent.type(input, "0.999, 0.9999");
-    await userEvent.click(
-      screen.getByTestId("latency-percentiles-custom-apply"),
-    );
+    // Wait for the typed percentile list to register before clicking Apply: the
+    // Apply handler parses the input's controlled value, so a slow-runner race
+    // where the text hasn't flushed would parse an empty string and add no
+    // custom series.
+    await typeInto(user, input, "0.999, 0.9999");
+    await user.click(screen.getByTestId("latency-percentiles-custom-apply"));
     // The default p50/p95/p99 checkboxes still drive their legend entries,
     // and the two new custom percentiles produce additional series.
     await waitFor(() => {
@@ -347,9 +339,7 @@ describe("LatencyPanel", () => {
         screen.getByTestId("latency-legend-all__p999"),
       ).toBeInTheDocument();
     });
-    expect(
-      screen.getByTestId("latency-legend-all__p9999"),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("latency-legend-all__p9999")).toBeInTheDocument();
     // Default percentiles remain plotted — merge, not replace.
     expect(screen.getByTestId("latency-legend-all__p50")).toBeInTheDocument();
     expect(screen.getByTestId("latency-legend-all__p95")).toBeInTheDocument();
@@ -383,9 +373,7 @@ describe("LatencyPanel", () => {
     );
     renderWithProviders(<LatencyPanel />);
     await waitFor(() => {
-      expect(
-        screen.getByTestId("latency-legend-all__p50"),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId("latency-legend-all__p50")).toBeInTheDocument();
     });
     expect(screen.getByTestId("latency-legend-all__p95")).toBeInTheDocument();
     expect(screen.getByTestId("latency-legend-all__p99")).toBeInTheDocument();

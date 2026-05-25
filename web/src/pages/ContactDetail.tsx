@@ -189,8 +189,10 @@ function ContactDetail() {
           <Link
             to="/contacts"
             className={buttonVariants({ variant: "ghost", size: "icon" })}
+            aria-label="Back to Contacts"
           >
             <ArrowLeft className="h-4 w-4" />
+            <span className="sr-only">Back to Contacts</span>
           </Link>
           <div>
             <h1 className="text-3xl font-bold text-foreground">

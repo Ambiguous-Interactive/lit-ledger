@@ -1,6 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
 
-import { renderWithProviders, screen, userEvent } from "@/test/test-utils";
+import {
+  clickWhenEnabled,
+  renderWithProviders,
+  screen,
+  typeInto,
+  userEvent,
+  waitFor,
+} from "@/test/test-utils";
 import SourceConfigForm from "@/pages/settings/SourceConfigForm";
 import type { SourceConnectorDescriptor } from "@/lib/types";
 
@@ -51,12 +58,21 @@ describe("SourceConfigForm", () => {
         onCancel={vi.fn()}
       />,
     );
-    await user.type(screen.getByLabelText(/^label$/i), "My LT");
-    await user.type(screen.getByLabelText(/username/i), "alice");
-    await user.click(screen.getByRole("button", { name: /create/i }));
-    expect(onSubmit).toHaveBeenCalledWith(
-      "My LT",
-      expect.objectContaining({ username: "alice" }),
+    // "Create" is `disabled={submitting || !label.trim()}`. Wait for each typed
+    // value to register and for the button to enable before clicking, then wait
+    // for the (async) submit handler — on a slow runner a bare type-then-click
+    // clicks a still-disabled button (no-op) and onSubmit never fires.
+    await typeInto(user, screen.getByLabelText(/^label$/i), "My LT");
+    await typeInto(user, screen.getByLabelText(/username/i), "alice");
+    await clickWhenEnabled(
+      user,
+      screen.getByRole("button", { name: /create/i }),
     );
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        "My LT",
+        expect.objectContaining({ username: "alice" }),
+      );
+    });
   });
 });

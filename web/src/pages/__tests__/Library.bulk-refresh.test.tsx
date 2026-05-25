@@ -78,8 +78,9 @@ afterEach(() => {
 function countBooksGlobalInvalidations(
   spy: ReturnType<typeof vi.spyOn>,
 ): number {
-  return spy.mock.calls.filter((c) => {
-    const key = (c[0] as { queryKey?: unknown[] } | undefined)?.queryKey;
+  const calls = spy.mock.calls as Array<[{ queryKey?: unknown[] }?]>;
+  return calls.filter((call) => {
+    const key = call[0]?.queryKey;
     return Array.isArray(key) && key.length === 1 && key[0] === "books";
   }).length;
 }

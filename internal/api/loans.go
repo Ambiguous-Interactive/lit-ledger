@@ -140,3 +140,27 @@ func (h *LoanHandler) ListByContact(c echo.Context) error {
 		Meta: unpagedListMetadata(len(loans)),
 	})
 }
+
+// ListByBook returns all loans for instances of a given book.
+func (h *LoanHandler) ListByBook(c echo.Context) error {
+	id, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
+
+	loans, err := h.svc.ListByBook(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if loans == nil {
+		loans = []models.Loan{}
+	}
+
+	return c.JSON(http.StatusOK, ListResponse[models.Loan]{
+		Data: loans,
+		Meta: unpagedListMetadata(len(loans)),
+	})
+}

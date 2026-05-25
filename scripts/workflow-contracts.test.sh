@@ -6,10 +6,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
+readonly RULESET_DRIFT_WORKFLOW=".github/workflows/ruleset-drift.yml"
 readonly DEPENDABOT_WORKFLOW=".github/workflows/dependabot-auto-merge.yml"
 readonly CHECK_WORKFLOWS_SCRIPT="scripts/check-workflows.sh"
 readonly CI_WORKFLOW_GUARD_SCRIPT="scripts/check-ci-workflow-guards.mjs"
 readonly CI_WORKFLOW_GUARD_TEST_SCRIPT="scripts/check-ci-workflow-guards.test.mjs"
+readonly LIVE_REQUIRED_CHECK_TEST_SCRIPT="scripts/check-live-required-check.test.mjs"
 readonly -a WORKFLOW_FILE_GLOBS=(
     '.github/workflows/*.yml'
     '.github/workflows/*.yaml'
@@ -22,6 +24,7 @@ contract_assert_file_exists "$DEPENDABOT_WORKFLOW" "dependabot workflow file mus
 contract_assert_file_exists "$CHECK_WORKFLOWS_SCRIPT" "workflow lint script must exist"
 contract_assert_file_exists "$CI_WORKFLOW_GUARD_SCRIPT" "ci workflow semantic guard must exist"
 contract_assert_file_exists "$CI_WORKFLOW_GUARD_TEST_SCRIPT" "ci workflow semantic guard tests must exist"
+contract_assert_file_exists "$LIVE_REQUIRED_CHECK_TEST_SCRIPT" "live required-check guard tests must exist"
 if [[ "${WORKFLOW_FILE_GLOBS[*]}" != ".github/workflows/*.yml .github/workflows/*.yaml" ]]; then
     contract_record_failure \
         "workflow PIPESTATUS sweep must scan both .yml and .yaml workflow files" \
@@ -63,6 +66,18 @@ else
     printf '%s\n' "$ci_guard_test_output"
 fi
 
+live_required_check_test_output=""
+if ! live_required_check_test_output="$(node --test "$LIVE_REQUIRED_CHECK_TEST_SCRIPT" 2>&1)"; then
+    printf '%s\n' "$live_required_check_test_output" >&2
+    contract_record_failure \
+        "live required-check guard regression tests must pass" \
+        "$LIVE_REQUIRED_CHECK_TEST_SCRIPT" \
+        "node-test" \
+        "node --test $LIVE_REQUIRED_CHECK_TEST_SCRIPT"
+else
+    printf '%s\n' "$live_required_check_test_output"
+fi
+
 # Data-driven contract checks for CI workflow invariants.
 while IFS='|' read -r pattern description; do
     assert_pattern_in_file "$pattern" "$description" "$CI_WORKFLOW"
@@ -98,7 +113,7 @@ needs\.lint-frontend\.result|frontend tests must gate on lint-frontend result di
 lint-backend was skipped; inspect lint-workflows/changelog-gate|backend matrix gate must explain skipped-lint upstream dependency failures
 ^[[:space:]]*echo "-[[:space:]]lint-workflows\.result=\$\{\{ needs\.lint-workflows\.result \}\}"[[:space:]]*$|backend gate summary must include lint-workflows result
 ^[[:space:]]*echo "-[[:space:]]changelog-gate\.result=\$\{\{ needs\.changelog-gate\.result \}\}"[[:space:]]*$|backend gate summary must include changelog-gate result
-always\(\) && \(github\.event_name != 'pull_request'|matrix test jobs must use always() guard for consistent expansion diagnostics
+^[[:space:]]*if:[[:space:]]*\$\{\{ always\(\) \}\}[[:space:]]*$|matrix test jobs must use the exact always() guard so prerequisite diagnostics run when needs fail
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
 npm run guard:eslint-major --workspace web|frontend lint must execute eslint major guard command from the root workspace
 web/peer-deps-report\.json|frontend lint artifact upload must include peer dependency diagnostics
@@ -131,6 +146,22 @@ assert_absent_pattern_in_file 'curl.*(&&|;).*(bash|sh)' \
     "workflow must not chain curl downloads into shell execution" "$CI_WORKFLOW"
 assert_absent_pattern_in_file '^[[:space:]]*PATH:[[:space:]]*\$\{\{[[:space:]]*env\.PATH[[:space:]]*\}\}:' \
     "workflow must not prepend undefined env.PATH when setting PATH" "$CI_WORKFLOW"
+
+# PATH/env-hygiene contract: an `env:` block (workflow/job/step level)
+# MUST NOT set a `PATH` value that REPLACES rather than EXTENDS the
+# inherited PATH. The historical "Lint Workflows" failure (exit 127,
+# `bash: command not found`) was a step `env:` setting
+# `PATH: :$HOME/go/bin:$HOME/.local/bin` — an empty leading element and
+# no `$PATH` reference, so even `bash` could not be found. The
+# `assert_no_path_clobbering` helper fences the whole class (full
+# replacement OR empty leading/trailing/`::` element), allowing only
+# values that reference `$PATH` / `${PATH}` / `%PATH%`. The
+# `assert_absent_pattern_in_file` check just above is a narrower
+# defense-in-depth fence for the specific `${{ env.PATH }}:` shape;
+# KEEP both. Failure kind: `path-clobber`.
+assert_no_path_clobbering \
+    "ci workflow env: blocks must not set a PATH value that replaces the inherited PATH (reference \$PATH/\${PATH}/%PATH% to extend; an empty leading/trailing/:: element or a full replacement is a clobber that can hide even bash from the runner)" \
+    "$CI_WORKFLOW"
 
 # Negative regression fence: the legacy shape
 #     <name>=${PIPESTATUS[N]}
@@ -180,8 +211,155 @@ while IFS= read -r -d '' _wf; do
     assert_absent_pattern_in_file '^[[:space:]]*((local|declare|export|readonly|typeset)([[:space:]]+-[A-Za-z]+)*[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*(\[[^]]+\])?=\$\{PIPESTATUS\[' \
         "workflow file must not read PIPESTATUS indices directly into named scalars or array elements: $_wf" \
         "$_wf"
+    # PATH/env-hygiene sweep: the CI workflow above already has a more
+    # descriptive call; every sibling workflow must also be free of an
+    # `env:` PATH value that replaces (rather than extends) the inherited
+    # PATH. A new workflow that introduces a clobbering `env: { PATH: ... }`
+    # would otherwise regress the "Lint Workflows" exit-127 class silently.
+    assert_no_path_clobbering \
+        "workflow file env: blocks must not set a PATH value that replaces the inherited PATH (reference \$PATH/\${PATH}/%PATH% to extend): $_wf" \
+        "$_wf"
 done < <(git ls-files -z -- "${WORKFLOW_FILE_GLOBS[@]}")
 unset _wf
+
+# Scanner self-test: the production PATH/env-hygiene sweep above runs only
+# against the REAL tracked workflows, which deliberately do NOT contain a
+# clobbering `env:` PATH assignment — so the production run alone never
+# exercises the `assert_no_path_clobbering` DETECTION path. Without these
+# in-memory fixtures a future refactor could silently neuter the matcher
+# and the suite would stay green. Each probe writes a fixture to a temp
+# file, drives the helper in a subshell (so its CONTRACT_FAILURES do not
+# pollute the outer suite), and asserts the recorded `path-clobber`
+# count. Mirrors the guard-disabled scanner self-test convention below.
+path_clobber_selftest() {
+    local fixture="$1"
+    local expect_count="$2"
+    local fixture_name="$3"
+    local tmp_yaml actual
+    tmp_yaml="$(mktemp)"
+    printf '%s' "$fixture" >"$tmp_yaml"
+    actual="$(
+        contract_init "path-clobber-selftest"
+        assert_no_path_clobbering "path-clobber self-test (${fixture_name})" "$tmp_yaml"
+        printf '%d' "${#CONTRACT_FAILURES[@]}"
+    )"
+    rm -f "$tmp_yaml"
+    if [[ "$actual" != "$expect_count" ]]; then
+        contract_record_failure \
+            "path-clobber scanner self-test (${fixture_name}): expected ${expect_count} path-clobber failure(s), got ${actual}" \
+            "$CI_WORKFLOW" \
+            "scanner-self-test" \
+            "expected=${expect_count} actual=${actual}"
+    fi
+}
+
+# Probe 1 (failing fixture): the historical exit-127 shape — workflow-level
+# `env:` PATH with an empty leading element and no $PATH reference.
+path_clobber_selftest "$(cat <<'YAML'
+name: ci
+env:
+  PATH: :$HOME/go/bin:$HOME/.local/bin
+jobs:
+  build:
+    runs-on: ubuntu-latest
+YAML
+)" "1" "workflow-level empty-leading-element clobber"
+
+# Probe 2 (failing fixture): step-level `env:` PATH full replacement.
+path_clobber_selftest "$(cat <<'YAML'
+name: ci
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: do
+        env:
+          PATH: /only/this/bin
+        run: echo hi
+YAML
+)" "1" "step-level full-replacement clobber"
+
+# Probe 3 (failing fixture): inline flow-mapping env PATH clobber.
+path_clobber_selftest "$(cat <<'YAML'
+name: ci
+jobs:
+  build:
+    env: { FOO: bar, PATH: /flow-replace }
+YAML
+)" "1" "inline flow-mapping clobber"
+
+# Probe 4 (passing fixture): env PATH values that EXTEND the inherited
+# PATH ($PATH / ${PATH} / %PATH%) must NOT be flagged.
+path_clobber_selftest "$(cat <<'YAML'
+name: ci
+jobs:
+  a:
+    env:
+      PATH: $PATH:/usr/local/bin
+  b:
+    env:
+      PATH: ${PATH}:/opt/bin
+  c:
+    env:
+      PATH: C:\tools;%PATH%
+YAML
+)" "0" "inherited-PATH-extending values (clean)"
+
+# Probe 5 (passing fixture): non-env PATH-like content — shell `PATH=`,
+# GITHUB_PATH append, and a `PATH:` line inside a run block — must NOT be
+# flagged.
+path_clobber_selftest "$(cat <<'YAML'
+name: ci
+jobs:
+  diag:
+    steps:
+      - name: diagnostics
+        run: |
+          echo "PATH=$PATH"
+          printf '%s\n' "$gopath/bin" >> "$GITHUB_PATH"
+          PATH: /not-an-env-this-is-run-content
+YAML
+)" "0" "non-env PATH-like content (clean)"
+
+# Probe 6 (failing fixture): step-level env on the sequence-dash line
+# (`- env:`) with an own-line PATH child. The historical exit-127 bug was a
+# STEP env; the scope-tracker must strip the leading `- ` so the env scope
+# opens and the own-line PATH child is examined.
+path_clobber_selftest "$(cat <<'YAML'
+name: ci
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          PATH: /step-replace
+        run: echo hi
+YAML
+)" "1" "dash-line step env (own-line PATH child) clobber"
+
+# Probe 7 (failing fixture): dash-line inline-flow step env clobber
+# (`- env: { PATH: /x }`) — the dash prefix must be stripped before the
+# flow-map PATH entry is extracted.
+path_clobber_selftest "$(cat <<'YAML'
+name: ci
+jobs:
+  build:
+    steps:
+      - env: { PATH: /flow-replace }
+YAML
+)" "1" "dash-line inline-flow step env clobber"
+
+# Probe 8 (failing fixture): a value referencing a DISTINCT PATH-prefixed
+# variable ($PATHEXT) is a full replacement, not an extension — the
+# bare-$PATH match requires a trailing non-identifier boundary.
+path_clobber_selftest "$(cat <<'YAML'
+name: ci
+jobs:
+  a:
+    env:
+      PATH: /replace:$PATHEXT
+YAML
+)" "1" "distinct PATH-prefixed var (\$PATHEXT) replacement"
 
 extract_ci_job_block() {
     local job_name="$1"
@@ -219,7 +397,7 @@ else
     done <<'EOF'
 ^  postgres-migrations:[[:space:]]*$|Postgres migration-up and repository contracts job must be scoped to the postgres-migrations job key|postgres-migrations:
 ^[[:space:]]*name:[[:space:]]+Postgres Migration-Up And Repository Contracts[[:space:]]*$|Postgres migration-up and repository contracts job must have a stable check name|name: Postgres Migration-Up And Repository Contracts
-always\(\) && \(github\.event_name != 'pull_request'|Postgres migration-up and repository contracts job must use always() so prerequisite diagnostics run when needs fail|always() && (...)
+^[[:space:]]*if:[[:space:]]*\$\{\{ always\(\) \}\}[[:space:]]*$|Postgres migration-up and repository contracts job must use the exact always() guard so prerequisite diagnostics run when needs fail|if: ${{ always() }}
 ^[[:space:]]*-[[:space:]]*lint-workflows[[:space:]]*$|Postgres migration-up and repository contracts job must depend on workflow lint|lint-workflows
 ^[[:space:]]*-[[:space:]]*changelog-gate[[:space:]]*$|Postgres migration-up and repository contracts job must depend on changelog gate|changelog-gate
 ^[[:space:]]*-[[:space:]]*lint-backend[[:space:]]*$|Postgres migration-up and repository contracts job must depend on backend lint|lint-backend
@@ -240,7 +418,7 @@ go test -tags fts5 ./internal/db \
   -count=1
 EOF
 )"
-    postgres_contract_expected_job_if="\${{ always() && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null) }}"
+    postgres_contract_expected_job_if="\${{ always() }}"
 
     # Keep the scanner in one reusable program so production checks and
     # adversarial fixtures exercise identical parsing.
@@ -1432,7 +1610,7 @@ EOF
   postgres-migrations:
     if: ${{ false }}
     env:
-      REQUIRED_IF_DECOY: "${{ always() && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null) }}"
+      REQUIRED_IF_DECOY: "${{ always() }}"
     runs-on: ubuntu-latest
     steps:
       - name: Run Postgres migration-up and repository contracts
@@ -1448,7 +1626,7 @@ YAML
     runs-on: ubuntu-latest
     steps:
       - name: Decoy required job guard text
-        run: echo "${{ always() && (github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null) }}"
+        run: echo "${{ always() }}"
       - name: Run Postgres migration-up and repository contracts
         shell: bash
         run: |
@@ -2610,6 +2788,46 @@ if [[ -f "$CI_WORKFLOW" ]] && awk '
         "pattern" \
         "(awk multi-line curl-continuation + | bash/sh check)"
 fi
+
+# Ruleset Drift workflow: the live required-check drift detection that used to
+# live in ci.yml's `live-required-check` job moved here so it runs in a NON-fork
+# context (push to main + scheduled + manual), where the workflow token can
+# actually read the base repo's rulesets. A PR/fork token is read-only and
+# scoped to the fork, so it cannot reliably read base-repo rulesets — keeping
+# the check out of the PR gate is what eliminated the false-green/false-red
+# class. These assertions lock the relocation in: the file exists, runs the
+# live verifier with the workflow token, and carries the right triggers and
+# read-only permissions.
+contract_assert_file_exists "$RULESET_DRIFT_WORKFLOW" \
+    "ruleset-drift workflow file must exist (relocated live required-check verifier)"
+while IFS='|' read -r pattern description; do
+    assert_pattern_in_file "$pattern" "$description" "$RULESET_DRIFT_WORKFLOW"
+done <<'EOF'
+^name:[[:space:]]+Ruleset Drift[[:space:]]*$|ruleset-drift workflow must declare the Ruleset Drift name
+scripts/check-live-required-check\.mjs --repo="\$\{GITHUB_REPOSITORY\}" --branch=main|ruleset-drift workflow must run the live required-check verifier against the base repo
+GITHUB_TOKEN:[[:space:]]*\$\{\{ github\.token \}\}|ruleset-drift workflow must pass the workflow token for GitHub metadata reads
+^[[:space:]]*push:[[:space:]]*$|ruleset-drift workflow must trigger on push so drift is caught when main advances
+^[[:space:]]*schedule:[[:space:]]*$|ruleset-drift workflow must run on a schedule so drift is caught even without a push
+^[[:space:]]*-[[:space:]]*cron:[[:space:]]*"0 6 \* \* \*"[[:space:]]*$|ruleset-drift workflow must schedule at 06:00 UTC to avoid colliding with dep-image-pull's 04:00 UTC probe
+^[[:space:]]*workflow_dispatch:[[:space:]]*$|ruleset-drift workflow must allow manual dispatch
+^[[:space:]]*contents:[[:space:]]*read[[:space:]]*$|ruleset-drift workflow must grant only contents: read
+^[[:space:]]*cancel-in-progress:[[:space:]]*true[[:space:]]*$|ruleset-drift workflow concurrency must cancel superseded runs
+^[[:space:]]*group:[[:space:]]*ruleset-drift-|ruleset-drift workflow concurrency must declare a group (keyed per workflow+ref) so superseded runs collapse
+^[[:space:]]*timeout-minutes:[[:space:]]*[0-9]+[[:space:]]*$|ruleset-drift workflow job must declare a numeric timeout-minutes (check-ci-workflow-guards.mjs only fences ci.yml, so this is the only guard for the relocated job's cap)
+^[[:space:]]*uses:[[:space:]]*actions/setup-node@|ruleset-drift workflow must set up Node to run the live required-check verifier
+^[[:space:]]*node-version:[[:space:]]*"22"[[:space:]]*$|ruleset-drift workflow must pin Node 22 for the verifier (matches the rest of CI)
+EOF
+
+# The relocated drift check must NOT creep back into the PR gate (a PR/fork
+# token cannot reliably read base-repo rulesets). The semantic guard
+# (check-ci-workflow-guards.mjs) already bans a live-required-check job; this is
+# a parallel literal fence on ci.yml for a clearer failure message.
+assert_absent_pattern_in_file '^[[:space:]]*live-required-check:[[:space:]]*$' \
+    "ci workflow must NOT define a live-required-check job; live drift detection runs in ruleset-drift.yml" \
+    "$CI_WORKFLOW"
+assert_absent_pattern_in_file 'check-live-required-check\.mjs' \
+    "ci workflow must NOT invoke the live required-check verifier; it runs in ruleset-drift.yml off the PR gate" \
+    "$CI_WORKFLOW"
 
 # Dependabot auto-merge workflow: the design is workflow_run-triggered and
 # one-shot. There is no polling, no grace window, and no timeout constant —

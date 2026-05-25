@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
 
 import {
+  clickWhenEnabled,
   renderWithProviders,
   screen,
+  typeInto,
   userEvent,
   waitFor,
 } from "@/test/test-utils";
@@ -67,19 +69,20 @@ describe("CalibreLibraryDetail", () => {
       /every \(minutes\)/i,
     )) as HTMLInputElement[];
     const input = inputs[0];
-    await user.clear(input);
-    await user.type(input, "0");
+    // Wait for the typed "0" to replace the default (60) before submitting.
+    // The Create button is NOT value-gated, so without this wait a slow runner
+    // could submit while the field still holds 60 — a valid interval — and the
+    // expected validation rejection (and no-POST assertion) would never happen.
+    await typeInto(user, input, "0");
 
     // Click the first Create button (sync schedule).
     const createBtns = await screen.findAllByRole("button", {
       name: /create/i,
     });
-    await user.click(createBtns[0]);
+    await clickWhenEnabled(user, createBtns[0]);
 
     // Assert the validation error surfaced and nothing was POSTed.
-    expect(
-      await screen.findByText(/at least 60 seconds/i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/at least 60 seconds/i)).toBeInTheDocument();
     await waitFor(() => {
       expect(posted).toBe(false);
     });

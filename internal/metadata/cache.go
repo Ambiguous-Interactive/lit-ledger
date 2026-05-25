@@ -37,11 +37,25 @@ type cacheEntry struct {
 }
 
 // Cache provides a simple TTL-based in-memory cache for metadata lookups.
+//
+// The background cleanup goroutine launched by [Cache.StartCleanup] has a
+// bounded lifecycle: it terminates when [Cache.Stop] is called. Callers
+// that StartCleanup MUST Stop the cache (cmd/server defers it at the
+// process boundary; tests register a t.Cleanup) so the goroutine is never
+// leaked.
 type Cache struct {
 	mu      sync.RWMutex
 	entries map[string]*cacheEntry
 	ttl     time.Duration
 	logger  *slog.Logger
+
+	// lifecycleMu guards the cleanup goroutine's start/stop state so a
+	// double StartCleanup or a Stop-before-StartCleanup is a safe no-op.
+	lifecycleMu sync.Mutex
+	started     bool
+	stopped     bool
+	stopCh      chan struct{}
+	doneCh      chan struct{}
 }
 
 // NewCache returns a new Cache with the given TTL for entries.
@@ -128,9 +142,26 @@ func (c *Cache) GetCandidates(key string) ([]Candidate, string, bool) {
 	return cands, raw, true
 }
 
-// StartCleanup begins periodic removal of expired entries.
+// StartCleanup begins periodic removal of expired entries. The cleanup
+// goroutine runs until [Cache.Stop] is called. Calling StartCleanup more
+// than once is a no-op: only the first call launches the goroutine, so a
+// caller cannot accidentally leak a second one. Callers MUST pair
+// StartCleanup with Stop to release the goroutine.
 func (c *Cache) StartCleanup(interval time.Duration) {
+	c.lifecycleMu.Lock()
+	if c.started || c.stopped {
+		c.lifecycleMu.Unlock()
+		return
+	}
+	c.started = true
+	c.stopCh = make(chan struct{})
+	c.doneCh = make(chan struct{})
+	stopCh := c.stopCh
+	doneCh := c.doneCh
+	c.lifecycleMu.Unlock()
+
 	go func() {
+		defer close(doneCh)
 		defer func() {
 			if r := recover(); r != nil {
 				stack := debug.Stack()
@@ -143,17 +174,48 @@ func (c *Cache) StartCleanup(interval time.Duration) {
 
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		for range ticker.C {
-			c.mu.Lock()
-			now := time.Now()
-			for k, v := range c.entries {
-				if now.After(v.expiresAt) {
-					delete(c.entries, k)
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				c.mu.Lock()
+				now := time.Now()
+				for k, v := range c.entries {
+					if now.After(v.expiresAt) {
+						delete(c.entries, k)
+					}
 				}
+				c.mu.Unlock()
 			}
-			c.mu.Unlock()
 		}
 	}()
+}
+
+// Stop terminates the cleanup goroutine started by [Cache.StartCleanup]
+// and blocks until it has exited. Stop is idempotent and safe to call on
+// a Cache that never had StartCleanup invoked (it is then a no-op). After
+// Stop, a subsequent StartCleanup is also a no-op — the cache is single-
+// lifecycle, matching how it is wired into a process or a single test.
+func (c *Cache) Stop() {
+	c.lifecycleMu.Lock()
+	if c.stopped {
+		c.lifecycleMu.Unlock()
+		return
+	}
+	c.stopped = true
+	if !c.started {
+		// Stop before StartCleanup: nothing to terminate. The stopped flag
+		// now bars any later StartCleanup from leaking a goroutine.
+		c.lifecycleMu.Unlock()
+		return
+	}
+	stopCh := c.stopCh
+	doneCh := c.doneCh
+	c.lifecycleMu.Unlock()
+
+	close(stopCh)
+	<-doneCh
 }
 
 // Set stores metadata in the cache with the configured TTL. The

@@ -162,7 +162,7 @@ func TestLoanServicePublishesOnCreate(t *testing.T) {
 		t.Fatalf("read instance id: %v", err)
 	}
 
-	svc := NewLoanService(db.NewLoanRepository(database), contactRepo, WithBus(bus))
+	svc := NewLoanService(db.NewLoanRepository(database), bookRepo, contactRepo, WithBus(bus))
 	id, err := svc.Create(ctx, &models.Loan{
 		BookInstanceID: instanceID,
 		ContactID:      contactID,

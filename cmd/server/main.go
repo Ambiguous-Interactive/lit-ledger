@@ -241,6 +241,14 @@ func run() error {
 	}()
 
 	routerSvcs := api.RegisterRoutes(e, database, cfg, scheduler, bus, otelProviders)
+	// Release the router's process-scoped background resources (metadata
+	// cache cleanup goroutine + OpenLibrary rate-limit ticker) at the
+	// process boundary. StopBackground only halts a self-contained TTL
+	// eviction loop plus an inline-consumed ticker — Get/Set keep working
+	// after Stop and nothing else in-process depends on the eviction loop
+	// running — so its position in the LIFO defer chain is immaterial. It is
+	// registered here, beside RegisterRoutes, purely for locality.
+	defer routerSvcs.StopBackground()
 	sourceSched := routerSvcs.SourceScheduler
 
 	if err := scheduler.Start(ctx); err != nil {

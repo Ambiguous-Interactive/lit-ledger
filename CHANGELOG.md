@@ -8,7 +8,52 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ## [Unreleased]
 
+### Added
+
+- CI now publishes a single required status check, **CI Success**, that
+  aggregates every CI job (workflow/changelog/PLAN lints, backend and frontend
+  lint/tests across the full OS matrix, Postgres migrations, API contracts, dev
+  script reliability, the govulncheck scan, supervisor compose integration,
+  the cross-platform build artifacts, and the LLM-instructions lint). A pull
+  request can no longer appear green or mergeable while any CI job is failing —
+  previously matrix and path-filtered checks could not be required reliably, so
+  red CI did not block merges. The required check is version-controlled as a
+  repository ruleset (`.github/rulesets/main.json`, applied with
+  `scripts/apply-rulesets.sh`), and a contract test keeps the ruleset's
+  required-check name in sync with the gate. A separate scheduled
+  `Ruleset Drift` workflow (push to `main`, daily, and manual) verifies
+  GitHub's live rulesets and active branch rules with a read-only
+  `GITHUB_TOKEN`, so the maintainers are alerted (the run goes red) if the
+  committed ruleset has not actually been applied to `main`. The standalone
+  "LLM Instructions Lint" workflow is folded into the main CI workflow and is
+  now covered by the gate. Operators must remove any pre-existing required
+  status check for the old "LLM Instructions Lint" (the folded workflow no
+  longer reports it) and then run `scripts/apply-rulesets.sh` once with an
+  admin token so `CI Success` is the sole required status check on `main`; the
+  script auto-detects the target repository, fails closed on ambiguous targets,
+  applies the committed ruleset, then audits leftover required checks from both
+  legacy `contexts` and modern app-scoped `checks`, exiting nonzero until stale
+  or duplicate live checks are removed. The folded LLM-instructions lint
+  previously ran only when `.llm/**` or related files changed and now runs on
+  every CI event to avoid path-filtered required-check timing gaps.
+
 ### Changed
+
+- The production `docker/docker-compose.yml` now stores the lit-ledger app's
+  data (the SQLite database) in the `app-data` Docker named volume instead of
+  bind-mounting the host `./data` directory at `/app/data`. Docker seeds the
+  fresh volume from the image's `/app/data` directory, which is owned by the
+  non-root `appuser`, so the volume is writable out of the box with zero
+  operator configuration. The old host bind required `./data` to be writable by
+  the container's `appuser` UID; on a fresh operator host (and in CI) it usually
+  was not, so the startup writability self-check failed and the container
+  crash-looped. Pre-release users who already ran the old compose should copy
+  their existing database into the named volume once with:
+
+  ```bash
+  docker run --rm -v lit-ledger_app-data:/app/data -v "$PWD/data":/legacy:ro \
+    alpine sh -c 'cp -av /legacy/lit-ledger.db* /app/data/'
+  ```
 
 - Web push subscriptions and SNS device registrations are now per-user. The
   `POST /api/push/subscribe`, `POST /api/push/unsubscribe`,
@@ -71,6 +116,36 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Parent-scoped child routes now distinguish missing parents from empty child
+  collections. Unknown books or contacts now return 404 for book loan history,
+  formats, relationships, recommendation, discovery-cache, metadata-source, and
+  personal-recommendation lists, while existing parents with no child rows still
+  return successful empty collections.
+- The required **CI Success** gate can no longer be laundered into a false
+  green by a trivial pull-request edit. The CI workflow previously triggered on
+  `pull_request: edited` and every job (the gate included) carried a job-level
+  `if` that was false on a title/body edit; because GitHub treats a skipped
+  required check as passing and the latest run on a commit wins, an edit emitted
+  a skipped `CI Success` that overrode a real failing or pending result, so a PR
+  could appear green and mergeable while CI was actually red. The `edited`
+  trigger is removed, the gate now runs under `if: ${{ always() }}` so a failed
+  dependency keeps the gate red, and no job may carry a pull-request-falsifiable
+  `if` (enforced by `scripts/check-ci-workflow-guards.mjs`, whose policy is now
+  inverted to forbid the old pattern). The base-branch-retarget edge case now
+  degrades to "blocked until the next push" (safe) instead of a false green.
+  Live ruleset-drift detection moved out of the PR gate into the scheduled
+  `Ruleset Drift` workflow, because a pull-request or fork `GITHUB_TOKEN` cannot
+  reliably read the base repository's rulesets and was making the gate red on
+  fork PRs (which the edit-skip then laundered to green); it now runs on push to
+  `main`, daily, and on demand where the token can actually read rulesets.
+- The in-memory metadata cache now stops its periodic cleanup goroutine
+  cleanly on server shutdown. Previously the cleanup goroutine was launched
+  fire-and-forget with no stop mechanism, so it ran for the process lifetime
+  and leaked one goroutine per router built (most visible to the test suite,
+  where every router build accumulated a permanently-running goroutine). The
+  cache now exposes an idempotent `Stop()`, the server releases it (plus the
+  OpenLibrary rate-limit ticker) at the process boundary, and a goroutine-leak
+  regression gate guards against reintroduction.
 - Per-user push/device repository reads now avoid steady-state ownership-repair
   writes when no legacy `user_id IS NULL` rows remain, and bootstrap-admin
   `user_id` migration backfills now skip entirely until first-admin bootstrap is
@@ -178,6 +253,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   supervisor image baked ENV defaults (`linuxserver/calibre:9.8.0` and
   `ollama/ollama:0.24.0`), restoring the auto-host/manual-dependency tag
   consistency contract after the compose-only Dependabot bump.
+
+### Security
+
+- Bumped `github.com/golang-jwt/jwt/v5` from v5.2.1 to v5.2.3 to resolve
+  GO-2025-3553 (excessive memory allocation during JWT header parsing), which
+  govulncheck flagged as a reachable/called vulnerability. No API or behavior
+  change; resolves the failing `Vulnerability Scan (govulncheck)` CI job.
 
 ### Added
 

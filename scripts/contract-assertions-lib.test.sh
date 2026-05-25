@@ -1522,6 +1522,400 @@ unset ps_modifier_default_fixture ps_modifier_alt_fixture \
       ps_heredoc_fixture ps_heredoc_tabstrip_fixture \
       ps_cont_only_fixture ps_cont_semi_fixture ps_indirect_fixture
 
+# --- Scenario 31A: assert_no_path_clobbering — replacement env PATH flagged ---
+# The historical "Lint Workflows" exit-127 failure: a step `env:` setting
+# PATH to a value with an empty leading element and no `$PATH` reference
+# REPLACES the system PATH so even `bash` cannot be found. Each clobber
+# sub-class must record exactly one `path-clobber` failure.
+path_clobber_leading_fixture="$tmp_root/path-clobber-leading.yml"
+cat > "$path_clobber_leading_fixture" <<'PATH_CLOBBER_LEADING_EOF'
+name: ci
+env:
+  PATH: :$HOME/go/bin:$HOME/.local/bin
+jobs:
+  build:
+    runs-on: ubuntu-latest
+PATH_CLOBBER_LEADING_EOF
+contract_init "selftest-path-clobber-leading-empty-element"
+assert_no_path_clobbering \
+    "leading-empty-element PATH (historical exit-127 shape) must be flagged" \
+    "$path_clobber_leading_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "leading-empty-element PATH clobber must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind path-clobber)" \
+    "leading-empty-element PATH clobber must carry kind=path-clobber"
+
+# --- Scenario 31B: full-replacement PATH (no inherited reference) flagged ---
+path_clobber_replace_fixture="$tmp_root/path-clobber-replace.yml"
+cat > "$path_clobber_replace_fixture" <<'PATH_CLOBBER_REPLACE_EOF'
+name: ci
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      PATH: /only/this/bin:/usr/bin
+PATH_CLOBBER_REPLACE_EOF
+contract_init "selftest-path-clobber-full-replacement"
+assert_no_path_clobbering \
+    "full-replacement PATH (no \$PATH reference) must be flagged" \
+    "$path_clobber_replace_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "full-replacement PATH clobber must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind path-clobber)" \
+    "full-replacement PATH clobber must carry kind=path-clobber"
+
+# --- Scenario 31C: trailing-empty-element + middle `::` flagged even with $PATH ---
+# A value that DOES reference $PATH is still a clobber when it carries an
+# empty path element (trailing ":" or "::"), because the empty element
+# expands to the current working directory on POSIX shells.
+path_clobber_trailing_fixture="$tmp_root/path-clobber-trailing.yml"
+cat > "$path_clobber_trailing_fixture" <<'PATH_CLOBBER_TRAILING_EOF'
+name: ci
+jobs:
+  a:
+    env:
+      PATH: $PATH:/foo:
+  b:
+    env:
+      PATH: /a::$PATH
+PATH_CLOBBER_TRAILING_EOF
+contract_init "selftest-path-clobber-empty-element-with-pathref"
+assert_no_path_clobbering \
+    "empty-element PATH values must be flagged even when they reference \$PATH" \
+    "$path_clobber_trailing_fixture"
+_assert_eq 2 "${#CONTRACT_FAILURES[@]}" \
+    "trailing-colon and double-colon PATH clobbers must record two failures"
+_assert_eq 2 "$(_count_failures_by_kind path-clobber)" \
+    "empty-element PATH clobbers must both carry kind=path-clobber"
+
+# --- Scenario 31D: inherited-PATH-extending env PATH NOT flagged ---
+# The canonical, correct ways to extend PATH from an `env:` block:
+# `$PATH:/x`, `${PATH}:/x`, `/x:$PATH`, and Windows `C:\tools;%PATH%`.
+# None carry an empty element, so none are clobbers.
+path_clobber_good_fixture="$tmp_root/path-clobber-good.yml"
+cat > "$path_clobber_good_fixture" <<'PATH_CLOBBER_GOOD_EOF'
+name: ci
+jobs:
+  a:
+    env:
+      PATH: $PATH:/usr/local/bin
+  b:
+    env:
+      PATH: ${PATH}:/opt/bin
+  c:
+    env:
+      PATH: /usr/local/bin:$PATH
+  d:
+    env:
+      PATH: C:\tools;%PATH%
+  e:
+    env:
+      PATH: "$PATH:/quoted/extra"
+PATH_CLOBBER_GOOD_EOF
+contract_init "selftest-path-extends-not-flagged"
+assert_no_path_clobbering \
+    "PATH values that reference the inherited PATH must NOT be flagged" \
+    "$path_clobber_good_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "inherited-PATH-extending env PATH values must record zero failures"
+
+# --- Scenario 31E: non-env PATH-like lines NOT flagged ---
+# `PATH=` shell assignments, `echo "PATH=$PATH"` diagnostics, GITHUB_PATH
+# appends, a `PATH:` line inside a `run:` shell block, and a grandchild
+# `PATH:` two levels under `env:` are all NOT direct env assignments and
+# MUST NOT false-positive.
+path_clobber_nonenv_fixture="$tmp_root/path-clobber-nonenv.yml"
+cat > "$path_clobber_nonenv_fixture" <<'PATH_CLOBBER_NONENV_EOF'
+name: ci
+jobs:
+  diag:
+    steps:
+      - name: diagnostics
+        run: |
+          echo "PATH=$PATH"
+          export PATH="/replace/me:$PATH"
+          printf '%s\n' "$gopath/bin" >> "$GITHUB_PATH"
+          cat "$GITHUB_EVENT_PATH"
+          PATH: /not-an-env-this-is-run-content
+  nested:
+    env:
+      group:
+        PATH: /grandchild-not-direct-env-child
+PATH_CLOBBER_NONENV_EOF
+contract_init "selftest-path-clobber-non-env-lines"
+assert_no_path_clobbering \
+    "non-env PATH-like lines (shell, GITHUB_PATH, run-block, grandchild) must NOT be flagged" \
+    "$path_clobber_nonenv_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "non-env PATH-like lines must record zero failures"
+
+# --- Scenario 31F: inline flow-mapping env clobber flagged ---
+# The flow form `env: { PATH: /replace }` must not bypass the block-form
+# scan.
+path_clobber_flow_fixture="$tmp_root/path-clobber-flow.yml"
+cat > "$path_clobber_flow_fixture" <<'PATH_CLOBBER_FLOW_EOF'
+name: ci
+jobs:
+  a:
+    env: { FOO: bar, PATH: /flow-replace }
+PATH_CLOBBER_FLOW_EOF
+contract_init "selftest-path-clobber-inline-flow-map"
+assert_no_path_clobbering \
+    "inline flow-mapping env PATH clobber must be flagged" \
+    "$path_clobber_flow_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "inline flow-mapping PATH clobber must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind path-clobber)" \
+    "inline flow-mapping PATH clobber must carry kind=path-clobber"
+
+# --- Scenario 31G: empty PATH value NOT flagged ---
+# A bare `PATH:` with no value is not a replacement string; flagging it
+# would be a noisy false positive.
+path_clobber_empty_fixture="$tmp_root/path-clobber-empty.yml"
+cat > "$path_clobber_empty_fixture" <<'PATH_CLOBBER_EMPTY_EOF'
+name: ci
+jobs:
+  a:
+    env:
+      PATH:
+PATH_CLOBBER_EMPTY_EOF
+contract_init "selftest-path-clobber-empty-value"
+assert_no_path_clobbering \
+    "empty PATH value must NOT be flagged" \
+    "$path_clobber_empty_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "empty PATH value must record zero failures"
+
+# --- Scenario 31H: quoted PATH key clobber flagged ---
+# A YAML-quoted key (`'PATH'` / `"PATH"`) must be recognised as the PATH
+# env key.
+path_clobber_quotedkey_fixture="$tmp_root/path-clobber-quotedkey.yml"
+cat > "$path_clobber_quotedkey_fixture" <<'PATH_CLOBBER_QUOTEDKEY_EOF'
+name: ci
+jobs:
+  a:
+    env:
+      'PATH': /replace/single-quoted-key
+PATH_CLOBBER_QUOTEDKEY_EOF
+contract_init "selftest-path-clobber-quoted-key"
+assert_no_path_clobbering \
+    "quoted PATH key clobber must be flagged" \
+    "$path_clobber_quotedkey_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "quoted-key PATH clobber must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind path-clobber)" \
+    "quoted-key PATH clobber must carry kind=path-clobber"
+
+# --- Scenario 31I: missing-file suppression ---
+# After contract_assert_file_exists marks a path missing, the helper must
+# silently short-circuit. Exactly one failure (the status: missing from
+# contract_assert_file_exists) must survive.
+contract_init "selftest-path-clobber-missing-suppression"
+path_clobber_missing="$tmp_root/path-clobber-does-not-exist.yml"
+contract_assert_file_exists "$path_clobber_missing" "path-clobber missing fixture must be missing"
+assert_no_path_clobbering \
+    "path-clobber helper must be suppressed on previously-missing file" \
+    "$path_clobber_missing"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "path-clobber helper must not double-record on missing file"
+_assert_eq 1 "$(_count_failures_by_kind status)" \
+    "only the contract_assert_file_exists status failure must survive"
+
+# --- Scenario 31J: awk-error fails CLOSED ---
+# Drive the helper through `_define_awk_error_shim` so awk exits 2 with a
+# synthetic stderr line. The helper must record exactly one structured
+# `awk-error` failure (NOT a `path-clobber` failure).
+path_clobber_awk_error_fixture="$tmp_root/path-clobber-awk-error-fixture.yml"
+printf 'placeholder content for path-clobber awk-error shim scenario\n' > "$path_clobber_awk_error_fixture"
+_pc_shim_output="$(
+    _define_awk_error_shim
+    contract_init "selftest-path-clobber-awk-error-shim"
+    assert_no_path_clobbering \
+        "path-clobber helper must surface awk-error when awk exits non-zero" \
+        "$path_clobber_awk_error_fixture"
+    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
+    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
+    done
+)"
+_pc_count_line="$(printf '%s\n' "$_pc_shim_output" | grep '^COUNT:')"
+_assert_eq "COUNT:1" "$_pc_count_line" "path-clobber awk-error shim must record exactly one failure"
+_pc_entry_line="$(printf '%s\n' "$_pc_shim_output" | grep '^ENTRY:' | head -n1)"
+if [[ "$_pc_entry_line" != *"awk-error:"* ]]; then
+    fail "path-clobber awk-error shim must record kind=awk-error (got: $_pc_entry_line)"
+else
+    ok
+fi
+if [[ "$_pc_entry_line" != *"exit=2"* ]]; then
+    fail "path-clobber awk-error shim entry must include exit=2 (got: $_pc_entry_line)"
+else
+    ok
+fi
+if [[ "$_pc_entry_line" != *"stderr=fatal: invalid regexp: simulated"* ]]; then
+    fail "path-clobber awk-error shim entry must include first stderr line (got: $_pc_entry_line)"
+else
+    ok
+fi
+if [[ "$_pc_entry_line" == *"path-clobber:"* ]]; then
+    fail "path-clobber awk-error branch must NOT also record path-clobber (got: $_pc_entry_line)"
+else
+    ok
+fi
+
+# --- Scenario 31K: dash-line step env clobber (own-line PATH child) ---
+# The historical exit-127 bug was a STEP env. A step `env:` is commonly
+# written on the sequence-dash line (`- env:`). The scope-tracker must
+# strip the leading `- ` before extracting the key (otherwise the key
+# parses as "- env" and the env scope never opens) and treat the own-line
+# `PATH:` child as a direct env child. This MUST flag.
+path_clobber_dash_step_fixture="$tmp_root/path-clobber-dash-step.yml"
+cat > "$path_clobber_dash_step_fixture" <<'PATH_CLOBBER_DASH_STEP_EOF'
+name: ci
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          PATH: /step-replace
+        run: echo hi
+PATH_CLOBBER_DASH_STEP_EOF
+contract_init "selftest-path-clobber-dash-step"
+assert_no_path_clobbering \
+    "dash-line step env (- env: with own-line PATH child) clobber must be flagged" \
+    "$path_clobber_dash_step_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "dash-line step env clobber must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind path-clobber)" \
+    "dash-line step env clobber must carry kind=path-clobber"
+
+# --- Scenario 31L: dash-line inline-flow step env clobber ---
+# The inline-flow form on the sequence-dash line (`- env: { PATH: /x }`)
+# must also be examined: the dash prefix is stripped, then the flow-map
+# PATH entry is extracted. This MUST flag.
+path_clobber_dash_flow_fixture="$tmp_root/path-clobber-dash-flow.yml"
+cat > "$path_clobber_dash_flow_fixture" <<'PATH_CLOBBER_DASH_FLOW_EOF'
+name: ci
+jobs:
+  build:
+    steps:
+      - env: { PATH: /flow-replace }
+PATH_CLOBBER_DASH_FLOW_EOF
+contract_init "selftest-path-clobber-dash-flow"
+assert_no_path_clobbering \
+    "dash-line inline-flow step env (- env: { PATH: ... }) clobber must be flagged" \
+    "$path_clobber_dash_flow_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "dash-line inline-flow step env clobber must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind path-clobber)" \
+    "dash-line inline-flow step env clobber must carry kind=path-clobber"
+
+# --- Scenario 31M: workflow+job+step all-levels clobber flags all three ---
+# Regression for the BLOCKER where a workflow+job+step fixture flagged only
+# 2 of 3 because the step-level dash-form env was missed. All three env
+# levels (workflow, job, dash-step) MUST flag.
+path_clobber_three_level_fixture="$tmp_root/path-clobber-three-level.yml"
+cat > "$path_clobber_three_level_fixture" <<'PATH_CLOBBER_THREE_LEVEL_EOF'
+name: ci
+env:
+  PATH: /wf-replace
+jobs:
+  build:
+    env:
+      PATH: /job-replace
+    steps:
+      - env:
+          PATH: /step-replace
+        run: echo hi
+PATH_CLOBBER_THREE_LEVEL_EOF
+contract_init "selftest-path-clobber-three-level"
+assert_no_path_clobbering \
+    "workflow+job+step env clobbers must each be flagged (step dash-form must not be missed)" \
+    "$path_clobber_three_level_fixture"
+_assert_eq 3 "${#CONTRACT_FAILURES[@]}" \
+    "workflow+job+step env clobbers must record three failures"
+_assert_eq 3 "$(_count_failures_by_kind path-clobber)" \
+    "workflow+job+step env clobbers must all carry kind=path-clobber"
+
+# --- Scenario 31N: PATH-prefixed-distinct-var values flag (identifier boundary) ---
+# A value referencing a DIFFERENT variable whose name merely STARTS with
+# PATH ($PATHEXT, $PATH_HOME) does NOT extend the inherited PATH and is a
+# full replacement. The bare-$PATH match requires a trailing non-identifier
+# boundary, so both of these MUST flag.
+path_clobber_pathprefix_fixture="$tmp_root/path-clobber-pathprefix.yml"
+cat > "$path_clobber_pathprefix_fixture" <<'PATH_CLOBBER_PATHPREFIX_EOF'
+name: ci
+jobs:
+  a:
+    env:
+      PATH: /replace:$PATHEXT
+  b:
+    env:
+      PATH: $PATH_HOME/bin
+PATH_CLOBBER_PATHPREFIX_EOF
+contract_init "selftest-path-clobber-pathprefix-distinct-var"
+assert_no_path_clobbering \
+    "PATH values referencing a distinct PATH-prefixed var (\$PATHEXT/\$PATH_HOME) must be flagged" \
+    "$path_clobber_pathprefix_fixture"
+_assert_eq 2 "${#CONTRACT_FAILURES[@]}" \
+    "PATH-prefixed-distinct-var clobbers must record two failures"
+_assert_eq 2 "$(_count_failures_by_kind path-clobber)" \
+    "PATH-prefixed-distinct-var clobbers must both carry kind=path-clobber"
+
+# --- Scenario 31O: over-indented direct env child flags ---
+# YAML allows non-2-space steps. An `env:` at indent 4 with a direct
+# `PATH:` child at indent 8 (no intervening key) is a valid direct child
+# and MUST flag — the matcher treats any deeper indent of the first child
+# as the direct-child column.
+path_clobber_overindent_fixture="$tmp_root/path-clobber-overindent.yml"
+cat > "$path_clobber_overindent_fixture" <<'PATH_CLOBBER_OVERINDENT_EOF'
+name: ci
+jobs:
+  a:
+    env:
+        PATH: /over-indented-replace
+PATH_CLOBBER_OVERINDENT_EOF
+contract_init "selftest-path-clobber-over-indented-child"
+assert_no_path_clobbering \
+    "over-indented direct env PATH child (env at 4, PATH at 8) must be flagged" \
+    "$path_clobber_overindent_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "over-indented direct env PATH child must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind path-clobber)" \
+    "over-indented direct env PATH child must carry kind=path-clobber"
+
+# --- Scenario 31P: LD_LIBRARY_PATH key and a real $PATH extension NOT flagged ---
+# Defense-in-depth no-flag confirmation alongside the new positive
+# fixtures: a key that merely ENDS in PATH (LD_LIBRARY_PATH) is not the
+# PATH key, and a genuine $PATH-extending value must stay clean. Both MUST
+# record zero failures.
+path_clobber_noflag_fixture="$tmp_root/path-clobber-noflag.yml"
+cat > "$path_clobber_noflag_fixture" <<'PATH_CLOBBER_NOFLAG_EOF'
+name: ci
+jobs:
+  a:
+    env:
+      LD_LIBRARY_PATH: /opt/lib
+  b:
+    env:
+      PATH: /usr/local/bin:$PATH
+PATH_CLOBBER_NOFLAG_EOF
+contract_init "selftest-path-clobber-ldlibpath-and-extension-noflag"
+assert_no_path_clobbering \
+    "LD_LIBRARY_PATH key and a genuine \$PATH extension must NOT be flagged" \
+    "$path_clobber_noflag_fixture"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "LD_LIBRARY_PATH key and a genuine \$PATH extension must record zero failures"
+
+unset path_clobber_leading_fixture path_clobber_replace_fixture \
+      path_clobber_trailing_fixture path_clobber_good_fixture \
+      path_clobber_nonenv_fixture path_clobber_flow_fixture \
+      path_clobber_empty_fixture path_clobber_quotedkey_fixture \
+      path_clobber_missing path_clobber_awk_error_fixture \
+      path_clobber_dash_step_fixture path_clobber_dash_flow_fixture \
+      path_clobber_three_level_fixture path_clobber_pathprefix_fixture \
+      path_clobber_overindent_fixture path_clobber_noflag_fixture \
+      _pc_shim_output _pc_count_line _pc_entry_line
+
 # --- Summary ---
 _selftest_flavor_tag="${__CONTRACT_SELFTEST_AWK_FLAVOR:-single}"
 if (( failures > 0 )); then

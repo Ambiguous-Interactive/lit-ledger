@@ -855,6 +855,254 @@ assert_no_consecutive_pipestatus_reads() {
     done <<< "$output"
 }
 
+# assert_no_path_clobbering scans a GitHub Actions workflow <file> for an
+# `env:` mapping (at workflow, job, or step level) that sets a `PATH`
+# value which REPLACES rather than EXTENDS the inherited PATH.
+#
+# Motivation: a historical CI failure (job "Lint Workflows", exit 127,
+# `bash: command not found`) was caused by a step whose `env:` set
+#     PATH: :$HOME/go/bin:$HOME/.local/bin
+# This REPLACES the system PATH (note the empty leading element from the
+# leading `:`, and the absence of any `$PATH` reference) so even `bash`
+# could not be located. GitHub Actions does NOT shell-expand `env:`
+# values, so the only ways to extend PATH from an `env:` block are to
+# reference the inherited value literally (`$PATH` / `${PATH}` on
+# POSIX, `%PATH%` on Windows). A value that does neither silently
+# clobbers PATH. This helper fences the whole class.
+#
+# Args:
+#   $1 description — human-readable description for structured failures.
+#   $2 file        — workflow path to scan.
+#
+# Returns: always 0 (records structured failures into CONTRACT_FAILURES
+# like the rest of the helper family). Failure kind: `path-clobber`,
+# carrying `line <N>: PATH=<value>`.
+#
+# Matching logic (lexical YAML, no heavyweight parser — consistent with
+# the other workflow assertions):
+#   - Scope tracking: an `env:` key (optionally quoted, at any indent)
+#     opens an env mapping whose direct children sit at env_indent + 2.
+#     The scope closes when indentation returns to env_indent or
+#     shallower. Only `PATH:` keys that are DIRECT children of an `env:`
+#     mapping are considered — a `PATH:` line inside a `run:` shell block
+#     (or a grandchild key) is NOT an env assignment and is ignored, so
+#     shell content like `echo "PATH=$PATH"` (uses `=`, not a `:`
+#     key/value separator) and `printf ... >> "$GITHUB_PATH"` never
+#     false-positive.
+#   - Key match: `^[[:space:]]*("PATH"|'PATH'|PATH)[[:space:]]*:`
+#     followed by whitespace or end-of-line. The trailing space/EOL after
+#     the colon distinguishes a YAML key/value separator from `PATH=...`
+#     shell (no colon) and keeps the key exactly `PATH` (not
+#     `GITHUB_PATH` / `MY_PATH`, which require a non-identifier boundary
+#     the anchored `^...PATH` form already enforces).
+#   - Inline flow-mapping `env: { PATH: <value>, ... }` is also handled:
+#     the `PATH` entry up to the next comma or closing brace is extracted
+#     and checked, so the flow form cannot bypass the block-form scan.
+#   - Value normalization: strip a trailing ` #...` inline comment
+#     (YAML requires whitespace before `#`), strip surrounding whitespace,
+#     then strip one layer of surrounding quotes.
+#   - Empty value (`PATH:` with nothing) is NOT flagged — it is not a
+#     replacement string (e.g. a block-mapping parent or an intentional
+#     unset), and flagging it would be a noisy false positive.
+#   - A non-empty value is a CLOBBER (recorded) when EITHER:
+#       (a) it does NOT reference the inherited PATH — i.e. contains none
+#           of the literal substrings `$PATH`, `${PATH}`, `%PATH%`
+#           (a full replacement; note `${{ env.PATH }}` is NOT one of
+#           these — the Actions `env` context does not carry the runner's
+#           inherited PATH, so `PATH: foo:${{ env.PATH }}` collapses to
+#           `foo:` and is correctly flagged), OR
+#       (b) it has an empty path element — a leading `:`, a trailing `:`,
+#           or a `::` run — even if it also references `$PATH`. The
+#           historical bug had BOTH a leading `:` and no `$PATH`.
+#   - Pure-awk regex literals embedded in the program body (single quotes
+#     written as `\047` so the whole program stays single-quoted). No
+#     `-v` regex passing (gawk strips unrecognised backslash escapes from
+#     `-v`), so the scan is identical under gawk and mawk.
+#   - Fails CLOSED on awk exit != 0 with a structured `awk-error` failure
+#     carrying the exit status and first stderr line.
+#   - Files previously marked missing by contract_assert_file_exists are
+#     suppressed; an otherwise-missing path records one `path-clobber`
+#     failure (`<file missing>`) and auto-marks the path missing so
+#     downstream assertions short-circuit.
+assert_no_path_clobbering() {
+    local description="$1"
+    local file="$2"
+    if _contract_file_missing "$file"; then
+        return 0
+    fi
+    if [[ ! -f "$file" ]]; then
+        _contract_record "$description" "$file" "path-clobber" "<file missing>"
+        _contract_record_missing_auto "$file"
+        return 0
+    fi
+    local output stderr_file stderr_output rc=0 line lineno body
+    stderr_file="$(mktemp)"
+    set +e
+    output="$(awk '
+        function trim(s) {
+            sub(/^[[:space:]]+/, "", s)
+            sub(/[[:space:]]+$/, "", s)
+            return s
+        }
+        function leading_spaces(s,    n) {
+            n = 0
+            while (substr(s, n + 1, 1) == " ") n++
+            return n
+        }
+        function strip_quotes(s) {
+            if (length(s) >= 2 &&
+                ((substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"") ||
+                 (substr(s, 1, 1) == "\047" && substr(s, length(s), 1) == "\047"))) {
+                return substr(s, 2, length(s) - 2)
+            }
+            return s
+        }
+        function clean_value(v) {
+            if (match(v, /[[:space:]]#.*$/) > 0) {
+                v = substr(v, 1, RSTART - 1)
+            }
+            v = trim(v)
+            v = strip_quotes(v)
+            return v
+        }
+        # A non-empty PATH value clobbers when it does not reference the
+        # inherited PATH ($PATH / ${PATH} / %PATH%), OR when it carries an
+        # empty path element (leading/trailing ":" or "::").
+        #
+        # The bare `$PATH` form is matched with a trailing identifier
+        # boundary (`\$PATH([^A-Za-z0-9_]|$)`) so a DIFFERENT variable
+        # whose name merely starts with PATH does NOT count as extending
+        # the inherited PATH: e.g. `$PATHEXT` (Windows file-extension list)
+        # and `$PATH_HOME` are distinct vars, so `PATH: /x:$PATHEXT` and
+        # `PATH: $PATH_HOME/bin` are full replacements and MUST flag. The
+        # braced (`${PATH}`) and percent (`%PATH%`) forms already carry a
+        # terminator, so a substring index() test is sufficient for them
+        # (`${PATH}` does NOT contain the literal substring `$PATH` — the
+        # char after `$` is `{` — so the bare-form regex never spuriously
+        # credits a braced reference).
+        function value_is_clobber(value,    extends, empty_element) {
+            if (value == "") return 0
+            extends = (value ~ /\$PATH([^A-Za-z0-9_]|$)/ ||
+                       index(value, "${PATH}") > 0 ||
+                       index(value, "%PATH%") > 0)
+            empty_element = (substr(value, 1, 1) == ":" ||
+                             substr(value, length(value), 1) == ":" ||
+                             index(value, "::") > 0)
+            return (!extends || empty_element)
+        }
+        # report_path_value records a clobber (if the cleaned value is a
+        # replacement) for line NR. A bare block-scalar indicator value
+        # (`|`, `>`, with optional chomping `-`/`+` and an explicit indent
+        # digit) means the literal multi-line body REPLACES PATH; the
+        # lexical scanner only sees the indicator on the key line, so we
+        # record a clearer detail than the raw block-scalar token (NIT 4).
+        function report_path_value(value) {
+            if (!value_is_clobber(value)) {
+                return
+            }
+            if (value ~ /^[|>][0-9]*[-+]?$/) {
+                printf "C%d:<block-scalar %s> (literal body replaces PATH)\n", NR, value
+            } else {
+                printf "C%d:%s\n", NR, value
+            }
+        }
+        BEGIN { in_env = 0; env_indent = -1; child_indent = -1 }
+        {
+            sub(/\r$/, "", $0)
+            line = $0
+            trimmed = trim(line)
+            indent = leading_spaces(line)
+            if (trimmed == "" || substr(trimmed, 1, 1) == "#") {
+                next
+            }
+            # Close env scope when indentation returns to env_indent or
+            # shallower (a sibling/ancestor key ends the mapping).
+            if (in_env == 1 && indent <= env_indent) {
+                in_env = 0
+                env_indent = -1
+                child_indent = -1
+            }
+            # Strip one or more leading sequence indicators ("- ", and
+            # nested compact forms like "- - ") before extracting the
+            # mapping key. The historical clobber was a STEP env written
+            # as `- env:`; without this strip the key parses as "- env"
+            # and the env scope never opens. dash_width is the byte width
+            # of the stripped prefix; for a dash-introduced mapping the
+            # first key (and its sibling keys) sit at column
+            # indent+dash_width, the env scope reference indent.
+            keypart = trimmed
+            sub(/^(-[[:space:]]+)+/, "", keypart)
+            dash_width = length(trimmed) - length(keypart)
+            cpos = index(keypart, ":")
+            if (cpos > 0) {
+                rawkey = strip_quotes(trim(substr(keypart, 1, cpos - 1)))
+                if (rawkey == "env") {
+                    in_env = 1
+                    env_indent = indent + dash_width
+                    child_indent = -1
+                    # Inline flow-mapping: env: { PATH: <value>, ... },
+                    # including the dash form `- env: { PATH: ... }` (the
+                    # leading `- ` was stripped into keypart above).
+                    envval = trim(substr(keypart, cpos + 1))
+                    if (envval ~ /^\{/ &&
+                        match(envval, /("PATH"|\047PATH\047|PATH)[[:space:]]*:/) > 0) {
+                        pv = substr(envval, RSTART + RLENGTH)
+                        # Value ends at the first comma or closing brace.
+                        sub(/[},].*$/, "", pv)
+                        pv = clean_value(pv)
+                        report_path_value(pv)
+                    }
+                    next
+                }
+            }
+            # Inside an open env mapping, the first key deeper than the
+            # env line establishes the direct-child indent. Keys at that
+            # exact indent are direct env children; keys deeper are
+            # grandchildren (a nested mapping value — not valid env, but
+            # guarded so e.g. `env:`/`group:`/`PATH:` does NOT
+            # false-positive). env values are scalars, so an over-indented
+            # but still-direct child (env at 4, PATH at 8 with no
+            # intervening key) is matched too (MINOR 3).
+            if (in_env == 1 && indent > env_indent) {
+                if (child_indent == -1) {
+                    child_indent = indent
+                }
+                if (indent == child_indent &&
+                    line ~ /^[[:space:]]*("PATH"|\047PATH\047|PATH)[[:space:]]*:([[:space:]]|$)/) {
+                    colon = index(line, ":")
+                    value = clean_value(substr(line, colon + 1))
+                    report_path_value(value)
+                }
+            }
+        }
+    ' "$file" 2>"$stderr_file")"
+    rc=$?
+    set -e
+    stderr_output="$(cat "$stderr_file")"
+    rm -f "$stderr_file"
+    if (( rc != 0 )); then
+        local stderr_first_line="${stderr_output%%$'\n'*}"
+        local diag="exit=${rc}"
+        if [[ -n "$stderr_first_line" ]]; then
+            diag="${diag} stderr=${stderr_first_line}"
+        fi
+        _contract_record "$description" "$file" "awk-error" \
+            "path-clobber scan (${diag})"
+        return 0
+    fi
+    if [[ -z "$output" ]]; then
+        return 0
+    fi
+    while IFS= read -r line; do
+        # Each line is C<NR>:<value>.
+        local rest="${line#C}"
+        lineno="${rest%%:*}"
+        body="${rest#*:}"
+        _contract_record "$description" "$file" "path-clobber" \
+            "line ${lineno}: PATH=${body}"
+    done <<< "$output"
+}
+
 # assert_pattern_in_block runs `grep -Eq` against an in-memory block
 # (string) with explicit exit-code discrimination, funnelling grep-error
 # (exit 2+) into a structured contract failure rather than silently

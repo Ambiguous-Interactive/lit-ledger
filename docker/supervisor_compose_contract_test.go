@@ -397,6 +397,61 @@ func TestProductionComposeHostPathEnvs(t *testing.T) {
 	})
 }
 
+// TestProductionComposeAppDataNamedVolume pins the host ./data → `app-data`
+// named-volume cutover that fixes the appuser-unwritable crash-loop documented
+// in CHANGELOG.md. It asserts three coupled facts:
+//
+//  1. The lit-ledger service mounts the `app-data` named volume at /app/data
+//     (NOT a host bind). Docker seeds the fresh volume from the image's
+//     /app/data dir, which the Dockerfile chowns to appuser, so it is writable
+//     by the non-root user with zero operator config.
+//  2. `app-data` is declared under the top-level `volumes:` block — without it
+//     compose would reject the mount above.
+//  3. The OLD host ./data bind at /app/data is gone. volumeMountedAt splits on
+//     ':', so a '${VAR:-..}' source can never match its splitter (that negative
+//     check would be dead code); the absence is therefore asserted via a
+//     literal-substring check on the raw compose text, matching how
+//     TestComposeRepoRootBindsAreCwdIndependent does forbidden-substring checks.
+func TestProductionComposeAppDataNamedVolume(t *testing.T) {
+	t.Parallel()
+
+	path := composeFilePath(t)
+	doc := parseCompose(t, path)
+
+	t.Run("lit-ledger mounts app-data named volume at /app/data", func(t *testing.T) {
+		t.Parallel()
+		const target = "/app/data"
+		main := requireService(t, doc, "lit-ledger", "app-data named-volume mount contract")
+		if !volumeMountedAt(main, "app-data", target) {
+			t.Fatalf("services.lit-ledger.volumes does not mount the `app-data` named volume at %s — app data must live in the named volume (writable by the non-root appuser with no operator config), not a host ./data bind; fix docker-compose.yml", target)
+		}
+	})
+
+	t.Run("app-data declared under top-level volumes", func(t *testing.T) {
+		t.Parallel()
+		volsRaw, ok := doc["volumes"]
+		if !ok {
+			t.Fatalf("docker-compose.yml has no top-level `volumes:` key — app-data cannot be a named volume")
+		}
+		vols := asMap(t, "volumes", volsRaw)
+		if _, ok := vols["app-data"]; !ok {
+			t.Fatalf("volumes.app-data is not declared — fix docker-compose.yml: add `app-data:` under top-level `volumes:` (the lit-ledger service mounts it at /app/data)")
+		}
+	})
+
+	t.Run("old host ./data bind at /app/data is gone", func(t *testing.T) {
+		t.Parallel()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		const oldHostBind = "${LIT_LEDGER_REPO_ROOT:-..}/data:/app/data"
+		if strings.Contains(string(data), oldHostBind) {
+			t.Fatalf("docker-compose.yml still contains the old host ./data bind %q — that re-introduces the appuser-unwritable crash-loop the `app-data` named volume fixes; fix docker-compose.yml", oldHostBind)
+		}
+	})
+}
+
 func TestComposeRepoRootBindsAreCwdIndependent(t *testing.T) {
 	t.Parallel()
 
@@ -412,10 +467,15 @@ func TestComposeRepoRootBindsAreCwdIndependent(t *testing.T) {
 			forbidden: []string{
 				"${PWD}:/host-repo",
 				"${PWD}/data:/app/data",
+				// App data moved off the host bind to the `app-data` named
+				// volume; a host ./data bind at /app/data (in either repo-root
+				// or cwd form) re-introduces the appuser-unwritable crash-loop.
+				"${LIT_LEDGER_REPO_ROOT:-..}/data:/app/data",
 			},
 			required: []string{
 				"${LIT_LEDGER_REPO_ROOT:-..}:/host-repo",
-				"${LIT_LEDGER_REPO_ROOT:-..}/data:/app/data",
+				// App data is now the `app-data` named volume, not a host bind.
+				"app-data:/app/data",
 				"${LIT_LEDGER_REPO_ROOT:-${PWD}}/data/calibre-config",
 			},
 		},

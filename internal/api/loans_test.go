@@ -201,6 +201,85 @@ func TestListActiveLoansReturnedAreExcludedFromPagination(t *testing.T) {
 	}
 }
 
+func TestListBookLoansReturnsOnlyLoansForBook(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	ctx := context.Background()
+	loanRepo := db.NewLoanRepository(database)
+	contactRepo := db.NewContactRepository(database)
+
+	contactID, err := contactRepo.Create(ctx, &models.Contact{Name: fmt.Sprintf("Book Loan Contact %d", time.Now().UnixNano())})
+	if err != nil {
+		t.Fatalf("create contact: %v", err)
+	}
+	bookID, instanceID := createBookInstanceForLoanTestWithBookID(t, ctx, database)
+	_, decoyInstanceID := createBookInstanceForLoanTestWithBookID(t, ctx, database)
+
+	targetLoan := &models.Loan{
+		BookInstanceID: instanceID,
+		ContactID:      contactID,
+		Type:           "lend",
+		DateOut:        models.UnixTime{Time: time.Now().UTC()},
+	}
+	targetLoanID, err := loanRepo.Create(ctx, targetLoan)
+	if err != nil {
+		t.Fatalf("create target loan: %v", err)
+	}
+	returnedLoan := &models.Loan{
+		BookInstanceID: instanceID,
+		ContactID:      contactID,
+		Type:           "lend",
+		DateOut:        models.UnixTime{Time: time.Now().Add(-time.Hour).UTC()},
+	}
+	returnedLoanID, err := loanRepo.Create(ctx, returnedLoan)
+	if err != nil {
+		t.Fatalf("create returned target loan: %v", err)
+	}
+	if err := loanRepo.Return(ctx, returnedLoanID, models.UnixTime{Time: time.Now().UTC()}); err != nil {
+		t.Fatalf("return target loan: %v", err)
+	}
+	if _, err := loanRepo.Create(ctx, &models.Loan{
+		BookInstanceID: decoyInstanceID,
+		ContactID:      contactID,
+		Type:           "lend",
+		DateOut:        models.UnixTime{Time: time.Now().Add(time.Hour).UTC()},
+	}); err != nil {
+		t.Fatalf("create decoy loan: %v", err)
+	}
+
+	rec := doRequest(t, e, http.MethodGet, fmt.Sprintf("/api/books/%d/loans", bookID), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Data []struct {
+			ID        int64 `json:"id"`
+			ContactID int64 `json:"contactId"`
+		} `json:"data"`
+		Meta struct {
+			Total int `json:"total"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode body: %v body=%s", err, rec.Body.String())
+	}
+	if resp.Meta.Total != 2 || len(resp.Data) != 2 {
+		t.Fatalf("book loan count = len %d total %d, want 2. body=%s", len(resp.Data), resp.Meta.Total, rec.Body.String())
+	}
+	got := map[int64]bool{}
+	for _, loan := range resp.Data {
+		got[loan.ID] = true
+		if loan.ContactID != contactID {
+			t.Fatalf("loan contactId = %d, want %d", loan.ContactID, contactID)
+		}
+	}
+	if !got[targetLoanID] || !got[returnedLoanID] {
+		t.Fatalf("response loan ids = %+v, want target ids %d and %d", got, targetLoanID, returnedLoanID)
+	}
+}
+
 // seedActiveLoans inserts n active loans with monotonically increasing
 // date_out values so the handler's ORDER BY date_out DESC produces a
 // deterministic page order. Returns the resulting loan IDs in seed order
@@ -267,6 +346,12 @@ func seedReturnedLoan(t *testing.T, ctx context.Context, database *db.DB) int64 
 // lives in the `db` test package and is unexported.
 func createBookInstanceForLoanTest(t *testing.T, ctx context.Context, database *db.DB) int64 {
 	t.Helper()
+	_, instanceID := createBookInstanceForLoanTestWithBookID(t, ctx, database)
+	return instanceID
+}
+
+func createBookInstanceForLoanTestWithBookID(t *testing.T, ctx context.Context, database *db.DB) (int64, int64) {
+	t.Helper()
 
 	bookRepo := db.NewBookRepository(database)
 	bookID, err := bookRepo.Create(ctx, &models.Book{Title: fmt.Sprintf("Loan Test Book %d", time.Now().UnixNano())})
@@ -293,5 +378,5 @@ func createBookInstanceForLoanTest(t *testing.T, ctx context.Context, database *
 	if err := database.Writer().QueryRowContext(ctx, `SELECT last_insert_rowid()`).Scan(&instanceID); err != nil {
 		t.Fatalf("get instance id: %v", err)
 	}
-	return instanceID
+	return bookID, instanceID
 }

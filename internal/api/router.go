@@ -79,6 +79,40 @@ type RouterServices struct {
 	// Providers exposes the OpenTelemetry providers + ring buffer wired
 	// into the router. May be nil for tests that boot a minimal router.
 	Providers *observability.Providers
+	// MetadataCache is the TTL cache shared by the cached metadata
+	// providers. Its periodic cleanup goroutine is started inside
+	// RegisterRoutes; cmd/server defers MetadataCache.Stop() at the
+	// process boundary and the api test helpers register a t.Cleanup so
+	// the goroutine is never leaked. Populated by RegisterRoutes (both
+	// return paths set it); StopBackground still nil-checks it as
+	// defense-in-depth for a future partially-constructed value.
+	MetadataCache *metadata.Cache
+	// MetadataProvider is the OpenLibrary provider whose 1 rps rate-limit
+	// ticker is released by Close(). cmd/server defers Close() for hygiene
+	// even though its ticker is consumed inline (it does not leak a
+	// goroutine). Populated by RegisterRoutes (both return paths set it);
+	// StopBackground nil-checks it as defense-in-depth.
+	MetadataProvider *metadata.OpenLibraryProvider
+}
+
+// StopBackground releases the router's process-scoped background resources
+// that are NOT owned by a dedicated long-running service: the metadata
+// cache cleanup goroutine and the OpenLibrary rate-limit ticker. It is
+// idempotent. cmd/server defers it at the process boundary; the api test
+// helpers register it via t.Cleanup so a test that builds a router never
+// leaks the cleanup goroutine. The nil receiver and per-field nil checks
+// are defense-in-depth so a partially-constructed (or nil) RouterServices
+// is always a safe no-op.
+func (s *RouterServices) StopBackground() {
+	if s == nil {
+		return
+	}
+	if s.MetadataCache != nil {
+		s.MetadataCache.Stop()
+	}
+	if s.MetadataProvider != nil {
+		s.MetadataProvider.Close()
+	}
 }
 
 // RegisterRoutes creates all repositories, services, and handlers, then
@@ -136,7 +170,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	bookSvc := services.NewBookService(bookRepo, commonOpts...)
 	authorSvc := services.NewAuthorService(authorRepo, commonOpts...)
 	contactSvc := services.NewContactService(contactRepo, commonOpts...)
-	loanSvc := services.NewLoanService(loanRepo, contactRepo, commonOpts...)
+	loanSvc := services.NewLoanService(loanRepo, bookRepo, contactRepo, commonOpts...)
 	categorySvc := services.NewCategoryService(categoryRepo, commonOpts...)
 	tagSvc := services.NewTagService(tagRepo, commonOpts...)
 	configSvc := services.NewConfigService(configRepo, commonOpts...)
@@ -224,6 +258,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/books/:id/relationships", books.GetRelationships)
 	e.PUT("/api/books/:id/relationships", books.SetRelationships)
 	e.GET("/api/books/:id/cover", books.Cover)
+	e.GET("/api/books/:id/loans", loans.ListByBook)
 	e.GET("/api/books/:id/formats", books.ListFormats)
 	e.GET("/api/books/:id/formats/:format/download", books.DownloadFormat)
 
@@ -287,9 +322,11 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// Metadata enrichment
 	metadataRepo := db.NewMetadataRepository(database)
 
-	// The OpenLibrary provider's rate-limit ticker lives for the process lifetime,
-	// which is acceptable since the server runs until shutdown. Call
-	// olProvider.Close() if you ever need to release it (e.g. in tests).
+	// The OpenLibrary provider's rate-limit ticker and the metadata cache
+	// cleanup goroutine are released through RouterServices.StopBackground
+	// (deferred by cmd/server at the process boundary; registered via
+	// t.Cleanup by the api test helpers). Both are surfaced on the returned
+	// RouterServices so no background work outlives the router.
 	olProvider := metadata.NewOpenLibraryProvider()
 	var googleAPIKey string
 	if value, ok := readConfigValue("google_books_api_key"); ok {
@@ -523,7 +560,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 
 	recSvc := services.NewRecommendationService(recEngine, recRepo, embRepo, bookRepo, authorRepo, tagRepo, llmClient, commonOpts...)
 	recHandler := NewRecommendationHandler(recSvc)
-	engineHandler := NewRecommendationEngineHandler(recEngine)
+	engineHandler := NewRecommendationEngineHandler(recEngine, bookRepo)
 
 	e.GET("/api/llm/status", recHandler.Status)
 	e.GET("/api/llm/stats", recHandler.EmbeddingStats)
@@ -828,7 +865,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	reviewRepo := db.NewUserReviewRepository(database)
 	statusRepo := db.NewReadingStatusRepository(database)
 	personalRecRepo := db.NewPersonalRecommendationRepository(database)
-	userContentSvc := services.NewUserContentService(ratingRepo, reviewRepo, statusRepo, personalRecRepo)
+	userContentSvc := services.NewUserContentService(ratingRepo, reviewRepo, statusRepo, personalRecRepo, bookRepo, contactRepo)
 	userContent := NewUserContentHandler(userContentSvc)
 
 	e.GET("/api/books/:id/rating", userContent.GetRating)
@@ -910,25 +947,29 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		// invoke EnsureRunning / Stop on registered managers regardless
 		// of whether the source scheduler is available.
 		return &RouterServices{
-			SourceScheduler: nil,
-			DepsRegistry:    depsRegistry,
-			HealthCache:     healthCache,
-			Reconciler:      depsReconciler,
-			EnrichmentJobs:  enrichmentJobsSvc,
-			IdentityCleanup: identityCleanupSvc,
-			Bus:             bus,
-			Providers:       providers,
+			SourceScheduler:  nil,
+			DepsRegistry:     depsRegistry,
+			HealthCache:      healthCache,
+			Reconciler:       depsReconciler,
+			EnrichmentJobs:   enrichmentJobsSvc,
+			IdentityCleanup:  identityCleanupSvc,
+			Bus:              bus,
+			Providers:        providers,
+			MetadataCache:    metadataCache,
+			MetadataProvider: olProvider,
 		}
 	}
 	sourcesV2Handler.SetReloader(sourceSched)
 	return &RouterServices{
-		SourceScheduler: sourceSched,
-		DepsRegistry:    depsRegistry,
-		HealthCache:     healthCache,
-		Reconciler:      depsReconciler,
-		EnrichmentJobs:  enrichmentJobsSvc,
-		IdentityCleanup: identityCleanupSvc,
-		Bus:             bus,
-		Providers:       providers,
+		SourceScheduler:  sourceSched,
+		DepsRegistry:     depsRegistry,
+		HealthCache:      healthCache,
+		Reconciler:       depsReconciler,
+		EnrichmentJobs:   enrichmentJobsSvc,
+		IdentityCleanup:  identityCleanupSvc,
+		Bus:              bus,
+		Providers:        providers,
+		MetadataCache:    metadataCache,
+		MetadataProvider: olProvider,
 	}
 }

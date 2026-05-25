@@ -63,6 +63,12 @@ assert_flags "$dev" "$llm" "$workflow" false false true "CI workflow semantic gu
 classify_hook_files dev llm workflow "scripts/check-ci-workflow-guards.test.mjs"
 assert_flags "$dev" "$llm" "$workflow" false false true "CI workflow semantic guard test is workflow-sensitive"
 
+classify_hook_files dev llm workflow "scripts/check-live-required-check.mjs"
+assert_flags "$dev" "$llm" "$workflow" false false true "live required-check guard is workflow-sensitive"
+
+classify_hook_files dev llm workflow "scripts/check-live-required-check.test.mjs"
+assert_flags "$dev" "$llm" "$workflow" false false true "live required-check guard test is workflow-sensitive"
+
 classify_hook_files dev llm workflow "Makefile"
 assert_flags "$dev" "$llm" "$workflow" true false true "Makefile is reliability- and workflow-sensitive"
 

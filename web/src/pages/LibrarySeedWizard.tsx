@@ -20,6 +20,10 @@ import {
 } from "@/components/ui/card";
 import DataErrorState from "@/components/DataErrorState";
 import { setConfig } from "@/lib/api";
+import {
+  clearLibrarySeedTarget,
+  rememberLibrarySeedTarget,
+} from "@/lib/onboarding";
 import { cn } from "@/lib/utils";
 
 // The destination paths are typed as `/${string}` because react-router treats
@@ -73,19 +77,22 @@ function LibrarySeedWizard() {
   // background refetch.
   const seedMutation = useMutation({
     mutationFn: async (target: SeedRoute) => {
+      rememberLibrarySeedTarget(target);
       await setConfig("library_seeded", "true");
       return target;
     },
     onSuccess: (target) => {
+      void navigate(target, { replace: true });
       queryClient.setQueryData(["config", "library_seeded"], {
         data: { key: "library_seeded", value: "true" },
       });
       void queryClient.invalidateQueries({
         queryKey: ["config", "library_seeded"],
       });
-      void navigate(target, { replace: true });
+      window.setTimeout(clearLibrarySeedTarget, 1000);
     },
     onError: (err: Error) => {
+      clearLibrarySeedTarget();
       console.error("Failed to mark library seeded:", err.message);
     },
   });

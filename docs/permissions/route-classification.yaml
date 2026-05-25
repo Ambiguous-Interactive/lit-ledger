@@ -163,6 +163,10 @@ classifications:
     classification: library-scoped
     rationale: Cover image; requires library.view_covers.
   - method: GET
+    path: /api/books/:id/loans
+    classification: library-scoped
+    rationale: Loan history for instances of the book; library membership required.
+  - method: GET
     path: /api/books/:id/formats
     classification: library-scoped
     rationale: List asset formats; requires library.view_metadata.

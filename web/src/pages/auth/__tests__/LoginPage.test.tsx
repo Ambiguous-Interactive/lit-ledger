@@ -10,7 +10,13 @@ import {
 } from "react-router-dom";
 import { render } from "@testing-library/react";
 
-import { screen, userEvent, waitFor } from "@/test/test-utils";
+import {
+  clickWhenEnabled,
+  screen,
+  typeInto,
+  userEvent,
+  waitFor,
+} from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import { testPrincipal } from "@/test/msw-handlers";
 import LoginPage from "@/pages/auth/LoginPage";
@@ -85,11 +91,16 @@ describe("LoginPage", () => {
       }),
     );
 
+    const user = userEvent.setup();
     mountLogin();
 
+    // Wait for the typed name to register before submitting: the bootstrap
+    // handler reads `displayName` from controlled state, so a slow-runner race
+    // where the keystrokes haven't flushed would post an empty name.
     const nameInput = await screen.findByLabelText(/display name/i);
-    await userEvent.type(nameInput, "First Admin");
-    await userEvent.click(
+    await typeInto(user, nameInput, "First Admin");
+    await clickWhenEnabled(
+      user,
       screen.getByRole("button", { name: /create admin account/i }),
     );
 
@@ -116,6 +127,7 @@ describe("LoginPage", () => {
       ),
     );
 
+    const user = userEvent.setup();
     mountLogin({
       pathname: "/login",
       state: {
@@ -123,8 +135,9 @@ describe("LoginPage", () => {
       },
     });
 
-    await userEvent.type(await screen.findByLabelText(/display name/i), "Ada");
-    await userEvent.click(
+    await typeInto(user, await screen.findByLabelText(/display name/i), "Ada");
+    await clickWhenEnabled(
+      user,
       screen.getByRole("button", { name: /create admin account/i }),
     );
 
@@ -150,13 +163,16 @@ describe("LoginPage", () => {
       ),
     );
 
+    const user = userEvent.setup();
     mountLogin();
 
-    await userEvent.type(
+    await typeInto(
+      user,
       await screen.findByLabelText(/display name/i),
       "Late Admin",
     );
-    await userEvent.click(
+    await clickWhenEnabled(
+      user,
       screen.getByRole("button", { name: /create admin account/i }),
     );
 
@@ -187,10 +203,11 @@ describe("LoginPage", () => {
       value: { ...window.location, assign: assignSpy },
     });
 
+    const user = userEvent.setup();
     mountLogin();
 
     const signIn = await screen.findByRole("button", { name: /^sign in$/i });
-    await userEvent.click(signIn);
+    await clickWhenEnabled(user, signIn);
 
     await waitFor(() => {
       expect(assignSpy).toHaveBeenCalledWith(
@@ -222,6 +239,7 @@ describe("LoginPage", () => {
       value: { ...window.location, assign: assignSpy },
     });
 
+    const user = userEvent.setup();
     mountLogin({
       pathname: "/login",
       state: {
@@ -229,7 +247,8 @@ describe("LoginPage", () => {
       },
     });
 
-    await userEvent.click(
+    await clickWhenEnabled(
+      user,
       await screen.findByRole("button", { name: /^sign in$/i }),
     );
 

@@ -1085,7 +1085,13 @@ start_deps_stack() {
   export LIT_LEDGER_REPO_ROOT="$host_repo_root"
   export RUNTIME_UID="${RUNTIME_UID:-$(id -u)}"
   export RUNTIME_GID="${RUNTIME_GID:-$(id -g)}"
-  export DOCKER_GID="${DOCKER_GID:-$(getent group docker 2>/dev/null | cut -d: -f3 || echo 999)}"
+  # Resolve the docker-socket gid via the shared stat-first chain (socket
+  # owner → getent group docker → 999). Stat-first because the compose file
+  # hard-mounts /var/run/docker.sock and the supervisor's only socket access
+  # is via the baked `docker` group; honoring a stale getent/999 gid on a
+  # host where the socket gid differs re-introduces the EACCES crash-loop.
+  DOCKER_GID="$(resolve_docker_gid)"
+  export DOCKER_GID
   # Host filesystem paths the supervisor forwards to the host docker
   # daemon as bind sources for the calibre and ollama dep containers.
   # In native-dev they match the pre-created repo paths above; in

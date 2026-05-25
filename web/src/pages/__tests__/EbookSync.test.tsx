@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
 
 import {
+  clickWhenEnabled,
   renderWithProviders,
   screen,
+  typeInto,
   userEvent,
   waitFor,
 } from "@/test/test-utils";
@@ -56,8 +58,11 @@ describe("EbookSync", () => {
 
   it("submitting a folder_watch config includes the typed folder path", async () => {
     const user = userEvent.setup();
-    let postBody: { name?: string; method?: string; folderPath?: string } | null =
-      null;
+    let postBody: {
+      name?: string;
+      method?: string;
+      folderPath?: string;
+    } | null = null;
     server.use(
       http.post("/api/sync/configs", async ({ request }) => {
         postBody = (await request.json()) as {
@@ -86,16 +91,23 @@ describe("EbookSync", () => {
       await screen.findByRole("button", { name: /add sync config/i }),
     );
 
+    // Type the name + folder path and WAIT for each value to register before
+    // submitting: the "Create" button is `disabled={!name || ...}`, so on a
+    // slow runner a bare type-then-click could click a still-disabled button
+    // (a no-op) and never issue the POST. `typeInto` waits for the value and
+    // `clickWhenEnabled` waits for the button to enable.
     const nameInput = screen.getAllByRole("textbox")[0] as HTMLInputElement;
-    await user.type(nameInput, "My Watcher");
+    await typeInto(user, nameInput, "My Watcher");
 
     const folder = (await screen.findByLabelText(
       /folder path/i,
     )) as HTMLInputElement;
-    await user.clear(folder);
-    await user.type(folder, "/ebooks/inbox");
+    await typeInto(user, folder, "/ebooks/inbox");
 
-    await user.click(screen.getByRole("button", { name: /^create$/i }));
+    await clickWhenEnabled(
+      user,
+      screen.getByRole("button", { name: /^create$/i }),
+    );
 
     await waitFor(() => {
       expect(postBody).not.toBeNull();
