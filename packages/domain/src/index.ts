@@ -334,3 +334,73 @@ export interface RevokeInvitationRequest {
 }
 
 export type RevokeInvitationResponse = ItemResponse<StatusPayload>;
+
+export interface NotificationPreferencesPayload {
+  emailEnabled: boolean;
+  pushEnabled: boolean;
+  recommendationsEnabled: boolean;
+}
+
+export interface ReadingPreferencesPayload {
+  theme: "system" | "light" | "dark";
+  defaultBookView: "grid" | "list";
+}
+
+export interface UserPreferencesPayload {
+  notificationPreferences: NotificationPreferencesPayload;
+  readingPreferences: ReadingPreferencesPayload;
+  // null means preferences not yet customized; service defaults are in effect.
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ProfilePayload {
+  user: AuthUserPayload;
+  preferences: UserPreferencesPayload;
+}
+
+export type ProfileResponse = ItemResponse<ProfilePayload>;
+
+export interface UpdateProfileRequest {
+  displayName?: string;
+  notificationPreferences?: NotificationPreferencesPayload;
+  readingPreferences?: ReadingPreferencesPayload;
+}
+
+export interface UserRatingExport {
+  id: number;
+  bookId: number;
+  rating: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserReviewExport {
+  id: number;
+  bookId: number;
+  reviewText: string;
+  containsSpoilers: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReadingStatusExport {
+  id: number;
+  bookId: number;
+  status: string;
+  startedAt?: string;
+  finishedAt?: string;
+  updatedAt: string;
+}
+
+export interface ProfileExportPayload {
+  exportedAt: string;
+  profile: ProfilePayload;
+  ratings: UserRatingExport[];
+  reviews: UserReviewExport[];
+  readingStatus: ReadingStatusExport[];
+}
+
+export type ProfileExportResponse = ItemResponse<ProfileExportPayload>;
+
+export type DeactivateAccountResponse = ItemResponse<StatusPayload>;

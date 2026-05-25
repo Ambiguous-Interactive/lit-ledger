@@ -81,10 +81,11 @@ const userContentContractUserDisplayNamePrefix = "Contract User Content User "
 func createUserContentContractUser(t *testing.T, database *DB, displayName string) int64 {
 	t.Helper()
 
-	query := database.Dialect().RewritePlaceholders(`
-		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
+	// Reference the production const so the seed cannot drift from the real
+	// INSERT (this test file is package db, so the unexported const is in
+	// scope). The duplicate-SQL contract intentionally does not scan _test.go
+	// files; fixing this same-package instance keeps the fixture honest.
+	query := database.Dialect().RewritePlaceholders(insertUserReturningIDSQL)
 
 	var id int64
 	//#nosec G701 -- query is test-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters

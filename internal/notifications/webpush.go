@@ -128,16 +128,17 @@ type PushPayload struct {
 	Category string `json:"category,omitempty"`
 }
 
-// SendNotification sends a web push notification to all subscribers.
+// SendNotification sends a web push notification to subscriptions owned by
+// active users whose push notification preference is enabled.
 func (s *WebPushService) SendNotification(ctx context.Context, payload *PushPayload) error {
 	keys, err := s.EnsureVAPIDKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("getting VAPID keys: %w", err)
 	}
 
-	subs, err := s.subRepo.List(ctx)
+	subs, err := s.subRepo.ListPushEnabled(ctx)
 	if err != nil {
-		return fmt.Errorf("listing subscriptions: %w", err)
+		return fmt.Errorf("listing push-enabled subscriptions: %w", err)
 	}
 
 	if len(subs) == 0 {

@@ -122,6 +122,14 @@ func TestEntityServiceEmitsBusEventContract(t *testing.T) {
 		// without a subscriber contract to consume it.
 		{file: "auth_service.go", method: "CreateRecoverySession"}: "identity token issuance has no realtime subscriber and must stay narrowly returned",
 		{file: "auth_service.go", method: "CreateInvitation"}:      "invitation token issuance has no realtime subscriber and must stay narrowly returned",
+		// profile_service.go UpdateProfile mutates the caller's own
+		// account/preferences only. It is a per-principal self-service
+		// surface with no shared entity topic: a profile/preferences change
+		// is visible only to the owning session, which refetches its own
+		// profile, so there is no realtime subscriber to fan out to. The
+		// ProfileService is deliberately constructed without a bus
+		// dependency.
+		{file: "profile_service.go", method: "UpdateProfile"}: "per-principal self-service profile/preferences mutation; owning session refetches, no shared entity topic or realtime subscriber",
 		// config_service.go Set/SetMany/Delete publish via
 		// publishConfigEvent which the contract recognises by prefix.
 		// No allowlist entry needed.

@@ -402,7 +402,10 @@ func (s *IdentityService) CreateRecoverySession(ctx context.Context, input Recov
 		UserAgent: strings.TrimSpace(input.UserAgent),
 		IPAddress: strings.TrimSpace(input.IPAddress),
 	}
-	if _, err := s.sessionRepo.Create(ctx, session); err != nil {
+	if _, err := s.sessionRepo.CreateForActiveUser(ctx, session); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return nil, ErrUnauthenticated
+		}
 		return nil, err
 	}
 
@@ -647,7 +650,10 @@ func (s *IdentityService) completeOIDCIdentityLogin(ctx context.Context, provide
 			UserAgent:         strings.TrimSpace(userAgent),
 			IPAddress:         strings.TrimSpace(ipAddress),
 		}
-		if _, err := s.sessionRepo.Create(ctx, session); err != nil {
+		if _, err := s.sessionRepo.CreateForActiveUser(ctx, session); err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				return nil, ErrUnauthenticated
+			}
 			return nil, err
 		}
 		return s.principalForUserSession(ctx, user, session)

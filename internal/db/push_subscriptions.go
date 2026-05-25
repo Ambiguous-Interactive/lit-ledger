@@ -110,6 +110,48 @@ func (r *PushSubscriptionRepository) List(ctx context.Context) ([]models.PushSub
 	return subs, nil
 }
 
+// ListPushEnabled retrieves subscriptions owned by active users whose push
+// notification preference is enabled. A missing preference row, or a legacy
+// preference document without pushEnabled, resolves to the default enabled
+// value from models.DefaultNotificationPreferences.
+func (r *PushSubscriptionRepository) ListPushEnabled(ctx context.Context) ([]models.PushSubscription, error) {
+	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT ps.id, ps.endpoint, ps.key_p256dh, ps.key_auth, ps.user_agent, ps.created_at
+		FROM push_subscriptions ps
+		JOIN users u ON u.id = ps.user_id AND u.status = ?
+		LEFT JOIN user_preferences up ON up.user_id = ps.user_id
+		WHERE ` + pushEnabledPreferencePredicate(r.db.Dialect(), "up") + `
+		ORDER BY ps.created_at DESC, ps.id DESC`)
+	//#nosec G701 -- query is repository-owned SQL assembled from fixed fragments and passed through the dialect placeholder rewriter; status is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, models.UserStatusActive)
+	if err != nil {
+		return nil, fmt.Errorf("listing push-enabled subscriptions: %w", err)
+	}
+	defer rows.Close()
+
+	var subs []models.PushSubscription
+	for rows.Next() {
+		var sub models.PushSubscription
+		var userAgent sql.NullString
+
+		if err := rows.Scan(
+			&sub.ID, &sub.Endpoint, &sub.KeyP256dh, &sub.KeyAuth, &userAgent, &sub.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning push-enabled subscription row: %w", err)
+		}
+
+		sub.UserAgent = userAgent.String
+		subs = append(subs, sub)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating push-enabled subscription rows: %w", err)
+	}
+	return subs, nil
+}
+
 // ListByUser retrieves the push subscriptions owned by the given user, ordered
 // by creation time descending. The global List is retained for the system
 // broadcast path; this scoped variant backs the per-user subscription listing.

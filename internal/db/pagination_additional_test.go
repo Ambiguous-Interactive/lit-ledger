@@ -51,7 +51,7 @@ func TestPaginationTotalContract_UntestedRepositories(t *testing.T) {
 			}
 		}
 
-		recs, total, err := repo.ListRecent(ctx, 2, 10, "")
+		recs, total, err := repo.ListRecent(ctx, int64(1), 2, 10, "")
 		if err != nil {
 			t.Fatalf("RecommendationRepository.ListRecent() returned unexpected error: %v", err)
 		}

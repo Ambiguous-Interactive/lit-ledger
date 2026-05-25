@@ -135,7 +135,7 @@ func (h *SNSHandler) DeleteDevice(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-// TestPush sends a test push notification to all registered devices.
+// TestPush sends a test push notification to push-enabled registered devices.
 // Route middleware protects this endpoint with unsafe-admin access checks and
 // rate limiting; see RegisterRoutes for policy configuration.
 func (h *SNSHandler) TestPush(c echo.Context) error {

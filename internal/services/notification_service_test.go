@@ -127,7 +127,7 @@ func TestNotificationServiceCreate(t *testing.T) {
 		t.Errorf("Create() returned id = %d, want > 0", id)
 	}
 
-	got, err := svc.GetByID(ctx, id)
+	got, err := svc.GetByID(ctx, int64(1), id)
 	if err != nil {
 		t.Fatalf("GetByID() returned unexpected error: %v", err)
 	}

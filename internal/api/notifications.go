@@ -24,10 +24,14 @@ func NewNotificationHandler(svc *services.NotificationService) *NotificationHand
 
 // List returns a paginated list of notifications with optional unread filter.
 func (h *NotificationHandler) List(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	limit, offset := parsePagination(c)
 	unreadOnly := c.QueryParam("unread") == "true"
 
-	notifications, total, err := h.svc.List(c.Request().Context(), limit, offset, unreadOnly)
+	notifications, total, err := h.svc.List(c.Request().Context(), principal.User.ID, limit, offset, unreadOnly)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -46,12 +50,16 @@ func (h *NotificationHandler) List(c echo.Context) error {
 
 // GetByID returns a single notification by ID.
 func (h *NotificationHandler) GetByID(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	notification, err := h.svc.GetByID(c.Request().Context(), id)
+	notification, err := h.svc.GetByID(c.Request().Context(), principal.User.ID, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -120,12 +128,16 @@ func (h *NotificationHandler) Stream(c echo.Context) error {
 
 // MarkAsRead marks a single notification as read.
 func (h *NotificationHandler) MarkAsRead(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.MarkAsRead(c.Request().Context(), id); err != nil {
+	if err := h.svc.MarkAsRead(c.Request().Context(), principal.User.ID, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -134,21 +146,29 @@ func (h *NotificationHandler) MarkAsRead(c echo.Context) error {
 
 // MarkAllAsRead marks all unread notifications as read.
 func (h *NotificationHandler) MarkAllAsRead(c echo.Context) error {
-	if err := h.svc.MarkAllAsRead(c.Request().Context()); err != nil {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.svc.MarkAllAsRead(c.Request().Context(), principal.User.ID); err != nil {
 		return handleError(c, err)
 	}
 
 	return c.NoContent(http.StatusNoContent)
 }
 
-// Delete removes a notification by ID.
+// Delete hides a notification by ID for the authenticated caller.
 func (h *NotificationHandler) Delete(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.Delete(c.Request().Context(), id); err != nil {
+	if err := h.svc.Delete(c.Request().Context(), principal.User.ID, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -157,7 +177,11 @@ func (h *NotificationHandler) Delete(c echo.Context) error {
 
 // UnreadCount returns the count of unread notifications.
 func (h *NotificationHandler) UnreadCount(c echo.Context) error {
-	count, err := h.svc.UnreadCount(c.Request().Context())
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	count, err := h.svc.UnreadCount(c.Request().Context(), principal.User.ID)
 	if err != nil {
 		return handleError(c, err)
 	}

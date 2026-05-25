@@ -2046,11 +2046,11 @@ per-user.
   - [x] reviews. ✅ (session 068)
   - [x] reading status. ✅ (session 068)
   - [ ] personal recommendations.
-  - [ ] recommendation dismissals.
-  - [ ] notification read state.
+  - [x] recommendation dismissals. ✅ (session 071)
+  - [x] notification read state. ✅ (session 071)
   - [x] device registrations. ✅ (session 069)
   - [x] push subscriptions. ✅ (session 069)
-  - [ ] preferences.
+  - [x] preferences. ✅ (session 072)
 - [ ] Backfill existing rows to the bootstrap admin user. ✅ for
       `user_ratings` / `user_reviews` / `reading_status` (session 068) and
       `push_subscriptions` / `device_registrations` (session 069) via a dual-path
@@ -2061,8 +2061,13 @@ per-user.
       SQLite migration `032` / Postgres migration `034` add ownership-repair
       triggers and the repositories rerun the same repair before scoped
       list/delete/create calls, so late old-binary inserts without `user_id` are
-      not permanently orphaned. Remaining user-content tables backfill alongside
-      their own migration.
+      not permanently orphaned. Session 071 added the same dual-path backfill for
+      notification read state and recommendation dismissals via per-user join
+      tables (SQLite migration `033` / Postgres migration `035` stamp the
+      bootstrap admin for every `is_read = 1` / `dismissed = 1` parent row on
+      already-bootstrapped instances; `BootstrapFirstAdmin` INSERTs the join rows
+      on fresh installs). Remaining user-content tables backfill alongside their
+      own migration.
 - [x] Change uniqueness from `book_id` to `user_id + book_id` for reading status,
       ratings, and reviews. ✅ (session 068) `user_ratings`, `user_reviews`, and
       `reading_status` now carry the composite `UNIQUE(user_id, book_id)`; SQLite
@@ -2071,21 +2076,31 @@ per-user.
       (the prior binary's `ON CONFLICT(book_id)` upsert is incompatible with the
       swap); rolling-deploy-safe expand/contract for uniqueness-key changes is a
       Phase 10 concern.
-- [ ] Add profile APIs:
-  - [ ] get/update profile.
-  - [ ] notification preferences.
-  - [ ] reading preferences.
-  - [ ] export own data.
-  - [ ] delete/deactivate own account where allowed.
+- [ ] Add profile APIs (self-service get/update/export/deactivate done;
+      hard data-erasure account delete remains):
+  - [x] get/update profile. ✅ (session 072) `GET`/`PUT /api/profile`.
+  - [x] notification preferences. ✅ (session 072) via `PUT /api/profile`.
+  - [x] reading preferences. ✅ (session 072) via `PUT /api/profile`.
+  - [x] export own data. ✅ (session 072) `GET /api/profile/export` (profile,
+        preferences, ratings, reviews, reading status; caller-scoped).
+  - [x] deactivate own account (status=disabled; last-active-instance-admin
+        guarded). ✅ (session 072) `POST /api/profile/deactivate` revokes all
+        sessions.
+  - [ ] hard data-erasure account delete.
 - [ ] Keep admin-visible audit trails for membership, uploads, downloads, and
       security events.
 
 ### Public Interfaces
 
-- `GET /api/profile`
-- `PUT /api/profile`
-- `GET /api/profile/export`
-- `POST /api/profile/delete-request` or equivalent account deletion flow.
+- `GET /api/profile` ✅ (session 072) profile + resolved preferences.
+- `PUT /api/profile` ✅ (session 072) display name + notification/reading
+  preference namespaces.
+- `GET /api/profile/export` ✅ (session 072) caller-scoped profile, preferences,
+  ratings, reviews, reading status.
+- `POST /api/profile/deactivate` ✅ (session 072) self-service deactivation
+  (status=disabled + session revocation, last-active-instance-admin guarded).
+  Hard data-erasure account deletion (`POST /api/profile/delete-request` or
+  equivalent) remains a follow-up.
 - User-scoped reading status/rating/review endpoints.
 
 ### Acceptance Criteria
@@ -2094,10 +2109,15 @@ per-user.
   ✅ (session 068) for ratings, reviews, and reading status.
 - One user cannot see another user's private progress or notification state.
   ✅ for per-book reading status / ratings / reviews (cross-user reads return
-  `ErrNotFound`; `GET /api/books?readingStatus=` is user-scoped) and ✅ for web
+  `ErrNotFound`; `GET /api/books?readingStatus=` is user-scoped), ✅ for web
   push subscriptions / SNS device registrations (session 069: `ListByUser`
-  scoping, cross-user unsubscribe/delete return `ErrNotFound` → 404). The
-  `notifications` table read state becomes per-user in a later Phase 5 slice.
+  scoping, cross-user unsubscribe/delete return `ErrNotFound` → 404), and ✅ for
+  notification read state / recommendation dismissals (session 071: per-user
+  join tables `notification_read_state` / `recommendation_dismissals` derive the
+  flag via LEFT JOIN, so one user's read/dismiss never changes another's unread
+  count, list, or visibility). Notifications and recommendations themselves stay
+  global broadcast rows; per-user targeting/ownership of those rows is a Phase 6
+  concern.
 - Existing single-user data remains visible to the bootstrap admin after
   migration. ✅ Dual-path backfill covers ratings / reviews / reading status
   (session 068) and push subscriptions / device registrations (session 069);
@@ -2109,6 +2129,17 @@ per-user.
   `032`/`034`); subscribe/register stamp the caller, list/unsubscribe/delete are
   user-scoped, late legacy NULL-owner rows are claimed to the bootstrap admin,
   and system broadcasts stay global.
+- Each user can read and edit their own profile and preferences and export their
+  own data, and can self-deactivate where allowed. ✅ (session 072)
+  `GET`/`PUT /api/profile` are principal-scoped (defaults on a no-row account;
+  display-name and per-namespace preference updates with validation),
+  `GET /api/profile/export` returns only the caller's own profile / preferences
+  / ratings / reviews / reading status (cross-user content never appears),
+  and `POST /api/profile/deactivate` disables the account and revokes all
+  sessions while refusing to remove the last active instance admin (409). Typed
+  preferences are backed by the additive `user_preferences` table (SQLite
+  migration `034` / Postgres migration `036`); net-new, so no backfill is
+  required. Hard data-erasure account deletion remains a follow-up.
 
 ### Tests
 
@@ -2129,9 +2160,36 @@ per-user.
       backfill tests, rolling-deploy additive-insert ownership-recovery guards,
       and runtime NULL-owner repair diagnostics. End-to-end handler tests assert
       per-user list isolation, cross-user 404, and unauthenticated 401.
-- [ ] Notification read-state ownership tests (the `notifications` table —
-      deferred with the per-user notification read-state slice).
-- [ ] Profile export/delete tests.
+- [x] Notification read-state ownership tests. ✅ (session 071) Dual-DB contract
+      coverage in `notifications_contract_test.go`: per-user `is_read` isolation
+      with a decoy notification read by a second user, cross-user invisibility
+      (userA MarkAsRead/MarkAllAsRead leaves userB unread), `MarkAsRead`
+      idempotency (ON CONFLICT no-op), per-user `MarkAllAsRead`, per-user
+      `UnreadCount` baseline+delta, `userID <= 0` guards on every new method, the
+      vestigial global `is_read` column staying untouched, plus migration-time
+      (`migration_033_read_dismiss_backfill_test.go`) and bootstrap-time
+      (`identity_bootstrap_backfill_contract_test.go`) join-row backfill tests.
+      End-to-end handler tests
+      (`notification_recommendation_user_scope_test.go`) assert per-user
+      read-state isolation, cross-user non-leakage, and unauthenticated 401.
+- [x] Recommendation dismissal ownership tests. ✅ (session 071) Dual-DB contract
+      coverage in `recommendations_contract_test.go`: per-user `dismissed`
+      isolation with a decoy recommendation dismissed by a second user,
+      cross-user invisibility, `Dismiss` idempotency, per-user `ListByBookID` /
+      `ListRecent` filtering, `userID <= 0` guards, and the vestigial global
+      `dismissed` column staying untouched; plus the shared migration-time and
+      bootstrap-time backfill tests and the end-to-end handler test.
+- [x] Profile export + deactivation tests. ✅ (session 072) End-to-end handler
+      coverage in `internal/api/profile_test.go`: default preferences on a
+      no-row account, display-name + notification + reading preference updates
+      (including partial-update isolation), validation 400s for empty display
+      name / out-of-range theme / out-of-range default book view, export with
+      non-null empty arrays plus seeded ratings/reviews/reading-status and
+      cross-user isolation (a second user's content never appears, proven in
+      both directions), self-deactivation (status=disabled + session
+      revocation), the last-active-instance-admin 409 guard, a non-last-admin
+      success path, and unauthenticated 401 on all four routes.
+- [ ] hard-delete tests.
 
 ## Phase 6: Library Membership Authorization
 

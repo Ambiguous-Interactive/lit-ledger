@@ -22,6 +22,15 @@ const invitationGoneMessage = "invitation expired or revoked"
 // re-submit an already-consumed token.
 const invitationAlreadyRedeemedMessage = "invitation already redeemed"
 
+// lastInstanceAdminMessage is the canonical HTTP 409 body returned when a
+// self-service account deactivation would remove the last active instance
+// admin, leaving the instance with no administrator. It is a string literal
+// so the no-leaking-internals rule and the validation-error message contract
+// are trivially satisfied. This is deliberately a 409 with a descriptive
+// literal rather than a 403 "forbidden" — the forbidden-message contract
+// requires every 403 body to say "forbidden", which would erase the reason.
+const lastInstanceAdminMessage = "cannot deactivate the last active instance admin"
+
 // ErrorResponse is the JSON envelope for API errors.
 type ErrorResponse struct {
 	Error ErrorDetail `json:"error"`
@@ -93,6 +102,16 @@ func handleError(c echo.Context, err error) error {
 			Error: ErrorDetail{
 				Code:    http.StatusConflict,
 				Message: clientSafeMessage(err.Error()),
+			},
+		})
+	case errors.Is(err, services.ErrLastInstanceAdmin):
+		// Self-service deactivation that would orphan the instance of its
+		// last administrator. 409 (not 403) with a descriptive literal so
+		// the client learns why; see lastInstanceAdminMessage.
+		return c.JSON(http.StatusConflict, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusConflict,
+				Message: lastInstanceAdminMessage,
 			},
 		})
 	case errors.Is(err, db.ErrAlreadyReturned):

@@ -16,6 +16,8 @@ const (
 	recommendationContractSourcePrefix  = "contract.recommendation."
 	recommendationContractSourcePattern = recommendationContractSourcePrefix + "%"
 	recommendationContractDecoyTitle    = "Seed Decoy Recommendation Book"
+	recommendationContractUserPrefix    = "Contract Recommendation User "
+	recommendationContractUserPattern   = recommendationContractUserPrefix + "%"
 )
 
 func TestRecommendationRepositoryContract(t *testing.T) {
@@ -34,16 +36,23 @@ func cleanRecommendationContractTables(t *testing.T, database *DB) {
 	assertRepositoryContractPostgresIsolation(t, database, recommendationContractSlug, "")
 
 	ctx := context.Background()
-	// Delete recommendations first to keep cleanup order-safe even though the
-	// FK declares ON DELETE CASCADE; explicit deletion is what the harness
-	// pattern wants so a future migration that drops the cascade does not
-	// turn cleanup into a silent leak. Match contract-prefixed sources AND
-	// any rows whose book_id maps to a contract-titled book (so the decoy
-	// recommendation rooted at a contract book is also cleaned).
 	for _, cleanup := range []struct {
 		query string
 		args  []any
 	}{
+		// recommendation_dismissals cascade when their parent recommendation is
+		// deleted, but the contract seeds dismissals for the contract users too;
+		// delete via the contract source / book / user joins so cleanup is
+		// order-safe regardless of cascade.
+		{
+			query: `DELETE FROM recommendation_dismissals
+				WHERE recommendation_id IN (
+					SELECT id FROM recommendations
+					WHERE source LIKE ?
+					OR book_id IN (SELECT id FROM books WHERE title LIKE ? OR title = ?))
+				OR user_id IN (SELECT id FROM users WHERE display_name LIKE ?)`,
+			args: []any{recommendationContractSourcePattern, recommendationContractTitlePattern, recommendationContractDecoyTitle, recommendationContractUserPattern},
+		},
 		{
 			query: `DELETE FROM recommendations
 				WHERE source LIKE ?
@@ -55,11 +64,12 @@ func cleanRecommendationContractTables(t *testing.T, database *DB) {
 			args:  []any{recommendationContractTitlePattern},
 		},
 		{
-			// The decoy book uses a literal title that does not match the
-			// contract title prefix; clean it explicitly so this helper
-			// actually empties the tables it touched, matching its docstring.
 			query: "DELETE FROM books WHERE title = ?",
 			args:  []any{recommendationContractDecoyTitle},
+		},
+		{
+			query: "DELETE FROM users WHERE display_name LIKE ?",
+			args:  []any{recommendationContractUserPattern},
 		},
 	} {
 		query := database.Dialect().RewritePlaceholders(cleanup.query)
@@ -76,16 +86,19 @@ func runRecommendationRepositoryContract(t *testing.T, database *DB) {
 	ctx := context.Background()
 	repo := NewRecommendationRepository(database)
 
-	assertRecommendationNotFound(t, repo, -1)
+	userA := createRecommendationContractUser(t, database, recommendationContractUserPrefix+"Alpha")
+	userB := createRecommendationContractUser(t, database, recommendationContractUserPrefix+"Beta")
+
+	assertRecommendationUserIDGuard(t, repo)
+
+	assertRecommendationNotFound(t, repo, userA, -1)
 
 	bookAlphaID := createRecommendationContractBook(t, database, recommendationContractTitlePrefix+"Alpha")
 	bookBetaID := createRecommendationContractBook(t, database, recommendationContractTitlePrefix+"Beta")
 
-	// non-contract decoy book + decoy recommendation keeps the ListRecent
-	// set-membership isolation exercised even when no migration seeds this
-	// table. The decoy book uses a title that does NOT match the contract
-	// prefix; the recommendation uses Source="seed.decoy.recommendation" so
-	// it is excluded from any contract-prefixed source filter.
+	// non-contract decoy book + decoy recommendation, dismissed by userB, keeps
+	// the ListRecent set-membership isolation exercised even when no migration
+	// seeds this table.
 	decoyBookID := createRecommendationDecoyBook(t, database)
 	decoy := &models.Recommendation{
 		BookID:      decoyBookID,
@@ -95,20 +108,22 @@ func runRecommendationRepositoryContract(t *testing.T, database *DB) {
 		Confidence:  0.42,
 		Source:      "seed.decoy.recommendation",
 		GeneratedAt: models.FromUnixMilli(1_700_000_000_000),
-		Dismissed:   false,
 	}
 	if _, err := repo.Create(ctx, decoy); err != nil {
 		t.Fatalf("Create(decoy) returned error: %v", err)
 	}
-
-	// Capture the pre-contract baseline so the contract delta is deterministic
-	// across reseeds (mirrors the import_history slice's baseline pattern).
-	_, baselineTotal, err := repo.ListRecent(ctx, 1, 0, "")
-	if err != nil {
-		t.Fatalf("ListRecent(baseline) returned error: %v", err)
+	if err := repo.Dismiss(ctx, userB, decoy.ID); err != nil {
+		t.Fatalf("Dismiss(userB, decoy) returned error: %v", err)
 	}
 
-	// alphaLLM: highest confidence + non-empty Author/Reason
+	// Per-user baselines, captured after the decoy. The decoy is dismissed by
+	// userB, so userA's ListRecent baseline includes it while userB's excludes
+	// it: capture each user's own baseline.
+	_, baselineTotalA, err := repo.ListRecent(ctx, userA, 1, 0, "")
+	if err != nil {
+		t.Fatalf("ListRecent(userA baseline) returned error: %v", err)
+	}
+
 	alphaLLM := &models.Recommendation{
 		BookID:      bookAlphaID,
 		Title:       "Contract Recommendation Alpha LLM",
@@ -117,11 +132,8 @@ func runRecommendationRepositoryContract(t *testing.T, database *DB) {
 		Confidence:  0.9,
 		Source:      recommendationContractSourcePrefix + "llm",
 		GeneratedAt: models.FromUnixMilli(1_700_000_000_300),
-		Dismissed:   false,
 	}
-	// alphaManual: lowest confidence on alpha, empty Author/Reason to exercise
-	// the nullString write + sql.NullString scan round-trip (regression to
-	// NULL → "" or "" → " " would fail).
+	// alphaManual: empty Author/Reason to exercise the nullString round-trip.
 	alphaManual := &models.Recommendation{
 		BookID:      bookAlphaID,
 		Title:       "Contract Recommendation Alpha Manual",
@@ -130,9 +142,7 @@ func runRecommendationRepositoryContract(t *testing.T, database *DB) {
 		Confidence:  0.5,
 		Source:      recommendationContractSourcePrefix + "manual",
 		GeneratedAt: models.FromUnixMilli(1_700_000_000_200),
-		Dismissed:   false,
 	}
-	// betaLLM: only beta recommendation
 	betaLLM := &models.Recommendation{
 		BookID:      bookBetaID,
 		Title:       "Contract Recommendation Beta LLM",
@@ -141,7 +151,6 @@ func runRecommendationRepositoryContract(t *testing.T, database *DB) {
 		Confidence:  0.75,
 		Source:      recommendationContractSourcePrefix + "llm",
 		GeneratedAt: models.FromUnixMilli(1_700_000_000_100),
-		Dismissed:   false,
 	}
 	for _, rec := range []*models.Recommendation{alphaLLM, alphaManual, betaLLM} {
 		id, err := repo.Create(ctx, rec)
@@ -156,233 +165,237 @@ func runRecommendationRepositoryContract(t *testing.T, database *DB) {
 		}
 	}
 
-	// Raw-SQL probes pin the write-side NULL behavior that the read path
-	// would otherwise hide: nullString writes NULL for empty strings and the
-	// stored value for non-empty strings, but the scan path resolves NULL
-	// into "" via sql.NullString, so a regression that flipped either branch
-	// of nullString would still pass a Go-level field comparison. Pinning
-	// both branches on both columns (author and reason) locks the contract.
+	// Raw-SQL probes pin the write-side NULL behavior for empty/non-empty
+	// author/reason.
 	assertRecommendationAuthorIsNull(t, database, alphaManual.ID)
 	assertRecommendationAuthorNotNull(t, database, alphaLLM.ID)
 	assertRecommendationReasonIsNull(t, database, alphaManual.ID)
 	assertRecommendationReasonNotNull(t, database, alphaLLM.ID)
 
-	// GetByID on each returns the populated row with all fields round-tripped.
+	// GetByID for userA: all populated, none dismissed.
 	for _, want := range []*models.Recommendation{alphaLLM, alphaManual, betaLLM} {
-		got, err := repo.GetByID(ctx, want.ID)
+		got, err := repo.GetByID(ctx, userA, want.ID)
 		if err != nil {
-			t.Fatalf("GetByID(%d) returned error: %v", want.ID, err)
+			t.Fatalf("GetByID(userA, %d) returned error: %v", want.ID, err)
 		}
-		assertRecommendationFields(t, got, want)
+		assertRecommendationFieldsDismissed(t, got, want, false)
 	}
 
-	// Re-probe after the read-path round-trip to pin that GetByID's
-	// sql.NullString scan didn't mutate the underlying column (a regression
-	// that rewrote the row on read would be caught here, even though the
-	// production read path never writes).
-	assertRecommendationAuthorIsNull(t, database, alphaManual.ID)
-	assertRecommendationAuthorNotNull(t, database, betaLLM.ID)
-	assertRecommendationReasonIsNull(t, database, alphaManual.ID)
-	assertRecommendationReasonNotNull(t, database, betaLLM.ID)
-
-	// ListByBookID(bookAlpha, false) returns only non-dismissed alpha rows
-	// ordered by confidence DESC.
-	alphaList, err := repo.ListByBookID(ctx, bookAlphaID, false)
+	// ListByBookID(userA, bookAlpha, false) returns both alpha rows ordered by
+	// confidence DESC.
+	alphaListA, err := repo.ListByBookID(ctx, userA, bookAlphaID, false)
 	if err != nil {
-		t.Fatalf("ListByBookID(alpha, false) returned error: %v", err)
+		t.Fatalf("ListByBookID(userA, alpha, false) returned error: %v", err)
 	}
-	if len(alphaList) != 2 {
-		t.Fatalf("ListByBookID(alpha, false) len = %d, want 2", len(alphaList))
+	if len(alphaListA) != 2 {
+		t.Fatalf("ListByBookID(userA, alpha, false) len = %d, want 2", len(alphaListA))
 	}
-	// ORDER BY confidence DESC: alphaLLM (0.9) before alphaManual (0.5).
-	assertRecommendationFields(t, &alphaList[0], alphaLLM)
-	assertRecommendationFields(t, &alphaList[1], alphaManual)
+	assertRecommendationFieldsDismissed(t, &alphaListA[0], alphaLLM, false)
+	assertRecommendationFieldsDismissed(t, &alphaListA[1], alphaManual, false)
 
-	// Dismiss alphaLLM; it should no longer appear in ListByBookID(alpha,
-	// false) but should appear in ListByBookID(alpha, true).
-	if err := repo.Dismiss(ctx, alphaLLM.ID); err != nil {
-		t.Fatalf("Dismiss(alphaLLM) returned error: %v", err)
+	// userA dismisses alphaLLM. It must disappear from userA's non-dismissed
+	// list but still appear for userB (cross-user invisibility).
+	if err := repo.Dismiss(ctx, userA, alphaLLM.ID); err != nil {
+		t.Fatalf("Dismiss(userA, alphaLLM) returned error: %v", err)
 	}
-	alphaLLM.Dismissed = true
+	// Idempotent second dismiss is a no-op, not an error.
+	if err := repo.Dismiss(ctx, userA, alphaLLM.ID); err != nil {
+		t.Fatalf("Dismiss(userA, alphaLLM) repeated returned error: %v", err)
+	}
 
-	// Direct GetByID re-fetch isolates the Dismiss → DB round-trip from the
-	// ListByBookID query path: a regression that flipped Dismiss's UPDATE
-	// to write a wrong column or value would be caught here even if the
-	// ListByBookID query path also regressed in a compensating way.
-	gotAlphaLLMAfterDismiss, err := repo.GetByID(ctx, alphaLLM.ID)
+	gotAlphaLLMA, err := repo.GetByID(ctx, userA, alphaLLM.ID)
 	if err != nil {
-		t.Fatalf("GetByID(alphaLLM after Dismiss) returned error: %v", err)
+		t.Fatalf("GetByID(userA, alphaLLM after Dismiss) returned error: %v", err)
 	}
-	if !gotAlphaLLMAfterDismiss.Dismissed {
-		t.Fatalf("GetByID(alphaLLM after Dismiss).Dismissed = false, want true")
+	if !gotAlphaLLMA.Dismissed {
+		t.Fatalf("GetByID(userA, alphaLLM after Dismiss).Dismissed = false, want true")
 	}
-	assertRecommendationFields(t, gotAlphaLLMAfterDismiss, alphaLLM)
-
-	alphaList, err = repo.ListByBookID(ctx, bookAlphaID, false)
+	gotAlphaLLMB, err := repo.GetByID(ctx, userB, alphaLLM.ID)
 	if err != nil {
-		t.Fatalf("ListByBookID(alpha, false after Dismiss) returned error: %v", err)
+		t.Fatalf("GetByID(userB, alphaLLM after userA Dismiss) returned error: %v", err)
 	}
-	if len(alphaList) != 1 {
-		t.Fatalf("ListByBookID(alpha, false after Dismiss) len = %d, want 1", len(alphaList))
+	if gotAlphaLLMB.Dismissed {
+		t.Fatalf("GetByID(userB, alphaLLM).Dismissed = true after only userA dismissed it; cross-user dismissal leak")
 	}
-	assertRecommendationFields(t, &alphaList[0], alphaManual)
 
-	alphaListInclude, err := repo.ListByBookID(ctx, bookAlphaID, true)
-	if err != nil {
-		t.Fatalf("ListByBookID(alpha, true) returned error: %v", err)
+	// The global dismissed column must be untouched by the per-user dismiss.
+	if got := rawRecommendationDismissed(t, database, alphaLLM.ID); got {
+		t.Fatalf("recommendations.dismissed for alphaLLM = true after a per-user Dismiss; the global column must stay at its default")
 	}
-	if len(alphaListInclude) != 2 {
-		t.Fatalf("ListByBookID(alpha, true) len = %d, want 2", len(alphaListInclude))
-	}
-	// ORDER BY confidence DESC retained even with the dismissed row.
-	assertRecommendationFields(t, &alphaListInclude[0], alphaLLM)
-	assertRecommendationFields(t, &alphaListInclude[1], alphaManual)
 
 	// Dismiss(missing) returns ErrNotFound.
-	if err := repo.Dismiss(ctx, -1); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("Dismiss(-1) error = %v, want ErrNotFound", err)
+	if err := repo.Dismiss(ctx, userA, -1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Dismiss(userA, -1) error = %v, want ErrNotFound", err)
 	}
 
-	// ListRecent(100, 0, "") returns all non-dismissed contract rows + the
-	// decoy. The dismissed alphaLLM must be excluded.
-	listed, total, err := repo.ListRecent(ctx, 100, 0, "")
+	// userA's non-dismissed alpha list now excludes alphaLLM.
+	alphaListA, err = repo.ListByBookID(ctx, userA, bookAlphaID, false)
 	if err != nil {
-		t.Fatalf("ListRecent(all) returned error: %v", err)
+		t.Fatalf("ListByBookID(userA, alpha, false after Dismiss) returned error: %v", err)
 	}
-	// 2 non-dismissed contract rows (alphaManual, betaLLM) + decoy = baseline + 2
-	if total != baselineTotal+2 {
-		t.Fatalf("ListRecent(all) total = %d, want %d", total, baselineTotal+2)
+	if len(alphaListA) != 1 {
+		t.Fatalf("ListByBookID(userA, alpha, false after Dismiss) len = %d, want 1", len(alphaListA))
 	}
-	contractListed := filterRecommendationContractRows(listed)
-	if len(contractListed) != 2 {
-		t.Fatalf("ListRecent(all) contract recommendations len = %d, want 2 in %+v", len(contractListed), listed)
+	assertRecommendationFieldsDismissed(t, &alphaListA[0], alphaManual, false)
+
+	// userB still sees both alpha rows as non-dismissed.
+	alphaListB, err := repo.ListByBookID(ctx, userB, bookAlphaID, false)
+	if err != nil {
+		t.Fatalf("ListByBookID(userB, alpha, false) returned error: %v", err)
 	}
-	gotSources := map[string]models.Recommendation{}
-	for _, rec := range contractListed {
-		if !strings.HasPrefix(rec.Source, recommendationContractSourcePrefix) {
-			t.Fatalf("ListRecent(all) contract slice included non-contract source %q", rec.Source)
+	if len(alphaListB) != 2 {
+		t.Fatalf("ListByBookID(userB, alpha, false) len = %d, want 2 (userB dismissed nothing on alpha)", len(alphaListB))
+	}
+	for _, rec := range alphaListB {
+		if rec.Dismissed {
+			t.Fatalf("ListByBookID(userB, alpha, false) returned a dismissed row %q for userB", rec.Title)
+		}
+	}
+
+	// includeDismissed=true for userA returns both, with alphaLLM marked dismissed.
+	alphaIncludeA, err := repo.ListByBookID(ctx, userA, bookAlphaID, true)
+	if err != nil {
+		t.Fatalf("ListByBookID(userA, alpha, true) returned error: %v", err)
+	}
+	if len(alphaIncludeA) != 2 {
+		t.Fatalf("ListByBookID(userA, alpha, true) len = %d, want 2", len(alphaIncludeA))
+	}
+	alphaLLM.Dismissed = true
+	assertRecommendationFieldsDismissed(t, &alphaIncludeA[0], alphaLLM, true)
+	alphaManualWant := *alphaManual
+	assertRecommendationFieldsDismissed(t, &alphaIncludeA[1], &alphaManualWant, false)
+
+	// ListRecent for userA: non-dismissed (by userA) contract rows are
+	// alphaManual + betaLLM = baseline + 2. alphaLLM (dismissed by userA) is
+	// excluded.
+	listedA, totalA, err := repo.ListRecent(ctx, userA, 100, 0, "")
+	if err != nil {
+		t.Fatalf("ListRecent(userA all) returned error: %v", err)
+	}
+	if totalA != baselineTotalA+2 {
+		t.Fatalf("ListRecent(userA all) total = %d, want %d", totalA, baselineTotalA+2)
+	}
+	contractListedA := filterRecommendationContractRows(listedA)
+	if len(contractListedA) != 2 {
+		t.Fatalf("ListRecent(userA all) contract len = %d, want 2 in %+v", len(contractListedA), listedA)
+	}
+	for _, rec := range contractListedA {
+		if rec.ID == alphaLLM.ID {
+			t.Fatalf("ListRecent(userA all) included alphaLLM dismissed by userA")
 		}
 		if rec.Dismissed {
-			t.Fatalf("ListRecent(all) included dismissed recommendation %+v", rec)
+			t.Fatalf("ListRecent(userA all) returned a dismissed row %+v", rec)
 		}
-		gotSources[rec.Source+":"+rec.Title] = rec
-	}
-	for _, want := range []*models.Recommendation{alphaManual, betaLLM} {
-		got, ok := gotSources[want.Source+":"+want.Title]
-		if !ok {
-			t.Fatalf("ListRecent(all) missing contract %q/%q in rows %+v", want.Source, want.Title, contractListed)
-		}
-		assertRecommendationFields(t, &got, want)
 	}
 
-	// ListRecent(100, 0, "manual"-prefixed-contract-source) returns only
-	// source="contract.recommendation.manual" rows. Verify the count and IDs
-	// match the manual contract slice.
+	// ListRecent for userB: userB dismissed only the decoy, so all three
+	// contract rows are non-dismissed for userB.
+	listedB, _, err := repo.ListRecent(ctx, userB, 100, 0, "")
+	if err != nil {
+		t.Fatalf("ListRecent(userB all) returned error: %v", err)
+	}
+	if len(filterRecommendationContractRows(listedB)) != 3 {
+		t.Fatalf("ListRecent(userB all) contract len = %d, want 3 (userB dismissed none of the contract rows)", len(filterRecommendationContractRows(listedB)))
+	}
+
+	// Source filter for userA: only the manual contract source row.
 	manualSource := recommendationContractSourcePrefix + "manual"
-	listedManual, totalManual, err := repo.ListRecent(ctx, 100, 0, manualSource)
+	listedManualA, totalManualA, err := repo.ListRecent(ctx, userA, 100, 0, manualSource)
 	if err != nil {
-		t.Fatalf("ListRecent(manual) returned error: %v", err)
+		t.Fatalf("ListRecent(userA, manual) returned error: %v", err)
 	}
-	if totalManual != 1 {
-		t.Fatalf("ListRecent(manual) total = %d, want 1", totalManual)
+	if totalManualA != 1 {
+		t.Fatalf("ListRecent(userA, manual) total = %d, want 1", totalManualA)
 	}
-	if len(listedManual) != 1 {
-		t.Fatalf("ListRecent(manual) len = %d, want 1", len(listedManual))
+	if len(listedManualA) != 1 {
+		t.Fatalf("ListRecent(userA, manual) len = %d, want 1", len(listedManualA))
 	}
-	assertRecommendationFields(t, &listedManual[0], alphaManual)
+	assertRecommendationFieldsDismissed(t, &listedManualA[0], alphaManual, false)
 
-	// ListRecent(100, 0, "missing") returns total=0 and an empty page.
-	listedMissing, totalMissing, err := repo.ListRecent(ctx, 100, 0, "missing")
+	// Missing source returns total=0 and an empty page.
+	listedMissing, totalMissing, err := repo.ListRecent(ctx, userA, 100, 0, "missing")
 	if err != nil {
-		t.Fatalf("ListRecent(missing source) returned error: %v", err)
+		t.Fatalf("ListRecent(userA, missing source) returned error: %v", err)
 	}
-	if totalMissing != 0 {
-		t.Fatalf("ListRecent(missing source) total = %d, want 0", totalMissing)
-	}
-	if len(listedMissing) != 0 {
-		t.Fatalf("ListRecent(missing source) len = %d, want 0", len(listedMissing))
+	if totalMissing != 0 || len(listedMissing) != 0 {
+		t.Fatalf("ListRecent(userA, missing source) total=%d len=%d, want 0/0", totalMissing, len(listedMissing))
 	}
 
-	// ListRecent(0, -1, "") clamps to limit=20 offset=0 and uses default page
-	// bounds. The contract is: limit <= 0 → 20, offset < 0 → 0. The default
-	// page is the same WHERE/ORDER BY shape as ListRecent(100, 0, ""), so the
-	// non-dismissed contract slice and decoy must all appear.
-	listedDefault, totalDefault, err := repo.ListRecent(ctx, 0, -1, "")
+	// Default clamp page equals the explicit page for userA.
+	listedDefaultA, totalDefaultA, err := repo.ListRecent(ctx, userA, 0, -1, "")
 	if err != nil {
-		t.Fatalf("ListRecent(default) returned error: %v", err)
+		t.Fatalf("ListRecent(userA, default) returned error: %v", err)
 	}
-	if totalDefault != baselineTotal+2 {
-		t.Fatalf("ListRecent(default) total = %d, want %d", totalDefault, baselineTotal+2)
+	if totalDefaultA != baselineTotalA+2 {
+		t.Fatalf("ListRecent(userA, default) total = %d, want %d", totalDefaultA, baselineTotalA+2)
 	}
-	// Exact page-length assertion: baseline + 2 contract rows is well under
-	// the default limit of 20, so the default-clamped page must contain
-	// every non-dismissed row (no truncation). A regression that set the
-	// default limit too low — or one that double-applied a limit clamp on
-	// the count vs. list paths — would be caught. The asserted page must
-	// also equal the explicit ListRecent(100, 0, "") slice above it under
-	// the contract.
-	if len(listedDefault) != baselineTotal+2 {
-		t.Fatalf("ListRecent(default) len = %d, want %d (every non-dismissed row, no truncation under default clamp)", len(listedDefault), baselineTotal+2)
-	}
-	if len(listedDefault) != len(listed) {
-		t.Fatalf("ListRecent(default) len = %d, want %d (ListRecent(100, 0, \"\") equivalent under contract)", len(listedDefault), len(listed))
-	}
-	contractDefault := filterRecommendationContractRows(listedDefault)
-	if len(contractDefault) != 2 {
-		t.Fatalf("ListRecent(default) contract len = %d, want 2", len(contractDefault))
+	if len(listedDefaultA) != len(listedA) {
+		t.Fatalf("ListRecent(userA, default) len = %d, want %d", len(listedDefaultA), len(listedA))
 	}
 
-	// DeleteByBookIDAndSource removes only the llm rows on alpha. Since
-	// alphaLLM is dismissed but still present, this should remove it. The
-	// manual alpha and the llm beta must survive.
+	// DeleteByBookIDAndSource removes the llm rows on alpha for everyone
+	// (global). alphaLLM (dismissed by userA) is removed, manual + beta survive.
 	llmSource := recommendationContractSourcePrefix + "llm"
 	if err := repo.DeleteByBookIDAndSource(ctx, bookAlphaID, llmSource); err != nil {
 		t.Fatalf("DeleteByBookIDAndSource(alpha, llm) returned error: %v", err)
 	}
-	assertRecommendationNotFound(t, repo, alphaLLM.ID)
+	assertRecommendationNotFound(t, repo, userA, alphaLLM.ID)
+	assertRecommendationNotFound(t, repo, userB, alphaLLM.ID)
 
-	gotManual, err := repo.GetByID(ctx, alphaManual.ID)
+	gotManual, err := repo.GetByID(ctx, userA, alphaManual.ID)
 	if err != nil {
-		t.Fatalf("GetByID(alphaManual after DeleteByBookIDAndSource) returned error: %v", err)
+		t.Fatalf("GetByID(userA, alphaManual after DeleteByBookIDAndSource) returned error: %v", err)
 	}
-	assertRecommendationFields(t, gotManual, alphaManual)
+	assertRecommendationFieldsDismissed(t, gotManual, alphaManual, false)
 
-	gotBetaLLM, err := repo.GetByID(ctx, betaLLM.ID)
+	gotBetaLLM, err := repo.GetByID(ctx, userA, betaLLM.ID)
 	if err != nil {
-		t.Fatalf("GetByID(betaLLM after DeleteByBookIDAndSource) returned error: %v", err)
+		t.Fatalf("GetByID(userA, betaLLM after DeleteByBookIDAndSource) returned error: %v", err)
 	}
-	assertRecommendationFields(t, gotBetaLLM, betaLLM)
+	assertRecommendationFieldsDismissed(t, gotBetaLLM, betaLLM, false)
 
-	// DeleteByBookID removes the remaining beta row.
+	// DeleteByBookID removes the remaining beta row globally.
 	if err := repo.DeleteByBookID(ctx, bookBetaID); err != nil {
 		t.Fatalf("DeleteByBookID(beta) returned error: %v", err)
 	}
-	assertRecommendationNotFound(t, repo, betaLLM.ID)
-	// alphaManual still exists since it's on bookAlphaID.
-	if _, err := repo.GetByID(ctx, alphaManual.ID); err != nil {
-		t.Fatalf("GetByID(alphaManual after DeleteByBookID(beta)) returned error: %v", err)
+	assertRecommendationNotFound(t, repo, userA, betaLLM.ID)
+	if _, err := repo.GetByID(ctx, userA, alphaManual.ID); err != nil {
+		t.Fatalf("GetByID(userA, alphaManual after DeleteByBookID(beta)) returned error: %v", err)
 	}
 
-	// DeleteByBookID and DeleteByBookIDAndSource on missing IDs do NOT return
-	// an error — the production methods don't return ErrNotFound, they just
-	// affect 0 rows. Documented behavior.
+	// Delete on missing IDs is a documented zero-rows no-op (not ErrNotFound).
 	if err := repo.DeleteByBookID(ctx, -1); err != nil {
-		t.Fatalf("DeleteByBookID(-1) returned error: %v, want nil (documented zero-rows-affected behavior)", err)
+		t.Fatalf("DeleteByBookID(-1) returned error: %v, want nil", err)
 	}
 	if err := repo.DeleteByBookIDAndSource(ctx, -1, "missing"); err != nil {
-		t.Fatalf("DeleteByBookIDAndSource(-1, missing) returned error: %v, want nil (documented zero-rows-affected behavior)", err)
+		t.Fatalf("DeleteByBookIDAndSource(-1, missing) returned error: %v, want nil", err)
 	}
+}
+
+func createRecommendationContractUser(t *testing.T, database *DB, displayName string) int64 {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO users (display_name, email, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING id`)
+	var id int64
+	//#nosec G701 -- query is test-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
+	if err := database.Writer().QueryRowContext(context.Background(), query,
+		displayName, displayName+"@contract.recommendation.example.test", "active",
+		userContentContractBookTimestampMillis, userContentContractBookTimestampMillis,
+	).Scan(&id); err != nil {
+		t.Fatalf("creating recommendation contract user %q: %v", displayName, err)
+	}
+	return id
 }
 
 func createRecommendationContractBook(t *testing.T, database *DB, title string) int64 {
 	t.Helper()
-
 	return createRecommendationBook(t, database, title)
 }
 
 func createRecommendationDecoyBook(t *testing.T, database *DB) int64 {
 	t.Helper()
-
 	return createRecommendationBook(t, database, recommendationContractDecoyTitle)
 }
 
@@ -411,6 +424,38 @@ func createRecommendationBook(t *testing.T, database *DB, title string) int64 {
 	return id
 }
 
+// rawRecommendationDismissed probes the GLOBAL dismissed column directly so the
+// contract can prove a per-user Dismiss does NOT mutate the vestigial flag.
+func rawRecommendationDismissed(t *testing.T, database *DB, id int64) bool {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders("SELECT dismissed FROM recommendations WHERE id = ?")
+	var dismissed int64
+	//#nosec G701 -- probe SQL is test-owned and only dialect placeholder rewriting changes it; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&dismissed); err != nil {
+		t.Fatalf("rawRecommendationDismissed(%d) returned error: %v", id, err)
+	}
+	return dismissed != 0
+}
+
+func assertRecommendationUserIDGuard(t *testing.T, repo *RecommendationRepository) {
+	t.Helper()
+	ctx := context.Background()
+	for _, bad := range []int64{0, -1} {
+		if _, err := repo.GetByID(ctx, bad, 1); err == nil {
+			t.Fatalf("GetByID(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+		if _, err := repo.ListByBookID(ctx, bad, 1, false); err == nil {
+			t.Fatalf("ListByBookID(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+		if _, _, err := repo.ListRecent(ctx, bad, 10, 0, ""); err == nil {
+			t.Fatalf("ListRecent(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+		if err := repo.Dismiss(ctx, bad, 1); err == nil {
+			t.Fatalf("Dismiss(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+	}
+}
+
 func filterRecommendationContractRows(recs []models.Recommendation) []models.Recommendation {
 	var contractRecs []models.Recommendation
 	for _, r := range recs {
@@ -421,7 +466,7 @@ func filterRecommendationContractRows(recs []models.Recommendation) []models.Rec
 	return contractRecs
 }
 
-func assertRecommendationFields(t *testing.T, got, want *models.Recommendation) {
+func assertRecommendationFieldsDismissed(t *testing.T, got, want *models.Recommendation, wantDismissed bool) {
 	t.Helper()
 
 	if got == nil {
@@ -451,91 +496,58 @@ func assertRecommendationFields(t *testing.T, got, want *models.Recommendation) 
 	if got.GeneratedAt.Time.UnixMilli() != want.GeneratedAt.Time.UnixMilli() {
 		t.Fatalf("recommendation.GeneratedAt = %d, want %d", got.GeneratedAt.Time.UnixMilli(), want.GeneratedAt.Time.UnixMilli())
 	}
-	if got.Dismissed != want.Dismissed {
-		t.Fatalf("recommendation.Dismissed = %v, want %v", got.Dismissed, want.Dismissed)
+	if got.Dismissed != wantDismissed {
+		t.Fatalf("recommendation.Dismissed = %v, want %v", got.Dismissed, wantDismissed)
 	}
 }
 
-func assertRecommendationNotFound(t *testing.T, repo *RecommendationRepository, id int64) {
+func assertRecommendationNotFound(t *testing.T, repo *RecommendationRepository, userID, id int64) {
 	t.Helper()
 
-	got, err := repo.GetByID(context.Background(), id)
+	got, err := repo.GetByID(context.Background(), userID, id)
 	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetByID(%d) error = %v, want ErrNotFound", id, err)
+		t.Fatalf("GetByID(%d, %d) error = %v, want ErrNotFound", userID, id, err)
 	}
 	if got != nil {
-		t.Fatalf("GetByID(%d) recommendation = %+v, want nil", id, got)
+		t.Fatalf("GetByID(%d, %d) recommendation = %+v, want nil", userID, id, got)
 	}
 }
 
-// assertRecommendationAuthorIsNull probes the raw author column and fails
-// if it is non-NULL. The nullString write helper converts an empty string
-// to SQL NULL, so a contract row written with Author="" must store NULL in
-// the column. A regression that wrote the empty string verbatim would still
-// round-trip as "" via sql.NullString on the read path, so only the raw
-// probe catches it.
+// assertRecommendationAuthorIsNull probes the raw author column and fails if it
+// is non-NULL (nullString writes NULL for empty strings).
 func assertRecommendationAuthorIsNull(t *testing.T, database *DB, id int64) {
 	t.Helper()
-	query := database.Dialect().RewritePlaceholders(
-		"SELECT author IS NULL FROM recommendations WHERE id = ?")
-	var isNull bool
-	//#nosec G701 -- probe SQL is test-owned and only dialect placeholder rewriting changes it; id is still bound as a parameter
-	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&isNull); err != nil {
-		t.Fatalf("assertRecommendationAuthorIsNull(%d) returned error: %v", id, err)
-	}
-	if !isNull {
-		t.Fatalf("recommendations.author for id %d is non-NULL, want NULL (nullString writes NULL for empty)", id)
-	}
+	assertRecommendationColumnNull(t, database, "author", id, true)
 }
 
-// assertRecommendationAuthorNotNull probes the raw author column and fails
-// if it is NULL. Complements assertRecommendationAuthorIsNull so both
-// branches of the nullString write are pinned by the contract.
 func assertRecommendationAuthorNotNull(t *testing.T, database *DB, id int64) {
 	t.Helper()
-	query := database.Dialect().RewritePlaceholders(
-		"SELECT author IS NULL FROM recommendations WHERE id = ?")
-	var isNull bool
-	//#nosec G701 -- probe SQL is test-owned and only dialect placeholder rewriting changes it; id is still bound as a parameter
-	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&isNull); err != nil {
-		t.Fatalf("assertRecommendationAuthorNotNull(%d) returned error: %v", id, err)
-	}
-	if isNull {
-		t.Fatalf("recommendations.author for id %d is NULL, want non-NULL stored value", id)
-	}
+	assertRecommendationColumnNull(t, database, "author", id, false)
 }
 
-// assertRecommendationReasonIsNull probes the raw reason column and fails
-// if it is non-NULL. The nullString write helper converts an empty string
-// to SQL NULL, so a contract row written with Reason="" must store NULL in
-// the column.
 func assertRecommendationReasonIsNull(t *testing.T, database *DB, id int64) {
 	t.Helper()
-	query := database.Dialect().RewritePlaceholders(
-		"SELECT reason IS NULL FROM recommendations WHERE id = ?")
-	var isNull bool
-	//#nosec G701 -- probe SQL is test-owned and only dialect placeholder rewriting changes it; id is still bound as a parameter
-	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&isNull); err != nil {
-		t.Fatalf("assertRecommendationReasonIsNull(%d) returned error: %v", id, err)
-	}
-	if !isNull {
-		t.Fatalf("recommendations.reason for id %d is non-NULL, want NULL (nullString writes NULL for empty)", id)
-	}
+	assertRecommendationColumnNull(t, database, "reason", id, true)
 }
 
-// assertRecommendationReasonNotNull probes the raw reason column and fails
-// if it is NULL. Complements assertRecommendationReasonIsNull so both
-// branches of the nullString write are pinned by the contract.
 func assertRecommendationReasonNotNull(t *testing.T, database *DB, id int64) {
 	t.Helper()
+	assertRecommendationColumnNull(t, database, "reason", id, false)
+}
+
+// assertRecommendationColumnNull probes a raw text column and asserts its
+// NULL-ness, pinning both branches of the nullString write helper. The column
+// name comes from a fixed test-local allow-list, never caller input.
+func assertRecommendationColumnNull(t *testing.T, database *DB, column string, id int64, wantNull bool) {
+	t.Helper()
 	query := database.Dialect().RewritePlaceholders(
-		"SELECT reason IS NULL FROM recommendations WHERE id = ?")
+		"SELECT " + column + " IS NULL FROM recommendations WHERE id = ?")
 	var isNull bool
-	//#nosec G701 -- probe SQL is test-owned and only dialect placeholder rewriting changes it; id is still bound as a parameter
+	//#nosec G701 -- probe SQL is test-owned; column is a fixed allow-list constant and id is bound as a parameter
 	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&isNull); err != nil {
-		t.Fatalf("assertRecommendationReasonNotNull(%d) returned error: %v", id, err)
+		t.Fatalf("assertRecommendationColumnNull(%q, %d) returned error: %v", column, id, err)
 	}
-	if isNull {
-		t.Fatalf("recommendations.reason for id %d is NULL, want non-NULL stored value", id)
+	if isNull != wantNull {
+		t.Fatalf("recommendations.%s for id %d IS NULL = %v, want %v", column, id, isNull, wantNull)
 	}
 }

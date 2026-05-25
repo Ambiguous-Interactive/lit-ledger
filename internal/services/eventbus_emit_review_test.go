@@ -235,7 +235,7 @@ func TestCalibreSyncService_LibraryCRUD_PublishesEvents(t *testing.T) {
 }
 
 // TestNotificationService_Lifecycle_PublishesEvents verifies the HIGH-5
-// fix: MarkAsRead, MarkAllAsRead, Delete, DeleteOlderThan all publish
+// fix: MarkAsRead, MarkAllAsRead, per-user Delete, DeleteOlderThan all publish
 // on TopicNotifications.
 func TestNotificationService_Lifecycle_PublishesEvents(t *testing.T) {
 	t.Parallel()
@@ -249,6 +249,19 @@ func TestNotificationService_Lifecycle_PublishesEvents(t *testing.T) {
 	notifRepo := db.NewNotificationRepository(database)
 	svc := NewNotificationService(notifRepo, nil, nil, WithBus(bus))
 
+	// Per-user read state writes a notification_read_state row keyed by a real
+	// user via FK, so seed a genuine user for MarkAsRead/MarkAllAsRead.
+	userID, err := db.NewUserRepository(database).Create(context.Background(), &models.User{
+		DisplayName: "Lifecycle User",
+		Email:       "lifecycle@notification.test",
+		Status:      models.UserStatusActive,
+		CreatedAt:   models.Now(),
+		UpdatedAt:   models.Now(),
+	})
+	if err != nil {
+		t.Fatalf("seeding lifecycle user: %v", err)
+	}
+
 	notif := &models.Notification{
 		Title:    "Hello",
 		Type:     "info",
@@ -261,21 +274,21 @@ func TestNotificationService_Lifecycle_PublishesEvents(t *testing.T) {
 	// Drain the create frame so subsequent assertions see lifecycle frames.
 	_, _ = drainTopic(t, ch, eventbus.TopicNotifications, eventbus.ActionCreated, 2*time.Second)
 
-	if err := svc.MarkAsRead(context.Background(), id); err != nil {
+	if err := svc.MarkAsRead(context.Background(), userID, id); err != nil {
 		t.Fatalf("MarkAsRead: %v", err)
 	}
 	if _, ok := drainTopic(t, ch, eventbus.TopicNotifications, eventbus.ActionUpdated, 2*time.Second); !ok {
 		t.Error("MarkAsRead: missing ActionUpdated frame")
 	}
 
-	if err := svc.MarkAllAsRead(context.Background()); err != nil {
+	if err := svc.MarkAllAsRead(context.Background(), userID); err != nil {
 		t.Fatalf("MarkAllAsRead: %v", err)
 	}
 	if _, ok := drainTopic(t, ch, eventbus.TopicNotifications, eventbus.ActionUpdated, 2*time.Second); !ok {
 		t.Error("MarkAllAsRead: missing ActionUpdated frame")
 	}
 
-	if err := svc.Delete(context.Background(), id); err != nil {
+	if err := svc.Delete(context.Background(), userID, id); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, ok := drainTopic(t, ch, eventbus.TopicNotifications, eventbus.ActionDeleted, 2*time.Second); !ok {

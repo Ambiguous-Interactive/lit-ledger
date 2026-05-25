@@ -52,6 +52,14 @@ func (r *CalibreRepository) libraryIDsAggregateExpr() string {
 	return "json_group_array(DISTINCT library_id)"
 }
 
+// insertCalibreBookPresenceSQL is the single source of truth for inserting a
+// calibre_book_presence row, shared by the single-row and bulk-prepared insert
+// paths so the column order and RETURNING clause cannot drift between them.
+const insertCalibreBookPresenceSQL = `INSERT INTO calibre_book_presence
+	    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
+	 VALUES (?, ?, ?, ?, ?, ?)
+	 RETURNING id`
+
 // InsertDigitalFileForEdition inserts a digital_files row for a newly-imported
 // Calibre book format against an edition that the caller has already created
 // (typically via EditionsRepository.UpsertByBookSourceFormat). Returns the
@@ -585,11 +593,7 @@ func (r *CalibreRepository) CreateBookPresence(ctx context.Context, presence *mo
 		fileHash = sql.NullString{String: *presence.FileHash, Valid: true}
 	}
 
-	query := r.rewrite(
-		`INSERT INTO calibre_book_presence
-		    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
-		 VALUES (?, ?, ?, ?, ?, ?)
-		 RETURNING id`)
+	query := r.rewrite(insertCalibreBookPresenceSQL)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; presence fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
@@ -628,11 +632,7 @@ func (r *CalibreRepository) BulkCreateBookPresence(ctx context.Context, presence
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	insertPresenceQuery := r.rewrite(
-		`INSERT INTO calibre_book_presence
-		    (sync_log_id, library_id, calibre_book_id, book_id, file_hash, observed_at)
-		 VALUES (?, ?, ?, ?, ?, ?)
-		 RETURNING id`)
+	insertPresenceQuery := r.rewrite(insertCalibreBookPresenceSQL)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; prepared presence fields are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx, insertPresenceQuery)
 	if err != nil {

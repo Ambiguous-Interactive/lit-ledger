@@ -436,16 +436,32 @@ func (facts repositoryContractPaginatedListOffsetFacts) repositoryWidePaginatedL
 		if !repositoryListRequiresBaseline(receiverType) {
 			return repositoryContractPaginatedListKey{}, nil, false
 		}
-		if receiverType == "NotificationRepository" && len(call.Args) >= 4 {
-			key.filter = exprSource(call.Args[3])
+		// NotificationRepository.List is per-user: List(ctx, userID, limit,
+		// offset, unreadOnly). The offset is Args[3] and the unreadOnly filter
+		// is Args[4], one position later than the other repositories' List
+		// (ctx, limit, offset, ...) because of the leading userID.
+		if receiverType == "NotificationRepository" {
+			if len(call.Args) >= 5 {
+				key.filter = exprSource(call.Args[4])
+			}
+			if len(call.Args) < 4 {
+				return repositoryContractPaginatedListKey{}, nil, false
+			}
+			return key, call.Args[3], true
 		}
 		return key, call.Args[2], true
 	case "ListRecent":
+		// RecommendationRepository.ListRecent is per-user: ListRecent(ctx,
+		// userID, limit, offset, source). The offset is Args[3], one position
+		// later than the pre-per-user signature because of the leading userID.
 		if receiverType != "RecommendationRepository" || !facts.lastArgumentResolvesToEmptyString(call) {
 			return repositoryContractPaginatedListKey{}, nil, false
 		}
+		if len(call.Args) < 4 {
+			return repositoryContractPaginatedListKey{}, nil, false
+		}
 		key.filter = "source="
-		return key, call.Args[2], true
+		return key, call.Args[3], true
 	default:
 		return repositoryContractPaginatedListKey{}, nil, false
 	}
@@ -1124,7 +1140,7 @@ const packageWantTotal = 4
 
 func TestPackageConst(t *testing.T) {
 	repo := NewNotificationRepository(database)
-	_, listedTotal, err := repo.List(ctx, 100, 0, false)
+	_, listedTotal, err := repo.List(ctx, userID, 100, 0, false)
 	_, _ = listedTotal, err
 	if listedTotal != packageWantTotal {
 		t.Fatal()
@@ -1138,7 +1154,7 @@ func TestPackageConst(t *testing.T) {
 
 func TestVarShapes(t *testing.T) {
 	var repo = NewNotificationRepository(database)
-	var _, listedTotal, err = repo.List(ctx, 100, 0, false)
+	var _, listedTotal, err = repo.List(ctx, userID, 100, 0, false)
 	_ = err
 	if listedTotal != 4 {
 		t.Fatal()
@@ -1147,7 +1163,7 @@ func TestVarShapes(t *testing.T) {
 }
 
 func assertNotificationTotal(t *testing.T, repo *NotificationRepository) {
-	_, unreadTotal, err := repo.List(ctx, 100, 0, true)
+	_, unreadTotal, err := repo.List(ctx, userID, 100, 0, true)
 	_ = err
 	if unreadTotal != 3 {
 		t.Fatal()
@@ -1162,19 +1178,19 @@ func assertNotificationTotal(t *testing.T, repo *NotificationRepository) {
 func TestAliasesAndHelpers(t *testing.T) {
 	repo := NewNotificationRepository(database)
 	other := repo
-	_, total, err := other.List(ctx, 100, 0, false)
+	_, total, err := other.List(ctx, userID, 100, 0, false)
 	_ = err
 	if total != 4 {
 		t.Fatal()
 	}
 	recs := NewRecommendationRepository(database)
 	var source string
-	_, recentTotal, err := recs.ListRecent(ctx, 100, 0, source)
+	_, recentTotal, err := recs.ListRecent(ctx, userID, 100, 0, source)
 	_ = err
 	if recentTotal != 2 {
 		t.Fatal()
 	}
-	_, unreadTotal, err := repo.List(ctx, 100, 0, true)
+	_, unreadTotal, err := repo.List(ctx, userID, 100, 0, true)
 	_ = err
 	assertTotal(t, unreadTotal)
 }
@@ -1192,12 +1208,12 @@ func assertTotal(t *testing.T, got int) {
 
 func TestBad(t *testing.T) {
 	repo := NewNotificationRepository(database)
-	listed, listedTotal, err := repo.List(ctx, 100, 0, false)
+	listed, listedTotal, err := repo.List(ctx, userID, 100, 0, false)
 	_, _, _ = listed, listedTotal, err
 	if listedTotal != 4 {
 		t.Fatal()
 	}
-	unreadBefore, err := repo.UnreadCount(ctx)
+	unreadBefore, err := repo.UnreadCount(ctx, userID)
 	_, _ = unreadBefore, err
 	if unreadBefore == 3 {
 		t.Fatal()
@@ -1211,15 +1227,15 @@ func TestBad(t *testing.T) {
 
 func TestGood(t *testing.T) {
 	repo := NewNotificationRepository(database)
-	_, baselineTotal, err := repo.List(ctx, 1, 0, false)
+	_, baselineTotal, err := repo.List(ctx, userID, 1, 0, false)
 	_, _, _ = baselineTotal, err, repo
-	listed, listedTotal, err := repo.List(ctx, 100, 0, false)
+	listed, listedTotal, err := repo.List(ctx, userID, 100, 0, false)
 	_, _, _ = listed, listedTotal, err
 	if listedTotal != baselineTotal+3 {
 		t.Fatal()
 	}
 	recs := NewRecommendationRepository(database)
-	listedManual, totalManual, err := recs.ListRecent(ctx, 100, 0, "contract.recommendation.manual")
+	listedManual, totalManual, err := recs.ListRecent(ctx, userID, 100, 0, "contract.recommendation.manual")
 	_, _, _ = listedManual, totalManual, err
 	if totalManual != 1 {
 		t.Fatal()
@@ -1230,7 +1246,7 @@ func TestGood(t *testing.T) {
 	if filteredTotal != 1 {
 		t.Fatal()
 	}
-	zeroUnread, err := repo.UnreadCount(ctx)
+	zeroUnread, err := repo.UnreadCount(ctx, userID)
 	_, _ = zeroUnread, err
 	if zeroUnread != 0 {
 		t.Fatal()
@@ -1244,7 +1260,7 @@ func TestGood(t *testing.T) {
 
 func TestReassignment(t *testing.T) {
 	repo := NewNotificationRepository(database)
-	_, total, err := repo.List(ctx, 1, 0)
+	_, total, err := repo.List(ctx, userID, 1, 0, false)
 	_, _ = total, err
 	total = 1
 	if total != 1 {
@@ -1260,19 +1276,19 @@ func TestReassignment(t *testing.T) {
 func TestBypasses(t *testing.T) {
 	repo := NewNotificationRepository(database)
 	const wantListed = 4
-	_, listedTotal, err := repo.List(ctx, 100, 0, false)
+	_, listedTotal, err := repo.List(ctx, userID, 100, 0, false)
 	_, _ = listedTotal, err
 	gotTotal := listedTotal
 	if gotTotal != wantListed {
 		t.Fatal()
 	}
 	wantUnread := 3
-	unreadBefore, err := repo.UnreadCount(ctx)
+	unreadBefore, err := repo.UnreadCount(ctx, userID)
 	_, _ = unreadBefore, err
 	assertTotal(t, unreadBefore, wantUnread)
 	recs := NewRecommendationRepository(database)
 	allSource := ""
-	_, recentTotal, err := recs.ListRecent(ctx, 100, 0, allSource)
+	_, recentTotal, err := recs.ListRecent(ctx, userID, 100, 0, allSource)
 	_, _ = recentTotal, err
 	if recentTotal > 2 {
 		t.Fatal()
@@ -1420,9 +1436,9 @@ func TestGood(t *testing.T) {
 
 func TestFilter(t *testing.T) {
 	repo := NewNotificationRepository(database)
-	_, baselineTotal, err := repo.List(ctx, 1, 0, false)
+	_, baselineTotal, err := repo.List(ctx, userID, 1, 0, false)
 	_, _ = baselineTotal, err
-	listed, listedTotal, err := repo.List(ctx, 100, 0, false)
+	listed, listedTotal, err := repo.List(ctx, userID, 100, 0, false)
 	contractListed := filterNotificationContractRows(listed)
 	_, _, _ = listedTotal, err, contractListed
 }`,
@@ -1434,11 +1450,11 @@ func TestFilter(t *testing.T) {
 
 func TestNotificationFilters(t *testing.T) {
 	repo := NewNotificationRepository(database)
-	_, baselineTotal, err := repo.List(ctx, 1, 0, false)
+	_, baselineTotal, err := repo.List(ctx, userID, 1, 0, false)
 	_, _ = baselineTotal, err
-	_, baselineUnreadTotal, err := repo.List(ctx, 1, 0, true)
+	_, baselineUnreadTotal, err := repo.List(ctx, userID, 1, 0, true)
 	_, _ = baselineUnreadTotal, err
-	unreadPage, unreadTotal, err := repo.List(ctx, 2, baselineTotal, true)
+	unreadPage, unreadTotal, err := repo.List(ctx, userID, 2, baselineTotal, true)
 	_, _, _ = unreadTotal, err, unreadPage[0]
 }`,
 			wantViolations: 1,
@@ -1449,9 +1465,9 @@ func TestNotificationFilters(t *testing.T) {
 
 func TestNotificationFiltersGood(t *testing.T) {
 	repo := NewNotificationRepository(database)
-	_, baselineUnreadTotal, err := repo.List(ctx, 1, 0, true)
+	_, baselineUnreadTotal, err := repo.List(ctx, userID, 1, 0, true)
 	_, _ = baselineUnreadTotal, err
-	unreadPage, unreadTotal, err := repo.List(ctx, 2, baselineUnreadTotal, true)
+	unreadPage, unreadTotal, err := repo.List(ctx, userID, 2, baselineUnreadTotal, true)
 	_, _, _ = unreadTotal, err, unreadPage[0]
 }`,
 			wantViolations: 0,
@@ -1462,9 +1478,9 @@ func TestNotificationFiltersGood(t *testing.T) {
 
 func TestRecommendationSourceFilter(t *testing.T) {
 	repo := NewRecommendationRepository(database)
-	_, baselineTotal, err := repo.ListRecent(ctx, 1, 0, "")
+	_, baselineTotal, err := repo.ListRecent(ctx, userID, 1, 0, "")
 	_, _ = baselineTotal, err
-	page, total, err := repo.ListRecent(ctx, 2, 0, "contract.recommendation.manual")
+	page, total, err := repo.ListRecent(ctx, userID, 2, 0, "contract.recommendation.manual")
 	_, _, _ = total, err, page[0]
 }`,
 			wantViolations: 0,
@@ -1477,9 +1493,9 @@ const allRecommendationSources = ""
 
 func TestRecommendationAllSource(t *testing.T) {
 	repo := NewRecommendationRepository(database)
-	_, baselineTotal, err := repo.ListRecent(ctx, 1, 0, allRecommendationSources)
+	_, baselineTotal, err := repo.ListRecent(ctx, userID, 1, 0, allRecommendationSources)
 	_, _ = baselineTotal, err
-	page, total, err := repo.ListRecent(ctx, 2, 0, allRecommendationSources)
+	page, total, err := repo.ListRecent(ctx, userID, 2, 0, allRecommendationSources)
 	_, _, _ = total, err, page[0]
 }`,
 			wantViolations: 1,
@@ -1493,9 +1509,9 @@ const allRecommendationSources = ""
 func TestRecommendationAllSourceAlias(t *testing.T) {
 	repo := NewRecommendationRepository(database)
 	source := allRecommendationSources
-	_, baselineTotal, err := repo.ListRecent(ctx, 1, 0, source)
+	_, baselineTotal, err := repo.ListRecent(ctx, userID, 1, 0, source)
 	_, _ = baselineTotal, err
-	page, total, err := repo.ListRecent(ctx, 2, 0, source)
+	page, total, err := repo.ListRecent(ctx, userID, 2, 0, source)
 	_, _, _ = total, err, page[0]
 }`,
 			wantViolations: 1,

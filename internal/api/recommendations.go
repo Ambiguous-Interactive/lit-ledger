@@ -110,8 +110,18 @@ func (h *RecommendationHandler) GetRecommendations(c echo.Context) error {
 		})
 	}
 
+	// Both paths are authenticated by the global bearer-session middleware (this
+	// route is library-scoped). The engine-dispatch path above returns before
+	// here and simply does not need the caller's userID, because live provider
+	// suggestions carry no per-user dismissal state. The stored-recommendations
+	// path below DOES need the principal: it computes the dismissed flag per
+	// user.
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	includeDismissed := c.QueryParam("include_dismissed") == "true"
-	recs, err := h.svc.ListRecommendations(c.Request().Context(), id, includeDismissed)
+	recs, err := h.svc.ListRecommendations(c.Request().Context(), principal.User.ID, id, includeDismissed)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -195,12 +205,16 @@ func (h *RecommendationHandler) EmbedAllBooks(c echo.Context) error {
 
 // DismissRecommendation marks a recommendation as dismissed.
 func (h *RecommendationHandler) DismissRecommendation(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.DismissRecommendation(c.Request().Context(), id); err != nil {
+	if err := h.svc.DismissRecommendation(c.Request().Context(), principal.User.ID, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -213,10 +227,14 @@ func (h *RecommendationHandler) DismissRecommendation(c echo.Context) error {
 // ids match the `source` column stamped at persistence time (e.g.
 // "llm", "tastedive", "awards").
 func (h *RecommendationHandler) ListRecent(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	limit, offset := parsePagination(c)
 	engine := c.QueryParam("engine")
 
-	recs, total, err := h.svc.ListRecentRecommendations(c.Request().Context(), limit, offset, engine)
+	recs, total, err := h.svc.ListRecentRecommendations(c.Request().Context(), principal.User.ID, limit, offset, engine)
 	if err != nil {
 		return handleError(c, err)
 	}

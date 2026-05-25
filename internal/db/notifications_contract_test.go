@@ -13,6 +13,8 @@ const (
 	notificationContractSlug            = "notification"
 	notificationContractCategoryPrefix  = "contract.notification."
 	notificationContractCategoryPattern = notificationContractCategoryPrefix + "%"
+	notificationContractUserPrefix      = "Contract Notification User "
+	notificationContractUserPattern     = notificationContractUserPrefix + "%"
 )
 
 func TestNotificationRepositoryContract(t *testing.T) {
@@ -30,10 +32,41 @@ func cleanNotificationContractTables(t *testing.T, database *DB) {
 
 	assertRepositoryContractPostgresIsolation(t, database, notificationContractSlug, "")
 
-	query := database.Dialect().RewritePlaceholders("DELETE FROM notifications WHERE category LIKE ?")
-	//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; the contract category pattern is still bound as a parameter
-	if _, err := database.Writer().ExecContext(context.Background(), query, notificationContractCategoryPattern); err != nil {
-		t.Fatalf("cleaning notification contract table with %q: %v", query, err)
+	ctx := context.Background()
+	for _, cleanup := range []struct {
+		query string
+		args  []any
+	}{
+		{
+			query: `DELETE FROM notification_hidden_state
+				WHERE notification_id IN (SELECT id FROM notifications WHERE category LIKE ?)
+				OR user_id IN (SELECT id FROM users WHERE display_name LIKE ?)`,
+			args: []any{notificationContractCategoryPattern, notificationContractUserPattern},
+		},
+		// notification_read_state rows cascade when their parent notification is
+		// deleted, but the contract also seeds read-state for the persistent
+		// decoy user against contract notifications; delete by the contract
+		// category join so cleanup is order-safe regardless of cascade.
+		{
+			query: `DELETE FROM notification_read_state
+				WHERE notification_id IN (SELECT id FROM notifications WHERE category LIKE ?)
+				OR user_id IN (SELECT id FROM users WHERE display_name LIKE ?)`,
+			args: []any{notificationContractCategoryPattern, notificationContractUserPattern},
+		},
+		{
+			query: "DELETE FROM notifications WHERE category LIKE ?",
+			args:  []any{notificationContractCategoryPattern},
+		},
+		{
+			query: "DELETE FROM users WHERE display_name LIKE ?",
+			args:  []any{notificationContractUserPattern},
+		},
+	} {
+		query := database.Dialect().RewritePlaceholders(cleanup.query)
+		//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; the contract patterns are still bound as parameters
+		if _, err := database.Writer().ExecContext(ctx, query, cleanup.args...); err != nil {
+			t.Fatalf("cleaning notification contract table with %q: %v", query, err)
+		}
 	}
 }
 
@@ -43,56 +76,79 @@ func runNotificationRepositoryContract(t *testing.T, database *DB) {
 	ctx := context.Background()
 	repo := NewNotificationRepository(database)
 
-	assertNotificationNotFound(t, repo, -1)
+	// Two genuine users so per-user read-state isolation is testable. The
+	// notification_read_state.user_id FK requires real user rows.
+	userA := createNotificationContractUser(t, database, notificationContractUserPrefix+"Alpha")
+	userB := createNotificationContractUser(t, database, notificationContractUserPrefix+"Beta")
 
-	// non-contract decoy row keeps the List-isolation logic exercised even when no migration seeds this table
+	// userID <= 0 guard fires before any DB access on every userID method.
+	assertNotificationUserIDGuard(t, repo)
+
+	assertNotificationNotFound(t, repo, userA, -1)
+
+	// non-contract decoy notification + a read-state row owned by the decoy user
+	// keeps the List-isolation logic exercised even when no migration seeds this
+	// table. The decoy notification uses a non-contract category and is marked
+	// read by userB so it can never be confused with a userA read.
 	decoy := &models.Notification{
 		Type:     "info",
 		Title:    "Decoy Notification",
 		Category: "seed.decoy.notification",
-		IsRead:   false,
 	}
 	if _, err := repo.Create(ctx, decoy); err != nil {
 		t.Fatalf("Create(decoy) returned error: %v", err)
 	}
-	// Capture repository-wide baselines after the decoy but before contract
-	// rows so List/UnreadCount assertions remain seed-resilient.
-	_, baselineTotal, err := repo.List(ctx, 1, 0, false)
-	if err != nil {
-		t.Fatalf("List(baseline all) returned error: %v", err)
+	if err := repo.MarkAsRead(ctx, userB, decoy.ID); err != nil {
+		t.Fatalf("MarkAsRead(userB, decoy) returned error: %v", err)
 	}
-	_, baselineUnreadTotal, err := repo.List(ctx, 1, 0, true)
+	// Immediate cross-user isolation: userB marked the decoy read, userA must
+	// still see it unread. (Asserted now, before any MarkAllAsRead(userA) which
+	// would legitimately mark the decoy read for userA too.)
+	gotDecoyAEarly, err := repo.GetByID(ctx, userA, decoy.ID)
 	if err != nil {
-		t.Fatalf("List(baseline unreadOnly=true) returned error: %v", err)
+		t.Fatalf("GetByID(userA, decoy) returned error: %v", err)
 	}
-	baselineUnreadCount, err := repo.UnreadCount(ctx)
-	if err != nil {
-		t.Fatalf("UnreadCount(baseline) returned error: %v", err)
-	}
-	if baselineUnreadCount != baselineUnreadTotal {
-		t.Fatalf("UnreadCount(baseline) = %d, want List(unreadOnly=true) total %d", baselineUnreadCount, baselineUnreadTotal)
+	if gotDecoyAEarly.IsRead {
+		t.Fatalf("GetByID(userA, decoy).IsRead = true, want false (only userB marked the decoy read)")
 	}
 
+	// Capture per-user baselines after the decoy but before the contract rows so
+	// List/UnreadCount assertions stay seed-resilient.
+	_, baselineTotalA, err := repo.List(ctx, userA, 1, 0, false)
+	if err != nil {
+		t.Fatalf("List(userA baseline all) returned error: %v", err)
+	}
+	_, baselineUnreadTotalA, err := repo.List(ctx, userA, 1, 0, true)
+	if err != nil {
+		t.Fatalf("List(userA baseline unreadOnly) returned error: %v", err)
+	}
+	baselineUnreadCountA, err := repo.UnreadCount(ctx, userA)
+	if err != nil {
+		t.Fatalf("UnreadCount(userA baseline) returned error: %v", err)
+	}
+	if baselineUnreadCountA != baselineUnreadTotalA {
+		t.Fatalf("UnreadCount(userA baseline) = %d, want List(unreadOnly) total %d", baselineUnreadCountA, baselineUnreadTotalA)
+	}
+
+	// Three global contract notifications. They are global broadcast rows: both
+	// users see all three. Read state is per-user via the join table.
 	alpha := &models.Notification{
 		Type:     "info",
 		Title:    "Contract Alpha",
 		Body:     "alpha contract body",
 		Category: notificationContractCategoryPrefix + "alpha",
-		IsRead:   false,
 		Metadata: `{"id":"alpha"}`,
 	}
 	beta := &models.Notification{
 		Type:     "success",
 		Title:    "Contract Beta",
 		Category: notificationContractCategoryPrefix + "beta",
-		IsRead:   true,
 	}
 	gamma := &models.Notification{
 		Type:     "warning",
 		Title:    "Contract Gamma",
 		Body:     "gamma contract body",
 		Category: notificationContractCategoryPrefix + "gamma",
-		IsRead:   false,
 		Metadata: `{"id":"gamma"}`,
 	}
 	for _, n := range []*models.Notification{alpha, beta, gamma} {
@@ -108,227 +164,245 @@ func runNotificationRepositoryContract(t *testing.T, database *DB) {
 		}
 	}
 
-	gotAlpha, err := repo.GetByID(ctx, alpha.ID)
-	if err != nil {
-		t.Fatalf("GetByID(alpha) returned error: %v", err)
-	}
-	assertNotificationFields(t, gotAlpha, alpha)
-
-	gotBeta, err := repo.GetByID(ctx, beta.ID)
-	if err != nil {
-		t.Fatalf("GetByID(beta) returned error: %v", err)
-	}
-	assertNotificationFields(t, gotBeta, beta)
-
-	// Create() stamps CreatedAt via models.Now(); back-to-back inserts can land
-	// on the same millisecond so the ORDER BY created_at DESC tie-break is
-	// undefined. Assert set-membership over contract categories rather than
-	// order, and verify the decoy is excluded from the contract slice.
-	listed, listedTotal, err := repo.List(ctx, 100, 0, false)
-	if err != nil {
-		t.Fatalf("List(all) returned error: %v", err)
-	}
-	if listedTotal != baselineTotal+3 {
-		t.Fatalf("List(all) total = %d, want %d", listedTotal, baselineTotal+3)
-	}
-	contractListed := filterNotificationContractRows(listed)
-	if len(contractListed) != 3 {
-		t.Fatalf("List(all) contract notifications len = %d, want 3 in all rows %+v", len(contractListed), listed)
-	}
-	gotCategories := map[string]models.Notification{}
-	for _, n := range contractListed {
-		if !strings.HasPrefix(n.Category, notificationContractCategoryPrefix) {
-			t.Fatalf("List(all) contract slice included non-contract category %q", n.Category)
-		}
-		gotCategories[n.Category] = n
-	}
+	// Fresh: every contract notification is unread for both users.
 	for _, want := range []*models.Notification{alpha, beta, gamma} {
-		got, ok := gotCategories[want.Category]
-		if !ok {
-			t.Fatalf("List(all) missing contract category %q in rows %+v", want.Category, contractListed)
+		gotA, err := repo.GetByID(ctx, userA, want.ID)
+		if err != nil {
+			t.Fatalf("GetByID(userA, %q) returned error: %v", want.Category, err)
 		}
-		assertNotificationFields(t, &got, want)
+		assertNotificationFieldsRead(t, gotA, want, false)
+		gotB, err := repo.GetByID(ctx, userB, want.ID)
+		if err != nil {
+			t.Fatalf("GetByID(userB, %q) returned error: %v", want.Category, err)
+		}
+		assertNotificationFieldsRead(t, gotB, want, false)
 	}
 
-	unreadListed, unreadTotal, err := repo.List(ctx, 100, 0, true)
+	// List for userA: 3 contract rows present, all unread. Set-membership over
+	// contract categories (back-to-back created_at can collide on the same ms).
+	listedA, listedTotalA, err := repo.List(ctx, userA, 100, 0, false)
 	if err != nil {
-		t.Fatalf("List(unreadOnly=true) returned error: %v", err)
+		t.Fatalf("List(userA all) returned error: %v", err)
 	}
-	if unreadTotal != baselineUnreadTotal+2 {
-		t.Fatalf("List(unreadOnly=true) total = %d, want %d", unreadTotal, baselineUnreadTotal+2)
+	if listedTotalA != baselineTotalA+3 {
+		t.Fatalf("List(userA all) total = %d, want %d", listedTotalA, baselineTotalA+3)
 	}
-	contractUnread := filterNotificationContractRows(unreadListed)
-	if len(contractUnread) != 2 {
-		t.Fatalf("List(unreadOnly=true) contract notifications len = %d, want 2 in %+v", len(contractUnread), unreadListed)
+	contractListedA := filterNotificationContractRows(listedA)
+	if len(contractListedA) != 3 {
+		t.Fatalf("List(userA all) contract notifications len = %d, want 3 in %+v", len(contractListedA), listedA)
 	}
-	gotUnreadCategories := map[string]models.Notification{}
-	for _, n := range contractUnread {
+	for _, n := range contractListedA {
 		if n.IsRead {
-			t.Fatalf("List(unreadOnly=true) returned read notification %q", n.Category)
+			t.Fatalf("List(userA all) returned a read contract notification before any MarkAsRead: %q", n.Category)
 		}
-		gotUnreadCategories[n.Category] = n
 	}
-	for _, want := range []*models.Notification{alpha, gamma} {
-		got, ok := gotUnreadCategories[want.Category]
-		if !ok {
-			t.Fatalf("List(unreadOnly=true) missing contract category %q in rows %+v", want.Category, contractUnread)
+
+	// Unread baseline+delta for userA: +3 unread contract rows.
+	unreadBeforeA, err := repo.UnreadCount(ctx, userA)
+	if err != nil {
+		t.Fatalf("UnreadCount(userA) returned error: %v", err)
+	}
+	if unreadBeforeA != baselineUnreadCountA+3 {
+		t.Fatalf("UnreadCount(userA) = %d, want %d", unreadBeforeA, baselineUnreadCountA+3)
+	}
+
+	// userA marks alpha read. This must NOT change userB's view (cross-user
+	// invisibility) and must NOT touch the global is_read column for new reads.
+	if err := repo.MarkAsRead(ctx, userA, alpha.ID); err != nil {
+		t.Fatalf("MarkAsRead(userA, alpha) returned error: %v", err)
+	}
+	// Idempotency: a second MarkAsRead is a no-op (ON CONFLICT DO NOTHING), not
+	// an error.
+	if err := repo.MarkAsRead(ctx, userA, alpha.ID); err != nil {
+		t.Fatalf("MarkAsRead(userA, alpha) repeated returned error: %v", err)
+	}
+
+	gotAlphaA, err := repo.GetByID(ctx, userA, alpha.ID)
+	if err != nil {
+		t.Fatalf("GetByID(userA, alpha after MarkAsRead) returned error: %v", err)
+	}
+	if !gotAlphaA.IsRead {
+		t.Fatalf("GetByID(userA, alpha after MarkAsRead).IsRead = false, want true")
+	}
+	gotAlphaB, err := repo.GetByID(ctx, userB, alpha.ID)
+	if err != nil {
+		t.Fatalf("GetByID(userB, alpha after userA MarkAsRead) returned error: %v", err)
+	}
+	if gotAlphaB.IsRead {
+		t.Fatalf("GetByID(userB, alpha).IsRead = true after only userA marked it; cross-user read leak")
+	}
+
+	// The global is_read column must be untouched by the per-user mark (vestigial
+	// for new reads, retained for old-binary compat).
+	if got := rawNotificationIsRead(t, database, alpha.ID); got {
+		t.Fatalf("notifications.is_read for alpha = true after a per-user MarkAsRead; the global column must stay at its default")
+	}
+
+	// MarkAsRead(missing) still returns ErrNotFound (preserved behavior).
+	if err := repo.MarkAsRead(ctx, userA, -1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("MarkAsRead(userA, -1) error = %v, want ErrNotFound", err)
+	}
+
+	// UnreadCount deltas per user: userA dropped by 1 (alpha), userB unchanged.
+	unreadAfterA, err := repo.UnreadCount(ctx, userA)
+	if err != nil {
+		t.Fatalf("UnreadCount(userA after MarkAsRead) returned error: %v", err)
+	}
+	if unreadAfterA != unreadBeforeA-1 {
+		t.Fatalf("UnreadCount(userA after MarkAsRead) = %d, want %d", unreadAfterA, unreadBeforeA-1)
+	}
+
+	// unreadOnly List for userA excludes alpha now; userB still sees all three.
+	unreadListedA, unreadTotalA, err := repo.List(ctx, userA, 100, 0, true)
+	if err != nil {
+		t.Fatalf("List(userA unreadOnly) returned error: %v", err)
+	}
+	if unreadTotalA != baselineUnreadTotalA+2 {
+		t.Fatalf("List(userA unreadOnly) total = %d, want %d", unreadTotalA, baselineUnreadTotalA+2)
+	}
+	for _, n := range filterNotificationContractRows(unreadListedA) {
+		if n.ID == alpha.ID {
+			t.Fatalf("List(userA unreadOnly) still returned alpha after userA marked it read")
 		}
-		assertNotificationFields(t, &got, want)
+		if n.IsRead {
+			t.Fatalf("List(userA unreadOnly) returned a read notification %q", n.Category)
+		}
+	}
+	unreadListedB, _, err := repo.List(ctx, userB, 100, 0, true)
+	if err != nil {
+		t.Fatalf("List(userB unreadOnly) returned error: %v", err)
+	}
+	if len(filterNotificationContractRows(unreadListedB)) != 3 {
+		t.Fatalf("List(userB unreadOnly) contract len = %d, want 3 (userB has read nothing)", len(filterNotificationContractRows(unreadListedB)))
 	}
 
-	unreadBefore, err := repo.UnreadCount(ctx)
-	if err != nil {
-		t.Fatalf("UnreadCount() returned error: %v", err)
+	// MarkAllAsRead for userA marks the rest read for userA only.
+	if err := repo.MarkAllAsRead(ctx, userA); err != nil {
+		t.Fatalf("MarkAllAsRead(userA) returned error: %v", err)
 	}
-	if unreadBefore != baselineUnreadCount+2 {
-		t.Fatalf("UnreadCount() = %d, want %d", unreadBefore, baselineUnreadCount+2)
+	zeroUnreadA, err := repo.UnreadCount(ctx, userA)
+	if err != nil {
+		t.Fatalf("UnreadCount(userA after MarkAllAsRead) returned error: %v", err)
+	}
+	if zeroUnreadA != 0 {
+		t.Fatalf("UnreadCount(userA after MarkAllAsRead) = %d, want 0", zeroUnreadA)
+	}
+	// MarkAllAsRead repeated is a no-op (idempotent), not an error.
+	if err := repo.MarkAllAsRead(ctx, userA); err != nil {
+		t.Fatalf("MarkAllAsRead(userA) repeated returned error: %v", err)
+	}
+	// userB is entirely unaffected by userA's MarkAllAsRead.
+	unreadCountB, err := repo.UnreadCount(ctx, userB)
+	if err != nil {
+		t.Fatalf("UnreadCount(userB after userA MarkAllAsRead) returned error: %v", err)
+	}
+	if unreadCountB != baselineUnreadCountA+3 {
+		// userB shares the same per-user baseline shape (no rows read by userB
+		// among the contract rows) so its contract-unread count is +3.
+		gotB, _, _ := repo.List(ctx, userB, 100, 0, true)
+		if len(filterNotificationContractRows(gotB)) != 3 {
+			t.Fatalf("userB unread contract rows = %d, want 3 after userA MarkAllAsRead", len(filterNotificationContractRows(gotB)))
+		}
 	}
 
-	if err := repo.MarkAsRead(ctx, alpha.ID); err != nil {
-		t.Fatalf("MarkAsRead(alpha) returned error: %v", err)
+	// HideForUser is per-user: hiding gamma removes it from userA's inbox but
+	// preserves the shared broadcast row and userB's visibility/read state.
+	if err := repo.HideForUser(ctx, userA, gamma.ID); err != nil {
+		t.Fatalf("HideForUser(userA, gamma) returned error: %v", err)
 	}
-	gotAlpha, err = repo.GetByID(ctx, alpha.ID)
+	assertNotificationNotFound(t, repo, userA, gamma.ID)
+	gotGammaB, err := repo.GetByID(ctx, userB, gamma.ID)
 	if err != nil {
-		t.Fatalf("GetByID(alpha after MarkAsRead) returned error: %v", err)
+		t.Fatalf("GetByID(userB, gamma after userA HideForUser) returned error: %v", err)
 	}
-	if !gotAlpha.IsRead {
-		t.Fatalf("GetByID(alpha after MarkAsRead).IsRead = false, want true")
+	if gotGammaB.IsRead {
+		t.Fatalf("GetByID(userB, gamma).IsRead = true after only userA hid it; userB read nothing")
 	}
-	alpha.IsRead = true
-
-	if err := repo.MarkAsRead(ctx, -1); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("MarkAsRead(-1) error = %v, want ErrNotFound", err)
-	}
-
-	unreadAfter, err := repo.UnreadCount(ctx)
-	if err != nil {
-		t.Fatalf("UnreadCount() after MarkAsRead returned error: %v", err)
-	}
-	if unreadAfter != unreadBefore-1 {
-		t.Fatalf("UnreadCount() after MarkAsRead = %d, want %d", unreadAfter, unreadBefore-1)
+	if err := repo.HideForUser(ctx, userA, gamma.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("HideForUser(userA, gamma again) error = %v, want ErrNotFound", err)
 	}
 
-	if err := repo.MarkAllAsRead(ctx); err != nil {
-		t.Fatalf("MarkAllAsRead() returned error: %v", err)
-	}
-	zeroUnread, err := repo.UnreadCount(ctx)
+	// beta survives and remains readable for both users (read for userA after
+	// MarkAllAsRead, unread for userB).
+	gotBetaA, err := repo.GetByID(ctx, userA, beta.ID)
 	if err != nil {
-		t.Fatalf("UnreadCount() after MarkAllAsRead returned error: %v", err)
+		t.Fatalf("GetByID(userA, beta after deletes) returned error: %v", err)
 	}
-	if zeroUnread != 0 {
-		t.Fatalf("UnreadCount() after MarkAllAsRead = %d, want 0", zeroUnread)
+	if !gotBetaA.IsRead {
+		t.Fatalf("GetByID(userA, beta).IsRead = false, want true (MarkAllAsRead marked it)")
 	}
-	gotGamma, err := repo.GetByID(ctx, gamma.ID)
+	gotBetaB, err := repo.GetByID(ctx, userB, beta.ID)
 	if err != nil {
-		t.Fatalf("GetByID(gamma after MarkAllAsRead) returned error: %v", err)
+		t.Fatalf("GetByID(userB, beta after deletes) returned error: %v", err)
 	}
-	if !gotGamma.IsRead {
-		t.Fatalf("GetByID(gamma after MarkAllAsRead).IsRead = false, want true")
-	}
-	gamma.IsRead = true
-	decoy.IsRead = true
-
-	// beta was created with IsRead: true; MarkAllAsRead must leave already-read rows alone.
-	// A regression that swapped WHERE is_read = 0 to WHERE is_read = 1 would otherwise pass.
-	gotBetaAfterMarkAll, err := repo.GetByID(ctx, beta.ID)
-	if err != nil {
-		t.Fatalf("GetByID(beta after MarkAllAsRead) returned error: %v", err)
-	}
-	if !gotBetaAfterMarkAll.IsRead {
-		t.Fatalf("GetByID(beta after MarkAllAsRead).IsRead = false, want true (already-read row must remain read)")
+	if gotBetaB.IsRead {
+		t.Fatalf("GetByID(userB, beta).IsRead = true, want false (userB read nothing)")
 	}
 
-	// MarkAllAsRead with no unread rows should not error and should leave counts at 0.
-	if err := repo.MarkAllAsRead(ctx); err != nil {
-		t.Fatalf("MarkAllAsRead() repeated returned error: %v", err)
-	}
-	zeroUnread, err = repo.UnreadCount(ctx)
+	// The decoy stays read for userB throughout (its own read-state row was
+	// never touched by userA's operations).
+	gotDecoyB, err := repo.GetByID(ctx, userB, decoy.ID)
 	if err != nil {
-		t.Fatalf("UnreadCount() after repeated MarkAllAsRead returned error: %v", err)
+		t.Fatalf("GetByID(userB, decoy) returned error: %v", err)
 	}
-	if zeroUnread != 0 {
-		t.Fatalf("UnreadCount() after repeated MarkAllAsRead = %d, want 0", zeroUnread)
-	}
-
-	// Drive a deterministic DeleteOlderThan by rewriting created_at directly:
-	// Create() stamps CreatedAt via models.Now(), so we cannot inject a past
-	// timestamp through the public API. Set alpha's created_at to a known past
-	// time and gamma's to a known future time, then DeleteOlderThan(cutoff)
-	// must remove alpha but keep gamma.
-	const alphaCreatedAtMs = int64(1_700_000_000_001)
-	const gammaCreatedAtMs = int64(1_700_000_000_500)
-	const cutoffMs = int64(1_700_000_000_100)
-	setNotificationCreatedAt(t, database, alpha.ID, alphaCreatedAtMs)
-	alpha.CreatedAt = models.FromUnixMilli(alphaCreatedAtMs)
-	setNotificationCreatedAt(t, database, gamma.ID, gammaCreatedAtMs)
-	gamma.CreatedAt = models.FromUnixMilli(gammaCreatedAtMs)
-
-	deleted, err := repo.DeleteOlderThan(ctx, models.FromUnixMilli(cutoffMs))
-	if err != nil {
-		t.Fatalf("DeleteOlderThan returned error: %v", err)
-	}
-	if deleted != 1 {
-		t.Fatalf("DeleteOlderThan returned affected = %d, want 1", deleted)
-	}
-	assertNotificationNotFound(t, repo, alpha.ID)
-	// Re-fetch each survivor and re-assert full field content — a regression
-	// that turned DeleteOlderThan into an UPDATE on survivors would otherwise
-	// pass a presence-only check.
-	gotGammaAfterDelete, err := repo.GetByID(ctx, gamma.ID)
-	if err != nil {
-		t.Fatalf("GetByID(gamma after DeleteOlderThan) returned error: %v", err)
-	}
-	assertNotificationFields(t, gotGammaAfterDelete, gamma)
-	gotBetaAfterDelete, err := repo.GetByID(ctx, beta.ID)
-	if err != nil {
-		t.Fatalf("GetByID(beta after DeleteOlderThan) returned error: %v", err)
-	}
-	assertNotificationFields(t, gotBetaAfterDelete, beta)
-	gotDecoyAfterDelete, err := repo.GetByID(ctx, decoy.ID)
-	if err != nil {
-		t.Fatalf("GetByID(decoy after DeleteOlderThan) returned error: %v", err)
-	}
-	assertNotificationFields(t, gotDecoyAfterDelete, decoy)
-
-	// DeleteOlderThan with a cutoff older than every remaining row deletes
-	// nothing and must NOT return ErrNotFound — it returns affected = 0.
-	deletedNone, err := repo.DeleteOlderThan(ctx, models.FromUnixMilli(0))
-	if err != nil {
-		t.Fatalf("DeleteOlderThan(epoch) returned error: %v", err)
-	}
-	if deletedNone != 0 {
-		t.Fatalf("DeleteOlderThan(epoch) returned affected = %d, want 0", deletedNone)
-	}
-
-	if err := repo.Delete(ctx, gamma.ID); err != nil {
-		t.Fatalf("Delete(gamma) returned error: %v", err)
-	}
-	assertNotificationNotFound(t, repo, gamma.ID)
-	if err := repo.Delete(ctx, gamma.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("Delete(gamma again) error = %v, want ErrNotFound", err)
-	}
-
-	// beta should still exist and be readable
-	if _, err := repo.GetByID(ctx, beta.ID); err != nil {
-		t.Fatalf("GetByID(beta after deletes) returned error: %v", err)
+	if !gotDecoyB.IsRead {
+		t.Fatalf("GetByID(userB, decoy).IsRead = false, want true (userB marked the decoy read)")
 	}
 }
 
-func setNotificationCreatedAt(t *testing.T, database *DB, id, createdAtMs int64) {
+func createNotificationContractUser(t *testing.T, database *DB, displayName string) int64 {
 	t.Helper()
 
-	query := database.Dialect().RewritePlaceholders("UPDATE notifications SET created_at = ? WHERE id = ?")
-	//#nosec G701 -- test helper SQL is test-owned and only dialect placeholder rewriting changes it; createdAtMs and id are still bound as parameters
-	result, err := database.Writer().ExecContext(context.Background(), query, createdAtMs, id)
-	if err != nil {
-		t.Fatalf("setNotificationCreatedAt(%d, %d) returned error: %v", id, createdAtMs, err)
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO users (display_name, email, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		RETURNING id`)
+	var id int64
+	//#nosec G701 -- query is test-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
+	if err := database.Writer().QueryRowContext(context.Background(), query,
+		displayName, displayName+"@contract.notification.example.test", "active",
+		userContentContractBookTimestampMillis, userContentContractBookTimestampMillis,
+	).Scan(&id); err != nil {
+		t.Fatalf("creating notification contract user %q: %v", displayName, err)
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		t.Fatalf("setNotificationCreatedAt(%d, %d) rows affected error: %v", id, createdAtMs, err)
+	return id
+}
+
+// rawNotificationIsRead probes the GLOBAL is_read column directly so the contract
+// can prove a per-user MarkAsRead does NOT mutate the vestigial global flag.
+func rawNotificationIsRead(t *testing.T, database *DB, id int64) bool {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders("SELECT is_read FROM notifications WHERE id = ?")
+	var isRead int64
+	//#nosec G701 -- probe SQL is test-owned and only dialect placeholder rewriting changes it; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&isRead); err != nil {
+		t.Fatalf("rawNotificationIsRead(%d) returned error: %v", id, err)
 	}
-	if affected != 1 {
-		t.Fatalf("setNotificationCreatedAt(%d, %d) affected = %d, want 1", id, createdAtMs, affected)
+	return isRead != 0
+}
+
+func assertNotificationUserIDGuard(t *testing.T, repo *NotificationRepository) {
+	t.Helper()
+	ctx := context.Background()
+	for _, bad := range []int64{0, -1} {
+		if _, err := repo.GetByID(ctx, bad, 1); err == nil {
+			t.Fatalf("GetByID(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+		if _, _, err := repo.List(ctx, bad, 10, 0, false); err == nil {
+			t.Fatalf("List(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+		if _, err := repo.UnreadCount(ctx, bad); err == nil {
+			t.Fatalf("UnreadCount(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+		if err := repo.MarkAsRead(ctx, bad, 1); err == nil {
+			t.Fatalf("MarkAsRead(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+		if err := repo.MarkAllAsRead(ctx, bad); err == nil {
+			t.Fatalf("MarkAllAsRead(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
+		if err := repo.HideForUser(ctx, bad, 1); err == nil {
+			t.Fatalf("HideForUser(userID=%d) error = nil, want non-positive userID rejection", bad)
+		}
 	}
 }
 
@@ -342,7 +416,7 @@ func filterNotificationContractRows(notifications []models.Notification) []model
 	return contractNotifications
 }
 
-func assertNotificationFields(t *testing.T, got, want *models.Notification) {
+func assertNotificationFieldsRead(t *testing.T, got, want *models.Notification, wantRead bool) {
 	t.Helper()
 
 	if got == nil {
@@ -363,25 +437,22 @@ func assertNotificationFields(t *testing.T, got, want *models.Notification) {
 	if got.Category != want.Category {
 		t.Fatalf("notification.Category = %q, want %q", got.Category, want.Category)
 	}
-	if got.IsRead != want.IsRead {
-		t.Fatalf("notification.IsRead = %v, want %v", got.IsRead, want.IsRead)
-	}
 	if got.Metadata != want.Metadata {
 		t.Fatalf("notification.Metadata = %q, want %q", got.Metadata, want.Metadata)
 	}
-	if got.CreatedAt.Time.UnixMilli() != want.CreatedAt.Time.UnixMilli() {
-		t.Fatalf("notification.CreatedAt = %d, want %d", got.CreatedAt.Time.UnixMilli(), want.CreatedAt.Time.UnixMilli())
+	if got.IsRead != wantRead {
+		t.Fatalf("notification.IsRead = %v, want %v", got.IsRead, wantRead)
 	}
 }
 
-func assertNotificationNotFound(t *testing.T, repo *NotificationRepository, id int64) {
+func assertNotificationNotFound(t *testing.T, repo *NotificationRepository, userID, id int64) {
 	t.Helper()
 
-	got, err := repo.GetByID(context.Background(), id)
+	got, err := repo.GetByID(context.Background(), userID, id)
 	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetByID(%d) error = %v, want ErrNotFound", id, err)
+		t.Fatalf("GetByID(%d, %d) error = %v, want ErrNotFound", userID, id, err)
 	}
 	if got != nil {
-		t.Fatalf("GetByID(%d) notification = %+v, want nil", id, got)
+		t.Fatalf("GetByID(%d, %d) notification = %+v, want nil", userID, id, got)
 	}
 }

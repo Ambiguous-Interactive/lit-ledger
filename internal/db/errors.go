@@ -33,6 +33,7 @@ var ErrDuplicate = errors.New("duplicate")
 // the class covers FK / CHECK / NOT NULL violations too, and matching
 // those as ErrDuplicate would misclassify them.
 const postgresUniqueViolationSQLState = "23505"
+const postgresSerializationFailureSQLState = "40001"
 
 // IsUniqueConstraintErr reports whether err surfaced from a UNIQUE
 // constraint violation under either of the supported drivers (SQLite via
@@ -82,4 +83,12 @@ func IsUniqueConstraintErr(err error) bool {
 	return strings.Contains(msg, "UNIQUE constraint failed") ||
 		strings.Contains(msg, "constraint failed: UNIQUE") ||
 		strings.Contains(msg, "duplicate key value violates unique constraint")
+}
+
+func isSerializationFailureErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == postgresSerializationFailureSQLState
 }

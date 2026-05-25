@@ -159,6 +159,13 @@ func TestRepositoryModelUserIDFieldsRequirePositiveGuard(t *testing.T) {
 			receiver:     "successor",
 			field:        "UserID",
 		},
+		{
+			file:         "identity.go",
+			receiverType: "UserRepository",
+			methodName:   "UpdateProfileAndPreferences",
+			receiver:     "user",
+			field:        "ID",
+		},
 	}
 
 	fset := token.NewFileSet()

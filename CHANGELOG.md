@@ -37,6 +37,23 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   previously ran only when `.llm/**` or related files changed and now runs on
   every CI event to avoid path-filtered required-check timing gaps.
 
+- Per-user profile and preferences APIs. `GET /api/profile` returns the
+  authenticated caller's profile and resolved preferences (notification
+  channels and reading/browse UX), defaulting to every notification channel
+  enabled, the `system` theme, and the `grid` book view when the account has no
+  stored preferences row. `PUT /api/profile` updates the caller's display name
+  and either preference namespace (a present namespace replaces it wholesale; an
+  empty display name or an out-of-range theme / default book view is rejected
+  with 400). `GET /api/profile/export` returns a full self-service export of the
+  caller's profile, preferences, ratings, reviews, and reading status (scoped to
+  the caller — another user's content never appears; empty collections are
+  emitted as `[]`, never `null`). `POST /api/profile/deactivate` is a
+  self-service account deactivation that sets the account to `disabled` and
+  revokes every active session, guarded so the last active instance admin
+  cannot orphan the instance (409). All four routes require an authenticated
+  bearer session and are scoped to the caller's own user id. A new additive
+  `user_preferences` table backs the typed preference document.
+
 ### Changed
 
 - The production `docker/docker-compose.yml` now stores the lit-ledger app's
@@ -55,6 +72,35 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
     alpine sh -c 'cp -av /legacy/lit-ledger.db* /app/data/'
   ```
 
+- Notification read state and recommendation dismissals are now per-user. The
+  `GET /api/notifications`, `GET /api/notifications/:id`,
+  `GET /api/notifications/unread-count`, `PUT /api/notifications/:id/read`,
+  `PUT /api/notifications/read-all`, `DELETE /api/notifications/:id`,
+  `GET /api/recommendations`, `GET /api/books/:id/recommendations`, and
+  `POST /api/recommendations/:id/dismiss` endpoints now compute read/dismiss
+  state for the authenticated caller: each account tracks its own read and
+  dismissed state, and one user marking a notification read, hiding a
+  notification, or dismissing a recommendation no longer changes another user's
+  unread count, list, or visibility. Notifications and recommendations
+  themselves stay global broadcast rows (per-user targeting/ownership of the
+  rows is a later change). Migrations add per-user join tables —
+  `notification_read_state`, `notification_hidden_state`, and
+  `recommendation_dismissals` — and RETAIN the existing `notifications.is_read` /
+  `recommendations.dismissed` columns and indexes. This change is ADDITIVE and
+  rolling-deploy compatible — NOT breaking (in deliberate contrast to the
+  breaking per-user ratings/reviews/reading-status uniqueness swap below): no
+  column or index is dropped, so an old binary that still reads/writes the global
+  flags keeps working during a rolling deploy. The global columns are vestigial
+  for new reads (the per-user join is authoritative) but are kept for old-binary
+  compatibility. Rows flagged read/dismissed at migration time are backfilled to
+  the bootstrap admin, and rows flagged before first-admin bootstrap are claimed
+  atomically by bootstrap.
+
+- `POST /api/books/:id/recommendations` now requires an instance-admin scoped
+  session. Generating stored LLM recommendations replaces global recommendation
+  rows for that book/source, so the route is restricted to administrators until
+  library-admin permissions exist.
+
 - Web push subscriptions and SNS device registrations are now per-user. The
   `POST /api/push/subscribe`, `POST /api/push/unsubscribe`,
   `GET /api/push/subscriptions`, `POST /api/push/devices`,
@@ -72,6 +118,15 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   first-admin bootstrap are claimed atomically by bootstrap, and late old-binary
   inserts after bootstrap are stamped by the new triggers plus a runtime
   repository repair path before per-user list/delete operations.
+
+- Notification push delivery now honors the profile `pushEnabled` preference:
+  Web Push and SNS fan-out only enumerate registrations owned by active users
+  whose push channel is enabled, while in-app notification rows and SSE
+  invalidations remain global broadcast state.
+
+- Self-service account deactivation now disables the account and revokes active
+  sessions in one database transaction. Retrying an already-disabled account
+  also revokes any stranded active sessions left by an earlier partial failure.
 
 - **BREAKING:** Ratings, reviews, and reading status are now per-user:
   uniqueness moved from `book_id` to the composite `user_id + book_id`, so two
@@ -116,6 +171,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Bearer-session refresh and self-service account deactivation now transparently
+  retry transient Postgres serialization failures (SQLSTATE 40001) instead of
+  surfacing them as 500 errors, so a routine session refresh or deactivation no
+  longer fails spuriously under concurrent write contention.
 - Parent-scoped child routes now distinguish missing parents from empty child
   collections. Unknown books or contacts now return 404 for book loan history,
   formats, relationships, recommendation, discovery-cache, metadata-source, and

@@ -174,6 +174,49 @@ func (r *DeviceRegistrationRepository) List(ctx context.Context) ([]models.Devic
 	return regs, nil
 }
 
+// ListPushEnabled retrieves device registrations owned by active users whose
+// push notification preference is enabled. A missing preference row, or a
+// legacy preference document without pushEnabled, resolves to the default
+// enabled value from models.DefaultNotificationPreferences.
+func (r *DeviceRegistrationRepository) ListPushEnabled(ctx context.Context) ([]models.DeviceRegistration, error) {
+	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT dr.id, dr.device_token, dr.platform, dr.device_name, dr.sns_endpoint_arn, dr.created_at, dr.updated_at
+		FROM device_registrations dr
+		JOIN users u ON u.id = dr.user_id AND u.status = ?
+		LEFT JOIN user_preferences up ON up.user_id = dr.user_id
+		WHERE ` + pushEnabledPreferencePredicate(r.db.Dialect(), "up") + `
+		ORDER BY dr.created_at DESC, dr.id DESC`)
+	//#nosec G701 -- query is repository-owned SQL assembled from fixed fragments and passed through the dialect placeholder rewriter; status is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, models.UserStatusActive)
+	if err != nil {
+		return nil, fmt.Errorf("listing push-enabled device registrations: %w", err)
+	}
+	defer rows.Close()
+
+	var regs []models.DeviceRegistration
+	for rows.Next() {
+		var reg models.DeviceRegistration
+		var deviceName, snsEndpointARN sql.NullString
+
+		if err := rows.Scan(
+			&reg.ID, &reg.DeviceToken, &reg.Platform, &deviceName, &snsEndpointARN, &reg.CreatedAt, &reg.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning push-enabled device registration row: %w", err)
+		}
+
+		reg.DeviceName = deviceName.String
+		reg.SNSEndpointARN = snsEndpointARN.String
+		regs = append(regs, reg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating push-enabled device registration rows: %w", err)
+	}
+	return regs, nil
+}
+
 // ListByUser retrieves the device registrations owned by the given user,
 // ordered by creation time descending. The global List is retained for the
 // system broadcast path; this scoped variant backs the per-user device listing.

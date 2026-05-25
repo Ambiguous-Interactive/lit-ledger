@@ -224,6 +224,41 @@ func (r *UserRatingRepository) List(ctx context.Context, userID int64, limit, of
 	return ratings, total, nil
 }
 
+// ListAllByUser returns every rating owned by userID, ordered by id ascending,
+// for data export. There is no LIMIT — this is a full dump of the user's rows.
+func (r *UserRatingRepository) ListAllByUser(ctx context.Context, userID int64) ([]models.UserRating, error) {
+	if err := requirePositiveUserID("user content repository", userID); err != nil {
+		return nil, err
+	}
+
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT id, book_id, rating, created_at, updated_at
+		FROM user_ratings
+		WHERE user_id = ?
+		ORDER BY id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing all user ratings for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var ratings []models.UserRating
+	for rows.Next() {
+		var rating models.UserRating
+		if err := rows.Scan(
+			&rating.ID, &rating.BookID, &rating.Rating, &rating.CreatedAt, &rating.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning user rating row: %w", err)
+		}
+		ratings = append(ratings, rating)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating user rating rows: %w", err)
+	}
+	return ratings, nil
+}
+
 // ---------------------------------------------------------------------------
 // UserReviewRepository
 // ---------------------------------------------------------------------------
@@ -399,6 +434,44 @@ func (r *UserReviewRepository) List(ctx context.Context, userID int64, limit, of
 		return nil, 0, fmt.Errorf("iterating user review rows: %w", err)
 	}
 	return reviews, total, nil
+}
+
+// ListAllByUser returns every review owned by userID, ordered by id ascending,
+// for data export. There is no LIMIT — this is a full dump of the user's rows.
+func (r *UserReviewRepository) ListAllByUser(ctx context.Context, userID int64) ([]models.UserReview, error) {
+	if err := requirePositiveUserID("user content repository", userID); err != nil {
+		return nil, err
+	}
+
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT id, book_id, review_text, contains_spoilers, created_at, updated_at
+		FROM user_reviews
+		WHERE user_id = ?
+		ORDER BY id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing all user reviews for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var reviews []models.UserReview
+	for rows.Next() {
+		var review models.UserReview
+		var containsSpoilersInt int64
+		if err := rows.Scan(
+			&review.ID, &review.BookID, &review.ReviewText, &containsSpoilersInt,
+			&review.CreatedAt, &review.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning user review row: %w", err)
+		}
+		review.ContainsSpoilers = containsSpoilersInt != 0
+		reviews = append(reviews, review)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating user review rows: %w", err)
+	}
+	return reviews, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -650,6 +723,51 @@ func (r *ReadingStatusRepository) CountByStatus(ctx context.Context, userID int6
 		return nil, fmt.Errorf("iterating reading status count rows: %w", err)
 	}
 	return counts, nil
+}
+
+// ListAllByUser returns every reading status owned by userID, ordered by id
+// ascending, for data export. There is no LIMIT — this is a full dump of the
+// user's rows.
+func (r *ReadingStatusRepository) ListAllByUser(ctx context.Context, userID int64) ([]models.ReadingStatus, error) {
+	if err := requirePositiveUserID("user content repository", userID); err != nil {
+		return nil, err
+	}
+
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT id, book_id, status, started_at, finished_at, updated_at
+		FROM reading_status
+		WHERE user_id = ?
+		ORDER BY id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing all reading statuses for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var statuses []models.ReadingStatus
+	for rows.Next() {
+		var s models.ReadingStatus
+		var startedAt, finishedAt sql.NullInt64
+		if err := rows.Scan(
+			&s.ID, &s.BookID, &s.Status, &startedAt, &finishedAt, &s.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning reading status row: %w", err)
+		}
+		if startedAt.Valid {
+			t := models.FromUnixMilli(startedAt.Int64)
+			s.StartedAt = &t
+		}
+		if finishedAt.Valid {
+			t := models.FromUnixMilli(finishedAt.Int64)
+			s.FinishedAt = &t
+		}
+		statuses = append(statuses, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating reading status rows: %w", err)
+	}
+	return statuses, nil
 }
 
 // ---------------------------------------------------------------------------

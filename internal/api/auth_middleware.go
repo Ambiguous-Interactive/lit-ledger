@@ -109,6 +109,7 @@ var adminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/llm/status"}:                                    {},
 	{Method: http.MethodGet, Path: "/api/llm/stats"}:                                     {},
 	{Method: http.MethodPost, Path: "/api/llm/embed-all"}:                                {},
+	{Method: http.MethodPost, Path: "/api/books/:id/recommendations"}:                    {},
 	{Method: http.MethodPost, Path: "/api/backup/calibre/run"}:                           {},
 	{Method: http.MethodGet, Path: "/api/backup/calibre/status"}:                         {},
 	{Method: http.MethodGet, Path: "/api/backup/calibre/history"}:                        {},

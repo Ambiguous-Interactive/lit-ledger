@@ -249,29 +249,32 @@ func (s *RecommendationService) GenerateAndStoreRecommendations(ctx context.Cont
 	return recs, nil
 }
 
-// ListRecommendations returns stored recommendations for a book.
-func (s *RecommendationService) ListRecommendations(ctx context.Context, bookID int64, includeDismissed bool) ([]models.Recommendation, error) {
+// ListRecommendations returns stored recommendations for a book, with the
+// dismissed flag computed for the given user. When includeDismissed is false,
+// rows dismissed by that user are excluded. Returns ErrNotFound when the
+// parent book does not exist so the parent-scoped route returns 404.
+func (s *RecommendationService) ListRecommendations(ctx context.Context, userID, bookID int64, includeDismissed bool) ([]models.Recommendation, error) {
 	if _, err := s.llmBookRepo().GetByID(ctx, bookID); err != nil {
 		return nil, fmt.Errorf("fetching book %d: %w", bookID, err)
 	}
-	return s.recRepo.ListByBookID(ctx, bookID, includeDismissed)
+	return s.recRepo.ListByBookID(ctx, userID, bookID, includeDismissed)
 }
 
 // ListRecentRecommendations returns recent recommendations across all
-// books. engine filters the result to rows persisted by that provider
-// id; the sentinel values "" or AllProvidersID ("all") return every
-// engine's contributions.
-func (s *RecommendationService) ListRecentRecommendations(ctx context.Context, limit, offset int, engine string) ([]models.Recommendation, int, error) {
+// books that the given user has not dismissed. engine filters the result to
+// rows persisted by that provider id; the sentinel values "" or AllProvidersID
+// ("all") return every engine's contributions.
+func (s *RecommendationService) ListRecentRecommendations(ctx context.Context, userID int64, limit, offset int, engine string) ([]models.Recommendation, int, error) {
 	filter := strings.TrimSpace(engine)
 	if filter == recommendations.AllProvidersID {
 		filter = ""
 	}
-	return s.recRepo.ListRecent(ctx, limit, offset, filter)
+	return s.recRepo.ListRecent(ctx, userID, limit, offset, filter)
 }
 
-// DismissRecommendation marks a recommendation as dismissed.
-func (s *RecommendationService) DismissRecommendation(ctx context.Context, id int64) error {
-	return s.recRepo.Dismiss(ctx, id)
+// DismissRecommendation marks a recommendation as dismissed for the given user.
+func (s *RecommendationService) DismissRecommendation(ctx context.Context, userID, id int64) error {
+	return s.recRepo.Dismiss(ctx, userID, id)
 }
 
 // GetEmbeddingStats returns statistics about stored embeddings.

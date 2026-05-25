@@ -9,12 +9,15 @@ import (
 )
 
 const (
-	identityBootstrapBackfillContractSlug        = "identity_bootstrap_backfill"
-	identityBootstrapBackfillContractBookTitle   = "Contract Bootstrap Backfill Book"
-	identityBootstrapBackfillContractEmail       = "contract.bootstrap.backfill@example.test"
-	identityBootstrapBackfillContractReviewText  = "orphan review awaiting backfill"
-	identityBootstrapBackfillContractEndpoint    = "https://contract.bootstrap.backfill/push-endpoint"
-	identityBootstrapBackfillContractDeviceToken = "contract.bootstrap.backfill.device-token"
+	identityBootstrapBackfillContractSlug                = "identity_bootstrap_backfill"
+	identityBootstrapBackfillContractBookTitle           = "Contract Bootstrap Backfill Book"
+	identityBootstrapBackfillContractEmail               = "contract.bootstrap.backfill@example.test"
+	identityBootstrapBackfillContractReviewText          = "orphan review awaiting backfill"
+	identityBootstrapBackfillContractEndpoint            = "https://contract.bootstrap.backfill/push-endpoint"
+	identityBootstrapBackfillContractDeviceToken         = "contract.bootstrap.backfill.device-token"
+	identityBootstrapBackfillContractNotificationTitle   = "Contract Bootstrap Backfill Read Notification"
+	identityBootstrapBackfillContractNotificationCreated = int64(1_700_000_000_777)
+	identityBootstrapBackfillContractRecGeneratedAt      = int64(1_700_000_000_888)
 )
 
 // identityBootstrapBackfillContractDeviceTables are the push/device tables
@@ -75,6 +78,22 @@ func cleanIdentityBootstrapBackfillContractTables(t *testing.T, database *DB) {
 		},
 		{
 			query: "DELETE FROM reading_status WHERE book_id IN (SELECT id FROM books WHERE title = ?)",
+			args:  []any{identityBootstrapBackfillContractBookTitle},
+		},
+		{
+			query: "DELETE FROM notification_read_state WHERE notification_id IN (SELECT id FROM notifications WHERE title = ?)",
+			args:  []any{identityBootstrapBackfillContractNotificationTitle},
+		},
+		{
+			query: "DELETE FROM notifications WHERE title = ?",
+			args:  []any{identityBootstrapBackfillContractNotificationTitle},
+		},
+		{
+			query: "DELETE FROM recommendation_dismissals WHERE recommendation_id IN (SELECT id FROM recommendations WHERE book_id IN (SELECT id FROM books WHERE title = ?))",
+			args:  []any{identityBootstrapBackfillContractBookTitle},
+		},
+		{
+			query: "DELETE FROM recommendations WHERE book_id IN (SELECT id FROM books WHERE title = ?)",
 			args:  []any{identityBootstrapBackfillContractBookTitle},
 		},
 		{
@@ -145,6 +164,23 @@ func runIdentityBootstrapBackfillContract(t *testing.T, database *DB) {
 		"INSERT INTO device_registrations (device_token, platform, device_name, sns_endpoint_arn, user_id, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?)",
 		identityBootstrapBackfillContractDeviceToken, "android", "Orphan Phone", "arn:aws:sns:us-east-1:000000000000:endpoint/GCM/orphan", userContentContractBookTimestampMillis, userContentContractBookTimestampMillis)
 
+	// Phase 5 (migrations 033/035): seed a globally-flagged notification
+	// (is_read=1) and recommendation (dismissed=1). Their per-user read/dismiss
+	// state lives in join tables; before bootstrap there is no admin to own it,
+	// so the join tables stay empty and the flags are carried only by the global
+	// columns. BootstrapFirstAdmin must materialize the join rows for the new
+	// admin.
+	notificationID := insertReadNotificationOrphan(t, database)
+	recommendationID := insertDismissedRecommendationOrphan(t, database, bookID)
+
+	// Sanity: no join rows exist before bootstrap (non-vacuous post-check).
+	if got := readStateCount(t, database, notificationID); got != 0 {
+		t.Fatalf("notification_read_state has %d rows for notification %d before bootstrap, want 0", got, notificationID)
+	}
+	if got := dismissalCount(t, database, recommendationID); got != 0 {
+		t.Fatalf("recommendation_dismissals has %d rows for recommendation %d before bootstrap, want 0", got, recommendationID)
+	}
+
 	// Sanity: each row is genuinely orphaned (user_id IS NULL) before bootstrap
 	// so the post-bootstrap assertion is non-vacuous.
 	for _, table := range []string{"user_ratings", "user_reviews", "reading_status"} {
@@ -203,6 +239,108 @@ func runIdentityBootstrapBackfillContract(t *testing.T, database *DB) {
 			t.Fatalf("%s row keyed by %s=%q user_id = %d after bootstrap, want admin user id %d", keyed.table, keyed.column, keyed.value, got.Int64, bootstrapUser.ID)
 		}
 	}
+
+	// --- The per-user read/dismiss join rows must now exist for the admin,
+	// stamped from the parent timestamps. ---
+	gotRSUser, gotRSReadAt := readStateRow(t, database, notificationID)
+	if gotRSUser != bootstrapUser.ID {
+		t.Fatalf("notification_read_state.user_id = %d after bootstrap, want admin user id %d", gotRSUser, bootstrapUser.ID)
+	}
+	if gotRSReadAt != identityBootstrapBackfillContractNotificationCreated {
+		t.Fatalf("notification_read_state.read_at = %d after bootstrap, want parent created_at %d", gotRSReadAt, identityBootstrapBackfillContractNotificationCreated)
+	}
+	gotDUser, gotDDismissedAt := dismissalRow(t, database, recommendationID)
+	if gotDUser != bootstrapUser.ID {
+		t.Fatalf("recommendation_dismissals.user_id = %d after bootstrap, want admin user id %d", gotDUser, bootstrapUser.ID)
+	}
+	if gotDDismissedAt != identityBootstrapBackfillContractRecGeneratedAt {
+		t.Fatalf("recommendation_dismissals.dismissed_at = %d after bootstrap, want parent generated_at %d", gotDDismissedAt, identityBootstrapBackfillContractRecGeneratedAt)
+	}
+}
+
+// insertReadNotificationOrphan seeds a global is_read=1 notification (with no
+// per-user read-state row) modelling pre-bootstrap single-user read state.
+func insertReadNotificationOrphan(t *testing.T, database *DB) int64 {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO notifications (type, title, category, is_read, created_at)
+		VALUES (?, ?, ?, ?, ?) RETURNING id`)
+	var id int64
+	//#nosec G701 -- test-owned SQL through the dialect placeholder rewriter; fields bound as parameters
+	if err := database.Writer().QueryRowContext(context.Background(), query,
+		"info", identityBootstrapBackfillContractNotificationTitle, "book_saved", 1,
+		identityBootstrapBackfillContractNotificationCreated,
+	).Scan(&id); err != nil {
+		t.Fatalf("seeding read notification orphan: %v", err)
+	}
+	return id
+}
+
+// insertDismissedRecommendationOrphan seeds a global dismissed=1 recommendation
+// (with no per-user dismissal row) modelling pre-bootstrap single-user dismiss
+// state.
+func insertDismissedRecommendationOrphan(t *testing.T, database *DB, bookID int64) int64 {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO recommendations (book_id, title, confidence, source, generated_at, dismissed)
+		VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
+	var id int64
+	//#nosec G701 -- test-owned SQL through the dialect placeholder rewriter; fields bound as parameters
+	if err := database.Writer().QueryRowContext(context.Background(), query,
+		bookID, "Contract Bootstrap Backfill Dismissed Rec", 0.5, "llm",
+		identityBootstrapBackfillContractRecGeneratedAt, 1,
+	).Scan(&id); err != nil {
+		t.Fatalf("seeding dismissed recommendation orphan: %v", err)
+	}
+	return id
+}
+
+func readStateCount(t *testing.T, database *DB, notificationID int64) int {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(
+		"SELECT COUNT(*) FROM notification_read_state WHERE notification_id = ?")
+	var count int
+	//#nosec G701 -- test-owned SQL through the dialect placeholder rewriter; id bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, notificationID).Scan(&count); err != nil {
+		t.Fatalf("counting notification_read_state for notification %d: %v", notificationID, err)
+	}
+	return count
+}
+
+func dismissalCount(t *testing.T, database *DB, recommendationID int64) int {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(
+		"SELECT COUNT(*) FROM recommendation_dismissals WHERE recommendation_id = ?")
+	var count int
+	//#nosec G701 -- test-owned SQL through the dialect placeholder rewriter; id bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, recommendationID).Scan(&count); err != nil {
+		t.Fatalf("counting recommendation_dismissals for recommendation %d: %v", recommendationID, err)
+	}
+	return count
+}
+
+func readStateRow(t *testing.T, database *DB, notificationID int64) (int64, int64) {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(
+		"SELECT user_id, read_at FROM notification_read_state WHERE notification_id = ?")
+	var userID, readAt int64
+	//#nosec G701 -- test-owned SQL through the dialect placeholder rewriter; id bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, notificationID).Scan(&userID, &readAt); err != nil {
+		t.Fatalf("reading notification_read_state for notification %d: %v", notificationID, err)
+	}
+	return userID, readAt
+}
+
+func dismissalRow(t *testing.T, database *DB, recommendationID int64) (int64, int64) {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(
+		"SELECT user_id, dismissed_at FROM recommendation_dismissals WHERE recommendation_id = ?")
+	var userID, dismissedAt int64
+	//#nosec G701 -- test-owned SQL through the dialect placeholder rewriter; id bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, recommendationID).Scan(&userID, &dismissedAt); err != nil {
+		t.Fatalf("reading recommendation_dismissals for recommendation %d: %v", recommendationID, err)
+	}
+	return userID, dismissedAt
 }
 
 // keyedRowUserID reads back the (nullable) user_id for the given push/device

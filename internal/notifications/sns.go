@@ -122,11 +122,12 @@ type SNSPushPayload struct {
 	Category string `json:"category,omitempty"`
 }
 
-// SendNotification publishes a push notification to all registered device endpoints.
+// SendNotification publishes a push notification to registered device endpoints
+// owned by active users whose push notification preference is enabled.
 func (s *SNSService) SendNotification(ctx context.Context, payload *SNSPushPayload) error {
-	devices, err := s.deviceRepo.List(ctx)
+	devices, err := s.deviceRepo.ListPushEnabled(ctx)
 	if err != nil {
-		return fmt.Errorf("listing device registrations: %w", err)
+		return fmt.Errorf("listing push-enabled device registrations: %w", err)
 	}
 
 	if len(devices) == 0 {

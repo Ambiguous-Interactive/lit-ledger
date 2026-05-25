@@ -8,12 +8,15 @@ import type {
   BootstrapAdminResponse,
   CreateInvitationRequest,
   CreateInvitationResponse,
+  DeactivateAccountResponse,
   HealthResponse,
   ListInvitationsResponse,
   LogoutResponse,
   OidcCallbackRequest,
   OidcCallbackResponse,
   OidcStartResponse,
+  ProfileExportResponse,
+  ProfileResponse,
   RecoverySessionResponse,
   RedeemInvitationRequest,
   RedeemInvitationResponse,
@@ -21,6 +24,7 @@ import type {
   RevokeInvitationRequest,
   RevokeInvitationResponse,
   SystemStatusResponse,
+  UpdateProfileRequest,
 } from "@lit-ledger/domain";
 
 export interface ApiClientOptions {
@@ -54,6 +58,9 @@ export const apiPaths = [
   "/api/auth/session/refresh",
   "/api/auth/status",
   "/api/health",
+  "/api/profile",
+  "/api/profile/deactivate",
+  "/api/profile/export",
   "/api/system/status",
 ] as const;
 
@@ -182,6 +189,39 @@ export function getHealth(
   options: ApiClientOptions = {},
 ): Promise<HealthResponse> {
   return requestJson<HealthResponse>("GET", "/api/health", options);
+}
+
+export function getProfile(
+  options: ApiClientOptions = {},
+): Promise<ProfileResponse> {
+  return requestJson<ProfileResponse>("GET", "/api/profile", options);
+}
+
+export function updateProfile(
+  body: UpdateProfileRequest,
+  options: ApiClientOptions = {},
+): Promise<ProfileResponse> {
+  return requestJson<ProfileResponse>("PUT", "/api/profile", options, body);
+}
+
+export function deactivateAccount(
+  options: ApiClientOptions = {},
+): Promise<DeactivateAccountResponse> {
+  return requestJson<DeactivateAccountResponse>(
+    "POST",
+    "/api/profile/deactivate",
+    options,
+  );
+}
+
+export function exportProfile(
+  options: ApiClientOptions = {},
+): Promise<ProfileExportResponse> {
+  return requestJson<ProfileExportResponse>(
+    "GET",
+    "/api/profile/export",
+    options,
+  );
 }
 
 export function getSystemStatus(

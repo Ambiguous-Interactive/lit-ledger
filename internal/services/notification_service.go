@@ -123,42 +123,44 @@ func (s *NotificationService) Create(ctx context.Context, notification *models.N
 	return id, nil
 }
 
-// GetByID retrieves a notification by its ID.
-func (s *NotificationService) GetByID(ctx context.Context, id int64) (*models.Notification, error) {
-	return s.repo.GetByID(ctx, id)
+// GetByID retrieves a notification by its ID, computing the IsRead flag for the
+// given user.
+func (s *NotificationService) GetByID(ctx context.Context, userID, id int64) (*models.Notification, error) {
+	return s.repo.GetByID(ctx, userID, id)
 }
 
-// List returns paginated notifications, optionally filtered to unread only.
-func (s *NotificationService) List(ctx context.Context, limit, offset int, unreadOnly bool) ([]models.Notification, int, error) {
-	return s.repo.List(ctx, limit, offset, unreadOnly)
+// List returns paginated notifications for the given user, optionally filtered
+// to unread only. The unread flag is computed per user.
+func (s *NotificationService) List(ctx context.Context, userID int64, limit, offset int, unreadOnly bool) ([]models.Notification, int, error) {
+	return s.repo.List(ctx, userID, limit, offset, unreadOnly)
 }
 
-// UnreadCount returns the number of unread notifications.
-func (s *NotificationService) UnreadCount(ctx context.Context) (int, error) {
-	return s.repo.UnreadCount(ctx)
+// UnreadCount returns the number of notifications the given user has not read.
+func (s *NotificationService) UnreadCount(ctx context.Context, userID int64) (int, error) {
+	return s.repo.UnreadCount(ctx, userID)
 }
 
-// MarkAsRead marks a single notification as read.
-func (s *NotificationService) MarkAsRead(ctx context.Context, id int64) error {
-	if err := s.repo.MarkAsRead(ctx, id); err != nil {
+// MarkAsRead marks a single notification as read for the given user.
+func (s *NotificationService) MarkAsRead(ctx context.Context, userID, id int64) error {
+	if err := s.repo.MarkAsRead(ctx, userID, id); err != nil {
 		return err
 	}
 	s.publishNotificationLifecycle(ctx, eventbus.ActionUpdated, &id, nil)
 	return nil
 }
 
-// MarkAllAsRead marks all unread notifications as read.
-func (s *NotificationService) MarkAllAsRead(ctx context.Context) error {
-	if err := s.repo.MarkAllAsRead(ctx); err != nil {
+// MarkAllAsRead marks all of the given user's unread notifications as read.
+func (s *NotificationService) MarkAllAsRead(ctx context.Context, userID int64) error {
+	if err := s.repo.MarkAllAsRead(ctx, userID); err != nil {
 		return err
 	}
 	s.publishNotificationLifecycle(ctx, eventbus.ActionUpdated, nil, nil)
 	return nil
 }
 
-// Delete removes a notification by ID.
-func (s *NotificationService) Delete(ctx context.Context, id int64) error {
-	if err := s.repo.Delete(ctx, id); err != nil {
+// Delete hides a notification from the given user's notification views.
+func (s *NotificationService) Delete(ctx context.Context, userID, id int64) error {
+	if err := s.repo.HideForUser(ctx, userID, id); err != nil {
 		return err
 	}
 	s.publishNotificationLifecycle(ctx, eventbus.ActionDeleted, &id, nil)
@@ -181,6 +183,14 @@ func (s *NotificationService) DeleteOlderThan(ctx context.Context, before models
 // resource pointer; when count is non-nil the payload includes a
 // `{count: n}` summary so consumers can surface how many rows were
 // affected by a bulk operation.
+//
+// This event is deliberately GLOBAL even though read state is now per-user:
+// it carries no per-user payload, only invalidation hints. Every connected
+// client refetches its OWN per-user state (List / UnreadCount, both scoped by
+// the caller's user id) in response. That is slightly chatty — a user marking
+// a notification read nudges other users' clients to refetch — but always
+// correct, never leaks another user's state, and keeps the fan-out path
+// unchanged from the global era.
 func (s *NotificationService) publishNotificationLifecycle(ctx context.Context, action string, id *int64, count *int64) {
 	if s.bus == nil {
 		return
@@ -253,9 +263,12 @@ func (s *NotificationService) broadcast(notification *models.Notification) {
 // publishToBus emits a small notification-summary event so external
 // consumers (the universal /api/events stream, ring-buffer dashboard, and
 // query-cache invalidator) can react without depending on the legacy
-// per-service SSE plumbing. The payload is intentionally slim — id, kind,
-// and read state — so unbounded-size notification bodies do not bloat
-// every fan-out frame.
+// per-service SSE plumbing. The payload is intentionally slim — id, kind —
+// so unbounded-size notification bodies do not bloat every fan-out frame.
+// Read state is deliberately omitted: it is per-user (tracked in
+// notification_read_state), not a property of the broadcast row, so it cannot
+// be represented in a single global fan-out frame. Consumers refetch their own
+// per-user state via the [eventbus.WithInvalidate] hints below.
 func (s *NotificationService) publishToBus(notification *models.Notification) {
 	if notification == nil {
 		return
@@ -264,12 +277,10 @@ func (s *NotificationService) publishToBus(notification *models.Notification) {
 		ID       int64  `json:"id"`
 		Type     string `json:"type"`
 		Category string `json:"category"`
-		Read     bool   `json:"read"`
 	}{
 		ID:       notification.ID,
 		Type:     notification.Type,
 		Category: notification.Category,
-		Read:     notification.IsRead,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

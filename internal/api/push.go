@@ -136,7 +136,7 @@ func (h *PushHandler) ListSubscriptions(c echo.Context) error {
 	})
 }
 
-// TestPush sends a test notification to all subscribers.
+// TestPush sends a test notification to push-enabled subscribers.
 // Route middleware protects this endpoint with unsafe-admin access checks and
 // rate limiting; see RegisterRoutes for policy configuration.
 func (h *PushHandler) TestPush(c echo.Context) error {

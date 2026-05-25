@@ -9,6 +9,61 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
+// Single-source-of-truth SQL literals shared by multiple identity repository
+// methods. Each is intricate (column order, RETURNING clause, multi-condition
+// guard) and was previously duplicated verbatim across call sites — a drift
+// hazard where a fix could land on one copy but not the other. Centralizing
+// keeps the bound-parameter order and guard logic authoritative in one place.
+// All are dialect-neutral with `?` placeholders; call sites wrap them in
+// Dialect().RewritePlaceholders before binding. The duplicate-literal contract
+// test (duplicate_sql_literal_contract_test.go) enforces single-sourcing.
+const (
+	insertUserReturningIDSQL = `
+		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`
+
+	insertInstanceAdminSQL = `
+		INSERT INTO instance_admins (user_id, granted_by_user_id, bootstrap, granted_at)
+		VALUES (?, ?, ?, ?)`
+
+	insertSessionReturningIDSQL = `
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`
+
+	// insertSessionForActiveUserSQL inserts a session only when the target
+	// user row is still active, collapsing the active-user check and the
+	// insert into one statement so a concurrent deactivation cannot leave a
+	// live session behind. Binds: token hash, expires_at, revoked_at,
+	// user_agent, ip_address, lineage_id, absolute_expires_at, created_at,
+	// updated_at, then the user id and active status for the WHERE filter.
+	insertSessionForActiveUserSQL = `
+		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
+		SELECT ?, u.id, ?, ?, ?, ?, ?, ?, ?, ?
+		FROM users u
+		WHERE u.id = ? AND u.status = ?
+		RETURNING id`
+
+	// markInvitationRedeemedSQL guards single-use redemption: it matches only
+	// an invitation that is still pending (not redeemed/revoked) and unexpired,
+	// so concurrent redemptions collapse to one winner via RowsAffected.
+	markInvitationRedeemedSQL = `
+		UPDATE invitations
+		SET redeemed_at = ?, redeemed_by_user_id = ?, updated_at = ?
+		WHERE token_hash = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`
+
+	revokeSessionByIDSQL = `
+		UPDATE sessions
+		SET revoked_at = ?, updated_at = ?
+		WHERE id = ? AND revoked_at IS NULL`
+
+	revokeAllSessionsByUserIDSQL = `
+		UPDATE sessions
+		SET revoked_at = ?, updated_at = ?
+		WHERE user_id = ? AND revoked_at IS NULL`
+)
+
 // UserRepository provides database operations for authenticated user profiles.
 type UserRepository struct {
 	db *DB
@@ -31,10 +86,7 @@ func (r *UserRepository) Create(ctx context.Context, user *models.User) (int64, 
 	user.CreatedAt = now
 	user.UpdatedAt = now
 
-	query := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
+	query := r.db.Dialect().RewritePlaceholders(insertUserReturningIDSQL)
 
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
@@ -107,13 +159,16 @@ func (r *UserRepository) Update(ctx context.Context, user *models.User) error {
 		return fmt.Errorf("user is nil")
 	}
 	user.UpdatedAt = models.Now()
+	return r.update(ctx, r.db.Writer(), user)
+}
 
+func (r *UserRepository) update(ctx context.Context, execer sqlContextExecutor, user *models.User) error {
 	query := r.db.Dialect().RewritePlaceholders(`
 		UPDATE users
 		SET display_name = ?, email = ?, avatar_url = ?, avatar_asset_ref = ?, status = ?, updated_at = ?
 		WHERE id = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields and id are still bound as parameters
-	result, err := r.db.Writer().ExecContext(ctx,
+	result, err := execer.ExecContext(ctx,
 		query,
 		user.DisplayName,
 		nullString(user.Email),
@@ -127,6 +182,174 @@ func (r *UserRepository) Update(ctx context.Context, user *models.User) error {
 		return fmt.Errorf("updating user: %w", err)
 	}
 	return requireRowsAffected(result, "user", user.ID)
+}
+
+// UpdateProfileAndPreferences applies a user row update and, when provided,
+// a complete preference document in one transaction.
+func (r *UserRepository) UpdateProfileAndPreferences(ctx context.Context, user *models.User, prefs *models.UserPreferences) error {
+	if user == nil {
+		return fmt.Errorf("user is nil")
+	}
+	if err := requirePositiveUserID("user repository", user.ID); err != nil {
+		return err
+	}
+
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin profile update transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	user.UpdatedAt = models.Now()
+	if err := r.update(ctx, tx, user); err != nil {
+		return err
+	}
+	if prefs != nil {
+		if err := upsertUserPreferences(ctx, r.db.Dialect(), tx, user.ID, prefs); err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit profile update transaction: %w", err)
+	}
+	return nil
+}
+
+// DeactivateGuardingLastActiveAdmin transitions an active user to disabled,
+// refusing (matching zero rows) when the user is the sole active instance
+// admin — which would leave the instance with no administrator. The
+// count-and-flip is one SQL statement, so under SQLite's single-writer model
+// it fully serializes against concurrent deactivations (the second write sees
+// the first's committed effect). Under Postgres READ COMMITTED a narrow
+// write-skew window remains: two simultaneous self-deactivations of two
+// DIFFERENT admins lock only their own target rows, and each statement's
+// EXISTS snapshot can still observe the other admin as active, so both could
+// disable. The production account-deactivation path
+// (DeactivateAndRevokeSessionsGuardingLastActiveAdmin) closes that window by
+// running this guard inside a SERIALIZABLE transaction with
+// serialization-failure (SQLSTATE 40001) retry via withSerializableTx; this
+// single-statement method remains the lower-level primitive invoked inside
+// that transaction (deactivateGuardingLastActiveAdmin) and as the standalone
+// writer-path helper. Returns rows affected: 1 when disabled, 0 when the guard
+// matched nothing (user already inactive OR sole active admin); the caller
+// re-reads status to distinguish those two cases.
+func (r *UserRepository) DeactivateGuardingLastActiveAdmin(ctx context.Context, userID int64, now models.UnixTime) (int64, error) {
+	if err := requirePositiveUserID("user repository", userID); err != nil {
+		return 0, err
+	}
+	return r.deactivateGuardingLastActiveAdmin(ctx, r.db.Writer(), userID, now)
+}
+
+// deactivateGuardingLastActiveAdmin is the single source of truth for the
+// last-active-admin deactivation UPDATE. It owns the requirePositiveUserID
+// precondition, the guard SQL, its bound parameter order, and the RowsAffected
+// extraction so the exported writer-path method and the transactional
+// deactivation share one verbatim copy of the intricate guard (the duplicated
+// copy was a documented drift hazard).
+func (r *UserRepository) deactivateGuardingLastActiveAdmin(ctx context.Context, execer sqlContextExecutor, userID int64, now models.UnixTime) (int64, error) {
+	if err := requirePositiveUserID("user repository", userID); err != nil {
+		return 0, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE users
+		SET status = ?, updated_at = ?
+		WHERE id = ?
+		  AND status = ?
+		  AND (
+		    NOT EXISTS (SELECT 1 FROM instance_admins ia WHERE ia.user_id = ?)
+		    OR EXISTS (
+		      SELECT 1 FROM instance_admins ia
+		      JOIN users u2 ON u2.id = ia.user_id
+		      WHERE u2.status = ? AND ia.user_id <> ?
+		    )
+		  )`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and status fields are still bound as parameters
+	result, err := execer.ExecContext(ctx,
+		query,
+		models.UserStatusDisabled,
+		now,
+		userID,
+		models.UserStatusActive,
+		userID,
+		models.UserStatusActive,
+		userID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("deactivating user %d with last-admin guard: %w", userID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("getting rows affected: %w", err)
+	}
+	return affected, nil
+}
+
+// DeactivateAccountResult describes the outcome of an atomic account
+// deactivation attempt.
+type DeactivateAccountResult struct {
+	Deactivated            bool
+	SessionsRevoked        int64
+	LastActiveAdminBlocked bool
+}
+
+// DeactivateAndRevokeSessionsGuardingLastActiveAdmin disables an active user
+// and revokes every active session in a single transaction. Inactive users are
+// treated as idempotent success, but their sessions are still revoked so a
+// retry can repair any historical partial deactivation. When the target user is
+// the last active instance admin, LastActiveAdminBlocked is returned and no
+// changes are committed.
+func (r *UserRepository) DeactivateAndRevokeSessionsGuardingLastActiveAdmin(ctx context.Context, userID int64, now models.UnixTime) (DeactivateAccountResult, error) {
+	if err := requirePositiveUserID("user repository", userID); err != nil {
+		return DeactivateAccountResult{}, err
+	}
+
+	return withSerializableTx(ctx, r.db.Writer(), "account deactivation", func(tx *sql.Tx) (DeactivateAccountResult, error) {
+		statusQuery := r.db.Dialect().RewritePlaceholders("SELECT status FROM users WHERE id = ?")
+		var status string
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+		if err := tx.QueryRowContext(ctx, statusQuery, userID).Scan(&status); err != nil {
+			if err == sql.ErrNoRows {
+				return DeactivateAccountResult{}, ErrNotFound
+			}
+			return DeactivateAccountResult{}, fmt.Errorf("reading user %d status for deactivation: %w", userID, err)
+		}
+
+		var result DeactivateAccountResult
+		if status == models.UserStatusActive {
+			affected, err := r.deactivateGuardingLastActiveAdmin(ctx, tx, userID, now)
+			if err != nil {
+				return DeactivateAccountResult{}, err
+			}
+			if affected == 0 {
+				// Re-read inside the transaction to distinguish a concurrent
+				// inactivation from the last-admin guard.
+				//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+				if err := tx.QueryRowContext(ctx, statusQuery, userID).Scan(&status); err != nil {
+					return DeactivateAccountResult{}, fmt.Errorf("re-reading user %d status after guarded deactivation: %w", userID, err)
+				}
+				if status == models.UserStatusActive {
+					result.LastActiveAdminBlocked = true
+					return result, nil
+				}
+			} else {
+				result.Deactivated = true
+			}
+		}
+
+		revokeQuery := r.db.Dialect().RewritePlaceholders(revokeAllSessionsByUserIDSQL)
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and user id are still bound as parameters
+		revokeResult, err := tx.ExecContext(ctx, revokeQuery, now, now, userID)
+		if err != nil {
+			return DeactivateAccountResult{}, fmt.Errorf("revoking all sessions for user %d during deactivation: %w", userID, err)
+		}
+		result.SessionsRevoked, err = revokeResult.RowsAffected()
+		if err != nil {
+			return DeactivateAccountResult{}, fmt.Errorf("getting rows affected: %w", err)
+		}
+
+		return result, nil
+	})
 }
 
 // IdentityBootstrapRepository provides atomic first-admin bootstrap operations.
@@ -172,110 +395,144 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 	session.CreatedAt = now
 	session.UpdatedAt = now
 
-	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	// userID/sessionID are assigned inside the SERIALIZABLE closure and read
+	// back AFTER a successful commit to stamp the caller's out-params. They are
+	// declared here (not inside the closure) so the post-commit mutations of
+	// user/session never run against a rolled-back attempt's identifiers.
+	var (
+		userID    int64
+		sessionID int64
+	)
+	admin, err := withSerializableTx(ctx, r.db.Writer(), "identity bootstrap", func(tx *sql.Tx) (*models.InstanceAdmin, error) {
+		insertUser := r.db.Dialect().RewritePlaceholders(insertUserReturningIDSQL)
+		//#nosec G701 -- insertUser is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
+		if err := tx.QueryRowContext(ctx,
+			insertUser,
+			user.DisplayName,
+			nullString(user.Email),
+			nullString(user.AvatarURL),
+			nullString(user.AvatarAssetRef),
+			user.Status,
+			user.CreatedAt,
+			user.UpdatedAt,
+		).Scan(&userID); err != nil {
+			return nil, fmt.Errorf("inserting bootstrap user: %w", err)
+		}
+
+		// Phase 5 (Per-User Profiles And Data Migration): backfill existing
+		// single-user content to the bootstrap admin. This is the
+		// "migrate, THEN bootstrap" half of a dual-path backfill: when migrations
+		// 030/031 (SQLite) / 032/033 (Postgres) ran, identity_bootstrap was empty,
+		// so their own backfill subquery yielded NULL and left pre-existing rating/
+		// review/reading_status rows AND push_subscriptions/device_registrations rows
+		// orphaned (user_id = NULL). The first admin inherits all of that legacy
+		// content: stamp every orphan (NULL-user) row with the freshly-inserted
+		// admin's user id. (The complementary "already-bootstrapped, THEN migrate"
+		// path is handled inside migrations 030-033 themselves, which stamp
+		// pre-existing rows directly from the already-completed identity_bootstrap
+		// row; those instances never re-enter this function, so the migration is
+		// their only backfill.) This runs inside the same transaction as the
+		// user/admin/session inserts so backfill is atomic with bootstrap (a
+		// rollback un-stamps the rows along with the user). It cannot collide on any
+		// unique constraint: the reading-data tables' composite UNIQUE(user_id,
+		// book_id) is satisfied because the pre-migration UNIQUE(book_id) guaranteed
+		// at most one row per book, and the push/device migrations (031/033) are
+		// purely additive — endpoint/device_token stay globally unique and user_id
+		// carries no unique constraint, so stamping them all to one user is always
+		// accepted. The read/dismiss-state join tables (migrations 033/035) follow
+		// the same dual-path pattern but are populated by the INSERT...SELECT block
+		// below rather than the UPDATE loop, since they are join rows, not a
+		// user_id column on the parent.
+		for _, table := range []string{"user_ratings", "user_reviews", "reading_status", "push_subscriptions", "device_registrations"} {
+			backfill := r.db.Dialect().RewritePlaceholders(
+				"UPDATE " + table + " SET user_id = ? WHERE user_id IS NULL")
+			//#nosec G701 -- backfill table name is a repository-owned constant from a fixed allow-list; user id is still bound as a parameter
+			if _, err := tx.ExecContext(ctx, backfill, userID); err != nil {
+				return nil, fmt.Errorf("backfilling %s to bootstrap admin: %w", table, err)
+			}
+		}
+
+		// Phase 5 (migrations 033/035): notification read state and recommendation
+		// dismissals became per-user via JOIN tables rather than a user_id column,
+		// so they cannot be claimed by the UPDATE loop above. They are the
+		// "migrate, THEN bootstrap" half of the same dual-path backfill: when those
+		// migrations ran, identity_bootstrap was empty, so their INSERT...SELECT was
+		// guarded out and the global is_read / dismissed flags carried the state
+		// alone. Now that the admin exists, materialize the per-user join rows for
+		// every globally-flagged parent row, stamping read_at / dismissed_at from
+		// the parent timestamp (millis, matching the column convention). The join
+		// tables are empty here so ON CONFLICT DO NOTHING is belt-and-braces against
+		// any future overlap with the migration-time path.
+		for _, join := range []struct {
+			name string
+			stmt string
+		}{
+			{
+				name: "notification_read_state",
+				stmt: `INSERT INTO notification_read_state (notification_id, user_id, read_at)
+					SELECT n.id, ?, n.created_at FROM notifications n WHERE n.is_read = 1
+					ON CONFLICT DO NOTHING`,
+			},
+			{
+				name: "recommendation_dismissals",
+				stmt: `INSERT INTO recommendation_dismissals (recommendation_id, user_id, dismissed_at)
+					SELECT r.id, ?, r.generated_at FROM recommendations r WHERE r.dismissed = 1
+					ON CONFLICT DO NOTHING`,
+			},
+		} {
+			insert := r.db.Dialect().RewritePlaceholders(join.stmt)
+			//#nosec G701 -- INSERT...SELECT statement is a repository-owned constant from a fixed allow-list; user id is still bound as a parameter
+			if _, err := tx.ExecContext(ctx, insert, userID); err != nil {
+				return nil, fmt.Errorf("backfilling %s to bootstrap admin: %w", join.name, err)
+			}
+		}
+
+		admin := &models.InstanceAdmin{
+			UserID:    userID,
+			Bootstrap: true,
+			GrantedAt: now,
+		}
+		insertAdmin := r.db.Dialect().RewritePlaceholders(insertInstanceAdminSQL)
+		//#nosec G701 -- insertAdmin is repository-owned SQL passed through the fixed dialect placeholder rewriter; admin fields are still bound as parameters
+		if _, err := tx.ExecContext(ctx, insertAdmin, admin.UserID, nullInt64Ptr(admin.GrantedByUserID), boolToInt(admin.Bootstrap), admin.GrantedAt); err != nil {
+			return nil, fmt.Errorf("inserting bootstrap instance admin: %w", err)
+		}
+
+		insertSession := r.db.Dialect().RewritePlaceholders(insertSessionReturningIDSQL)
+		//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+		if err := tx.QueryRowContext(ctx,
+			insertSession,
+			session.TokenHash,
+			userID,
+			session.ExpiresAt,
+			nullUnixTimePtr(session.RevokedAt),
+			nullString(session.UserAgent),
+			nullString(session.IPAddress),
+			nullInt64Ptr(session.LineageID),
+			nullUnixTimePtr(session.AbsoluteExpiresAt),
+			session.CreatedAt,
+			session.UpdatedAt,
+		).Scan(&sessionID); err != nil {
+			return nil, fmt.Errorf("inserting bootstrap session: %w", err)
+		}
+
+		insertBootstrap := r.db.Dialect().RewritePlaceholders(`
+			INSERT INTO identity_bootstrap (id, completed_by_user_id, completed_at)
+			VALUES (?, ?, ?)`)
+		//#nosec G701 -- insertBootstrap is repository-owned SQL passed through the fixed dialect placeholder rewriter; singleton id and user id are still bound as parameters
+		if _, err := tx.ExecContext(ctx, insertBootstrap, 1, userID, now); err != nil {
+			if IsUniqueConstraintErr(err) || isIdentityBootstrapSingletonErr(err) {
+				return nil, fmt.Errorf("identity bootstrap: %w", ErrDuplicate)
+			}
+			return nil, fmt.Errorf("marking identity bootstrap complete: %w", err)
+		}
+
+		return admin, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("begin identity bootstrap transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	insertUser := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
-	var userID int64
-	//#nosec G701 -- insertUser is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
-	if err := tx.QueryRowContext(ctx,
-		insertUser,
-		user.DisplayName,
-		nullString(user.Email),
-		nullString(user.AvatarURL),
-		nullString(user.AvatarAssetRef),
-		user.Status,
-		user.CreatedAt,
-		user.UpdatedAt,
-	).Scan(&userID); err != nil {
-		return nil, fmt.Errorf("inserting bootstrap user: %w", err)
+		return nil, err
 	}
 
-	// Phase 5 (Per-User Profiles And Data Migration): backfill existing
-	// single-user content to the bootstrap admin. This is the
-	// "migrate, THEN bootstrap" half of a dual-path backfill: when migrations
-	// 030/031 (SQLite) / 032/033 (Postgres) ran, identity_bootstrap was empty,
-	// so their own backfill subquery yielded NULL and left pre-existing rating/
-	// review/reading_status rows AND push_subscriptions/device_registrations rows
-	// orphaned (user_id = NULL). The first admin inherits all of that legacy
-	// content: stamp every orphan (NULL-user) row with the freshly-inserted
-	// admin's user id. (The complementary "already-bootstrapped, THEN migrate"
-	// path is handled inside migrations 030-033 themselves, which stamp
-	// pre-existing rows directly from the already-completed identity_bootstrap
-	// row; those instances never re-enter this function, so the migration is
-	// their only backfill.) This runs inside the same transaction as the
-	// user/admin/session inserts so backfill is atomic with bootstrap (a
-	// rollback un-stamps the rows along with the user). It cannot collide on any
-	// unique constraint: the reading-data tables' composite UNIQUE(user_id,
-	// book_id) is satisfied because the pre-migration UNIQUE(book_id) guaranteed
-	// at most one row per book, and the push/device migrations (031/033) are
-	// purely additive — endpoint/device_token stay globally unique and user_id
-	// carries no unique constraint, so stamping them all to one user is always
-	// accepted.
-	for _, table := range []string{"user_ratings", "user_reviews", "reading_status", "push_subscriptions", "device_registrations"} {
-		backfill := r.db.Dialect().RewritePlaceholders(
-			"UPDATE " + table + " SET user_id = ? WHERE user_id IS NULL")
-		//#nosec G701 -- backfill table name is a repository-owned constant from a fixed allow-list; user id is still bound as a parameter
-		if _, err := tx.ExecContext(ctx, backfill, userID); err != nil {
-			return nil, fmt.Errorf("backfilling %s to bootstrap admin: %w", table, err)
-		}
-	}
-
-	admin := &models.InstanceAdmin{
-		UserID:    userID,
-		Bootstrap: true,
-		GrantedAt: now,
-	}
-	insertAdmin := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO instance_admins (user_id, granted_by_user_id, bootstrap, granted_at)
-		VALUES (?, ?, ?, ?)`)
-	//#nosec G701 -- insertAdmin is repository-owned SQL passed through the fixed dialect placeholder rewriter; admin fields are still bound as parameters
-	if _, err := tx.ExecContext(ctx, insertAdmin, admin.UserID, nullInt64Ptr(admin.GrantedByUserID), boolToInt(admin.Bootstrap), admin.GrantedAt); err != nil {
-		return nil, fmt.Errorf("inserting bootstrap instance admin: %w", err)
-	}
-
-	insertSession := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
-	var sessionID int64
-	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
-	if err := tx.QueryRowContext(ctx,
-		insertSession,
-		session.TokenHash,
-		userID,
-		session.ExpiresAt,
-		nullUnixTimePtr(session.RevokedAt),
-		nullString(session.UserAgent),
-		nullString(session.IPAddress),
-		nullInt64Ptr(session.LineageID),
-		nullUnixTimePtr(session.AbsoluteExpiresAt),
-		session.CreatedAt,
-		session.UpdatedAt,
-	).Scan(&sessionID); err != nil {
-		return nil, fmt.Errorf("inserting bootstrap session: %w", err)
-	}
-
-	insertBootstrap := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO identity_bootstrap (id, completed_by_user_id, completed_at)
-		VALUES (?, ?, ?)`)
-	//#nosec G701 -- insertBootstrap is repository-owned SQL passed through the fixed dialect placeholder rewriter; singleton id and user id are still bound as parameters
-	if _, err := tx.ExecContext(ctx, insertBootstrap, 1, userID, now); err != nil {
-		if IsUniqueConstraintErr(err) || isIdentityBootstrapSingletonErr(err) {
-			return nil, fmt.Errorf("identity bootstrap: %w", ErrDuplicate)
-		}
-		return nil, fmt.Errorf("marking identity bootstrap complete: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit identity bootstrap transaction: %w", err)
-	}
 	user.ID = userID
 	session.UserID = userID
 	session.ID = sessionID
@@ -337,10 +594,7 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	insertUser := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO users (display_name, email, avatar_url, avatar_asset_ref, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
+	insertUser := r.db.Dialect().RewritePlaceholders(insertUserReturningIDSQL)
 	var userID int64
 	//#nosec G701 -- insertUser is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
 	if err := tx.QueryRowContext(ctx,
@@ -364,9 +618,7 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 			Bootstrap:       false,
 			GrantedAt:       now,
 		}
-		insertAdmin := r.db.Dialect().RewritePlaceholders(`
-			INSERT INTO instance_admins (user_id, granted_by_user_id, bootstrap, granted_at)
-			VALUES (?, ?, ?, ?)`)
+		insertAdmin := r.db.Dialect().RewritePlaceholders(insertInstanceAdminSQL)
 		//#nosec G701 -- insertAdmin is repository-owned SQL passed through the fixed dialect placeholder rewriter; admin fields are still bound as parameters
 		if _, err := tx.ExecContext(ctx, insertAdmin, admin.UserID, nullInt64Ptr(admin.GrantedByUserID), boolToInt(admin.Bootstrap), admin.GrantedAt); err != nil {
 			return nil, fmt.Errorf("inserting redeemed invitation instance admin: %w", err)
@@ -379,10 +631,7 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	// repository lands. Until then, library-role redemptions create the
 	// user/session but defer the actual library grant.
 
-	redeemQuery := r.db.Dialect().RewritePlaceholders(`
-		UPDATE invitations
-		SET redeemed_at = ?, redeemed_by_user_id = ?, updated_at = ?
-		WHERE token_hash = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`)
+	redeemQuery := r.db.Dialect().RewritePlaceholders(markInvitationRedeemedSQL)
 	//#nosec G701 -- redeemQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; redemption fields and token hash are still bound as parameters
 	result, err := tx.ExecContext(ctx, redeemQuery, now, userID, now, invitationTokenHash, now)
 	if err != nil {
@@ -396,10 +645,7 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 		return nil, ErrNotFound
 	}
 
-	insertSession := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
+	insertSession := r.db.Dialect().RewritePlaceholders(insertSessionReturningIDSQL)
 	var sessionID int64
 	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
 	if err := tx.QueryRowContext(ctx,
@@ -701,6 +947,28 @@ func NewSessionRepository(db *DB) *SessionRepository {
 
 // Create inserts a new session and returns its ID.
 func (r *SessionRepository) Create(ctx context.Context, session *models.Session) (int64, error) {
+	if session != nil {
+		if err := requirePositiveUserID("session repository", session.UserID); err != nil {
+			return 0, err
+		}
+	}
+	return r.create(ctx, session, false)
+}
+
+// CreateForActiveUser inserts a new session only when its user still exists and
+// is active at insert time. It closes login/deactivation races where a service
+// observes an active user, then a concurrent deactivation commits before the
+// session insert.
+func (r *SessionRepository) CreateForActiveUser(ctx context.Context, session *models.Session) (int64, error) {
+	if session != nil {
+		if err := requirePositiveUserID("session repository", session.UserID); err != nil {
+			return 0, err
+		}
+	}
+	return r.create(ctx, session, true)
+}
+
+func (r *SessionRepository) create(ctx context.Context, session *models.Session, requireActiveUser bool) (int64, error) {
 	if session == nil {
 		return 0, fmt.Errorf("session is nil")
 	}
@@ -714,15 +982,8 @@ func (r *SessionRepository) Create(ctx context.Context, session *models.Session)
 	session.CreatedAt = now
 	session.UpdatedAt = now
 
-	query := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
-
-	var id int64
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
-		query,
+	queryText := insertSessionReturningIDSQL
+	args := []any{
 		session.TokenHash,
 		session.UserID,
 		session.ExpiresAt,
@@ -733,7 +994,31 @@ func (r *SessionRepository) Create(ctx context.Context, session *models.Session)
 		nullUnixTimePtr(session.AbsoluteExpiresAt),
 		session.CreatedAt,
 		session.UpdatedAt,
-	).Scan(&id)
+	}
+	if requireActiveUser {
+		queryText = insertSessionForActiveUserSQL
+		args = []any{
+			session.TokenHash,
+			session.ExpiresAt,
+			nullUnixTimePtr(session.RevokedAt),
+			nullString(session.UserAgent),
+			nullString(session.IPAddress),
+			nullInt64Ptr(session.LineageID),
+			nullUnixTimePtr(session.AbsoluteExpiresAt),
+			session.CreatedAt,
+			session.UpdatedAt,
+			session.UserID,
+			models.UserStatusActive,
+		}
+	}
+	query := r.db.Dialect().RewritePlaceholders(queryText)
+
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+	err := r.db.Writer().QueryRowContext(ctx, query, args...).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, ErrNotFound
+	}
 	if err != nil {
 		return 0, fmt.Errorf("inserting session: %w", err)
 	}
@@ -822,10 +1107,7 @@ func (r *SessionRepository) Revoke(ctx context.Context, tokenHash string, revoke
 // RevokeByID marks a session revoked by ID.
 func (r *SessionRepository) RevokeByID(ctx context.Context, id int64, revokedAt models.UnixTime) error {
 	updatedAt := models.Now()
-	query := r.db.Dialect().RewritePlaceholders(`
-		UPDATE sessions
-		SET revoked_at = ?, updated_at = ?
-		WHERE id = ? AND revoked_at IS NULL`)
+	query := r.db.Dialect().RewritePlaceholders(revokeSessionByIDSQL)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and id are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, query, revokedAt, updatedAt, id)
 	if err != nil {
@@ -866,6 +1148,29 @@ func (r *SessionRepository) RevokeFamily(ctx context.Context, lineageRoot int64,
 	return affected, nil
 }
 
+// RevokeAllByUserID revokes every non-revoked session for userID and returns the
+// count revoked. Used by account deactivation to terminate every active session
+// for the user (including the caller's own). A zero count is NOT an error — the
+// revoke is idempotent, so a second call on a user with no active sessions
+// affects zero rows.
+func (r *SessionRepository) RevokeAllByUserID(ctx context.Context, userID int64, revokedAt models.UnixTime) (int64, error) {
+	if err := requirePositiveUserID("session repository", userID); err != nil {
+		return 0, err
+	}
+	updatedAt := models.Now()
+	query := r.db.Dialect().RewritePlaceholders(revokeAllSessionsByUserIDSQL)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and user id are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, revokedAt, updatedAt, userID)
+	if err != nil {
+		return 0, fmt.Errorf("revoking all sessions for user %d: %w", userID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("getting rows affected: %w", err)
+	}
+	return affected, nil
+}
+
 // Rotate atomically rotates a session: it revokes currentID and inserts
 // successor in a single transaction, returning the inserted successor with
 // its assigned ID. The guarded revoke (revoked_at IS NULL) makes rotation
@@ -886,58 +1191,50 @@ func (r *SessionRepository) Rotate(ctx context.Context, currentID int64, success
 	successor.CreatedAt = now
 	successor.UpdatedAt = now
 
-	tx, err := r.db.Writer().BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin session rotation transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
+	return withSerializableTx(ctx, r.db.Writer(), "session rotation", func(tx *sql.Tx) (*models.Session, error) {
+		revokeQuery := r.db.Dialect().RewritePlaceholders(revokeSessionByIDSQL)
+		//#nosec G701 -- revokeQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and id are still bound as parameters
+		result, err := tx.ExecContext(ctx, revokeQuery, now, now, currentID)
+		if err != nil {
+			return nil, fmt.Errorf("revoking rotated session %d: %w", currentID, err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("getting rows affected for session rotation: %w", err)
+		}
+		if affected != 1 {
+			// Lost a concurrent rotation race, or the session was already
+			// revoked (logout / reuse detection). No successor is inserted.
+			return nil, ErrNotFound
+		}
 
-	revokeQuery := r.db.Dialect().RewritePlaceholders(`
-		UPDATE sessions
-		SET revoked_at = ?, updated_at = ?
-		WHERE id = ? AND revoked_at IS NULL`)
-	//#nosec G701 -- revokeQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and id are still bound as parameters
-	result, err := tx.ExecContext(ctx, revokeQuery, now, now, currentID)
-	if err != nil {
-		return nil, fmt.Errorf("revoking rotated session %d: %w", currentID, err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return nil, fmt.Errorf("getting rows affected for session rotation: %w", err)
-	}
-	if affected != 1 {
-		// Lost a concurrent rotation race, or the session was already
-		// revoked (logout / reuse detection). No successor is inserted.
-		return nil, ErrNotFound
-	}
+		insertSession := r.db.Dialect().RewritePlaceholders(insertSessionForActiveUserSQL)
+		var successorID int64
+		//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+		err = tx.QueryRowContext(ctx,
+			insertSession,
+			successor.TokenHash,
+			successor.ExpiresAt,
+			nullUnixTimePtr(successor.RevokedAt),
+			nullString(successor.UserAgent),
+			nullString(successor.IPAddress),
+			nullInt64Ptr(successor.LineageID),
+			nullUnixTimePtr(successor.AbsoluteExpiresAt),
+			successor.CreatedAt,
+			successor.UpdatedAt,
+			successor.UserID,
+			models.UserStatusActive,
+		).Scan(&successorID)
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inserting rotated session successor: %w", err)
+		}
 
-	insertSession := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO sessions (session_token_hash, user_id, expires_at, revoked_at, user_agent, ip_address, lineage_id, absolute_expires_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
-	var successorID int64
-	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
-	if err := tx.QueryRowContext(ctx,
-		insertSession,
-		successor.TokenHash,
-		successor.UserID,
-		successor.ExpiresAt,
-		nullUnixTimePtr(successor.RevokedAt),
-		nullString(successor.UserAgent),
-		nullString(successor.IPAddress),
-		nullInt64Ptr(successor.LineageID),
-		nullUnixTimePtr(successor.AbsoluteExpiresAt),
-		successor.CreatedAt,
-		successor.UpdatedAt,
-	).Scan(&successorID); err != nil {
-		return nil, fmt.Errorf("inserting rotated session successor: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit session rotation transaction: %w", err)
-	}
-	successor.ID = successorID
-	return successor, nil
+		successor.ID = successorID
+		return successor, nil
+	})
 }
 
 // DeleteTerminalBefore deletes sessions that are terminal (revoked or expired)
@@ -1311,10 +1608,7 @@ func (r *InvitationRepository) MarkRedeemed(ctx context.Context, tokenHash strin
 		return err
 	}
 	redeemedAt := r.trustedNow()
-	query := r.db.Dialect().RewritePlaceholders(`
-		UPDATE invitations
-		SET redeemed_at = ?, redeemed_by_user_id = ?, updated_at = ?
-		WHERE token_hash = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`)
+	query := r.db.Dialect().RewritePlaceholders(markInvitationRedeemedSQL)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; redemption fields and token hash are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, query, redeemedAt, redeemedByUserID, redeemedAt, tokenHash, redeemedAt)
 	if err != nil {

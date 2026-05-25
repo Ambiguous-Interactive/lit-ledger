@@ -116,6 +116,39 @@ classifications:
       repository transaction.
 
   # ---------------------------------------------------------------
+  # Profile / self-service
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/profile
+    classification: authenticated
+    rationale: >-
+      Returns the authenticated caller's own profile and resolved
+      preferences. Principal-scoped to the caller's user id; no library
+      scoping. Any signed-in user may read their own profile.
+  - method: PUT
+    path: /api/profile
+    classification: authenticated
+    rationale: >-
+      Updates the authenticated caller's own profile (display name) and
+      preference namespaces. Principal-scoped to the caller's user id; no
+      library scoping. Any signed-in user may update their own profile.
+  - method: GET
+    path: /api/profile/export
+    classification: authenticated
+    rationale: >-
+      Exports the authenticated caller's own profile, preferences, ratings,
+      reviews, and reading status. Principal-scoped to the caller's user id;
+      a caller can only export their own data. No library scoping.
+  - method: POST
+    path: /api/profile/deactivate
+    classification: authenticated
+    rationale: >-
+      Self-service deactivation of the authenticated caller's own account
+      (status=disabled, all sessions revoked). Principal-scoped to the
+      caller's user id; guarded against removing the last active instance
+      admin (409). No library scoping.
+
+  # ---------------------------------------------------------------
   # Books
   # ---------------------------------------------------------------
   - method: GET
@@ -682,10 +715,13 @@ classifications:
     rationale: Per-book recommendations; library membership.
   - method: POST
     path: /api/books/:id/recommendations
-    classification: library-scoped
+    classification: admin-scoped
+    admin_scope: instance
     rationale: >-
-      Generate recommendations for a book; requires contributor on the
-      owning library (mutating LLM-backed op).
+      Generate and replace stored LLM recommendations for a book. Stored
+      recommendation rows are global content and replacement cascades
+      per-user dismissal rows, so until library-admin permissions exist this
+      mutating operation is restricted to instance_admin.
   - method: POST
     path: /api/books/:id/similar
     classification: library-scoped

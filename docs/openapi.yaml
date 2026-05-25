@@ -328,6 +328,102 @@ paths:
           description: Invitation is missing, redeemed, or already revoked.
         "500":
           description: Internal server error during invitation revocation.
+  /api/profile:
+    get:
+      operationId: getProfile
+      summary: Get the authenticated caller's profile and preferences.
+      tags:
+        - profile
+      responses:
+        "200":
+          description: The caller's profile and resolved preferences.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while resolving the profile.
+    put:
+      operationId: updateProfile
+      summary: Update the authenticated caller's profile and preferences.
+      description: >
+        Applies the non-nil fields of the request to the caller's profile and
+        preferences. Omitting a field (including a whole preferences namespace)
+        leaves it unchanged. A provided preferences namespace fully replaces
+        that namespace: any field omitted within it takes its zero value (for
+        example, sending `{"notificationPreferences": {}}` sets every
+        notification channel to false).
+      tags:
+        - profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: The updated profile and resolved preferences.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileResponse"
+        "400":
+          description: >-
+            Invalid request body, empty display name, or an out-of-range theme
+            or default book view.
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while updating the profile.
+  /api/profile/export:
+    get:
+      operationId: exportProfile
+      summary: Export the authenticated caller's profile and owned content.
+      description: >
+        Returns the caller's profile, preferences, ratings, reviews, and
+        reading status. Collections are always present as arrays (empty when
+        the caller owns no rows).
+      tags:
+        - profile
+      responses:
+        "200":
+          description: The caller's full data export.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileExportResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while building the export.
+  /api/profile/deactivate:
+    post:
+      operationId: deactivateAccount
+      summary: Deactivate the authenticated caller's own account.
+      description: >
+        Disables the caller's account (status=disabled) and revokes every
+        active session. Idempotent on an already-disabled account. Returns 409
+        when the caller is the last active instance admin.
+      tags:
+        - profile
+      responses:
+        "200":
+          description: Account deactivated and all sessions revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeactivateAccountResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "409":
+          description: >-
+            The caller is the last active instance admin and cannot deactivate
+            without orphaning the instance.
+        "500":
+          description: Internal server error during account deactivation.
   /api/health:
     get:
       operationId: getHealth
@@ -934,3 +1030,209 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/SystemStatusPayload"
+    NotificationPreferencesPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - emailEnabled
+        - pushEnabled
+        - recommendationsEnabled
+      properties:
+        emailEnabled:
+          type: boolean
+        pushEnabled:
+          type: boolean
+        recommendationsEnabled:
+          type: boolean
+    ReadingPreferencesPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - theme
+        - defaultBookView
+      properties:
+        theme:
+          type: string
+          enum:
+            - system
+            - light
+            - dark
+        defaultBookView:
+          type: string
+          enum:
+            - grid
+            - list
+    UserPreferencesPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - notificationPreferences
+        - readingPreferences
+        - createdAt
+        - updatedAt
+      properties:
+        notificationPreferences:
+          $ref: "#/components/schemas/NotificationPreferencesPayload"
+        readingPreferences:
+          $ref: "#/components/schemas/ReadingPreferencesPayload"
+        createdAt:
+          type: ["string", "null"]
+          format: date-time
+          description: >
+            null means preferences not yet customized; service defaults are in
+            effect.
+        updatedAt:
+          type: ["string", "null"]
+          format: date-time
+          description: >
+            null means preferences not yet customized; service defaults are in
+            effect.
+    ProfilePayload:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - preferences
+      properties:
+        user:
+          $ref: "#/components/schemas/AuthUserPayload"
+        preferences:
+          $ref: "#/components/schemas/UserPreferencesPayload"
+    ProfileResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ProfilePayload"
+    UpdateProfileRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName:
+          type: string
+        notificationPreferences:
+          $ref: "#/components/schemas/NotificationPreferencesPayload"
+        readingPreferences:
+          $ref: "#/components/schemas/ReadingPreferencesPayload"
+    UserRatingExport:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - rating
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        rating:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    UserReviewExport:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - reviewText
+        - containsSpoilers
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        reviewText:
+          type: string
+        containsSpoilers:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ReadingStatusExport:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - bookId
+        - status
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        status:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ProfileExportPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - exportedAt
+        - profile
+        - ratings
+        - reviews
+        - readingStatus
+      properties:
+        exportedAt:
+          type: string
+          format: date-time
+        profile:
+          $ref: "#/components/schemas/ProfilePayload"
+        ratings:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserRatingExport"
+        reviews:
+          type: array
+          items:
+            $ref: "#/components/schemas/UserReviewExport"
+        readingStatus:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReadingStatusExport"
+    ProfileExportResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/ProfileExportPayload"
+    DeactivateAccountResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/StatusPayload"
