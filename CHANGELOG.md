@@ -56,6 +56,29 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- CI test cadence: race detection and coverage profiling moved off the
+  PR/push/merge_group hot path. The required `test-backend` job in
+  `.github/workflows/ci.yml` now runs without `-race` and without
+  `-coverprofile`, cutting the Ubuntu leg of that job from ~25 minutes
+  (race detector ~10x CPU + atomic-mode coverage tax combined to drive
+  per-package wall times of internal/db 908s, internal/api 876s,
+  internal/services 418s on baseline run 26410873805) toward the Windows
+  baseline (~6m44s for the same suite). Coverage now runs in a sibling
+  `test-backend-coverage` job (ubuntu-latest, no `-race`, with
+  `-coverprofile` + `scripts/check-coverage.sh`), in parallel with
+  `test-backend`, so the coverage gate is preserved on every PR. Race
+  detection moves to a new `.github/workflows/ci-nightly-race.yml`
+  workflow (schedule at 08:17 UTC daily plus `workflow_dispatch`, ubuntu +
+  macos matrix, `-race -coverprofile`), so concurrency regressions are
+  still caught before release. The new `test-backend-coverage` job is
+  part of the `CI Success` required check (`ci-success.needs`), so a
+  failing coverage gate still blocks merge. Documented as
+  `.llm/context.md` rule 53 and enforced by
+  `scripts/check-ci-workflow-guards.mjs` + `.test.mjs` (the PR-path
+  `test-backend` MUST NOT pass `-race` or `-coverprofile`; the coverage
+  job MUST exist with the expected shape; the nightly workflow MUST
+  exist and run `-race`).
+
 - The production `docker/docker-compose.yml` now stores the lit-ledger app's
   data (the SQLite database) in the `app-data` Docker named volume instead of
   bind-mounting the host `./data` directory at `/app/data`. Docker seeds the

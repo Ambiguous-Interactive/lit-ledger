@@ -1,0 +1,96 @@
+name: CI Nightly (Race)
+
+# Nightly race detector + cross-OS test run. The race detector adds ~10x CPU
+# overhead and a per-goroutine memory tax that, combined with atomic-mode
+# coverage instrumentation, was driving the Ubuntu test-backend job to ~25
+# minutes on every PR (see baseline run 26410873805). The PR/push/merge_group
+# `test-backend` job in ci.yml deliberately runs WITHOUT -race so PR feedback
+# stays fast; THIS workflow runs -race nightly so we still catch concurrency
+# bugs before they land in a release. Anyone can also trigger it on demand
+# via workflow_dispatch to validate a suspect change.
+#
+# This workflow is NOT a required check (intentionally). The PR gate is
+# `CI Success` in ci.yml; failures here surface as a red nightly run and an
+# issue in the team's triage queue.
+#
+# See `.llm/context.md` rule 53 for the policy that fixes this split forever.
+
+on:
+  schedule:
+    # 08:17 UTC daily — off-peak for North America evenings and EU mornings.
+    # Minute is non-zero so the runner does not coincide with the GitHub
+    # cron "herd" that fires every workflow scheduled at :00.
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-nightly-race-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-backend-race:
+    name: Test Backend Race (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Same 60m headroom as the historical PR-path job. The race detector +
+    # atomic-mode coverage on Ubuntu legitimately approaches the per-package
+    # 25m budget; 60m bounds a runaway hang without racing the per-package
+    # guard. Windows is excluded because -race requires CGO=1 and the runner
+    # lacks a working GCC toolchain.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Run race tests
+        shell: bash
+        run: |
+          export CGO_ENABLED=1
+          echo "Nightly race diagnostics: matrix.os=${{ matrix.os }} race=enabled CGO_ENABLED=$CGO_ENABLED"
+          go env GOOS GOARCH CGO_ENABLED
+
+          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
+            echo "::error::Failed to list backend Go packages for nightly race tests"
+            exit 1
+          fi
+
+          backend_packages=()
+          while IFS= read -r pkg; do
+            pkg="${pkg%$'\r'}"
+            [[ -z "$pkg" ]] && continue
+            backend_packages+=("$pkg")
+          done <<< "$backend_packages_raw"
+
+          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
+            echo "::error::No backend Go packages found for nightly race tests"
+            exit 1
+          fi
+
+          echo "Race-testing ${#backend_packages[@]} backend packages"
+          # -timeout=25m per-package: race + atomic-coverage on Ubuntu hits
+          # the heavy packages (internal/db full-migration-per-contract,
+          # internal/services concurrent fan-out) hard. Matches the original
+          # PR-path budget from before the race/coverage split.
+          go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 \
+            -coverprofile=coverage-race-${{ matrix.os }}.out \
+            "${backend_packages[@]}"
+
+      - name: Upload nightly race coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-coverage-race-${{ matrix.os }}
+          path: coverage-race-${{ matrix.os }}.out
+          retention-days: 14

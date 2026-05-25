@@ -11,8 +11,11 @@ import {
   GATE_JOBS_INPUT,
   LINT_FRONTEND_JOB_ID,
   LIVE_REQUIRED_CHECK_JOB_ID,
+  TEST_BACKEND_COVERAGE_JOB_ID,
+  TEST_BACKEND_JOB_ID,
   TEST_FRONTEND_E2E_JOB_ID,
   TEST_FRONTEND_JOB_ID,
+  checkCiNightlyRaceWorkflow,
   checkCiWorkflowGuards,
   jobRequiresAlwaysGuard,
 } from "./check-ci-workflow-guards.mjs";
@@ -47,6 +50,31 @@ const baseWorkflow = () => ({
           name: "Verify lint prerequisite",
           if: "${{ needs.lint-workflows.result != 'success' }}",
           run: "exit 1",
+        },
+        {
+          name: "Run tests",
+          run: "go test -timeout=10m -shuffle=on -count=1 -tags fts5 ./...",
+        },
+      ],
+    },
+    "test-backend-coverage": {
+      "timeout-minutes": 30,
+      if: EXPECTED_ALWAYS_GUARD,
+      needs: ["lint-workflows"],
+      "runs-on": "ubuntu-latest",
+      steps: [
+        {
+          name: "Verify lint prerequisite",
+          if: "${{ needs.lint-workflows.result != 'success' }}",
+          run: "exit 1",
+        },
+        {
+          name: "Run tests with coverage",
+          run: "go test -timeout=20m -shuffle=on -count=1 -tags fts5 -coverprofile=coverage-ubuntu-latest.out ./...",
+        },
+        {
+          name: "Backend coverage gate",
+          run: "bash scripts/check-coverage.sh coverage-ubuntu-latest.out",
         },
       ],
     },
@@ -146,6 +174,7 @@ const baseWorkflow = () => ({
       needs: [
         "lint-workflows",
         "test-backend",
+        "test-backend-coverage",
         "lint-frontend",
         "test-frontend",
         "test-frontend-e2e",
@@ -633,4 +662,398 @@ test("gate step must not set a step-level if", () => {
   assert.deepEqual(checkCiWorkflowGuards(workflow), [
     "jobs.ci-success step must not set a step-level if",
   ]);
+});
+
+// ---------------------------------------------------------------------------
+// Race / coverage cadence policy (.llm/context.md rule 53).
+// The PR/push/merge_group `test-backend` job MUST NOT pass -race or
+// -coverprofile (their combined 10x + atomic-mode tax drove Ubuntu wall time
+// to ~25m on baseline run 26410873805). Race detection moved to
+// ci-nightly-race.yml; coverage moved to a sibling test-backend-coverage job
+// (ubuntu-only, no -race). Comments and diagnostic echos may legitimately
+// mention these flags; only the actual `go test` invocation is policy-bearing.
+// ---------------------------------------------------------------------------
+
+test("test-backend may carry the race/coverage policy comments and diagnostic echos", () => {
+  const workflow = baseWorkflow();
+  workflow.jobs[TEST_BACKEND_JOB_ID].steps.push({
+    name: "Run tests",
+    run: [
+      "# PR/push/merge_group cadence intentionally runs WITHOUT -race and",
+      "# WITHOUT -coverprofile (atomic mode); both moved off the hot path.",
+      'echo "Backend test diagnostics: race=disabled CGO_ENABLED=0 shuffle=on count=1"',
+      "go test -timeout=10m -shuffle=on -count=1 -tags fts5 ./...",
+    ].join("\n"),
+  });
+  // Replace the original Run tests step to avoid duplicate-name churn.
+  const steps = workflow.jobs[TEST_BACKEND_JOB_ID].steps;
+  workflow.jobs[TEST_BACKEND_JOB_ID].steps = steps.filter(
+    (step, idx) => idx === 0 || step.name !== "Run tests" || idx === steps.length - 1,
+  );
+  assert.deepEqual(checkCiWorkflowGuards(workflow), []);
+});
+
+test("test-backend Run tests step must not pass -race to go test", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  runStep.run =
+    "go test -race -timeout=10m -shuffle=on -count=1 -tags fts5 ./...";
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some(
+      (e) =>
+        e.startsWith(`jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -race`),
+    ),
+    `expected -race violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend Run tests step must not pass -coverprofile to go test", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  runStep.run =
+    "go test -timeout=10m -shuffle=on -count=1 -tags fts5 -coverprofile=c.out ./...";
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(
+        `jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -coverprofile`,
+      ),
+    ),
+    `expected -coverprofile violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend must include a 'Run tests' step", () => {
+  const workflow = baseWorkflow();
+  workflow.jobs[TEST_BACKEND_JOB_ID].steps = workflow.jobs[
+    TEST_BACKEND_JOB_ID
+  ].steps.filter((step) => step.name !== "Run tests");
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.includes(
+      `jobs.${TEST_BACKEND_JOB_ID} must include a 'Run tests' step`,
+    ),
+    `expected missing-Run-tests violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend-coverage job must exist", () => {
+  const workflow = baseWorkflow();
+  delete workflow.jobs[TEST_BACKEND_COVERAGE_JOB_ID];
+  // Remove the now-broken needs entry from the gate so the gate-needs check
+  // does not double-report. (The gate guard would otherwise report this job
+  // as missing from `needs`.)
+  workflow.jobs[GATE_JOB_ID].needs = workflow.jobs[GATE_JOB_ID].needs.filter(
+    (id) => id !== TEST_BACKEND_COVERAGE_JOB_ID,
+  );
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(`jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must exist`),
+    ),
+    `expected missing-coverage-job violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend-coverage must run on ubuntu-latest", () => {
+  const workflow = baseWorkflow();
+  workflow.jobs[TEST_BACKEND_COVERAGE_JOB_ID]["runs-on"] = "macos-latest";
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.includes(
+        `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must run on ubuntu-latest`,
+      ),
+    ),
+    `expected runs-on violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend-coverage Run tests with coverage step must pass -coverprofile", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_COVERAGE_JOB_ID].steps.find(
+    (step) => step.name === "Run tests with coverage",
+  );
+  runStep.run = "go test -timeout=20m -shuffle=on -count=1 -tags fts5 ./...";
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.includes(
+        `'Run tests with coverage' step must pass -coverprofile`,
+      ),
+    ),
+    `expected missing-coverprofile violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend-coverage Run tests with coverage step must not pass -race", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_COVERAGE_JOB_ID].steps.find(
+    (step) => step.name === "Run tests with coverage",
+  );
+  runStep.run =
+    "go test -race -timeout=20m -shuffle=on -count=1 -tags fts5 -coverprofile=c.out ./...";
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) => e.includes(`step must not pass -race`)),
+    `expected -race violation on coverage job, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend-coverage must include a Backend coverage gate step running check-coverage.sh", () => {
+  const workflow = baseWorkflow();
+  workflow.jobs[TEST_BACKEND_COVERAGE_JOB_ID].steps = workflow.jobs[
+    TEST_BACKEND_COVERAGE_JOB_ID
+  ].steps.filter((step) => step.name !== "Backend coverage gate");
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.includes(
+        `'Backend coverage gate' step that runs scripts/check-coverage.sh`,
+      ),
+    ),
+    `expected missing-gate-step violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Nightly race workflow (ci-nightly-race.yml). Race detection moved here OUT
+// of the PR-path test-backend job (.llm/context.md rule 53). The file must
+// exist, run -race in go test, and trigger on a schedule + workflow_dispatch.
+// ---------------------------------------------------------------------------
+
+const baseNightlyWorkflow = () => ({
+  on: {
+    schedule: [{ cron: "17 8 * * *" }],
+    workflow_dispatch: {},
+  },
+  jobs: {
+    "test-backend-race": {
+      "timeout-minutes": 60,
+      "runs-on": "${{ matrix.os }}",
+      strategy: { matrix: { os: ["ubuntu-latest", "macos-latest"] } },
+      steps: [
+        {
+          name: "Run race tests",
+          run: "go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 -coverprofile=c.out ./...",
+        },
+      ],
+    },
+  },
+});
+
+test("clean nightly race workflow passes", () => {
+  assert.deepEqual(checkCiNightlyRaceWorkflow(baseNightlyWorkflow()), []);
+});
+
+test("nightly race workflow must define a schedule", () => {
+  const workflow = baseNightlyWorkflow();
+  delete workflow.on.schedule;
+  const errors = checkCiNightlyRaceWorkflow(workflow);
+  assert.ok(
+    errors.some((e) => e.includes("on.schedule")),
+    `expected schedule violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("nightly race workflow must include workflow_dispatch", () => {
+  const workflow = baseNightlyWorkflow();
+  delete workflow.on.workflow_dispatch;
+  const errors = checkCiNightlyRaceWorkflow(workflow);
+  assert.ok(
+    errors.some((e) => e.includes("workflow_dispatch")),
+    `expected workflow_dispatch violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("nightly race workflow must define the test-backend-race job", () => {
+  const workflow = baseNightlyWorkflow();
+  delete workflow.jobs["test-backend-race"];
+  const errors = checkCiNightlyRaceWorkflow(workflow);
+  assert.ok(
+    errors.some((e) => e.includes("test-backend-race")),
+    `expected missing-job violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("nightly race workflow must run go test with -race", () => {
+  const workflow = baseNightlyWorkflow();
+  workflow.jobs["test-backend-race"].steps[0].run =
+    "go test -timeout=25m -shuffle=on -count=1 -tags fts5 ./...";
+  const errors = checkCiNightlyRaceWorkflow(workflow);
+  assert.ok(
+    errors.some((e) => e.includes("must run `go test -race`")),
+    `expected missing-race violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+// Regression guards (adversarial review of session 074). Bypass classes that
+// were previously possible but are now closed; these tests pin them shut.
+
+test("test-backend forbids quoted -race in the go test invocation", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  // Shell treats "-race", '-race' and -race identically as a positional arg
+  // for `go test`, so the guard must too.
+  runStep.run =
+    'go test "-race" -timeout=10m -shuffle=on -count=1 -tags fts5 ./...';
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(`jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -race`),
+    ),
+    `expected -race violation for quoted flag, got: ${JSON.stringify(errors)}`,
+  );
+
+  runStep.run =
+    "go test '-race' -timeout=10m -shuffle=on -count=1 -tags fts5 ./...";
+  const errors2 = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors2.some((e) =>
+      e.startsWith(`jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -race`),
+    ),
+    `expected -race violation for single-quoted flag, got: ${JSON.stringify(errors2)}`,
+  );
+});
+
+test("test-backend forbids -race in a second go test invocation within the same run-block", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  // Two invocations in the same step: the first is clean, the second smuggles
+  // -race. The guard MUST scan every invocation, not just the first.
+  runStep.run = [
+    "go test -timeout=5m -shuffle=on -count=1 -tags fts5 ./internal/contracts/...",
+    "go test -race -timeout=10m -shuffle=on -count=1 -tags fts5 ./internal/db/...",
+  ].join("\n");
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(`jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -race`),
+    ),
+    `expected -race violation for second invocation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend forbids -coverprofile in a second go test invocation within the same run-block", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  runStep.run = [
+    "go test -timeout=5m -shuffle=on -count=1 -tags fts5 ./internal/contracts/...",
+    "go test -timeout=10m -shuffle=on -count=1 -tags fts5 -coverprofile=c.out ./internal/db/...",
+  ].join("\n");
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(
+        `jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -coverprofile`,
+      ),
+    ),
+    `expected -coverprofile violation for second invocation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend tolerates =value style: -tags=fts5 is not confused with a forbidden flag", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  // Sanity: the `-tags=fts5` form (which is shell-equivalent to `-tags fts5`)
+  // and benign args do NOT register as -race or -coverprofile.
+  runStep.run = "go test -timeout=10m -shuffle=on -count=1 -tags=fts5 ./...";
+  assert.deepEqual(checkCiWorkflowGuards(workflow), []);
+});
+
+// Round-2 adversarial regression guards. Closes three additional bypass
+// classes the second-round reviewer found in the first hardening pass.
+
+test("test-backend forbids -race smuggled via trailing-whitespace-in-quote", () => {
+  // Bash treats `"-race "` as a single shell argument (`-race ` literally),
+  // but the prior tokenizer skipped quote-stripping when the token had
+  // trailing whitespace, so the literal `"-race"` would survive token match.
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  runStep.run =
+    'go test "-race " -timeout=10m -shuffle=on -count=1 -tags fts5 ./...';
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(`jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -race`),
+    ),
+    `expected -race violation for half-open-quoted token, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend forbids -race wrapped in `eval`", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  runStep.run = 'eval "go test -race -timeout=10m -count=1 -tags fts5 ./..."';
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(`jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -race`),
+    ),
+    `expected -race violation for eval wrapper, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend forbids -race wrapped in `bash -c`", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  runStep.run = 'bash -c "go test -race -timeout=10m -count=1 -tags fts5 ./..."';
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(`jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -race`),
+    ),
+    `expected -race violation for bash -c wrapper, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("test-backend forbids -race after semicolon-chained command on same line", () => {
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  // Reviewer noted this likely works under the prior regex; pin it down.
+  runStep.run =
+    "go test -timeout=5m -count=1 -tags fts5 ./internal/contracts; go test -race -timeout=10m -count=1 -tags fts5 ./internal/db";
+  const errors = checkCiWorkflowGuards(workflow);
+  assert.ok(
+    errors.some((e) =>
+      e.startsWith(`jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass -race`),
+    ),
+    `expected -race violation for semicolon-chained invocation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("`cargo test` and similar non-go-test commands do NOT trigger the policy", () => {
+  // Sanity: the new word-boundary in `extractGoTestInvocations` must not
+  // false-positive on `cargo test`, `mygo test`, etc. (Tooling outside Go is
+  // out of scope for rule 53.)
+  const workflow = baseWorkflow();
+  const runStep = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  runStep.run = [
+    "cargo test --release -- --include-ignored # -race here is irrelevant",
+    "go test -timeout=10m -shuffle=on -count=1 -tags fts5 ./...",
+  ].join("\n");
+  assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });

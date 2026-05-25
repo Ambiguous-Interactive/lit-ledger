@@ -266,14 +266,21 @@ jobs:
   test-backend:
     name: Test Backend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Generous headroom over the 25m PER-PACKAGE budget below: on a cold/slow
-    # macOS or Windows -race runner, compile + the two simultaneously-heavy-but-
-    # correct packages (internal/db full-migration-per-contract, internal/services
-    # concurrent fan-out) can each legitimately approach 25m, so a 45m job cap
-    # could kill a correct-but-slow run before the real per-package guard fires
-    # (which, post false-green fix, is a genuine RED blocking a good PR). 60m
-    # bounds a true workflow-level hang without racing the per-package budget.
-    timeout-minutes: 60
+    # PR/push/merge_group cadence: tests run WITHOUT -race and WITHOUT
+    # -coverprofile so feedback is fast. The race detector adds ~10x CPU
+    # overhead and atomic-mode coverage instrumentation compounds it; in
+    # combination they drove the Ubuntu leg of this job to ~25 minutes
+    # (baseline run 26410873805, internal/db 908s + internal/api 876s +
+    # internal/services 418s). Race detection moved to ci-nightly-race.yml
+    # (full POSIX matrix, schedule + workflow_dispatch). Coverage moved to
+    # the sibling `test-backend-coverage` job (ubuntu-only, no -race) so
+    # it runs in parallel and the existing `scripts/check-coverage.sh`
+    # gate is preserved on the PR path. Cross-OS validation stays here as
+    # a fast 3-OS smoke-test (macOS + Windows still catch path/CRLF/locale
+    # regressions on every PR). See `.llm/context.md` rule 53.
+    # 20m bounds a runaway hang; without -race the heavy packages
+    # legitimately finish well under this on every supported OS.
+    timeout-minutes: 20
     # always() so this job still RUNS and fails loudly with attribution (via the
     # "Verify lint prerequisite" step) when an upstream lint fails, instead of
     # being skipped-in-needs. It must NEVER carry a job-level if that can be
@@ -330,22 +337,11 @@ jobs:
         run: |
           echo "shell diagnostics: bash_version=${BASH_VERSION:-unknown}"
 
-          race_flag=()
-          race_status="disabled"
-          cgo_enabled="0"
-
-          # Race detector is enabled on every POSIX runner the matrix supports.
-          # Windows is intentionally excluded: enabling -race forces CGO=1 on
-          # windows-amd64 where the runner does not ship a working GCC, so the
-          # entire test step fails to link. Revisit when CI gains a working
-          # Windows C toolchain.
-          if [[ "${{ matrix.os }}" == "ubuntu-latest" || "${{ matrix.os }}" == "macos-latest" ]]; then
-            race_flag=(-race)
-            race_status="enabled"
-            cgo_enabled="1"
-          fi
-
-          export CGO_ENABLED="$cgo_enabled"
+          # PR/push/merge_group cadence intentionally runs WITHOUT -race and
+          # WITHOUT -coverprofile (atomic mode); both moved off the hot path
+          # (see job-level comment above). CGO is disabled so the build does
+          # not need a host C toolchain on Windows.
+          export CGO_ENABLED=0
           # -shuffle=on randomizes test execution order so order-dependent
           # tests surface immediately. The chosen seed is logged on the first
           # failing line of `go test` output so a failing order can be
@@ -353,7 +349,7 @@ jobs:
           # -count=1 disables the test-result cache so each CI run actually
           # exercises the suite (not the cached pass) — pairs naturally with
           # -shuffle=on so a different order is exercised every run.
-          echo "Backend test diagnostics: matrix.os=${{ matrix.os }} race=${race_status} CGO_ENABLED=${CGO_ENABLED} shuffle=on count=1"
+          echo "Backend test diagnostics: matrix.os=${{ matrix.os }} race=disabled CGO_ENABLED=$CGO_ENABLED shuffle=on count=1"
           go env GOOS GOARCH CGO_ENABLED
 
           if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
@@ -376,36 +372,111 @@ jobs:
           echo "Backend packages under test (count=${#backend_packages[@]}):"
           printf '%s\n' "${backend_packages[@]}"
 
-          # -timeout is the PER-PACKAGE budget (Go's default is 10m). Under
-          # the race detector (~10x slowdown + per-goroutine bookkeeping) the
-          # inherently heavy packages — internal/db runs full SQLite
-          # migrations per repository-contract test, internal/services fans
-          # out concurrent workers — can legitimately approach the default
-          # and flake on a slow runner. 25m gives generous headroom for a
-          # correct-but-slow race run without masking a real hang (a true
-          # deadlock still trips it, just later). On non-race runs the suite
-          # finishes in a fraction of this, so the larger budget is a no-op.
-          # NOTE: for internal/db this is a deliberate stopgap for the
-          # full-migration-per-contract-test cost; a future optimization is a
-          # shared migrated-DB template copied per test. The api-package
-          # blow-up (a leaked metadata.Cache cleanup goroutine per router) is
-          # fixed at the source, not papered over by this budget.
-          go test "${race_flag[@]}" -timeout=25m -shuffle=on -count=1 -tags fts5 -coverprofile=coverage-${{ matrix.os }}.out "${backend_packages[@]}"
+          # -timeout is the PER-PACKAGE budget. Without -race + atomic
+          # coverage the heavy packages finish in well under 10m on every
+          # supported OS (Windows baseline: internal/db 107s, internal/api
+          # 86s, internal/services 118s). 10m bounds a hang while leaving
+          # headroom for a slow runner.
+          go test -timeout=10m -shuffle=on -count=1 -tags fts5 "${backend_packages[@]}"
+
+  test-backend-coverage:
+    name: Test Backend Coverage
+    runs-on: ubuntu-latest
+    # Coverage profiling uses atomic-mode instrumentation which is itself
+    # expensive on Ubuntu's slower runners; even WITHOUT -race the gated
+    # internal/db full-migration-per-contract path is the long pole here.
+    # 30m bounds a hang; the suite legitimately finishes well under this on
+    # a healthy runner.
+    timeout-minutes: 30
+    # always() + "Verify lint prerequisite" diagnostics step: same pattern as
+    # test-backend so an upstream lint failure surfaces with attribution
+    # instead of being silently skipped (which would launder a red gate into
+    # a false green on a required check). See .llm/context.md rule 53.
+    if: ${{ always() }}
+    needs:
+      - lint-workflows
+      - changelog-gate
+      - lint-backend
+    steps:
+      - name: Verify lint prerequisite
+        if: ${{ needs.lint-backend.result != 'success' }}
+        shell: bash
+        run: |
+          echo "::error::lint-backend must pass before backend coverage can run"
+          echo "Backend coverage diagnostics: \
+            lint-workflows.result=${{ needs.lint-workflows.result }} \
+            changelog-gate.result=${{ needs.changelog-gate.result }} \
+            lint-backend.result=${{ needs.lint-backend.result }}"
+          if [[ "${{ needs.lint-backend.result }}" == "skipped" ]]; then
+            echo "::notice::lint-backend was skipped; inspect lint-workflows/changelog-gate for the first upstream failure"
+          fi
+          echo "::notice::Inspect the Lint Backend job summary and backend-staticcheck-report artifact for root cause details"
+          {
+            echo "### Backend coverage gate"
+            echo ""
+            echo "- lint-workflows.result=${{ needs.lint-workflows.result }}"
+            echo "- changelog-gate.result=${{ needs.changelog-gate.result }}"
+            echo "- lint-backend.result=${{ needs.lint-backend.result }}"
+            echo "- next_step=Inspect Lint Backend summary and backend-staticcheck-report artifact"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests with coverage
+        shell: bash
+        run: |
+          # ubuntu-latest only: coverage gate has always been Ubuntu-only
+          # (macOS + Windows have CGO/test variability that artificially
+          # lowers coverage). Race detector is NOT enabled here; race runs
+          # nightly via ci-nightly-race.yml. See `.llm/context.md` rule 53.
+          export CGO_ENABLED=0
+          echo "Backend coverage diagnostics: race=disabled CGO_ENABLED=$CGO_ENABLED shuffle=on count=1"
+          go env GOOS GOARCH CGO_ENABLED
+
+          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
+            echo "::error::Failed to list backend Go packages for coverage"
+            exit 1
+          fi
+
+          backend_packages=()
+          while IFS= read -r pkg; do
+            pkg="${pkg%$'\r'}"
+            [[ -z "$pkg" ]] && continue
+            backend_packages+=("$pkg")
+          done <<< "$backend_packages_raw"
+
+          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
+            echo "::error::No backend Go packages found for coverage"
+            exit 1
+          fi
+          echo "Coverage-testing ${#backend_packages[@]} backend packages"
+
+          # -timeout=20m per-package: atomic coverage instrumentation slows
+          # the heavy packages enough that the leaner 10m budget on the
+          # cross-OS test-backend job is too tight here. Without -race, even
+          # the worst offenders (internal/db, internal/api) stay well under
+          # this limit; this bounds a hang.
+          go test -timeout=20m -shuffle=on -count=1 -tags fts5 \
+            -coverprofile=coverage-ubuntu-latest.out "${backend_packages[@]}"
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v7
         with:
-          name: backend-coverage-${{ matrix.os }}
-          path: coverage-${{ matrix.os }}.out
+          name: backend-coverage-ubuntu-latest
+          path: coverage-ubuntu-latest.out
           retention-days: 14
 
-      - name: Backend coverage gate (Linux only)
-        if: ${{ matrix.os == 'ubuntu-latest' }}
+      - name: Backend coverage gate
         shell: bash
         run: |
-          # CGO/test variability on macOS + Windows artificially lowers
-          # coverage; gate only on Ubuntu where the full test set runs.
-          bash scripts/check-coverage.sh coverage-${{ matrix.os }}.out
+          bash scripts/check-coverage.sh coverage-ubuntu-latest.out
 
   postgres-migrations:
     name: Postgres Migration-Up And Repository Contracts
@@ -995,6 +1066,7 @@ jobs:
       - plan-doc-consistency
       - lint-backend
       - test-backend
+      - test-backend-coverage
       - postgres-migrations
       - lint-frontend
       - test-frontend

@@ -27,6 +27,13 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 export const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
+// Nightly race detector workflow. Its existence is part of the cadence policy
+// (.llm/context.md rule 53): -race moved OUT of the PR-path test-backend job
+// and INTO this scheduled workflow so PR feedback stays fast while we still
+// catch concurrency bugs before they land in a release.
+export const CI_NIGHTLY_RACE_WORKFLOW_PATH =
+  ".github/workflows/ci-nightly-race.yml";
+export const CI_NIGHTLY_RACE_JOB_ID = "test-backend-race";
 
 // Required pull_request activity types. `edited` is intentionally absent: it
 // must never be able to trigger the required gate (see header).
@@ -64,6 +71,17 @@ export const LIVE_REQUIRED_CHECK_JOB_ID = "live-required-check";
 export const LINT_FRONTEND_JOB_ID = "lint-frontend";
 export const TEST_FRONTEND_JOB_ID = "test-frontend";
 export const TEST_FRONTEND_E2E_JOB_ID = "test-frontend-e2e";
+// Race/coverage cadence policy (see .llm/context.md rule 53). The PR/push/
+// merge_group `test-backend` job MUST NOT pass -race or -coverprofile (their
+// combined 10x + atomic-mode tax drove Ubuntu wall time to ~25m, baseline run
+// 26410873805). -race lives in ci-nightly-race.yml; -coverprofile lives in
+// the sibling `test-backend-coverage` job (ubuntu-only, no -race).
+export const TEST_BACKEND_JOB_ID = "test-backend";
+export const TEST_BACKEND_COVERAGE_JOB_ID = "test-backend-coverage";
+export const TEST_BACKEND_FORBIDDEN_GO_TEST_FLAGS = ["-race", "-coverprofile"];
+export const TEST_BACKEND_COVERAGE_REQUIRED_GO_TEST_FLAG = "-coverprofile";
+export const TEST_BACKEND_COVERAGE_FORBIDDEN_GO_TEST_FLAG = "-race";
+export const TEST_BACKEND_COVERAGE_RUNS_ON = "ubuntu-latest";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -216,7 +234,7 @@ const validateFrontendJobs = (jobs, errors) => {
     if (
       unitTestIndex !== -1 &&
       normalizeExpression(asArray(testJob.steps)[unitTestIndex]?.if) !==
-        "matrix.os != 'ubuntu-latest'"
+      "matrix.os != 'ubuntu-latest'"
     ) {
       record(
         errors,
@@ -232,7 +250,7 @@ const validateFrontendJobs = (jobs, errors) => {
     if (
       coverageIndex !== -1 &&
       normalizeExpression(asArray(testJob.steps)[coverageIndex]?.if) !==
-        "matrix.os == 'ubuntu-latest'"
+      "matrix.os == 'ubuntu-latest'"
     ) {
       record(
         errors,
@@ -267,6 +285,221 @@ const validateFrontendJobs = (jobs, errors) => {
         message: `jobs.${TEST_FRONTEND_E2E_JOB_ID} must run ${line}`,
       });
     }
+  }
+};
+
+// Extract every `go test ...` invocation (each possibly multi-line via bash
+// line continuations) from a run-block string. Strips bash `#` comments first
+// so that prose mentioning flags like `-race` (which is exactly what every
+// comment in the policy-aware run-blocks does) does not register as a flag.
+// Returns an array of flattened invocation strings (one per `go test` line).
+// A malicious or careless PR could place multiple `go test` invocations in a
+// single run-block; we MUST inspect every one of them, not just the first.
+const extractGoTestInvocations = (run) => {
+  if (typeof run !== "string" || run.length === 0) return [];
+  const lines = run.split(/\r?\n/);
+  // Drop pure-comment lines and trailing inline comments. We don't try to
+  // honor quoted '#' here because the workflow run-blocks never put '#' inside
+  // a quoted string for our policy checks; if that ever changes the test
+  // suite will catch it.
+  const noComments = lines.map((line) => {
+    const trimmed = line.replace(/^\s+/, "");
+    if (trimmed.startsWith("#")) return "";
+    return line.replace(/(^|[^\\])#.*$/, "$1");
+  });
+  const invocations = [];
+  for (let i = 0; i < noComments.length; i += 1) {
+    const line = noComments[i];
+    // Match `go test` anywhere on the line where it is not part of a longer
+    // identifier (so `cargo test` and `mygo test` don't match), even when
+    // preceded by a quote (`eval "go test ..."`, `bash -c 'go test ...'`)
+    // or by a shell separator (`;go test`, `&& go test`). The previous
+    // `(^|\s)` anchor missed all of these.
+    if (!/(?:^|[^\w-])go[ \t]+test(?:[ \t]|$)/.test(line)) continue;
+    // Fold continuation lines so a `go test \` invocation is checked as one.
+    const folded = [line.replace(/\\\s*$/, "")];
+    let j = i;
+    while (/\\\s*$/.test(noComments[j])) {
+      j += 1;
+      if (j >= noComments.length) break;
+      folded.push(noComments[j].replace(/\\\s*$/, ""));
+      i = j; // advance the outer cursor past the folded continuation
+    }
+    invocations.push(folded.join(" ").replace(/\s+/g, " ").trim());
+  }
+  return invocations;
+};
+
+// True iff any `go test` invocation line passes `flag` as an argument. A flag
+// is "passed" when it appears as its own whitespace-delimited token; we
+// strip surrounding quotes and any internal whitespace from each token
+// before matching so that `go test "-race"`, `go test '-race'`, and
+// `go test "-race "` (shell-equivalent forms when `go test` is the parser)
+// are all caught. Shell variable expansion (e.g. `go test $FLAGS`) is out of
+// scope — catching that would require static shell analysis; the regression
+// test suite asserts the in-scope bypass classes are closed. Known
+// acceptable false-positive: a token like `-run "Test -race"` whose VALUE
+// (a test-name regex) literally contains the substring `-race` will be
+// over-flagged. Workaround: phrase the doc text in a `#` comment (those are
+// stripped) or break up the regex; the policy is strict on purpose.
+const goTestLineHasFlag = (goTestLine, flag) => {
+  if (!goTestLine || !flag) return false;
+  const rawTokens = goTestLine.split(/\s+/);
+  const normalized = [];
+  for (const raw of rawTokens) {
+    let tok = raw;
+    // Peel matching quote pairs even when whitespace remains inside, e.g.
+    // `"-race "` -> `-race ` -> `-race`. Repeat in case of nested quoting
+    // like `"'-race'"` (rare but cheap to handle).
+    for (let safety = 0; safety < 4; safety += 1) {
+      if (
+        tok.length >= 2 &&
+        ((tok.startsWith('"') && tok.endsWith('"')) ||
+          (tok.startsWith("'") && tok.endsWith("'")))
+      ) {
+        tok = tok.slice(1, -1);
+        continue;
+      }
+      // Half-open quotes ("-race  or  -race"): drop a leading or trailing
+      // quote so trailing-whitespace-in-quotes bypasses cannot survive after
+      // tokens are re-joined across split boundaries.
+      if (tok.startsWith('"') || tok.startsWith("'")) {
+        tok = tok.slice(1);
+        continue;
+      }
+      if (tok.endsWith('"') || tok.endsWith("'")) {
+        tok = tok.slice(0, -1);
+        continue;
+      }
+      break;
+    }
+    // Collapse any internal whitespace introduced by the quote peeling
+    // (`-race ` becomes `-race`). After this, an "intent-bearing" -race or
+    // -coverprofile cannot hide behind whitespace+quotes.
+    tok = tok.replace(/\s+/g, "");
+    if (tok.length > 0) normalized.push(tok);
+  }
+  for (const tok of normalized) {
+    if (tok === flag) return true;
+    if (tok.startsWith(`${flag}=`)) return true;
+  }
+  return false;
+};
+
+const validateTestBackendShape = (jobs, errors) => {
+  const job = jobs[TEST_BACKEND_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${TEST_BACKEND_JOB_ID} must exist`);
+    return;
+  }
+  const steps = asArray(job.steps);
+  const runStep = steps.find(
+    (step) => step && typeof step === "object" && stepName(step) === "Run tests",
+  );
+  if (!runStep) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_JOB_ID} must include a 'Run tests' step`,
+    );
+    return;
+  }
+  // Only inspect the actual `go test ...` invocation lines (comments in the
+  // run-block legitimately mention these flags to explain the policy). We
+  // inspect EVERY `go test` line so a second invocation cannot smuggle a
+  // forbidden flag past the first clean line.
+  const goTestLines = extractGoTestInvocations(stepRun(runStep));
+  if (goTestLines.length === 0) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must invoke \`go test\``,
+    );
+    return;
+  }
+  for (const flag of TEST_BACKEND_FORBIDDEN_GO_TEST_FLAGS) {
+    if (goTestLines.some((line) => goTestLineHasFlag(line, flag))) {
+      record(
+        errors,
+        `jobs.${TEST_BACKEND_JOB_ID} 'Run tests' step must not pass ${flag}: per .llm/context.md rule 53 the PR/push/merge_group cadence runs WITHOUT -race and WITHOUT -coverprofile so feedback is fast; ${flag === "-race" ? "race detection lives in ci-nightly-race.yml" : "coverage lives in the test-backend-coverage job"}`,
+      );
+    }
+  }
+};
+
+const validateTestBackendCoverageShape = (jobs, errors) => {
+  const job = jobs[TEST_BACKEND_COVERAGE_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must exist (the PR-path coverage gate; race lives in ci-nightly-race.yml)`,
+    );
+    return;
+  }
+  // Coverage gate has always been Ubuntu-only; preserve that explicitly.
+  if (job["runs-on"] !== TEST_BACKEND_COVERAGE_RUNS_ON) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must run on ${TEST_BACKEND_COVERAGE_RUNS_ON} (CGO/test variability on macOS + Windows artificially lowers coverage)`,
+    );
+  }
+  const steps = asArray(job.steps);
+  const runStep = steps.find(
+    (step) =>
+      step &&
+      typeof step === "object" &&
+      stepName(step) === "Run tests with coverage",
+  );
+  if (!runStep) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must include a 'Run tests with coverage' step`,
+    );
+    return;
+  }
+  const goTestLines = extractGoTestInvocations(stepRun(runStep));
+  if (goTestLines.length === 0) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} 'Run tests with coverage' step must invoke \`go test\``,
+    );
+    return;
+  }
+  if (
+    !goTestLines.some((line) =>
+      goTestLineHasFlag(line, TEST_BACKEND_COVERAGE_REQUIRED_GO_TEST_FLAG),
+    )
+  ) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} 'Run tests with coverage' step must pass ${TEST_BACKEND_COVERAGE_REQUIRED_GO_TEST_FLAG} (otherwise the coverage gate has no input)`,
+    );
+  }
+  if (
+    goTestLines.some((line) =>
+      goTestLineHasFlag(line, TEST_BACKEND_COVERAGE_FORBIDDEN_GO_TEST_FLAG),
+    )
+  ) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} 'Run tests with coverage' step must not pass ${TEST_BACKEND_COVERAGE_FORBIDDEN_GO_TEST_FLAG}: race detection lives in ci-nightly-race.yml so the PR coverage path stays fast (.llm/context.md rule 53)`,
+    );
+  }
+  // Coverage gate step must still invoke check-coverage.sh.
+  const gateStep = steps.find(
+    (step) =>
+      step &&
+      typeof step === "object" &&
+      stepName(step) === "Backend coverage gate",
+  );
+  if (!gateStep) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} must include a 'Backend coverage gate' step that runs scripts/check-coverage.sh`,
+    );
+  } else if (!stepRun(gateStep).includes("scripts/check-coverage.sh")) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_COVERAGE_JOB_ID} 'Backend coverage gate' step must invoke scripts/check-coverage.sh`,
+    );
   }
 };
 
@@ -332,9 +565,9 @@ const validateGateJob = (jobs, errors) => {
   // the gate.
   const withObj =
     step &&
-    step.with &&
-    typeof step.with === "object" &&
-    !Array.isArray(step.with)
+      step.with &&
+      typeof step.with === "object" &&
+      !Array.isArray(step.with)
       ? step.with
       : {};
   const unexpectedWith = Object.keys(withObj)
@@ -548,6 +781,13 @@ export const checkCiWorkflowGuards = (workflow) => {
 
   validateFrontendJobs(jobs, errors);
 
+  // Race/coverage cadence (.llm/context.md rule 53): the PR/push/merge_group
+  // test-backend job MUST run without -race and -coverprofile (those moved to
+  // ci-nightly-race.yml + the test-backend-coverage job respectively) so the
+  // required gate stays fast.
+  validateTestBackendShape(jobs, errors);
+  validateTestBackendCoverageShape(jobs, errors);
+
   // Live drift detection lives in .github/workflows/ruleset-drift.yml (a
   // non-fork context where the token can actually read base-repo rulesets).
   // ci.yml must NOT define a live-required-check job, or it would re-enter the
@@ -566,6 +806,68 @@ export const checkCiWorkflowGuards = (workflow) => {
   return errors;
 };
 
+// Validates `.github/workflows/ci-nightly-race.yml`. The PR-path
+// `test-backend` job no longer runs -race (see validateTestBackendShape and
+// .llm/context.md rule 53); this nightly workflow MUST exist and MUST run
+// -race so concurrency regressions are still caught before release.
+export const checkCiNightlyRaceWorkflow = (workflow) => {
+  const errors = [];
+  if (!workflow || typeof workflow !== "object") {
+    return ["nightly race workflow YAML must parse to a mapping"];
+  }
+  // The race detector is the entire point of this workflow; it must be
+  // triggerable on a schedule (so it actually runs) AND on workflow_dispatch
+  // (so an engineer can validate a suspect change without waiting for
+  // the next nightly slot).
+  const trigger = workflow.on;
+  if (!trigger || typeof trigger !== "object") {
+    record(
+      errors,
+      "nightly race workflow `on` must be a mapping with schedule + workflow_dispatch",
+    );
+  } else {
+    const schedules = asArray(trigger.schedule);
+    if (schedules.length === 0) {
+      record(
+        errors,
+        "nightly race workflow `on.schedule` must define at least one cron entry (otherwise -race never runs)",
+      );
+    }
+    if (!Object.hasOwn(trigger, "workflow_dispatch")) {
+      record(
+        errors,
+        "nightly race workflow `on` must include workflow_dispatch (so engineers can validate suspect changes on demand)",
+      );
+    }
+  }
+  const jobs = workflow.jobs;
+  if (!jobs || typeof jobs !== "object" || Array.isArray(jobs)) {
+    record(errors, "nightly race workflow jobs must be a mapping");
+    return errors;
+  }
+  const job = jobs[CI_NIGHTLY_RACE_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(
+      errors,
+      `nightly race workflow must define a ${CI_NIGHTLY_RACE_JOB_ID} job (the load-bearing -race runner)`,
+    );
+    return errors;
+  }
+  const steps = asArray(job.steps);
+  const raceStep = steps.find((step) => {
+    if (!step || typeof step !== "object") return false;
+    const goTestLines = extractGoTestInvocations(stepRun(step));
+    return goTestLines.some((line) => goTestLineHasFlag(line, "-race"));
+  });
+  if (!raceStep) {
+    record(
+      errors,
+      `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} job must run \`go test -race\`; without -race the whole workflow is redundant with the PR-path test-backend job`,
+    );
+  }
+  return errors;
+};
+
 const main = async () => {
   const args = process.argv.slice(2);
   if (args.includes("--help") || args.includes("-h")) {
@@ -578,7 +880,11 @@ const main = async () => {
         "pull_request-falsifiable job if (no edited/event.action/changes refs),",
         "diagnostics + gate jobs use ${{ always() }}, every job declares a",
         "timeout-minutes, and no live-required-check job (moved to",
-        "ruleset-drift.yml).",
+        "ruleset-drift.yml). Also enforces the race/coverage cadence",
+        "(.llm/context.md rule 53): the PR-path test-backend job must not",
+        "pass -race or -coverprofile; the test-backend-coverage job exists",
+        "with -coverprofile (no -race); and ci-nightly-race.yml exists with",
+        "scheduled + workflow_dispatch triggers and runs go test -race.",
       ].join("\n"),
     );
     return;
@@ -602,6 +908,27 @@ const main = async () => {
   }
 
   const errors = checkCiWorkflowGuards(workflow);
+  // Only validate the nightly race workflow when the default ci.yml file is
+  // being checked (i.e. no --file override). A custom --file is for ad-hoc
+  // fixture validation in tests / debugging.
+  if (!fileArg) {
+    const nightlyAbsolute = resolve(repoRoot, CI_NIGHTLY_RACE_WORKFLOW_PATH);
+    let nightlyWorkflow;
+    try {
+      nightlyWorkflow = parse(await readFile(nightlyAbsolute, "utf8"));
+    } catch (error) {
+      errors.push(
+        `cannot read or parse ${CI_NIGHTLY_RACE_WORKFLOW_PATH}: ${error.message} (.llm/context.md rule 53 requires this file to exist so -race runs nightly)`,
+      );
+      nightlyWorkflow = null;
+    }
+    if (nightlyWorkflow) {
+      const nightlyErrors = checkCiNightlyRaceWorkflow(nightlyWorkflow);
+      for (const err of nightlyErrors) {
+        errors.push(`${CI_NIGHTLY_RACE_WORKFLOW_PATH}: ${err}`);
+      }
+    }
+  }
   if (errors.length > 0) {
     console.error(`CI workflow guard violations (${errors.length}):`);
     for (const error of errors) {
