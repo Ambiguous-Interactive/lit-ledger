@@ -158,6 +158,24 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		snippet:    "ALTER TABLE reading_status DROP CONSTRAINT IF EXISTS reading_status_book_id_key",
 		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. Replaces the single-column UNIQUE(book_id) with the composite UNIQUE(user_id, book_id). The prior binary's ON CONFLICT(book_id) upsert has no matching unique index once the old constraint is dropped, so an old instance running concurrently with the new schema errors on status writes; per-user scoping is fundamentally incompatible with UNIQUE(book_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
 	},
+	{
+		pathSuffix: "internal/db/migrations/036_personal_recommendation_user_scope.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE personal_recommendations",
+		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. SQLite cannot drop an inline UNIQUE(book_id, contact_id) index, so the leaf table personal_recommendations is rebuilt (rows copied into personal_recommendations_new before the drop) to swap UNIQUE(book_id, contact_id) for the per-user UNIQUE(user_id, book_id, contact_id). The prior binary's writes have no matching unique index after the swap; per-user scoping is fundamentally incompatible with the old global UNIQUE(book_id, contact_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/036_personal_recommendation_user_scope.sql",
+		detector:   "rename_table",
+		snippet:    "ALTER TABLE personal_recommendations_new RENAME TO personal_recommendations",
+		reason:     "Phase 5 per-user scope (part of the same DELIBERATE BREAKING, NOT rolling-deploy-safe rebuild as the DROP TABLE above): renames the rebuilt personal_recommendations_new into place. Requires a full stop/start restart because the new per-user UNIQUE(user_id, book_id, contact_id) no longer matches the old binary's global UNIQUE(book_id, contact_id) write shape.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/038_personal_recommendation_user_scope.sql",
+		detector:   "drop_constraint",
+		snippet:    "ALTER TABLE personal_recommendations DROP CONSTRAINT IF EXISTS personal_recommendations_book_id_contact_id_key",
+		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. Replaces the global UNIQUE(book_id, contact_id) with the per-user UNIQUE(user_id, book_id, contact_id). The prior binary's writes have no matching unique index once the old constraint is dropped, so an old instance running concurrently with the new schema no longer enforces the same duplicate-prevention key; per-user scoping is fundamentally incompatible with the old global UNIQUE(book_id, contact_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
+	},
 }
 
 type rollingDeployMigrationFinding struct {

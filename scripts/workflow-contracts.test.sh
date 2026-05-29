@@ -363,8 +363,12 @@ YAML
 
 extract_ci_job_block() {
     local job_name="$1"
-    awk -v job_name="$job_name" '
-        BEGIN { in_block=0 }
+    # `job_name` is concatenated into a regex below ($0 ~ "^  " job_name
+    # ...), so it is passed via ENVIRON (not `-v`): gawk strips
+    # unrecognised backslash escapes from `-v` assignments, which would
+    # corrupt a regex operand.
+    __CONTRACT_AWK_JOB_NAME="$job_name" awk '
+        BEGIN { in_block=0; job_name = ENVIRON["__CONTRACT_AWK_JOB_NAME"] }
         $0 ~ "^  " job_name ":[[:space:]]*$" {
             in_block=1
             print
@@ -408,16 +412,36 @@ pg_isready -U lit_ledger -d lit_ledger_test|Postgres migration-up and repository
 job\.services\.postgres\.ports\['5432'\]|Postgres migration-up and repository contracts job must use the dynamically allocated service port|job.services.postgres.ports['5432']
 EOF
     postgres_contract_step_name="Run Postgres migration-up and repository contracts"
-    postgres_contract_expected_body="$(cat <<'EOF'
-host_port="${{ job.services.postgres.ports['5432'] }}"
-export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
-echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
-repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract|TestSourceConfigRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract|TestReadingStatusRepositoryContract|TestPersonalRecommendationRepositoryContract|TestRecommendationCacheRepositoryContract|TestBackupRepositoryContract|TestMetadataRepositoryContract|TestSyncRepositoryContract|TestMegaBackupRepositoryContract|TestEnrichmentJobsRepositoryContract|TestCalibreRepositoryContract|TestBookRepositoryContract|TestBookRepository_ListBookIDsForEnrichmentFilterContract|TestIdentityRepositoryContract|TestRollingDeployLegacyBookInsertDefaultsAddedColumns|TestRollingDeployLegacyEditionInsertDefaultsAddedColumns|TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns)$'
-go test -tags fts5 ./internal/db \
-  -run "$repository_contracts" \
-  -count=1
-EOF
-)"
+    # The expected run body is DERIVED from the canonical Go source, never
+    # hand-copied here (context.md Rule 54): cmd/generate-postgres-contract-step
+    # assembles the repository_contracts regex from the internal/db test set
+    # (callers of runRepositoryContract plus the //ci:postgres-contract marker).
+    # `-print` emits the de-indented body this guard compares against (and that
+    # the self-test fixtures below splice into their __POSTGRES_CONTRACT_EXPECTED_BODY__
+    # marker). This is the single-source-of-truth that previously drifted because
+    # a second hardcoded copy lived in this file.
+    if ! command -v go >/dev/null 2>&1; then
+        contract_record_failure \
+            "Postgres migration-up and repository contracts guard requires the Go toolchain to derive the expected run body via cmd/generate-postgres-contract-step" \
+            "$CI_WORKFLOW" \
+            "postgres-contract-generator-missing-go" \
+            "go run ./cmd/generate-postgres-contract-step -print"
+        contract_finish
+    elif ! postgres_contract_expected_body="$(go run ./cmd/generate-postgres-contract-step -print 2>/dev/null)"; then
+        contract_record_failure \
+            "Postgres migration-up and repository contracts guard could not derive the expected run body from cmd/generate-postgres-contract-step" \
+            "$CI_WORKFLOW" \
+            "postgres-contract-generator-failed" \
+            "go run ./cmd/generate-postgres-contract-step -print"
+        contract_finish
+    elif [[ -z "$postgres_contract_expected_body" ]]; then
+        contract_record_failure \
+            "Postgres migration-up and repository contracts generator produced an empty expected run body" \
+            "$CI_WORKFLOW" \
+            "postgres-contract-generator-empty" \
+            "go run ./cmd/generate-postgres-contract-step -print"
+        contract_finish
+    fi
     postgres_contract_expected_job_if="\${{ always() }}"
 
     # Keep the scanner in one reusable program so production checks and

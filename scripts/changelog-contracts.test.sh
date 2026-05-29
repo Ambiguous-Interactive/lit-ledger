@@ -119,6 +119,7 @@ assert_fixed_string_in_file 'check-changelog.sh' "ci workflow must run changelog
 
 assert_fixed_string_in_file 'preflight:all-early' "$STAGE_SAFE_SCRIPT must run preflight:all-early before git add (preflight hook)" "$STAGE_SAFE_SCRIPT"
 assert_fixed_string_in_file 'git add "$@"' "$STAGE_SAFE_SCRIPT must run preflight:all-early before git add (git add call)" "$STAGE_SAFE_SCRIPT"
+assert_fixed_string_in_file 'exec-bit-contracts.test.sh" --staged' "$STAGE_SAFE_SCRIPT must verify staged shebang executable modes after git add" "$STAGE_SAFE_SCRIPT"
 assert_fixed_string_in_file 'check-changelog.sh' "$STAGE_SAFE_SCRIPT must align staged CHANGELOG state before completion (check-changelog)" "$STAGE_SAFE_SCRIPT"
 assert_fixed_string_in_file 'Detected unstaged CHANGELOG.md update; staging it automatically' "$STAGE_SAFE_SCRIPT must align staged CHANGELOG state before completion (diagnostic)" "$STAGE_SAFE_SCRIPT"
 
@@ -297,8 +298,12 @@ EOF
 mkdir -p "$tmpdir_stage_safe/scripts" "$tmpdir_stage_safe/bin" "$tmpdir_stage_safe/internal"
 cp scripts/stage-safe.sh "$tmpdir_stage_safe/scripts/stage-safe.sh"
 cp scripts/check-changelog.sh "$tmpdir_stage_safe/scripts/check-changelog.sh"
+cp scripts/exec-bit-contracts.test.sh "$tmpdir_stage_safe/scripts/exec-bit-contracts.test.sh"
+mkdir -p "$tmpdir_stage_safe/scripts/lib"
+cp scripts/lib/contract-assertions.sh "$tmpdir_stage_safe/scripts/lib/contract-assertions.sh"
 chmod +x "$tmpdir_stage_safe/scripts/stage-safe.sh"
 chmod +x "$tmpdir_stage_safe/scripts/check-changelog.sh"
+chmod +x "$tmpdir_stage_safe/scripts/exec-bit-contracts.test.sh"
 
 cat >"$tmpdir_stage_safe/bin/npm" <<'EOF'
 #!/usr/bin/env bash
@@ -379,6 +384,21 @@ EOF
         "stage-safe must fail when staged files still violate changelog gate" \
         env PATH="$tmpdir_stage_safe/bin:$PATH" STAGE_SAFE_TEST_NPM_FAIL=0 \
             bash scripts/stage-safe.sh -- internal/missing_changelog.go
+
+    git reset --hard HEAD >/dev/null 2>&1
+    mkdir -p scripts/generated
+    cat > scripts/generated/not-executable.sh <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+    cat >> CHANGELOG.md <<'EOF'
+- Added executable-mode failure fixture.
+EOF
+
+    run_script_expect fail \
+        "stage-safe must fail when a staged shebang script lacks git executable mode" \
+        env PATH="$tmpdir_stage_safe/bin:$PATH" STAGE_SAFE_TEST_NPM_FAIL=0 \
+            bash scripts/stage-safe.sh -- scripts/generated/not-executable.sh
 )
 
 contract_finish

@@ -177,6 +177,28 @@ func (h *ProfileHandler) Deactivate(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[StatusPayload]{Data: StatusPayload{Status: "ok"}})
 }
 
+// Delete performs a GDPR right-to-erasure hard delete of the caller's own
+// account: in one serializable transaction the users row is kept but anonymized
+// (status=deleted, display name replaced, email/avatar nulled) and every
+// per-user content row (ratings, reviews, reading status, push subscriptions,
+// device registrations, notification read/hidden state, recommendation
+// dismissals, preferences, personal recommendations, external identities,
+// sessions, instance-admin grant) is irreversibly erased. The erasure is
+// idempotent (a second call is a no-op) and revokes the caller's sessions, so
+// the bearer used for this request can no longer authenticate. Returns 409 when
+// the caller is the last active instance admin (nothing is erased) and 204 No
+// Content on success.
+func (h *ProfileHandler) Delete(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.svc.DeleteAccount(c.Request().Context(), principal.User.ID); err != nil {
+		return handleError(c, err)
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
 // profilePayloadFromView maps a services.ProfileView to its wire payload,
 // reusing the authUserPayload field mapping from principalPayload.
 func profilePayloadFromView(view services.ProfileView) profilePayload {

@@ -6,11 +6,12 @@ set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 readonly REPO_ROOT
-readonly HOOKS_DIR="$REPO_ROOT/.githooks"
+readonly HOOKS_PATH=".githooks"
+readonly HOOKS_DIR="$REPO_ROOT/$HOOKS_PATH"
 
 echo "Installing git hooks..."
 
-git config core.hooksPath "$HOOKS_DIR"
+git config core.hooksPath "$HOOKS_PATH"
 # shellcheck disable=SC2016 # Alias must preserve literal $ for evaluation when git stage-safe is invoked.
 stage_safe_alias='!f() { repo_root="$(git rev-parse --show-toplevel)" && bash "$repo_root/scripts/stage-safe.sh" "$@"; }; f'
 git config alias.stage-safe "$stage_safe_alias"

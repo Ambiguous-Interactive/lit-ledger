@@ -2040,18 +2040,25 @@ per-user.
 
 ### Implementation
 
-- [ ] Migrate existing global user-content tables to include `user_id`
-      (core reading-data tables done; remaining tables are follow-ups):
+- [x] Migrate existing global user-content tables to include `user_id`. ✅
+      (session 075 completed the last table; every per-user content table now
+      carries `user_id`):
   - [x] ratings. ✅ (session 068)
   - [x] reviews. ✅ (session 068)
   - [x] reading status. ✅ (session 068)
-  - [ ] personal recommendations.
+  - [x] personal recommendations. ✅ (session 075) `personal_recommendations`
+        gains a nullable `user_id` (REFERENCES `users(id)` ON DELETE CASCADE);
+        SQLite migration `036` rebuilds the leaf table, Postgres `038` adds the
+        column in place. The 5 handlers, the service, and the repository
+        (`Create`/`GetByID`/`ListByBookID`/`ListByContactID`/`Delete`) now thread
+        the authenticated `principal.User.ID` and scope every query, so a
+        recommendation is private to its owner and cross-user get/delete returns 404. This was the last remaining per-user content table.
   - [x] recommendation dismissals. ✅ (session 071)
   - [x] notification read state. ✅ (session 071)
   - [x] device registrations. ✅ (session 069)
   - [x] push subscriptions. ✅ (session 069)
   - [x] preferences. ✅ (session 072)
-- [ ] Backfill existing rows to the bootstrap admin user. ✅ for
+- [x] Backfill existing rows to the bootstrap admin user. ✅ for
       `user_ratings` / `user_reviews` / `reading_status` (session 068) and
       `push_subscriptions` / `device_registrations` (session 069) via a dual-path
       backfill (SQLite migrations `030`/`031` / Postgres migrations `032`/`033`
@@ -2066,8 +2073,12 @@ per-user.
       tables (SQLite migration `033` / Postgres migration `035` stamp the
       bootstrap admin for every `is_read = 1` / `dismissed = 1` parent row on
       already-bootstrapped instances; `BootstrapFirstAdmin` INSERTs the join rows
-      on fresh installs). Remaining user-content tables backfill alongside their
-      own migration.
+      on fresh installs). Session 075 added the same dual-path backfill for
+      `personal_recommendations` (SQLite migration `036` / Postgres migration
+      `038` stamp the completed `identity_bootstrap` admin on already-bootstrapped
+      instances; `BootstrapFirstAdmin` adds `personal_recommendations` to its
+      `user_id IS NULL` UPDATE loop on fresh installs). All per-user content
+      tables are now backfilled.
 - [x] Change uniqueness from `book_id` to `user_id + book_id` for reading status,
       ratings, and reviews. ✅ (session 068) `user_ratings`, `user_reviews`, and
       `reading_status` now carry the composite `UNIQUE(user_id, book_id)`; SQLite
@@ -2075,9 +2086,13 @@ per-user.
       constraint in place. Documented as a breaking, restart-required migration
       (the prior binary's `ON CONFLICT(book_id)` upsert is incompatible with the
       swap); rolling-deploy-safe expand/contract for uniqueness-key changes is a
-      Phase 10 concern.
-- [ ] Add profile APIs (self-service get/update/export/deactivate done;
-      hard data-erasure account delete remains):
+      Phase 10 concern. Session 075 made the analogous swap for
+      `personal_recommendations`: `UNIQUE(book_id, contact_id)` becomes the
+      per-user `UNIQUE(user_id, book_id, contact_id)` (SQLite migration `036`
+      rebuilds the leaf table, Postgres `038` swaps the constraint in place),
+      under the same breaking/restart-required rationale.
+- [x] Add profile APIs (self-service get/update/export/deactivate/delete done).
+      ✅ (session 076 completed the hard data-erasure account delete):
   - [x] get/update profile. ✅ (session 072) `GET`/`PUT /api/profile`.
   - [x] notification preferences. ✅ (session 072) via `PUT /api/profile`.
   - [x] reading preferences. ✅ (session 072) via `PUT /api/profile`.
@@ -2086,7 +2101,16 @@ per-user.
   - [x] deactivate own account (status=disabled; last-active-instance-admin
         guarded). ✅ (session 072) `POST /api/profile/deactivate` revokes all
         sessions.
-  - [ ] hard data-erasure account delete.
+  - [x] hard data-erasure account delete. ✅ (session 076)
+        `POST /api/profile/delete` performs an anonymize-tombstone hard delete in
+        one serializable transaction: the `users` row is kept but anonymized
+        (status=deleted, display_name="Deleted user", email/avatar nulled) and
+        every per-user content row (ratings, reviews, reading status, push
+        subscriptions, device registrations, notification read/hidden state,
+        recommendation dismissals, preferences, personal recommendations,
+        external identities, sessions, instance-admin grant) is erased.
+        Idempotent, last-active-instance-admin guarded (409), 204 on success; no
+        migration needed (the `users.status` CHECK already allows `deleted`).
 - [ ] Keep admin-visible audit trails for membership, uploads, downloads, and
       security events.
 
@@ -2099,8 +2123,10 @@ per-user.
   ratings, reviews, reading status.
 - `POST /api/profile/deactivate` ✅ (session 072) self-service deactivation
   (status=disabled + session revocation, last-active-instance-admin guarded).
-  Hard data-erasure account deletion (`POST /api/profile/delete-request` or
-  equivalent) remains a follow-up.
+- `POST /api/profile/delete` ✅ (session 076) self-service GDPR right-to-erasure
+  hard delete (anonymize-tombstone: users row kept but anonymized, all per-user
+  content erased, sessions revoked; idempotent, last-active-instance-admin
+  guarded, 204 on success).
 - User-scoped reading status/rating/review endpoints.
 
 ### Acceptance Criteria
@@ -2139,7 +2165,10 @@ per-user.
   sessions while refusing to remove the last active instance admin (409). Typed
   preferences are backed by the additive `user_preferences` table (SQLite
   migration `034` / Postgres migration `036`); net-new, so no backfill is
-  required. Hard data-erasure account deletion remains a follow-up.
+  required. Hard data-erasure account deletion is done (session 076):
+  `POST /api/profile/delete` anonymize-tombstones the users row and erases all
+  per-user content in one serializable transaction (idempotent,
+  last-active-instance-admin guarded, 204 on success); no migration required.
 
 ### Tests
 
@@ -2189,7 +2218,23 @@ per-user.
       both directions), self-deactivation (status=disabled + session
       revocation), the last-active-instance-admin 409 guard, a non-last-admin
       success path, and unauthenticated 401 on all four routes.
-- [ ] hard-delete tests.
+- [x] hard-delete tests. ✅ (session 076) `internal/db`
+      `account_erasure_contract_test.go` is a dual-DB (`runRepositoryContract`)
+      contract for `PurgeAndTombstoneAccountGuardingLastActiveAdmin`: it seeds a
+      row in EVERY erase-list table for two users, asserts the users row survives
+      as a tombstone (status=deleted, display_name="Deleted user",
+      email/avatar nulled), every erase-list table has zero rows for the deleted
+      user, the second user's rows in every table survive (cross-user safety),
+      and invitation references to the tombstone are untouched; it also covers
+      the last-active-admin guard with atomic rollback (a seeded rating
+      survives), a non-last admin success, a disabled (already-deactivated) user
+      not being blocked, idempotency (second call → AlreadyDeleted), the
+      `userID <= 0` guard, and a cross-check that the test's erase list matches
+      the production `purgeAccountChildTables` set. `internal/api`
+      `profile_test.go` adds handler coverage: 204 on success with the user
+      tombstoned and a previously-valid session token failing auth (401) on a
+      follow-up request, 409 when the caller is the sole active admin (nothing
+      erased), cross-user isolation, and 401 unauthenticated.
 
 ## Phase 6: Library Membership Authorization
 

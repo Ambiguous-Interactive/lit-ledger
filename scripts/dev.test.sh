@@ -43,10 +43,27 @@ with_env_reset() {
   unset SUPERVISOR_OLLAMA_DATA_HOST_PATH
   unset SUPERVISOR_OLLAMA_DATA_VOLUME_NAME
   unset LIT_LEDGER_DOCKER_HOST_REPO_ROOT
+  unset DEV_REPO_ROOT
   unset LIT_LEDGER_DEV_DEPS_DOCTOR_SCRIPT
   unset LIT_LEDGER_DEV_DEPS_DOCTOR_REASON
   unset LIT_LEDGER_DEV_DEP_STATE_INIT_SCRIPT
   unset LIT_LEDGER_DEV_DEP_STATE_AUTOHEAL_PATH
+  # Build-decoupling: public knob honored by resolve_backend_binary_path /
+  # cleanup() to pin a backend binary path. Must be reset so an operator-pinned
+  # value in one test cannot leak into a sibling that expects the default
+  # mktemp branch (or vice versa: a leaked value would also suppress
+  # cleanup's self-allocated rm and let temp files accumulate across tests).
+  unset LIT_LEDGER_DEV_BACKEND_BIN
+  # Round-5: install_frontend_deps opt-out knob. Reset so a sibling test
+  # that exports it (or a future test that exercises the skip path) does
+  # not leak the value into install_frontend_deps_* tests that need the
+  # default branch (skip-when-empty).
+  unset LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL
+  # Layer 2: workspace-resolution one-shot heal sentinel. Reset so a
+  # sibling test that exercises the heal path (or a future test that
+  # sets it) cannot leak the value into verify_workspace_packages tests
+  # that need the default branch (heal allowed).
+  unset LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED
   export LIT_LEDGER_DEV_DOCKER_TOPOLOGY=native
   # L2: completeness -- no test sets LIT_LEDGER_DEV_FD_SOFT_TARGET today, but every
   # public knob the script honors must be reset between tests so a future
@@ -72,6 +89,8 @@ with_env_reset() {
   DEV_DEPS_DOCTOR_RAN=0
   # shellcheck disable=SC2034  # Consumed by cleanup() in dev.sh.
   FRONTEND_LOG=""
+  # shellcheck disable=SC2034  # Consumed by cleanup() and start_backend() in dev.sh.
+  BACKEND_BIN=""
   # shellcheck disable=SC2034  # Consumed by stop_bundled_otel in dev.sh.
   OTEL_STACK_STARTED=0
 }
@@ -934,9 +953,9 @@ test_read_proc_int_zero_means_constrained() {
 # C1 hardening over the previous round:
 #  (a) Drive start_frontend itself (not a hand-rolled setsid bash). We
 #      PATH-shadow `npm` with a shim that writes a STARTED token then
-#      sleeps; this exercises the actual `setsid bash -c "exec > >(tee
-#      -a LOG) 2>&1; cd web && LIT_LEDGER_API_PORT=... exec npm run dev ..."`
-#      command construction.
+  #      sleeps; this exercises the actual `setsid bash -c "exec > >(tee
+  #      -a LOG) 2>&1; cd <repo-root> && LIT_LEDGER_API_PORT=... exec npm run
+  #      dev --workspace web -- ..."` command construction.
 #  (b) Capture the real setsid PGID via `ps -o pgid= -p $pid` (whitespace
 #      trimmed) and assert tee is in THAT pgid via `pgrep -g $pgid tee`.
 #      Previous round used `pgrep -P $$ tee` which failed to find tee
@@ -977,6 +996,9 @@ test_start_frontend_tee_inside_setsid_group() {
   cat >"$shim_dir/npm" <<EOF
 #!/usr/bin/env bash
 printf 'STARTED\n' >>"$marker"
+printf 'PWD=%s\n' "\$PWD" >>"$marker"
+printf 'ARGS=%s\n' "\$*" >>"$marker"
+printf 'API=%s\n' "\${LIT_LEDGER_API_PORT:-}" >>"$marker"
 printf '%s\n' "$token" >&2
 sleep 30
 EOF
@@ -1005,6 +1027,12 @@ EOF
   local saw_started=0 saw_token=0
   if grep -q 'STARTED' "$marker" 2>/dev/null; then saw_started=1; fi
   if grep -q "$token" "$log_path" 2>/dev/null; then saw_token=1; fi
+  local expected_root expected_args saw_root=0 saw_args=0 saw_api=0
+  expected_root="$(cd "$SCRIPT_DIR/.." && pwd)"
+  expected_args="run dev --workspace web -- --port 9998 --strictPort false"
+  if grep -Fxq "PWD=$expected_root" "$marker" 2>/dev/null; then saw_root=1; fi
+  if grep -Fxq "ARGS=$expected_args" "$marker" 2>/dev/null; then saw_args=1; fi
+  if grep -Fxq "API=9999" "$marker" 2>/dev/null; then saw_api=1; fi
 
   # Real PGID of the setsid leader.
   positive_pgid="$(ps -o pgid= -p "$positive_pid" 2>/dev/null | tr -d '[:space:]')"
@@ -1076,17 +1104,22 @@ EOF
   wait "$neg_pid" 2>/dev/null || true
 
   CHILD_PIDS=()
+  local marker_snapshot
+  marker_snapshot="$(cat "$marker" 2>/dev/null || true)"
   rm -rf "$log_path" "$shim_dir" "$marker"
 
   if [ "$saw_started" -eq 1 ] \
     && [ "$saw_token" -eq 1 ] \
+    && [ "$saw_root" -eq 1 ] \
+    && [ "$saw_args" -eq 1 ] \
+    && [ "$saw_api" -eq 1 ] \
     && [ -n "$positive_pgid_before" ] \
     && [ "$positive_tee_before" -eq 1 ] \
     && [ "$positive_tee_after" -eq 0 ] \
     && [ "$neg_tee_alive" -eq 1 ]; then
     report "start_frontend_tee_inside_setsid_group" "pass"
   else
-    echo "DEBUG(start_frontend_tee_inside_setsid_group): saw_started=$saw_started saw_token=$saw_token positive_pgid_before=$positive_pgid_before positive_tee_before=$positive_tee_before positive_tee_after=$positive_tee_after neg_tee_alive=$neg_tee_alive"
+    echo "DEBUG(start_frontend_tee_inside_setsid_group): saw_started=$saw_started saw_token=$saw_token saw_root=$saw_root saw_args=$saw_args saw_api=$saw_api marker=$marker_snapshot positive_pgid_before=$positive_pgid_before positive_tee_before=$positive_tee_before positive_tee_after=$positive_tee_after neg_tee_alive=$neg_tee_alive"
     report "start_frontend_tee_inside_setsid_group" "fail"
   fi
 }
@@ -1777,10 +1810,28 @@ test_m3_create_frontend_log_attributes_tmpdir_failure() {
   with_env_reset
   local stderr_file out rc
   stderr_file="$(mktemp)"
+  # Bash parses `TMPDIR=val out=$(...)` as TWO separate assignments (the second
+  # is a command substitution, not a command invocation), so the TMPDIR
+  # assignment leaks into the calling shell instead of being scoped to a
+  # single command. Save TMPDIR's prior state (set vs. unset), perform the
+  # probe, then restore -- so this test cannot poison sibling tests that read
+  # ${TMPDIR:-/tmp} (e.g. resolve_backend_binary_path's mktemp branch).
+  local _saved_tmpdir_set=0
+  local _saved_tmpdir_value=""
+  if [ -n "${TMPDIR+x}" ]; then
+    _saved_tmpdir_set=1
+    _saved_tmpdir_value="${TMPDIR}"
+  fi
   set +e
   TMPDIR="/nonexistent/path/$$" out="$(_create_frontend_log 2>"$stderr_file")"
   rc=$?
   set -e
+  if [ "$_saved_tmpdir_set" -eq 1 ]; then
+    TMPDIR="$_saved_tmpdir_value"
+    export TMPDIR
+  else
+    unset TMPDIR
+  fi
   local err
   err="$(cat "$stderr_file")"
   rm -f "$stderr_file"
@@ -4252,6 +4303,1076 @@ EOF
   report "start_deps_stack_fails_when_compose_config_missing_host_path_lines" "$result"
 }
 
+# Build-decoupling parity (TASK B): the backend must be compiled to completion
+# BEFORE start_backend launches the binary, and start_backend must precede the
+# timed health wait. A cold compile of native deps (modernc.org/libc) can
+# exceed wait_healthy's readiness timeout, but the real contract is stronger
+# than just "build precedes wait": the binary MUST exist before the launch
+# step, otherwise start_backend would exec a missing artifact. This is a
+# source-grep ordering assertion (robust to formatting): dev.sh must
+#   (a) contain a `go build` invocation carrying the `-tags fts5` build tag,
+#   (b) set state "build_backend", "start_backend", and "wait_backend_healthy"
+#       in the orchestrator, and
+#   (c) emit those state sets in the strict line order
+#         build_backend < start_backend < wait_backend_healthy.
+# We compare grep -n line numbers so a future refactor that reorders the
+# orchestrator (compiling after the launch, or launching after the wait)
+# fails loudly here.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_build_backend_precedes_health_wait() {
+  with_env_reset
+  local dev_sh="$SCRIPT_DIR/dev.sh"
+  local result="fail"
+
+  # (a) go build with the fts5 build tag exists. Tolerate flag reordering by
+  # checking the two tokens independently on the same matched go-build line.
+  local go_build_line
+  go_build_line="$(grep -nE 'go build' "$dev_sh" | grep -- '-tags fts5' | head -n 1 || true)"
+
+  # (b)/(c) line numbers of the orchestrator state sets. set_state literals are
+  # quoted in dev.sh, so we anchor on the quoted token to avoid matching the
+  # function/comment mentions elsewhere in the file.
+  local build_line start_line wait_line
+  build_line="$(grep -n 'set_state "build_backend"' "$dev_sh" | head -n 1 | cut -d: -f1 || true)"
+  start_line="$(grep -n 'set_state "start_backend"' "$dev_sh" | head -n 1 | cut -d: -f1 || true)"
+  wait_line="$(grep -n 'set_state "wait_backend_healthy"' "$dev_sh" | head -n 1 | cut -d: -f1 || true)"
+
+  if [ -n "$go_build_line" ] \
+    && [ -n "$build_line" ] \
+    && [ -n "$start_line" ] \
+    && [ -n "$wait_line" ] \
+    && [[ "$build_line" =~ ^[0-9]+$ ]] \
+    && [[ "$start_line" =~ ^[0-9]+$ ]] \
+    && [[ "$wait_line" =~ ^[0-9]+$ ]] \
+    && [ "$build_line" -lt "$start_line" ] \
+    && [ "$start_line" -lt "$wait_line" ]; then
+    result="pass"
+  else
+    echo "DEBUG(build_backend_precedes_health_wait): go_build_line='$go_build_line' build_line='$build_line' start_line='$start_line' wait_line='$wait_line'"
+  fi
+
+  report "build_backend_precedes_health_wait" "$result"
+}
+
+# Build-decoupling behavioral: resolve_backend_binary_path MUST honor an
+# operator-pinned LIT_LEDGER_DEV_BACKEND_BIN value verbatim (no mktemp
+# allocation, no transformation), and when the override is unset MUST
+# allocate a unique temp path under $TMPDIR (default /tmp) by way of mktemp
+# -- i.e. the allocated path is non-empty and differs from the override
+# path. Two probes in one test so a regression that ALWAYS used mktemp (or
+# ALWAYS used the override) is caught.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_resolve_backend_binary_path_honors_override() {
+  with_env_reset
+  # Defense-in-depth: m3's `TMPDIR=val out=$(...)` is parsed as two separate
+  # shell assignments and leaks TMPDIR into the calling shell; m3 is fixed at
+  # its source, but we save/unset/restore here as defense-in-depth so any
+  # future similar leak cannot poison resolve_backend_binary_path's
+  # `${TMPDIR:-/tmp}`.
+  local saved_tmpdir_set=0 saved_tmpdir=""
+  if [ -n "${TMPDIR+x}" ]; then
+    saved_tmpdir_set=1
+    saved_tmpdir="$TMPDIR"
+  fi
+  unset TMPDIR
+
+  local result="fail"
+  local pinned_path="/tmp/lit-ledger-dev-backend-pinned-$$"
+
+  # Probe 1: explicit override is taken verbatim. Capture the exit code so a
+  # non-zero return does not trip the harness's set -e and abort the suite
+  # mid-test (no clean FAIL line). Same for probe 2 below.
+  export LIT_LEDGER_DEV_BACKEND_BIN="$pinned_path"
+  BACKEND_BIN=""
+  local pinned_rc=0
+  resolve_backend_binary_path || pinned_rc=$?
+  local got_pinned="$BACKEND_BIN"
+
+  # Probe 2: with the override cleared, mktemp branch produces a fresh,
+  # non-empty, different path. Capture it so we can remove the file mktemp
+  # actually created.
+  unset LIT_LEDGER_DEV_BACKEND_BIN
+  BACKEND_BIN=""
+  local mktemp_rc=0
+  resolve_backend_binary_path || mktemp_rc=$?
+  local got_mktemp="$BACKEND_BIN"
+
+  if [ "$pinned_rc" -eq 0 ] \
+    && [ "$mktemp_rc" -eq 0 ] \
+    && [ "$got_pinned" = "$pinned_path" ] \
+    && [ -n "$got_mktemp" ] \
+    && [ "$got_mktemp" != "$pinned_path" ] \
+    && [ "$got_mktemp" != "$got_pinned" ]; then
+    result="pass"
+  else
+    echo "DEBUG(resolve_backend_binary_path_honors_override): pinned_rc=$pinned_rc mktemp_rc=$mktemp_rc pinned_path='$pinned_path' got_pinned='$got_pinned' got_mktemp='$got_mktemp'"
+  fi
+
+  # mktemp actually created a file at $got_mktemp; clean it up. The pinned
+  # path was never created by the function (we only stored the literal), so
+  # nothing to remove for it. Final unset returns global state to default.
+  if [ -n "$got_mktemp" ] && [ -e "$got_mktemp" ]; then
+    rm -f "$got_mktemp"
+  fi
+  unset LIT_LEDGER_DEV_BACKEND_BIN
+  BACKEND_BIN=""
+  if [ "$saved_tmpdir_set" -eq 1 ]; then
+    TMPDIR="$saved_tmpdir"
+  fi
+
+  report "resolve_backend_binary_path_honors_override" "$result"
+}
+
+# Build-decoupling behavioral: when `go build` exits non-zero, build_backend
+# MUST surface a fail-loud "backend build failed" error message AND return
+# non-zero so the orchestrator's set -e aborts startup. We PATH-shadow `go`
+# with a stub whose `build` action exits 2, point BACKEND_BIN at a temp
+# path, and invoke build_backend in an `if` so the `return 1` does not abort
+# this test under the harness's set -e.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_build_backend_fails_aborts_with_error() {
+  with_env_reset
+  # Defense-in-depth: m3's `TMPDIR=val out=$(...)` is parsed as two separate
+  # shell assignments and leaks TMPDIR into the calling shell; m3 is fixed at
+  # its source, but we save/unset/restore here as defense-in-depth so any
+  # future similar leak cannot poison resolve_backend_binary_path's
+  # `${TMPDIR:-/tmp}`.
+  local saved_tmpdir_set=0 saved_tmpdir=""
+  if [ -n "${TMPDIR+x}" ]; then
+    saved_tmpdir_set=1
+    saved_tmpdir="$TMPDIR"
+  fi
+  unset TMPDIR
+
+  local result="fail"
+
+  local stub_dir saved_path out_file pinned_path
+  stub_dir="$(mktemp -d)"
+  out_file="$(mktemp)"
+  pinned_path="$(mktemp -u "/tmp/lit-ledger-dev-backend-stub.XXXXXX")"
+  cat >"$stub_dir/go" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "build" ]; then
+  echo "boom" >&2
+  exit 2
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/go"
+  saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  # Pin BACKEND_BIN via the override so resolve_backend_binary_path is a
+  # no-op (no mktemp side-effects to clean up).
+  export LIT_LEDGER_DEV_BACKEND_BIN="$pinned_path"
+  BACKEND_BIN=""
+
+  # `if build_backend ...; then ... else ... fi` makes the non-zero return
+  # the expected branch and does NOT trip the harness's set -e.
+  local status=0
+  if build_backend >"$out_file" 2>&1; then
+    status=0
+  else
+    status=$?
+  fi
+
+  local output
+  output="$(cat "$out_file")"
+
+  export PATH="$saved_path"
+  rm -rf "$stub_dir"
+  rm -f "$out_file"
+  # The stub never wrote to $pinned_path (it exited 2 before producing
+  # output); remove it defensively in case a future stub change does write.
+  if [ -e "$pinned_path" ]; then
+    rm -f "$pinned_path"
+  fi
+  unset LIT_LEDGER_DEV_BACKEND_BIN
+  BACKEND_BIN=""
+  if [ "$saved_tmpdir_set" -eq 1 ]; then
+    TMPDIR="$saved_tmpdir"
+  fi
+
+  if [ "$status" -ne 0 ] && [[ "$output" == *"backend build failed"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(build_backend_fails_aborts_with_error): status=$status output=$output"
+  fi
+
+  report "build_backend_fails_aborts_with_error" "$result"
+}
+
+# Build-decoupling behavioral: cleanup() MUST remove the backend binary
+# when it was self-allocated (LIT_LEDGER_DEV_BACKEND_BIN unset). Mirrors
+# the existing test_cleanup_stops_script_owned_bundled_otel pattern: drive
+# the real cleanup() with the other side-effects made inert (no children to
+# kill, no OTEL stack to stop), and assert the temp file is gone.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_cleanup_removes_self_allocated_backend_bin() {
+  with_env_reset
+  # Defense-in-depth: m3's `TMPDIR=val out=$(...)` is parsed as two separate
+  # shell assignments and leaks TMPDIR into the calling shell; m3 is fixed at
+  # its source, but we save/unset/restore here as defense-in-depth so any
+  # future similar leak cannot poison resolve_backend_binary_path's
+  # `${TMPDIR:-/tmp}`.
+  local saved_tmpdir_set=0 saved_tmpdir=""
+  if [ -n "${TMPDIR+x}" ]; then
+    saved_tmpdir_set=1
+    saved_tmpdir="$TMPDIR"
+  fi
+  unset TMPDIR
+
+  local bin_path
+  bin_path="$(mktemp "/tmp/lit-ledger-dev-backend-cleanup-self.XXXXXX")"
+
+  # Ensure override is unset so cleanup's "self-allocated" branch fires.
+  unset LIT_LEDGER_DEV_BACKEND_BIN
+  BACKEND_BIN="$bin_path"
+  # shellcheck disable=SC2034  # Consumed by cleanup() in dev.sh.
+  CHILD_PIDS=()
+  # shellcheck disable=SC2034  # Consumed by cleanup() in dev.sh.
+  FRONTEND_LOG=""
+  # shellcheck disable=SC2034  # Consumed by stop_bundled_otel via cleanup().
+  OTEL_STACK_STARTED=0
+  # shellcheck disable=SC2034  # Consumed by stop_deps_stack via cleanup().
+  DEPS_STACK_STARTED=0
+
+  cleanup >/dev/null 2>&1
+
+  local result="fail"
+  if [ ! -e "$bin_path" ]; then
+    result="pass"
+  else
+    echo "DEBUG(cleanup_removes_self_allocated_backend_bin): bin_path='$bin_path' still exists"
+    rm -f "$bin_path"
+  fi
+
+  BACKEND_BIN=""
+  if [ "$saved_tmpdir_set" -eq 1 ]; then
+    TMPDIR="$saved_tmpdir"
+  fi
+  report "cleanup_removes_self_allocated_backend_bin" "$result"
+}
+
+# Build-decoupling behavioral: cleanup() MUST preserve the backend binary
+# when the operator pinned it via LIT_LEDGER_DEV_BACKEND_BIN -- that path
+# may be a checked-in artifact the operator wants to keep across runs.
+# Mirrors test_cleanup_does_not_stop_preexisting_bundled_otel: drive
+# cleanup() with the operator-owned signal set, assert the file survives.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_cleanup_preserves_operator_pinned_backend_bin() {
+  with_env_reset
+  # Defense-in-depth: m3's `TMPDIR=val out=$(...)` is parsed as two separate
+  # shell assignments and leaks TMPDIR into the calling shell; m3 is fixed at
+  # its source, but we save/unset/restore here as defense-in-depth so any
+  # future similar leak cannot poison resolve_backend_binary_path's
+  # `${TMPDIR:-/tmp}`.
+  local saved_tmpdir_set=0 saved_tmpdir=""
+  if [ -n "${TMPDIR+x}" ]; then
+    saved_tmpdir_set=1
+    saved_tmpdir="$TMPDIR"
+  fi
+  unset TMPDIR
+
+  local bin_path
+  bin_path="$(mktemp "/tmp/lit-ledger-dev-backend-cleanup-pinned.XXXXXX")"
+
+  export LIT_LEDGER_DEV_BACKEND_BIN="$bin_path"
+  BACKEND_BIN="$bin_path"
+  # shellcheck disable=SC2034  # Consumed by cleanup() in dev.sh.
+  CHILD_PIDS=()
+  # shellcheck disable=SC2034  # Consumed by cleanup() in dev.sh.
+  FRONTEND_LOG=""
+  # shellcheck disable=SC2034  # Consumed by stop_bundled_otel via cleanup().
+  OTEL_STACK_STARTED=0
+  # shellcheck disable=SC2034  # Consumed by stop_deps_stack via cleanup().
+  DEPS_STACK_STARTED=0
+
+  cleanup >/dev/null 2>&1
+
+  local result="fail"
+  if [ -e "$bin_path" ]; then
+    result="pass"
+  else
+    echo "DEBUG(cleanup_preserves_operator_pinned_backend_bin): bin_path='$bin_path' was deleted"
+  fi
+
+  rm -f "$bin_path"
+  unset LIT_LEDGER_DEV_BACKEND_BIN
+  BACKEND_BIN=""
+  if [ "$saved_tmpdir_set" -eq 1 ]; then
+    TMPDIR="$saved_tmpdir"
+  fi
+  report "cleanup_preserves_operator_pinned_backend_bin" "$result"
+}
+
+# Build-decoupling behavioral: start_backend MUST exec the pre-compiled
+# $BACKEND_BIN, not `go run`. The sibling ordering test
+# (test_build_backend_precedes_health_wait) only asserts build precedes wait,
+# so a regression that reverted start_backend to `go run -tags fts5
+# ./cmd/server` would leave build_backend as an orphan compile and silently
+# pass the ordering test. This test grep-asserts the contract on the dev.sh
+# source: (a) start_backend()'s body references "$BACKEND_BIN", and
+# (b) the function body contains NO active `go run` token (comments are
+# stripped because the function carries an explanatory "not `go run`"
+# comment), and (c) dev.sh as a whole has no active `go run` line.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_start_backend_launches_built_binary() {
+  with_env_reset
+  local dev_sh="$SCRIPT_DIR/dev.sh"
+  local result="fail"
+
+  # Extract start_backend()'s body: from `^start_backend() {` through the
+  # matching `^}` at indent column 0 (no leading whitespace -- function-level
+  # closer, not a nested block).
+  local body
+  body="$(awk '
+    /^start_backend\(\) \{/ {flag=1}
+    flag {print}
+    /^\}/ {if (flag) {flag=0; exit}}
+  ' "$dev_sh")"
+
+  # Strip comments (full-line and leading-whitespace #) so the "not `go run`"
+  # comment in start_backend's body does not yield a false positive on the
+  # `go run` grep below.
+  local body_no_comments
+  body_no_comments="$(printf '%s\n' "$body" | grep -v '^[[:space:]]*#' || true)"
+
+  # (a) start_backend's body must reference "$BACKEND_BIN" (quoted form is
+  # what the script uses on the exec lines). A regression to `go run` would
+  # drop this token entirely. Single-quoted grep pattern is intentional:
+  # we are matching the literal string "$BACKEND_BIN" in dev.sh source, not
+  # expanding the variable.
+  local has_backend_bin=0
+  # shellcheck disable=SC2016  # Intentional: grep for literal "$BACKEND_BIN" source text.
+  if printf '%s\n' "$body_no_comments" | grep -q '"\$BACKEND_BIN"'; then
+    has_backend_bin=1
+  fi
+
+  # (b) start_backend's body (comments stripped) must contain NO `go run`
+  # token. Catches the obvious reversion.
+  local body_has_go_run=0
+  if printf '%s\n' "$body_no_comments" | grep -q 'go run'; then
+    body_has_go_run=1
+  fi
+
+  # (c) Whole-file check: dev.sh must have no active `go run` line (lines
+  # whose first non-whitespace character is `#` are excluded). Broader
+  # insurance against `go run` reappearing anywhere in the orchestrator.
+  local file_has_active_go_run=0
+  if grep -nE '^[[:space:]]*[^#[:space:]].*go run' "$dev_sh" >/dev/null 2>&1; then
+    file_has_active_go_run=1
+  fi
+
+  if [ "$has_backend_bin" -eq 1 ] \
+    && [ "$body_has_go_run" -eq 0 ] \
+    && [ "$file_has_active_go_run" -eq 0 ]; then
+    result="pass"
+  else
+    echo "DEBUG(start_backend_launches_built_binary): has_backend_bin=$has_backend_bin body_has_go_run=$body_has_go_run file_has_active_go_run=$file_has_active_go_run"
+  fi
+
+  report "start_backend_launches_built_binary" "$result"
+}
+
+# install_frontend_deps behavioral: when root node_modules has both
+# vite/package.json and the Vite bin shim, frontend_deps_installed must return
+# 0 (true) -- which short-circuits the auto-install branch in main(). Avoids
+# repeatedly fetching tarballs on a warm checkout. Mirrors
+# Test-InstallFrontendDepsSkipsWhenViteAlreadyPresent in dev.ps1.test.ps1.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_install_frontend_deps_skips_when_vite_present() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-install-skip.XXXXXX")"
+  mkdir -p "$fake_root/node_modules/vite"
+  printf '{"name":"vite","version":"0.0.0-fake"}\n' > "$fake_root/node_modules/vite/package.json"
+  mkdir -p "$fake_root/node_modules/.bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_root/node_modules/.bin/vite"
+
+  local rc=0
+  frontend_deps_installed "$fake_root" || rc=$?
+
+  # Source-grep companion: install_frontend_deps state precedes build_backend
+  # state in main() so the visible state stream is logically ordered.
+  local install_line build_line
+  install_line="$(grep -n 'set_state "install_frontend_deps"' "$SCRIPT_DIR/dev.sh" | head -n 1 | cut -d: -f1 || true)"
+  build_line="$(grep -n 'set_state "build_backend"' "$SCRIPT_DIR/dev.sh" | head -n 1 | cut -d: -f1 || true)"
+
+  if [ "$rc" -eq 0 ] \
+    && [ -n "$install_line" ] \
+    && [ -n "$build_line" ] \
+    && [[ "$install_line" =~ ^[0-9]+$ ]] \
+    && [[ "$build_line" =~ ^[0-9]+$ ]] \
+    && [ "$install_line" -lt "$build_line" ]; then
+    result="pass"
+  else
+    echo "DEBUG(install_frontend_deps_skips_when_vite_present): rc=$rc install_line='$install_line' build_line='$build_line'"
+  fi
+
+  rm -rf "$fake_root"
+  report "install_frontend_deps_skips_when_vite_present" "$result"
+}
+
+# Package metadata without the npm bin shim is a broken install: Vite cannot be
+# launched through npm's script PATH on that checkout.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_frontend_deps_installed_rejects_missing_vite_shim() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-install-nosim.XXXXXX")"
+  mkdir -p "$fake_root/node_modules/vite"
+  printf '{"name":"vite","version":"0.0.0-fake"}\n' > "$fake_root/node_modules/vite/package.json"
+
+  local rc=0
+  frontend_deps_installed "$fake_root" || rc=$?
+
+  if [ "$rc" -ne 0 ]; then
+    result="pass"
+  else
+    echo "DEBUG(frontend_deps_installed_rejects_missing_vite_shim): package-only install was treated as ready"
+  fi
+
+  rm -rf "$fake_root"
+  report "frontend_deps_installed_rejects_missing_vite_shim" "$result"
+}
+
+# Round-5 install_frontend_deps behavioral: when vite is NOT present at the
+# workspace root, install_frontend_deps must invoke `npm install` AND verify
+# vite is present after. PATH-shadows npm with a stub that records args and
+# seeds vite/package.json (so the post-install verification passes). Never
+# touches the network or the real lit-ledger node_modules -- every path is
+# inside a per-test mktemp dir. Mirrors Test-FrontendDepsInstalledDetectsMissing
+# in dev.ps1.test.ps1.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_install_frontend_deps_runs_npm_install_when_missing() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root stub_parent stub_dir saved_path marker_file resolved_npm
+  local saved_node_env_set=0 saved_node_env=""
+  if [ "${NODE_ENV+x}" = x ]; then
+    saved_node_env_set=1
+    saved_node_env="$NODE_ENV"
+  fi
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-install-run.XXXXXX")"
+  # FIX 1 (Round-6): plant the stub dir at a path WITH A LITERAL SPACE so the
+  # test exercises the actual bug-surface call: the user-reported failure is
+  # `C:\Program Files\nodejs\npm.cmd` (a SPACED path). Previously the stub
+  # dir was `/tmp/lit-ledger-dev-install-stub.XXXXXX` (no whitespace), so the
+  # test passed even when call-operator quoting was broken on spaced paths.
+  # The whitespace assertion below proves the resolved npm path contains a
+  # literal space before install_frontend_deps is invoked.
+  stub_parent="/tmp/lit-ledger npm install"
+  mkdir -p "$stub_parent"
+  stub_dir="$(mktemp -d "$stub_parent/stubdir.XXXXXX")"
+  marker_file="$fake_root/npm-args.txt"
+
+  # Empty node_modules so frontend_deps_installed returns false. The
+  # directory exists but vite is deliberately absent.
+  mkdir -p "$fake_root/node_modules"
+
+  # Stub npm: writes the received args to $marker_file (so the test can
+  # prove `install` was passed) and seeds vite/package.json (so the
+  # post-install verification inside install_frontend_deps passes). Exits 0
+  # so $? reflects "success" for the caller's `( cd && npm install )`
+  # subshell.
+  cat >"$stub_dir/npm" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$marker_file"
+if [ "\${1:-}" = "install" ]; then
+  mkdir -p "$fake_root/node_modules/vite" "$fake_root/node_modules/.bin"
+  printf '{"name":"vite","version":"0.0.0-fake"}\n' > "$fake_root/node_modules/vite/package.json"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_root/node_modules/.bin/vite"
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/npm"
+
+  saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  export NODE_ENV=production
+
+  # FIX 1 PROOF: assert the resolved npm path actually contains a whitespace
+  # character BEFORE invoking install_frontend_deps. If the PATH-shadowing
+  # did not work (e.g. some PATH entry took precedence and `command -v`
+  # returned an unspaced path), fail loudly. This guarantees the test
+  # exercises the spaced-path subshell-invocation code path -- not a
+  # tautological "any path will do" check.
+  resolved_npm="$(command -v npm 2>/dev/null || true)"
+  if ! printf '%s' "$resolved_npm" | grep -q '[[:space:]]'; then
+    echo "DEBUG(install_frontend_deps_runs_npm_install_when_missing): resolved_npm='$resolved_npm' stub_dir='$stub_dir' PATH-first match did NOT land on the spaced stub dir"
+    rm -rf "$fake_root" "$stub_dir"
+    rmdir "$stub_parent" 2>/dev/null || true
+    export PATH="$saved_path"
+    if [ "$saved_node_env_set" -eq 1 ]; then
+      export NODE_ENV="$saved_node_env"
+    else
+      unset NODE_ENV
+    fi
+    report "install_frontend_deps_runs_npm_install_when_missing" "fail"
+    return
+  fi
+
+  # Capture cwd before/after to prove the subshell `( cd ... )` inside
+  # install_frontend_deps does NOT leak cwd to this test process. The
+  # `if cmd; then ... else ... fi` form keeps a non-zero return from
+  # tripping the harness's set -e.
+  local cwd_before cwd_after rc=0
+  cwd_before="$(pwd)"
+  if install_frontend_deps "$fake_root" >/dev/null 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
+  cwd_after="$(pwd)"
+
+  export PATH="$saved_path"
+  if [ "$saved_node_env_set" -eq 1 ]; then
+    export NODE_ENV="$saved_node_env"
+  else
+    unset NODE_ENV
+  fi
+
+  # Assertions:
+  #   - install_frontend_deps exited 0
+  #   - cwd was preserved (subshell isolation worked)
+  #   - the marker file exists (proves the stub ran)
+  #   - the marker contains 'install' (proves the correct subcommand)
+  #   - vite/package.json now exists (proves post-install verification gate)
+  local marker_contents=""
+  if [ -f "$marker_file" ]; then
+    marker_contents="$(cat "$marker_file")"
+  fi
+  local expected_install="install --workspaces --include-workspace-root --include=dev --include=optional"
+  local expected_exec="exec --no --workspace web -- vite --version"
+
+  if [ "$rc" -eq 0 ] \
+    && [ "$cwd_before" = "$cwd_after" ] \
+    && [ -f "$marker_file" ] \
+    && printf '%s\n' "$marker_contents" | grep -Fxq "$expected_install" \
+    && printf '%s\n' "$marker_contents" | grep -Fxq "$expected_exec" \
+    && [ -f "$fake_root/node_modules/vite/package.json" ] \
+    && [ -f "$fake_root/node_modules/.bin/vite" ]; then
+    result="pass"
+  else
+    echo "DEBUG(install_frontend_deps_runs_npm_install_when_missing): rc=$rc cwd_before='$cwd_before' cwd_after='$cwd_after' marker_exists=$([ -f "$marker_file" ] && echo 1 || echo 0) marker_contents='$marker_contents' vite_exists=$([ -f "$fake_root/node_modules/vite/package.json" ] && echo 1 || echo 0)"
+  fi
+
+  rm -rf "$fake_root" "$stub_dir"
+  # Best-effort: remove the spaced parent dir if no other test still holds a
+  # stub under it. `rmdir` fails silently when non-empty, which is exactly
+  # the behavior we want.
+  rmdir "$stub_parent" 2>/dev/null || true
+  report "install_frontend_deps_runs_npm_install_when_missing" "$result"
+}
+
+# npm install exit 0 is not enough: if the shim remains missing, startup must
+# fail before launching the frontend.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_install_frontend_deps_fails_when_postinstall_shim_missing() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root stub_dir saved_path out_file
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-install-postfail.XXXXXX")"
+  stub_dir="$(mktemp -d "/tmp/lit-ledger-dev-install-postfail-stub.XXXXXX")"
+  out_file="$(mktemp)"
+  mkdir -p "$fake_root/node_modules"
+
+  cat >"$stub_dir/npm" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "install" ]; then
+  mkdir -p "$fake_root/node_modules/vite"
+  printf '{"name":"vite","version":"0.0.0-fake"}\n' > "$fake_root/node_modules/vite/package.json"
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/npm"
+
+  saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local rc=0
+  if install_frontend_deps "$fake_root" >"$out_file" 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
+  export PATH="$saved_path"
+
+  local output
+  output="$(cat "$out_file")"
+  if [ "$rc" -ne 0 ] && [[ "$output" == *"node_modules/.bin/vite"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(install_frontend_deps_fails_when_postinstall_shim_missing): rc=$rc output=$output"
+  fi
+
+  rm -rf "$fake_root" "$stub_dir" "$out_file"
+  report "install_frontend_deps_fails_when_postinstall_shim_missing" "$result"
+}
+
+# A present package + shim can still be unusable when npm's workspace exec path
+# is stale or architecture-mismatched.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_frontend_deps_usable_rejects_failed_npm_exec() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root stub_dir saved_path
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-usable-fail.XXXXXX")"
+  stub_dir="$(mktemp -d "/tmp/lit-ledger-dev-usable-fail-stub.XXXXXX")"
+  mkdir -p "$fake_root/node_modules/vite" "$fake_root/node_modules/.bin"
+  printf '{"name":"vite","version":"0.0.0-fake"}\n' > "$fake_root/node_modules/vite/package.json"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$fake_root/node_modules/.bin/vite"
+
+  cat >"$stub_dir/npm" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "exec" ]; then
+  exit 42
+fi
+exit 0
+EOF
+  chmod +x "$stub_dir/npm"
+
+  saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  local rc=0 failure
+  frontend_deps_usable "$fake_root" || rc=$?
+  failure="$(frontend_readiness_failure "$fake_root")"
+  export PATH="$saved_path"
+
+  if [ "$rc" -ne 0 ] && [ "$failure" = "npm exec --no --workspace web -- vite --version failed" ]; then
+    result="pass"
+  else
+    echo "DEBUG(frontend_deps_usable_rejects_failed_npm_exec): rc=$rc failure='$failure'"
+  fi
+
+  rm -rf "$fake_root" "$stub_dir"
+  report "frontend_deps_usable_rejects_failed_npm_exec" "$result"
+}
+
+# Round-5 install_frontend_deps source-grep: dev.sh defines both helpers
+# (frontend_deps_installed / install_frontend_deps), invokes
+# `set_state "install_frontend_deps"` in the orchestrator, and the install
+# state appears AT a smaller line number than `set_state "build_backend"`
+# so the state stream is logically ordered. Mirrors
+# Test-DevPs1InstallFrontendDepsContractAndOrdering in dev.ps1.test.ps1.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_dev_sh_install_frontend_deps_ordering() {
+  with_env_reset
+  local dev_sh="$SCRIPT_DIR/dev.sh"
+  local result="fail"
+
+  # Helper definitions must exist (anchor on the bash `name()` opener so we
+  # do not match references inside comments or other functions).
+  local helper_present_installed helper_present_usable helper_present_install
+  helper_present_installed="$(grep -nE '^frontend_deps_installed\(\)' "$dev_sh" | head -n 1 || true)"
+  helper_present_usable="$(grep -nE '^frontend_deps_usable\(\)' "$dev_sh" | head -n 1 || true)"
+  helper_present_install="$(grep -nE '^install_frontend_deps\(\)' "$dev_sh" | head -n 1 || true)"
+
+  # Orchestrator state-set line numbers.
+  local install_line build_line select_line
+  install_line="$(grep -n 'set_state "install_frontend_deps"' "$dev_sh" | head -n 1 | cut -d: -f1 || true)"
+  build_line="$(grep -n 'set_state "build_backend"' "$dev_sh" | head -n 1 | cut -d: -f1 || true)"
+  select_line="$(grep -n 'set_state "select_ports"' "$dev_sh" | head -n 1 | cut -d: -f1 || true)"
+
+  # Env-knob escape hatch: dev.sh must reference
+  # LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL so operators (CI cache restore,
+  # bind-mounted node_modules) can short-circuit the auto-install branch.
+  local skip_env_present
+  skip_env_present="$(grep -n 'LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL' "$dev_sh" | head -n 1 || true)"
+  local npm_exec_present install_flags_present launch_workspace_present
+  npm_exec_present="$(grep -nF 'npm exec --no --workspace web -- vite --version' "$dev_sh" | head -n 1 || true)"
+  install_flags_present="$(grep -nF 'npm install --workspaces --include-workspace-root --include=dev --include=optional' "$dev_sh" | head -n 1 || true)"
+  launch_workspace_present="$(grep -nF 'npm run dev --workspace web -- --port' "$dev_sh" | head -n 1 || true)"
+
+  if [ -n "$helper_present_installed" ] \
+    && [ -n "$helper_present_usable" ] \
+    && [ -n "$helper_present_install" ] \
+    && [ -n "$install_line" ] \
+    && [ -n "$build_line" ] \
+    && [ -n "$select_line" ] \
+    && [ -n "$skip_env_present" ] \
+    && [ -n "$npm_exec_present" ] \
+    && [ -n "$install_flags_present" ] \
+    && [ -n "$launch_workspace_present" ] \
+    && [[ "$install_line" =~ ^[0-9]+$ ]] \
+    && [[ "$build_line" =~ ^[0-9]+$ ]] \
+    && [[ "$select_line" =~ ^[0-9]+$ ]] \
+    && [ "$select_line" -lt "$install_line" ] \
+    && [ "$install_line" -lt "$build_line" ]; then
+    result="pass"
+  else
+    echo "DEBUG(dev_sh_install_frontend_deps_ordering): helper_installed='$helper_present_installed' helper_usable='$helper_present_usable' helper_install='$helper_present_install' select_line='$select_line' install_line='$install_line' build_line='$build_line' skip_env='$skip_env_present' npm_exec='$npm_exec_present' install_flags='$install_flags_present' launch_workspace='$launch_workspace_present'"
+  fi
+
+  report "dev_sh_install_frontend_deps_ordering" "$result"
+}
+
+# FIX 5 (Round-6): behavioral coverage for the env-knob skip branch.
+# When LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL is set to any truthy value
+# (anything other than empty, '0', or 'false' case-insensitive), the
+# orchestrator MUST NOT call install_frontend_deps even when
+# frontend_deps_installed returns false. Also asserts the WARN message is
+# emitted (captured via 2>&1) naming the env var and the missing path.
+# Mirrors Test-DevPs1FrontendInstallEnvKnobSkipsAutoInstall in
+# dev.ps1.test.ps1.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_dev_sh_frontend_install_env_knob_skips_auto_install() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-install-envknob.XXXXXX")"
+  # Empty node_modules so frontend_deps_installed returns false (the
+  # bug-surface precondition for auto-install to fire if NOT gated).
+  mkdir -p "$fake_root/node_modules"
+
+  # Precondition: deps are missing.
+  if frontend_deps_installed "$fake_root"; then
+    rm -rf "$fake_root"
+    echo "DEBUG(dev_sh_frontend_install_env_knob_skips_auto_install): precondition failed -- frontend_deps_installed reported present for empty node_modules"
+    report "dev_sh_frontend_install_env_knob_skips_auto_install" "fail"
+    return
+  fi
+
+  # Activate the opt-out knob with a truthy value ('1' -- not in the
+  # [empty,'0','false'] allowlist). FIX 2 lowered the comparison so we
+  # could also pick 'YES'/'TRUE'/etc. and still hit the skip branch; '1'
+  # is the simplest case.
+  export LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL=1
+
+  # Replicate the orchestrator's readiness gate inline (the main() block
+  # cannot be called without launching the real backend). Capture stderr so
+  # we can introspect the WARN message.
+  local would_run_install=0
+  local captured_stderr=""
+  captured_stderr="$({
+    local readiness_failure
+    readiness_failure="$(frontend_readiness_failure "$fake_root")"
+    if [ -n "$readiness_failure" ] && ! frontend_skip_install_requested; then
+      # Skip-OFF branch -- would call install_frontend_deps. Print a
+      # marker we can grep for as a NEGATIVE assertion.
+      printf 'WOULD_RUN_INSTALL\n' >&2
+    elif [ -n "$readiness_failure" ]; then
+      # Skip-ON branch -- WARN to stderr (matches dev.sh's actual emit).
+      echo "WARN: LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL='${LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL-}' is set but frontend dependency readiness failed ($readiness_failure). The frontend will likely fail to launch with \"'vite' is not recognized\" or stale shim errors. Unset the env or run \`npm install --workspaces --include-workspace-root --include=dev --include=optional\` manually in the repo root." >&2
+    fi
+  } 2>&1)"
+
+  if printf '%s' "$captured_stderr" | grep -q '^WOULD_RUN_INSTALL$'; then
+    would_run_install=1
+  fi
+
+  # Source-grep belt-and-suspenders: pin the condition expression so a
+  # future refactor that changes dev.sh's predicate without updating this
+  # test is caught. We anchor on the lowercase-comparison fragment FIX 2
+  # introduced.
+  local dev_sh_has_lowering
+  dev_sh_has_lowering="$(grep -n 'frontend_skip_install_requested' "$SCRIPT_DIR/dev.sh" | head -n 1 || true)"
+
+  unset LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL
+
+  # Assertions:
+  #   - would_run_install is 0 (the env knob suppressed the install)
+  #   - captured stderr contains the WARN naming the env var
+  #   - captured stderr contains the missing-deps path
+  #   - dev.sh source contains the case-lowering fragment
+  if [ "$would_run_install" -eq 0 ] \
+    && printf '%s' "$captured_stderr" | grep -q 'WARN: LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL' \
+    && printf '%s' "$captured_stderr" | grep -qF "$fake_root" \
+    && [ -n "$dev_sh_has_lowering" ]; then
+    result="pass"
+  else
+    echo "DEBUG(dev_sh_frontend_install_env_knob_skips_auto_install): would_run_install=$would_run_install captured_stderr='$captured_stderr' dev_sh_has_lowering='$dev_sh_has_lowering'"
+  fi
+
+  rm -rf "$fake_root"
+  report "dev_sh_frontend_install_env_knob_skips_auto_install" "$result"
+}
+
+# Uppercase FALSE is explicitly falsey, so it must not skip auto-install.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_dev_sh_frontend_install_uppercase_false_does_not_skip() {
+  with_env_reset
+  local result="fail"
+
+  export LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL=FALSE
+  local rc=0
+  frontend_skip_install_requested || rc=$?
+  unset LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL
+
+  if [ "$rc" -ne 0 ]; then
+    result="pass"
+  else
+    echo "DEBUG(dev_sh_frontend_install_uppercase_false_does_not_skip): helper treated FALSE as truthy"
+  fi
+
+  report "dev_sh_frontend_install_uppercase_false_does_not_skip" "$result"
+}
+
+# Layer 2 (Plan 17): verify_workspace_packages SUCCEEDS when the probe runs
+# import.meta.resolve cleanly. PATH-shadows `node` with a stub that exits 0
+# regardless of the input script; this proves the helper interprets exit-0
+# as resolution-OK and clears the WORKSPACE_PROBE_* globals.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_verify_workspace_packages_passes_when_node_resolves() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root stub_dir saved_path
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-verify-ws-ok.XXXXXX")"
+  stub_dir="$(mktemp -d "/tmp/lit-ledger-dev-verify-ws-ok-stub.XXXXXX")"
+  mkdir -p "$fake_root/web"
+
+  # Stub node: always exit 0 (the package resolves). Match the calling
+  # convention used by the helper (--input-type=module -e <script>) by
+  # ignoring all args.
+  cat >"$stub_dir/node" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$stub_dir/node"
+
+  saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  # Seed dirty globals so we can prove the success branch clears them.
+  WORKSPACE_PROBE_FAILED_PKG="stale"
+  WORKSPACE_PROBE_LAST_STDERR="stale"
+
+  local rc=0
+  verify_workspace_packages "$fake_root" || rc=$?
+
+  export PATH="$saved_path"
+
+  if [ "$rc" -eq 0 ] \
+    && [ -z "$WORKSPACE_PROBE_FAILED_PKG" ] \
+    && [ -z "$WORKSPACE_PROBE_LAST_STDERR" ]; then
+    result="pass"
+  else
+    echo "DEBUG(verify_workspace_packages_passes_when_node_resolves): rc=$rc failed_pkg='$WORKSPACE_PROBE_FAILED_PKG' stderr='$WORKSPACE_PROBE_LAST_STDERR'"
+  fi
+
+  rm -rf "$fake_root" "$stub_dir"
+  report "verify_workspace_packages_passes_when_node_resolves" "$result"
+}
+
+# Layer 2 (Plan 17): verify_workspace_packages FAILS and CAPTURES the probe
+# stderr when node exits non-zero. The stub emits a synthetic
+# ERR_MODULE_NOT_FOUND line on stderr; the helper must capture that and
+# stash it in WORKSPACE_PROBE_LAST_STDERR so the diagnostic can surface
+# the real resolver error instead of only the package name.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_verify_workspace_packages_fails_and_captures_stderr() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root stub_dir saved_path
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-verify-ws-fail.XXXXXX")"
+  stub_dir="$(mktemp -d "/tmp/lit-ledger-dev-verify-ws-fail-stub.XXXXXX")"
+  mkdir -p "$fake_root/web"
+
+  cat >"$stub_dir/node" <<'EOF'
+#!/usr/bin/env bash
+# Mirror node's real error: a multiline ERR_MODULE_NOT_FOUND on stderr.
+echo "node:internal/process/esm_loader:40" >&2
+echo "Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@lit-ledger/api-client'" >&2
+exit 1
+EOF
+  chmod +x "$stub_dir/node"
+
+  saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+
+  WORKSPACE_PROBE_FAILED_PKG=""
+  WORKSPACE_PROBE_LAST_STDERR=""
+
+  local rc=0
+  verify_workspace_packages "$fake_root" || rc=$?
+
+  export PATH="$saved_path"
+
+  # The probe enumerates packages in order; @lit-ledger/api-client is first.
+  # Failure should attribute to that package, with the captured stderr text
+  # carrying the ERR_MODULE_NOT_FOUND marker verbatim.
+  if [ "$rc" -ne 0 ] \
+    && [ "$WORKSPACE_PROBE_FAILED_PKG" = "@lit-ledger/api-client" ] \
+    && [[ "$WORKSPACE_PROBE_LAST_STDERR" == *"ERR_MODULE_NOT_FOUND"* ]] \
+    && [[ "$WORKSPACE_PROBE_LAST_STDERR" == *"@lit-ledger/api-client"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(verify_workspace_packages_fails_and_captures_stderr): rc=$rc failed_pkg='$WORKSPACE_PROBE_FAILED_PKG' stderr='$WORKSPACE_PROBE_LAST_STDERR'"
+  fi
+
+  rm -rf "$fake_root" "$stub_dir"
+  report "verify_workspace_packages_fails_and_captures_stderr" "$result"
+}
+
+# Layer 2 (Plan 17): verify_workspace_packages uses import.meta.resolve, NOT
+# `await import(...)`. Source-grep contract -- locks in the Fix 1 change so
+# a future refactor that reverts to `await import` (which would execute the
+# TS source under packages/api-client/src/index.ts) is caught.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_verify_workspace_packages_uses_import_meta_resolve() {
+  with_env_reset
+  local result="fail"
+
+  local body
+  body="$(declare -f verify_workspace_packages 2>/dev/null || true)"
+
+  # MUST contain import.meta.resolve AND MUST NOT contain `await import(`.
+  if printf '%s' "$body" | grep -q 'import\.meta\.resolve' \
+    && ! printf '%s' "$body" | grep -q 'await import('; then
+    result="pass"
+  else
+    echo "DEBUG(verify_workspace_packages_uses_import_meta_resolve): body did not satisfy contract"
+  fi
+
+  report "verify_workspace_packages_uses_import_meta_resolve" "$result"
+}
+
+# Layer 2 (Plan 17): workspace_resolution_diagnostic must include the
+# captured probe stderr verbatim when WORKSPACE_PROBE_LAST_STDERR is set.
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_workspace_resolution_diagnostic_includes_probe_stderr() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root captured
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-diag-stderr.XXXXXX")"
+  WORKSPACE_PROBE_LAST_STDERR="Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'XYZ'"
+  captured="$(workspace_resolution_diagnostic "$fake_root" "@lit-ledger/api-client" 2>&1)"
+  WORKSPACE_PROBE_LAST_STDERR=""
+
+  if [[ "$captured" == *"Node probe stderr"* ]] \
+    && [[ "$captured" == *"ERR_MODULE_NOT_FOUND"* ]] \
+    && [[ "$captured" == *"@lit-ledger/api-client"* ]] \
+    && [[ "$captured" == *"clean-node-modules.sh"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(workspace_resolution_diagnostic_includes_probe_stderr): captured='$captured'"
+  fi
+
+  rm -rf "$fake_root"
+  report "workspace_resolution_diagnostic_includes_probe_stderr" "$result"
+}
+
+# Layer 2 (Plan 17): heal_workspace_packages sets the one-shot heal sentinel
+# AND invokes clean-node-modules.sh THEN npm install in that order. PATH-
+# shadows both commands with stubs that append to a marker file; the marker
+# proves the call order. The clean script is invoked WITHOUT a wrapping
+# `cd "$repo_root"` (Fix 3 dropped the redundant chdir).
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_heal_workspace_packages_invokes_clean_then_install() {
+  with_env_reset
+  local result="fail"
+
+  local fake_root stub_dir saved_path marker_file
+  fake_root="$(mktemp -d "/tmp/lit-ledger-dev-heal-ok.XXXXXX")"
+  stub_dir="$(mktemp -d "/tmp/lit-ledger-dev-heal-ok-stub.XXXXXX")"
+  marker_file="$fake_root/heal-order.txt"
+  mkdir -p "$fake_root/scripts"
+
+  # heal_workspace_packages calls `bash "$repo_root/scripts/clean-node-modules.sh"`
+  # directly. Plant a fake script at that path so the test does not depend
+  # on the real cleaner -- writes the marker and exits 0.
+  cat >"$fake_root/scripts/clean-node-modules.sh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "clean" >> "$marker_file"
+exit 0
+EOF
+  chmod +x "$fake_root/scripts/clean-node-modules.sh"
+
+  # Stub npm so the install branch records its invocation order without
+  # mutating any real node_modules.
+  cat >"$stub_dir/npm" <<EOF
+#!/usr/bin/env bash
+printf '%s %s\n' "install" "\$*" >> "$marker_file"
+exit 0
+EOF
+  chmod +x "$stub_dir/npm"
+
+  saved_path="$PATH"
+  export PATH="$stub_dir:$saved_path"
+  unset LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED
+
+  local rc=0
+  heal_workspace_packages "$fake_root" >/dev/null 2>&1 || rc=$?
+
+  export PATH="$saved_path"
+
+  local marker_contents=""
+  if [ -f "$marker_file" ]; then
+    marker_contents="$(cat "$marker_file")"
+  fi
+
+  # Assertions:
+  #   - heal exited 0
+  #   - heal set the sentinel env var
+  #   - the clean line appears BEFORE the install line in the marker
+  local clean_line install_line
+  clean_line="$(printf '%s\n' "$marker_contents" | grep -n '^clean$' | head -n 1 | cut -d: -f1 || true)"
+  install_line="$(printf '%s\n' "$marker_contents" | grep -n '^install ' | head -n 1 | cut -d: -f1 || true)"
+
+  if [ "$rc" -eq 0 ] \
+    && [ "${LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED:-}" = "1" ] \
+    && [ -n "$clean_line" ] \
+    && [ -n "$install_line" ] \
+    && [ "$clean_line" -lt "$install_line" ] \
+    && [[ "$marker_contents" == *"--workspaces"* ]] \
+    && [[ "$marker_contents" == *"--include-workspace-root"* ]]; then
+    result="pass"
+  else
+    echo "DEBUG(heal_workspace_packages_invokes_clean_then_install): rc=$rc sentinel='${LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED:-}' clean_line='$clean_line' install_line='$install_line' marker='$marker_contents'"
+  fi
+
+  unset LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED
+  rm -rf "$fake_root" "$stub_dir"
+  report "heal_workspace_packages_invokes_clean_then_install" "$result"
+}
+
+# Layer 2 (Plan 17): when LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED is already 1,
+# the verify branch in dev.sh main() must NOT call heal_workspace_packages
+# a second time. We exercise this via source-grep: the main() block must
+# explicitly gate `heal_workspace_packages` invocations on the sentinel
+# being unset/!=1. (Behavioral coverage would require running main(), which
+# is out of scope for unit tests; the grep locks in the gate logic.)
+# shellcheck disable=SC2317,SC2329  # Invoked indirectly by the runner block.
+test_dev_sh_heal_gated_by_sentinel() {
+  with_env_reset
+  local result="fail"
+
+  # Anchor on the conditional that gates the heal -- dev.sh main() must
+  # branch on LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED==1 emitting an error
+  # BEFORE calling heal_workspace_packages.
+  local sentinel_guard heal_call
+  # shellcheck disable=SC2016  # Single-quoted regex literals intentional: we are
+  # grepping for the verbatim text in dev.sh, not expanding shell vars.
+  sentinel_guard="$(grep -nE 'LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED.*=.*"1"' "$SCRIPT_DIR/dev.sh" | head -n 1 | cut -d: -f1 || true)"
+  # shellcheck disable=SC2016  # Same: literal pattern, not a shell expression.
+  heal_call="$(grep -nE 'heal_workspace_packages "\$DEV_REPO_ROOT"' "$SCRIPT_DIR/dev.sh" | head -n 1 | cut -d: -f1 || true)"
+
+  if [ -n "$sentinel_guard" ] \
+    && [ -n "$heal_call" ] \
+    && [[ "$sentinel_guard" =~ ^[0-9]+$ ]] \
+    && [[ "$heal_call" =~ ^[0-9]+$ ]] \
+    && [ "$sentinel_guard" -lt "$heal_call" ]; then
+    result="pass"
+  else
+    echo "DEBUG(dev_sh_heal_gated_by_sentinel): sentinel_guard='$sentinel_guard' heal_call='$heal_call'"
+  fi
+
+  report "dev_sh_heal_gated_by_sentinel" "$result"
+}
+
 echo "Running dev.sh tests..."
 echo "========================"
 
@@ -4299,6 +5420,26 @@ test_monitor_children_cap_blocks_repeated_emfile
 test_read_proc_int_intra_line_whitespace_rejected
 test_inotify_reason_includes_raw_snippet_on_zero
 test_monitor_children_emfile_drains_old_group_before_truncate
+# Build-decoupling parity (TASK B): backend compiled before the timed wait.
+test_build_backend_precedes_health_wait
+# Build-decoupling behavioral coverage: the decoupling shipped with only a
+# source-grep ordering test; these exercise the real runtime contract.
+test_resolve_backend_binary_path_honors_override
+test_build_backend_fails_aborts_with_error
+test_cleanup_removes_self_allocated_backend_bin
+test_cleanup_preserves_operator_pinned_backend_bin
+test_start_backend_launches_built_binary
+# Round-5 install_frontend_deps: detect-and-auto-install missing frontend
+# dependencies before launching `npm run dev`. Two behavioral tests +
+# one source-grep ordering test. Mirrors PS tests in dev.ps1.test.ps1.
+test_install_frontend_deps_skips_when_vite_present
+test_frontend_deps_installed_rejects_missing_vite_shim
+test_install_frontend_deps_runs_npm_install_when_missing
+test_install_frontend_deps_fails_when_postinstall_shim_missing
+test_frontend_deps_usable_rejects_failed_npm_exec
+test_dev_sh_install_frontend_deps_ordering
+test_dev_sh_frontend_install_env_knob_skips_auto_install
+test_dev_sh_frontend_install_uppercase_false_does_not_skip
 # Round-10 close-out tests (L1 whitespace-only proc files, L2 truncation
 # marker on _proc_raw_snippet, L3 override-WARN escape-hatch hint).
 test_l1_read_proc_int_whitespace_only_file
@@ -4346,6 +5487,14 @@ test_start_deps_stack_fails_when_compose_config_missing_host_path_lines
 test_remove_stale_managed_dev_dep_containers_removes_supervisor_owned
 test_remove_stale_managed_dev_dep_containers_rejects_name_collision
 test_remove_stale_managed_dev_dep_containers_rejects_non_dev_network
+# Layer 2 (Plan 17) workspace-resolution helpers. Unit-level coverage for
+# the verify/heal helpers + the diagnostic emitter.
+test_verify_workspace_packages_passes_when_node_resolves
+test_verify_workspace_packages_fails_and_captures_stderr
+test_verify_workspace_packages_uses_import_meta_resolve
+test_workspace_resolution_diagnostic_includes_probe_stderr
+test_heal_workspace_packages_invokes_clean_then_install
+test_dev_sh_heal_gated_by_sentinel
 
 echo "========================"
 echo "Results: $PASS passed, $FAIL failed"

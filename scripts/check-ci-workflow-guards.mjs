@@ -25,6 +25,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { cliArgs } from "./lib/cli-argv.mjs";
+import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
 export const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
 // Nightly race detector workflow. Its existence is part of the cadence policy
@@ -71,6 +73,9 @@ export const LIVE_REQUIRED_CHECK_JOB_ID = "live-required-check";
 export const LINT_FRONTEND_JOB_ID = "lint-frontend";
 export const TEST_FRONTEND_JOB_ID = "test-frontend";
 export const TEST_FRONTEND_E2E_JOB_ID = "test-frontend-e2e";
+export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
+  "dev-script-reliability-windows";
+export const DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER = "windows-11-arm";
 // Race/coverage cadence policy (see .llm/context.md rule 53). The PR/push/
 // merge_group `test-backend` job MUST NOT pass -race or -coverprofile (their
 // combined 10x + atomic-mode tax drove Ubuntu wall time to ~25m, baseline run
@@ -234,7 +239,7 @@ const validateFrontendJobs = (jobs, errors) => {
     if (
       unitTestIndex !== -1 &&
       normalizeExpression(asArray(testJob.steps)[unitTestIndex]?.if) !==
-      "matrix.os != 'ubuntu-latest'"
+        "matrix.os != 'ubuntu-latest'"
     ) {
       record(
         errors,
@@ -250,7 +255,7 @@ const validateFrontendJobs = (jobs, errors) => {
     if (
       coverageIndex !== -1 &&
       normalizeExpression(asArray(testJob.steps)[coverageIndex]?.if) !==
-      "matrix.os == 'ubuntu-latest'"
+        "matrix.os == 'ubuntu-latest'"
     ) {
       record(
         errors,
@@ -285,6 +290,194 @@ const validateFrontendJobs = (jobs, errors) => {
         message: `jobs.${TEST_FRONTEND_E2E_JOB_ID} must run ${line}`,
       });
     }
+  }
+};
+
+const jobRunsOnWindowsArm64 = (job) => {
+  const runsOn = job?.["runs-on"];
+  if (runsOn === DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER) {
+    return true;
+  }
+  if (typeof runsOn === "string" && runsOn.includes("matrix.")) {
+    const matrix = job?.strategy?.matrix;
+    const osValues = asArray(matrix?.os);
+    return osValues.includes(DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER);
+  }
+  if (Array.isArray(runsOn)) {
+    return runsOn.includes(DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER);
+  }
+  return false;
+};
+
+const validateWindowsDevReliabilityJob = (jobs, errors) => {
+  const job = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must exist`);
+    return;
+  }
+
+  if (!jobRunsOnWindowsArm64(job)) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
+    );
+  }
+
+  const setupNodeIndex = findStepIndex(
+    job,
+    (step) =>
+      stepName(step) === "Setup Node.js" &&
+      stepUses(step).startsWith("actions/setup-node@"),
+  );
+  const npmCiIndex = findStepIndex(
+    job,
+    (step) =>
+      stepName(step) === "Install Node workspace dependencies" &&
+      runContainsLine(stepRun(step), "npm ci"),
+  );
+  // Layer 4 (Plan 17): the Windows lane MUST run an import.meta.resolve probe
+  // from web/ against @lit-ledger/api-client so a silent npm-ci workspace-
+  // symlink failure on Windows (the exact bug the user reported: Vite
+  // "Failed to resolve import @lit-ledger/api-client" while the launcher
+  // declared STATE: running) becomes a CI red instead of a runtime surprise.
+  // The probe lives BEFORE the vite-smoke step because a broken workspace
+  // makes the vite-smoke pass misleading. The contract pins both the probe
+  // existence and its placement (before vite-smoke).
+  const workspaceProbeIndex = findStepIndex(
+    job,
+    (step) =>
+      stepName(step) === "Verify workspace resolution from web" &&
+      runContainsText(stepRun(step), "node --input-type=module -e") &&
+      runContainsText(stepRun(step), "import.meta.resolve") &&
+      runContainsText(stepRun(step), "@lit-ledger/api-client"),
+  );
+  // Layer 4 (Plan 17): the Windows lane MUST also exercise the launcher's
+  // auto-heal path end-to-end on a real Windows runner: delete
+  // node_modules/@lit-ledger/, confirm the probe fails (sanity), invoke
+  // scripts/clean-node-modules.ps1 + reinstall, and re-probe. This proves
+  // the heal code WORKS (not just that it exists in the launcher source).
+  // Pinned BEFORE vite-smoke so the heal restores workspace state before
+  // the smoke runs; matches the launcher's verify-then-heal flow.
+  const workspaceHealIndex = findStepIndex(
+    job,
+    (step) =>
+      stepName(step) === "Verify auto-heal restores workspace packages" &&
+      runContainsText(stepRun(step), "node_modules/@lit-ledger") &&
+      runContainsText(stepRun(step), "./scripts/clean-node-modules.ps1") &&
+      runContainsText(stepRun(step), "import.meta.resolve"),
+  );
+  const viteSmokeIndex = findStepIndex(
+    job,
+    (step) =>
+      stepName(step) === "Verify Vite workspace executable" &&
+      runContainsLine(
+        stepRun(step),
+        "npm exec --no --workspace web -- vite --version",
+      ),
+  );
+  const ps1TestIndex = findStepIndex(
+    job,
+    (step) =>
+      stepName(step) === "Run dev.ps1 PowerShell tests" &&
+      runContainsLine(stepRun(step), "./scripts/dev.ps1.test.ps1"),
+  );
+
+  if (setupNodeIndex === -1) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must setup Node.js before npm-based Windows launcher checks`,
+    );
+  }
+  if (npmCiIndex === -1) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before Windows launcher checks`,
+    );
+  }
+  if (workspaceProbeIndex === -1) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run a 'Verify workspace resolution from web' step that probes import.meta.resolve('@lit-ledger/api-client') via node --input-type=module -e (mirrors the launcher's Test-WorkspaceResolution; required so a silent npm-ci workspace-symlink failure on Windows is caught in CI)`,
+    );
+  }
+  if (workspaceHealIndex === -1) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run a 'Verify auto-heal restores workspace packages' step that deletes node_modules/@lit-ledger, invokes ./scripts/clean-node-modules.ps1, and re-probes import.meta.resolve (proves the launcher's auto-heal path works end-to-end on Windows)`,
+    );
+  }
+  if (viteSmokeIndex === -1) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm exec --no --workspace web -- vite --version`,
+    );
+  }
+  if (ps1TestIndex === -1) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run ./scripts/dev.ps1.test.ps1`,
+    );
+  }
+
+  if (
+    setupNodeIndex !== -1 &&
+    npmCiIndex !== -1 &&
+    setupNodeIndex > npmCiIndex
+  ) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must setup Node.js before npm ci`,
+    );
+  }
+  if (
+    npmCiIndex !== -1 &&
+    workspaceProbeIndex !== -1 &&
+    npmCiIndex > workspaceProbeIndex
+  ) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before the workspace-resolution probe`,
+    );
+  }
+  if (
+    workspaceProbeIndex !== -1 &&
+    viteSmokeIndex !== -1 &&
+    workspaceProbeIndex > viteSmokeIndex
+  ) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run the workspace-resolution probe before the Vite workspace smoke check (otherwise a broken workspace makes the vite-smoke pass misleading)`,
+    );
+  }
+  if (
+    workspaceHealIndex !== -1 &&
+    viteSmokeIndex !== -1 &&
+    workspaceHealIndex > viteSmokeIndex
+  ) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run the auto-heal smoke before the Vite workspace smoke check (the heal restores workspace state before downstream steps run)`,
+    );
+  }
+  if (
+    npmCiIndex !== -1 &&
+    viteSmokeIndex !== -1 &&
+    npmCiIndex > viteSmokeIndex
+  ) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before the Vite workspace smoke check`,
+    );
+  }
+  if (
+    viteSmokeIndex !== -1 &&
+    ps1TestIndex !== -1 &&
+    viteSmokeIndex > ps1TestIndex
+  ) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must verify Vite before dev.ps1 tests`,
+    );
   }
 };
 
@@ -394,7 +587,8 @@ const validateTestBackendShape = (jobs, errors) => {
   }
   const steps = asArray(job.steps);
   const runStep = steps.find(
-    (step) => step && typeof step === "object" && stepName(step) === "Run tests",
+    (step) =>
+      step && typeof step === "object" && stepName(step) === "Run tests",
   );
   if (!runStep) {
     record(
@@ -565,9 +759,9 @@ const validateGateJob = (jobs, errors) => {
   // the gate.
   const withObj =
     step &&
-      step.with &&
-      typeof step.with === "object" &&
-      !Array.isArray(step.with)
+    step.with &&
+    typeof step.with === "object" &&
+    !Array.isArray(step.with)
       ? step.with
       : {};
   const unexpectedWith = Object.keys(withObj)
@@ -780,6 +974,7 @@ export const checkCiWorkflowGuards = (workflow) => {
   }
 
   validateFrontendJobs(jobs, errors);
+  validateWindowsDevReliabilityJob(jobs, errors);
 
   // Race/coverage cadence (.llm/context.md rule 53): the PR/push/merge_group
   // test-backend job MUST run without -race and -coverprofile (those moved to
@@ -868,8 +1063,7 @@ export const checkCiNightlyRaceWorkflow = (workflow) => {
   return errors;
 };
 
-const main = async () => {
-  const args = process.argv.slice(2);
+const main = async (args = cliArgs()) => {
   if (args.includes("--help") || args.includes("-h")) {
     console.log(
       [
@@ -939,6 +1133,6 @@ const main = async () => {
   console.log("CI workflow guard policy passed");
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   await main();
 }

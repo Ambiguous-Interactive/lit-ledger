@@ -29,7 +29,7 @@ const invitationAlreadyRedeemedMessage = "invitation already redeemed"
 // are trivially satisfied. This is deliberately a 409 with a descriptive
 // literal rather than a 403 "forbidden" — the forbidden-message contract
 // requires every 403 body to say "forbidden", which would erase the reason.
-const lastInstanceAdminMessage = "cannot deactivate the last active instance admin"
+const lastInstanceAdminMessage = "cannot remove the last active instance admin"
 
 // ErrorResponse is the JSON envelope for API errors.
 type ErrorResponse struct {

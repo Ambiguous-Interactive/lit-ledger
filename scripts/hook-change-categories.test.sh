@@ -99,4 +99,44 @@ assert_flags "$dev" "$llm" "$workflow" true false false "devcontainer Dockerfile
 classify_hook_files dev llm workflow "README.md"
 assert_flags "$dev" "$llm" "$workflow" false false false "unrelated file"
 
+# Postgres contract-step mirror trigger: must fire for workflow files and
+# any internal/db test file (the canonical set is derived from both), plus the
+# generator command and its mirror lint; must NOT fire for unrelated paths.
+if ! hook_should_run_postgres_contract_step ".github/workflows/ci.yml"; then
+    fail "postgres contract step must run for ci.yml changes"
+fi
+if ! hook_should_run_postgres_contract_step ".github/workflows/ci.yaml"; then
+    fail "postgres contract step must run for .yaml workflow changes"
+fi
+if ! hook_should_run_postgres_contract_step "internal/db/account_erasure_contract_test.go"; then
+    fail "postgres contract step must run for internal/db test changes"
+fi
+if ! hook_should_run_postgres_contract_step "cmd/generate-postgres-contract-step/main.go"; then
+    fail "postgres contract step must run for generator command changes"
+fi
+if ! hook_should_run_postgres_contract_step "scripts/lint-postgres-contract-step-mirror.sh"; then
+    fail "postgres contract step must run for mirror lint changes"
+fi
+if hook_should_run_postgres_contract_step "internal/db/identity.go"; then
+    fail "postgres contract step must not run for non-test internal/db Go files"
+fi
+if hook_should_run_postgres_contract_step "README.md"; then
+    fail "postgres contract step must not run for unrelated files"
+fi
+# Discovery is top-level-only (non-recursive os.ReadDir over internal/db), so a
+# nested subpackage test file is NOT part of the canonical set and must not fire
+# the trigger — even though bash `case` `*` would otherwise span `/`.
+if hook_should_run_postgres_contract_step "internal/db/sub/x_test.go"; then
+    fail "postgres contract step must not run for nested internal/db subpackage test files (discovery is non-recursive)"
+fi
+if hook_should_run_postgres_contract_step "internal/db/dialect/dialect_test.go"; then
+    fail "postgres contract step must not run for internal/db subpackage test files"
+fi
+# A nested non-test path must also be ignored, and a real top-level test in the
+# same invocation must still win (the nested exclusion only `continue`s past the
+# offending arg, it does not abort the whole scan).
+if ! hook_should_run_postgres_contract_step "internal/db/sub/x_test.go" "internal/db/real_test.go"; then
+    fail "postgres contract step must still fire for a top-level test even when a nested test is also present"
+fi
+
 echo "hook change category tests passed"

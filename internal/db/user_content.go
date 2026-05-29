@@ -784,21 +784,26 @@ func NewPersonalRecommendationRepository(db *DB) *PersonalRecommendationReposito
 	return &PersonalRecommendationRepository{db: db}
 }
 
-// Create inserts a new personal recommendation and returns its ID.
-func (r *PersonalRecommendationRepository) Create(ctx context.Context, rec *models.PersonalRecommendation) (int64, error) {
+// Create inserts a new personal recommendation owned by the given user and
+// returns its ID.
+func (r *PersonalRecommendationRepository) Create(ctx context.Context, userID int64, rec *models.PersonalRecommendation) (int64, error) {
+	if err := requirePositiveUserID("PersonalRecommendationRepository", userID); err != nil {
+		return 0, err
+	}
 	rec.CreatedAt = models.Now()
 
 	query := r.db.Dialect().RewritePlaceholders(
-		`INSERT INTO personal_recommendations (book_id, contact_id, note, created_at)
-		VALUES (?, ?, ?, ?)
+		`INSERT INTO personal_recommendations (book_id, contact_id, user_id, note, created_at)
+		VALUES (?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; recommendation fields are still bound as parameters
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and recommendation fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,
 		rec.BookID,
 		rec.ContactID,
+		userID,
 		nullString(rec.Note),
 		rec.CreatedAt,
 	).Scan(&id)
@@ -810,16 +815,21 @@ func (r *PersonalRecommendationRepository) Create(ctx context.Context, rec *mode
 	return id, nil
 }
 
-// GetByID retrieves a single personal recommendation by ID.
-func (r *PersonalRecommendationRepository) GetByID(ctx context.Context, id int64) (*models.PersonalRecommendation, error) {
+// GetByID retrieves a single personal recommendation owned by the given user by
+// ID. A recommendation owned by a different user is invisible: cross-user access
+// returns ErrNotFound.
+func (r *PersonalRecommendationRepository) GetByID(ctx context.Context, userID, id int64) (*models.PersonalRecommendation, error) {
+	if err := requirePositiveUserID("PersonalRecommendationRepository", userID); err != nil {
+		return nil, err
+	}
 	var rec models.PersonalRecommendation
 	var note sql.NullString
 
 	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, contact_id, note, created_at
-		FROM personal_recommendations WHERE id = ?`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
-	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
+		FROM personal_recommendations WHERE id = ? AND user_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id and user id are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, id, userID).Scan(
 		&rec.ID, &rec.BookID, &rec.ContactID, &note, &rec.CreatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -833,14 +843,17 @@ func (r *PersonalRecommendationRepository) GetByID(ctx context.Context, id int64
 	return &rec, nil
 }
 
-// ListByBookID returns all personal recommendations for a book.
-func (r *PersonalRecommendationRepository) ListByBookID(ctx context.Context, bookID int64) ([]models.PersonalRecommendation, error) {
+// ListByBookID returns all of the given user's personal recommendations for a book.
+func (r *PersonalRecommendationRepository) ListByBookID(ctx context.Context, userID, bookID int64) ([]models.PersonalRecommendation, error) {
+	if err := requirePositiveUserID("PersonalRecommendationRepository", userID); err != nil {
+		return nil, err
+	}
 	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, contact_id, note, created_at
-		FROM personal_recommendations WHERE book_id = ?
+		FROM personal_recommendations WHERE user_id = ? AND book_id = ?
 		ORDER BY created_at DESC, id DESC`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
-	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and book id are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID, bookID)
 	if err != nil {
 		return nil, fmt.Errorf("listing personal recommendations by book: %w", err)
 	}
@@ -866,14 +879,17 @@ func (r *PersonalRecommendationRepository) ListByBookID(ctx context.Context, boo
 	return recs, nil
 }
 
-// ListByContactID returns all personal recommendations for a contact.
-func (r *PersonalRecommendationRepository) ListByContactID(ctx context.Context, contactID int64) ([]models.PersonalRecommendation, error) {
+// ListByContactID returns all of the given user's personal recommendations for a contact.
+func (r *PersonalRecommendationRepository) ListByContactID(ctx context.Context, userID, contactID int64) ([]models.PersonalRecommendation, error) {
+	if err := requirePositiveUserID("PersonalRecommendationRepository", userID); err != nil {
+		return nil, err
+	}
 	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, book_id, contact_id, note, created_at
-		FROM personal_recommendations WHERE contact_id = ?
+		FROM personal_recommendations WHERE user_id = ? AND contact_id = ?
 		ORDER BY created_at DESC, id DESC`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; contact id is still bound as a parameter
-	rows, err := r.db.Reader().QueryContext(ctx, query, contactID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and contact id are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID, contactID)
 	if err != nil {
 		return nil, fmt.Errorf("listing personal recommendations by contact: %w", err)
 	}
@@ -899,12 +915,17 @@ func (r *PersonalRecommendationRepository) ListByContactID(ctx context.Context, 
 	return recs, nil
 }
 
-// Delete removes a personal recommendation by ID.
-func (r *PersonalRecommendationRepository) Delete(ctx context.Context, id int64) error {
+// Delete removes the given user's personal recommendation by ID. A
+// recommendation owned by a different user is invisible: cross-user deletion
+// returns ErrNotFound and the victim row survives.
+func (r *PersonalRecommendationRepository) Delete(ctx context.Context, userID, id int64) error {
+	if err := requirePositiveUserID("PersonalRecommendationRepository", userID); err != nil {
+		return err
+	}
 	query := r.db.Dialect().RewritePlaceholders(
-		"DELETE FROM personal_recommendations WHERE id = ?")
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
-	result, err := r.db.Writer().ExecContext(ctx, query, id)
+		"DELETE FROM personal_recommendations WHERE id = ? AND user_id = ?")
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id and user id are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, id, userID)
 	if err != nil {
 		return fmt.Errorf("deleting personal recommendation: %w", err)
 	}

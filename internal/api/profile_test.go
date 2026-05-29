@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"strings"
 	"testing"
@@ -370,7 +371,7 @@ func TestProfileDeactivateLastInstanceAdmin(t *testing.T) {
 		} `json:"error"`
 	}
 	parseJSON(t, rec.Body, &errResp)
-	if errResp.Error.Message != "cannot deactivate the last active instance admin" {
+	if errResp.Error.Message != "cannot remove the last active instance admin" {
 		t.Fatalf("409 message = %q, want the last-admin literal", errResp.Error.Message)
 	}
 
@@ -394,7 +395,112 @@ func TestProfileDeactivateLastInstanceAdmin(t *testing.T) {
 	}
 }
 
-// TestProfileUnauthenticated proves all four profile routes reject requests
+// TestProfileDeleteNonAdmin proves a non-admin user can self-erase: the
+// response is 204, the users row is tombstoned (status=deleted, display name
+// replaced, email nulled), the caller's content is gone, and the previously
+// valid session token can no longer authenticate (401 on a follow-up request).
+func TestProfileDeleteNonAdmin(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+
+	secondToken := seedSecondUserSession(t, database, "profile-delete-second@example.test")
+	secondID := userIDForEmail(t, database, "profile-delete-second@example.test")
+
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/profile/delete", "", bearer(secondToken))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("non-admin delete status = %d, want 204. body=%s", rec.Code, rec.Body.String())
+	}
+	if body := rec.Body.String(); body != "" {
+		t.Fatalf("204 response body = %q, want empty", body)
+	}
+
+	// Tombstoned: status=deleted, display name replaced, email nulled.
+	if status := userStatus(t, database, secondID); status != "deleted" {
+		t.Fatalf("second user status after delete = %q, want deleted", status)
+	}
+	display, email := userDisplayNameAndEmail(t, database, secondID)
+	if display != "Deleted user" {
+		t.Fatalf("tombstone display_name = %q, want \"Deleted user\"", display)
+	}
+	if email.Valid {
+		t.Fatalf("tombstone email = %q, want NULL", email.String)
+	}
+
+	// The session is revoked: a subsequent authenticated request is 401.
+	rec = doRequestWithHeaders(t, e, http.MethodGet, "/api/profile", "", bearer(secondToken))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("request after delete status = %d, want 401 (session must be revoked). body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestProfileDeleteLastInstanceAdmin proves the last active instance admin
+// cannot self-erase (409, nothing erased), but once a second instance admin
+// exists the erasure succeeds (204).
+func TestProfileDeleteLastInstanceAdmin(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+
+	// The auto-bootstrapped default admin is the sole instance admin → 409.
+	rec := doRequest(t, e, http.MethodPost, "/api/profile/delete", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("last-admin delete status = %d, want 409. body=%s", rec.Code, rec.Body.String())
+	}
+	var errResp struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	parseJSON(t, rec.Body, &errResp)
+	if errResp.Error.Message != "cannot remove the last active instance admin" {
+		t.Fatalf("409 message = %q, want the last-admin literal", errResp.Error.Message)
+	}
+
+	// Admin status unchanged — no partial erasure. The blocked delete above
+	// already triggered the lazy default-admin bootstrap.
+	adminID := userIDForEmail(t, database, "api-test-admin@example.test")
+	if status := userStatus(t, database, adminID); status != "active" {
+		t.Fatalf("admin status after blocked delete = %q, want active", status)
+	}
+
+	// Grant a second user instance-admin → the default admin is no longer the
+	// last one and can erase.
+	seedInstanceAdmin(t, database, "profile-delete-second-admin@example.test")
+
+	rec = doRequest(t, e, http.MethodPost, "/api/profile/delete", "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("non-last admin delete status = %d, want 204. body=%s", rec.Code, rec.Body.String())
+	}
+	if status := userStatus(t, database, adminID); status != "deleted" {
+		t.Fatalf("admin status after successful delete = %q, want deleted", status)
+	}
+}
+
+// TestProfileDeleteCrossUserIsolation proves one user's self-erasure leaves
+// another user's account and session intact.
+func TestProfileDeleteCrossUserIsolation(t *testing.T) {
+	t.Parallel()
+	e, database := setupTestServer(t)
+
+	victimToken := seedSecondUserSession(t, database, "profile-delete-victim@example.test")
+	bystanderToken := seedSecondUserSession(t, database, "profile-delete-bystander@example.test")
+	bystanderID := userIDForEmail(t, database, "profile-delete-bystander@example.test")
+
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/profile/delete", "", bearer(victimToken))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("victim delete status = %d, want 204. body=%s", rec.Code, rec.Body.String())
+	}
+
+	// The bystander is untouched and can still authenticate.
+	if status := userStatus(t, database, bystanderID); status != "active" {
+		t.Fatalf("bystander status after victim delete = %q, want active", status)
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodGet, "/api/profile", "", bearer(bystanderToken))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bystander request after victim delete status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestProfileUnauthenticated proves all profile routes reject requests
 // without a valid bearer session with 401.
 func TestProfileUnauthenticated(t *testing.T) {
 	t.Parallel()
@@ -407,6 +513,7 @@ func TestProfileUnauthenticated(t *testing.T) {
 		{http.MethodPut, "/api/profile", `{"displayName":"x"}`},
 		{http.MethodGet, "/api/profile/export", ""},
 		{http.MethodPost, "/api/profile/deactivate", ""},
+		{http.MethodPost, "/api/profile/delete", ""},
 	} {
 		rec := doRequestWithHeaders(t, e, tc.method, tc.path, tc.body, bearer("definitely-not-a-valid-token"))
 		if rec.Code != http.StatusUnauthorized {
@@ -425,6 +532,21 @@ func userStatus(t *testing.T, database *db.DB, userID int64) string {
 		t.Fatalf("reading status for user %d: %v", userID, err)
 	}
 	return status
+}
+
+// userDisplayNameAndEmail reads a user's persisted display_name and (nullable)
+// email so a delete test can assert the tombstone shape.
+func userDisplayNameAndEmail(t *testing.T, database *db.DB, userID int64) (string, sql.NullString) {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders("SELECT display_name, email FROM users WHERE id = ?")
+	var (
+		display string
+		email   sql.NullString
+	)
+	if err := database.Reader().QueryRowContext(context.Background(), query, userID).Scan(&display, &email); err != nil {
+		t.Fatalf("reading display_name/email for user %d: %v", userID, err)
+	}
+	return display, email
 }
 
 // seedInstanceAdmin creates an active user and grants it instance-admin via raw

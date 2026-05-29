@@ -35,8 +35,8 @@ done
 assert_fixed_string_in_file 'scripts/run-pwsh.sh' \
     "Makefile must use scripts/run-pwsh.sh for PowerShell execution" "$MAKEFILE"
 
-assert_fixed_string_in_file 'make lint-llm-instructions' \
-    "pre-commit must invoke make lint-llm-instructions" "$PRE_COMMIT"
+assert_absent_fixed_string_in_file 'make lint-llm-instructions' \
+    "pre-commit must not invoke full LLM lint in the fast default hook" "$PRE_COMMIT"
 assert_fixed_string_in_file 'make lint-skill-sizes' \
     "pre-commit must invoke make lint-skill-sizes" "$PRE_COMMIT"
 assert_pattern_in_file '\.llm/context\.md' \
@@ -97,6 +97,7 @@ if [[ -f "$MAKEFILE" ]]; then
             check-agent-workflow-preflights \
             changelog-check \
             lint-workflows \
+            lint-frontend \
             test-hook-preflight-contracts \
             lint-backend-after-preflight \
             test-backend-after-preflight \
@@ -113,5 +114,32 @@ if [[ -f "$MAKEFILE" ]]; then
         done
     fi
 fi
+
+# Windows dev-script reliability lane: a dedicated Windows ARM64 job must run
+# the dev.ps1 PowerShell tests and Vite workspace smoke check on a real Windows
+# kernel. The lane must be wired into the single-gate ci-success aggregation so
+# a red Windows lane cannot launder green.
+assert_fixed_string_in_file '  dev-script-reliability-windows:' \
+    "ci.yml must define the dev-script-reliability-windows job" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'name: Dev Script Reliability (Windows ARM64)' \
+    "dev-script-reliability-windows job must publish the Windows ARM64 reliability name" "$CI_WORKFLOW"
+assert_pattern_in_file 'runs-on:[[:space:]]*windows-11-arm' \
+    "dev-script-reliability-windows must run on windows-11-arm" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'uses: actions/setup-node@v6' \
+    "dev-script-reliability-windows must setup Node.js" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'run: npm ci' \
+    "dev-script-reliability-windows must run npm ci" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'run: npm exec --no --workspace web -- vite --version' \
+    "dev-script-reliability-windows must smoke-check the Vite workspace executable" "$CI_WORKFLOW"
+# The Windows lane MUST drive the dev.ps1 tests through `shell: pwsh` + a bare
+# script path so GitHub injects the pwsh invocation; the absent-pattern check
+# above (line ~31) already proves no `pwsh -NoProfile` token leaked into the
+# workflow.
+assert_fixed_string_in_file 'shell: pwsh' \
+    "dev-script-reliability-windows must use shell: pwsh for the dev.ps1 tests" "$CI_WORKFLOW"
+assert_pattern_in_file '(&[[:space:]]+)?\./scripts/dev\.ps1\.test\.ps1' \
+    "dev-script-reliability-windows must run ./scripts/dev.ps1.test.ps1 via a bare script path" "$CI_WORKFLOW"
+assert_fixed_string_in_file '- dev-script-reliability-windows' \
+    "ci-success needs must include dev-script-reliability-windows so a red Windows lane cannot launder green" "$CI_WORKFLOW"
 
 contract_finish

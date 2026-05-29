@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 )
@@ -113,10 +115,19 @@ func newRepositoryContractPostgresSchema(t *testing.T, d dialect.Dialect, slug, 
 		)
 	}
 
-	schemaName := repositoryContractPostgresSchemaPrefix(slug) + strconv.FormatInt(int64(os.Getpid()), 36) + "_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	schemaName, truncated := repositoryContractPostgresSchemaName(slug, os.Getpid(), time.Now().UnixNano())
+	if truncated {
+		t.Logf(
+			"Postgres repository contract slug %q truncated to fit schema name %q within %d bytes (len=%d); uniqueness suffix preserved",
+			slug,
+			schemaName,
+			postgresMaxIdentifierBytes,
+			len(schemaName),
+		)
+	}
 	quotedSchema := d.QuoteIdentifier(schemaName)
 	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+quotedSchema); err != nil {
-		t.Fatalf("creating isolated Postgres repository contract schema %q: %v", schemaName, err)
+		t.Fatalf("creating isolated Postgres repository contract schema %q (len=%d bytes): %v", schemaName, len(schemaName), err)
 	}
 	t.Cleanup(func() {
 		if _, err := admin.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+quotedSchema+" CASCADE"); err != nil {
@@ -127,9 +138,111 @@ func newRepositoryContractPostgresSchema(t *testing.T, d dialect.Dialect, slug, 
 	return schemaName
 }
 
-func repositoryContractPostgresSchemaPrefix(slug string) string {
-	return "lit_ledger_test_" + slug + "_"
+// postgresMaxIdentifierBytes is the maximum byte length of a Postgres
+// identifier. Postgres truncates any identifier longer than NAMEDATALEN-1
+// (63 with the default NAMEDATALEN of 64) to that many bytes, emitting only a
+// NOTICE rather than an error. A CREATE SCHEMA with an over-long name therefore
+// succeeds against a silently shortened name, so current_schema() reports the
+// truncated form while a caller comparing against the full name sees a
+// mismatch. SQLite has no such limit, so an over-long name diverges across
+// dialects. The schema-name builder and the migration identifier-length guard
+// share this single source of truth.
+const postgresMaxIdentifierBytes = 63
+
+// repositoryContractPostgresSchemaName builds the isolated Postgres schema name
+// for a repository contract run from slug, the OS process id, and a nanosecond
+// timestamp. It guarantees the result is at most postgresMaxIdentifierBytes
+// long so Postgres never silently truncates it (which would desync the created
+// name from the asserted name and the search_path). The fixed safety prefix
+// repositoryContractTestSchemaPrefix and the full uniqueness suffix
+// ("_" + base36(pid) + "_" + base36(nanos)) are always preserved; only the
+// human-readable slug is shortened, on a byte boundary that never splits a
+// multibyte rune. The boolean reports whether the slug was truncated.
+//
+// Collision-proofing: when (and only when) the slug must be truncated, a short
+// deterministic base36 FNV-32a hash of the FULL slug is woven in as
+// "_" + base36(fnv32a(slug)) between the (shortened) slug and the suffix, so two
+// distinct full slugs sharing a truncated prefix can never produce the same name
+// even with identical pid+nanos. The hash segment is counted against the byte
+// budget, so the result still fits within postgresMaxIdentifierBytes. (Real
+// contract slugs are <= repositoryContractPostgresMaxSlugBytes and never
+// truncate, so this path is defensive — but it closes the latent hole.) The
+// function is pure: identical inputs always yield the identical name.
+func repositoryContractPostgresSchemaName(slug string, pid int, nanos int64) (string, bool) {
+	// Strip any leading '-' so a (theoretical) negative pid still yields a valid
+	// Postgres identifier; real os.Getpid() values are positive, and nanos is
+	// always positive (time.Now().UnixNano()).
+	pidToken := strings.TrimPrefix(strconv.FormatInt(int64(pid), 36), "-")
+	suffix := "_" + pidToken + "_" + strconv.FormatInt(nanos, 36)
+	budget := postgresMaxIdentifierBytes - len(repositoryContractTestSchemaPrefix) - len(suffix)
+	if budget < 0 {
+		budget = 0
+	}
+
+	if len(slug) <= budget {
+		return repositoryContractTestSchemaPrefix + slug + suffix, false
+	}
+
+	hashSegment := "_" + repositoryContractSlugHash(slug)
+	budget -= len(hashSegment)
+	if budget < 0 {
+		budget = 0
+	}
+	truncatedSlug, _ := truncateUTF8Bytes(slug, budget)
+	return repositoryContractTestSchemaPrefix + truncatedSlug + hashSegment + suffix, true
 }
+
+// repositoryContractSlugHash returns a short lowercase base36 FNV-32a digest of
+// slug, used to keep truncated schema names collision-proof. base36 of a uint32
+// is at most 7 bytes ("1z141z3").
+func repositoryContractSlugHash(slug string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(slug)) // hash.Hash.Write never returns an error
+	return strconv.FormatUint(uint64(h.Sum32()), 36)
+}
+
+// repositoryContractTestSchemaPrefix is the stable, test-owned prefix every
+// isolated repository contract schema carries. The isolation assertion's
+// HasPrefix fallback and the destructive DROP guard rely on recognising it.
+const repositoryContractTestSchemaPrefix = "lit_ledger_test_"
+
+// truncateUTF8Bytes returns the longest prefix of s whose UTF-8 encoding is at
+// most maxBytes long without splitting a multibyte rune, and whether any bytes
+// were dropped.
+func truncateUTF8Bytes(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], true
+}
+
+// repositoryContractPostgresSchemaPrefix returns the recognizable prefix every
+// isolated repository contract schema for slug carries, used by the isolation
+// assertion's HasPrefix fallback and the destructive DROP guard. The result is
+// guaranteed to be a true prefix of any name repositoryContractPostgresSchemaName
+// produces for slug: when slug fits in any name unchanged it includes the full
+// "<prefix><slug>_"; when slug would be truncated (its cut point depends on the
+// variable uniqueness suffix) it falls back to the stable test-owned prefix
+// alone, which still proves test ownership.
+func repositoryContractPostgresSchemaPrefix(slug string) string {
+	// repositoryContractPostgresMaxSlugBytes is the largest slug that can never
+	// be truncated: it leaves room for the longest possible uniqueness suffix
+	// ("_" + base36(maxint) + "_" + base36(maxint)).
+	if len(slug) <= repositoryContractPostgresMaxSlugBytes {
+		return repositoryContractTestSchemaPrefix + slug + "_"
+	}
+	return repositoryContractTestSchemaPrefix
+}
+
+// repositoryContractPostgresMaxSlugBytes is the slug byte length below which
+// repositoryContractPostgresSchemaName never truncates, regardless of pid or
+// nanos. A base36-encoded int64 is at most 13 bytes, so the worst-case
+// uniqueness suffix is "_" + 13 + "_" + 13 = 28 bytes.
+const repositoryContractPostgresMaxSlugBytes = postgresMaxIdentifierBytes - len(repositoryContractTestSchemaPrefix) - (1 + 13 + 1 + 13)
 
 func repositoryContractPostgresDSNWithSearchPath(t *testing.T, dsn, schemaName string) string {
 	t.Helper()
@@ -275,7 +388,15 @@ func assertRepositoryContractPostgresIsolation(t *testing.T, database *DB, slug,
 		)
 	}
 	if wantSchema != "" && currentSchema != wantSchema {
-		t.Fatalf("Postgres repository contract connected to schema %q, want isolated test schema %q", currentSchema, wantSchema)
+		t.Fatalf(
+			"Postgres repository contract connected to schema %q (len=%d bytes), want isolated test schema %q (len=%d bytes); a length of %d means Postgres silently truncated an over-long identifier (max %d bytes)",
+			currentSchema,
+			len(currentSchema),
+			wantSchema,
+			len(wantSchema),
+			postgresMaxIdentifierBytes,
+			postgresMaxIdentifierBytes,
+		)
 	}
 	if wantSchema == "" && !strings.HasPrefix(currentSchema, repositoryContractPostgresSchemaPrefix(slug)) {
 		t.Fatalf("refusing to run Postgres repository contract in non-test schema %q", currentSchema)

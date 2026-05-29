@@ -60,6 +60,7 @@ export const apiPaths = [
   "/api/health",
   "/api/profile",
   "/api/profile/deactivate",
+  "/api/profile/delete",
   "/api/profile/export",
   "/api/system/status",
 ] as const;
@@ -212,6 +213,10 @@ export function deactivateAccount(
     "/api/profile/deactivate",
     options,
   );
+}
+
+export function deleteAccount(options: ApiClientOptions = {}): Promise<void> {
+  return requestJson<void>("POST", "/api/profile/delete", options);
 }
 
 export function exportProfile(

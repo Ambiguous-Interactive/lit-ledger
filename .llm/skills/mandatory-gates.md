@@ -34,32 +34,31 @@ are non-negotiable quality checks that must pass.
 
 ## Gate Tiers
 
-### Tier 1: Pre-Commit (Every Commit)
+### Tier 1: Hook-Fast / Pre-Commit
 
-Default hooks are fast and changed-path scoped; full guardrails live in
-explicit Make/npm/CI gates. These local checks catch obvious issues:
+Default hooks are fast and changed-path scoped with a strict <5s warm SLO.
+They run staged-file formatting and fast textual/source scans only:
 
-- [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`; includes `make check-runtime-contracts-early`; `preflight:agent-workflow` runs agent contracts and shell lint for staged, unstaged, and untracked shell/hook files)
+- [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`; `preflight:agent-workflow` runs changed-path agent contracts and shell lint for staged, unstaged, and untracked shell/hook files)
 - [ ] First staging action in agent workflows is `npm run stage:safe -- <paths>`; if plain `git add` is used, `npm run preflight:all-early` must pass first
 - [ ] `npm run preflight:changelog` passes for potentially user-visible changes (working-tree preflight before staging; non-negotiable in agent workflows)
 - [ ] `bash scripts/check-go-format.sh` passes (all tracked Go files formatted)
 - [ ] `bash scripts/check-go-imports.sh` passes (tracked Go imports organized)
-- [ ] `go vet ./...` passes (static analysis)
-- [ ] `go build ./...` succeeds (code compiles)
 - [ ] `make changelog-check` passes before handoff for user-visible changes
 - [ ] No `TODO(hack)`, `FIXME`, or `XXX` in staged diff
 - [ ] No secrets in staged diff (`.env`, API keys, passwords)
 - [ ] Skill file lint: `make lint-skill-sizes`
 
 ```bash
-# Run all pre-commit checks
-npm run preflight:all-early && bash scripts/check-go-format.sh && bash scripts/check-go-imports.sh && go vet ./... && go build ./...
+# Run hook-fast-adjacent checks explicitly
+npm run preflight:all-early && bash scripts/check-go-format.sh && bash scripts/check-go-imports.sh
 ```
 
-### Tier 2: Pre-Push (Every Push)
+### Tier 2: Preflight-Fast / Pre-Push
 
-The hook itself stays diff-scoped and reminds you to run explicit full gates.
-Before pushing meaningful backend/workflow/LLM/dev-sensitive changes:
+The hook itself stays diff-scoped and lightweight. When no relevant files
+changed, preflight-fast should finish in <5s warm. Before pushing meaningful
+backend/workflow/LLM/dev-sensitive changes:
 
 - [ ] All Tier 1 checks pass
 - [ ] `npm run check:agent-workflow` passes for backend-sensitive changes
@@ -75,7 +74,7 @@ Before pushing meaningful backend/workflow/LLM/dev-sensitive changes:
 npm run check:agent-workflow && go test -race -count=1 ./... && staticcheck ./...
 ```
 
-### Tier 3: Pre-Merge (Every PR)
+### Tier 3: Full-Verify / Pre-Merge
 
 These are the final quality bar:
 
@@ -108,16 +107,16 @@ These are the final quality bar:
 
 ## Go-Specific Gates
 
-| Gate        | Command                                 | When       |
-| ----------- | --------------------------------------- | ---------- |
-| Format      | `bash scripts/check-go-format.sh`       | Pre-commit |
-| Imports     | `bash scripts/check-go-imports.sh`      | Pre-commit |
-| Vet         | `go vet ./...`                          | Pre-commit |
-| Build       | `go build ./...`                        | Pre-commit |
-| Test        | `go test -race -count=1 ./...`          | Pre-push   |
-| Staticcheck | `staticcheck ./...`                     | Pre-push   |
-| Lint        | `golangci-lint run`                     | Pre-push   |
-| Coverage    | `go test -coverprofile=cover.out ./...` | Pre-merge  |
+| Gate        | Command                                 | When        |
+| ----------- | --------------------------------------- | ----------- |
+| Format      | `bash scripts/check-go-format.sh`       | Pre-commit  |
+| Imports     | `bash scripts/check-go-imports.sh`      | Pre-commit  |
+| Vet         | `go vet ./...`                          | Full-verify |
+| Build       | `go build ./...`                        | Full-verify |
+| Test        | `go test -race -count=1 ./...`          | Full-verify |
+| Staticcheck | `staticcheck ./...`                     | Full-verify |
+| Lint        | `golangci-lint run`                     | Full-verify |
+| Coverage    | `go test -coverprofile=cover.out ./...` | Pre-merge   |
 
 ## SQLite-Specific Gates
 
@@ -138,7 +137,7 @@ Gates can only be skipped when:
 2. The skip is temporary and tracked (linked issue)
 3. CI still enforces the gate even if local is skipped
 
-Never skip: race detector, `go vet`, format checks, secret scanning.
+Never skip in full-verify: race detector, `go vet`, format checks, secret scanning.
 
 ---
 

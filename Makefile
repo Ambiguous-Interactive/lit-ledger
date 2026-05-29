@@ -1,8 +1,8 @@
-.PHONY: build dev test lint docker migrate generate generate-settings-registry clean help quick-launch test-scripts check-coverage lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services check-dep-images lint-runtime-gid-shared lint-ensure-running-callers lint-provider-tagged-clients lint-frontend check-db-portability-policy check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-staticcheck-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-ci-workflow-guards test-live-required-check test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-docker-workspace-manifests test-db-portability-policy test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-sqlite-driver-registration-contract test-pgx-driver-registration-contract test-actionlint-install-contracts test-devcontainer-contracts test-install-hooks-contracts test-eslint-major-guard test-supervisor-dockerfile-gid-contract test-ruleset-contracts test-ruleset-status-checks test-apply-rulesets release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes lint-plan-checkboxes test-plan-checkbox-linter generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks supervisor-doctor supervisor-reset check-vuln check-nil fuzz-smoke test-shuffle
+.PHONY: build dev doctor test lint docker migrate generate generate-settings-registry generate-postgres-contract-step lint-postgres-contract-step-mirror test-mirror-contracts clean clean-node-modules help quick-launch test-scripts check-coverage lint-dev-scripts lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services check-dep-images lint-runtime-gid-shared lint-ensure-running-callers lint-provider-tagged-clients lint-frontend check-db-portability-policy check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-golangci-lint-deps check-staticcheck-deps check-goimports-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early check-agent-workflow-preflights check-dev-ps1 test-dev-ps1 dev-reliability dev-reliability-after-preflight test-backend-after-preflight lint-backend-after-preflight lint-workflows changelog-check test-ci-workflow-guards test-live-required-check test-workflow-contracts test-dependabot-contracts test-release-contracts test-changelog-contracts test-docker-workspace-manifests test-db-portability-policy test-preflight-agent-contracts test-contract-assertions-lib test-hook-preflight-contracts test-hook-change-categories test-shell-lint-contracts test-npmrc-workspace-contracts test-sqlite-driver-registration-contract test-pgx-driver-registration-contract test-actionlint-install-contracts test-devcontainer-contracts test-install-hooks-contracts test-eslint-major-guard test-supervisor-dockerfile-gid-contract test-ruleset-contracts test-ruleset-status-checks test-apply-rulesets release-snapshot lint-llm-instructions lint-llm-instructions-fix lint-skill-sizes lint-plan-checkboxes test-plan-checkbox-linter generate-skills-index test-pwsh-wrapper-contract agent-workflow-checks supervisor-doctor supervisor-reset check-vuln check-nil fuzz-smoke test-shuffle test-line-endings-contracts test-exec-bit-contracts test-ps1-array-unrolling-contracts test-tool-dispatch-contracts test-hook-output-encoding-contracts test-editor-safety-contracts test-esm-entrypoint-contracts lint-tool-registry
 
 # Default target
 help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
 build: build-backend ## Build everything
 
@@ -19,45 +19,47 @@ dev: ## Run development server with hot reload
 	bash scripts/dev.sh --backend-only
 
 dev-frontend: ## Run frontend dev server
-	cd web && npm run dev
+	npm run dev --workspace web
+
+doctor: ## Full developer-environment health check with auto-recovery
+	@echo "[doctor] Running cross-platform tool-dispatch warmup..."
+	@bash scripts/tools/tool-dispatch.sh warm actionlint yamllint
+	@echo "[doctor] Running dev reliability preflight..."
+	@$(MAKE) check-dev-reliability-deps
+	@echo "[doctor] Running LLM lint preflight..."
+	@$(MAKE) check-llm-lint-deps
+	@echo "[doctor] Running workflow lint preflight..."
+	@$(MAKE) check-workflow-lint-deps
+	@echo "[doctor] All preflight checks passed. Run 'make agent-workflow-checks' before pushing significant changes."
 
 test: test-backend test-frontend test-scripts ## Run all tests
 
 test-backend: check-backend-test-deps ## Run Go tests with race detector
-	go test -race -tags fts5 $$(go list ./... | grep -v node_modules)
+	go test -race -tags fts5 $$(bash scripts/list-backend-packages.sh)
 
 test-shuffle: check-backend-test-deps ## Run Go tests with race + randomized order (mirrors CI; faster than test-backend's coverage path)
-	go test -tags fts5 -shuffle=on -race -count=1 ./...
+	go test -tags fts5 -shuffle=on -race -count=1 $$(bash scripts/list-backend-packages.sh)
 
 fuzz-smoke: ## Run a 5s smoke pass over every Go fuzz target (mirrors the weekly CI fuzz-smoke job, shorter budget)
 	bash scripts/run-fuzz-smoke.sh -fuzztime=5s
 
 check-coverage: ## Run backend tests with coverage and fail if below the ratchet threshold
-	go test -tags fts5 -coverprofile=/tmp/lit-ledger-coverage.out ./... > /dev/null 2>&1 || true
+	go test -tags fts5 -coverprofile=/tmp/lit-ledger-coverage.out $$(bash scripts/list-backend-packages.sh) > /dev/null 2>&1 || true
 	bash scripts/check-coverage.sh /tmp/lit-ledger-coverage.out
 
 test-frontend: ## Run frontend tests
-	cd web && npm run test
+	npm run test --workspace web
 
 lint: lint-workflows lint-backend lint-frontend ## Run all linters
 
 check-workflow-lint-deps: ## Verify dependencies required by workflow lint checks
-	@missing=""; \
-	for tool in actionlint yamllint; do \
-		if ! command -v $$tool >/dev/null 2>&1; then \
-			missing="$$missing $$tool"; \
-		fi; \
-	done; \
-	if [ -n "$$missing" ]; then \
-		echo "Missing required tools for workflow lint checks:$$missing" >&2; \
-		echo "Install guidance:" >&2; \
-		echo "  actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12" >&2; \
-		echo "  actionlint PATH: export PATH=\"$$(go env GOPATH)/bin:$$PATH\"" >&2; \
-		echo "  yamllint: python3 -m pip install --user yamllint" >&2; \
-		echo "If you are in a dev container, rebuild/reopen so .devcontainer/on-create.sh runs" >&2; \
-		exit 1; \
-	fi; \
-	echo "Workflow lint dependencies are present"
+	# Pinned install contract references (enforced by scripts/actionlint-install-contracts.test.sh).
+	# Tools resolve through scripts/tools/tool-dispatch.sh (downloads pinned release
+	# binary for actionlint, runs yamllint via `<python> -m yamllint`); these
+	# literals stay here as the documented manual recovery if dispatch fails:
+	#   actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+	#   yamllint: python3 -m pip install --user yamllint==1.37.1
+	@bash scripts/tools/tool-dispatch.sh warm actionlint yamllint
 
 lint-workflows: check-workflow-lint-deps ## Run GitHub workflow/action YAML linters
 	bash scripts/check-workflows.sh
@@ -72,7 +74,7 @@ test-live-required-check: ## Verify live required-check analyzer behavior withou
 lint-backend: check-backend-lint-deps lint-ensure-running-callers lint-provider-tagged-clients ## Run Go linters
 	bash scripts/check-go-format.sh
 	bash scripts/check-go-imports.sh
-	go vet -tags fts5 $$(go list ./... | grep -v node_modules)
+	go vet -tags fts5 $$(bash scripts/list-backend-packages.sh)
 	mkdir -p .cache/staticcheck
 	mkdir -p .cache/golangci-lint
 	@backend_packages_raw="$$(bash scripts/list-backend-packages.sh)" || { \
@@ -89,8 +91,7 @@ lint-backend: check-backend-lint-deps lint-ensure-running-callers lint-provider-
 	printf '%s\n' "$$backend_packages"; \
 	set -- $$backend_packages; \
 	XDG_CACHE_HOME="$$(pwd)/.cache/staticcheck" staticcheck -tags fts5 "$$@" || exit $$?; \
-	module_path="$$(go list -m -f '{{.Path}}')"; \
-	backend_targets="$$(printf '%s\n' "$$backend_packages" | awk -v m="$$module_path" '{ if ($$0 == m) { print "." } else { sub("^" m "/", "./", $$0); print $$0 } }')"; \
+	backend_targets="$$backend_packages"; \
 	if [ -z "$$backend_targets" ]; then \
 		echo "No backend Go packages found for golangci-lint" >&2; \
 		exit 1; \
@@ -101,7 +102,7 @@ lint-backend: check-backend-lint-deps lint-ensure-running-callers lint-provider-
 	GOLANGCI_LINT_CACHE="$$(pwd)/.cache/golangci-lint" golangci-lint run --timeout=5m "$$@"
 
 lint-frontend: lint-path-inputs lint-safe-html lint-source-coverage lint-media-type-coverage lint-stat-card-link ## Run frontend linters
-	cd web && npm run lint
+	npm run lint --workspace web
 
 lint-path-inputs: ## Lint against bare <Input> path fields (use PathInputWithBrowser).
 	@bash scripts/lint-path-inputs.sh
@@ -136,6 +137,12 @@ generate-settings-registry: ## Regenerate web/src/lib/settings-registry.ts from 
 
 lint-settings-registry-mirror: ## Lint that web/src/lib/settings-registry.ts is byte-equal to a fresh generation.
 	@bash scripts/lint-settings-registry-mirror.sh
+
+generate-postgres-contract-step: ## Regenerate the ci.yml Postgres migration-up/repository-contracts step run body from internal/db tests (Go is the source of truth)
+	go run ./cmd/generate-postgres-contract-step -write
+
+lint-postgres-contract-step-mirror: ## Lint that the ci.yml Postgres contract step run body is byte-equal to a fresh generation.
+	@bash scripts/lint-postgres-contract-step-mirror.sh
 
 lint-no-docker-socket-in-main: ## Verify lit-ledger main image never mounts the Docker socket.
 	@bash scripts/lint-no-docker-socket-in-main.sh
@@ -200,7 +207,7 @@ generate-skills-index: ## Regenerate .llm/skills-index.md
 test-pwsh-wrapper-contract: ## Verify orchestration files use hardened pwsh execution paths
 	bash scripts/pwsh-wrapper-contract.test.sh
 
-check-runtime-contracts-early: ## Run lightweight runtime contract guards before staging
+check-runtime-contracts-early: ## Run runtime contract guards in explicit full gates
 	bash scripts/private-dir-permissions.test.sh
 	bash scripts/webhook-auth-order.test.sh
 	bash scripts/byte-size-units.test.sh
@@ -210,6 +217,7 @@ check-runtime-contracts-early: ## Run lightweight runtime contract guards before
 	bash scripts/sqlite-driver-registration-contract.test.sh
 	bash scripts/pgx-driver-registration-contract.test.sh
 	bash scripts/check-db-portability-policy.sh
+	$(MAKE) lint-tool-registry
 
 check-agent-contracts-early: ## Run diff-scoped guardrail contract tests before staging
 	bash scripts/preflight-agent-contracts.sh
@@ -217,16 +225,41 @@ check-agent-contracts-early: ## Run diff-scoped guardrail contract tests before 
 check-agent-shell-guardrails-early: ## Run diff-scoped shell lint for staged/unstaged/untracked shell and hook files before staging
 	bash scripts/preflight-shell-lint.sh
 
-check-agent-workflow-preflights: check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-backend-test-deps check-backend-lint-deps check-runtime-contracts-early check-agent-contracts-early check-agent-shell-guardrails-early ## Verify guardrail preflight dependencies and early runtime contracts used by agent workflows
+check-agent-workflow-preflights: check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-backend-test-deps check-backend-lint-deps check-agent-contracts-early check-agent-shell-guardrails-early ## Verify guardrail preflight dependencies and changed-path agent workflow checks
 
-agent-workflow-checks: check-agent-workflow-preflights changelog-check lint-llm-instructions lint-skill-sizes lint-workflows test-hook-preflight-contracts lint-settings-registry-mirror lint-no-docker-socket-in-main lint-deps-yaml-services lint-runtime-gid-shared lint-backend-after-preflight test-backend-after-preflight dev-reliability-after-preflight test-pwsh-wrapper-contract test-ci-workflow-guards test-live-required-check test-ruleset-contracts test-ruleset-status-checks test-apply-rulesets ## Run guardrail and backend checks that agents should run before handoff
+agent-workflow-checks: check-agent-workflow-preflights check-runtime-contracts-early changelog-check lint-llm-instructions lint-skill-sizes lint-workflows lint-frontend test-hook-preflight-contracts lint-settings-registry-mirror lint-postgres-contract-step-mirror test-mirror-contracts lint-no-docker-socket-in-main lint-deps-yaml-services lint-runtime-gid-shared lint-backend-after-preflight test-backend-after-preflight dev-reliability-after-preflight test-pwsh-wrapper-contract test-ci-workflow-guards test-live-required-check test-ruleset-contracts test-ruleset-status-checks test-apply-rulesets test-line-endings-contracts test-exec-bit-contracts test-ps1-array-unrolling-contracts test-tool-dispatch-contracts test-hook-output-encoding-contracts test-editor-safety-contracts test-esm-entrypoint-contracts ## Run guardrail and backend checks that agents should run before handoff
 	@echo "Agent workflow checks passed"
 
 quick-launch: ## Start dev servers with auto-port selection (Bash)
 	bash scripts/dev.sh
 
 test-scripts: test-ci-workflow-guards test-live-required-check ## Run script self-tests
-	bash scripts/dev.test.sh && bash scripts/dev-deps.test.sh && bash scripts/dev-deps-otel-required.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/docker-workspace-manifests.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/byte-size-units-lib.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/pgx-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/check-db-portability-policy.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/dependabot-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/devcontainer-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/contract-assertions-lib.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/eslint-major-guard.test.sh && bash scripts/supervisor-dockerfile-gid-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh && bash scripts/lint-media-type-coverage.test.sh && bash scripts/lint-stat-card-link.test.sh && bash scripts/ruleset-contracts.test.sh && bash scripts/ruleset-status-checks.test.sh && bash scripts/apply-rulesets.test.sh
+	bash scripts/dev.test.sh && bash scripts/dev-deps.test.sh && bash scripts/dev-deps-otel-required.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/docker-workspace-manifests.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/byte-size-units-lib.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/pgx-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/check-db-portability-policy.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/mirror-contracts.test.sh && bash scripts/dependabot-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && bash scripts/devcontainer-contracts.test.sh && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/npmrc-workspace-contracts.test.sh && bash scripts/clean-node-modules-contracts.test.sh && bash scripts/clean-node-modules-behavior.test.sh && bash scripts/workspace-dep-spec-contracts.test.sh && bash scripts/dev-launcher-workspace-resolution-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/contract-assertions-lib.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/eslint-major-guard.test.sh && bash scripts/supervisor-dockerfile-gid-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh && bash scripts/lint-media-type-coverage.test.sh && bash scripts/lint-stat-card-link.test.sh && bash scripts/ruleset-contracts.test.sh && bash scripts/ruleset-status-checks.test.sh && bash scripts/apply-rulesets.test.sh && bash scripts/line-endings-contracts.test.sh && bash scripts/exec-bit-contracts.test.sh && bash scripts/exec-bit-contracts-unit.test.sh && bash scripts/ps1-array-unrolling-contracts.test.sh && bash scripts/editor-safety-contracts.test.sh && node --test scripts/esm-entrypoint-contracts.test.mjs
+
+test-line-endings-contracts: ## Verify tracked text files have LF endings in the git index
+	bash scripts/line-endings-contracts.test.sh
+
+test-exec-bit-contracts: ## Verify tracked shebang-bearing scripts have +x git mode
+	bash scripts/exec-bit-contracts.test.sh
+	bash scripts/exec-bit-contracts-unit.test.sh
+
+test-ps1-array-unrolling-contracts: ## Verify .ps1 array returns and call sites avoid PowerShell scalar unrolling
+	bash scripts/ps1-array-unrolling-contracts.test.sh
+
+test-tool-dispatch-contracts: ## Verify tool-dispatch invariants and behavioral parity
+	bash scripts/tool-dispatch-contracts.test.sh
+
+test-hook-output-encoding-contracts: ## Verify hooks emit ASCII-only output (no UTF-8 mojibake risk)
+	bash scripts/hook-output-encoding-contracts.test.sh
+
+test-editor-safety-contracts: ## Verify tracked editor/AI config does not weaken contributor safety prompts
+	bash scripts/editor-safety-contracts.test.sh
+
+test-esm-entrypoint-contracts: ## Verify ESM CLI entrypoint guards handle relative and Windows-style invocations
+	node --test scripts/esm-entrypoint-contracts.test.mjs
+
+lint-tool-registry: ## Validate scripts/tools/registry.json shape
+	go run ./cmd/check-tool-registry
 
 test-eslint-major-guard: ## Verify frontend ESLint major policy and diagnostics
 	bash scripts/eslint-major-guard.test.sh
@@ -245,6 +278,9 @@ test-hook-change-categories: ## Verify shared hook file category classification
 
 test-workflow-contracts: ## Verify workflow lint and matrix contract invariants
 	bash scripts/workflow-contracts.test.sh
+
+test-mirror-contracts: ## Verify every registered generate/mirror contract is wired into explicit gates and agent preflight
+	bash scripts/mirror-contracts.test.sh
 
 test-ruleset-contracts: ## Verify the committed branch ruleset's required check matches the CI gate job name
 	bash scripts/ruleset-contracts.test.sh
@@ -292,47 +328,7 @@ release-snapshot: ## Build release artifacts locally without publishing
 	goreleaser release --snapshot --clean --skip=publish
 
 check-dev-reliability-deps: ## Verify dependencies required by dev startup reliability checks
-	@if [ "$${SKIP_DEV_RELIABILITY_DEPS:-}" = "1" ]; then \
-		echo "Dev startup reliability dependency preflight skipped (SKIP_DEV_RELIABILITY_DEPS=1)"; \
-		exit 0; \
-	fi; \
-	missing=""; \
-	for tool in shellcheck bash node npm; do \
-		if ! command -v $$tool >/dev/null 2>&1; then \
-			missing="$$missing $$tool"; \
-		fi; \
-	done; \
-	if [ -n "$$missing" ]; then \
-		echo "Missing required tools for dev-reliability:$$missing" >&2; \
-		echo "Install guidance:" >&2; \
-		echo "  Debian/Ubuntu: sudo apt-get update && sudo apt-get install -y shellcheck bash nodejs npm" >&2; \
-		echo "  macOS (Homebrew): brew install shellcheck bash node" >&2; \
-		echo "  PowerShell: install a working pwsh runtime (required for dev.ps1 checks)" >&2; \
-		echo "    - Debian/Ubuntu: follow Microsoft PowerShell install docs" >&2; \
-		echo "    - macOS (Homebrew): brew install --cask powershell" >&2; \
-		echo "If you are in a dev container and tools are unexpectedly missing:" >&2; \
-		echo "  1. Rebuild/reopen container so .devcontainer/on-create.sh runs" >&2; \
-		echo "  2. Re-run: make check-dev-reliability-deps" >&2; \
-		exit 1; \
-	fi; \
-	if ! node --input-type=module -e 'await import("yaml")' >/dev/null 2>&1; then \
-		echo "Node workspace dependencies are missing for dev-reliability (cannot import package: yaml)" >&2; \
-		echo "Run: npm ci" >&2; \
-		echo "Then re-run: make check-dev-reliability-deps" >&2; \
-		exit 1; \
-	fi; \
-	if ! bash scripts/run-pwsh.sh --check >/dev/null 2>&1; then \
-		if command -v pwsh >/dev/null 2>&1; then \
-			echo "PowerShell runtime is present but unusable for dev-reliability checks" >&2; \
-			echo "Run: bash scripts/run-pwsh.sh --check for diagnostics" >&2; \
-			echo "If you are in a dev container, rebuild/reopen the container and retry" >&2; \
-		else \
-			echo "PowerShell runtime is missing for dev-reliability checks" >&2; \
-			echo "Install pwsh, then run: bash scripts/run-pwsh.sh --check" >&2; \
-		fi; \
-		exit 1; \
-	fi; \
-	echo "Dev startup reliability dependencies are present"
+	@bash scripts/check-dev-reliability-deps.sh
 
 check-llm-lint-deps: ## Verify dependencies required by LLM lint checks
 	@if ! bash scripts/run-pwsh.sh --check >/dev/null 2>&1; then \
@@ -426,6 +422,9 @@ lint-dev-scripts: ## Lint dev startup scripts and hooks with source-aware shellc
 test-shell-lint-contracts: ## Verify shell lint automation contracts
 	bash scripts/shell-lint-contracts.test.sh
 
+test-npmrc-workspace-contracts: ## Verify npm config policy stays at repo root
+	bash scripts/npmrc-workspace-contracts.test.sh
+
 check-dev-ps1: ## Parse-check PowerShell dev startup script
 	bash scripts/run-pwsh.sh -NoProfile -Command '$$files = @("scripts/dev.ps1", "scripts/dev.ps1.test.ps1"); foreach ($$file in $$files) { $$tokens = $$null; $$errors = $$null; [void][System.Management.Automation.Language.Parser]::ParseFile($$file, [ref]$$tokens, [ref]$$errors); if ($$errors.Count -gt 0) { $$errors | ForEach-Object { Write-Error ("{0}: {1}" -f $$file, $$_.Message) }; exit 1 } }'
 
@@ -439,3 +438,8 @@ dev-reliability-after-preflight: dev-reliability ## Run dev startup reliability 
 
 clean: ## Remove build artifacts
 	rm -rf bin/ web/dist/
+
+# Windows users without make+bash can run this recipe directly with:
+#   pwsh scripts/clean-node-modules.ps1
+clean-node-modules: ## Remove every node_modules/ (root + workspaces); recovery for cross-platform install state
+	bash scripts/clean-node-modules.sh

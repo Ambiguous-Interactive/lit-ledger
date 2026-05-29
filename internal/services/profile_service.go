@@ -9,10 +9,10 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
-// ErrLastInstanceAdmin is returned when deactivating an account would remove the
-// last active instance admin, leaving the instance with no administrator. The
-// API layer maps this to HTTP 409 Conflict.
-var ErrLastInstanceAdmin = errors.New("cannot deactivate the last active instance admin")
+// ErrLastInstanceAdmin is returned when deactivating OR deleting an account
+// would remove the last active instance admin, leaving the instance with no
+// administrator. The API layer maps this to HTTP 409 Conflict for both paths.
+var ErrLastInstanceAdmin = errors.New("cannot remove the last active instance admin")
 
 // ProfileView is the authenticated user's profile plus resolved preferences.
 type ProfileView struct {
@@ -208,6 +208,30 @@ func (s *ProfileService) ExportData(ctx context.Context, userID int64) (*Profile
 // the instance without an active administrator.
 func (s *ProfileService) DeactivateAccount(ctx context.Context, userID int64) error {
 	result, err := s.userRepo.DeactivateAndRevokeSessionsGuardingLastActiveAdmin(ctx, userID, s.now())
+	if err != nil {
+		return err
+	}
+	if result.LastActiveAdminBlocked {
+		return ErrLastInstanceAdmin
+	}
+	return nil
+}
+
+// DeleteAccount performs a GDPR right-to-erasure hard delete of the user using
+// the anonymize-tombstone model: in one serializable transaction the users row
+// is kept but anonymized (status='deleted', display name replaced, email/avatar
+// nulled) and every per-user content row is erased. It is idempotent: a user
+// already 'deleted' returns nil with no further changes. If the user is the
+// last active instance admin, it returns ErrLastInstanceAdmin and erases
+// nothing (the whole transaction rolls back). Returns db.ErrNotFound when the
+// user does not exist.
+//
+// The last-admin guard runs inside
+// UserRepository.PurgeAndTombstoneAccountGuardingLastActiveAdmin's serializable
+// transaction so concurrent admin self-erasures cannot both leave the instance
+// without an active administrator.
+func (s *ProfileService) DeleteAccount(ctx context.Context, userID int64) error {
+	result, err := s.userRepo.PurgeAndTombstoneAccountGuardingLastActiveAdmin(ctx, userID, s.now())
 	if err != nil {
 		return err
 	}

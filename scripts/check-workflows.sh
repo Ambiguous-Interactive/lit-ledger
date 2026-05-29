@@ -8,17 +8,6 @@ readonly REPO_ROOT
 
 cd "$REPO_ROOT"
 
-if ! command -v actionlint >/dev/null 2>&1; then
-    echo "actionlint is required. Install with: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12" >&2
-    echo "Ensure \$(go env GOPATH)/bin is on PATH after install." >&2
-    exit 1
-fi
-
-if ! command -v yamllint >/dev/null 2>&1; then
-    echo "yamllint is required. Install with: python3 -m pip install --user yamllint" >&2
-    exit 1
-fi
-
 shopt -s nullglob
 workflow_files=(.github/workflows/*.yml .github/workflows/*.yaml)
 shopt -u nullglob
@@ -28,7 +17,20 @@ if [[ ${#workflow_files[@]} -eq 0 ]]; then
     exit 1
 fi
 
-actionlint "${workflow_files[@]}"
-yamllint --strict -c .yamllint .github/workflows .github/dependabot.yml
+case "$(uname -s 2>/dev/null || echo unknown)" in
+    MINGW*|MSYS*|CYGWIN*)
+        if [[ -z "${TOOL_DISPATCH_PWSH_OK:-}" ]]; then
+            if bash "$REPO_ROOT/scripts/run-pwsh.sh" --check >/dev/null 2>&1; then
+                TOOL_DISPATCH_PWSH_OK=1
+            else
+                TOOL_DISPATCH_PWSH_OK=0
+            fi
+            export TOOL_DISPATCH_PWSH_OK
+        fi
+        ;;
+esac
+
+bash "$REPO_ROOT/scripts/tools/tool-dispatch.sh" run actionlint "${workflow_files[@]}"
+bash "$REPO_ROOT/scripts/tools/tool-dispatch.sh" run yamllint --strict -c .yamllint .github/workflows .github/dependabot.yml
 
 echo "workflow lint checks passed"

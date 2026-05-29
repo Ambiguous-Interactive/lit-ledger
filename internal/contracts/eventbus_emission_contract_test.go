@@ -14,44 +14,440 @@ import (
 	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
-// TestEntityServiceEmitsBusEventContract enforces the Phase 2 invariant
-// that canonical entity-CRUD service methods on internal/services/*
-// publish to the in-process [eventbus.Bus]. Any new mutating method
-// added to a service must either:
+// eventbusImportPath is the canonical import path for the in-process
+// event bus. A service struct can only publish if it depends on this
+// package via a struct field of type *eventbus.Bus / eventbus.Bus.
+const eventbusImportPath = "github.com/wallstop/lit-ledger/internal/services/eventbus"
+
+// mutatingMethodPrefixes marks CRUD-ish mutating entry points. HasPrefix
+// lets `CreateConfig`, `UpdateLibrary`, `DeleteHistory`, etc. all match
+// so a service that namespaces its resource is still covered.
+var mutatingMethodPrefixes = []string{
+	"Create",
+	"Update",
+	"Delete",
+	"Save",
+	"MarkAsRead",
+	"MarkAllAsRead",
+	"Cancel",
+	"Return",
+	"Add",
+	"Remove",
+	"Restore",
+}
+
+// busHavingMethodAllow is the per-(file, method) allowlist that survives
+// the structural redesign. Every entry here lives on a service struct
+// that DOES depend on the event bus (can publish) but where a specific
+// mutating method is a documented, intentional non-publisher. A
+// bus-FREE service needs no entry: it is exempt as a whole because its
+// struct cannot publish (see TestEntityServiceEmitsBusEventContract).
 //
-//  1. Call s.bus.Publish(...) directly, OR
-//  2. Call a private receiver helper whose name starts with `publish`
-//     (which transitively must publish), OR
-//  3. Add an explicit (file, method) entry to the allowlist below
-//     with a documented rationale.
+// The redesign did not eliminate list maintenance — it shifted most of it
+// from per-METHOD entries to per-FILE intentionality (see
+// expectedBusFreeServices) and kept these 3 genuinely per-method
+// exemptions. The net is a modest reduction plus clearer intent, not a
+// maintenance-free contract.
 //
-// Detection is AST-based per project rule 17. The walker descends into
-// each method body, looking for either:
+// CRITICAL: every basename here MUST classify as bus-having. The
+// guard in TestBusHavingAllowlistEntriesAreBusHavingServices fails if an
+// allowlist entry's file is ever reclassified as bus-free (which would
+// mean the entry is dead weight and the whole struct is already exempt).
+type allowKey struct{ file, method string }
+
+var busHavingMethodAllow = map[allowKey]string{
+	// import_service.go DeleteImportHistory: history rows are internal
+	// bookkeeping for the import wizard; the wizard invalidates its own
+	// query keys on success. No bus subscriber today. ImportService DOES
+	// hold a bus field, so this stays a per-method exemption.
+	{file: "import_service.go", method: "DeleteImportHistory"}: "internal bookkeeping; no realtime subscriber",
+	// notification_service.go Create publishes via the
+	// `s.broadcast` -> `s.publishToBus` chain — broadcast is the legacy
+	// in-process fan-out entry point and the bus emission piggybacks on
+	// it. The contract walker matches `publish*` helpers but not
+	// `broadcast`; the indirection is intentional (legacy SSE plumbing
+	// predates the bus) and adding a direct publish call would duplicate
+	// every notification frame.
+	{file: "notification_service.go", method: "Create"}: "broadcast helper transitively calls publishToBus; direct publish would duplicate frames",
+	// mega_backup_service.go Restore is a read-restore-only path: it
+	// copies bytes back from the backup destination to the target
+	// without mutating the backup record itself. The dashboard does not
+	// subscribe to restore transitions today. MegaBackupService DOES hold
+	// a bus field, so this stays a per-method exemption.
+	{file: "mega_backup_service.go", method: "Restore"}: "restore is read-only against the backup record; no realtime subscriber",
+}
+
+// expectedBusFreeServices is the per-FILE intentionality anchor for the
+// structural classification: these *_service.go basenames are constructed
+// WITHOUT an event-bus dependency by design, so all of their mutating
+// methods are exempt as a whole. It is a deliberate trade-off, not a way to
+// stop maintaining a list: the redesign replaced ~12 per-METHOD allowlist
+// entries with 9 per-FILE entries here plus 3 surviving per-method entries
+// (busHavingMethodAllow) — a modest net reduction whose real win is that
+// each exemption is now anchored at the struct that earns it.
 //
-//   - any *ast.SelectorExpr call to `Publish` on an identifier named
-//     `bus` or via the receiver field (e.g. `s.bus.Publish(...)`); or
-//   - any call whose selector name starts with `publish` and whose
-//     receiver is the method receiver ident (e.g. `s.publishFooEvent`).
+// The table is backed by a drift backstop, not blind trust:
+// TestExpectedBusFreeServicesMatchASTClassification asserts the AST-derived
+// bus-free set equals this table EXACTLY. Adding a `bus *eventbus.Bus`
+// field to one of these makes the AST classify it bus-having, drifting it
+// out of the derived set, so the test fails loudly and re-engages strict
+// per-method enforcement automatically; adding a new bus-free service
+// forces a conscious entry here.
+var expectedBusFreeServices = map[string]string{
+	"auth_service.go":             "IdentityService issues one-time security tokens with no realtime entity topic; constructed without a bus",
+	"backup_service.go":           "legacy BackupService; MegaBackupService is the bus-publishing backup surface",
+	"profile_service.go":          "per-principal self-service profile/preferences/erasure; owning session refetches, no shared entity topic",
+	"user_content_service.go":     "ratings/reviews/reading-status/recommendations ride the books topic via BookService publishers",
+	"filesystem_service.go":       "read-only filesystem browser over an allowlist of canonical roots; no entity it could publish",
+	"identity_cleanup_service.go": "background retention sweeper for ephemeral identity rows; deletions are internal GC with no realtime subscriber",
+	"overlap_service.go":          "read-only edition-overlap projection over a repository handle; owns no mutable entity",
+	"recommendation_service.go":   "provider-registry + discovery façade; recommendation surfaces refetch on demand, no shared entity topic",
+	"source_scheduler_service.go": "connector scheduler that drives sync jobs; the SyncService it invokes owns the bus emissions",
+}
+
+// serviceClassification records the AST-derived bus dependency status of
+// the service-shaped struct(s) declared in a single *_service.go file.
+type serviceClassification struct {
+	basename string
+	// busHavingTypes are receiver struct type names in the file that
+	// declare an eventbus.Bus field.
+	busHavingTypes map[string]struct{}
+	// hasServiceStruct is true when the file declares at least one
+	// *Service struct (the canonical receiver shape). Files with none
+	// (pure helper/DTO files) are neither bus-free nor bus-having for
+	// classification-coverage purposes.
+	hasServiceStruct bool
+}
+
+// busHaving reports whether the named receiver type in this file
+// declares an eventbus dependency.
+func (c serviceClassification) busHaving(receiverType string) bool {
+	_, ok := c.busHavingTypes[receiverType]
+	return ok
+}
+
+// classifyServiceFiles parses every *_service.go file under servicesDir
+// ONCE and returns, keyed by basename, which struct types declare an
+// eventbus.Bus field, alongside the parsed *ast.File for each path so
+// callers can reuse the parse instead of re-parsing. Detection is
+// AST-based (rule 17) and resolves the eventbus import-local name(s) via
+// testutil.ImportLocalNames (rule 19) so an aliased or dot-imported event
+// bus cannot bypass classification.
+func classifyServiceFiles(t *testing.T, fset *token.FileSet, serviceFiles []string) (map[string]serviceClassification, map[string]*ast.File) {
+	t.Helper()
+
+	out := make(map[string]serviceClassification, len(serviceFiles))
+	parsed := make(map[string]*ast.File, len(serviceFiles))
+	for _, path := range serviceFiles {
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parser.ParseFile(%q): %v", path, err)
+		}
+		base := filepath.Base(path)
+		parsed[base] = file
+
+		busNames, busDotImported, _ := testutil.ImportLocalNames(file, eventbusImportPath)
+
+		cls := serviceClassification{
+			basename:       base,
+			busHavingTypes: map[string]struct{}{},
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok || ts.Name == nil {
+					continue
+				}
+				st, ok := ts.Type.(*ast.StructType)
+				if !ok {
+					continue
+				}
+				if strings.HasSuffix(ts.Name.Name, "Service") {
+					cls.hasServiceStruct = true
+				}
+				if structHasBusField(st, busNames, busDotImported) {
+					cls.busHavingTypes[ts.Name.Name] = struct{}{}
+				}
+			}
+		}
+		out[base] = cls
+	}
+	return out, parsed
+}
+
+// structHasBusField reports whether st declares a DIRECT field — named OR
+// embedded — whose type is *eventbus.Bus or eventbus.Bus, honoring the
+// eventbus import local name(s) (and a dot-import, which surfaces the type
+// as the bare ident `Bus`). Embedded fields work because go/ast represents
+// them as fields with empty Names, and this iterates every field in
+// st.Fields.List regardless of name (verified by TestStructHasBusFieldDetection).
 //
-// The receiver-ident heuristic is intentionally permissive: it accepts
-// both `s.publishFoo()` (helper method) and `s.bus.Publish(...)`
-// (direct call), and is robust against renames of the bus field name
-// because the strict `s.bus.Publish` shape is matched as a fallback.
+// DETECTED: bus *eventbus.Bus, bus eventbus.Bus, embedded *eventbus.Bus /
+// eventbus.Bus, aliased-import fields (eb "...eventbus"; field *eb.Bus),
+// and dot-imported bare Bus.
 //
-// Method-name list (canonical CRUD-ish surface):
+// NOT DETECTED (deliberate; these are over-engineering for shapes the
+// codebase forbids by convention):
+//   - a bus reached transitively through an embedded helper struct of a
+//     DIFFERENT type (only the direct field type is inspected),
+//   - an interface-typed bus field, and
+//   - a same-file `type X = eventbus.Bus` alias used as the field type.
 //
-//	Create / Update / Delete / Save / MarkAsRead / MarkAllAsRead
-//	Cancel / Return / Add / Remove / Restore / Set
+// The detection gap is CONTAINED, not silent. TestExpectedBusFreeServicesMatchASTClassification
+// does an EXACT match between the AST-derived bus-free set and
+// expectedBusFreeServices, so any false-negative (a bus-having service
+// misclassified as bus-free) lands in derivedBusFree but NOT the table →
+// that test FAILS LOUDLY, forcing a human to consciously classify the
+// service rather than letting it sail through unenforced. (Probe-verified:
+// a service whose only bus reference is interface-typed is missed by shape
+// detection, lands in derivedBusFree, and trips that drift guard.)
+func structHasBusField(st *ast.StructType, busNames map[string]struct{}, busDotImported bool) bool {
+	if st.Fields == nil {
+		return false
+	}
+	for _, field := range st.Fields.List {
+		if isBusFieldType(field.Type, busNames, busDotImported) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBusFieldType reports whether expr names the eventbus.Bus type,
+// dereferencing a leading pointer.
+func isBusFieldType(expr ast.Expr, busNames map[string]struct{}, busDotImported bool) bool {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	switch t := expr.(type) {
+	case *ast.SelectorExpr:
+		pkg, ok := t.X.(*ast.Ident)
+		if !ok || t.Sel == nil || t.Sel.Name != "Bus" {
+			return false
+		}
+		_, ok = busNames[pkg.Name]
+		return ok
+	case *ast.Ident:
+		// A dot-imported eventbus surfaces the type as bare `Bus`.
+		return busDotImported && t.Name == "Bus"
+	}
+	return false
+}
+
+// TestEntityServiceEmitsBusEventContract enforces that canonical
+// entity-CRUD methods on internal/services/* service structs that
+// STRUCTURALLY depend on the event bus actually publish to it. The
+// invariant is scoped by structure, not by naming accident:
 //
-// Suffix variants (CreateConfig, UpdateLibrary, DeleteHistory, …) are
-// matched via a HasPrefix check so a service that namespaces its
-// resource (sync.CreateConfig vs book.Create) is still covered.
+//   - A service struct with NO event-bus dependency (no *eventbus.Bus
+//     field) is exempt as a whole — its methods structurally cannot
+//     publish, so requiring them to is meaningless. This auto-covers
+//     ProfileService (DeleteAccount, DeactivateAccount, UpdateProfile),
+//     and every method on auth/backup/user_content services, with NO
+//     per-method allowlist entries.
 //
-// Allowlist entries are (filename basename, method name) pairs with a
-// short rationale comment. Files outside the canonical
-// internal/services/*_service.go set are not scanned.
+//   - A service struct that DOES hold a *eventbus.Bus field must, for
+//     every mutating method, either:
+//     1. Call s.bus.Publish(...) directly, OR
+//     2. Call a private receiver helper whose name starts with
+//     `publish` (which transitively must publish), OR
+//     3. Appear in busHavingMethodAllow with a documented rationale.
+//
+// Detection is AST-based per project rule 17. Receiver type → bus
+// dependency is resolved from the struct field declarations in the SAME
+// file (classifyServiceFiles); the eventbus import-local name is
+// resolved via testutil.ImportLocalNames per rule 19.
+//
+// Drift protection (so the structural exemption cannot silently rot):
+//
+//   - TestExpectedBusFreeServicesMatchASTClassification pins the set of
+//     bus-free services to expectedBusFreeServices. Adding a bus field
+//     to profile_service.go re-engages enforcement automatically.
+//   - TestBusHavingAllowlistEntriesAreBusHavingServices keeps the
+//     per-method allowlist honest: every entry must live on a service
+//     classified bus-having (otherwise the whole struct is already
+//     exempt and the entry is dead weight).
+//   - This test fails loudly if zero services classify either way.
 func TestEntityServiceEmitsBusEventContract(t *testing.T) {
 	t.Parallel()
+
+	fset, serviceFiles := loadServiceFiles(t)
+	classifications, parsedFiles := classifyServiceFiles(t, fset, serviceFiles)
+
+	var (
+		violations []string
+		scanned    int
+		exempted   int
+		enforced   int
+	)
+	for _, path := range serviceFiles {
+		base := filepath.Base(path)
+		file := parsedFiles[base]
+		cls := classifications[base]
+
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || fn.Recv == nil || fn.Name == nil {
+				continue
+			}
+			methodName := fn.Name.Name
+			if !hasAnyPrefix(methodName, mutatingMethodPrefixes) {
+				continue
+			}
+			scanned++
+
+			receiverType := receiverTypeName(fn.Recv)
+
+			// Structural exemption: a receiver whose struct has no bus
+			// dependency cannot publish. Skip it wholesale.
+			if !cls.busHaving(receiverType) {
+				exempted++
+				continue
+			}
+			enforced++
+
+			if _, ok := busHavingMethodAllow[allowKey{file: base, method: methodName}]; ok {
+				continue
+			}
+			recvIdent := receiverIdentName(fn.Recv)
+			if hasBusEmission(fn.Body, recvIdent) {
+				continue
+			}
+			pos := fset.Position(fn.Pos())
+			violations = append(violations, fmt.Sprintf(
+				"%s: method (%s).%s at line %d is on a bus-HAVING service but has no bus emission — add %s.publish<Resource>Event(...) or %s.bus.Publish(...) (or extend busHavingMethodAllow with rationale)",
+				path, receiverType, methodName, pos.Line, recvIdent, recvIdent,
+			))
+		}
+	}
+
+	// Coverage guard: a classification that yields zero enforced or zero
+	// exempted methods means the AST signal silently broke. Both classes
+	// must be populated for the contract to be meaningful.
+	if scanned == 0 {
+		t.Fatalf("scanned 0 mutating methods across %d service files — walker or prefix-matching drift?", len(serviceFiles))
+	}
+	if enforced == 0 {
+		t.Fatalf(
+			"classified 0 mutating methods as bus-HAVING (enforced) across %d service files — eventbus field detection is broken, so the contract enforces nothing:\n%s",
+			len(serviceFiles), classificationDiagnostics(classifications),
+		)
+	}
+	if exempted == 0 {
+		t.Fatalf(
+			"classified 0 mutating methods as bus-free (exempted) across %d service files — structural exemption is broken:\n%s",
+			len(serviceFiles), classificationDiagnostics(classifications),
+		)
+	}
+
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf(
+			"entity service bus-emission contract violations (scanned=%d enforced=%d exempted=%d):\n  %s\n\nclassification:\n%s",
+			scanned, enforced, exempted,
+			strings.Join(violations, "\n  "),
+			classificationDiagnostics(classifications),
+		)
+	}
+}
+
+// TestExpectedBusFreeServicesMatchASTClassification is the data-driven
+// drift guard: the AST-derived set of bus-free service files must equal
+// expectedBusFreeServices exactly. A file is bus-free iff it declares at
+// least one *Service struct and NONE of its struct types hold an
+// eventbus.Bus field. This catches both directions of drift:
+//
+//   - a bus-free service gaining a bus field (must move OUT of the table
+//     and INTO strict enforcement), and
+//   - a new bus-free service being added (must be listed here so its
+//     exemption is intentional, not accidental).
+func TestExpectedBusFreeServicesMatchASTClassification(t *testing.T) {
+	t.Parallel()
+
+	fset, serviceFiles := loadServiceFiles(t)
+	classifications, _ := classifyServiceFiles(t, fset, serviceFiles)
+
+	derivedBusFree := map[string]struct{}{}
+	for base, cls := range classifications {
+		if cls.hasServiceStruct && len(cls.busHavingTypes) == 0 {
+			derivedBusFree[base] = struct{}{}
+		}
+	}
+
+	var missingFromTable, staleInTable []string
+	for base := range derivedBusFree {
+		if _, ok := expectedBusFreeServices[base]; !ok {
+			missingFromTable = append(missingFromTable, base)
+		}
+	}
+	for base := range expectedBusFreeServices {
+		if _, ok := derivedBusFree[base]; !ok {
+			staleInTable = append(staleInTable, base)
+		}
+	}
+	sort.Strings(missingFromTable)
+	sort.Strings(staleInTable)
+
+	if len(missingFromTable) > 0 || len(staleInTable) > 0 {
+		t.Fatalf(
+			"bus-free service classification drifted from expectedBusFreeServices.\n"+
+				"  new bus-free services not in the table (add an entry, or wire a bus): %v\n"+
+				"  table entries no longer bus-free (now have a bus field → remove from table, enforcement re-engages): %v\n\n"+
+				"classification:\n%s",
+			missingFromTable, staleInTable, classificationDiagnostics(classifications),
+		)
+	}
+
+	if len(derivedBusFree) == 0 {
+		t.Fatal("AST classified 0 services as bus-free — detection is broken (a bus field test would never re-engage enforcement)")
+	}
+}
+
+// TestBusHavingAllowlistEntriesAreBusHavingServices keeps the per-method
+// allowlist scoped to its purpose: every entry MUST live on a service
+// classified bus-having. An entry on a bus-free service is dead weight
+// (the whole struct is already exempt) and signals confusion about why
+// the method is allowlisted.
+func TestBusHavingAllowlistEntriesAreBusHavingServices(t *testing.T) {
+	t.Parallel()
+
+	fset, serviceFiles := loadServiceFiles(t)
+	classifications, _ := classifyServiceFiles(t, fset, serviceFiles)
+
+	var misplaced []string
+	for key := range busHavingMethodAllow {
+		cls, ok := classifications[key.file]
+		if !ok {
+			misplaced = append(misplaced, fmt.Sprintf("%s: file not found among scanned service files", key.file))
+			continue
+		}
+		if len(cls.busHavingTypes) == 0 {
+			misplaced = append(misplaced, fmt.Sprintf(
+				"%s.%s: file is bus-FREE, so the whole service is already exempt — delete this dead allowlist entry",
+				key.file, key.method,
+			))
+		}
+	}
+	sort.Strings(misplaced)
+
+	if len(misplaced) > 0 {
+		t.Fatalf("busHavingMethodAllow entries must target bus-having services:\n  %s", strings.Join(misplaced, "\n  "))
+	}
+
+	if len(busHavingMethodAllow) == 0 {
+		t.Fatal("busHavingMethodAllow is empty — if every per-method exemption was removed, simplify the contract; otherwise this is drift")
+	}
+}
+
+// loadServiceFiles discovers internal/services/*_service.go via the
+// canonical walker (rule 23) and returns the shared FileSet plus the
+// matched paths.
+func loadServiceFiles(t *testing.T) (*token.FileSet, []string) {
+	t.Helper()
 
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
@@ -60,134 +456,51 @@ func TestEntityServiceEmitsBusEventContract(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 	servicesDir := filepath.Join(repoRoot, "internal", "services")
 
-	// Method-name prefixes that mark a CRUD-ish mutating entry point.
-	// HasPrefix lets `CreateConfig`, `UpdateLibrary`, etc. all match.
-	mutatingPrefixes := []string{
-		"Create",
-		"Update",
-		"Delete",
-		"Save",
-		"MarkAsRead",
-		"MarkAllAsRead",
-		"Cancel",
-		"Return",
-		"Add",
-		"Remove",
-		"Restore",
-	}
-
-	// Allowlist: (basename, methodName). Documented rationale per
-	// entry. A pair listed here is exempt from the bus-emission
-	// requirement.
-	type allowKey struct{ file, method string }
-	allow := map[allowKey]string{
-		// user_content_service.go has no bus dependency by design: the
-		// content surfaces (ratings, reviews, reading status, personal
-		// recommendations) ride the books topic via the BookService
-		// publishers. A dedicated topic would just duplicate
-		// invalidations the books topic already triggers.
-		{file: "user_content_service.go", method: "DeleteRating"}:                 "rides books topic via BookService publishers",
-		{file: "user_content_service.go", method: "DeleteReview"}:                 "rides books topic via BookService publishers",
-		{file: "user_content_service.go", method: "DeleteReadingStatus"}:          "rides books topic via BookService publishers",
-		{file: "user_content_service.go", method: "DeletePersonalRecommendation"}: "rides books topic via BookService publishers",
-		// backup_service.go is the standalone BackupService (separate
-		// from MegaBackupService). It does not emit bus events today
-		// because there is no dashboard panel subscribing to its
-		// transitions; MegaBackupService is the authoritative backup
-		// surface and DOES publish.
-		{file: "backup_service.go", method: "CreateBackup"}: "BackupService is legacy; MegaBackupService is the bus-publishing surface",
-		{file: "backup_service.go", method: "DeleteBackup"}: "BackupService is legacy; MegaBackupService is the bus-publishing surface",
-		// import_service.go DeleteImportHistory: history rows are
-		// internal bookkeeping for the import wizard; the wizard
-		// invalidates its own query keys on success. No bus subscriber
-		// today.
-		{file: "import_service.go", method: "DeleteImportHistory"}: "internal bookkeeping; no realtime subscriber",
-		// notification_service.go Create publishes via the
-		// `s.broadcast` -> `s.publishToBus` chain — broadcast is the
-		// legacy in-process fan-out entry point and the bus emission
-		// piggybacks on it. The contract walker matches `publish*`
-		// helpers but not `broadcast`; the indirection is intentional
-		// (legacy SSE plumbing predates the bus) and adding a direct
-		// publish call would duplicate every notification frame.
-		{file: "notification_service.go", method: "Create"}: "broadcast helper transitively calls publishToBus; direct publish would duplicate frames",
-		// mega_backup_service.go Restore is a read-restore-only path:
-		// it copies bytes back from the backup destination to the
-		// target without mutating the backup record itself. The
-		// dashboard does not subscribe to restore transitions today.
-		{file: "mega_backup_service.go", method: "Restore"}: "restore is read-only against the backup record; no realtime subscriber",
-		// auth_service.go identity session/invitation mutations are
-		// security surfaces with no realtime entity topic today. The
-		// API returns one-time bearer/invitation tokens synchronously,
-		// and broad bus fan-out would risk accidental secret handling
-		// without a subscriber contract to consume it.
-		{file: "auth_service.go", method: "CreateRecoverySession"}: "identity token issuance has no realtime subscriber and must stay narrowly returned",
-		{file: "auth_service.go", method: "CreateInvitation"}:      "invitation token issuance has no realtime subscriber and must stay narrowly returned",
-		// profile_service.go UpdateProfile mutates the caller's own
-		// account/preferences only. It is a per-principal self-service
-		// surface with no shared entity topic: a profile/preferences change
-		// is visible only to the owning session, which refetches its own
-		// profile, so there is no realtime subscriber to fan out to. The
-		// ProfileService is deliberately constructed without a bus
-		// dependency.
-		{file: "profile_service.go", method: "UpdateProfile"}: "per-principal self-service profile/preferences mutation; owning session refetches, no shared entity topic or realtime subscriber",
-		// config_service.go Set/SetMany/Delete publish via
-		// publishConfigEvent which the contract recognises by prefix.
-		// No allowlist entry needed.
-	}
-
-	// Scan only files matching internal/services/*_service.go.
 	files := testutil.WalkGoSourceFiles(t, []string{servicesDir}, testutil.WalkOptions{
 		IncludeTests: false,
 	})
 	var serviceFiles []string
 	for _, p := range files {
-		base := filepath.Base(p)
-		if strings.HasSuffix(base, "_service.go") {
+		if strings.HasSuffix(filepath.Base(p), "_service.go") {
 			serviceFiles = append(serviceFiles, p)
 		}
 	}
 	if len(serviceFiles) == 0 {
 		t.Fatalf("no *_service.go files discovered under %q — walker drift?", servicesDir)
 	}
+	sort.Strings(serviceFiles)
+	return token.NewFileSet(), serviceFiles
+}
 
-	fset := token.NewFileSet()
-	var violations []string
-	for _, path := range serviceFiles {
-		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parser.ParseFile(%q): %v", path, err)
-		}
-		base := filepath.Base(path)
+// classificationDiagnostics renders a stable, per-file summary of the
+// AST classification so failures are self-explanatory: each service file
+// reports whether it is bus-free or bus-having and which struct types
+// carry the bus field.
+func classificationDiagnostics(classifications map[string]serviceClassification) string {
+	bases := make([]string, 0, len(classifications))
+	for base := range classifications {
+		bases = append(bases, base)
+	}
+	sort.Strings(bases)
 
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || fn.Recv == nil || fn.Name == nil {
-				continue
+	var b strings.Builder
+	for _, base := range bases {
+		cls := classifications[base]
+		switch {
+		case !cls.hasServiceStruct:
+			fmt.Fprintf(&b, "  %s: no *Service struct (helper/DTO file) — not classified\n", base)
+		case len(cls.busHavingTypes) == 0:
+			fmt.Fprintf(&b, "  %s: bus-FREE (no eventbus.Bus field) — all mutating methods exempt\n", base)
+		default:
+			types := make([]string, 0, len(cls.busHavingTypes))
+			for typeName := range cls.busHavingTypes {
+				types = append(types, typeName)
 			}
-			methodName := fn.Name.Name
-			if !hasAnyPrefix(methodName, mutatingPrefixes) {
-				continue
-			}
-			if _, ok := allow[allowKey{file: base, method: methodName}]; ok {
-				continue
-			}
-			recvIdent := receiverIdentName(fn.Recv)
-			if hasBusEmission(fn.Body, recvIdent) {
-				continue
-			}
-			pos := fset.Position(fn.Pos())
-			receiverType := receiverTypeName(fn.Recv)
-			violations = append(violations, fmt.Sprintf(
-				"%s: method (%s).%s at line %d has no bus emission — add %s.publish<Resource>Event(...) or %s.bus.Publish(...) (or extend the allowlist with rationale)",
-				path, receiverType, methodName, pos.Line, recvIdent, recvIdent,
-			))
+			sort.Strings(types)
+			fmt.Fprintf(&b, "  %s: bus-HAVING via %s — mutating methods must publish\n", base, strings.Join(types, ", "))
 		}
 	}
-
-	if len(violations) > 0 {
-		sort.Strings(violations)
-		t.Fatalf("entity service bus-emission contract violations:\n  %s", strings.Join(violations, "\n  "))
-	}
+	return b.String()
 }
 
 // hasAnyPrefix reports whether s begins with any of the given prefixes.
@@ -292,4 +605,114 @@ func isBusReceiver(expr ast.Expr) bool {
 		return e.Sel != nil && e.Sel.Name == "bus"
 	}
 	return false
+}
+
+// TestStructHasBusFieldDetection pins the exact shapes structHasBusField /
+// isBusFieldType recognise (and the documented limitations) using inline
+// source parsed with go/parser, so the import-local-name resolution and the
+// embedded-field handling cannot silently regress. The interface-typed case
+// proves the documented blind spot — its containment is the loud drift guard
+// in TestExpectedBusFreeServicesMatchASTClassification.
+func TestStructHasBusFieldDetection(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		source string
+		want   bool
+	}{
+		{
+			name: "direct named pointer field",
+			source: `package x
+import "github.com/wallstop/lit-ledger/internal/services/eventbus"
+type S struct { bus *eventbus.Bus }`,
+			want: true,
+		},
+		{
+			name: "direct named value field",
+			source: `package x
+import "github.com/wallstop/lit-ledger/internal/services/eventbus"
+type S struct { bus eventbus.Bus }`,
+			want: true,
+		},
+		{
+			name: "embedded pointer field",
+			source: `package x
+import "github.com/wallstop/lit-ledger/internal/services/eventbus"
+type S struct { *eventbus.Bus }`,
+			want: true,
+		},
+		{
+			name: "aliased import field",
+			source: `package x
+import eb "github.com/wallstop/lit-ledger/internal/services/eventbus"
+type S struct { bus *eb.Bus }`,
+			want: true,
+		},
+		{
+			name: "dot-imported bare Bus field",
+			source: `package x
+import . "github.com/wallstop/lit-ledger/internal/services/eventbus"
+type S struct { bus *Bus }`,
+			want: true,
+		},
+		{
+			name: "non-bus field",
+			source: `package x
+import "github.com/wallstop/lit-ledger/internal/services/eventbus"
+var _ = eventbus.Bus{}
+type S struct { name string }`,
+			want: false,
+		},
+		{
+			name: "interface-typed field (documented limitation)",
+			source: `package x
+type Publisher interface { Publish() }
+type S struct { bus Publisher }`,
+			want: false,
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "fixture.go", tc.source, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("parser.ParseFile: %v", err)
+			}
+			busNames, busDotImported, _ := testutil.ImportLocalNames(file, eventbusImportPath)
+
+			st := findStructType(t, file, "S")
+			if got := structHasBusField(st, busNames, busDotImported); got != tc.want {
+				t.Fatalf("structHasBusField = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// findStructType returns the *ast.StructType declared as `type name struct`
+// in file, failing the test when it is absent.
+func findStructType(t *testing.T, file *ast.File, name string) *ast.StructType {
+	t.Helper()
+
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || ts.Name == nil || ts.Name.Name != name {
+				continue
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok {
+				t.Fatalf("type %s is not a struct", name)
+			}
+			return st
+		}
+	}
+	t.Fatalf("struct type %q not found in fixture", name)
+	return nil
 }

@@ -14,6 +14,7 @@
     "typecheck:mobile": "npm run typecheck --workspace @lit-ledger/mobile",
     "generate:api-client": "node scripts/generate-api-client.mjs",
     "check:api-client": "node scripts/generate-api-client.mjs --check",
+    "test:api-client-generator": "node --test scripts/generate-api-client.test.mjs",
     "test:api-client-headers": "npm run typecheck:packages && node scripts/api-client-required-headers.test.mjs",
     "check:permissions": "node scripts/check-permission-matrix.mjs",
     "check:ci-workflow-guards": "node scripts/check-ci-workflow-guards.mjs",
@@ -21,7 +22,7 @@
     "check:plan-checkboxes": "node scripts/check-plan-checkbox-consistency.mjs",
     "test:plan-checkbox-linter": "node --test scripts/check-plan-checkbox-consistency.test.mjs",
     "check:db-portability": "bash scripts/check-db-portability-policy.sh",
-    "hooks:install": "bash scripts/install-hooks.sh",
+    "hooks:install": "node scripts/install-hooks.mjs",
     "lint:llm": "make lint-llm-instructions",
     "lint:llm:fix": "make lint-llm-instructions-fix",
     "lint:llm:verbose": "bash scripts/run-pwsh.sh -NoProfile -File scripts/lint-llm-instructions.ps1 -VerboseOutput",
@@ -47,13 +48,16 @@
     "check:guardrails": "npm run check:agent-workflow",
     "preflight:dev-reliability": "make check-dev-reliability-deps",
     "preflight:changelog": "bash scripts/check-changelog.sh --working-tree",
-    "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow && npm run lint:skill-sizes && npm run preflight:settings-registry",
+    "preflight:tools": "bash scripts/tools/tool-dispatch.sh warm actionlint yamllint",
+    "preflight:all-early": "npm run preflight:changelog && npm run preflight:agent-workflow && npm run lint:skill-sizes",
+    "doctor": "make doctor",
     "stage:safe": "bash scripts/stage-safe.sh",
     "check:dev-reliability": "make dev-reliability",
     "validate:prepush": "make lint-llm-instructions && make lint-skill-sizes"
   },
   "devDependencies": {
     "prettier": "^3.8.3",
+    "rimraf": "^5.0.0",
     "yaml": "^2.8.2"
   },
   "license": "MIT"

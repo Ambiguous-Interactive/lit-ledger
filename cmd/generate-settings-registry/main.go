@@ -32,6 +32,20 @@ import (
 	"github.com/wallstop/lit-ledger/internal/settings"
 )
 
+// normalizeLineEndings collapses CRLF/CR to LF so the -check byte-equality
+// comparison is autocrlf-immune. The on-disk worktree copy may have been
+// rewritten to CRLF by Git for Windows' default core.autocrlf=true on a
+// pre-existing local clone whose checkout pre-dated .gitattributes's
+// `* text=auto eol=lf` anchor; the generator's output is always LF-only.
+// Without this normalization, a Windows contributor's first `make
+// lint-settings-registry-mirror` run spuriously reports "out of date" even
+// though the LF-only registry source is byte-equal to a fresh generation.
+func normalizeLineEndings(b []byte) []byte {
+	out := bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
+	out = bytes.ReplaceAll(out, []byte("\r"), []byte("\n"))
+	return out
+}
+
 func main() {
 	output := flag.String("output", "", "write generated TypeScript module to this path (default: stdout)")
 	check := flag.Bool("check", false, "compare a fresh generation against the on-disk file and exit non-zero if they differ")
@@ -57,8 +71,15 @@ func main() {
 			fmt.Fprintf(os.Stderr, "generate-settings-registry: regenerate via: make generate-settings-registry\n")
 			os.Exit(1)
 		}
-		if !bytes.Equal(existing, body) {
-			fmt.Fprintf(os.Stderr, "generate-settings-registry: %q is out of date (%d bytes on disk, %d bytes fresh)\n", target, len(existing), len(body))
+		// Normalize line endings before comparing: a worktree autocrlf
+		// conversion on Windows can rewrite the on-disk file to CRLF
+		// even though the generator's output is always LF-only. Without
+		// this, the comparison spuriously reports "out of date" on a
+		// Windows clone whose checkout pre-dated .gitattributes.
+		existingNorm := normalizeLineEndings(existing)
+		bodyNorm := normalizeLineEndings(body)
+		if !bytes.Equal(existingNorm, bodyNorm) {
+			fmt.Fprintf(os.Stderr, "generate-settings-registry: %q is out of date (%d bytes on disk, %d bytes fresh; line-ending-normalized comparison)\n", target, len(existing), len(body))
 			fmt.Fprintf(os.Stderr, "generate-settings-registry: regenerate via: make generate-settings-registry\n")
 			os.Exit(1)
 		}

@@ -15,11 +15,39 @@ fi
 
 cd "$REPO_ROOT"
 
+# Pre-warm the workflow-lint tool cache when any argument matches a workflow
+# path (.github/workflows/*, .github/dependabot.yml, .yamllint, the workflow
+# tool dispatcher itself, or the workflow lint registry). This makes the
+# pre-commit hook's workflow lint pass cache-warm even when preflight:all-early
+# is skipped (e.g. -A staging or non-workflow-touching scopes that still
+# include a workflow file in the path set).
+stage_safe_should_warm_tools() {
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            .github/workflows/*|.github/dependabot.yml|.yamllint|\
+            scripts/tools/tool-dispatch.sh|scripts/tools/tool-dispatch.ps1|\
+            scripts/tools/registry.json)
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+if stage_safe_should_warm_tools "$@"; then
+    echo "Workflow path detected in stage args; warming tool-dispatch cache..."
+    bash "$REPO_ROOT/scripts/tools/tool-dispatch.sh" warm actionlint yamllint
+fi
+
 echo "Running shift-left preflight before staging..."
 npm run preflight:all-early
 
 echo "Preflight passed. Staging requested paths/args..."
 git add "$@"
+
+echo "Verifying staged shebang executable modes..."
+bash "$REPO_ROOT/scripts/exec-bit-contracts.test.sh" --staged
 
 # Keep staged changelog state aligned with user-visible staged changes.
 if [[ -x "$REPO_ROOT/scripts/check-changelog.sh" ]]; then

@@ -7,10 +7,12 @@ source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MAKEFILE="$REPO_ROOT/Makefile"
+DEV_RELIABILITY_DEPS_SCRIPT="$REPO_ROOT/scripts/check-dev-reliability-deps.sh"
 
 contract_init "Makefile build dependencies and migrate guidance"
 
 contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
+contract_assert_file_exists "$DEV_RELIABILITY_DEPS_SCRIPT" "dev reliability dependency preflight script must exist"
 
 extract_deps() {
   local target="$1"
@@ -46,8 +48,11 @@ extract_deps() {
 
 extract_target_block() {
   local target="$1"
-  awk -v t="$target" '
-    BEGIN { in_target=0 }
+  # `t` is concatenated into a regex below ($0 ~ ("^" t ...)), so it is
+  # passed via ENVIRON (not `-v`): gawk strips unrecognised backslash
+  # escapes from `-v` assignments, which would corrupt a regex operand.
+  __CONTRACT_AWK_TARGET="$target" awk '
+    BEGIN { in_target=0; t = ENVIRON["__CONTRACT_AWK_TARGET"] }
     $0 ~ ("^" t ":[[:space:]]") { in_target=1 }
     /^[^[:space:]#].*:/ && $0 !~ ("^" t ":[[:space:]]") { if (in_target) exit; in_target=0 }
     in_target { print }
@@ -127,6 +132,7 @@ contract_check_pattern_in_block "$check_backend_lint_block" "$_goimports_pattern
 unset _golangci_needle _golangci_pattern _staticcheck_needle _staticcheck_pattern _goimports_needle _goimports_pattern
 
 agent_preflight_deps="$(extract_deps "check-agent-workflow-preflights")"
+agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
 
 # Discriminate the outer grep's exit status from the trailing `sort` to
 # avoid masking a regex error as "no targets found". The previous
@@ -171,8 +177,12 @@ while IFS= read -r dep; do
   fi
 done <<< "$gate_dep_targets"
 
-if [[ " $agent_preflight_deps " != *" check-runtime-contracts-early "* ]]; then
-  record_dep_failure "check-agent-workflow-preflights must include check-runtime-contracts-early" "$agent_preflight_deps"
+if [[ " $agent_preflight_deps " == *" check-runtime-contracts-early "* ]]; then
+  record_dep_failure "check-agent-workflow-preflights must not include check-runtime-contracts-early" "$agent_preflight_deps"
+fi
+
+if [[ " $agent_workflow_deps " != *" check-runtime-contracts-early "* ]]; then
+  record_dep_failure "agent-workflow-checks must include check-runtime-contracts-early" "$agent_workflow_deps"
 fi
 
 if [[ " $agent_preflight_deps " != *" check-agent-contracts-early "* ]]; then
@@ -319,11 +329,21 @@ contract_check_pattern_in_block "$check_backend_lint_block" 'SKIP_BACKEND_LINT_D
 assert_pattern_in_file 'go env GOCACHE' \
     "backend test dependency preflight must validate Go build cache accessibility" "$MAKEFILE"
 
-assert_pattern_in_file 'await import\("yaml"\)' \
-    "dev reliability dependency preflight must validate Node workspace dependencies needed by script contracts" "$MAKEFILE"
+dev_reliability_deps_block="$(extract_target_block "check-dev-reliability-deps")"
+contract_check_pattern_in_block "$dev_reliability_deps_block" 'bash[[:space:]]+scripts/check-dev-reliability-deps\.sh' \
+    "check-dev-reliability-deps must delegate to the cross-platform shell preflight script" \
+    "$MAKEFILE" "bash scripts/check-dev-reliability-deps.sh" || true
 
-assert_pattern_in_file 'Node workspace dependencies are missing for dev-reliability' \
-    "dev reliability dependency preflight must give actionable npm install guidance" "$MAKEFILE"
+dev_reliability_script_contracts=(
+    'await import\("yaml"\)|dev reliability dependency preflight must validate Node workspace dependencies needed by script contracts'
+    'Node workspace dependencies are missing for dev-reliability|dev reliability dependency preflight must give actionable npm install guidance'
+)
+for contract in "${dev_reliability_script_contracts[@]}"; do
+    pattern="${contract%%|*}"
+    description="${contract#*|}"
+    assert_pattern_in_file "$pattern" "$description" "$DEV_RELIABILITY_DEPS_SCRIPT"
+done
+unset contract pattern description dev_reliability_script_contracts
 
 assert_pattern_in_file '^[[:space:]]*GOLANGCI_LINT_CACHE=.*golangci-lint run --timeout=5m' \
     "lint-backend target must run golangci-lint with explicit cache path" "$MAKEFILE"
@@ -350,6 +370,37 @@ else
       "dev target must use scripts/dev.sh --backend-only unified launcher" \
       "$MAKEFILE" 'bash scripts/dev.sh --backend-only' || true
 fi
+
+for frontend_target in dev-frontend test-frontend lint-frontend; do
+  frontend_block="$(extract_target_block "$frontend_target")"
+  if [[ -z "$frontend_block" ]]; then
+    contract_record_failure "could not locate $frontend_target target in Makefile" \
+        "$MAKEFILE" "pattern" "^$frontend_target:[[:space:]]"
+    continue
+  fi
+  if [[ "$frontend_block" == *"cd web && npm run"* ]]; then
+    contract_record_failure "$frontend_target must run npm from the repo root, not cd web" \
+        "$MAKEFILE" "workspace-command" "$frontend_block"
+  fi
+  case "$frontend_target" in
+    dev-frontend)
+      contract_check_pattern_in_block "$frontend_block" 'npm[[:space:]]+run[[:space:]]+dev[[:space:]]+--workspace[[:space:]]+web' \
+          "dev-frontend target must use npm run dev --workspace web from repo root" \
+          "$MAKEFILE" 'npm run dev --workspace web' || true
+      ;;
+    test-frontend)
+      contract_check_pattern_in_block "$frontend_block" 'npm[[:space:]]+run[[:space:]]+test[[:space:]]+--workspace[[:space:]]+web' \
+          "test-frontend target must use npm run test --workspace web from repo root" \
+          "$MAKEFILE" 'npm run test --workspace web' || true
+      ;;
+    lint-frontend)
+      contract_check_pattern_in_block "$frontend_block" 'npm[[:space:]]+run[[:space:]]+lint[[:space:]]+--workspace[[:space:]]+web' \
+          "lint-frontend target must use npm run lint --workspace web from repo root" \
+          "$MAKEFILE" 'npm run lint --workspace web' || true
+      ;;
+  esac
+done
+unset frontend_target frontend_block
 
 if [[ -z "$migrate_block" ]]; then
   contract_record_failure "could not locate migrate target in Makefile" \

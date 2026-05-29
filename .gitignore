@@ -29,7 +29,7 @@ go.work.sum
 
 # Editor/IDE
 # .idea/
-# .vscode/
+.vscode/
 
 # Node.js
 node_modules/
@@ -42,6 +42,19 @@ packages/*/*.tsbuildinfo
 # Build output
 bin/
 /server
+
+# Stray repo-root binaries left by `go build ./cmd/<name>` (which writes the
+# binary into the current directory by default). These are named exactly after
+# the cmd/* package and are easy to commit by accident. List them root-anchored
+# (leading `/`) and by exact name so we never shadow tracked source: there is no
+# tracked file with these names under cmd/ or anywhere else, and a blanket
+# `cmd/*`-style pattern is deliberately avoided so legitimate source under
+# cmd/ can never be hidden. Add a new line here whenever a cmd/* package is
+# added. (`/server` above and the tracked root `supervisor` binary are handled
+# separately.)
+/generate-postgres-contract-step
+/generate-settings-registry
+/check-tool-registry
 
 # Local runtime database artifacts
 /data/*.db

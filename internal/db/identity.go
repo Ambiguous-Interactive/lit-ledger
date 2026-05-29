@@ -64,6 +64,22 @@ const (
 		WHERE user_id = ? AND revoked_at IS NULL`
 )
 
+// deletedUserDisplayName is the PII-free placeholder written to the NOT NULL
+// users.display_name column when an account is tombstoned by
+// PurgeAndTombstoneAccountGuardingLastActiveAdmin. The row is kept (not
+// DELETEd) so SET NULL / RESTRICT foreign keys to it stay valid, but the
+// display name can no longer reveal who the account belonged to.
+const deletedUserDisplayName = "Deleted user"
+
+// erasedRecipientInvitationLabel is the PII-free placeholder label COALESCEd
+// into invitations.label during account erasure when a REDEEMED targeted
+// invitation has its target_email nulled but carries no existing label. The
+// invitations CHECK(target_email IS NOT NULL OR label IS NOT NULL) would
+// otherwise be violated by nulling target_email alone, rolling back the entire
+// erasure transaction. It is applied only when label IS NULL (existing labels
+// are preserved) and reveals nothing about the erased account.
+const erasedRecipientInvitationLabel = "Invitation (recipient account erased)"
+
 // UserRepository provides database operations for authenticated user profiles.
 type UserRepository struct {
 	db *DB
@@ -352,6 +368,196 @@ func (r *UserRepository) DeactivateAndRevokeSessionsGuardingLastActiveAdmin(ctx 
 	})
 }
 
+// PurgeAccountResult describes the outcome of an atomic hard-erasure
+// (anonymize-tombstone) account delete attempt.
+//
+//	Erased                 — the users row was tombstoned and all per-user
+//	                         content was deleted in this call.
+//	AlreadyDeleted         — the users row was already status='deleted', so the
+//	                         call was a no-op (idempotent success, no error).
+//	LastActiveAdminBlocked — the caller is the sole active instance admin;
+//	                         nothing was changed (the whole transaction rolled
+//	                         back), so the instance keeps an administrator.
+type PurgeAccountResult struct {
+	Erased                 bool
+	AlreadyDeleted         bool
+	LastActiveAdminBlocked bool
+}
+
+// purgeAccountChildTables enumerates every table carrying a per-user `user_id`
+// column whose rows must be hard-deleted when a user is erased. The users row
+// itself SURVIVES as a PII-free tombstone (see
+// PurgeAndTombstoneAccountGuardingLastActiveAdmin), so ON DELETE CASCADE never
+// fires — each child table MUST be deleted explicitly or its rows leak the
+// erased user's data. This list is the authoritative GDPR-erasure surface and
+// was derived by grepping every migration for `user_id` columns; a table added
+// later with a `user_id` column MUST be appended here. `*_by_user_id` FK
+// columns (invitations.created_by/redeemed_by — ON DELETE SET NULL,
+// identity_bootstrap.completed_by_user_id — ON DELETE RESTRICT) are
+// deliberately KEPT: they now reference the PII-free tombstone, so the FK
+// columns themselves leak nothing. The one residual PII field on the kept
+// invitation rows — invitations.target_email, which holds the redeemer's own
+// email on a redeemed targeted invite — is nulled separately in
+// PurgeAndTombstoneAccountGuardingLastActiveAdmin (for REDEEMED invitations
+// only), since it is not a `user_id` column and so is not covered by this list.
+// That nulling COALESCEs a neutral label when none exists so the invitations
+// CHECK(target_email IS NOT NULL OR label IS NOT NULL) is never violated.
+var purgeAccountChildTables = []string{
+	"user_ratings",
+	"user_reviews",
+	"reading_status",
+	"push_subscriptions",
+	"device_registrations",
+	"notification_read_state",
+	"recommendation_dismissals",
+	"user_preferences",
+	"notification_hidden_state",
+	"personal_recommendations",
+	"external_identities",
+	"sessions",
+	"instance_admins",
+}
+
+// PurgeAndTombstoneAccountGuardingLastActiveAdmin performs a GDPR
+// right-to-erasure hard delete of userID using the anonymize-tombstone model,
+// all inside ONE serializable transaction:
+//
+//  1. Re-read the user's status inside the tx. A missing row → ErrNotFound. An
+//     already-'deleted' row → {AlreadyDeleted: true} (idempotent, no error, no
+//     further writes).
+//  2. Last-active-admin guard (mirrors the deactivate guard): if the caller is
+//     CURRENTLY an ACTIVE instance admin and no OTHER active instance admin
+//     exists, refuse with {LastActiveAdminBlocked: true} and roll back. A
+//     'disabled' caller is not an active admin, so erasure is never blocked for
+//     them.
+//  3. Tombstone the users row in place — status='deleted', a placeholder
+//     display_name (the column is NOT NULL), and email/avatar_url/
+//     avatar_asset_ref set NULL — KEEPING the row so SET NULL/RESTRICT
+//     references to it stay valid.
+//  4. Erase every per-user child table (purgeAccountChildTables) by explicit
+//     DELETE; because the users row survives, ON DELETE CASCADE does not fire.
+//  5. Null invitations.target_email on the user's REDEEMED invitations: that
+//     column holds the redeemer's own email (their PII) on a targeted invite
+//     and survives because the invitation row is intentionally kept. Only
+//     redeemed invitations are touched; pending targeted invitations and
+//     invitations the user CREATED for others are left intact. To keep the
+//     invitations CHECK(target_email IS NOT NULL OR label IS NOT NULL)
+//     satisfied when a redeemed targeted invite has no label, the same UPDATE
+//     COALESCEs a neutral placeholder into label when (and only when) it is
+//     NULL; otherwise nulling target_email alone would violate the CHECK and
+//     roll back the whole erasure.
+//
+// Running the guard inside withSerializableTx (rule 52) closes the same write-
+// skew window the deactivate path closes: two concurrent self-erasures of two
+// different sole-eligible admins cannot both commit.
+func (r *UserRepository) PurgeAndTombstoneAccountGuardingLastActiveAdmin(ctx context.Context, userID int64, now models.UnixTime) (PurgeAccountResult, error) {
+	if err := requirePositiveUserID("user repository", userID); err != nil {
+		return PurgeAccountResult{}, err
+	}
+
+	return withSerializableTx(ctx, r.db.Writer(), "account erasure", func(tx *sql.Tx) (PurgeAccountResult, error) {
+		statusQuery := r.db.Dialect().RewritePlaceholders("SELECT status FROM users WHERE id = ?")
+		var status string
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+		if err := tx.QueryRowContext(ctx, statusQuery, userID).Scan(&status); err != nil {
+			if err == sql.ErrNoRows {
+				return PurgeAccountResult{}, ErrNotFound
+			}
+			return PurgeAccountResult{}, fmt.Errorf("reading user %d status for erasure: %w", userID, err)
+		}
+		if status == models.UserStatusDeleted {
+			return PurgeAccountResult{AlreadyDeleted: true}, nil
+		}
+
+		// Tombstone the users row with the last-active-admin guard encoded in
+		// the WHERE clause: the row matches (and is tombstoned) only when the
+		// caller is NOT a sole active admin. The guard fires solely for an
+		// active admin with no other active admin — a 'disabled' caller has
+		// status <> active, so the "(status = active AND admin row)" predicate
+		// is false and erasure always proceeds for them. RowsAffected == 0 with
+		// a non-deleted, existing row therefore means the guard blocked.
+		tombstoneQuery := r.db.Dialect().RewritePlaceholders(`
+			UPDATE users
+			SET status = ?, display_name = ?, email = NULL, avatar_url = NULL, avatar_asset_ref = NULL, updated_at = ?
+			WHERE id = ?
+			  AND status <> ?
+			  AND (
+			    NOT (status = ? AND EXISTS (SELECT 1 FROM instance_admins ia WHERE ia.user_id = ?))
+			    OR EXISTS (
+			      SELECT 1 FROM instance_admins ia
+			      JOIN users u2 ON u2.id = ia.user_id
+			      WHERE u2.status = ? AND ia.user_id <> ?
+			    )
+			  )`)
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; tombstone values, user id, and statuses are still bound as parameters
+		tombstoneResult, err := tx.ExecContext(ctx,
+			tombstoneQuery,
+			models.UserStatusDeleted,
+			deletedUserDisplayName,
+			now,
+			userID,
+			models.UserStatusDeleted,
+			models.UserStatusActive,
+			userID,
+			models.UserStatusActive,
+			userID,
+		)
+		if err != nil {
+			return PurgeAccountResult{}, fmt.Errorf("tombstoning user %d during erasure: %w", userID, err)
+		}
+		affected, err := tombstoneResult.RowsAffected()
+		if err != nil {
+			return PurgeAccountResult{}, fmt.Errorf("getting rows affected: %w", err)
+		}
+		if affected == 0 {
+			// The status<>'deleted' precondition already held (checked above)
+			// and the row exists, so the only way to match zero rows is the
+			// last-active-admin guard.
+			return PurgeAccountResult{LastActiveAdminBlocked: true}, nil
+		}
+
+		// Erase every per-user child table. The users row survives, so no
+		// CASCADE fires; each DELETE must run explicitly.
+		for _, table := range purgeAccountChildTables {
+			deleteQuery := r.db.Dialect().RewritePlaceholders("DELETE FROM " + table + " WHERE user_id = ?")
+			//#nosec G201,G701 -- table name is a hardcoded repository constant from purgeAccountChildTables (never caller input); the user id is bound as a parameter through the dialect rewriter
+			if _, err := tx.ExecContext(ctx, deleteQuery, userID); err != nil {
+				return PurgeAccountResult{}, fmt.Errorf("erasing %s rows for user %d: %w", table, userID, err)
+			}
+		}
+
+		// Null the residual PII on invitations the user REDEEMED:
+		// invitations.target_email holds the redeemer's own email when they
+		// accepted a targeted invite, and it survives (and is exposed via the
+		// admin invitation list + indexed) because the invitation row itself is
+		// kept (its FK now points at the PII-free tombstone). Only REDEEMED
+		// invitations are touched: redeemed_by_user_id = userID. Pending targeted
+		// invitations are NOT nulled (a NULL target_email means "open invite",
+		// so nulling a pending targeted invite would silently widen it), and
+		// invitations the user CREATED for OTHER people (created_by_user_id) are
+		// untouched — their target_email is someone else's PII to keep.
+		//
+		// CHECK-safety: the invitations table enforces
+		// CHECK(target_email IS NOT NULL OR label IS NOT NULL). A redeemed
+		// TARGETED invitation can have target_email set but label NULL; nulling
+		// target_email alone would then violate the CHECK, error the UPDATE, and
+		// roll back the whole serializable transaction — failing the erasure. We
+		// therefore COALESCE a neutral placeholder into label ONLY when it is
+		// currently NULL (preserving any existing label), so the CHECK always
+		// holds. This stays true to the anonymize-tombstone philosophy: it strips
+		// the redeemer's email PII and keeps the row, injecting a non-PII label
+		// purely to satisfy the constraint.
+		eraseRedeemedTargetEmail := r.db.Dialect().RewritePlaceholders(
+			"UPDATE invitations SET target_email = NULL, label = COALESCE(label, ?), updated_at = ? WHERE redeemed_by_user_id = ?")
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; the placeholder label, timestamp, and user id are still bound as parameters
+		if _, err := tx.ExecContext(ctx, eraseRedeemedTargetEmail, erasedRecipientInvitationLabel, now, userID); err != nil {
+			return PurgeAccountResult{}, fmt.Errorf("erasing redeemed-invitation target_email for user %d: %w", userID, err)
+		}
+
+		return PurgeAccountResult{Erased: true}, nil
+	})
+}
+
 // IdentityBootstrapRepository provides atomic first-admin bootstrap operations.
 type IdentityBootstrapRepository struct {
 	db *DB
@@ -422,9 +628,10 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 		// Phase 5 (Per-User Profiles And Data Migration): backfill existing
 		// single-user content to the bootstrap admin. This is the
 		// "migrate, THEN bootstrap" half of a dual-path backfill: when migrations
-		// 030/031 (SQLite) / 032/033 (Postgres) ran, identity_bootstrap was empty,
-		// so their own backfill subquery yielded NULL and left pre-existing rating/
-		// review/reading_status rows AND push_subscriptions/device_registrations rows
+		// 030/031/036 (SQLite) / 032/033/038 (Postgres) ran, identity_bootstrap was
+		// empty, so their own backfill subquery yielded NULL and left pre-existing
+		// rating/review/reading_status/personal_recommendations rows AND
+		// push_subscriptions/device_registrations rows
 		// orphaned (user_id = NULL). The first admin inherits all of that legacy
 		// content: stamp every orphan (NULL-user) row with the freshly-inserted
 		// admin's user id. (The complementary "already-bootstrapped, THEN migrate"
@@ -436,14 +643,17 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 		// rollback un-stamps the rows along with the user). It cannot collide on any
 		// unique constraint: the reading-data tables' composite UNIQUE(user_id,
 		// book_id) is satisfied because the pre-migration UNIQUE(book_id) guaranteed
-		// at most one row per book, and the push/device migrations (031/033) are
+		// at most one row per book; personal_recommendations' composite
+		// UNIQUE(user_id, book_id, contact_id) is likewise satisfied because the
+		// pre-migration UNIQUE(book_id, contact_id) guaranteed at most one row per
+		// (book, contact) pair; and the push/device migrations (031/033) are
 		// purely additive — endpoint/device_token stay globally unique and user_id
 		// carries no unique constraint, so stamping them all to one user is always
 		// accepted. The read/dismiss-state join tables (migrations 033/035) follow
 		// the same dual-path pattern but are populated by the INSERT...SELECT block
 		// below rather than the UPDATE loop, since they are join rows, not a
 		// user_id column on the parent.
-		for _, table := range []string{"user_ratings", "user_reviews", "reading_status", "push_subscriptions", "device_registrations"} {
+		for _, table := range []string{"user_ratings", "user_reviews", "reading_status", "personal_recommendations", "push_subscriptions", "device_registrations"} {
 			backfill := r.db.Dialect().RewritePlaceholders(
 				"UPDATE " + table + " SET user_id = ? WHERE user_id IS NULL")
 			//#nosec G701 -- backfill table name is a repository-owned constant from a fixed allow-list; user id is still bound as a parameter

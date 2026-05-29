@@ -1,0 +1,90 @@
+{
+  "$comment": [
+    "Registry of generate/mirror contracts: each artifact is a derived file or",
+    "file-region whose content MUST stay byte-equal to a canonical source via a",
+    "Go generator (context.md Rule 54). The meta-test scripts/mirror-contracts.test.sh",
+    "asserts, for every entry, that the generate + check targets exist and that the",
+    "check is wired into the declared explicit-gate surface AND the declared",
+    "agent-preflight surface, so a NEW byte-equal contract cannot be added without",
+    "verification wiring.",
+    "",
+    "Fields per entry:",
+    "  name             human-readable contract name",
+    "  generate_target  the `make` target that regenerates the artifact (-write)",
+    "  check_target     the `make` target that verifies byte-equality (-check)",
+    "  check_script     the scripts/*.sh the check_target invokes (used for wiring asserts)",
+    "  explicit_gate    { surface, target, reference } where verification is exposed",
+    "                   outside default hooks. surface is the file; target is the",
+    "                   Makefile gate that must depend on check_target when surface",
+    "                   is Makefile; reference is a literal substring sanity check.",
+    "  preflight        { surface, reference, dispatch } shift-left agent preflight",
+    "                   wiring. dispatch pins the actual run flag + script/target",
+    "                   invocation, not just an incidental text mention.",
+    "  governs          the path(s) the contract owns (documentation only)."
+  ],
+  "contracts": [
+    {
+      "name": "settings-registry",
+      "generate_target": "generate-settings-registry",
+      "check_target": "lint-settings-registry-mirror",
+      "check_script": "scripts/lint-settings-registry-mirror.sh",
+      "explicit_gate": {
+        "surface": "Makefile",
+        "target": "agent-workflow-checks",
+        "reference": "lint-settings-registry-mirror lint-postgres-contract-step-mirror"
+      },
+      "preflight": {
+        "surface": "scripts/preflight-agent-contracts.sh",
+        "reference": "lint-settings-registry-mirror",
+        "dispatch": {
+          "kind": "script",
+          "flag": "run_settings_registry_mirror",
+          "script_variable": "SETTINGS_REGISTRY_MIRROR_SCRIPT"
+        }
+      },
+      "governs": ["web/src/lib/settings-registry.ts"]
+    },
+    {
+      "name": "skills-index",
+      "generate_target": "generate-skills-index",
+      "check_target": "lint-llm-instructions",
+      "check_script": "scripts/lint-llm-instructions.ps1",
+      "explicit_gate": {
+        "surface": "Makefile",
+        "target": "agent-workflow-checks",
+        "reference": "lint-llm-instructions lint-skill-sizes"
+      },
+      "preflight": {
+        "surface": "scripts/preflight-agent-contracts.sh",
+        "reference": "lint-llm-instructions",
+        "dispatch": {
+          "kind": "make-target",
+          "flag": "run_skills_index_mirror",
+          "target": "lint-llm-instructions"
+        }
+      },
+      "governs": [".llm/skills-index.md"]
+    },
+    {
+      "name": "postgres-contract-step",
+      "generate_target": "generate-postgres-contract-step",
+      "check_target": "lint-postgres-contract-step-mirror",
+      "check_script": "scripts/lint-postgres-contract-step-mirror.sh",
+      "explicit_gate": {
+        "surface": "Makefile",
+        "target": "agent-workflow-checks",
+        "reference": "lint-postgres-contract-step-mirror test-mirror-contracts"
+      },
+      "preflight": {
+        "surface": "scripts/preflight-agent-contracts.sh",
+        "reference": "lint-postgres-contract-step-mirror.sh",
+        "dispatch": {
+          "kind": "script",
+          "flag": "run_postgres_contract_step_mirror",
+          "script_variable": "POSTGRES_CONTRACT_STEP_MIRROR_SCRIPT"
+        }
+      },
+      "governs": [".github/workflows/ci.yml"]
+    }
+  ]
+}

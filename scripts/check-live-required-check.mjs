@@ -7,6 +7,8 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cliArgs } from "./lib/cli-argv.mjs";
+import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
 export const DEFAULT_BRANCH = "main";
 export const DEFAULT_RULESET_FILE = ".github/rulesets/main.json";
@@ -239,8 +241,8 @@ const fetchAllPages = async (path, options) => {
   return results;
 };
 
-const main = async () => {
-  const options = parseArgs(process.argv.slice(2));
+const main = async (args = cliArgs()) => {
+  const options = parseArgs(args);
   if (options.help) {
     console.log(
       [
@@ -315,7 +317,7 @@ const main = async () => {
   );
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   await main().catch((error) => {
     console.error(`check-live-required-check: ${error.message}`);
     process.exit(2);

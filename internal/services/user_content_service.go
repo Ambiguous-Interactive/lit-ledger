@@ -198,8 +198,8 @@ func (s *UserContentService) ReadingStatusCounts(ctx context.Context, userID int
 	return s.statusRepo.CountByStatus(ctx, userID)
 }
 
-// RecommendToContact creates a personal recommendation for a contact.
-func (s *UserContentService) RecommendToContact(ctx context.Context, bookID, contactID int64, note string) (*models.PersonalRecommendation, error) {
+// RecommendToContact creates a personal recommendation for a contact owned by the given user.
+func (s *UserContentService) RecommendToContact(ctx context.Context, userID, bookID, contactID int64, note string) (*models.PersonalRecommendation, error) {
 	if bookID <= 0 {
 		return nil, &ValidationError{Field: "bookId", Message: "must be a positive integer"}
 	}
@@ -218,36 +218,36 @@ func (s *UserContentService) RecommendToContact(ctx context.Context, bookID, con
 		ContactID: contactID,
 		Note:      note,
 	}
-	if _, err := s.personalRecRepo.Create(ctx, rec); err != nil {
+	if _, err := s.personalRecRepo.Create(ctx, userID, rec); err != nil {
 		return nil, fmt.Errorf("creating personal recommendation: %w", err)
 	}
 	return rec, nil
 }
 
-// GetPersonalRecommendation retrieves a personal recommendation by ID.
-func (s *UserContentService) GetPersonalRecommendation(ctx context.Context, id int64) (*models.PersonalRecommendation, error) {
-	return s.personalRecRepo.GetByID(ctx, id)
+// GetPersonalRecommendation retrieves the given user's personal recommendation by ID.
+func (s *UserContentService) GetPersonalRecommendation(ctx context.Context, userID, id int64) (*models.PersonalRecommendation, error) {
+	return s.personalRecRepo.GetByID(ctx, userID, id)
 }
 
-// ListRecommendationsForBook returns all personal recommendations for a book.
-func (s *UserContentService) ListRecommendationsForBook(ctx context.Context, bookID int64) ([]models.PersonalRecommendation, error) {
+// ListRecommendationsForBook returns all of the given user's personal recommendations for a book.
+func (s *UserContentService) ListRecommendationsForBook(ctx context.Context, userID, bookID int64) ([]models.PersonalRecommendation, error) {
 	if err := s.requireBookExists(ctx, bookID); err != nil {
 		return nil, err
 	}
-	return s.personalRecRepo.ListByBookID(ctx, bookID)
+	return s.personalRecRepo.ListByBookID(ctx, userID, bookID)
 }
 
-// ListRecommendationsForContact returns all personal recommendations for a contact.
-func (s *UserContentService) ListRecommendationsForContact(ctx context.Context, contactID int64) ([]models.PersonalRecommendation, error) {
+// ListRecommendationsForContact returns all of the given user's personal recommendations for a contact.
+func (s *UserContentService) ListRecommendationsForContact(ctx context.Context, userID, contactID int64) ([]models.PersonalRecommendation, error) {
 	if err := s.requireContactExists(ctx, contactID); err != nil {
 		return nil, err
 	}
-	return s.personalRecRepo.ListByContactID(ctx, contactID)
+	return s.personalRecRepo.ListByContactID(ctx, userID, contactID)
 }
 
-// DeletePersonalRecommendation removes a personal recommendation by ID.
-func (s *UserContentService) DeletePersonalRecommendation(ctx context.Context, id int64) error {
-	return s.personalRecRepo.Delete(ctx, id)
+// DeletePersonalRecommendation removes the given user's personal recommendation by ID.
+func (s *UserContentService) DeletePersonalRecommendation(ctx context.Context, userID, id int64) error {
+	return s.personalRecRepo.Delete(ctx, userID, id)
 }
 
 func (s *UserContentService) requireBookExists(ctx context.Context, bookID int64) error {

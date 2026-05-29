@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 readonly INSTALL_HOOKS_SCRIPT="scripts/install-hooks.sh"
+readonly INSTALL_HOOKS_PS1="scripts/install-hooks.ps1"
+readonly INSTALL_HOOKS_DISPATCHER="scripts/install-hooks.mjs"
 
 # fail() is retained for the stateful functional test body below (git repo
 # fixtures, subshell assertions) where short-circuit aborting is the correct
@@ -17,13 +19,49 @@ fail() {
 
 contract_init "install hooks contracts"
 contract_assert_file_exists "$INSTALL_HOOKS_SCRIPT" "install-hooks script must exist"
+contract_assert_file_exists "$INSTALL_HOOKS_PS1" \
+    "install-hooks.ps1 (Windows-native installer) must exist alongside install-hooks.sh"
+contract_assert_file_exists "$INSTALL_HOOKS_DISPATCHER" \
+    "install-hooks.mjs (cross-platform npm dispatcher) must exist"
 
+assert_pattern_in_file 'HOOKS_PATH="\.githooks"' \
+    "install-hooks must define a relative hooks path" "$INSTALL_HOOKS_SCRIPT"
+assert_pattern_in_file 'git config core\.hooksPath "[$]HOOKS_PATH"' \
+    "install-hooks must configure core.hooksPath to the relative .githooks path" "$INSTALL_HOOKS_SCRIPT"
 assert_pattern_in_file 'stage_safe_alias=.*git rev-parse --show-toplevel' \
     "install-hooks must define stage-safe alias with repo-root discovery" "$INSTALL_HOOKS_SCRIPT"
 assert_pattern_in_file 'stage_safe_alias=.*scripts/stage-safe\.sh' \
     "install-hooks must define stage-safe alias to invoke scripts/stage-safe.sh" "$INSTALL_HOOKS_SCRIPT"
 assert_pattern_in_file 'git config alias\.stage-safe "[$]stage_safe_alias"' \
     "install-hooks must configure git alias.stage-safe from stage_safe_alias" "$INSTALL_HOOKS_SCRIPT"
+
+# Windows-native installer must keep the stage-safe alias body byte-identical
+# to the bash installer so `git stage-safe` behaves the same regardless of
+# which installer wrote the alias.
+assert_pattern_in_file "\\\$stageSafeAlias = .*git rev-parse --show-toplevel" \
+    "install-hooks.ps1 must define stage-safe alias with repo-root discovery" "$INSTALL_HOOKS_PS1"
+assert_pattern_in_file "\\\$hooksPath = '\\.githooks'" \
+    "install-hooks.ps1 must define a relative hooks path" "$INSTALL_HOOKS_PS1"
+assert_pattern_in_file "git config core\\.hooksPath \"\\\$hooksPath\"" \
+    "install-hooks.ps1 must configure core.hooksPath to the relative .githooks path" "$INSTALL_HOOKS_PS1"
+assert_pattern_in_file "\\\$stageSafeAlias = .*scripts/stage-safe\\.sh" \
+    "install-hooks.ps1 must define stage-safe alias to invoke scripts/stage-safe.sh" "$INSTALL_HOOKS_PS1"
+assert_pattern_in_file "git config alias\\.stage-safe \"\\\$stageSafeAlias\"" \
+    "install-hooks.ps1 must configure git alias.stage-safe from \$stageSafeAlias" "$INSTALL_HOOKS_PS1"
+assert_pattern_in_file 'check-dev-reliability-deps\.sh' \
+    "install-hooks.ps1 must invoke the extracted scripts/check-dev-reliability-deps.sh preflight (bypassing make on Windows)" "$INSTALL_HOOKS_PS1"
+assert_pattern_in_file 'Find-NativeBash' \
+    "install-hooks.ps1 must define a non-WSL bash finder to avoid the WSL launcher" "$INSTALL_HOOKS_PS1"
+
+# Cross-platform dispatcher contract: package.json invokes Node, Node selects
+# pwsh on Windows and bash elsewhere. Regressions here would re-introduce the
+# original WSL-bash-cannot-see-scoop-make failure on Windows.
+assert_pattern_in_file "install-hooks\\.ps1" \
+    "install-hooks.mjs must reference install-hooks.ps1 for the Windows path" "$INSTALL_HOOKS_DISPATCHER"
+assert_pattern_in_file "install-hooks\\.sh" \
+    "install-hooks.mjs must reference install-hooks.sh for the non-Windows path" "$INSTALL_HOOKS_DISPATCHER"
+assert_pattern_in_file "process\\.platform === 'win32'" \
+    "install-hooks.mjs must branch on process.platform === 'win32'" "$INSTALL_HOOKS_DISPATCHER"
 
 # Surface any static contract violations before proceeding to the stateful
 # functional fixture (which materializes a real git repo). If the declarative
@@ -39,6 +77,19 @@ mkdir -p "$tmpdir/scripts" "$tmpdir/.githooks" "$tmpdir/bin" "$tmpdir/internal" 
 cp scripts/install-hooks.sh "$tmpdir/scripts/install-hooks.sh"
 cp scripts/stage-safe.sh "$tmpdir/scripts/stage-safe.sh"
 chmod +x "$tmpdir/scripts/install-hooks.sh" "$tmpdir/scripts/stage-safe.sh"
+
+cat > "$tmpdir/scripts/exec-bit-contracts.test.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$#" -ne 1 || "${1:-}" != "--staged" ]]; then
+    echo "stage-safe must run exec-bit staged guard" >&2
+    exit 64
+fi
+
+exit 0
+EOF
+chmod +x "$tmpdir/scripts/exec-bit-contracts.test.sh"
 
 cat > "$tmpdir/.githooks/pre-commit" <<'EOF'
 #!/usr/bin/env bash
@@ -95,6 +146,11 @@ chmod +x "$tmpdir/bin/npm"
         fail "install-hooks must succeed when dependency preflight passes"
     fi
     rm -f "$install_log"
+
+    hooks_path="$(git config core.hooksPath || true)"
+    if [[ "$hooks_path" != ".githooks" ]]; then
+        fail "install-hooks must persist relative core.hooksPath=.githooks, got ${hooks_path:-<empty>}"
+    fi
 
     alias_value="$(git config alias.stage-safe || true)"
     if [[ "$alias_value" != *'git rev-parse --show-toplevel'* ]]; then
@@ -163,6 +219,11 @@ EOF
         fail "install-hooks must succeed even when no hook files are present"
     fi
     rm -f "$install_log2"
+
+    hooks_path2="$(git config core.hooksPath || true)"
+    if [[ "$hooks_path2" != ".githooks" ]]; then
+        fail "install-hooks without hook files must keep relative core.hooksPath=.githooks, got ${hooks_path2:-<empty>}"
+    fi
 )
 
 contract_finish

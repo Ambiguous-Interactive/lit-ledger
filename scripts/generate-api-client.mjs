@@ -4,12 +4,13 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format } from "prettier";
 import { parse } from "yaml";
+import { cliArgv } from "./lib/cli-argv.mjs";
+import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const openapiPath = resolve(repoRoot, "docs/openapi.yaml");
 const domainPath = resolve(repoRoot, "packages/domain/src/index.ts");
 const outputPath = resolve(repoRoot, "packages/api-client/src/index.ts");
-const checkOnly = process.argv.includes("--check");
 
 const httpMethods = new Set([
   "delete",
@@ -22,19 +23,47 @@ const httpMethods = new Set([
   "trace",
 ]);
 
-const successResponse = (operation) =>
-  operation?.responses?.["200"] ??
-  operation?.responses?.[200] ??
-  operation?.responses?.["201"] ??
-  operation?.responses?.[201];
+export const VOID_RESPONSE_TYPE = "void";
 
-const operationResponseType = (operation) => {
-  const schema =
-    successResponse(operation)?.content?.["application/json"]?.schema;
-  const ref = schema?.$ref;
+// normalizeLineEndings collapses CRLF/CR to LF so the --check byte-equality
+// comparison is autocrlf-immune. Mirrors the Go-side helper in
+// cmd/generate-settings-registry/main.go (and the postgres-contract-step
+// generator). Exported for the test suite so a regression that drops or
+// splits the normalization is caught at the helper level, not just
+// end-to-end. CRLF is collapsed first so a lone-CR pass cannot turn each
+// CRLF into a double newline.
+export const normalizeLineEndings = (value) =>
+  value.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+const isSuccessStatus = (status) => /^2\d\d$/.test(String(status));
+
+// Returns the chosen success (2xx) status code as a string, or undefined when
+// no 2xx response is declared. Lowest 2xx wins for deterministic precedence.
+export const successResponseStatus = (operation) => {
+  const responses = operation?.responses;
+  if (!responses || typeof responses !== "object") {
+    return undefined;
+  }
+  return Object.keys(responses)
+    .filter(isSuccessStatus)
+    .sort((a, b) => Number(a) - Number(b))[0];
+};
+
+export const operationResponseType = (operation) => {
+  const status = successResponseStatus(operation);
+  if (status === undefined) {
+    throw new Error(
+      `operation ${operation?.operationId ?? "<unknown>"} must declare a 2xx success response`,
+    );
+  }
+  const content = operation.responses[status]?.content;
+  if (!content?.["application/json"]) {
+    return VOID_RESPONSE_TYPE;
+  }
+  const ref = content["application/json"].schema?.$ref;
   if (typeof ref !== "string" || !ref.startsWith("#/components/schemas/")) {
     throw new Error(
-      `operation ${operation?.operationId ?? "<unknown>"} must reference a 200 or 201 JSON component schema`,
+      `operation ${operation?.operationId ?? "<unknown>"} ${status} JSON response must reference a component schema`,
     );
   }
   return ref.slice("#/components/schemas/".length);
@@ -167,12 +196,12 @@ const ensureSupportedOperationShape = (path, method, pathItem, operation) => {
   operationRequestType(path, method, operation);
 
   for (const [status, response] of Object.entries(operation?.responses ?? {})) {
-    if (status === "200" || status === "201") {
+    if (isSuccessStatus(status)) {
       continue;
     }
     if (response?.content?.["application/json"]) {
       throw new Error(
-        `${label} documents a non-200 JSON response (${status}), but the generator does not support typed error bodies yet`,
+        `${label} documents a non-2xx JSON response (${status}), but the generator does not support typed error bodies yet`,
       );
     }
   }
@@ -265,7 +294,9 @@ const renderClient = (rows) => {
           : [row.responseType],
       ),
     ),
-  ].sort();
+  ]
+    .filter((name) => name !== VOID_RESPONSE_TYPE)
+    .sort();
   const imports = importedTypes.map((name) => `  ${name},`).join("\n");
   const paths = [...new Set(rows.map((row) => row.path))]
     .map((path) => `  "${path}",`)
@@ -499,27 +530,45 @@ function apiErrorMessage(status: number, body: unknown): string {
 `;
 };
 
-const openapiSource = await readFile(openapiPath, "utf8");
-const document = parse(openapiSource);
-const domainSource = await readFile(domainPath, "utf8");
-assertSchemaDomainParity(document, domainSource);
-const generated = await format(renderClient(operationRows(document)), {
-  parser: "typescript",
-});
-
-if (checkOnly) {
-  const existing = await readFile(outputPath, "utf8").catch((error) => {
-    if (error?.code === "ENOENT") {
-      return "";
-    }
-    throw error;
+const main = async (argv = cliArgv()) => {
+  const checkOnly = argv.includes("--check");
+  const openapiSource = await readFile(openapiPath, "utf8");
+  const document = parse(openapiSource);
+  const domainSource = await readFile(domainPath, "utf8");
+  assertSchemaDomainParity(document, domainSource);
+  const generated = await format(renderClient(operationRows(document)), {
+    parser: "typescript",
   });
-  if (existing !== generated) {
-    console.error(
-      "packages/api-client/src/index.ts is stale. Run npm run generate:api-client.",
-    );
-    process.exit(1);
+
+  if (checkOnly) {
+    const existing = await readFile(outputPath, "utf8").catch((error) => {
+      if (error?.code === "ENOENT") {
+        return "";
+      }
+      throw error;
+    });
+    // Normalize line endings before comparing: a worktree autocrlf
+    // conversion on Windows can rewrite the on-disk file to CRLF even
+    // though the generator's output (from prettier) is always LF-only.
+    // Without this, a Windows clone whose checkout pre-dated
+    // .gitattributes's `* text=auto eol=lf` would spuriously report
+    // "stale" with a diff that is exclusively line endings. Mirror the
+    // Go-side helper (cmd/generate-settings-registry/main.go's
+    // normalizeLineEndings): collapse CRLF first, then any lone CR (rare
+    // classic-Mac line endings, but cheap defense).
+    const existingLF = normalizeLineEndings(existing);
+    const generatedLF = normalizeLineEndings(generated);
+    if (existingLF !== generatedLF) {
+      console.error(
+        "packages/api-client/src/index.ts is stale. Run npm run generate:api-client. (line-ending-normalized comparison)",
+      );
+      process.exit(1);
+    }
+  } else {
+    await writeFile(outputPath, generated, "utf8");
   }
-} else {
-  await writeFile(outputPath, generated, "utf8");
+};
+
+if (isMainModule(import.meta.url)) {
+  await main();
 }

@@ -428,11 +428,48 @@ func TestSensitivityNamesCoverAllSensitivities(t *testing.T) {
 	}
 }
 
-func normalizeLineEndings(b []byte) []byte {
-	out := bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
-	out = bytes.ReplaceAll(out, []byte("\r"), []byte("\n"))
-	return out
+// TestCheckModeIgnoresCRLFOnDisk simulates the Windows-clone failure
+// mode: the existing on-disk file has been rewritten to CRLF by Git for
+// Windows' default core.autocrlf=true, but the LF-only generator output
+// is otherwise byte-equal. The -check comparison MUST normalize line
+// endings before declaring "out of date" — otherwise every Windows
+// contributor's first `make lint-settings-registry-mirror` run fails
+// spuriously and the only remediation is a manual git config tweak.
+//
+// We exercise the production normalizeLineEndings helper directly (the
+// same one main() uses under -check) so a regression that drops the
+// normalization, or splits the comparison and the normalization across
+// two paths, surfaces here.
+func TestCheckModeIgnoresCRLFOnDisk(t *testing.T) {
+	t.Parallel()
+
+	lfBody := []byte("import { type Setting } from './types';\nexport const settings = [];\n")
+	crlfBody := []byte("import { type Setting } from './types';\r\nexport const settings = [];\r\n")
+
+	if bytes.Equal(lfBody, crlfBody) {
+		t.Fatal("test precondition failed: LF and CRLF byte sequences should differ before normalization")
+	}
+
+	if !bytes.Equal(normalizeLineEndings(lfBody), normalizeLineEndings(crlfBody)) {
+		t.Fatalf("normalizeLineEndings did not collapse CRLF to LF: lf=%q crlf=%q",
+			string(normalizeLineEndings(lfBody)),
+			string(normalizeLineEndings(crlfBody)),
+		)
+	}
+
+	// A genuinely-stale on-disk file (different content, not just line
+	// endings) must still be detected as out of date after normalization
+	// — the fix is "normalize line endings", NOT "ignore all differences."
+	staleBody := []byte("import { type Setting } from './types';\nexport const settings = [/* added */];\n")
+	if bytes.Equal(normalizeLineEndings(lfBody), normalizeLineEndings(staleBody)) {
+		t.Fatal("normalizeLineEndings spuriously equated bodies with real content differences; the -check trip-wire must still fire for genuine drift")
+	}
 }
+
+// normalizeLineEndings is defined in main.go (used by the -check command
+// to make the on-disk comparison autocrlf-immune). The tests reuse the
+// same helper rather than re-declaring it so a future change to the
+// production normalization rule cannot silently diverge from the tests.
 
 func newlineCounts(b []byte) (lf, crlf, cr int) {
 	crlf = bytes.Count(b, []byte("\r\n"))

@@ -233,6 +233,13 @@ func TestPostgresSchemaBaselineShape(t *testing.T) {
 	}
 }
 
+// TestPostgresMigrationUpWithDSN drives the full migration set against a
+// real Postgres database (it does NOT route through runRepositoryContract;
+// it requires Postgres directly). The marker below opts it into the
+// generated CI Postgres-contract allowlist as a Set B (special) entry so
+// cmd/generate-postgres-contract-step keeps it as the regex anchor.
+//
+//ci:postgres-contract
 func TestPostgresMigrationUpWithDSN(t *testing.T) {
 	t.Parallel()
 

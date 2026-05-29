@@ -10,6 +10,65 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add `scripts/clean-node-modules.{sh,ps1}` recovery helper for cross-platform
+  `node_modules` state (and `make clean-node-modules` Makefile target).
+
+### Changed
+
+- Switch workspace dependency specs from `file:...` to `"*"` in
+  `web/package.json` and `packages/api-client/package.json` for deterministic
+  workspace symlink creation (especially on Windows).
+
+- `scripts/dev.ps1` and `scripts/dev.sh` now launch the Vite frontend through
+  the repo-root npm workspace command and auto-run `npm install` at the repo
+  root when frontend readiness fails. Readiness now requires
+  `node_modules/vite/package.json`, the root `.bin/vite` shim (`vite.cmd` on
+  Windows), and a successful `npm exec --no --workspace web -- vite --version`
+  smoke check before the backend build starts. Previously a fresh checkout or
+  stale/architecture-mismatched Windows ARM64 shim could fail later with
+  `'vite' is not recognized`, forcing operators to discover and repair the
+  install manually. The new `install_frontend_deps` orchestrator state appears
+  in the visible state stream only when an install is actually needed — a warm
+  checkout's state sequence is unchanged. The new optional env
+  `LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL` (default off; set to any non-empty
+  value other than `0` or `false` — case-insensitive — to opt out)
+  short-circuits the detect-and-install branch entirely so operators who manage
+  their own deps (CI cache restore, bind-mounted node_modules) can keep full
+  control. When the opt-out is set but Vite readiness still fails, both
+  launchers emit a WARN message naming the env var and the missing or failed
+  check so the operator sees the cause-and-effect rather than chasing a
+  downstream Vite startup failure.
+
+- Dev launchers (`scripts/dev.sh` and `scripts/dev.ps1`) now verify that
+  `@lit-ledger/api-client` and `@lit-ledger/domain` resolve from `web/` after
+  `install_frontend_deps` and before frontend start, using a
+  `node --input-type=module -e "import.meta.resolve('<pkg>')"` probe that
+  mirrors how Vite locates the workspace package. On probe failure the
+  launchers emit `STATE: heal_workspace` and run a one-shot auto-heal
+  (`scripts/clean-node-modules.{sh,ps1}` followed by
+  `npm install --workspaces --include-workspace-root --include=dev --include=optional`
+  and a re-probe), guarded by the sentinel
+  `LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED=1` so a recursive failure cannot loop.
+  Persistent failure or `LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL` opt-out emits a
+  fail-fast diagnostic with node/npm/OS versions, the verbatim node probe
+  stderr, the failed package name, and remediation pointers
+  (`scripts/clean-node-modules.{sh,ps1}`,
+  `.llm/skills/quick-launch-dev-troubleshooting.md`). This eliminates the
+  silent Vite "Failed to resolve `@lit-ledger/api-client`" startup failure
+  that previously surfaced only after `STATE: running` — a broken
+  `node_modules/@lit-ledger/*` symlink/junction (typical Windows install
+  state churn) no longer turns into a runtime surprise. The Windows
+  dev-script-reliability CI lane runs the same probe AND end-to-end exercises
+  the heal path (delete `node_modules/@lit-ledger/`, confirm probe fails,
+  invoke `clean-node-modules.ps1` + reinstall, re-probe) so the heal code
+  stays proven, not aspirational.
+
+- `LIT_LEDGER_DEV_BACKEND_BIN` (new optional env): when set, `scripts/dev.ps1`
+  and `scripts/dev.sh` build the development backend to that path and leave it
+  in place at shutdown, letting operators pin a stable binary location for
+  reproducible cold starts. When unset, the launchers self-allocate a unique
+  temp path and remove it on cleanup (no behavior change for existing users).
+
 - CI now publishes a single required status check, **CI Success**, that
   aggregates every CI job (workflow/changelog/PLAN lints, backend and frontend
   lint/tests across the full OS matrix, Postgres migrations, API contracts, dev
@@ -54,8 +113,43 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   bearer session and are scoped to the caller's own user id. A new additive
   `user_preferences` table backs the typed preference document.
 
+- Self-service hard account deletion (GDPR right-to-erasure).
+  `POST /api/profile/delete` irreversibly erases the authenticated caller's own
+  account using an anonymize-tombstone model, all inside one serializable
+  transaction: the `users` row is KEPT but anonymized (`status=deleted`,
+  `display_name` set to `Deleted user`, and `email` / `avatar_url` /
+  `avatar_asset_ref` set NULL) so foreign-key references to it stay valid, while
+  every per-user content row is deleted — ratings, reviews, reading status, push
+  subscriptions, device registrations, notification read/hidden state,
+  recommendation dismissals, preferences, personal recommendations, external
+  identities (so the deleted user can no longer authenticate via OIDC),
+  sessions, and the caller's instance-admin grant. Invitation rows are KEPT
+  (their `created_by`/`redeemed_by` foreign keys now point at the PII-free
+  tombstone), but the residual personal data on them — `target_email` on the
+  invitations the caller REDEEMED, which holds the caller's own email — is set
+  NULL; invitations the caller CREATED for other people and pending targeted
+  invitations are left untouched. The route requires an
+  authenticated bearer session, is scoped to the caller's own user id, is
+  idempotent (a second call is a no-op), and is guarded so the last active
+  instance admin cannot orphan the instance (409); on success it returns 204 No
+  Content and the caller's sessions are revoked so the bearer can no longer
+  authenticate. This action is IRREVERSIBLE. No database migration is required —
+  the existing `users.status` CHECK already permits `deleted` and all target
+  columns already exist.
+
 ### Changed
 
+- CI Postgres coverage expanded: the `postgres-migrations` job's repository
+  contract allowlist is now derived from the `internal/db` test set by a Go
+  generator (`cmd/generate-postgres-contract-step`) instead of a hand-copied
+  regex, closing a coverage gap where nine repository contract tests
+  (deactivate/session-revoke, identity bootstrap backfill and atomic invitation
+  redemption, legacy push-device ownership recovery, notification delivery
+  preferences, session refresh, user-content list-all, user preferences, and
+  legacy userless push-device claim) ran only their SQLite leg and never
+  executed against Postgres in CI. They now run against Postgres on every CI
+  event. The allowlist auto-heals on commit and is verified by
+  `make lint-postgres-contract-step-mirror`.
 - CI test cadence: race detection and coverage profiling moved off the
   PR/push/merge_group hot path. The required `test-backend` job in
   `.github/workflows/ci.yml` now runs without `-race` and without
@@ -151,6 +245,26 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   sessions in one database transaction. Retrying an already-disabled account
   also revokes any stranded active sessions left by an earlier partial failure.
 
+- **BREAKING:** Personal recommendations are now per-user and private. Each
+  recommendation is owned by the caller; the per-book and per-contact list
+  routes (`GET /api/books/:id/personal-recommendations`,
+  `GET /api/contacts/:id/personal-recommendations`) and the by-id get/delete
+  routes (`GET`/`DELETE /api/personal-recommendations/:id`) now return only the
+  caller's own recommendations, and accessing or deleting another user's
+  recommendation returns 404 (the victim row survives). Uniqueness moved from
+  `book_id + contact_id` to the per-user `user_id + book_id + contact_id`, so two
+  users can each recommend the same book to the same contact. A migration adds a
+  nullable `user_id` column to `personal_recommendations` and replaces
+  `UNIQUE(book_id, contact_id)` with `UNIQUE(user_id, book_id, contact_id)`. This
+  is a breaking schema migration requiring a full stop/start restart — it is NOT
+  rolling-deploy safe, because a previously-shipped binary's writes have no
+  matching unique index after the swap. Pre-existing single-user rows are
+  backfilled to the bootstrap admin on both upgrade orderings: already-
+  bootstrapped instances are backfilled by the migration itself (from the
+  completed `identity_bootstrap` row), and not-yet-bootstrapped instances are
+  backfilled by first-admin bootstrap atomically with account creation. This was
+  the last remaining per-user content table.
+
 - **BREAKING:** Ratings, reviews, and reading status are now per-user:
   uniqueness moved from `book_id` to the composite `user_id + book_id`, so two
   users can each hold their own rating/review/reading-status for the same book.
@@ -194,6 +308,16 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- The dev launcher scripts are more reliable on a cold start. On Windows,
+  `scripts/dev.ps1` no longer aborts the frontend launch with
+  `%1 is not a valid Win32 application`: npm and other `.cmd`/`.bat`/
+  extensionless commands are now invoked through `cmd.exe` instead of being
+  handed directly to `Start-Process`, which made Windows try to execute the
+  extensionless npm shim as a native binary. On both `scripts/dev.ps1` and
+  `scripts/dev.sh`, the Go backend is now compiled in a bounded build step that
+  runs to completion before the timed health wait, so a cold compile of the
+  native dependencies (modernc.org/libc) is no longer charged against the
+  readiness timeout and no longer makes startup time out spuriously.
 - Bearer-session refresh and self-service account deactivation now transparently
   retry transient Postgres serialization failures (SQLSTATE 40001) instead of
   surfacing them as 500 errors, so a routine session refresh or deactivation no

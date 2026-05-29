@@ -18,9 +18,19 @@ readonly SHELL_LINT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/shell-lint-contracts.tes
 readonly STAT_CARD_LINT_SELF_TEST_SCRIPT="$REPO_ROOT/scripts/lint-stat-card-link.test.sh"
 readonly LLM_CONTEXT_TEST_REFS_SCRIPT="$REPO_ROOT/scripts/llm-context-test-refs.test.sh"
 readonly DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT="$REPO_ROOT/scripts/dev-deps-otel-required.test.sh"
+readonly NPMRC_WORKSPACE_CONTRACT_SCRIPT="$REPO_ROOT/scripts/npmrc-workspace-contracts.test.sh"
+readonly CLEAN_NODE_MODULES_CONTRACT_SCRIPT="$REPO_ROOT/scripts/clean-node-modules-contracts.test.sh"
+readonly CLEAN_NODE_MODULES_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/clean-node-modules-behavior.test.sh"
+readonly WORKSPACE_DEP_SPEC_CONTRACT_SCRIPT="$REPO_ROOT/scripts/workspace-dep-spec-contracts.test.sh"
+readonly DEV_LAUNCHER_WORKSPACE_RESOLUTION_CONTRACT_SCRIPT="$REPO_ROOT/scripts/dev-launcher-workspace-resolution-contracts.test.sh"
+readonly SETTINGS_REGISTRY_MIRROR_SCRIPT="$REPO_ROOT/scripts/lint-settings-registry-mirror.sh"
+readonly POSTGRES_CONTRACT_STEP_MIRROR_SCRIPT="$REPO_ROOT/scripts/lint-postgres-contract-step-mirror.sh"
 readonly RULESET_CONTRACT_SCRIPT="$REPO_ROOT/scripts/ruleset-contracts.test.sh"
 readonly RULESET_STATUS_CHECKS_TEST_SCRIPT="$REPO_ROOT/scripts/ruleset-status-checks.test.sh"
 readonly APPLY_RULESETS_TEST_SCRIPT="$REPO_ROOT/scripts/apply-rulesets.test.sh"
+readonly EDITOR_SAFETY_CONTRACT_SCRIPT="$REPO_ROOT/scripts/editor-safety-contracts.test.sh"
+readonly EXEC_BIT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/exec-bit-contracts.test.sh"
+readonly EXEC_BIT_BEHAVIOR_SCRIPT="$REPO_ROOT/scripts/exec-bit-contracts-unit.test.sh"
 
 append_unique_path() {
     local candidate="$1"
@@ -76,10 +86,62 @@ is_workflow_contract_path() {
     esac
 }
 
+is_postgres_contract_step_path() {
+    local path="$1"
+    # The ci.yml Postgres-contract step regex is derived from the internal/db
+    # test set, so re-verify the mirror when a workflow file OR any internal/db
+    # test file changes, plus the generator command and its mirror lint. This
+    # shift-left keeps default hooks guidance-only for this compiler-backed
+    # mirror check.
+    #
+    # Scope note: discovery is TOP-LEVEL-ONLY (non-recursive os.ReadDir over
+    # internal/db), so contract tests must live directly in internal/db. Exclude
+    # nested subpackage test files first — bash `case` `*` spans `/`, so an
+    # unqualified internal/db/*_test.go would otherwise match
+    # internal/db/sub/x_test.go that discovery never reads.
+    case "$path" in
+        internal/db/*/*_test.go)
+            return 1
+            ;;
+    esac
+    case "$path" in
+        .github/workflows/*|internal/db/*_test.go|cmd/generate-postgres-contract-step/*|scripts/lint-postgres-contract-step-mirror.sh)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_settings_registry_mirror_path() {
+    local path="$1"
+    case "$path" in
+        internal/settings/*|cmd/generate-settings-registry/*|web/src/lib/settings-registry.ts|scripts/lint-settings-registry-mirror.sh|scripts/mirror-contracts.json|scripts/mirror-contracts.test.sh|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_skills_index_mirror_path() {
+    local path="$1"
+    case "$path" in
+        .llm/context.md|.llm/skills-index.md|.llm/skills/*|scripts/generate-skills-index.ps1|scripts/lint-llm-instructions.ps1|scripts/llm-index-normalization.ps1|scripts/mirror-contracts.json|scripts/mirror-contracts.test.sh|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 is_workflow_lint_path() {
     local path="$1"
     case "$path" in
-        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|Makefile)
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/check-workflow-lint-deps.sh|scripts/check-workflow-lint-deps.ps1|Makefile)
             return 0
             ;;
         *)
@@ -297,6 +359,91 @@ is_dev_deps_launcher_contract_path() {
     esac
 }
 
+is_npmrc_workspace_contract_path() {
+    local path="$1"
+    case "$path" in
+        .npmrc|*/.npmrc|scripts/npmrc-workspace-contracts.test.sh|Makefile)
+            return 0
+            ;;
+        package.json|package-lock.json|web/package.json|packages/*/package.json|apps/*/package.json)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_clean_node_modules_contract_path() {
+    local path="$1"
+    # Re-run the clean-node-modules recovery-script contracts when either
+    # the script pair, its self-tests (static contract + behavioral smoke),
+    # the Makefile target, or the root package.json (which declares rimraf)
+    # changes. The contract guards against `npx --no rimraf` drift and
+    # missing native-rm fallback, so any of these inputs can invalidate the
+    # invariant. The behavior test is the only one that catches a probe
+    # regression like the rimraf `--version` form (rimraf 5.x removed it)
+    # because the static contract is source-text only, so an edit to either
+    # test path MUST trigger the dispatcher.
+    case "$path" in
+        scripts/clean-node-modules.sh|scripts/clean-node-modules.ps1|scripts/clean-node-modules-contracts.test.sh|scripts/clean-node-modules-behavior.test.sh|Makefile|package.json)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_workspace_dep_spec_contract_path() {
+    local path="$1"
+    # Re-run the workspace-dep-spec contracts when the contract test itself
+    # changes OR when any workspace package.json changes (since each
+    # `@lit-ledger/*` internal dep entry MUST stay specified as `"*"` --
+    # see plan/it-looks-like-running-generic-metcalfe.md Layer 1). The root
+    # package.json is included because the workspaces field determines
+    # which manifests the contract walks; the lockfile is intentionally
+    # NOT included because it is generated and reflects the manifest
+    # state rather than driving it.
+    case "$path" in
+        scripts/workspace-dep-spec-contracts.test.sh)
+            return 0
+            ;;
+        package.json|web/package.json|packages/*/package.json|apps/*/package.json)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_dev_launcher_workspace_resolution_contract_path() {
+    local path="$1"
+    # Re-run the dev-launcher workspace-resolution contracts whenever
+    # either launcher (scripts/dev.sh, scripts/dev.ps1), the contract test
+    # itself, the clean-node-modules recovery helpers (the heal path
+    # delegates to them), or the LLM skill docs that pin the invariants
+    # (.llm/skills/dev-launcher-contracts.md,
+    # .llm/skills/quick-launch-dev-troubleshooting.md) change. This shifts
+    # the Layer 2 invariant check left from pre-commit to preflight so
+    # probe/heal/diagnostic drift surfaces before staging.
+    case "$path" in
+        scripts/dev.sh|scripts/dev.ps1|scripts/dev-launcher-workspace-resolution-contracts.test.sh)
+            return 0
+            ;;
+        scripts/clean-node-modules.sh|scripts/clean-node-modules.ps1)
+            return 0
+            ;;
+        .llm/skills/dev-launcher-contracts.md|.llm/skills/quick-launch-dev-troubleshooting.md)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 is_ruleset_contract_path() {
     local path="$1"
     case "$path" in
@@ -313,6 +460,45 @@ is_ruleset_contract_path() {
             return 0
             ;;
         .llm/skills/ci-single-gate.md|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_editor_safety_contract_path() {
+    local path="$1"
+    case "$path" in
+        .gitignore|.vscode/*|.claude/*.json|.cursor/*|.continue/*|.windsurf/*|.zed/*|scripts/editor-safety-contracts.test.sh|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_exec_bit_contract_path() {
+    local path="$1"
+    case "$path" in
+        scripts/exec-bit-contracts.test.sh|scripts/exec-bit-contracts-unit.test.sh)
+            return 0
+            ;;
+        scripts/stage-safe.sh|.githooks/pre-commit|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_esm_entrypoint_contract_path() {
+    local path="$1"
+    case "$path" in
+        *.mjs|Makefile)
             return 0
             ;;
         *)
@@ -368,7 +554,17 @@ main() {
     local run_stat_card_lint_self_test=false
     local run_llm_context_test_refs=false
     local run_dev_deps_otel_required_test=false
+    local run_npmrc_workspace_contracts=false
+    local run_clean_node_modules_contracts=false
+    local run_workspace_dep_spec_contracts=false
+    local run_dev_launcher_workspace_resolution_contracts=false
     local run_ruleset_contracts=false
+    local run_editor_safety_contracts=false
+    local run_exec_bit_contracts=false
+    local run_esm_entrypoint_contracts=false
+    local run_settings_registry_mirror=false
+    local run_skills_index_mirror=false
+    local run_postgres_contract_step_mirror=false
 
     changed_paths=()
     collect_changed_paths
@@ -421,12 +617,42 @@ main() {
         if is_dev_deps_launcher_contract_path "$changed_path"; then
             run_dev_deps_otel_required_test=true
         fi
+        if is_npmrc_workspace_contract_path "$changed_path"; then
+            run_npmrc_workspace_contracts=true
+        fi
+        if is_clean_node_modules_contract_path "$changed_path"; then
+            run_clean_node_modules_contracts=true
+        fi
+        if is_workspace_dep_spec_contract_path "$changed_path"; then
+            run_workspace_dep_spec_contracts=true
+        fi
+        if is_dev_launcher_workspace_resolution_contract_path "$changed_path"; then
+            run_dev_launcher_workspace_resolution_contracts=true
+        fi
         if is_ruleset_contract_path "$changed_path"; then
             run_ruleset_contracts=true
         fi
+        if is_editor_safety_contract_path "$changed_path"; then
+            run_editor_safety_contracts=true
+        fi
+        if is_exec_bit_contract_path "$changed_path"; then
+            run_exec_bit_contracts=true
+        fi
+        if is_esm_entrypoint_contract_path "$changed_path"; then
+            run_esm_entrypoint_contracts=true
+        fi
+        if is_settings_registry_mirror_path "$changed_path"; then
+            run_settings_registry_mirror=true
+        fi
+        if is_skills_index_mirror_path "$changed_path"; then
+            run_skills_index_mirror=true
+        fi
+        if is_postgres_contract_step_path "$changed_path"; then
+            run_postgres_contract_step_mirror=true
+        fi
     done
 
-    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_workflow_lint" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false && "$run_ruleset_contracts" == false ]]; then
+    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_workflow_lint" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false && "$run_npmrc_workspace_contracts" == false && "$run_clean_node_modules_contracts" == false && "$run_workspace_dep_spec_contracts" == false && "$run_dev_launcher_workspace_resolution_contracts" == false && "$run_ruleset_contracts" == false && "$run_editor_safety_contracts" == false && "$run_exec_bit_contracts" == false && "$run_esm_entrypoint_contracts" == false && "$run_settings_registry_mirror" == false && "$run_skills_index_mirror" == false && "$run_postgres_contract_step_mirror" == false ]]; then
         echo "No guardrail contract-sensitive file changes detected for preflight"
         return 0
     fi
@@ -444,9 +670,21 @@ main() {
     run_contract_if_needed "$run_stat_card_lint_self_test" "$STAT_CARD_LINT_SELF_TEST_SCRIPT" "stat-card link belt-guard self-test"
     run_contract_if_needed "$run_llm_context_test_refs" "$LLM_CONTEXT_TEST_REFS_SCRIPT" "llm-context _test.go reference contract"
     run_contract_if_needed "$run_dev_deps_otel_required_test" "$DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT" "dev-deps OTEL hard-prereq wrapper test"
+    run_contract_if_needed "$run_npmrc_workspace_contracts" "$NPMRC_WORKSPACE_CONTRACT_SCRIPT" "npmrc workspace contracts"
+    run_contract_if_needed "$run_clean_node_modules_contracts" "$CLEAN_NODE_MODULES_CONTRACT_SCRIPT" "clean-node-modules recovery script contracts"
+    run_contract_if_needed "$run_clean_node_modules_contracts" "$CLEAN_NODE_MODULES_BEHAVIOR_SCRIPT" "clean-node-modules behavioral smoke"
+    run_contract_if_needed "$run_workspace_dep_spec_contracts" "$WORKSPACE_DEP_SPEC_CONTRACT_SCRIPT" "workspace dep spec contracts"
+    run_contract_if_needed "$run_dev_launcher_workspace_resolution_contracts" "$DEV_LAUNCHER_WORKSPACE_RESOLUTION_CONTRACT_SCRIPT" "dev launcher workspace resolution contracts"
     run_contract_if_needed "$run_ruleset_contracts" "$RULESET_CONTRACT_SCRIPT" "ruleset contracts"
     run_contract_if_needed "$run_ruleset_contracts" "$RULESET_STATUS_CHECKS_TEST_SCRIPT" "ruleset status-check parser tests"
     run_contract_if_needed "$run_ruleset_contracts" "$APPLY_RULESETS_TEST_SCRIPT" "apply-rulesets tests"
+    run_contract_if_needed "$run_editor_safety_contracts" "$EDITOR_SAFETY_CONTRACT_SCRIPT" "editor safety contracts"
+    run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_CONTRACT_SCRIPT" "exec-bit contracts"
+    run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_BEHAVIOR_SCRIPT" "exec-bit contract behavior"
+    run_make_target_if_needed "$run_esm_entrypoint_contracts" "test-esm-entrypoint-contracts" "ESM entrypoint contracts"
+    run_contract_if_needed "$run_settings_registry_mirror" "$SETTINGS_REGISTRY_MIRROR_SCRIPT" "settings-registry mirror lint"
+    run_make_target_if_needed "$run_skills_index_mirror" "lint-llm-instructions" "skills-index mirror lint"
+    run_contract_if_needed "$run_postgres_contract_step_mirror" "$POSTGRES_CONTRACT_STEP_MIRROR_SCRIPT" "Postgres contract-step mirror lint"
 
     if [[ "$run_llm_size_contracts" == "true" ]]; then
         echo "Running LLM file size contracts..."

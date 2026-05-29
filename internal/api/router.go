@@ -891,12 +891,13 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.DELETE("/api/personal-recommendations/:id", userContent.DeletePersonalRecommendation)
 
 	// Profile / self-service routes (profile + preferences, data export,
-	// account deactivation). Principal-scoped: every handler operates on the
-	// authenticated caller's own user id. userRepo was constructed at the top
-	// of RegisterRoutes; ratingRepo, reviewRepo, and statusRepo are reused from
-	// the user-content block above. The last-admin deactivation guard and
-	// session revocation are enforced atomically inside userRepo, so no session
-	// or instance-admin repo dependency is needed here.
+	// account deactivation, hard data-erasure delete). Principal-scoped: every
+	// handler operates on the authenticated caller's own user id. userRepo was
+	// constructed at the top of RegisterRoutes; ratingRepo, reviewRepo, and
+	// statusRepo are reused from the user-content block above. The last-admin
+	// guard, session revocation, and full per-user content erasure are enforced
+	// atomically inside userRepo, so no session or instance-admin repo
+	// dependency is needed here.
 	preferenceRepo := db.NewUserPreferenceRepository(database)
 	profileSvc := services.NewProfileService(userRepo, preferenceRepo, ratingRepo, reviewRepo, statusRepo)
 	profile := NewProfileHandler(profileSvc)
@@ -904,6 +905,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.PUT("/api/profile", profile.Update)
 	e.GET("/api/profile/export", profile.Export)
 	e.POST("/api/profile/deactivate", profile.Deactivate)
+	e.POST("/api/profile/delete", profile.Delete)
 
 	// Filesystem browser routes (rate-limited, no admin token required).
 	// fsSvc was constructed earlier (above the connector registry) so the

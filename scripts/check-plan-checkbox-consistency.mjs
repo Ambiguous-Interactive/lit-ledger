@@ -5,6 +5,9 @@ import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { cliArgs } from "./lib/cli-argv.mjs";
+import { isMainModule } from "./lib/esm-entrypoint.mjs";
+
 const HELP = `Usage: check-plan-checkbox-consistency.mjs [--strict] [--report=PATH] [--file=PATH]
 
 PLAN.md checkbox-consistency linter. Detects four defect classes:
@@ -153,15 +156,12 @@ const DEFERRAL_PATTERNS = [
 
 // Only run the CLI when invoked directly (not when this module is
 // imported for its exported constants).
-const isMain =
-  process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+if (isMainModule(import.meta.url)) {
   await main();
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
+async function main(argv = cliArgs()) {
+  const args = parseArgs(argv);
   const targetPath = resolve(repoRoot, args.file ?? "PLAN.md");
   const relPath = relativeToRepo(targetPath);
 
@@ -182,12 +182,18 @@ async function main() {
     process.stderr.write(`note: input file is empty: ${targetPath}\n`);
     if (args.report) {
       try {
-        await writeReport(args.report, relPath, [], {
-          A: 0,
-          B: 0,
-          C: 0,
-          D: 0,
-        });
+        await writeReport(
+          args.report,
+          relPath,
+          [],
+          {
+            A: 0,
+            B: 0,
+            C: 0,
+            D: 0,
+          },
+          args.strict,
+        );
       } catch (err) {
         const code = err && err.code ? err.code : "EIO";
         process.stderr.write(
@@ -218,7 +224,7 @@ async function main() {
 
   if (args.report) {
     try {
-      await writeReport(args.report, relPath, findings, counts);
+      await writeReport(args.report, relPath, findings, counts, args.strict);
     } catch (err) {
       const code = err && err.code ? err.code : "EIO";
       process.stderr.write(
@@ -704,11 +710,11 @@ function truncate(s, limit = 80) {
 // Writes a JSON report at `reportPath` (relative to repoRoot). The shape is
 // always { file, exitCode, counts, findings[] }, including for empty/clean
 // runs — downstream CI consumers can rely on the file existing.
-async function writeReport(reportPath, relPath, findings, counts) {
+async function writeReport(reportPath, relPath, findings, counts, strict) {
   const hasFindings = findings.length > 0;
   // exitCode mirrors process.exit(...) below: lenient runs are 0 even with
   // findings; strict runs become 1 when findings are present.
-  const exitCode = hasFindings && processArgsStrict() ? 1 : 0;
+  const exitCode = hasFindings && strict ? 1 : 0;
   const body = `${JSON.stringify(
     {
       file: relPath,
@@ -725,18 +731,6 @@ async function writeReport(reportPath, relPath, findings, counts) {
     2,
   )}\n`;
   await writeFile(resolve(repoRoot, reportPath), body, "utf8");
-}
-
-// Tiny accessor used by writeReport — avoids threading args through every
-// helper. Reads --strict from process.argv directly (cheap; no parser
-// re-entry, no allocation in the common path).
-function processArgsStrict() {
-  for (const arg of process.argv.slice(2)) {
-    if (arg === "--strict") {
-      return true;
-    }
-  }
-  return false;
 }
 
 async function appendGitHubStepSummary(path, relPath, findings, counts) {

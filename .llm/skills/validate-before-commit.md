@@ -64,13 +64,13 @@ make check-llm-lint-deps
 make check-workflow-lint-deps
 make check-backend-test-deps
 make check-backend-lint-deps
-make check-runtime-contracts-early
 bash scripts/preflight-agent-contracts.sh
 npm run preflight:shell-lint
 ```
 
 Default `pre-commit` and `pre-push` hooks are fast and changed-path scoped.
-They do not replace the explicit gates above.
+They do not replace the explicit gates above. Hook-fast excludes compiler,
+test, type-program, full workflow-contract, and full LLM lint work.
 
 Run this before commit/push when touching reliability-sensitive files:
 
@@ -109,11 +109,26 @@ npm run preflight:llm-lint
 ```
 
 When workflow lint-sensitive files are changed (`.github/workflows/*`,
-`.github/dependabot.yml`, `.yamllint`, `scripts/check-workflows.sh`, `Makefile`), also run:
+`.github/dependabot.yml`, `.yamllint`, `scripts/check-workflows.sh`,
+`scripts/check-workflow-lint-deps.sh`, `scripts/check-workflow-lint-deps.ps1`, `Makefile`), also run:
 
 ```bash
 make lint-workflows
 ```
+
+`make check-workflow-lint-deps` now auto-recovers missing `actionlint` and
+`yamllint` via pinned installers before failing, so agents should invoke this
+in preflight rather than waiting for hook-time failures.
+
+### Cross-platform tool resolution
+
+Workflow lint tools (`yamllint`, `actionlint`) and other version-pinned binaries are resolved through `scripts/tools/tool-dispatch.sh`. It downloads checksum-verified release binaries to a repo-local cache (`.cache/tools/`) and invokes Python modules directly (`<python> -m yamllint`) to bypass PATH-based discovery (the original Windows hook failure). If a workflow lint failure says "yamllint not found" or similar:
+
+1. Run `make doctor` (or `npm run doctor`) — auto-installs/warms everything.
+2. If that fails, see `scripts/tools/registry.json` for the pinned versions and install manually using the diagnostic guidance the dispatcher prints.
+3. Never `pip install` or `go install` ad-hoc; always let `tool-dispatch` own version pinning.
+
+See [cross-platform-tools](./cross-platform-tools.md) for the full pipeline (auto-warm sites, adding a new pinned tool, cache hygiene).
 
 When changing guardrail orchestration files (`.llm/`, `.githooks/`,
 `Makefile`, and lint/dev reliability scripts), run:
@@ -201,12 +216,15 @@ make lint-llm-instructions
 The pre-commit hook automatically runs changed-path scoped checks:
 
 1. Staged Go formatting/import organization (`gofmt`, `goimports`)
-2. Scoped Go linting (`go vet -tags fts5` on changed package dirs, widening when needed)
-3. Changed-path shell contract guardrails
+2. Fast changed-path source/text guardrails
+3. Workflow YAML/action lint when workflow files are staged
 4. Prettier formatting once for staged Markdown, JSON, and YAML
 5. Shell script linting via `scripts/lint-shell-files.sh` when shell files are staged
-6. Staged frontend ESLint for `web/src/**/*.ts(x)`
-7. LLM instruction lint and skill/context size checks when `.llm` files are staged
+6. Skill/context size checks when `.llm` files are staged
+
+The hook deliberately does not run `go vet`, Go tests, type-aware frontend
+ESLint, workflow contract tests, or full LLM lint. Those are full-verify gates
+through `npm run check:agent-workflow`, focused Make targets, and CI.
 
 If any remaining check fails, the commit is blocked.
 
@@ -220,8 +238,8 @@ When backend-sensitive files changed, run:
 npm run check:agent-workflow
 ```
 
-Full dev reliability, backend lint/test, and broad guardrails run through
-`npm run preflight:all-early`, `make agent-workflow-checks`, and CI gates.
+Full dev reliability, runtime contracts, backend lint/test, and broad
+guardrails run through `make agent-workflow-checks` and CI gates.
 
 ---
 

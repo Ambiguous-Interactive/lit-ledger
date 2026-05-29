@@ -33,7 +33,7 @@ hook_append_unique() {
 
 hook_is_workflow_path() {
     case "$1" in
-        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs|Makefile)
+        .github/workflows/*|.github/dependabot.yml|.yamllint|scripts/check-workflows.sh|scripts/check-workflow-lint-deps.sh|scripts/check-workflow-lint-deps.ps1|scripts/check-ci-workflow-guards.mjs|scripts/check-ci-workflow-guards.test.mjs|scripts/check-live-required-check.mjs|scripts/check-live-required-check.test.mjs|Makefile|scripts/tools/tool-dispatch.sh|scripts/tools/tool-dispatch.ps1|scripts/tools/registry.json)
             return 0
             ;;
         *)
@@ -290,7 +290,7 @@ hook_should_run_actionlint_install_contracts() {
     local f
     for f in "$@"; do
         case "$f" in
-            Makefile|scripts/check-workflows.sh|.devcontainer/*.sh|.github/workflows/*.yml|.github/workflows/*.yaml|scripts/actionlint-install-contracts.test.sh)
+            Makefile|scripts/check-workflows.sh|scripts/check-workflow-lint-deps.sh|scripts/check-workflow-lint-deps.ps1|.devcontainer/*.sh|.github/workflows/*.yml|.github/workflows/*.yaml|scripts/actionlint-install-contracts.test.sh)
                 return 0
                 ;;
         esac
@@ -327,6 +327,38 @@ hook_should_run_settings_registry_mirror() {
     for f in "$@"; do
         case "$f" in
             internal/settings/*|cmd/generate-settings-registry/*|web/src/lib/settings-registry.ts|scripts/lint-settings-registry-mirror.sh)
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+hook_should_run_postgres_contract_step() {
+    local f
+    for f in "$@"; do
+        # The canonical Postgres contract set changes when a workflow file is
+        # touched (the generated regex lives in ci.yml) OR when any internal/db
+        # test file is added/removed/edited (adding/removing a
+        # runRepositoryContract caller or the //ci:postgres-contract marker
+        # shifts the derived set). The generator command, its mirror lint, and
+        # the marker-bearing migrate_test.go are also triggers so a change to
+        # the generation path re-verifies through explicit mirror gates.
+        #
+        # Scope note: discovery is TOP-LEVEL-ONLY — the generator uses a
+        # non-recursive os.ReadDir over internal/db, so contract tests MUST
+        # live directly in internal/db, not a subpackage. Because bash `case`
+        # `*` spans `/`, an unqualified `internal/db/*_test.go` would also fire
+        # for nested paths like internal/db/sub/x_test.go that discovery never
+        # reads. Exclude nested test files first so the trigger matches exactly
+        # the files discovery actually consumes (no harmless over-trigger).
+        case "$f" in
+            internal/db/*/*_test.go)
+                continue
+                ;;
+        esac
+        case "$f" in
+            .github/workflows/*.yml|.github/workflows/*.yaml|internal/db/*_test.go|cmd/generate-postgres-contract-step/*|scripts/lint-postgres-contract-step-mirror.sh)
                 return 0
                 ;;
         esac

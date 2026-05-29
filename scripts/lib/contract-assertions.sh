@@ -1103,6 +1103,471 @@ assert_no_path_clobbering() {
     done <<< "$output"
 }
 
+# assert_no_awk_dash_v_regex_pattern scans a shell <file> for `awk`
+# invocations that pass a regex operand through a `-v VAR=value`
+# assignment.
+#
+# Motivation: a historical CI failure (`dev-script-reliability`, the
+# `dev-launcher-workspace-resolution-contracts` contract) was caused by
+# `awk -v pat="$pattern" '... match($0, pat) ...'` where `$pattern`
+# carried a regex anchor `\$`. gawk (Ubuntu 24.04 CI / gawk 5.2.x) runs
+# `-v` assignments through escape processing as soon as it reads the
+# program and STRIPS unrecognised backslash escapes (with a
+# `escape sequence ... treated as plain` warning), so `..."\$` arrived
+# as `..."$` — an end-of-line anchor right after the quote — and the real
+# `$DEV_REPO_ROOT"` call site no longer matched, producing a false
+# "call site is missing". mawk (the historical default in the dev
+# container) preserves the escape, so the bug hid locally. The canonical
+# fix is to pass the regex via a per-invocation `ENVIRON` assignment
+# (`VAR=value awk 'BEGIN{ pat = ENVIRON["VAR"] } ...'`), whose value is
+# delivered verbatim across every awk dialect. This helper fences the
+# whole class so a future `-v`-regex cannot regress.
+#
+# Args:
+#   $1 description — human-readable description for structured failures.
+#   $2 file        — shell path to scan.
+#
+# Returns: always 0 (records structured failures into CONTRACT_FAILURES
+# like the rest of the helper family). Failure kind: `awk-dash-v-regex`,
+# carrying `line <N>: -v <ident> is used as a regex operand; pass it via
+# ENVIRON`.
+#
+# Detection (lexical, no shell parser — consistent with the other
+# scanners in this file):
+#   - The scanner walks the file with a two-state machine: OUTSIDE (shell
+#     code) and INPROG (inside an awk program body). An `awk` word-token
+#     opens an invocation; the `-v IDENT=` flags that precede the
+#     single-quoted program body are captured, then the program body is
+#     accumulated (newlines folded to spaces) from the opening `'` to the
+#     matching close `'` — so MULTI-LINE awk programs are handled.
+#   - The program body is accumulated VERBATIM (no comment/string
+#     stripping). Stripping was rejected because blanking a `#`/`"` inside
+#     a `/.../` regex literal would blank the rest of the line and MISS a
+#     real `-v`-regex use (fail open) — see the in-body NOTE and the
+#     out-of-scope list.
+#   - For each captured `-v` IDENT, the accumulated program body is tested
+#     for use of that identifier as a REGEX operand: the right-hand side
+#     of `~` / `!~` (including a parenthesised concatenation such as
+#     `$0 ~ ("^" t ":")`), the 2nd argument of `match(`, the 1st argument
+#     of `sub(` / `gsub(`, or the 3rd argument of `split(`. The `~`/`!~`
+#     operand is bounded by awk precedence: `~` binds tighter than `&&`,
+#     `||`, and `?:`, so only the first concatenation after `~` (up to the
+#     first TOP-LEVEL `&&`/`||`/`?`/`:`/`;`/`{`/`}`, paren-depth aware) is
+#     the operand — a numeric/comparison use AFTER such an operator (e.g.
+#     `$0 ~ /foo/ && x > 5`) is NOT a regex use and is NOT flagged.
+#     Function-call arguments are parsed with balanced-paren tracking and
+#     split on top-level commas so a regex operand nested inside another
+#     call is still seen. An IDENT used ONLY as a literal string
+#     (`index()`, `==`, `print`, output concatenation) or a number
+#     (arithmetic, `NR` comparisons) is NOT flagged — `-v` is idiomatic
+#     and safe for those.
+#   - The scanner is backslash-escape-strip-safe itself: its own regex
+#     literals live in the program body (single-quoted) and the only
+#     value passed from bash is the `-v`-token matcher, delivered via
+#     ENVIRON (never `-v`).
+#   - Fails CLOSED on awk exit != 0 with a structured `awk-error` failure
+#     carrying the exit status and first stderr line.
+#   - Files previously marked missing by contract_assert_file_exists are
+#     suppressed; an otherwise-missing path records one
+#     `awk-dash-v-regex` failure (`<file missing>`) and auto-marks the
+#     path missing so downstream assertions short-circuit.
+#
+# Known out-of-scope shapes (NOT detected — bounded by the same lexical
+# trade-off the sibling scanners accept):
+#   - awk programs supplied via a double-quoted shell string or a `-f
+#     progfile` rather than the single-quoted inline form (the repo uses
+#     the single-quoted inline form exclusively).
+#   - A `-v` value that is itself single-quoted on the invocation line
+#     (the first single quote would be read as the program-open quote);
+#     the repo's `-v` values are double-quoted (`-v t="$target"`). A
+#     double-quoted value MAY contain an apostrophe (`-v re="..."`); that
+#     case is handled (prog_open_quote skips single quotes inside a
+#     double-quoted span) so it no longer fails open.
+#   - A `~`, `match(`, `sub(`, `gsub(`, or `split(` token (with the `-v`
+#     ident also present) hiding inside an awk `"..."` string literal or a
+#     `#` comment may produce a FALSE POSITIVE (the body is scanned
+#     verbatim). This fails CLOSED (over-reports, never under-reports) and
+#     is rare; the remedy is to pass the value via ENVIRON, which is
+#     correct regardless. Suppressing it would require stripping
+#     strings/comments, which mis-fires on `/.../` regex literals and
+#     fails OPEN — a strictly worse trade — so it is deliberately not done.
+#     No swept file hits this.
+#   - Shell comment-only lines OUTSIDE a program body are skipped, so a
+#     `# awk -v pat=...` documentation example (including this docstring)
+#     is not mistaken for a live invocation.
+assert_no_awk_dash_v_regex_pattern() {
+    local description="$1"
+    local file="$2"
+    if _contract_file_missing "$file"; then
+        return 0
+    fi
+    if [[ ! -f "$file" ]]; then
+        _contract_record "$description" "$file" "awk-dash-v-regex" "<file missing>"
+        _contract_record_missing_auto "$file"
+        return 0
+    fi
+    local output stderr_file stderr_output rc=0 line lineno ident
+    stderr_file="$(mktemp)"
+    set +e
+    output="$(__CONTRACT_AWK_DASHV_VNAME='(^|[^[:alnum:]_])-v[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=' \
+        awk '
+        function reset_invocation() {
+            delete vnames
+            delete vname_line
+            n_vnames = 0
+            prog = ""
+        }
+        # NOTE: program bodies are accumulated VERBATIM — no awk `#` comment
+        # or `"..."` string stripping. Stripping was tried and rejected:
+        # blanking a `#`/`"` mis-fires when it sits inside a `/.../` regex
+        # literal (e.g. `/^#/ { next } $0 ~ pat` or `gsub(/"/, "")  $0 ~ pat`),
+        # which blanks the rest of that physical line and MISSES the real
+        # `-v`-regex use after it — a fail-OPEN miss that defeats the whole
+        # contract. Avoiding that mis-fire requires recognising regex literals
+        # (the regex-vs-division ambiguity), i.e. a full awk lexer — exactly
+        # the fragility this contract exists to stamp out. Accepted trade-off:
+        # a `~` / `match(` / comma hiding inside a string or comment may yield
+        # a fail-CLOSED false positive (rare; the remedy is ENVIRON, which is
+        # correct for ANY value regardless) — see the out-of-scope note. The
+        # safe direction (never fail open) is the design priority.
+        # prog_open_quote: return the 1-based index of the program-opening
+        # single quote in TEXT (the post-awk-token remainder), or 0 if none.
+        # A `-v` value may be DOUBLE-quoted and contain an apostrophe (a
+        # value like `it<apostrophe>s`); that apostrophe is NOT the program
+        # open, so single quotes inside a double-quoted span are skipped
+        # (honoring shell `\"`). Without this, `index(text, "\047")` landed
+        # on the in-value apostrophe and desynced quote tracking, FAILING
+        # OPEN (a real bad pattern slipped through). A SINGLE-quoted `-v`
+        # value stays out of scope (documented below) — the repo
+        # double-quotes its `-v` values.
+        function prog_open_quote(text,    i, n, c, in_dq) {
+            n = length(text)
+            in_dq = 0
+            i = 1
+            while (i <= n) {
+                c = substr(text, i, 1)
+                if (in_dq) {
+                    if (c == "\\") { i += 2; continue }
+                    if (c == "\"") { in_dq = 0 }
+                } else {
+                    if (c == "\"") { in_dq = 1 }
+                    else if (c == "\047") { return i }
+                }
+                i++
+            }
+            return 0
+        }
+        # call_arg_has_ident: for every call to FN( in PROG, parse balanced
+        # parens, split top-level commas, and test whether the argument at
+        # the EXACT 1-based index IDX matches the identifier regex. Only one
+        # argument of each function is a regex operand, so we must test that
+        # slot alone — testing "idx onward" would false-positive when the
+        # identifier is the replacement/target/array slot:
+        #   sub(/re/, REPL, TARGET)   — regex is arg 1 ONLY
+        #   gsub(/re/, REPL, TARGET)  — regex is arg 1 ONLY
+        #   match(STR, /re/, ARR)     — regex is arg 2 ONLY (ARR is the gawk
+        #                               3-arg capture array, NOT a regex)
+        #   split(STR, ARR, /re/, SEPS) — regex is arg 3 ONLY (SEPS is the
+        #                               gawk 4-arg seps array, NOT a regex)
+        function call_arg_has_ident(prog, fn, idx, re_word,    hay, callre, startpos, depth, i, c, argn, curarg, args) {
+            hay = prog
+            callre = "(^|[^A-Za-z0-9_])" fn "[[:space:]]*\\("
+            while (match(hay, callre) > 0) {
+                startpos = RSTART + RLENGTH
+                depth = 1
+                argn = 1
+                curarg = ""
+                i = startpos
+                while (i <= length(hay) && depth > 0) {
+                    c = substr(hay, i, 1)
+                    if (c == "(") { depth++; curarg = curarg c }
+                    else if (c == ")") { depth--; if (depth > 0) curarg = curarg c }
+                    else if (c == "," && depth == 1) { args[argn] = curarg; argn++; curarg = "" }
+                    else { curarg = curarg c }
+                    i++
+                }
+                args[argn] = curarg
+                # Test ONLY the regex-bearing slot. If this call has fewer
+                # args than IDX (e.g. `sub(re, "x")` has no 3rd arg), the
+                # slot is absent and this call cannot match at IDX.
+                if (idx <= argn && args[idx] ~ re_word) { delete args; return 1 }
+                delete args
+                hay = substr(hay, startpos)
+            }
+            return 0
+        }
+        # regex_operand_region: given the program text AFTER a `~`/`!~`,
+        # return just the regex operand. In awk, `~`/`!~` bind TIGHTER than
+        # `&&`, `||`, and `?:`, and concatenation binds tighter than `~`, so
+        # the operand is the first primary/concatenation only — it ends at
+        # the first TOP-LEVEL (paren-depth 0) `&&`, `||`, `?`, `:`, `;`,
+        # `{`, or `}`. Tracking paren depth keeps a `&&`/`||` inside a
+        # parenthesised dynamic-regex group (`("a" x ")" )`) from cutting
+        # early. A `)` seen at depth 0 closes an ENCLOSING group, so it also
+        # ends the operand. Without this bound, the old "scan to the next
+        # ;{}" logic over-scanned past `&&`/`||`/`?:` and false-flagged a
+        # numeric/comparison use of the ident as a regex operand.
+        function regex_operand_region(after,    i, n, c, c2, depth) {
+            n = length(after)
+            depth = 0
+            i = 1
+            while (i <= n) {
+                c = substr(after, i, 1)
+                if (c == "(") { depth++ }
+                else if (c == ")") { if (depth == 0) break; depth-- }
+                else if (depth == 0) {
+                    if (c == ";" || c == "{" || c == "}" || c == "?" || c == ":") break
+                    c2 = substr(after, i, 2)
+                    if (c2 == "&&" || c2 == "||") break
+                }
+                i++
+            }
+            return substr(after, 1, i - 1)
+        }
+        # Does program body PROG use IDENT as a regex operand? PROG is the
+        # verbatim program text (comments/strings are NOT stripped — see the
+        # NOTE above), so a `~`/comma/paren inside a comment or string may
+        # over-report (fail closed); that is the accepted trade vs. the
+        # fail-open miss that stripping would cause on `/.../` literals.
+        function ident_used_as_regex(prog, ident,    re_word, tmp, region) {
+            re_word = "(^|[^A-Za-z0-9_])" ident "([^A-Za-z0-9_]|$)"
+            # (1) RHS of ~ / !~ : the operand is the first concatenation
+            #     after each (!)~, bounded by regex_operand_region. Newlines
+            #     were folded to spaces during accumulation, so the operand
+            #     is one contiguous region here.
+            tmp = prog
+            while (match(tmp, /[!]?~/) > 0) {
+                region = regex_operand_region(substr(tmp, RSTART + RLENGTH))
+                if (region ~ re_word) { return 1 }
+                tmp = substr(tmp, RSTART + RLENGTH)
+            }
+            # (2) match(EXPR, IDENT...) — 2nd arg.
+            if (call_arg_has_ident(prog, "match", 2, re_word)) return 1
+            # (3) sub(IDENT...) / gsub(IDENT...) — 1st arg.
+            if (call_arg_has_ident(prog, "sub", 1, re_word)) return 1
+            if (call_arg_has_ident(prog, "gsub", 1, re_word)) return 1
+            # (4) split(EXPR, arr, IDENT...) — 3rd arg.
+            if (call_arg_has_ident(prog, "split", 3, re_word)) return 1
+            return 0
+        }
+        function evaluate_invocation(    i) {
+            for (i = 1; i <= n_vnames; i++) {
+                if (ident_used_as_regex(prog, vnames[i])) {
+                    printf "V%d:%s\n", vname_line[i], vnames[i]
+                }
+            }
+        }
+        # scan_remainder: scan TEXT (a physical line, or the tail of one
+        # after a prior awk program closed) for awk invocations. Loops so a
+        # SECOND awk piped on the same line is not dropped (m2). For each
+        # awk token it captures the pre-quote flags and either: (a) opens a
+        # single-line program and keeps scanning the tail, (b) opens a
+        # multi-line program body (sets in_prog and returns), or (c) finds
+        # no opening quote — meaning the flags continue on a following
+        # backslash-continuation line — and enters the in_flags state
+        # (sets in_flags and returns) so the next line(s) extend the flag
+        # region (m3).
+        function scan_remainder(text,    rest, qpos, flags, body_after, cpos) {
+            while (match(text, awk_tok_re) > 0) {
+                # Position just past the matched token (the trailing space
+                # of the token is the last matched char; keep from there so
+                # the awk command word itself is excluded from the flags).
+                rest = substr(text, RSTART + RLENGTH - 1)
+                awk_line = NR
+                reset_invocation()
+                qpos = prog_open_quote(rest)
+                if (qpos == 0) {
+                    # No program quote on this line. Either the flags
+                    # (and program) continue on a backslash-continuation
+                    # line, or the line is not actually an awk program
+                    # invocation we can parse. If a continuation is in
+                    # play, capture the flags so far and hand off to the
+                    # in_flags accumulator.
+                    if (text ~ /\\[[:space:]]*$/) {
+                        flagbuf = rest
+                        in_flags = 1
+                        return
+                    }
+                    # No quote and no continuation: capture any -v on this
+                    # line for completeness, but there is no program body
+                    # to test, so nothing can be flagged. Stop scanning.
+                    return
+                }
+                flags = substr(rest, 1, qpos - 1)
+                capture_vnames(flags)
+                if (n_vnames > 0) {
+                    body_after = substr(rest, qpos + 1)
+                    cpos = index(body_after, "\047")
+                    if (cpos > 0) {
+                        prog = substr(body_after, 1, cpos - 1)
+                        evaluate_invocation()
+                        reset_invocation()
+                        # Continue scanning the tail after the closing
+                        # quote for a further awk invocation on this line.
+                        text = substr(body_after, cpos + 1)
+                        continue
+                    } else {
+                        in_prog = 1
+                        prog = body_after " "
+                        return
+                    }
+                }
+                # awk token with no -v flags: skip past its opening quote
+                # to the body, then to its close, and keep scanning the
+                # tail. We must not let an un-flagged single-quoted body
+                # leak its contents into the next token scan.
+                reset_invocation()
+                body_after = substr(rest, qpos + 1)
+                cpos = index(body_after, "\047")
+                if (cpos > 0) {
+                    text = substr(body_after, cpos + 1)
+                    continue
+                }
+                # Un-flagged program body spans multiple lines; consume the
+                # rest as a body we will not flag (no -v captured) until its
+                # close. Track via in_prog with empty vnames so
+                # evaluate_invocation is a no-op.
+                in_prog = 1
+                prog = body_after " "
+                return
+            }
+        }
+        # capture_vnames: extract every `-v IDENT=` from a flag-region
+        # string and append the (deduped) identifiers to vnames[], all
+        # attributed to the awk-token line (awk_line) — the actionable site
+        # for an investigator. Shared by the same-line and the
+        # backslash-continuation flag paths.
+        function capture_vnames(flags,    tmpf, seg, id, j, seen_dup) {
+            tmpf = flags
+            while (match(tmpf, vname_re) > 0) {
+                seg = substr(tmpf, RSTART, RLENGTH)
+                if (match(seg, /[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=$/) > 0) {
+                    id = substr(seg, RSTART, RLENGTH)
+                    sub(/[[:space:]]*=$/, "", id)
+                    seen_dup = 0
+                    for (j = 1; j <= n_vnames; j++) { if (vnames[j] == id) seen_dup = 1 }
+                    if (!seen_dup) {
+                        n_vnames++
+                        vnames[n_vnames] = id
+                        vname_line[n_vnames] = awk_line
+                    }
+                }
+                tmpf = substr(tmpf, RSTART + RLENGTH)
+            }
+        }
+        BEGIN {
+            vname_re = ENVIRON["__CONTRACT_AWK_DASHV_VNAME"]
+            # Broadened awk-command-word token. Matches a leading
+            # boundary (start-of-line or a non-identifier char) so
+            # `myawk`/`awkward` never trip, then `awk` itself OR the
+            # gawk/mawk/nawk variants (gawk deterministically strips `-v`
+            # backslash escapes regardless of which binary the `awk`
+            # symlink points at, so the prefixed forms are the MOST
+            # dangerous shape and must be caught) OR `busybox awk`, then a
+            # trailing space separating the command word from its flags.
+            awk_tok_re = "(^|[^A-Za-z0-9_])(awk|gawk|mawk|nawk|busybox[[:space:]]+awk)[[:space:]]"
+            in_prog = 0
+            in_flags = 0
+            flagbuf = ""
+            awk_line = 0
+            reset_invocation()
+        }
+        { sub(/\r$/, ""); line = $0 }
+        # While accumulating a multi-line program body, fold each line in
+        # (newline → space) until the closing quote. On close, evaluate and
+        # then continue scanning the REMAINDER of the physical line for a
+        # further awk invocation (a second piped awk after the first
+        # closes on the same line). Handled by falling through to the
+        # scan loop below with `rest` set to the post-quote tail.
+        in_prog == 1 {
+            cpos = index(line, "\047")
+            if (cpos == 0) { prog = prog line " "; next }
+            prog = prog substr(line, 1, cpos - 1)
+            evaluate_invocation()
+            in_prog = 0
+            reset_invocation()
+            rest = substr(line, cpos + 1)
+            scan_remainder(rest)
+            next
+        }
+        # While accumulating a pre-quote flag region spread across
+        # backslash-continuation lines (`awk \` then `-v pat=... \` then
+        # `'\''...'\''`), keep appending until the opening program quote
+        # appears. The scanner already joins continuations for the program
+        # BODY; this extends the same joining to the flags that precede
+        # the body so a `-v` on a continuation line is still captured (m3).
+        in_flags == 1 {
+            qpos = prog_open_quote(line)
+            if (qpos > 0) {
+                flagbuf = flagbuf " " substr(line, 1, qpos - 1)
+            } else {
+                flagbuf = flagbuf " " line
+            }
+            # A trailing backslash means the flag region continues again.
+            if (qpos == 0 && line ~ /\\[[:space:]]*$/) {
+                next
+            }
+            capture_vnames(flagbuf)
+            in_flags = 0
+            if (qpos == 0) {
+                # No program quote yet and no continuation: malformed for
+                # our purposes; abandon this invocation conservatively.
+                reset_invocation()
+                next
+            }
+            # Open the program body at the quote on THIS line.
+            if (n_vnames > 0) {
+                in_prog = 1
+                body_after = substr(line, qpos + 1)
+                cpos = index(body_after, "\047")
+                if (cpos > 0) {
+                    prog = substr(body_after, 1, cpos - 1)
+                    evaluate_invocation()
+                    in_prog = 0
+                    reset_invocation()
+                    scan_remainder(substr(body_after, cpos + 1))
+                } else {
+                    prog = body_after " "
+                }
+            } else {
+                reset_invocation()
+            }
+            next
+        }
+        # Skip shell comment-only lines while OUTSIDE a program body so a
+        # docstring illustrating the bad shape (e.g. a `# awk -v pat=...`
+        # example in this very file) is never mistaken for a live awk
+        # invocation. Comment lines cannot host an executable awk call.
+        in_prog == 0 && line ~ /^[[:space:]]*#/ { next }
+        { scan_remainder(line) }
+    ' "$file" 2>"$stderr_file")"
+    rc=$?
+    set -e
+    stderr_output="$(cat "$stderr_file")"
+    rm -f "$stderr_file"
+    if (( rc != 0 )); then
+        local stderr_first_line="${stderr_output%%$'\n'*}"
+        local diag="exit=${rc}"
+        if [[ -n "$stderr_first_line" ]]; then
+            diag="${diag} stderr=${stderr_first_line}"
+        fi
+        _contract_record "$description" "$file" "awk-error" \
+            "awk-dash-v-regex scan (${diag})"
+        return 0
+    fi
+    if [[ -z "$output" ]]; then
+        return 0
+    fi
+    while IFS= read -r line; do
+        # Each line is V<NR>:<ident>.
+        local rest="${line#V}"
+        lineno="${rest%%:*}"
+        ident="${rest#*:}"
+        _contract_record "$description" "$file" "awk-dash-v-regex" \
+            "line ${lineno}: -v ${ident} is used as a regex operand; pass it via ENVIRON (gawk strips backslash escapes from -v)"
+    done <<< "$output"
+}
+
 # assert_pattern_in_block runs `grep -Eq` against an in-memory block
 # (string) with explicit exit-code discrimination, funnelling grep-error
 # (exit 2+) into a structured contract failure rather than silently

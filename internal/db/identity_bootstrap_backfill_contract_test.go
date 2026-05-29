@@ -11,6 +11,7 @@ import (
 const (
 	identityBootstrapBackfillContractSlug                = "identity_bootstrap_backfill"
 	identityBootstrapBackfillContractBookTitle           = "Contract Bootstrap Backfill Book"
+	identityBootstrapBackfillContractContactName         = "Contract Bootstrap Backfill Contact"
 	identityBootstrapBackfillContractEmail               = "contract.bootstrap.backfill@example.test"
 	identityBootstrapBackfillContractReviewText          = "orphan review awaiting backfill"
 	identityBootstrapBackfillContractEndpoint            = "https://contract.bootstrap.backfill/push-endpoint"
@@ -81,6 +82,10 @@ func cleanIdentityBootstrapBackfillContractTables(t *testing.T, database *DB) {
 			args:  []any{identityBootstrapBackfillContractBookTitle},
 		},
 		{
+			query: "DELETE FROM personal_recommendations WHERE book_id IN (SELECT id FROM books WHERE title = ?)",
+			args:  []any{identityBootstrapBackfillContractBookTitle},
+		},
+		{
 			query: "DELETE FROM notification_read_state WHERE notification_id IN (SELECT id FROM notifications WHERE title = ?)",
 			args:  []any{identityBootstrapBackfillContractNotificationTitle},
 		},
@@ -99,6 +104,10 @@ func cleanIdentityBootstrapBackfillContractTables(t *testing.T, database *DB) {
 		{
 			query: "DELETE FROM books WHERE title = ?",
 			args:  []any{identityBootstrapBackfillContractBookTitle},
+		},
+		{
+			query: "DELETE FROM contacts WHERE name = ?",
+			args:  []any{identityBootstrapBackfillContractContactName},
 		},
 		{
 			query: "DELETE FROM push_subscriptions WHERE endpoint = ?",
@@ -154,6 +163,14 @@ func runIdentityBootstrapBackfillContract(t *testing.T, database *DB) {
 		"INSERT INTO reading_status (book_id, user_id, status, started_at, finished_at, updated_at) VALUES (?, NULL, ?, NULL, NULL, ?)",
 		bookID, "want_to_read", userContentContractBookTimestampMillis)
 
+	// Phase 5 (migration 036): seed a contact + one orphan (user_id NULL)
+	// personal_recommendations row, exactly as migration 036 leaves
+	// pre-existing single-user content before any account exists.
+	contactID := insertBootstrapBackfillContact(t, database)
+	insertOrphan(t, database,
+		"INSERT INTO personal_recommendations (book_id, contact_id, user_id, note, created_at) VALUES (?, ?, NULL, ?, ?)",
+		bookID, contactID, "orphan recommendation awaiting backfill", userContentContractBookTimestampMillis)
+
 	// Phase 5 (migrations 031/033): also seed orphan push/device rows, exactly as
 	// those additive migrations leave pre-existing single-user device data before
 	// any account exists.
@@ -183,7 +200,7 @@ func runIdentityBootstrapBackfillContract(t *testing.T, database *DB) {
 
 	// Sanity: each row is genuinely orphaned (user_id IS NULL) before bootstrap
 	// so the post-bootstrap assertion is non-vacuous.
-	for _, table := range []string{"user_ratings", "user_reviews", "reading_status"} {
+	for _, table := range []string{"user_ratings", "user_reviews", "reading_status", "personal_recommendations"} {
 		if got := orphanRowUserID(t, database, table, bookID); got.Valid {
 			t.Fatalf("%s row for book %d has user_id=%d before bootstrap, want NULL", table, bookID, got.Int64)
 		}
@@ -221,7 +238,7 @@ func runIdentityBootstrapBackfillContract(t *testing.T, database *DB) {
 	}
 
 	// --- Every previously-orphan row must now be owned by the admin. ---
-	for _, table := range []string{"user_ratings", "user_reviews", "reading_status"} {
+	for _, table := range []string{"user_ratings", "user_reviews", "reading_status", "personal_recommendations"} {
 		got := orphanRowUserID(t, database, table, bookID)
 		if !got.Valid {
 			t.Fatalf("%s row for book %d still has NULL user_id after bootstrap; backfill did not run", table, bookID)
@@ -359,6 +376,23 @@ func keyedRowUserID(t *testing.T, database *DB, keyed identityBootstrapBackfillK
 		t.Fatalf("reading %s.user_id keyed by %s=%q: %v", keyed.table, keyed.column, keyed.value, err)
 	}
 	return userID
+}
+
+// insertBootstrapBackfillContact seeds the contact that the orphan
+// personal_recommendations row references, and returns its id. Contacts are
+// global (not user-scoped), so this is a plain insert.
+func insertBootstrapBackfillContact(t *testing.T, database *DB) int64 {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(
+		`INSERT INTO contacts (name, created_at) VALUES (?, ?) RETURNING id`)
+	var id int64
+	//#nosec G701 -- test-owned SQL through the dialect placeholder rewriter; fields bound as parameters
+	if err := database.Writer().QueryRowContext(context.Background(), query,
+		identityBootstrapBackfillContractContactName, userContentContractBookTimestampMillis,
+	).Scan(&id); err != nil {
+		t.Fatalf("seeding bootstrap backfill contact: %v", err)
+	}
+	return id
 }
 
 // insertOrphan runs a test-owned INSERT (routed through the dialect placeholder

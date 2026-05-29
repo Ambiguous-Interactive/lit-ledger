@@ -55,8 +55,8 @@ For every entry (surfaced OR not), ALL of the following MUST be true:
   exactly this gap: data existed, but no surface revealed it.
 - The registry is the single source of truth. Every layer that forgets
   to consult it re-introduces the drift.
-- Enforcement is cheap: five fast checks (Go tests, Vitest, ESLint,
-  shell lint, pre-push hook) collectively refuse a push that breaks
+- Enforcement is cheap: fast scoped checks (Go tests, Vitest, ESLint,
+  shell lint, explicit preflight) collectively refuse a push that breaks
   the invariant.
 
 ---
@@ -71,7 +71,7 @@ For every entry (surfaced OR not), ALL of the following MUST be true:
 | Playwright `web/e2e/source-discoverability.spec.ts`  | `/library?source=<id>` renders, Dashboard strip reachable                              | `cd web && npx playwright test`  |
 | Shell `scripts/lint-source-coverage.sh`              | grep-level check that each surfaced id appears in all required files                   | `make lint-source-coverage`      |
 | ESLint `web/eslint-rules/require-source-badge.js`    | JSX that renders both `book.title` and `book.source` without a sibling `<SourceBadge>` | `cd web && npm run lint`         |
-| Pre-push hook                                        | Runs the shell lint on reliability-sensitive changes                                   | `.githooks/pre-push`             |
+| Pre-push hook                                        | Prints full-gate guidance for reliability-sensitive changes                            | `.githooks/pre-push`             |
 
 Skill size ceiling enforced by `make lint-skill-sizes` (<=300 lines).
 

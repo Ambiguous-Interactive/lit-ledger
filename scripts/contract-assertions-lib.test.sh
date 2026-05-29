@@ -1916,6 +1916,398 @@ unset path_clobber_leading_fixture path_clobber_replace_fixture \
       path_clobber_overindent_fixture path_clobber_noflag_fixture \
       _pc_shim_output _pc_count_line _pc_entry_line
 
+# --- Scenario 32: assert_no_awk_dash_v_regex_pattern (data-driven) ---
+# The enforcement that fences the gawk `-v`-strips-backslash class. A
+# regex operand passed via `awk -v VAR=...` (RHS of ~/!~, 2nd arg of
+# match(, 1st arg of sub(/gsub(, 3rd arg of split(, or any concatenation
+# into those) MUST be flagged; an identifier used ONLY as a numeric value
+# or literal string (index(), ==, arithmetic) MUST NOT. Each case writes
+# a tiny shell fixture and asserts the recorded `awk-dash-v-regex` count.
+# The awk program bodies are single-quoted in the fixtures, exactly as the
+# real scanner expects; the heredoc quoting keeps `$VAR` / `${VAR}`
+# unexpanded so the scanner sees the literal source.
+_awkv_fixture_dir="$tmp_root/awkv-cases"
+mkdir -p "$_awkv_fixture_dir"
+
+# POSITIVE: $0 ~ pat (bare RHS of match operator).
+cat > "$_awkv_fixture_dir/pos_tilde.sh" <<'AWKV_POS_TILDE_EOF'
+#!/usr/bin/env bash
+scan() {
+  awk -v pat="$1" '
+    $0 ~ pat { print }
+  ' "$2"
+}
+AWKV_POS_TILDE_EOF
+
+# POSITIVE: concatenation into a ~ regex ($0 ~ ("^" t ":")).
+cat > "$_awkv_fixture_dir/pos_concat.sh" <<'AWKV_POS_CONCAT_EOF'
+#!/usr/bin/env bash
+awk -v t="$target" '
+  $0 ~ ("^" t ":[[:space:]]") { print }
+' file
+AWKV_POS_CONCAT_EOF
+
+# POSITIVE: match($0, pat) — 2nd arg.
+cat > "$_awkv_fixture_dir/pos_match.sh" <<'AWKV_POS_MATCH_EOF'
+#!/usr/bin/env bash
+awk -v pat="$p" 'BEGIN { off = match($0, pat) } { print }' f
+AWKV_POS_MATCH_EOF
+
+# POSITIVE: sub(re, ...) — 1st arg.
+cat > "$_awkv_fixture_dir/pos_sub.sh" <<'AWKV_POS_SUB_EOF'
+#!/usr/bin/env bash
+awk -v re="$r" '{ sub(re, "x"); print }' f
+AWKV_POS_SUB_EOF
+
+# POSITIVE: gsub(re, ...) — 1st arg.
+cat > "$_awkv_fixture_dir/pos_gsub.sh" <<'AWKV_POS_GSUB_EOF'
+#!/usr/bin/env bash
+awk -v re="$r" '{ gsub(re, "x"); print }' f
+AWKV_POS_GSUB_EOF
+
+# POSITIVE: split($0, arr, sep) — 3rd arg.
+cat > "$_awkv_fixture_dir/pos_split.sh" <<'AWKV_POS_SPLIT_EOF'
+#!/usr/bin/env bash
+awk -v sep="$s" '{ n = split($0, a, sep); print n }' f
+AWKV_POS_SPLIT_EOF
+
+# POSITIVE: two -v on one invocation, BOTH used as regex operands → 2.
+cat > "$_awkv_fixture_dir/pos_two.sh" <<'AWKV_POS_TWO_EOF'
+#!/usr/bin/env bash
+awk -v tool="$tool" -v field="$field" '
+  $0 ~ ("\"" tool "\"") { in_tool = 1 }
+  in_tool && $0 ~ ("\"" field "\"") { print }
+' f
+AWKV_POS_TWO_EOF
+
+# NEGATIVE: numeric arithmetic (the float_ge shape).
+cat > "$_awkv_fixture_dir/neg_numeric.sh" <<'AWKV_NEG_NUMERIC_EOF'
+#!/usr/bin/env bash
+awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 >= b + 0) }'
+AWKV_NEG_NUMERIC_EOF
+
+# NEGATIVE: numeric NR window (the lint-stat-card-link shape).
+cat > "$_awkv_fixture_dir/neg_nrwindow.sh" <<'AWKV_NEG_NRWINDOW_EOF'
+#!/usr/bin/env bash
+awk -v a="$start" -v b="$lineno" 'NR>=a && NR<=b' "$file"
+AWKV_NEG_NRWINDOW_EOF
+
+# NEGATIVE: index() literal (the check-changelog shape).
+cat > "$_awkv_fixture_dir/neg_index.sh" <<'AWKV_NEG_INDEX_EOF'
+#!/usr/bin/env bash
+awk -v header="## release" 'index($0, header) == 1 { found = 1; exit }' f
+AWKV_NEG_INDEX_EOF
+
+# NEGATIVE: string equality (the lint-runtime-gid-shared shape).
+cat > "$_awkv_fixture_dir/neg_equality.sh" <<'AWKV_NEG_EQUALITY_EOF'
+#!/usr/bin/env bash
+awk -v target="$t" '{ if (key == target) { print "yes"; exit } }' f
+AWKV_NEG_EQUALITY_EOF
+
+# NEGATIVE: canonical ENVIRON usage (no -v regex at all).
+cat > "$_awkv_fixture_dir/neg_environ.sh" <<'AWKV_NEG_ENVIRON_EOF'
+#!/usr/bin/env bash
+PAT="$x" awk 'BEGIN { p = ENVIRON["PAT"] } $0 ~ p { print }' f
+AWKV_NEG_ENVIRON_EOF
+
+# NEGATIVE: numeric `-v within` alongside an ENVIRON regex (the
+# assert_line_followed_by_pattern shape). `within` is numeric; the regex
+# operand `a` comes from ENVIRON, so nothing is flagged.
+cat > "$_awkv_fixture_dir/neg_mixed.sh" <<'AWKV_NEG_MIXED_EOF'
+#!/usr/bin/env bash
+A="$anchor" awk -v within="$w" '
+  BEGIN { a = ENVIRON["A"] }
+  countdown > 0 { countdown-- }
+  $0 ~ a { countdown = within }
+' f
+AWKV_NEG_MIXED_EOF
+
+# --- M1: non-regex slots of sub/gsub/match/split must NOT be flagged. ---
+# Only the exact regex-bearing arg of each function is a regex operand;
+# the replacement/target/array/seps slots are NOT. The scanner must test
+# ONLY sub/gsub arg1, match arg2, split arg3.
+
+# NEGATIVE: sub(/foo/, repl) — `repl` is the REPLACEMENT (arg 2), not regex.
+cat > "$_awkv_fixture_dir/neg_sub_repl.sh" <<'AWKV_NEG_SUB_REPL_EOF'
+#!/usr/bin/env bash
+awk -v repl="$x" '{ sub(/foo/, repl); print }' f
+AWKV_NEG_SUB_REPL_EOF
+
+# NEGATIVE: gsub(/x/, "y", field) — `field` is the TARGET (arg 3), not regex.
+cat > "$_awkv_fixture_dir/neg_gsub_target.sh" <<'AWKV_NEG_GSUB_TARGET_EOF'
+#!/usr/bin/env bash
+awk -v field="$x" '{ gsub(/x/, "y", field); print }' f
+AWKV_NEG_GSUB_TARGET_EOF
+
+# NEGATIVE: match("abc", /b/, arr) — `arr` is the gawk 3-arg capture
+# array (arg 3), not the regex (arg 2).
+cat > "$_awkv_fixture_dir/neg_match_arr.sh" <<'AWKV_NEG_MATCH_ARR_EOF'
+#!/usr/bin/env bash
+awk -v arr="$x" '{ match("abc", /b/, arr); print }' f
+AWKV_NEG_MATCH_ARR_EOF
+
+# NEGATIVE: split($0, a, /,/, seps) — `seps` is the gawk 4-arg seps
+# array (arg 4), not the regex (arg 3).
+cat > "$_awkv_fixture_dir/neg_split_seps.sh" <<'AWKV_NEG_SPLIT_SEPS_EOF'
+#!/usr/bin/env bash
+awk -v seps="$x" '{ split($0, a, /,/, seps); print }' f
+AWKV_NEG_SPLIT_SEPS_EOF
+
+# POSITIVE companions proving the regex slot of the SAME functions still
+# flags (guards against an over-correction that disables detection).
+# sub(pat, "y") — `pat` IS the regex (arg 1).
+cat > "$_awkv_fixture_dir/pos_sub_pat.sh" <<'AWKV_POS_SUB_PAT_EOF'
+#!/usr/bin/env bash
+awk -v pat="$x" '{ sub(pat, "y"); print }' f
+AWKV_POS_SUB_PAT_EOF
+# split($0, a, sep) — `sep` IS the regex (arg 3).
+cat > "$_awkv_fixture_dir/pos_split_sep.sh" <<'AWKV_POS_SPLIT_SEP_EOF'
+#!/usr/bin/env bash
+awk -v sep="$x" '{ split($0, a, sep); print }' f
+AWKV_POS_SPLIT_SEP_EOF
+
+# --- m1: direct gawk/mawk/nawk and busybox awk `-v` must be flagged. ---
+# gawk deterministically strips `-v` backslash escapes regardless of the
+# `awk` symlink, so `gawk -v re=...` is the MOST dangerous shape; the
+# boundary must still reject identifiers like `myawk`/`awkward`.
+
+# POSITIVE: gawk -v re=... used as a regex.
+cat > "$_awkv_fixture_dir/pos_gawk_direct.sh" <<'AWKV_POS_GAWK_EOF'
+#!/usr/bin/env bash
+gawk -v re="$x" '$0 ~ re { print }' f
+AWKV_POS_GAWK_EOF
+# POSITIVE: mawk -v re=... used as a regex.
+cat > "$_awkv_fixture_dir/pos_mawk_direct.sh" <<'AWKV_POS_MAWK_EOF'
+#!/usr/bin/env bash
+mawk -v re="$x" '$0 ~ re { print }' f
+AWKV_POS_MAWK_EOF
+# POSITIVE: busybox awk -v re=... used as a regex.
+cat > "$_awkv_fixture_dir/pos_busybox_direct.sh" <<'AWKV_POS_BUSYBOX_EOF'
+#!/usr/bin/env bash
+busybox awk -v re="$x" '$0 ~ re { print }' f
+AWKV_POS_BUSYBOX_EOF
+# NEGATIVE: an identifier like `myawk`/`awkward` near a -v must NOT be
+# read as an awk command word. `myawk` here is a shell command, not awk;
+# `awkward` is a plain word. Neither opens an awk invocation, so zero.
+cat > "$_awkv_fixture_dir/neg_awklike_word.sh" <<'AWKV_NEG_AWKLIKE_EOF'
+#!/usr/bin/env bash
+# awkward prose and a non-awk tool named myawk
+myawk -v re="$x" '$0 ~ re { print }' f
+AWKV_NEG_AWKLIKE_EOF
+
+# --- m2: a SECOND awk invocation on the same physical line. ---
+# After the first awk program closes, the remainder of the line must keep
+# being scanned so the regex `-v` in the second awk is caught.
+
+# POSITIVE: `... | awk 'NF' | awk -v re=... '$1 ~ re'` — the violation is
+# in the SECOND awk; the first (un-flagged) awk must not mask it.
+cat > "$_awkv_fixture_dir/pos_second_awk.sh" <<'AWKV_POS_SECOND_EOF'
+#!/usr/bin/env bash
+cat f | awk 'NF' | awk -v re="$p" '$1 ~ re { print }'
+AWKV_POS_SECOND_EOF
+
+# --- m3: `-v` on a backslash-continuation line before the program quote. ---
+# The pre-quote flag region spans continuation lines; the `-v` on the
+# continuation must still be captured.
+cat > "$_awkv_fixture_dir/pos_cont_flag.sh" <<'AWKV_POS_CONT_EOF'
+#!/usr/bin/env bash
+awk \
+  -v pat="$1" \
+  '$0 ~ pat { print }' f
+AWKV_POS_CONT_EOF
+
+# --- FIX-1: ~/!~ RHS over-scan false positives must be ZERO. ---
+# In awk, ~/!~ bind tighter than &&, ||, and ?:, and concatenation binds
+# tighter than ~. So the regex operand is only the FIRST concatenation
+# after ~, ending at the first TOP-LEVEL &&/||/?/:. A numeric or
+# comparison use of the -v ident AFTER such an operator is NOT a regex
+# operand and must NOT be flagged. Each of these is legitimate awk where
+# the ident is arithmetic/comparison, NOT a regex.
+
+# NEGATIVE (r1): x is arithmetic after `&&` (regex operand is /foo/).
+cat > "$_awkv_fixture_dir/neg_tilde_and_arith.sh" <<'AWKV_NEG_R1_EOF'
+#!/usr/bin/env bash
+awk -v x="$n" '$0 ~ /foo/ && x > 5 { print }' f
+AWKV_NEG_R1_EOF
+# NEGATIVE (r2): lim is arithmetic after `||` (regex operand is pat).
+cat > "$_awkv_fixture_dir/neg_tilde_or_arith.sh" <<'AWKV_NEG_R2_EOF'
+#!/usr/bin/env bash
+awk -v lim="$n" '$1 ~ pat || NR > lim { print }' f
+AWKV_NEG_R2_EOF
+# NEGATIVE (r3): max is numeric after `&&` (regex operand is /ERROR/).
+cat > "$_awkv_fixture_dir/neg_tilde_and_numeric.sh" <<'AWKV_NEG_R3_EOF'
+#!/usr/bin/env bash
+awk -v max="$n" '$0 ~ /ERROR/ && NR <= max' f
+AWKV_NEG_R3_EOF
+# NEGATIVE (r4): hi is an `==` operand after `||` (regex operand is low).
+cat > "$_awkv_fixture_dir/neg_tilde_or_eq.sh" <<'AWKV_NEG_R4_EOF'
+#!/usr/bin/env bash
+awk -v hi="$x" '$0 ~ low || $1 == hi' f
+AWKV_NEG_R4_EOF
+# FAIL-CLOSED (r5): a `~` INSIDE a string literal with the ident also in
+# that string is a DELIBERATE false positive. The body is scanned verbatim
+# (no string stripping) because stripping mis-fires on `/.../` literals and
+# fails OPEN (worse). Over-reporting here is safe (remedy: ENVIRON). Asserts
+# 1 to pin the fail-closed direction and stop a future re-add of stripping.
+cat > "$_awkv_fixture_dir/failclosed_tilde_in_string.sh" <<'AWKV_FC_R5_EOF'
+#!/usr/bin/env bash
+awk -v msg="$x" '/lit/ { print "value ~ " msg }' f
+AWKV_FC_R5_EOF
+# FAIL-CLOSED (r6): same, with the `~`+ident inside an awk `#` comment.
+cat > "$_awkv_fixture_dir/failclosed_tilde_in_comment.sh" <<'AWKV_FC_R6_EOF'
+#!/usr/bin/env bash
+awk -v v="$x" '
+  # match ~ v
+  { print index($0, v) }
+' f
+AWKV_FC_R6_EOF
+# REGRESSION GUARD (the reason stripping was removed): a `/.../` regex
+# literal carrying a `#` or `"` on the SAME physical line as a genuine
+# `-v`-regex use must STILL flag. Stripping comments/strings blanked the
+# rest of the line after `/^#/` or `/"/` and MISSED the real `$0 ~ pat`
+# use (fail OPEN). These assert 1 under both gawk and mawk.
+cat > "$_awkv_fixture_dir/pos_regexlit_hash_then_match.sh" <<'AWKV_RL_HASH_EOF'
+#!/usr/bin/env bash
+awk -v pat="$x" '/^#/ { next } $0 ~ pat { print }' f
+AWKV_RL_HASH_EOF
+cat > "$_awkv_fixture_dir/pos_regexlit_quote_then_match.sh" <<'AWKV_RL_QUOTE_EOF'
+#!/usr/bin/env bash
+awk -v pat="$x" '{ gsub(/"/, "") } $0 ~ pat { print }' f
+AWKV_RL_QUOTE_EOF
+
+# --- FIX-1 regressions: genuine `-v` regex use STILL flags after the
+# operand-region bound (top-level &&/||/?: termination). ---
+# bare RHS of ~ (operand IS the ident).
+cat > "$_awkv_fixture_dir/pos_fix1_tilde.sh" <<'AWKV_POS_F1T_EOF'
+#!/usr/bin/env bash
+awk -v pat="$x" '$0 ~ pat { print }' f
+AWKV_POS_F1T_EOF
+# parenthesised concatenation operand `("^" name "/")` — `name` is the
+# concat operand between two string literals.
+cat > "$_awkv_fixture_dir/pos_fix1_concat.sh" <<'AWKV_POS_F1C_EOF'
+#!/usr/bin/env bash
+awk -v name="$x" '$0 ~ ("^" name "/") { print }' f
+AWKV_POS_F1C_EOF
+# match($0, pat) — 2nd arg regex.
+cat > "$_awkv_fixture_dir/pos_fix1_match.sh" <<'AWKV_POS_F1M_EOF'
+#!/usr/bin/env bash
+awk -v pat="$x" 'BEGIN { off = match($0, pat) }' f
+AWKV_POS_F1M_EOF
+
+# --- FIX-2: apostrophe inside a DOUBLE-quoted `-v` value must NOT desync
+# program-quote tracking (it previously failed OPEN → 0). The value
+# `it's` contains an apostrophe; the regex use of `re` must still flag. ---
+cat > "$_awkv_fixture_dir/pos_fix2_apostrophe.sh" <<'AWKV_POS_F2_EOF'
+#!/usr/bin/env bash
+awk -v re="it's" '$0 ~ re' f
+AWKV_POS_F2_EOF
+
+# Data table: name|fixture|expected_flag_count. Each row resets contract
+# state, runs the assertion, and verifies both the total recorded-failure
+# count and that every recorded failure carries kind=awk-dash-v-regex.
+while IFS='|' read -r _awkv_name _awkv_file _awkv_expect; do
+    [[ -z "$_awkv_name" ]] && continue
+    contract_init "selftest-awkv-${_awkv_name}"
+    assert_no_awk_dash_v_regex_pattern \
+        "awk -v regex case ${_awkv_name}" \
+        "$_awkv_fixture_dir/$_awkv_file"
+    _assert_eq "$_awkv_expect" "${#CONTRACT_FAILURES[@]}" \
+        "awk -v case ${_awkv_name} must record ${_awkv_expect} failure(s)"
+    _assert_eq "$_awkv_expect" "$(_count_failures_by_kind awk-dash-v-regex)" \
+        "awk -v case ${_awkv_name} failures must all carry kind=awk-dash-v-regex"
+done <<'AWKV_CASES'
+pos-tilde|pos_tilde.sh|1
+pos-concat|pos_concat.sh|1
+pos-match|pos_match.sh|1
+pos-sub|pos_sub.sh|1
+pos-gsub|pos_gsub.sh|1
+pos-split|pos_split.sh|1
+pos-two-regex-vars|pos_two.sh|2
+neg-numeric|neg_numeric.sh|0
+neg-nr-window|neg_nrwindow.sh|0
+neg-index-literal|neg_index.sh|0
+neg-string-equality|neg_equality.sh|0
+neg-environ|neg_environ.sh|0
+neg-numeric-within-plus-environ|neg_mixed.sh|0
+neg-m1-sub-replacement|neg_sub_repl.sh|0
+neg-m1-gsub-target|neg_gsub_target.sh|0
+neg-m1-match-array|neg_match_arr.sh|0
+neg-m1-split-seps|neg_split_seps.sh|0
+pos-m1-sub-regex|pos_sub_pat.sh|1
+pos-m1-split-regex|pos_split_sep.sh|1
+pos-m1-gawk-direct|pos_gawk_direct.sh|1
+pos-m1-mawk-direct|pos_mawk_direct.sh|1
+pos-m1-busybox-direct|pos_busybox_direct.sh|1
+neg-m1-awklike-word|neg_awklike_word.sh|0
+pos-m2-second-awk|pos_second_awk.sh|1
+pos-m3-continuation-flag|pos_cont_flag.sh|1
+neg-fix1-tilde-and-arith|neg_tilde_and_arith.sh|0
+neg-fix1-tilde-or-arith|neg_tilde_or_arith.sh|0
+neg-fix1-tilde-and-numeric|neg_tilde_and_numeric.sh|0
+neg-fix1-tilde-or-eq|neg_tilde_or_eq.sh|0
+failclosed-tilde-in-string|failclosed_tilde_in_string.sh|1
+failclosed-tilde-in-comment|failclosed_tilde_in_comment.sh|1
+pos-regexlit-hash-then-match|pos_regexlit_hash_then_match.sh|1
+pos-regexlit-quote-then-match|pos_regexlit_quote_then_match.sh|1
+pos-fix1-tilde|pos_fix1_tilde.sh|1
+pos-fix1-concat|pos_fix1_concat.sh|1
+pos-fix1-match|pos_fix1_match.sh|1
+pos-fix2-apostrophe|pos_fix2_apostrophe.sh|1
+AWKV_CASES
+
+# Scenario 32 (cont.): missing-file suppression. After
+# contract_assert_file_exists marks a path missing, the helper must
+# short-circuit. Exactly one failure (status: missing) survives.
+contract_init "selftest-awkv-missing-suppression"
+_awkv_missing="$_awkv_fixture_dir/does-not-exist.sh"
+contract_assert_file_exists "$_awkv_missing" "awk-v missing fixture must be missing"
+assert_no_awk_dash_v_regex_pattern \
+    "awk-v helper must be suppressed on previously-missing file" \
+    "$_awkv_missing"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "awk-v helper must not double-record on missing file"
+_assert_eq 1 "$(_count_failures_by_kind status)" \
+    "only the contract_assert_file_exists status failure must survive"
+
+# Scenario 32 (cont.): awk-error fails CLOSED. Drive the helper through
+# `_define_awk_error_shim` so awk exits 2 with a synthetic stderr line;
+# the helper must record exactly one structured `awk-error` failure (NOT
+# an `awk-dash-v-regex` failure).
+_awkv_awk_error_fixture="$_awkv_fixture_dir/awk-error-fixture.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'echo placeholder' > "$_awkv_awk_error_fixture"
+_awkv_shim_output="$(
+    _define_awk_error_shim
+    contract_init "selftest-awkv-awk-error-shim"
+    assert_no_awk_dash_v_regex_pattern \
+        "awk-v helper must surface awk-error when awk exits non-zero" \
+        "$_awkv_awk_error_fixture"
+    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
+    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
+    done
+)"
+_awkv_count_line="$(printf '%s\n' "$_awkv_shim_output" | grep '^COUNT:')"
+_assert_eq "COUNT:1" "$_awkv_count_line" "awk-v awk-error shim must record exactly one failure"
+_awkv_entry_line="$(printf '%s\n' "$_awkv_shim_output" | grep '^ENTRY:' | head -n1)"
+if [[ "$_awkv_entry_line" != *"awk-error:"* ]]; then
+    fail "awk-v awk-error shim must record kind=awk-error (got: $_awkv_entry_line)"
+else
+    ok
+fi
+if [[ "$_awkv_entry_line" != *"exit=2"* ]]; then
+    fail "awk-v awk-error shim entry must include exit=2 (got: $_awkv_entry_line)"
+else
+    ok
+fi
+if [[ "$_awkv_entry_line" == *"awk-dash-v-regex:"* ]]; then
+    fail "awk-v awk-error branch must NOT also record awk-dash-v-regex (got: $_awkv_entry_line)"
+else
+    ok
+fi
+
+unset _awkv_fixture_dir _awkv_name _awkv_file _awkv_expect _awkv_missing \
+      _awkv_awk_error_fixture _awkv_shim_output _awkv_count_line _awkv_entry_line
+
 # --- Summary ---
 _selftest_flavor_tag="${__CONTRACT_SELFTEST_AWK_FLAVOR:-single}"
 if (( failures > 0 )); then

@@ -46,29 +46,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Setup Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-
-      - name: Install actionlint
-        run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          gopath="$(go env GOPATH)"
-          if [[ -z "$gopath" ]]; then
-            gopath="${HOME}/go"
-          fi
-          printf '%s\n' "$gopath/bin" >> "$GITHUB_PATH"
-
-      - name: Install yamllint
-        run: python3 -m pip install --user yamllint
-
-      - name: Diagnostics (workflow lint toolchain)
-        run: |
-          echo "PATH=$PATH"
-          command -v bash
-          command -v actionlint
-          command -v yamllint
+      - name: Warm workflow lint tool cache
+        # Tool resolution is hermetic and version-pinned via
+        # scripts/tools/registry.json + scripts/tools/tool-dispatch.sh:
+        # actionlint is downloaded from the pinned upstream release with
+        # checksum verification into .cache/tools/; yamllint runs as
+        # `<python> -m yamllint` so PATH-based wrapper discovery (the
+        # Windows hook failure root cause) is bypassed.
+        #
+        # Pinned references retained for actionlint-install-contracts.test.sh
+        # and as the documented manual fallback when dispatch fails:
+        #   actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+        #   yamllint:   python3 -m pip install --user yamllint==1.37.1
+        run: bash scripts/tools/tool-dispatch.sh warm actionlint yamllint
 
       - name: Run workflow lint checks
         run: /usr/bin/bash scripts/check-workflows.sh
@@ -531,7 +521,7 @@ jobs:
           host_port="${{ job.services.postgres.ports['5432'] }}"
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
-          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestTagRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestEmbeddingRepositoryContract|TestContactRepositoryContract|TestPushSubscriptionRepositoryContract|TestImportHistoryRepositoryContract|TestDeviceRegistrationRepositoryContract|TestNotificationRepositoryContract|TestBookFormatRepositoryContract|TestRecommendationRepositoryContract|TestLoanRepositoryContract|TestEditionsRepositoryContract|TestSourceConfigRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract|TestReadingStatusRepositoryContract|TestPersonalRecommendationRepositoryContract|TestRecommendationCacheRepositoryContract|TestBackupRepositoryContract|TestMetadataRepositoryContract|TestSyncRepositoryContract|TestMegaBackupRepositoryContract|TestEnrichmentJobsRepositoryContract|TestCalibreRepositoryContract|TestBookRepositoryContract|TestBookRepository_ListBookIDsForEnrichmentFilterContract|TestIdentityRepositoryContract|TestRollingDeployLegacyBookInsertDefaultsAddedColumns|TestRollingDeployLegacyEditionInsertDefaultsAddedColumns|TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns)$'
+          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestBackupRepositoryContract|TestBookFormatRepositoryContract|TestBookRepositoryContract|TestBookRepository_ListBookIDsForEnrichmentFilterContract|TestCalibreRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestContactRepositoryContract|TestDeactivateGuardAndSessionRevokeAllContract|TestDeviceRegistrationRepositoryContract|TestEditionsRepositoryContract|TestEmbeddingRepositoryContract|TestEnrichmentJobsRepositoryContract|TestIdentityBootstrapBackfillContract|TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency|TestIdentityRepositoryContract|TestImportHistoryRepositoryContract|TestLegacyUserlessPushDeviceRowsClaimedByScopedRepositories|TestLoanRepositoryContract|TestMegaBackupRepositoryContract|TestMetadataRepositoryContract|TestNotificationDeliveryPreferencesContract|TestNotificationRepositoryContract|TestPersonalRecommendationRepositoryContract|TestPurgeAndTombstoneAccountContract|TestPushSubscriptionRepositoryContract|TestReadingStatusRepositoryContract|TestRecommendationCacheRepositoryContract|TestRecommendationRepositoryContract|TestRollingDeployLegacyBookInsertDefaultsAddedColumns|TestRollingDeployLegacyEditionInsertDefaultsAddedColumns|TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns|TestRollingDeployLegacyPushDeviceInsertOwnershipRecovery|TestSessionRefreshRepositoryContract|TestSourceConfigRepositoryContract|TestSyncRepositoryContract|TestTagRepositoryContract|TestUserContentListAllByUserContract|TestUserPreferenceRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract)$'
           go test -tags fts5 ./internal/db \
             -run "$repository_contracts" \
             -count=1
@@ -773,6 +763,9 @@ jobs:
       - name: Check generated API client freshness
         run: npm run check:api-client
 
+      - name: Test API client generator logic
+        run: npm run test:api-client-generator
+
       - name: Build generated packages
         run: npm run build:packages
 
@@ -829,6 +822,149 @@ jobs:
 
       - name: Run dev reliability checks
         run: make dev-reliability
+
+  dev-script-reliability-windows:
+    name: Dev Script Reliability (Windows ARM64)
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    # always() so this job still RUNS and fails loudly with attribution (via the
+    # "Verify lint prerequisite" step) when an upstream prerequisite fails,
+    # instead of being skipped-in-needs. It must NEVER carry a job-level if that
+    # can be false on a pull_request: a skipped required check counts as passing
+    # and the latest run on a SHA wins, so a falsifiable guard could launder a
+    # red gate into a false green. Mirrors the existing Windows matrix legs.
+    if: ${{ always() }}
+    needs:
+      - lint-workflows
+      - changelog-gate
+    steps:
+      - name: Verify lint prerequisite
+        if: ${{ needs.lint-workflows.result != 'success' || needs.changelog-gate.result != 'success' }}
+        shell: bash
+        run: |
+          echo "::error::lint-workflows and changelog-gate must pass before the Windows dev-script reliability tests can run"
+          echo "Windows dev-script diagnostics: \
+            lint-workflows.result=${{ needs.lint-workflows.result }} \
+            changelog-gate.result=${{ needs.changelog-gate.result }}"
+          {
+            echo "### Windows dev-script reliability gate"
+            echo ""
+            echo "- lint-workflows.result=${{ needs.lint-workflows.result }}"
+            echo "- changelog-gate.result=${{ needs.changelog-gate.result }}"
+            echo "- next_step=Inspect the Lint Workflows and Changelog Gate jobs for the first upstream failure"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Install Node workspace dependencies
+        run: npm ci
+
+      - name: Verify workspace resolution from web
+        shell: pwsh
+        run: |
+          # Mirrors the launcher's post-install probe (Test-WorkspaceResolution
+          # in scripts/dev.ps1, verify_workspace_packages in scripts/dev.sh):
+          # node --input-type=module -e "import.meta.resolve('<pkg>')" from the
+          # web/ workspace. If npm ci ever silently fails to materialize the
+          # @lit-ledger/* workspace symlinks on Windows (junction failure under
+          # cross-platform install state churn — the exact failure mode
+          # reported by users running scripts\dev.ps1 from native Windows), this
+          # step turns that silent failure into a CI red instead of a runtime
+          # Vite "Failed to resolve import" surprise.
+          $ErrorActionPreference = 'Stop'
+          Push-Location web
+          try {
+            $packages = @('@lit-ledger/api-client', '@lit-ledger/domain')
+            foreach ($pkg in $packages) {
+              $script = "const url = import.meta.resolve('$pkg'); if (!url) process.exit(2);"
+              & node --input-type=module -e $script
+              if ($LASTEXITCODE -ne 0) {
+                throw "Workspace package '$pkg' did not resolve from web/ (node exit=$LASTEXITCODE) - npm ci did not materialize the workspace symlink"
+              }
+              Write-Host "OK: $pkg resolved from web/"
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Verify auto-heal restores workspace packages
+        shell: pwsh
+        run: |
+          # End-to-end smoke of the launcher's auto-heal path on a real Windows
+          # runner: deliberately delete node_modules/@lit-ledger/ to simulate
+          # the broken-symlink scenario the user reported, confirm the probe
+          # fails (sanity-checks the test itself), invoke clean-node-modules.ps1
+          # + npm install (the same sequence Invoke-WorkspaceHeal in
+          # scripts/dev.ps1 runs), and re-probe to assert the heal actually
+          # restored the workspace. Proves the heal code path WORKS, not just
+          # that it EXISTS in the launcher source.
+          $ErrorActionPreference = 'Stop'
+
+          $scopeDir = Join-Path (Get-Location) 'node_modules/@lit-ledger'
+          Write-Host "Step 1: deleting $scopeDir to simulate broken workspace state"
+          if (Test-Path -LiteralPath $scopeDir) {
+            Remove-Item -LiteralPath $scopeDir -Recurse -Force
+          } else {
+            Write-Host "note: $scopeDir was already absent"
+          }
+
+          Write-Host 'Step 2: confirming the workspace-resolution probe fails after deletion (sanity check)'
+          Push-Location web
+          try {
+            $probeScript = "const url = import.meta.resolve('@lit-ledger/api-client'); if (!url) process.exit(2);"
+            & node --input-type=module -e $probeScript 2>$null
+            $probeExit = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          if ($probeExit -eq 0) {
+            throw "Sanity check failed: probe still succeeded after deleting node_modules/@lit-ledger/ (heal-path test cannot prove anything)"
+          }
+          Write-Host "OK: probe failed as expected (exit=$probeExit)"
+
+          Write-Host 'Step 3: invoking scripts/clean-node-modules.ps1 (matches Invoke-WorkspaceHeal)'
+          & ./scripts/clean-node-modules.ps1
+          if ($LASTEXITCODE -ne 0) {
+            throw "clean-node-modules.ps1 failed (exit=$LASTEXITCODE)"
+          }
+
+          Write-Host 'Step 4: reinstalling workspaces (matches Invoke-WorkspaceHeal)'
+          & npm install --workspaces --include-workspace-root --include=dev --include=optional
+          if ($LASTEXITCODE -ne 0) {
+            throw "npm install after clean failed (exit=$LASTEXITCODE)"
+          }
+
+          Write-Host 'Step 5: re-running the workspace-resolution probe; it must now succeed'
+          Push-Location web
+          try {
+            $packages = @('@lit-ledger/api-client', '@lit-ledger/domain')
+            foreach ($pkg in $packages) {
+              $script = "const url = import.meta.resolve('$pkg'); if (!url) process.exit(2);"
+              & node --input-type=module -e $script
+              if ($LASTEXITCODE -ne 0) {
+                throw "Auto-heal failed: '$pkg' still does not resolve from web/ after clean + reinstall (node exit=$LASTEXITCODE)"
+              }
+              Write-Host "OK: $pkg resolved from web/ after heal"
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Verify Vite workspace executable
+        run: npm exec --no --workspace web -- vite --version
+
+      - name: Run dev.ps1 PowerShell tests
+        shell: pwsh
+        run: ./scripts/dev.ps1.test.ps1
 
   vulncheck-backend:
     name: Vulnerability Scan (govulncheck)
@@ -1073,6 +1209,7 @@ jobs:
       - test-frontend-e2e
       - api-contracts
       - dev-script-reliability
+      - dev-script-reliability-windows
       - vulncheck-backend
       - supervisor-integration
       - build

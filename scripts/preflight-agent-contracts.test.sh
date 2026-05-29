@@ -33,7 +33,7 @@ assert_pattern_in_file 'scripts/workflow-contracts\.test\.sh' "preflight agent c
 assert_pattern_in_file 'make -C "[$]REPO_ROOT" "[$]target"' "preflight agent contracts must run make targets from the repository root" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'lint-workflows' "preflight agent contracts must be able to run workflow YAML/action lint" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_workflow_lint_path\(\)' "preflight agent contracts must keep workflow lint dispatch separate from workflow contract dispatch" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|Makefile' "preflight agent contracts must dispatch workflow lint for workflow lint inputs" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.github/workflows/\*\|\.github/dependabot\.yml\|\.yamllint\|scripts/check-workflows\.sh\|scripts/check-workflow-lint-deps\.sh\|scripts/check-workflow-lint-deps\.ps1\|Makefile' "preflight agent contracts must dispatch workflow lint for workflow lint inputs" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/check-ci-workflow-guards\.mjs\|scripts/check-ci-workflow-guards\.test\.mjs\|scripts/check-live-required-check\.mjs\|scripts/check-live-required-check\.test\.mjs' "preflight agent contracts must dispatch workflow contracts for CI workflow semantic guard changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/workflows/release\.yml\|\.goreleaser\.yml\|docker/Dockerfile\|scripts/release-contracts\.test\.sh' "preflight agent contracts must dispatch release contracts for release build path changes" "$PREFLIGHT_SCRIPT"
@@ -44,9 +44,38 @@ assert_pattern_in_file 'scripts/docker-workspace-manifests\.test\.sh' "preflight
 assert_pattern_in_file 'scripts/contract-assertions-lib\.test\.sh' "preflight agent contracts must be able to run the contract-assertions lib self-test" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/shell-lint-contracts\.test\.sh' "preflight agent contracts must be able to run shell lint contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dev-deps-otel-required\.test\.sh' "preflight agent contracts must be able to run the dev-deps OTEL wrapper test" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/npmrc-workspace-contracts\.test\.sh' "preflight agent contracts must be able to run npmrc workspace contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.npmrc\|\*/\.npmrc' "preflight agent contracts must dispatch npmrc workspace contracts for npmrc changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/workspace-dep-spec-contracts\.test\.sh' "preflight agent contracts must be able to run workspace dep spec contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_workspace_dep_spec_contract_path\(\)' "preflight agent contracts must define the workspace dep spec dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/clean-node-modules-behavior\.test\.sh' "preflight agent contracts must reference the clean-node-modules behavioral smoke in the recovery-script dispatch matcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/dev-launcher-workspace-resolution-contracts\.test\.sh' "preflight agent contracts must be able to run dev launcher workspace resolution contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_dev_launcher_workspace_resolution_contract_path\(\)' "preflight agent contracts must define the dev-launcher workspace resolution dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/dev\.sh\|scripts/dev\.ps1\|scripts/dev-launcher-workspace-resolution-contracts\.test\.sh' "preflight agent contracts must dispatch dev-launcher workspace resolution contracts for launcher/test changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.llm/skills/dev-launcher-contracts\.md\|\.llm/skills/quick-launch-dev-troubleshooting\.md' "preflight agent contracts must dispatch dev-launcher workspace resolution contracts for skill doc changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/ruleset-contracts\.test\.sh' "preflight agent contracts must be able to run ruleset contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/ruleset-status-checks\.test\.sh' "preflight agent contracts must be able to run ruleset parser tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/apply-rulesets\.test\.sh' "preflight agent contracts must be able to run apply-rulesets tests" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/editor-safety-contracts\.test\.sh' "preflight agent contracts must be able to run editor safety contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_editor_safety_contract_path\(\)' "preflight agent contracts must define the editor safety dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.gitignore\|\.vscode/\*\|\.claude/\*\.json\|\.cursor/\*\|\.continue/\*\|\.windsurf/\*\|\.zed/\*' "preflight agent contracts must dispatch editor safety contracts for editor/AI config changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/exec-bit-contracts\.test\.sh' "preflight agent contracts must be able to run exec-bit contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/exec-bit-contracts-unit\.test\.sh' "preflight agent contracts must be able to run exec-bit behavior tests" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_exec_bit_contract_path\(\)' "preflight agent contracts must define the exec-bit dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/exec-bit-contracts\.test\.sh\|scripts/exec-bit-contracts-unit\.test\.sh' "preflight agent contracts must dispatch exec-bit checks for exec-bit contract changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'test-esm-entrypoint-contracts' "preflight agent contracts must be able to run ESM entrypoint contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_esm_entrypoint_contract_path\(\)' "preflight agent contracts must define the ESM entrypoint dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\*\.mjs\|Makefile' "preflight agent contracts must dispatch ESM entrypoint contracts for tracked mjs changes anywhere in the repo" "$PREFLIGHT_SCRIPT"
+assert_absent_pattern_in_file 'scripts/\*\.mjs\|scripts/lib/\*\.mjs' "preflight agent contracts must avoid overlapping mjs case branches (bash case * spans /)" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/lint-settings-registry-mirror\.sh' "preflight agent contracts must be able to run the settings-registry mirror lint" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_settings_registry_mirror_path\(\)' "preflight agent contracts must define the settings-registry mirror dispatch matcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'internal/settings/\*\|cmd/generate-settings-registry/\*\|web/src/lib/settings-registry\.ts\|scripts/lint-settings-registry-mirror\.sh' "preflight agent contracts must dispatch the settings-registry mirror lint for settings mirror changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_skills_index_mirror_path\(\)' "preflight agent contracts must define the skills-index mirror dispatch matcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.llm/context\.md\|\.llm/skills-index\.md\|\.llm/skills/\*\|scripts/generate-skills-index\.ps1\|scripts/lint-llm-instructions\.ps1' "preflight agent contracts must dispatch skills-index mirror lint for LLM mirror inputs" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/lint-postgres-contract-step-mirror\.sh' "preflight agent contracts must be able to run the Postgres contract-step mirror lint" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_postgres_contract_step_path\(\)' "preflight agent contracts must define the Postgres contract-step dispatch matcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.github/workflows/\*\|internal/db/\*_test\.go\|cmd/generate-postgres-contract-step/\*\|scripts/lint-postgres-contract-step-mirror\.sh' "preflight agent contracts must dispatch the Postgres contract-step mirror lint for workflow and internal/db test changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'internal/db/\*/\*_test\.go' "preflight agent contracts must exclude nested internal/db subpackage tests from the Postgres contract-step dispatch (discovery is non-recursive)" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.devcontainer/\*\|scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must dispatch devcontainer contracts for .devcontainer and script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'docker/Dockerfile\|package\.json\|package-lock\.json\|scripts/docker-workspace-manifests\.test\.sh' "preflight agent contracts must dispatch Docker workspace manifest contracts for Docker/npm manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'web/package\.json\|packages/\*/package\.json\|apps/\*/package\.json' "preflight agent contracts must dispatch Docker workspace manifest contracts for workspace package manifest changes" "$PREFLIGHT_SCRIPT"
@@ -68,6 +97,7 @@ assert_absent_pattern_in_file '\.llm/\*\.md[[:space:]]*\|[[:space:]]*\.llm/skill
 assert_pattern_in_file '"preflight:agent-contracts"' "package.json must expose preflight:agent-contracts" "$PACKAGE_JSON"
 assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-workflow' "preflight:all-early must include agent workflow preflights" "$PACKAGE_JSON"
 assert_absent_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-contracts' "preflight:all-early must not duplicate preflight:agent-contracts outside preflight:agent-workflow" "$PACKAGE_JSON"
+assert_absent_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:settings-registry' "preflight:all-early must not unconditionally run Go-generator-backed settings-registry mirror lint" "$PACKAGE_JSON"
 # Shift-left for oversized .llm/**/*.md files: preflight:all-early must
 # chain lint:skill-sizes so agents catch 300-line overflow before first
 # `git add`, not only at pre-commit. The peer agent contract and shell-lint
@@ -80,6 +110,8 @@ assert_pattern_in_file '^check-agent-contracts-early:' "Makefile must define che
 assert_pattern_in_file '^check-agent-shell-guardrails-early:' "Makefile must define check-agent-shell-guardrails-early target" "$MAKEFILE"
 assert_pattern_in_file '^check-agent-workflow-preflights:.*check-agent-contracts-early' "check-agent-workflow-preflights must include check-agent-contracts-early" "$MAKEFILE"
 assert_pattern_in_file '^check-agent-workflow-preflights:.*check-agent-shell-guardrails-early' "check-agent-workflow-preflights must include check-agent-shell-guardrails-early" "$MAKEFILE"
+assert_absent_pattern_in_file '^check-agent-workflow-preflights:.*check-runtime-contracts-early' "check-agent-workflow-preflights must not unconditionally run Go-backed runtime contracts" "$MAKEFILE"
+assert_pattern_in_file '^agent-workflow-checks:.*check-runtime-contracts-early' "agent-workflow-checks must run runtime contracts in the explicit full gate" "$MAKEFILE"
 
 # Surface declarative contract violations before running the expensive
 # functional fixtures below.
@@ -132,8 +164,8 @@ run_preflight() {
     local msg="$1"
     local log rc=0
     log="$(mktemp)"
-    TMP_CONTRACT_LOG="$contract_log" bash scripts/preflight-agent-contracts.sh \
-        >"$log" 2>&1 || rc=$?
+    TMP_CONTRACT_LOG="$contract_log" TOOL_DISPATCH_LOG="$tool_dispatch_log" \
+        bash scripts/preflight-agent-contracts.sh >"$log" 2>&1 || rc=$?
     if [[ "$rc" -ne 0 ]]; then
         echo "--- preflight output (rc=$rc) ---" >&2
         sed 's/^/    /' "$log" >&2
@@ -155,7 +187,8 @@ assert_log_not_contains() {
 
 tmp_repo="$(mktemp -d "${TMPDIR:-/tmp}/preflight-agent-contracts-XXXXXX")"
 contract_log="$(mktemp "${TMPDIR:-/tmp}/preflight-agent-contracts-log-XXXXXX")"
-trap 'rm -rf "$tmp_repo"; rm -f "$contract_log"' EXIT INT TERM
+tool_dispatch_log="$(mktemp "${TMPDIR:-/tmp}/preflight-agent-contracts-dispatch-XXXXXX")"
+trap 'rm -rf "$tmp_repo"; rm -f "$contract_log" "$tool_dispatch_log"' EXIT INT TERM
 
 mkdir -p "$tmp_repo/scripts" "$tmp_repo/.llm" "$tmp_repo/.githooks" "$tmp_repo/.github/workflows"
 cp "$PREFLIGHT_SCRIPT" "$tmp_repo/scripts/preflight-agent-contracts.sh"
@@ -173,9 +206,19 @@ stub_contract_script "$tmp_repo/scripts/shell-lint-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/lint-stat-card-link.test.sh"
 stub_contract_script "$tmp_repo/scripts/llm-context-test-refs.test.sh"
 stub_contract_script "$tmp_repo/scripts/dev-deps-otel-required.test.sh"
+stub_contract_script "$tmp_repo/scripts/npmrc-workspace-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/clean-node-modules-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/clean-node-modules-behavior.test.sh"
+stub_contract_script "$tmp_repo/scripts/workspace-dep-spec-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/dev-launcher-workspace-resolution-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/ruleset-contracts.test.sh"
 stub_contract_script "$tmp_repo/scripts/ruleset-status-checks.test.sh"
 stub_contract_script "$tmp_repo/scripts/apply-rulesets.test.sh"
+stub_contract_script "$tmp_repo/scripts/editor-safety-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/exec-bit-contracts.test.sh"
+stub_contract_script "$tmp_repo/scripts/exec-bit-contracts-unit.test.sh"
+stub_contract_script "$tmp_repo/scripts/lint-settings-registry-mirror.sh"
+stub_contract_script "$tmp_repo/scripts/lint-postgres-contract-step-mirror.sh"
 mkdir -p "$tmp_repo/scripts/lib"
 cat > "$tmp_repo/scripts/lib/contract-assertions.sh" <<'LIBEOF'
 #!/usr/bin/env bash
@@ -194,6 +237,27 @@ cat > "$tmp_repo/scripts/lint-shell-files.sh" <<'EOF'
 exit 0
 EOF
 chmod +x "$tmp_repo/scripts/lint-shell-files.sh"
+mkdir -p "$tmp_repo/scripts/tools"
+# Stub tool-dispatch.sh records its argv to TOOL_DISPATCH_LOG. The preflight
+# runner should not call it directly because Makefile dependency preflights own
+# workflow-tool warming; the log stays available to catch accidental duplicate
+# warm calls.
+# shellcheck disable=SC2016 # Generated stub must preserve TOOL_DISPATCH_LOG for runtime expansion.
+cat > "$tmp_repo/scripts/tools/tool-dispatch.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+: "${TOOL_DISPATCH_LOG:?TOOL_DISPATCH_LOG is required}"
+printf '%s\n' "$*" >>"$TOOL_DISPATCH_LOG"
+exit 0
+EOF
+chmod +x "$tmp_repo/scripts/tools/tool-dispatch.sh"
+# Stub run-pwsh.sh so the dispatcher's pwsh probe always returns
+# "not usable" and the bash fallback path is exercised in the fixture.
+cat > "$tmp_repo/scripts/run-pwsh.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$tmp_repo/scripts/run-pwsh.sh"
 cat > "$tmp_repo/scripts/preflight-shell-lint.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -215,11 +279,15 @@ EOF
 chmod +x "$tmp_repo/scripts/dep-state-init.sh" "$tmp_repo/scripts/dev-deps-doctor.sh"
 
 cat > "$tmp_repo/Makefile" <<'MKEOF'
-.PHONY: lint-skill-sizes lint-workflows
+.PHONY: lint-skill-sizes lint-workflows lint-llm-instructions test-esm-entrypoint-contracts
 lint-skill-sizes:
 	@echo "lint-skill-sizes" >> $${TMP_CONTRACT_LOG}
 lint-workflows:
 	@echo "lint-workflows" >> $${TMP_CONTRACT_LOG}
+lint-llm-instructions:
+	@echo "lint-llm-instructions" >> $${TMP_CONTRACT_LOG}
+test-esm-entrypoint-contracts:
+	@echo "test-esm-entrypoint-contracts" >> $${TMP_CONTRACT_LOG}
 MKEOF
 
 cat > "$tmp_repo/.llm/context.md" <<'EOF'
@@ -275,6 +343,10 @@ cat > "$tmp_repo/scripts/check-live-required-check.test.mjs" <<'EOF'
 #!/usr/bin/env node
 process.exit(0);
 EOF
+mkdir -p "$tmp_repo/scripts/lib"
+cat > "$tmp_repo/scripts/lib/esm-entrypoint.mjs" <<'EOF'
+export const isMainModule = () => false;
+EOF
 chmod +x "$tmp_repo/scripts/check-workflows.sh"
 cat > "$tmp_repo/.goreleaser.yml" <<'EOF'
 version: 2
@@ -310,6 +382,11 @@ mkdir -p "$tmp_repo/web"
 cat > "$tmp_repo/web/package.json" <<'EOF'
 {"name":"web-stub","version":"0.0.0"}
 EOF
+mkdir -p "$tmp_repo/web/scripts"
+cat > "$tmp_repo/web/scripts/client-tool.mjs" <<'EOF'
+#!/usr/bin/env node
+process.exit(0);
+EOF
 
 (
     cd "$tmp_repo"
@@ -330,6 +407,7 @@ EOF
     run_preflight "preflight agent contracts must pass for .llm changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for .llm changes"
     assert_log_contains "$contract_log" "lint-skill-sizes" "preflight agent contracts must run LLM file size checks for .llm changes"
+    assert_log_contains "$contract_log" "lint-llm-instructions" "preflight agent contracts must run skills-index mirror lint for .llm changes"
     assert_log_contains "$contract_log" "llm-context-test-refs.test.sh" "preflight agent contracts must run the llm-context _test.go reference check for .llm/context.md changes"
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for .llm-only changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for .llm-only changes"
@@ -354,6 +432,7 @@ EOF
     run_preflight "preflight agent contracts must pass for .llm/skills changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for .llm/skills changes"
     assert_log_contains "$contract_log" "lint-skill-sizes" "preflight agent contracts must run LLM file size checks for .llm/skills changes"
+    assert_log_contains "$contract_log" "lint-llm-instructions" "preflight agent contracts must run skills-index mirror lint for .llm/skills changes"
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for .llm/skills-only changes"
 
     git reset --hard HEAD >/dev/null 2>&1
@@ -371,17 +450,59 @@ EOF
 
     echo "# ci update" >> .github/workflows/ci.yml
     : > "$contract_log"
+    : > "$tool_dispatch_log"
     run_preflight "preflight agent contracts must pass for ci workflow changes"
     assert_log_contains "$contract_log" "changelog-contracts.test.sh" "preflight agent contracts must run changelog contracts for ci workflow changes"
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for ci workflow changes"
     assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for ci workflow changes"
+    assert_log_not_contains "$tool_dispatch_log" "warm actionlint yamllint" "preflight agent contracts must not duplicate Makefile workflow-tool warming"
     assert_log_contains "$contract_log" "ruleset-contracts.test.sh" "preflight agent contracts must run ruleset contracts for CI gate workflow changes"
     assert_log_contains "$contract_log" "ruleset-status-checks.test.sh" "preflight agent contracts must run ruleset parser tests for CI gate workflow changes"
     assert_log_contains "$contract_log" "apply-rulesets.test.sh" "preflight agent contracts must run apply-rulesets tests for CI gate workflow changes"
+    assert_log_contains "$contract_log" "lint-postgres-contract-step-mirror.sh" "preflight agent contracts must run the Postgres contract-step mirror lint for ci workflow changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for ci-only workflow changes"
     assert_log_not_contains "$contract_log" "lint-skill-sizes" "preflight agent contracts should not run LLM file size checks for ci-only workflow changes"
 
     git reset --hard HEAD >/dev/null 2>&1
+
+    # An internal/db test change must dispatch the Postgres contract-step mirror
+    # lint (the canonical regex is derived from the internal/db test set) but
+    # NOT the broad workflow/release/dependabot dispatchers.
+    mkdir -p internal/db
+    echo "package db" > internal/db/sample_contract_test.go
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for internal/db test changes"
+    assert_log_contains "$contract_log" "lint-postgres-contract-step-mirror.sh" "preflight agent contracts must run the Postgres contract-step mirror lint for internal/db test changes"
+    assert_log_contains "$contract_log" "llm-context-test-refs.test.sh" "preflight agent contracts must run the llm-context reference check for internal/db test changes"
+    assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for internal/db-test-only changes"
+    assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for internal/db-test-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf internal/db
+
+    mkdir -p internal/settings
+    echo "package settings" > internal/settings/sample_registry.go
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for settings registry changes"
+    assert_log_contains "$contract_log" "lint-settings-registry-mirror.sh" "preflight agent contracts must run the settings-registry mirror lint for internal/settings changes"
+    assert_log_not_contains "$contract_log" "lint-postgres-contract-step-mirror.sh" "preflight agent contracts should not run the Postgres mirror lint for settings-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf internal/settings
+
+    # A NESTED internal/db subpackage test change must NOT dispatch the
+    # Postgres contract-step mirror lint: discovery is non-recursive
+    # (os.ReadDir over internal/db only), so a subpackage test is never part
+    # of the canonical set. bash `case` `*` spans `/`, so this guards against
+    # the unqualified internal/db/*_test.go glob over-triggering.
+    mkdir -p internal/db/sub
+    echo "package sub" > internal/db/sub/nested_test.go
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for nested internal/db subpackage test changes"
+    assert_log_not_contains "$contract_log" "lint-postgres-contract-step-mirror.sh" "preflight agent contracts must NOT run the Postgres contract-step mirror lint for nested internal/db subpackage test changes (discovery is non-recursive)"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf internal/db
 
     printf '{"name":"main-required-checks","rules":[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"CI Success"}]}}]}\n' > .github/rulesets/main.json
     : > "$contract_log"
@@ -425,6 +546,7 @@ EOF
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for CI workflow semantic guard changes"
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for CI workflow semantic guard changes"
+    assert_log_contains "$contract_log" "test-esm-entrypoint-contracts" "preflight agent contracts must run ESM entrypoint contracts for mjs script changes"
     assert_log_not_contains "$contract_log" "lint-workflows" "preflight agent contracts should not run workflow lint for CI workflow semantic guard-only changes"
     assert_log_not_contains "$contract_log" "release-contracts.test.sh" "preflight agent contracts should not run release contracts for CI workflow semantic guard-only changes"
 
@@ -435,7 +557,39 @@ EOF
     run_preflight "preflight agent contracts must pass for live required-check guard changes"
     assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for live required-check guard changes"
     assert_log_contains "$contract_log" "ruleset-contracts.test.sh" "preflight agent contracts must run ruleset contracts for live required-check guard changes"
+    assert_log_contains "$contract_log" "test-esm-entrypoint-contracts" "preflight agent contracts must run ESM entrypoint contracts for live mjs guard changes"
     assert_log_not_contains "$contract_log" "lint-workflows" "preflight agent contracts should not run workflow lint for live required-check guard-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "// entrypoint helper update" >> scripts/lib/esm-entrypoint.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for ESM entrypoint helper changes"
+    assert_log_contains "$contract_log" "test-esm-entrypoint-contracts" "preflight agent contracts must run ESM entrypoint contracts for helper changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "// web mjs update" >> web/scripts/client-tool.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for nested ESM changes outside scripts"
+    assert_log_contains "$contract_log" "test-esm-entrypoint-contracts" "preflight agent contracts must run ESM entrypoint contracts for any .mjs path"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    mkdir -p .vscode
+    printf '{"editor.formatOnSave": true}\n' > .vscode/settings.json
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for editor config changes"
+    assert_log_contains "$contract_log" "editor-safety-contracts.test.sh" "preflight agent contracts must run editor safety contracts for VS Code workspace settings changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf .vscode
+
+    echo "# exec-bit contract update" >> scripts/exec-bit-contracts.test.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for exec-bit contract changes"
+    assert_log_contains "$contract_log" "exec-bit-contracts.test.sh" "preflight agent contracts must run exec-bit contracts for exec-bit contract changes"
+    assert_log_contains "$contract_log" "exec-bit-contracts-unit.test.sh" "preflight agent contracts must run exec-bit behavior tests for exec-bit contract changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -600,6 +754,101 @@ STUB
     git reset --hard HEAD >/dev/null 2>&1
     rm -f scripts/lint-stat-card-link.sh
 
+    printf 'legacy-peer-deps=false\n' > web/.npmrc
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for workspace npmrc changes"
+    assert_log_contains "$contract_log" "npmrc-workspace-contracts.test.sh" "preflight agent contracts must run npmrc workspace contracts for workspace-local .npmrc changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -f web/.npmrc
+
+    # clean-node-modules dispatch: editing either the recovery script or
+    # its contract test must fire BOTH the static contract AND the
+    # behavioral smoke. The behavioral smoke is the only test that catches
+    # a probe regression like the rimraf `--version` form (rimraf 5.x
+    # removed it) because the static contract is source-text only.
+    cat > scripts/clean-node-modules.sh <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+    chmod +x scripts/clean-node-modules.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for clean-node-modules recovery script changes"
+    assert_log_contains "$contract_log" "clean-node-modules-contracts.test.sh" "preflight agent contracts must run the clean-node-modules static contract for recovery script changes"
+    assert_log_contains "$contract_log" "clean-node-modules-behavior.test.sh" "preflight agent contracts must run the clean-node-modules behavioral smoke for recovery script changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -f scripts/clean-node-modules.sh
+
+    # Editing the clean-node-modules BEHAVIORAL smoke test itself must also
+    # fire BOTH dispatchers (a regression in the behavior smoke must surface
+    # at preflight time even when the static contract is untouched).
+    echo "# behavior-smoke edit" >> scripts/clean-node-modules-behavior.test.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for clean-node-modules behavioral smoke self-test changes"
+    assert_log_contains "$contract_log" "clean-node-modules-contracts.test.sh" "preflight agent contracts must run the clean-node-modules static contract for behavioral smoke self-test changes"
+    assert_log_contains "$contract_log" "clean-node-modules-behavior.test.sh" "preflight agent contracts must run the clean-node-modules behavioral smoke for behavioral smoke self-test changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    # workspace-dep-spec dispatch: editing a workspace package.json must
+    # fire the workspace-dep-spec contract so a regression to `file:` /
+    # `workspace:*` / version-range deps surfaces at preflight time. The
+    # web/package.json edit ALSO triggers dependabot + docker-workspace-
+    # manifest dispatchers (sibling matchers), so assert only the new
+    # dispatcher here.
+    printf '{"name":"web-stub","version":"0.0.2"}\n' > web/package.json
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for workspace package.json changes (dep-spec dispatch)"
+    assert_log_contains "$contract_log" "workspace-dep-spec-contracts.test.sh" "preflight agent contracts must run workspace dep spec contracts for workspace package.json changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    # Editing the workspace-dep-spec contract test itself must fire its
+    # dispatcher (so a broken contract test is caught before staging).
+    echo "# self-test edit" >> scripts/workspace-dep-spec-contracts.test.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for workspace-dep-spec contract self-test changes"
+    assert_log_contains "$contract_log" "workspace-dep-spec-contracts.test.sh" "preflight agent contracts must run workspace dep spec contracts for self-test changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    # dev-launcher workspace resolution dispatch: creating a NEW dev.sh
+    # (the baseline tmp_repo does NOT have one) must fire the Layer-2
+    # contract. dev.sh ALSO triggers the dev-deps-otel-required test
+    # (sibling matcher); assert only the new dispatcher here.
+    cat > scripts/dev.sh <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+    chmod +x scripts/dev.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dev.sh changes (workspace resolution dispatch)"
+    assert_log_contains "$contract_log" "dev-launcher-workspace-resolution-contracts.test.sh" "preflight agent contracts must run dev-launcher workspace resolution contracts for dev.sh changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -f scripts/dev.sh
+
+    # Editing the dev-launcher workspace resolution contract test itself
+    # must fire its dispatcher. The baseline already has a stub committed,
+    # so append a comment so the diff is non-empty.
+    echo "# self-test edit" >> scripts/dev-launcher-workspace-resolution-contracts.test.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dev-launcher workspace resolution self-test changes"
+    assert_log_contains "$contract_log" "dev-launcher-workspace-resolution-contracts.test.sh" "preflight agent contracts must run dev-launcher workspace resolution contracts for self-test changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    # Editing the troubleshooting / dev-launcher skill docs must also fire
+    # the Layer-2 contract (those docs pin the diagnostic remediation
+    # strings the launcher contracts reference).
+    echo "# launcher contract update" >> .llm/skills/dev-launcher-contracts.md
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for dev-launcher skill doc changes"
+    assert_log_contains "$contract_log" "dev-launcher-workspace-resolution-contracts.test.sh" "preflight agent contracts must run dev-launcher workspace resolution contracts for skill doc changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
     # Negative case: an unrelated path change must NOT fire the
     # dependabot contracts dispatcher. The changelog contracts matcher
     # is intentionally broad (Makefile, .llm/*, etc.), so pick a
@@ -610,6 +859,10 @@ STUB
     run_preflight "preflight agent contracts must pass for unrelated path changes"
     assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts must NOT run dependabot contracts for unrelated path changes"
     assert_log_not_contains "$contract_log" "contract-assertions-lib.test.sh" "preflight agent contracts must NOT run contract-assertions lib self-test for unrelated path changes"
+    assert_log_not_contains "$contract_log" "workspace-dep-spec-contracts.test.sh" "preflight agent contracts must NOT run workspace dep spec contracts for unrelated path changes"
+    assert_log_not_contains "$contract_log" "dev-launcher-workspace-resolution-contracts.test.sh" "preflight agent contracts must NOT run dev-launcher workspace resolution contracts for unrelated path changes"
+    assert_log_not_contains "$contract_log" "editor-safety-contracts.test.sh" "preflight agent contracts must NOT run editor safety contracts for unrelated path changes"
+    assert_log_not_contains "$contract_log" "test-esm-entrypoint-contracts" "preflight agent contracts must NOT run ESM entrypoint contracts for unrelated path changes"
 )
 
 contract_finish

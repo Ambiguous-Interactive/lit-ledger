@@ -424,6 +424,36 @@ paths:
             without orphaning the instance.
         "500":
           description: Internal server error during account deactivation.
+  /api/profile/delete:
+    post:
+      operationId: deleteAccount
+      summary: >-
+        Hard-delete (GDPR erasure) the authenticated caller's own account.
+      description: >
+        Irreversibly erases the caller's account using the anonymize-tombstone
+        model: the users row is kept but anonymized (status=deleted, display
+        name replaced, email/avatar nulled) and every per-user content row
+        (ratings, reviews, reading status, push subscriptions, device
+        registrations, notification read/hidden state, recommendation
+        dismissals, preferences, personal recommendations, external identities,
+        sessions, instance-admin grant) is deleted. All sessions are revoked, so
+        the bearer used for this request can no longer authenticate. Idempotent
+        on an already-deleted account. Returns 409 when the caller is the last
+        active instance admin (nothing is erased).
+      tags:
+        - profile
+      responses:
+        "204":
+          description: >-
+            Account erased and tombstoned; all sessions revoked. No content.
+        "401":
+          description: Missing or invalid bearer session.
+        "409":
+          description: >-
+            The caller is the last active instance admin and cannot be erased
+            without orphaning the instance.
+        "500":
+          description: Internal server error during account erasure.
   /api/health:
     get:
       operationId: getHealth

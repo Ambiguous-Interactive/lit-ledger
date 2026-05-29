@@ -14,6 +14,8 @@ if ! command -v shellcheck >/dev/null 2>&1; then
     exit 1
 fi
 
+readonly LINT_SHELL_FILES_SKIP_MISSING="${LINT_SHELL_FILES_SKIP_MISSING:-0}"
+
 validate_shellcheck_disable_pairs() {
     local file="$1"
     local line_num=""
@@ -112,6 +114,7 @@ to_repo_relative_if_under_root() {
 }
 
 lint_files=()
+skipped_missing=0
 for file in "$@"; do
     normalized_path="$(to_repo_relative_if_under_root "$file")"
 
@@ -152,19 +155,65 @@ for file in "$@"; do
         fi
     fi
 
+    if [[ "$LINT_SHELL_FILES_SKIP_MISSING" == "1" ]]; then
+        echo "lint-shell-files: skipping missing volatile file: $file" >&2
+        skipped_missing=$((skipped_missing + 1))
+        continue
+    fi
+
     echo "lint-shell-files: missing file or pattern: $file (restore or unstage removed files before linting)" >&2
     exit 1
 done
 
 if [[ ${#lint_files[@]} -eq 0 ]]; then
+    if [[ "$LINT_SHELL_FILES_SKIP_MISSING" == "1" && "$skipped_missing" -gt 0 ]]; then
+        echo "lint-shell-files: no shell files remained after skipping volatile missing files"
+        exit 0
+    fi
     echo "lint-shell-files: no shell files resolved from input" >&2
     exit 1
 fi
 
 (
     cd "$REPO_ROOT"
+    checked_files=()
     for file in "${lint_files[@]}"; do
+        if [[ "$LINT_SHELL_FILES_SKIP_MISSING" == "1" && ! -e "$file" ]]; then
+            echo "lint-shell-files: skipping missing volatile file: $file" >&2
+            skipped_missing=$((skipped_missing + 1))
+            continue
+        fi
         validate_shellcheck_disable_pairs "$file"
+        checked_files+=("$file")
     done
-    shellcheck -x -- "${lint_files[@]}"
+
+    if [[ ${#checked_files[@]} -eq 0 ]]; then
+        if [[ "$LINT_SHELL_FILES_SKIP_MISSING" == "1" && "$skipped_missing" -gt 0 ]]; then
+            echo "lint-shell-files: no shell files remained after skipping volatile missing files"
+            exit 0
+        fi
+        echo "lint-shell-files: no shell files resolved from input" >&2
+        exit 1
+    fi
+
+    if [[ "$LINT_SHELL_FILES_SKIP_MISSING" != "1" ]]; then
+        shellcheck -x -- "${checked_files[@]}"
+        exit
+    fi
+
+    shellcheck_status=0
+    for file in "${checked_files[@]}"; do
+        if [[ ! -e "$file" ]]; then
+            echo "lint-shell-files: skipping missing volatile file: $file" >&2
+            continue
+        fi
+        if ! shellcheck -x -- "$file"; then
+            if [[ ! -e "$file" ]]; then
+                echo "lint-shell-files: skipping missing volatile file: $file" >&2
+                continue
+            fi
+            shellcheck_status=1
+        fi
+    done
+    exit "$shellcheck_status"
 )

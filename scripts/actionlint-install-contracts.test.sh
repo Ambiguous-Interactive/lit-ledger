@@ -7,18 +7,23 @@ source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 readonly MAKEFILE="Makefile"
 readonly CHECK_WORKFLOWS_SCRIPT="scripts/check-workflows.sh"
+readonly CHECK_WORKFLOW_LINT_DEPS_SH="scripts/check-workflow-lint-deps.sh"
+readonly CHECK_WORKFLOW_LINT_DEPS_PS1="scripts/check-workflow-lint-deps.ps1"
 readonly DEVCONTAINER_ON_CREATE=".devcontainer/on-create.sh"
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly PINNED_ACTIONLINT_INSTALL='go install github\.com/rhysd/actionlint/cmd/actionlint@v1\.7\.12'
+readonly PINNED_YAMLLINT_VERSION='yamllint==1\.37\.1'
 
 contract_init "actionlint install contracts"
 
 contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
 contract_assert_file_exists "$CHECK_WORKFLOWS_SCRIPT" "check-workflows script must exist"
+contract_assert_file_exists "$CHECK_WORKFLOW_LINT_DEPS_SH" "workflow lint dependency auto-recovery shell script must exist"
+contract_assert_file_exists "$CHECK_WORKFLOW_LINT_DEPS_PS1" "workflow lint dependency auto-recovery PowerShell script must exist"
 contract_assert_file_exists "$DEVCONTAINER_ON_CREATE" "devcontainer on-create script must exist"
 contract_assert_file_exists "$CI_WORKFLOW" "ci workflow must exist"
 
-candidate_files=("$MAKEFILE" "$CHECK_WORKFLOWS_SCRIPT")
+candidate_files=("$MAKEFILE" "$CHECK_WORKFLOWS_SCRIPT" "$CHECK_WORKFLOW_LINT_DEPS_SH" "$CHECK_WORKFLOW_LINT_DEPS_PS1")
 
 while IFS= read -r -d '' file; do
     if [[ "$file" == *.sh ]]; then
@@ -58,10 +63,21 @@ done
 assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
     "Makefile must provide pinned go install guidance for actionlint" "$MAKEFILE"
 assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
-    "workflow lint script must provide pinned go install guidance for actionlint" "$CHECK_WORKFLOWS_SCRIPT"
+    "workflow lint dependency shell script must provide pinned go install guidance for actionlint" "$CHECK_WORKFLOW_LINT_DEPS_SH"
+assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
+    "workflow lint dependency PowerShell script must provide pinned go install guidance for actionlint" "$CHECK_WORKFLOW_LINT_DEPS_PS1"
 assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
     "devcontainer setup must install actionlint via pinned go install" "$DEVCONTAINER_ON_CREATE"
 assert_pattern_in_file "$PINNED_ACTIONLINT_INSTALL" \
     "CI workflow must install actionlint via pinned go install" "$CI_WORKFLOW"
+
+assert_pattern_in_file "$PINNED_YAMLLINT_VERSION" \
+    "workflow lint dependency shell script must pin yamllint version" "$CHECK_WORKFLOW_LINT_DEPS_SH"
+assert_pattern_in_file "$PINNED_YAMLLINT_VERSION" \
+    "workflow lint dependency PowerShell script must pin yamllint version" "$CHECK_WORKFLOW_LINT_DEPS_PS1"
+assert_pattern_in_file "$PINNED_YAMLLINT_VERSION" \
+    "devcontainer setup must pin yamllint version" "$DEVCONTAINER_ON_CREATE"
+assert_pattern_in_file "$PINNED_YAMLLINT_VERSION" \
+    "CI workflow must pin yamllint version" "$CI_WORKFLOW"
 
 contract_finish

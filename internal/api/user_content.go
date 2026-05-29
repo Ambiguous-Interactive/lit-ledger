@@ -322,9 +322,13 @@ func (h *UserContentHandler) ReadingStatusCounts(c echo.Context) error {
 	return c.JSON(http.StatusOK, counts)
 }
 
-// RecommendToContact creates a personal recommendation for a contact.
+// RecommendToContact creates a personal recommendation for a contact owned by the caller.
 func (h *UserContentHandler) RecommendToContact(c echo.Context) error {
 	bookID, err := parseID(c, "id")
+	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -334,7 +338,7 @@ func (h *UserContentHandler) RecommendToContact(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	rec, err := h.svc.RecommendToContact(c.Request().Context(), bookID, req.ContactID, req.Note)
+	rec, err := h.svc.RecommendToContact(c.Request().Context(), principal.User.ID, bookID, req.ContactID, req.Note)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -342,14 +346,18 @@ func (h *UserContentHandler) RecommendToContact(c echo.Context) error {
 	return c.JSON(http.StatusCreated, ItemResponse[models.PersonalRecommendation]{Data: *rec})
 }
 
-// GetPersonalRecommendation returns a personal recommendation by ID.
+// GetPersonalRecommendation returns the caller's personal recommendation by ID.
 func (h *UserContentHandler) GetPersonalRecommendation(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	rec, err := h.svc.GetPersonalRecommendation(c.Request().Context(), id)
+	rec, err := h.svc.GetPersonalRecommendation(c.Request().Context(), principal.User.ID, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -357,17 +365,21 @@ func (h *UserContentHandler) GetPersonalRecommendation(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[models.PersonalRecommendation]{Data: *rec})
 }
 
-// ListBookRecommendations returns all personal recommendations for a book.
+// ListBookRecommendations returns all of the caller's personal recommendations for a book.
 func (h *UserContentHandler) ListBookRecommendations(c echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
 
-	recs, err := h.svc.ListRecommendationsForBook(c.Request().Context(), bookID)
+	recs, err := h.svc.ListRecommendationsForBook(c.Request().Context(), principal.User.ID, bookID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -381,17 +393,21 @@ func (h *UserContentHandler) ListBookRecommendations(c echo.Context) error {
 	})
 }
 
-// ListContactRecommendations returns all personal recommendations for a contact.
+// ListContactRecommendations returns all of the caller's personal recommendations for a contact.
 func (h *UserContentHandler) ListContactRecommendations(c echo.Context) error {
 	contactID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
 
-	recs, err := h.svc.ListRecommendationsForContact(c.Request().Context(), contactID)
+	recs, err := h.svc.ListRecommendationsForContact(c.Request().Context(), principal.User.ID, contactID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -405,14 +421,18 @@ func (h *UserContentHandler) ListContactRecommendations(c echo.Context) error {
 	})
 }
 
-// DeletePersonalRecommendation removes a personal recommendation by ID.
+// DeletePersonalRecommendation removes the caller's personal recommendation by ID.
 func (h *UserContentHandler) DeletePersonalRecommendation(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	if err := h.svc.DeletePersonalRecommendation(c.Request().Context(), id); err != nil {
+	if err := h.svc.DeletePersonalRecommendation(c.Request().Context(), principal.User.ID, id); err != nil {
 		return handleError(c, err)
 	}
 

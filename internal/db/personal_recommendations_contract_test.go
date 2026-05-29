@@ -18,6 +18,15 @@ const (
 	personalRecommendationContractDecoyBookTitle     = "Seed Decoy Personal Recommendation Book"
 	personalRecommendationContractDecoyContactName   = "Seed Decoy Personal Recommendation Contact"
 
+	// Per-user (Phase 5) contract user display names. Both share the
+	// userContentContractUserDisplayNamePrefix so
+	// cleanPersonalRecommendationContractTables can wipe them via a
+	// `display_name LIKE` pattern after the child rows.
+	personalRecommendationContractUserDisplayNamePrefix  = userContentContractUserDisplayNamePrefix + "Personal Recommendation "
+	personalRecommendationContractUserDisplayNamePattern = personalRecommendationContractUserDisplayNamePrefix + "%"
+	personalRecommendationContractUserADisplayName       = personalRecommendationContractUserDisplayNamePrefix + "A"
+	personalRecommendationContractUserBDisplayName       = personalRecommendationContractUserDisplayNamePrefix + "B"
+
 	// Deterministic-past millis used by the timestamp injector to pin
 	// ORDER BY created_at DESC contract assertions. Distinct values
 	// guarantee an unambiguous strictly-ascending sort key across the
@@ -36,7 +45,9 @@ const (
 // The slice pins the documented behaviors of the dual-DB conversion that
 // replaced result.LastInsertId with `INSERT ... RETURNING id` (lib/pq does
 // not implement LastInsertId) and routed every CRUD placeholder through the
-// fixed dialect placeholder rewriter.
+// fixed dialect placeholder rewriter, plus the Phase 5 per-user scoping that
+// made personal_recommendations carry a `user_id` column and the composite
+// `UNIQUE(user_id, book_id, contact_id)`.
 func TestPersonalRecommendationRepositoryContract(t *testing.T) {
 	runRepositoryContract(t, personalRecommendationContractSlug, func(t *testing.T, database *DB) {
 		cleanPersonalRecommendationContractTables(t, database)
@@ -49,11 +60,13 @@ func TestPersonalRecommendationRepositoryContract(t *testing.T) {
 
 // cleanPersonalRecommendationContractTables wipes personal_recommendations
 // rows that reference contract-prefixed contacts OR contract-prefixed books
-// (covers the decoy recommendation rooted at a contract-titled-only side),
-// then the contract contacts, then the contract books. The
-// personal_recommendations FK declares ON DELETE CASCADE on both sides, but
-// the harness convention is to wipe the dependent table first so a future
-// migration that drops the cascade does not silently leak.
+// (covers the decoy recommendation rooted at a contract-titled-only side) AND
+// rows owned by the seeded contract users, then the contract contacts, then
+// the contract books, then the seeded contract users — in FK order (child
+// content first, then parents). The personal_recommendations FK declares
+// ON DELETE CASCADE on every side, but the harness convention is to wipe the
+// dependent table first so a future migration that drops the cascade does not
+// silently leak.
 // contacts and books are mutually independent parents of personal_recommendations, so the relative order between those two DELETEs is irrelevant.
 func cleanPersonalRecommendationContractTables(t *testing.T, database *DB) {
 	t.Helper()
@@ -77,12 +90,21 @@ func cleanPersonalRecommendationContractTables(t *testing.T, database *DB) {
 			},
 		},
 		{
+			query: `DELETE FROM personal_recommendations
+				WHERE user_id IN (SELECT id FROM users WHERE display_name LIKE ?)`,
+			args: []any{personalRecommendationContractUserDisplayNamePattern},
+		},
+		{
 			query: "DELETE FROM contacts WHERE name LIKE ? OR name = ?",
 			args:  []any{personalRecommendationContractContactNamePattern, personalRecommendationContractDecoyContactName},
 		},
 		{
 			query: "DELETE FROM books WHERE title LIKE ? OR title = ?",
 			args:  []any{personalRecommendationContractBookTitlePattern, personalRecommendationContractDecoyBookTitle},
+		},
+		{
+			query: "DELETE FROM users WHERE display_name LIKE ?",
+			args:  []any{personalRecommendationContractUserDisplayNamePattern},
 		},
 	} {
 		query := database.Dialect().RewritePlaceholders(cleanup.query)
@@ -100,15 +122,40 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 	repo := NewPersonalRecommendationRepository(database)
 	contactRepo := NewContactRepository(database)
 
-	// --- Missing-row paths up front. ---
-	if got, err := repo.GetByID(ctx, 9_999_999); !errors.Is(err, ErrNotFound) {
+	// Per-user (Phase 5) seed: a primary user (userA) the CRUD/order
+	// assertions are scoped to, and a second user (userB) that owns the decoy
+	// and a same-(book,contact) cross-user row to prove isolation.
+	userA := createUserContentContractUser(t, database, personalRecommendationContractUserADisplayName)
+	userB := createUserContentContractUser(t, database, personalRecommendationContractUserBDisplayName)
+
+	// --- userID guard: a non-positive principal must fail fast before the DB
+	// on EVERY method. ---
+	if _, err := repo.Create(ctx, 0, &models.PersonalRecommendation{BookID: 1, ContactID: 1}); err == nil {
+		t.Fatalf("Create(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := repo.GetByID(ctx, 0, 1); err == nil {
+		t.Fatalf("GetByID(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := repo.ListByBookID(ctx, 0, 1); err == nil {
+		t.Fatalf("ListByBookID(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if _, err := repo.ListByContactID(ctx, 0, 1); err == nil {
+		t.Fatalf("ListByContactID(userID=0) returned nil error, want positive-userID guard failure")
+	}
+	if err := repo.Delete(ctx, 0, 1); err == nil {
+		t.Fatalf("Delete(userID=0) returned nil error, want positive-userID guard failure")
+	}
+
+	// --- Missing-row paths up front, scoped to userA. ---
+	if got, err := repo.GetByID(ctx, userA, 9_999_999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetByID(missing) error = %v, want ErrNotFound (got rec=%+v)", err, got)
 	}
-	if err := repo.Delete(ctx, 9_999_999); !errors.Is(err, ErrNotFound) {
+	if err := repo.Delete(ctx, userA, 9_999_999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Delete(missing) error = %v, want ErrNotFound", err)
 	}
 
-	// --- Non-contract decoy keeps List set-membership isolation honest. ---
+	// --- Non-contract decoy belongs to userB so List(userA) excluding it
+	// proves per-user isolation, not just set membership. ---
 	decoyBookID := createUserContentContractBook(t, database, personalRecommendationContractDecoyBookTitle)
 	decoyContact := &models.Contact{Name: personalRecommendationContractDecoyContactName}
 	if _, err := contactRepo.Create(ctx, decoyContact); err != nil {
@@ -119,8 +166,20 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 		ContactID: decoyContact.ID,
 		Note:      "seed decoy note",
 	}
-	if _, err := repo.Create(ctx, decoy); err != nil {
-		t.Fatalf("Create(decoy) returned error: %v", err)
+	if _, err := repo.Create(ctx, userB, decoy); err != nil {
+		t.Fatalf("Create(userB decoy) returned error: %v", err)
+	}
+
+	// userA's view of the decoy's book/contact must be empty (per-user scoped).
+	if list, err := repo.ListByBookID(ctx, userA, decoyBookID); err != nil {
+		t.Fatalf("ListByBookID(userA decoy book) returned error: %v", err)
+	} else if len(list) != 0 {
+		t.Fatalf("ListByBookID(userA decoy book) len = %d, want 0 (fresh per-user scope must not see userB's decoy)", len(list))
+	}
+	if list, err := repo.ListByContactID(ctx, userA, decoyContact.ID); err != nil {
+		t.Fatalf("ListByContactID(userA decoy contact) returned error: %v", err)
+	} else if len(list) != 0 {
+		t.Fatalf("ListByContactID(userA decoy contact) len = %d, want 0 (fresh per-user scope must not see userB's decoy)", len(list))
 	}
 
 	// --- Contract books + contacts. ---
@@ -137,14 +196,14 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Create(contactTwo) returned error: %v", err)
 	}
 
-	// --- Create happy path: Note non-empty.
+	// --- Create happy path: Note non-empty, owned by userA.
 	beforeCreate := time.Now().UTC()
 	alphaOne := &models.PersonalRecommendation{
 		BookID:    bookAlphaID,
 		ContactID: contactOne.ID,
 		Note:      "Strongly recommend the alpha book to contact one.",
 	}
-	id, err := repo.Create(ctx, alphaOne)
+	id, err := repo.Create(ctx, userA, alphaOne)
 	if err != nil {
 		t.Fatalf("Create(alphaOne) returned error: %v", err)
 	}
@@ -171,7 +230,7 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 		ContactID: contactTwo.ID,
 		Note:      "",
 	}
-	if _, err := repo.Create(ctx, alphaTwo); err != nil {
+	if _, err := repo.Create(ctx, userA, alphaTwo); err != nil {
 		t.Fatalf("Create(alphaTwo) returned error: %v", err)
 	}
 	if alphaTwo.ID <= 0 {
@@ -185,7 +244,7 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 		ContactID: contactOne.ID,
 		Note:      "Recommend the beta book to contact one.",
 	}
-	if _, err := repo.Create(ctx, beta); err != nil {
+	if _, err := repo.Create(ctx, userA, beta); err != nil {
 		t.Fatalf("Create(beta) returned error: %v", err)
 	}
 
@@ -196,8 +255,38 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 		ContactID: contactTwo.ID,
 		Note:      "",
 	}
-	if _, err := repo.Create(ctx, gamma); err != nil {
+	if _, err := repo.Create(ctx, userA, gamma); err != nil {
 		t.Fatalf("Create(gamma) returned error: %v", err)
+	}
+
+	// --- Composite uniqueness: the SAME user creating a second row for the
+	// same (book, contact) pair fails on UNIQUE(user_id, book_id, contact_id);
+	// `ID` stays zero on the failed call. ---
+	collider := &models.PersonalRecommendation{
+		BookID:    bookAlphaID,
+		ContactID: contactOne.ID,
+		Note:      "collider note",
+	}
+	if _, err := repo.Create(ctx, userA, collider); err == nil {
+		t.Fatalf("Create(userA collider) returned nil error, want UNIQUE(user_id, book_id, contact_id) failure")
+	}
+	if collider.ID != 0 {
+		t.Fatalf("Create(userA collider) populated ID=%d after error; want 0", collider.ID)
+	}
+
+	// --- Cross-user isolation headline: a DIFFERENT user creating a row for
+	// the SAME (book, contact) pair SUCCEEDS, and each user reads only their
+	// own row back. ---
+	bSharedAlphaOne := &models.PersonalRecommendation{
+		BookID:    bookAlphaID,
+		ContactID: contactOne.ID,
+		Note:      "userB recommends alpha to contact one.",
+	}
+	if _, err := repo.Create(ctx, userB, bSharedAlphaOne); err != nil {
+		t.Fatalf("Create(userB same book+contact as userA) returned error: %v, want success (composite uniqueness must allow a second owner)", err)
+	}
+	if bSharedAlphaOne.ID == alphaOne.ID {
+		t.Fatalf("userA and userB share recommendation row id %d for the same (book, contact); want distinct per-user rows", bSharedAlphaOne.ID)
 	}
 
 	// --- Raw-SQL probes pin the write-side NULL behavior that the read path
@@ -211,27 +300,28 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 	assertPersonalRecommendationNoteNotNull(t, database, alphaOne.ID)
 	assertPersonalRecommendationNoteNotNull(t, database, beta.ID)
 
-	// --- GetByID round-trip field-for-field. ---
+	// --- GetByID round-trip field-for-field, scoped to userA. ---
 	for _, want := range []*models.PersonalRecommendation{alphaOne, alphaTwo, beta, gamma} {
-		got, err := repo.GetByID(ctx, want.ID)
+		got, err := repo.GetByID(ctx, userA, want.ID)
 		if err != nil {
 			t.Fatalf("GetByID(%d) returned error: %v", want.ID, err)
 		}
 		assertPersonalRecommendationFields(t, got, want)
 	}
 
-	// --- Create rejects UNIQUE(book_id, contact_id) collision. The repo's
-	// Create returns an error and `ID` stays zero on the failed call.
-	collider := &models.PersonalRecommendation{
-		BookID:    bookAlphaID,
-		ContactID: contactOne.ID,
-		Note:      "collider note",
+	// --- Cross-user GetByID returns ErrNotFound (userA cannot see userB's
+	// row even though it shares the same book+contact), and the victim row
+	// survives (userB can still read it). ---
+	if got, err := repo.GetByID(ctx, userA, bSharedAlphaOne.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByID(userA, userB row) error = %v, want ErrNotFound (got %+v)", err, got)
 	}
-	if _, err := repo.Create(ctx, collider); err == nil {
-		t.Fatalf("Create(collider) returned nil error, want UNIQUE constraint failure")
+	if got, err := repo.GetByID(ctx, userB, alphaOne.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByID(userB, userA row) error = %v, want ErrNotFound (got %+v)", err, got)
 	}
-	if collider.ID != 0 {
-		t.Fatalf("Create(collider) populated ID=%d after error; want 0", collider.ID)
+	if got, err := repo.GetByID(ctx, userB, bSharedAlphaOne.ID); err != nil {
+		t.Fatalf("GetByID(userB own row) returned error: %v", err)
+	} else {
+		assertPersonalRecommendationFields(t, got, bSharedAlphaOne)
 	}
 
 	// --- ListByBookID(book=Alpha): ORDER BY created_at DESC.
@@ -253,35 +343,61 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 
 	// Re-fetch alphaOne via GetByID so the read path is pinned against the
 	// forced on-disk created_at (not merely the in-memory sync above).
-	if got, err := repo.GetByID(ctx, alphaOne.ID); err != nil {
+	if got, err := repo.GetByID(ctx, userA, alphaOne.ID); err != nil {
 		t.Fatalf("GetByID(alphaOne after forced CreatedAt) returned error: %v", err)
 	} else {
 		assertPersonalRecommendationFields(t, got, alphaOne)
 	}
 
-	alphaList, err := repo.ListByBookID(ctx, bookAlphaID)
+	alphaList, err := repo.ListByBookID(ctx, userA, bookAlphaID)
 	if err != nil {
 		t.Fatalf("ListByBookID(alpha) returned error: %v", err)
 	}
 	if len(alphaList) != 2 {
-		t.Fatalf("ListByBookID(alpha) len = %d, want 2 in %+v", len(alphaList), alphaList)
+		t.Fatalf("ListByBookID(alpha) len = %d, want 2 in %+v (userB's same-book row must be excluded)", len(alphaList), alphaList)
 	}
 	// ORDER BY created_at DESC: alphaTwo > alphaOne.
 	assertPersonalRecommendationFields(t, &alphaList[0], alphaTwo)
 	assertPersonalRecommendationFields(t, &alphaList[1], alphaOne)
 
+	// --- Per-user list isolation: userB's ListByBookID(alpha) returns ONLY
+	// userB's own row, never userA's two rows for the same book. ---
+	bAlphaList, err := repo.ListByBookID(ctx, userB, bookAlphaID)
+	if err != nil {
+		t.Fatalf("ListByBookID(userB alpha) returned error: %v", err)
+	}
+	if len(bAlphaList) != 1 {
+		t.Fatalf("ListByBookID(userB alpha) len = %d, want 1 (only userB's own row) in %+v", len(bAlphaList), bAlphaList)
+	}
+	if bAlphaList[0].ID != bSharedAlphaOne.ID {
+		t.Fatalf("ListByBookID(userB alpha)[0].ID = %d, want %d (userB's own row)", bAlphaList[0].ID, bSharedAlphaOne.ID)
+	}
+
 	// --- ListByContactID(contact=One): ORDER BY created_at DESC, returns
-	// alphaOne + beta (beta forced newer).
-	contactOneList, err := repo.ListByContactID(ctx, contactOne.ID)
+	// userA's alphaOne + beta (beta forced newer). userB's same-contact row
+	// must be excluded.
+	contactOneList, err := repo.ListByContactID(ctx, userA, contactOne.ID)
 	if err != nil {
 		t.Fatalf("ListByContactID(contactOne) returned error: %v", err)
 	}
 	if len(contactOneList) != 2 {
-		t.Fatalf("ListByContactID(contactOne) len = %d, want 2 in %+v", len(contactOneList), contactOneList)
+		t.Fatalf("ListByContactID(contactOne) len = %d, want 2 in %+v (userB's same-contact row must be excluded)", len(contactOneList), contactOneList)
 	}
 	// ORDER BY created_at DESC: beta (personalRecommendationForcedBetaMillis) > alphaOne (personalRecommendationForcedAlphaOneMillis).
 	assertPersonalRecommendationFields(t, &contactOneList[0], beta)
 	assertPersonalRecommendationFields(t, &contactOneList[1], alphaOne)
+
+	// userB's ListByContactID(contactOne) returns ONLY userB's own row.
+	bContactOneList, err := repo.ListByContactID(ctx, userB, contactOne.ID)
+	if err != nil {
+		t.Fatalf("ListByContactID(userB contactOne) returned error: %v", err)
+	}
+	if len(bContactOneList) != 1 {
+		t.Fatalf("ListByContactID(userB contactOne) len = %d, want 1 (only userB's own row) in %+v", len(bContactOneList), bContactOneList)
+	}
+	if bContactOneList[0].ID != bSharedAlphaOne.ID {
+		t.Fatalf("ListByContactID(userB contactOne)[0].ID = %d, want %d (userB's own row)", bContactOneList[0].ID, bSharedAlphaOne.ID)
+	}
 
 	// --- Re-probe NULL branches after the read-path round-trip to pin that
 	// GetByID/List's sql.NullString scan didn't mutate the underlying
@@ -290,7 +406,7 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 	assertPersonalRecommendationNoteNotNull(t, database, alphaOne.ID)
 
 	// --- ListByBookID(missing book) returns empty slice, nil error. ---
-	missingBookList, err := repo.ListByBookID(ctx, 9_999_999)
+	missingBookList, err := repo.ListByBookID(ctx, userA, 9_999_999)
 	if err != nil {
 		t.Fatalf("ListByBookID(missing) returned error: %v", err)
 	}
@@ -299,7 +415,7 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	// --- ListByContactID(missing contact) returns empty slice, nil error.
-	missingContactList, err := repo.ListByContactID(ctx, 9_999_999)
+	missingContactList, err := repo.ListByContactID(ctx, userA, 9_999_999)
 	if err != nil {
 		t.Fatalf("ListByContactID(missing) returned error: %v", err)
 	}
@@ -310,7 +426,7 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 	// --- ListByBookID(bookBetaID) singleton: pins that ListByBookID's WHERE
 	// targets book_id (not contact_id or similar). Beta is the only row on
 	// the Beta book.
-	betaList, err := repo.ListByBookID(ctx, bookBetaID)
+	betaList, err := repo.ListByBookID(ctx, userA, bookBetaID)
 	if err != nil {
 		t.Fatalf("ListByBookID(beta) returned error: %v", err)
 	}
@@ -319,21 +435,33 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 	}
 	assertPersonalRecommendationFields(t, &betaList[0], beta)
 
+	// --- Cross-user Delete returns ErrNotFound and the victim row survives.
+	// userA tries to delete userB's shared-alpha row → ErrNotFound; the row
+	// must still be readable by userB afterward. ---
+	if err := repo.Delete(ctx, userA, bSharedAlphaOne.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Delete(userA, userB row) error = %v, want ErrNotFound", err)
+	}
+	if got, err := repo.GetByID(ctx, userB, bSharedAlphaOne.ID); err != nil {
+		t.Fatalf("GetByID(userB own row after cross-user delete) returned error: %v (victim row must survive)", err)
+	} else {
+		assertPersonalRecommendationFields(t, got, bSharedAlphaOne)
+	}
+
 	// --- Delete happy path then GetByID returns ErrNotFound. ---
-	if err := repo.Delete(ctx, gamma.ID); err != nil {
+	if err := repo.Delete(ctx, userA, gamma.ID); err != nil {
 		t.Fatalf("Delete(gamma) returned error: %v", err)
 	}
-	if got, err := repo.GetByID(ctx, gamma.ID); !errors.Is(err, ErrNotFound) {
+	if got, err := repo.GetByID(ctx, userA, gamma.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetByID(gamma after delete) error = %v, want ErrNotFound (got %+v)", err, got)
 	}
-	if err := repo.Delete(ctx, gamma.ID); !errors.Is(err, ErrNotFound) {
+	if err := repo.Delete(ctx, userA, gamma.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Delete(gamma) second call = %v, want ErrNotFound", err)
 	}
 
 	// --- M2: positive survivor assertions after Delete(gamma). The contract
 	// rows alphaOne, alphaTwo, beta must remain intact and re-fetchable.
 	for _, want := range []*models.PersonalRecommendation{alphaOne, alphaTwo, beta} {
-		got, err := repo.GetByID(ctx, want.ID)
+		got, err := repo.GetByID(ctx, userA, want.ID)
 		if err != nil {
 			t.Fatalf("GetByID(%d after Delete(gamma)) returned error: %v", want.ID, err)
 		}
@@ -341,7 +469,7 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 	}
 	// Re-list ListByBookID(bookAlphaID) and assert len==2 ordered DESC by
 	// forced created_at: alphaTwo (larger forced millis) before alphaOne.
-	alphaListAfterGamma, err := repo.ListByBookID(ctx, bookAlphaID)
+	alphaListAfterGamma, err := repo.ListByBookID(ctx, userA, bookAlphaID)
 	if err != nil {
 		t.Fatalf("ListByBookID(alpha after Delete(gamma)) returned error: %v", err)
 	}
@@ -352,11 +480,12 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 	assertPersonalRecommendationFields(t, &alphaListAfterGamma[1], alphaOne)
 
 	// --- M1: decoy survives every contract Delete. The decoy is a
-	// non-contract row seeded near the top of this function; after the
-	// contract deletes complete it must still be present and unchanged.
-	decoyList, err := repo.ListByContactID(ctx, decoyContact.ID)
+	// non-contract row owned by userB, seeded near the top of this function;
+	// after the contract deletes complete it must still be present and
+	// unchanged (and only userB can see it).
+	decoyList, err := repo.ListByContactID(ctx, userB, decoyContact.ID)
 	if err != nil {
-		t.Fatalf("ListByContactID(decoyContact after contract complete) returned error: %v", err)
+		t.Fatalf("ListByContactID(userB, decoyContact after contract complete) returned error: %v", err)
 	}
 	if len(decoyList) != 1 {
 		t.Fatalf("decoyList len = %d, want 1 (decoy must survive every contract Delete)", len(decoyList))
@@ -365,9 +494,9 @@ func runPersonalRecommendationRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("decoyList[0].ID = %d, want %d (decoy mutated by contract)", decoyList[0].ID, decoy.ID)
 	}
 	// Re-fetch via GetByID to round-trip via the other read path too.
-	gotDecoy, err := repo.GetByID(ctx, decoy.ID)
+	gotDecoy, err := repo.GetByID(ctx, userB, decoy.ID)
 	if err != nil {
-		t.Fatalf("GetByID(decoy after contract complete) returned error: %v", err)
+		t.Fatalf("GetByID(userB, decoy after contract complete) returned error: %v", err)
 	}
 	assertPersonalRecommendationFields(t, gotDecoy, decoy)
 }

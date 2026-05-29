@@ -29,6 +29,26 @@ INOTIFY_CONSTRAINED=0
 INOTIFY_REASON=""
 FRONTEND_LOG=""
 FRONTEND_RESTARTS_USED=0
+# Layer-2 workspace-resolution probe globals. Declared at file scope so any
+# call site (including future ones) can read them under `set -u` without
+# tripping an unbound-variable error. verify_workspace_packages assigns
+# WORKSPACE_PROBE_FAILED_PKG to the first @lit-ledger/* package whose
+# `import.meta.resolve` probe exited non-zero, and WORKSPACE_PROBE_LAST_STDERR
+# to the captured node stderr (e.g. ERR_MODULE_NOT_FOUND or
+# ERR_PACKAGE_PATH_NOT_EXPORTED) so workspace_resolution_diagnostic can
+# surface the actual node error to the operator instead of just the package
+# name. Both are reset to empty on a successful probe.
+# shellcheck disable=SC2034  # Read by workspace_resolution_diagnostic / main()'s verify branch.
+WORKSPACE_PROBE_FAILED_PKG=""
+# shellcheck disable=SC2034  # Read by workspace_resolution_diagnostic / main()'s verify branch.
+WORKSPACE_PROBE_LAST_STDERR=""
+# Path to the compiled backend binary. Resolved by resolve_backend_binary_path
+# (honors LIT_LEDGER_DEV_BACKEND_BIN, else a unique mktemp path) and built by
+# build_backend BEFORE the timed health wait so a cold compile of native deps
+# (modernc.org/libc) cannot exceed wait_healthy's readiness timeout. Read by
+# start_backend (launch target) and cleanup() (temp-file removal).
+# shellcheck disable=SC2034  # Assigned in resolve_backend_binary_path; read by start_backend/cleanup.
+BACKEND_BIN=""
 # Globals consumed by start_deps_stack / stop_deps_stack / cleanup. Declared
 # at file scope so the trap-invoked cleanup() can read them after main()
 # returns.
@@ -110,7 +130,12 @@ ensure_required_commands() {
   local backend_only="${1:?backend_only required}"
   local required=(go curl)
   if [ "$backend_only" = false ]; then
-    required+=(npm)
+    # `node` is required in addition to `npm` because the post-install
+    # workspace-resolution probe (verify_workspace_packages) shells out to
+    # `node --input-type=module -e ...`. A toolchain with `npm` but no
+    # `node` on PATH would otherwise fail downstream with a generic
+    # `command not found` instead of this targeted pre-flight error.
+    required+=(npm node)
   fi
 
   local cmd
@@ -710,6 +735,13 @@ cleanup() {
   done
   if [ -n "$FRONTEND_LOG" ] && [ -f "$FRONTEND_LOG" ]; then
     rm -f "$FRONTEND_LOG"
+  fi
+  # Remove the temp backend binary we compiled in build_backend, but ONLY when
+  # we allocated it ourselves (mktemp path). When the operator pinned the path
+  # via LIT_LEDGER_DEV_BACKEND_BIN we leave it untouched -- it may be a checked-
+  # out artifact they want to keep. Guard every read for `set -u`.
+  if [ -z "${LIT_LEDGER_DEV_BACKEND_BIN:-}" ] && [ -n "${BACKEND_BIN:-}" ]; then
+    rm -f "$BACKEND_BIN"
   fi
   # Tear down script-owned compose services. stop_deps_stack and
   # stop_bundled_otel short-circuit when this process didn't start them,
@@ -1422,19 +1454,326 @@ stop_bundled_otel() {
   OTEL_STACK_STARTED=0
 }
 
+# resolve_backend_binary_path
+# Resolves the path the compiled backend binary should live at and stores it
+# in the global BACKEND_BIN. Honors LIT_LEDGER_DEV_BACKEND_BIN when set and
+# non-empty (operator-pinned artifact); otherwise allocates a unique temp path
+# via mktemp under $TMPDIR (default /tmp). Mirrors dev.ps1's
+# Resolve-BackendBinaryPath. On mktemp failure emits a context-rich ERROR and
+# returns non-zero so the existing set -e / error handling aborts startup.
+resolve_backend_binary_path() {
+  local override="${LIT_LEDGER_DEV_BACKEND_BIN:-}"
+  if [ -n "$override" ]; then
+    BACKEND_BIN="$override"
+    return 0
+  fi
+
+  local tmpdir="${TMPDIR:-/tmp}"
+  local path
+  if ! path="$(mktemp "${tmpdir}/lit-ledger-dev-backend.XXXXXX" 2>/dev/null)"; then
+    echo "ERROR: failed to create backend binary path under TMPDIR=${tmpdir} (mktemp failed; check that the directory exists and is writable)" >&2
+    return 1
+  fi
+  BACKEND_BIN="$path"
+  return 0
+}
+
+# build_backend
+# Compiles the Go backend to BACKEND_BIN BEFORE the timed health wait. A cold
+# compile of native dependencies (modernc.org/libc) can exceed wait_healthy's
+# readiness timeout; compilation is bounded and self-terminating, so running it
+# to completion untimed (output streamed, no redirection) decouples the slow,
+# bounded compile from the timed, can-hang server-readiness wait. Mirrors
+# dev.ps1's Build-Backend. Returns non-zero on failure so set -e aborts startup.
+build_backend() {
+  resolve_backend_binary_path || return 1
+
+  echo "Building backend (cold compiles can take several minutes)..."
+
+  # Run untimed with output streamed (no redirection). Capture go build's exit
+  # code in a dedicated local: `$?` after `if cmd; then ... fi` reflects the if
+  # construct, not cmd, so we run the build as a bare statement and read $?
+  # immediately. set +e around it keeps a non-zero compile from aborting before
+  # we can emit the diagnostic; the prior errexit state is restored afterward.
+  local rc=0 _saved_e=$-
+  set +e
+  go build -tags fts5 -o "$BACKEND_BIN" ./cmd/server
+  rc=$?
+  case "$_saved_e" in *e*) set -e ;; esac
+  if [ "$rc" -ne 0 ]; then
+    echo "ERROR: backend build failed (go build exit=$rc)" >&2
+    return 1
+  fi
+
+  if [ ! -x "$BACKEND_BIN" ]; then
+    echo "ERROR: backend build did not produce an executable binary: $BACKEND_BIN" >&2
+    return 1
+  fi
+}
+
 start_backend() {
   local api_port="${1:?api_port required}"
 
-  # setsid creates a new process group so cleanup can kill go run's child processes
+  # Launch the binary compiled by build_backend (not `go run`) so backend
+  # startup is just process exec, not a fresh compile. setsid creates a new
+  # process group so cleanup can kill the backend's child processes.
   if command -v setsid >/dev/null 2>&1; then
-    setsid env PORT="$api_port" go run -tags fts5 ./cmd/server &
+    setsid env PORT="$api_port" "$BACKEND_BIN" &
   else
-    PORT="$api_port" go run -tags fts5 ./cmd/server &
+    PORT="$api_port" "$BACKEND_BIN" &
   fi
 
   local backend_pid=$!
   CHILD_PIDS+=("$backend_pid")
   LAST_STARTED_PID="$backend_pid"
+}
+
+# frontend_vite_bin_path <repo_root>
+# Prints the npm workspace-root Vite shim path for Unix launchers.
+# shellcheck disable=SC2317,SC2329  # Invoked from frontend readiness helpers.
+frontend_vite_bin_path() {
+  local repo_root="${1:?repo_root required}"
+  printf '%s\n' "$repo_root/node_modules/.bin/vite"
+}
+
+# frontend_deps_missing_checks <repo_root>
+# Prints one missing readiness check per line. Empty output means package +
+# shim files are present; npm exec usability is checked separately.
+# shellcheck disable=SC2317,SC2329  # Invoked from frontend readiness helpers.
+frontend_deps_missing_checks() {
+  local repo_root="${1:?repo_root required}"
+  local vite_package="$repo_root/node_modules/vite/package.json"
+  local vite_bin
+  vite_bin="$(frontend_vite_bin_path "$repo_root")"
+
+  if [ ! -f "$vite_package" ]; then
+    printf '%s\n' "$vite_package"
+  fi
+  if [ ! -f "$vite_bin" ]; then
+    printf '%s\n' "$vite_bin"
+  fi
+}
+
+# frontend_deps_installed
+# Returns 0 if vite's package.json and npm bin shim are present under the
+# workspace ROOT node_modules; 1 otherwise. Mirrors
+# dev.ps1::Test-FrontendDepsInstalled. The checks avoid plain node_modules
+# because operators sometimes have an empty/partial node_modules from a
+# half-completed previous install.
+# shellcheck disable=SC2317,SC2329  # Invoked from main() install branch.
+frontend_deps_installed() {
+  local repo_root="${1:?repo_root required}"
+  [ -z "$(frontend_deps_missing_checks "$repo_root")" ]
+}
+
+# frontend_deps_usable
+# Verifies file readiness plus a no-install npm exec smoke check from the repo
+# root. This catches stale or architecture-mismatched bin shims before the
+# frontend process is launched.
+# shellcheck disable=SC2317,SC2329  # Invoked from main() install branch.
+frontend_deps_usable() {
+  local repo_root="${1:?repo_root required}"
+  frontend_deps_installed "$repo_root" || return 1
+  ( cd "$repo_root" && npm exec --no --workspace web -- vite --version >/dev/null 2>&1 )
+}
+
+# frontend_readiness_failure <repo_root>
+# Prints a one-line reason when frontend deps are not ready/usable; prints
+# nothing when the full readiness contract passes. Always returns 0 so callers
+# can use command substitution under set -e.
+# shellcheck disable=SC2317,SC2329  # Invoked from main() install branch.
+frontend_readiness_failure() {
+  local repo_root="${1:?repo_root required}"
+  local missing
+  missing="$(frontend_deps_missing_checks "$repo_root")"
+  if [ -n "$missing" ]; then
+    printf 'missing %s\n' "$(printf '%s\n' "$missing" | paste -sd ', ' -)"
+    return 0
+  fi
+  if ! ( cd "$repo_root" && npm exec --no --workspace web -- vite --version >/dev/null 2>&1 ); then
+    printf 'npm exec --no --workspace web -- vite --version failed\n'
+  fi
+  return 0
+}
+
+# frontend_skip_install_requested
+# LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL falsey values are exactly empty, 0,
+# and false (case-insensitive). Any other non-empty value requests skip.
+# shellcheck disable=SC2317,SC2329  # Invoked from main() install branch.
+frontend_skip_install_requested() {
+  local raw="${LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL-}"
+  if [ -z "$raw" ]; then
+    return 1
+  fi
+  local lowered="${raw,,}"
+  case "$lowered" in
+    0|false) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# install_frontend_deps
+# Auto-installs the npm workspace deps when frontend_deps_installed reported
+# missing. Streams output untimed (a cold `npm install` can take 5+ minutes,
+# bound by the operator's network, not by us). Runs at REPO ROOT so npm
+# workspaces hoists vite to node_modules/vite (the same path
+# frontend_deps_installed keys on). The subshell `( cd ... && npm install )`
+# guarantees the script's own cwd is not mutated even if a future caller
+# reads PWD after this call. Verifies vite is present after install so a
+# corrupt cache that exits 0 without placing vite cannot silently advance
+# to a broken `npm run dev`.
+# shellcheck disable=SC2317,SC2329  # Invoked from main() install branch.
+install_frontend_deps() {
+  local repo_root="${1:?repo_root required}"
+  echo "Installing frontend dependencies (first run can take several minutes)..."
+  if ! ( cd "$repo_root" && npm install --workspaces --include-workspace-root --include=dev --include=optional ); then
+    echo "ERROR: npm install failed in $repo_root" >&2
+    return 1
+  fi
+  if ! frontend_deps_usable "$repo_root"; then
+    local failure
+    failure="$(frontend_readiness_failure "$repo_root")"
+    echo "ERROR: npm install reported success but frontend dependencies are not usable (${failure:-unknown readiness failure}) -- frontend cannot launch" >&2
+    return 1
+  fi
+}
+
+# verify_workspace_packages <repo_root>
+# Probes that the workspace npm packages (@lit-ledger/api-client and
+# @lit-ledger/domain) actually resolve from web/. Vite's dev server depends on
+# `node_modules/@lit-ledger/api-client` being a working symlink/junction back
+# to the workspace member. On Windows with stale Linux node_modules state,
+# `npm install --workspaces` can exit 0 while leaving that junction broken,
+# producing a silent "Failed to resolve import" once Vite boots.
+#
+# The probe runs `node` DIRECTLY (no cmd.exe routing) because node is a real
+# PE/ELF binary, not an npm shim. Resolution is performed against `web/` -
+# Vite's cwd at runtime - so probing here mirrors the actual import graph.
+#
+# Uses `import.meta.resolve(...)` (stable in node 20.6+, unflagged in 21+;
+# project CI pins node 22) instead of `await import(...)`. The latter would
+# actually EXECUTE the target module: packages/api-client/package.json
+# declares `"main": "./src/index.ts"`, and importing a .ts file requires
+# node 22+ TypeScript stripping or a loader. import.meta.resolve only
+# resolves the URL - it does NOT load the file - so this works on node 18+/
+# 20+/22+ regardless of TS-stripping support. Semantically the probe wants
+# to verify the package is *resolvable*, not *executable*.
+#
+# Captures node stderr (e.g. ERR_MODULE_NOT_FOUND, ERR_PACKAGE_PATH_NOT_EXPORTED)
+# so workspace_resolution_diagnostic can surface the actual node error to the
+# operator instead of just the package name. The redundant inline echo that
+# used to fire here was removed so workspace_resolution_diagnostic owns the
+# operator-visible narrative (single source of truth).
+#
+# Returns 0 if every package resolves; 1 on the first failure (with the
+# specific package name + node's error message preserved in
+# WORKSPACE_PROBE_LAST_STDERR so the heal path and the fail-fast diagnostic
+# can attribute the failure).
+# shellcheck disable=SC2317,SC2329  # Invoked from main() verify branch.
+verify_workspace_packages() {
+  local repo_root="${1:?repo_root required}"
+  local -a pkgs=(@lit-ledger/api-client @lit-ledger/domain)
+  local pkg probe_stderr probe_rc
+  for pkg in "${pkgs[@]}"; do
+    # Capture stderr into a variable while discarding stdout. The
+    # `2>&1 >/dev/null` ordering swaps the descriptors so command-substitution
+    # picks up stderr only, leaving the node module-resolution error text
+    # intact for the diagnostic. Subshell isolates cwd / set -e.
+    probe_stderr="$(
+      ( cd "$repo_root/web" && node --input-type=module -e "const url = import.meta.resolve('$pkg'); if (!url) process.exit(2);" ) 2>&1 >/dev/null
+    )"
+    probe_rc=$?
+    if [[ $probe_rc -ne 0 ]]; then
+      # shellcheck disable=SC2034  # Read by workspace_resolution_diagnostic.
+      WORKSPACE_PROBE_FAILED_PKG="$pkg"
+      # shellcheck disable=SC2034  # Read by workspace_resolution_diagnostic.
+      WORKSPACE_PROBE_LAST_STDERR="$probe_stderr"
+      return 1
+    fi
+  done
+  # shellcheck disable=SC2034  # Read by workspace_resolution_diagnostic.
+  WORKSPACE_PROBE_FAILED_PKG=""
+  # shellcheck disable=SC2034  # Read by workspace_resolution_diagnostic.
+  WORKSPACE_PROBE_LAST_STDERR=""
+  return 0
+}
+
+# workspace_resolution_diagnostic <repo_root> <failed_pkg>
+# Emits the fail-fast diagnostic when the workspace probe is not recoverable
+# (either the heal already ran, or the operator opted out of install
+# management via LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL). Includes node/npm/OS
+# versions so the support thread does not need to round-trip for them, names
+# the failing package, and points at the recovery helpers and the
+# troubleshooting skill (which Layer 5 will populate).
+# shellcheck disable=SC2317,SC2329  # Invoked from main() verify branch.
+workspace_resolution_diagnostic() {
+  local repo_root="${1:?repo_root required}"
+  local failed_pkg="${2:-<unknown>}"
+  local node_version npm_version os_info probe_stderr
+  node_version="$(node --version 2>/dev/null || echo "<node not on PATH>")"
+  npm_version="$(npm --version 2>/dev/null || echo "<npm not on PATH>")"
+  os_info="$(uname -srm 2>/dev/null || echo "<uname unavailable>")"
+  probe_stderr="${WORKSPACE_PROBE_LAST_STDERR:-}"
+  {
+    echo "ERROR: workspace package resolution failed -- frontend cannot launch"
+    echo "       missing/broken: $failed_pkg (probed from $repo_root/web via node --input-type=module)"
+    echo "       node:  $node_version"
+    echo "       npm:   $npm_version"
+    echo "       os:    $os_info"
+    if [ -n "$probe_stderr" ]; then
+      echo ""
+      echo "Node probe stderr (verbatim):"
+      # Indent each captured line so it stays visually distinct from the
+      # diagnostic chrome. Avoid sed -i to keep this read-only.
+      printf '       %s\n' "$probe_stderr"
+    fi
+    echo ""
+    echo "Likely cause: cross-platform node_modules state churn (e.g. switching between"
+    echo "WSL/Linux and Windows-native shells in the same checkout leaves stale"
+    echo "junctions that npm install cannot recreate cleanly)."
+    echo ""
+    echo "Remediation:"
+    echo "  1. Run the clean helper to nuke every node_modules/:"
+    echo "       bash scripts/clean-node-modules.sh        # Linux/macOS/WSL"
+    echo "       pwsh scripts/clean-node-modules.ps1       # Windows"
+    echo "  2. Reinstall: npm install --workspaces --include-workspace-root --include=dev --include=optional"
+    echo "  3. Retry the launcher."
+    echo ""
+    echo "See .llm/skills/quick-launch-dev-troubleshooting.md for the full playbook."
+  } >&2
+}
+
+# heal_workspace_packages <repo_root>
+# One-shot heal for a failing workspace_resolution probe. Sets the sentinel
+# LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED=1 so a recursive failure cannot loop;
+# the caller is responsible for honoring that sentinel on subsequent probes.
+# Delegates the actual node_modules deletion to scripts/clean-node-modules.sh
+# (the same helper users invoke manually) so the heal path and the manual
+# recovery path stay byte-for-byte identical. Re-runs the standard
+# `npm install --workspaces ...` afterwards so the post-install state matches
+# install_frontend_deps. Returns 0 on success, non-zero on failure.
+# shellcheck disable=SC2317,SC2329  # Invoked from main() verify branch.
+heal_workspace_packages() {
+  local repo_root="${1:?repo_root required}"
+  export LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED=1
+  echo "heal_workspace_packages: invoking bash scripts/clean-node-modules.sh to remove stale node_modules state"
+  # clean-node-modules.sh does its own `git rev-parse --show-toplevel` + cd,
+  # so an enclosing `cd "$repo_root"` is redundant. Invoke directly to keep
+  # the heal path minimal and to avoid a doubled chdir if a future
+  # clean-node-modules refactor inspects PWD.
+  if ! bash "$repo_root/scripts/clean-node-modules.sh"; then
+    echo "ERROR: heal_workspace_packages: scripts/clean-node-modules.sh failed" >&2
+    return 1
+  fi
+  echo "heal_workspace_packages: reinstalling workspaces (this may take several minutes)..."
+  # npm install MUST run from the repo root so the workspaces field is
+  # honored; keep the subshell cd here.
+  if ! ( cd "$repo_root" && npm install --workspaces --include-workspace-root --include=dev --include=optional ); then
+    echo "ERROR: heal_workspace_packages: npm install failed after clean" >&2
+    return 1
+  fi
+  echo "heal_workspace_packages: reinstall complete"
+  return 0
 }
 
 # _create_frontend_log
@@ -1460,23 +1799,29 @@ start_frontend() {
   local api_port="${1:?api_port required}"
   local vite_port="${2:?vite_port required}"
   local log_path="${3:-}"
+  local repo_root="${DEV_REPO_ROOT:-}"
+  if [ -z "$repo_root" ]; then
+    repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+  fi
 
   # Build the inner bash -c command via printf %q so paths/ports cannot break
   # quoting even if $TMPDIR or other inputs contain single quotes / spaces.
   local inner_cmd
   if [ -n "$log_path" ]; then
-    local q_log q_api q_port
+    local q_log q_root q_api q_port
     printf -v q_log '%q' "$log_path"
+    printf -v q_root '%q' "$repo_root"
     printf -v q_api '%q' "$api_port"
     printf -v q_port '%q' "$vite_port"
-    printf -v inner_cmd 'exec > >(tee -a %s) 2>&1; cd web && LIT_LEDGER_API_PORT=%s exec npm run dev -- --port %s --strictPort false' \
-      "$q_log" "$q_api" "$q_port"
+    printf -v inner_cmd 'exec > >(tee -a %s) 2>&1; cd %s && LIT_LEDGER_API_PORT=%s exec npm run dev --workspace web -- --port %s --strictPort false' \
+      "$q_log" "$q_root" "$q_api" "$q_port"
   else
-    local q_api q_port
+    local q_root q_api q_port
+    printf -v q_root '%q' "$repo_root"
     printf -v q_api '%q' "$api_port"
     printf -v q_port '%q' "$vite_port"
-    printf -v inner_cmd 'cd web && LIT_LEDGER_API_PORT=%s exec npm run dev -- --port %s --strictPort false' \
-      "$q_api" "$q_port"
+    printf -v inner_cmd 'cd %s && LIT_LEDGER_API_PORT=%s exec npm run dev --workspace web -- --port %s --strictPort false' \
+      "$q_root" "$q_api" "$q_port"
   fi
 
   if command -v setsid >/dev/null 2>&1; then
@@ -1686,6 +2031,75 @@ USAGE
     vite_port=$(find_free_port 5173)
     echo "Vite port: $vite_port"
   fi
+
+  # Symmetry with `build_backend` (cold compile): on a fresh checkout
+  # node_modules does not exist, so a vanilla `npm run dev` exits with
+  # `'vite' is not recognized` (Round-5 user report on Windows). Detect the
+  # missing-deps state and auto-run `npm install` at the workspace ROOT (npm
+  # workspaces hoists vite there) before any frontend launch. The new state
+  # appears in the visible state stream ONLY when an install is actually
+  # needed -- a warm checkout's state sequence is unchanged. Operators who
+  # manage their own deps (CI cache restore, bind-mounted node_modules) can
+  # set LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL=1 to short-circuit the
+  # detect+install branch entirely.
+  if [ "$backend_only" = false ]; then
+    local readiness_failure
+    readiness_failure="$(frontend_readiness_failure "$DEV_REPO_ROOT")"
+    if [ -n "$readiness_failure" ]; then
+      if ! frontend_skip_install_requested; then
+        set_state "install_frontend_deps"
+        install_frontend_deps "$DEV_REPO_ROOT"
+      else
+        local skip_install="${LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL-}"
+        echo "WARN: LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL='$skip_install' is set but frontend dependency readiness failed ($readiness_failure). The frontend will likely fail to launch with \"'vite' is not recognized\" or stale shim errors. Unset the env or run \`npm install --workspaces --include-workspace-root --include=dev --include=optional\` manually in the repo root." >&2
+      fi
+    fi
+
+    # Workspace-resolution probe + one-shot heal.
+    # `npm install --workspaces` exit 0 is necessary but not sufficient on
+    # Windows with cross-platform install state: the @lit-ledger/* junctions
+    # in node_modules can be missing or unreadable even when npm reports
+    # success, which surfaces later as Vite's "Failed to resolve import
+    # @lit-ledger/api-client" -- AFTER the launcher already reported
+    # STATE: running. Probe the resolution here, BEFORE wait_backend_healthy,
+    # so the backend isn't waiting on a doomed frontend.
+    set_state "verify_workspace"
+    if ! verify_workspace_packages "$DEV_REPO_ROOT"; then
+      local failed_pkg="${WORKSPACE_PROBE_FAILED_PKG:-<unknown>}"
+      if [ "${LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED:-}" = "1" ]; then
+        # The sentinel is set either by an in-process heal earlier in this
+        # run (true post-heal failure) or by the operator before launch (no
+        # heal actually ran). Distinguish the two cases so the diagnostic
+        # is not misattributed when the env was inherited.
+        echo "ERROR: workspace resolution failed and auto-heal not retried because LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED=1 is set (either the launcher already attempted heal during this run, or you set it manually). To retry heal: unset LIT_LEDGER_WORKSPACE_HEAL_ATTEMPTED and re-run scripts/dev.sh." >&2
+        workspace_resolution_diagnostic "$DEV_REPO_ROOT" "$failed_pkg"
+        return 1
+      fi
+      if frontend_skip_install_requested; then
+        echo "ERROR: workspace resolution failed but LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL is set; auto-heal is skipped because the operator explicitly opted out of install management" >&2
+        workspace_resolution_diagnostic "$DEV_REPO_ROOT" "$failed_pkg"
+        return 1
+      fi
+      set_state "heal_workspace"
+      if ! heal_workspace_packages "$DEV_REPO_ROOT"; then
+        echo "ERROR: heal_workspace_packages failed" >&2
+        workspace_resolution_diagnostic "$DEV_REPO_ROOT" "$failed_pkg"
+        return 1
+      fi
+      if ! verify_workspace_packages "$DEV_REPO_ROOT"; then
+        local reprobe_failed_pkg="${WORKSPACE_PROBE_FAILED_PKG:-<unknown>}"
+        echo "ERROR: workspace resolution still failing after one-shot heal" >&2
+        workspace_resolution_diagnostic "$DEV_REPO_ROOT" "$reprobe_failed_pkg"
+        return 1
+      fi
+    fi
+  fi
+
+  # Compile to completion BEFORE the timed health wait. A cold compile of
+  # native deps (modernc.org/libc) can exceed wait_healthy's readiness
+  # timeout; building first decouples the bounded compile from the timed wait.
+  set_state "build_backend"
+  build_backend
 
   set_state "start_backend"
   local backend_pid

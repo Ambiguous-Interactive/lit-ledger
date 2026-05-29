@@ -34,10 +34,12 @@ assert_pattern_in_file 'SC2317.*SC2329|SC2329.*SC2317' "shared shell lint helper
 assert_absent_pattern_in_file '\bmapfile\b' "shared shell lint helper must avoid mapfile for Bash 3.2 compatibility" "$LINT_HELPER"
 assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files -- "[$]dir_path/\*\.sh"' "shared shell lint helper directory expansion must use tracked files from git ls-files" "$LINT_HELPER"
 assert_absent_pattern_in_file 'find "[$]REPO_ROOT/[$]file" -maxdepth 1 -type f -name '\''\*\.sh'\''' "shared shell lint helper directory expansion must not use find over working tree" "$LINT_HELPER"
-assert_pattern_in_file 'bash "[$]LINT_HELPER" "[$]{files\[@\]}"' "preflight shell lint must delegate to shared shell lint helper" "$PREFLIGHT_SHELL_LINT"
+assert_pattern_in_file 'bash "[$]LINT_HELPER" "[$]{tracked_files\[@\]}"' "preflight shell lint must delegate tracked files to shared shell lint helper" "$PREFLIGHT_SHELL_LINT"
 assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMR' "preflight shell lint must inspect unstaged tracked files with null-delimited git diff output" "$PREFLIGHT_SHELL_LINT"
 assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMR' "preflight shell lint must inspect staged files with null-delimited git diff output" "$PREFLIGHT_SHELL_LINT"
 assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files --others --exclude-standard -z' "preflight shell lint must inspect untracked files with null-delimited git output" "$PREFLIGHT_SHELL_LINT"
+assert_pattern_in_file 'LINT_SHELL_FILES_SKIP_MISSING=1 bash "[$]LINT_HELPER" "[$]{untracked_files\[@\]}"' "preflight shell lint must treat untracked files as volatile when delegating to the helper" "$PREFLIGHT_SHELL_LINT"
+assert_pattern_in_file 'LINT_SHELL_FILES_SKIP_MISSING' "shared shell lint helper must expose an explicit volatile-missing opt-in" "$LINT_HELPER"
 assert_absent_pattern_in_file '\bmapfile\b' "preflight shell lint must avoid mapfile for Bash 3.2 compatibility" "$PREFLIGHT_SHELL_LINT"
 assert_absent_pattern_in_file '\$\{1:-' "preflight shell lint must not parse positional arguments" "$PREFLIGHT_SHELL_LINT"
 assert_absent_pattern_in_file 'getopts|getopt' "preflight shell lint must not accept options" "$PREFLIGHT_SHELL_LINT"
@@ -72,6 +74,36 @@ while IFS= read -r -d '' _ps_target; do
         "shell file must snapshot PIPESTATUS in one statement before reading indices: $_ps_target" \
         "$_ps_target"
 done < <(git ls-files -z -- 'scripts/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
+
+# awk `-v` regex invariant: scan every tracked shell file under scripts/,
+# .githooks/, and .devcontainer/ for `awk -v VAR=...` where VAR is used as
+# a regex operand. gawk (Ubuntu 24.04 CI / gawk 5.2.x) strips unrecognised
+# backslash escapes from `-v` assignments, silently corrupting regex
+# literals (the historical `dev-launcher-workspace-resolution-contracts`
+# false "call site is missing"). Regex operands MUST be passed via
+# `ENVIRON`. The self-test file is included here too: its fixtures embed
+# the broken shape as data WRITTEN to disk (inside `cat > "$fixture"`
+# heredocs / `printf`), not as live `awk -v` invocations in the test
+# file's own code, so the scanner — which only inspects real `awk ... '`
+# program bodies — does not false-positive on it. scripts/tools/*.sh is
+# swept because tool-dispatch.sh hosts registry-parsing awk programs.
+# scripts/contract-assertions-lib.test.sh is excluded for the same reason
+# the PIPESTATUS sweep above excludes it: it is the canonical home for
+# deliberately-broken-shape fixtures (the Scenario 32 positive cases embed
+# real `awk -v <re>` invocations inside `cat > "$fixture"` heredocs as
+# scanner INPUT), and the scanner — which inspects live `awk ... '` bodies
+# without distinguishing heredoc-quoted fixture text — would otherwise
+# flag those intended-bad samples. Keeping the exclusion makes the sweep
+# robust to future fixture additions; the self-test file drives the
+# scanner against those fixtures directly instead.
+while IFS= read -r -d '' _awkv_target; do
+    if [[ "$_awkv_target" == "scripts/contract-assertions-lib.test.sh" ]]; then
+        continue
+    fi
+    assert_no_awk_dash_v_regex_pattern \
+        "shell file must pass awk regex operands via ENVIRON, not -v (gawk strips backslash escapes from -v): $_awkv_target" \
+        "$_awkv_target"
+done < <(git ls-files -z -- 'scripts/*.sh' 'scripts/tools/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
 
 # Surface declarative contract violations before running the expensive
 # functional fixtures below.
@@ -131,6 +163,21 @@ fi
 if ! printf '%s\n' "$missing_parent_output" | grep -F 'missing file or pattern' >/dev/null; then
     fail "shared shell lint helper must emit a clear missing file message for nonexistent parent directories"
 fi
+
+volatile_missing_path="$PWD/.tmp-shell-lint-volatile-missing/does-not-exist.sh"
+volatile_missing_log="$(mktemp)"
+if ! LINT_SHELL_FILES_SKIP_MISSING=1 bash "$LINT_HELPER" "$volatile_missing_path" >"$volatile_missing_log" 2>&1; then
+    echo "--- lint helper output (volatile missing file) ---" >&2
+    sed 's/^/    /' "$volatile_missing_log" >&2
+    echo "--- end ---" >&2
+    rm -f "$volatile_missing_log"
+    fail "shared shell lint helper must skip missing files when volatile-missing mode is explicitly enabled"
+fi
+if ! grep -F 'no shell files remained after skipping volatile missing files' "$volatile_missing_log" >/dev/null; then
+    rm -f "$volatile_missing_log"
+    fail "shared shell lint helper must explain when volatile files disappeared before linting"
+fi
+rm -f "$volatile_missing_log"
 
 cat > "$glob_dir/ok.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -393,6 +440,33 @@ chmod +x "$tmp_repo/.githooks/pre-commit"
         fail "preflight shell lint must pass when no changed shell/hook files exist"
     fi
     rm -f "$preflight_log"
+
+    cat > scripts/vanishing.sh <<'EOF'
+#!/usr/bin/env bash
+echo "gone before lint"
+EOF
+    mv scripts/lint-shell-files.sh scripts/lint-shell-files.real
+    cat > scripts/lint-shell-files.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+rm -f scripts/vanishing.sh
+exec bash scripts/lint-shell-files.real "$@"
+EOF
+    chmod +x scripts/lint-shell-files.sh
+    vanishing_log="$(mktemp)"
+    if ! bash scripts/preflight-shell-lint.sh >"$vanishing_log" 2>&1; then
+        echo "--- preflight-shell-lint output (vanishing untracked file) ---" >&2
+        sed 's/^/    /' "$vanishing_log" >&2
+        echo "--- end ---" >&2
+        rm -f "$vanishing_log"
+        fail "preflight shell lint must tolerate untracked files that disappear between git ls-files and shellcheck"
+    fi
+    if ! grep -F 'skipping missing volatile file: scripts/vanishing.sh' "$vanishing_log" >/dev/null; then
+        rm -f "$vanishing_log"
+        fail "preflight shell lint must emit a diagnostic when an untracked file disappears before linting"
+    fi
+    rm -f "$vanishing_log" scripts/lint-shell-files.sh
+    mv scripts/lint-shell-files.real scripts/lint-shell-files.sh
 
     cat > scripts/broken.sh <<'EOF'
 #!/usr/bin/env bash
