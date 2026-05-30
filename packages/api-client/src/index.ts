@@ -12,6 +12,7 @@ import type {
   HealthResponse,
   ListInvitationsResponse,
   LogoutResponse,
+  NativeOidcStartRequest,
   OidcCallbackRequest,
   OidcCallbackResponse,
   OidcStartResponse,
@@ -157,6 +158,18 @@ export function startOidcLogin(
   options: ApiClientOptions = {},
 ): Promise<OidcStartResponse> {
   return requestJson<OidcStartResponse>("GET", "/api/auth/oidc/start", options);
+}
+
+export function startNativeOidcLogin(
+  body: NativeOidcStartRequest,
+  options: ApiClientOptions = {},
+): Promise<OidcStartResponse> {
+  return requestJson<OidcStartResponse>(
+    "POST",
+    "/api/auth/oidc/start",
+    options,
+    body,
+  );
 }
 
 export function createRecoverySession(

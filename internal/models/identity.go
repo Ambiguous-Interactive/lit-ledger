@@ -57,6 +57,12 @@ func HashOIDCState(rawState string) (string, error) {
 	return hashIdentityToken(rawState, "oidc state")
 }
 
+// HashOIDCNativeHandoffVerifier hashes a raw native-app OIDC handoff verifier
+// into the canonical persisted format.
+func HashOIDCNativeHandoffVerifier(rawVerifier string) (string, error) {
+	return hashIdentityToken(rawVerifier, "oidc native handoff verifier")
+}
+
 // HashSessionToken hashes a raw bearer session token into the canonical
 // persisted format.
 func HashSessionToken(rawToken string) (string, error) {
@@ -152,16 +158,17 @@ type Session struct {
 
 // OIDCAuthState stores one short-lived authorization-code flow state.
 type OIDCAuthState struct {
-	ID           int64    `json:"id"`
-	StateHash    string   `json:"-"`
-	NonceHash    string   `json:"-"`
-	CodeVerifier string   `json:"-"`
-	RedirectURI  string   `json:"redirectUri"`
-	ExpiresAt    UnixTime `json:"expiresAt"`
-	UserAgent    string   `json:"userAgent,omitempty"`
-	IPAddress    string   `json:"ipAddress,omitempty"`
-	CreatedAt    UnixTime `json:"createdAt"`
-	UpdatedAt    UnixTime `json:"updatedAt"`
+	ID                        int64    `json:"id"`
+	StateHash                 string   `json:"-"`
+	NonceHash                 string   `json:"-"`
+	CodeVerifier              string   `json:"-"`
+	RedirectURI               string   `json:"redirectUri"`
+	NativeHandoffVerifierHash string   `json:"-"`
+	ExpiresAt                 UnixTime `json:"expiresAt"`
+	UserAgent                 string   `json:"userAgent,omitempty"`
+	IPAddress                 string   `json:"ipAddress,omitempty"`
+	CreatedAt                 UnixTime `json:"createdAt"`
+	UpdatedAt                 UnixTime `json:"updatedAt"`
 }
 
 // Invitation represents an invite that can later be redeemed into membership.

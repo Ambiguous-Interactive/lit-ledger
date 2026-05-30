@@ -41,13 +41,13 @@ if stage_safe_should_warm_tools "$@"; then
 fi
 
 echo "Running shift-left preflight before staging..."
-npm run preflight:all-early
+LIT_LEDGER_SKIP_PREFLIGHT_EXEC_BIT_FIX=1 npm run preflight:all-early
 
 echo "Preflight passed. Staging requested paths/args..."
 git add "$@"
 
-echo "Verifying staged shebang executable modes..."
-bash "$REPO_ROOT/scripts/exec-bit-contracts.test.sh" --staged
+echo "Repairing/verifying staged shebang executable modes..."
+bash "$REPO_ROOT/scripts/exec-bit-contracts.test.sh" --staged --fix
 
 # Keep staged changelog state aligned with user-visible staged changes.
 if [[ -x "$REPO_ROOT/scripts/check-changelog.sh" ]]; then

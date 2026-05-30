@@ -111,24 +111,25 @@ assert_pattern_in_file 'source "[$]REPO_ROOT/scripts/hook-change-categories\.sh"
 assert_pattern_in_file 'diff --cached --name-only -z --diff-filter=ACMRD' "pre-commit must inspect staged renames/deletions so metadata-only commits do not bypass hooks" "$PRE_COMMIT"
 assert_pattern_in_file 'staged_existing_files=\(\)' "pre-commit must separate existing staged files before file-format/lint commands" "$PRE_COMMIT"
 assert_pattern_in_file 'Step 0: Staged shebang executable-bit guard' "pre-commit must label the staged exec-bit guard" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/exec-bit-contracts\.test\.sh --staged' "pre-commit must run the fast staged exec-bit guard" "$PRE_COMMIT"
+assert_pattern_in_file 'bash scripts/exec-bit-contracts\.test\.sh --staged --fix' "pre-commit must run the fast staged exec-bit repair guard" "$PRE_COMMIT"
 
-assert_pattern_in_file 'hook_should_run_private_dir_permissions' "pre-commit must gate runtime permission guard by changed paths" "$PRE_COMMIT"
-assert_pattern_in_file 'hook_should_run_api_response_write_errors' "pre-commit must gate API write-error guard by changed paths" "$PRE_COMMIT"
 assert_pattern_in_file '\.github/workflows/\*\.yml\|\.github/workflows/\*\.yaml' "actionlint install contract hook matcher must include both workflow extensions" "$CATEGORY_SCRIPT"
-# Step 3i sub-labels: distinct SQLite (3i) and pgx (3i1) guards, and a
-# category-name else branch. Pins the corrected shape so a future
-# contributor cannot silently regress to the misleading "Step 3i: SQLite"
-# double-labeled form that conflated both contracts.
-assert_pattern_in_file 'Step 3i: SQLite driver registration contract guard' "pre-commit missing Step 3i SQLite driver registration guard label" "$PRE_COMMIT"
-assert_pattern_in_file 'Step 3i1: pgx driver registration contract guard' "pre-commit missing Step 3i1 pgx driver registration guard label" "$PRE_COMMIT"
-assert_pattern_in_file 'Step 3i: Database driver registration contract guards not triggered' "pre-commit missing Step 3i not-triggered else-branch label" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/lint-shell-files\.sh' "pre-commit must lint staged shell files via shared shell lint helper" "$PRE_COMMIT"
+assert_pattern_in_file 'Step 3: Source guardrails deferred to preflight' "pre-commit must defer source guardrails to explicit preflights" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'hook_run_parallel_guards' "pre-commit must not run source guardrail scripts in the fast default hook" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'scripts/private-dir-permissions\.test\.sh' "pre-commit must not run private-dir guard in the fast default hook" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'scripts/byte-size-units\.test\.sh' "pre-commit must not run byte-size guard in the fast default hook" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'scripts/sqlite-driver-registration-contract\.test\.sh' "pre-commit must not run sqlite driver guard in the fast default hook" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'scripts/pgx-driver-registration-contract\.test\.sh' "pre-commit must not run pgx driver guard in the fast default hook" "$PRE_COMMIT"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --quiet -- ":\(literal\)[$]f"' "pre-commit must use literal pathspecs for partial-staging checks" "$PRE_COMMIT"
+assert_pattern_in_file 'run_shell_syntax_check\(\)' "pre-commit must route shell syntax checks through a per-file helper" "$PRE_COMMIT"
+assert_pattern_in_file 'bash -n -- "[$]REPO_ROOT/[$]f"' "pre-commit must run shell syntax checks with -- and absolute paths" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'bash scripts/lint-shell-files\.sh' "pre-commit must not run full ShellCheck in the fast default hook" "$PRE_COMMIT"
 assert_absent_pattern_in_file 'npm exec --workspace web -- eslint' "pre-commit must not run type-aware frontend ESLint in the fast default hook" "$PRE_COMMIT"
 assert_absent_fixed_string_in_file 'web/node_modules/.bin/eslint' "pre-commit must not require web-local node_modules eslint" "$PRE_COMMIT"
 assert_absent_fixed_string_in_file 'npm --prefix web ci' "pre-commit must not suggest web-local npm install" "$PRE_COMMIT"
 assert_pattern_in_file 'assert_no_partial_hook_targets' "pre-commit must block partially staged hook targets before worktree validation or mutation" "$PRE_COMMIT"
-assert_pattern_in_file 'npx --no-install prettier --write -- "[$]\{prettier_files\[@\]\}"' "pre-commit must batch Prettier once for staged files" "$PRE_COMMIT"
+assert_pattern_in_file 'Prettier formatting deferred to preflight' "pre-commit must defer Prettier to explicit preflights" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'prettier\.cjs --write' "pre-commit must not run Prettier in the fast default hook" "$PRE_COMMIT"
 # Step 4b: Postgres contract-step mirror checks are full-gate work, not
 # default-hook Go compiler work. The fast hook may detect the trigger and
 # print explicit full-gate guidance, but it must not run the Go generator.
@@ -146,41 +147,66 @@ assert_absent_pattern_in_file 'go vet([[:space:]]|$)' "pre-commit must not run g
 assert_absent_pattern_in_file 'go test([[:space:]]|$)' "pre-commit must not run Go tests in the fast default hook" "$PRE_COMMIT"
 assert_absent_pattern_in_file 'go list[[:space:]].*\./\.\.\.' "pre-commit must not run broad go list ./... in the fast default hook" "$PRE_COMMIT"
 assert_absent_pattern_in_file 'make lint-llm-instructions' "pre-commit must not run full LLM lint in the fast default hook" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'make lint-workflows' "pre-commit must not run full workflow lint in the fast default hook" "$PRE_COMMIT"
+assert_absent_pattern_in_file 'make lint-skill-sizes' "pre-commit must not run full skill-size lint in the fast default hook" "$PRE_COMMIT"
+assert_pattern_in_file 'run_staged_skill_size_check' "pre-commit must use a fast staged-blob skill size check" "$PRE_COMMIT"
 assert_absent_pattern_in_file 'scripts/workflow-contracts\.test\.sh' "pre-commit must not run workflow contracts in the fast default hook" "$PRE_COMMIT"
 assert_absent_pattern_in_file 'scripts/webhook-auth-order\.test\.sh' "pre-commit must not run Go-test-backed webhook behavior contracts" "$PRE_COMMIT"
 assert_absent_pattern_in_file 'scripts/api-logger-usage\.test\.sh' "pre-commit must not run Go-test-backed API logger contracts" "$PRE_COMMIT"
 assert_absent_pattern_in_file 'scripts/error-format-pointer-contract\.test\.sh' "pre-commit must not run Go-test-backed pointer-format contracts" "$PRE_COMMIT"
 
-# ---------------------------------------------------------------------------
-# Step 3 parallelization invariants. The pre-commit hook batches Step 3
-# guardrails through hook_run_parallel_guards so a single workflow-touching
-# commit doesn't pay for 10 serial bash spawns. The function MUST be defined
-# in this file (so a refactor that drops it can't silently revert to the old
-# sequential form) and the call site MUST list every guard with the right
-# script path so future contributors don't accidentally drop a guard while
-# reformatting the parallel dispatch table.
-# ---------------------------------------------------------------------------
-assert_pattern_in_file '^hook_run_parallel_guards\(\)[[:space:]]*\{' \
-    "pre-commit must define hook_run_parallel_guards (parallel Step 3 dispatch)" "$PRE_COMMIT"
-assert_pattern_in_file '^if[[:space:]]*!?[[:space:]]*hook_run_parallel_guards' \
-    "pre-commit must invoke hook_run_parallel_guards at the Step 3 call site" "$PRE_COMMIT"
+assert_hook_fast_warm_budget() {
+    local hook_path="$1"
+    local path_root="$2"
+    local output_path="$3"
+    local start_ns end_ns elapsed_ms
 
-assert_pattern_in_file 'bash scripts/private-dir-permissions\.test\.sh' \
-    "pre-commit parallel guard list must include private-dir-permissions" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/byte-size-units\.test\.sh' \
-    "pre-commit parallel guard list must include byte-size-units" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/docker-compose\.test\.sh' \
-    "pre-commit parallel guard list must include docker-compose" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/api-response-write-errors\.test\.sh' \
-    "pre-commit parallel guard list must include api-response-write-errors" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/go-format-scope\.test\.sh' \
-    "pre-commit parallel guard list must include go-format-scope" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/sqlite-driver-registration-contract\.test\.sh' \
-    "pre-commit parallel guard list must include sqlite-driver-registration-contract" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/pgx-driver-registration-contract\.test\.sh' \
-    "pre-commit parallel guard list must include pgx-driver-registration-contract" "$PRE_COMMIT"
-assert_pattern_in_file 'bash scripts/actionlint-install-contracts\.test\.sh' \
-    "pre-commit parallel guard list must include actionlint-install-contracts" "$PRE_COMMIT"
+    if ! command -v node >/dev/null 2>&1; then
+        fail "node must be available for hook-fast runtime budget measurement"
+    fi
+
+    if ! PATH="$path_root/bin:$PATH" "$hook_path" >"$output_path" 2>&1; then
+        sed 's/^/    /' "$output_path" >&2
+        fail "pre-commit warm-up run must pass before runtime budget measurement"
+    fi
+
+    start_ns="$(node -e 'process.stdout.write(process.hrtime.bigint().toString())')"
+    if ! PATH="$path_root/bin:$PATH" "$hook_path" >"$output_path" 2>&1; then
+        sed 's/^/    /' "$output_path" >&2
+        fail "pre-commit measured warm run must pass"
+    fi
+    end_ns="$(node -e 'process.stdout.write(process.hrtime.bigint().toString())')"
+    elapsed_ms=$(((end_ns - start_ns) / 1000000))
+
+    if (( elapsed_ms > 1000 )); then
+        sed 's/^/    /' "$output_path" >&2
+        fail "pre-commit hook-fast warm run exceeded 1000ms budget (${elapsed_ms}ms)"
+    fi
+}
+
+assert_hook_fast_repair_budget() {
+    local hook_path="$1"
+    local path_root="$2"
+    local output_path="$3"
+    local start_ns end_ns elapsed_ms
+
+    if ! command -v node >/dev/null 2>&1; then
+        fail "node must be available for hook-fast runtime budget measurement"
+    fi
+
+    start_ns="$(node -e 'process.stdout.write(process.hrtime.bigint().toString())')"
+    if ! PATH="$path_root/bin:$PATH" "$hook_path" >"$output_path" 2>&1; then
+        sed 's/^/    /' "$output_path" >&2
+        fail "pre-commit repair-path measured run must pass"
+    fi
+    end_ns="$(node -e 'process.stdout.write(process.hrtime.bigint().toString())')"
+    elapsed_ms=$(((end_ns - start_ns) / 1000000))
+
+    if (( elapsed_ms > 1000 )); then
+        sed 's/^/    /' "$output_path" >&2
+        fail "pre-commit repair-path run exceeded 1000ms budget (${elapsed_ms}ms)"
+    fi
+}
 
 assert_hook_fast_file_has_no_expensive_commands() {
     local hook_fast_file="$1"
@@ -216,29 +242,14 @@ hook_fast_reachable_files=(
     "$CATEGORY_SCRIPT"
     scripts/go-mod-version.test.sh
     scripts/lint-shell-files.sh
-    scripts/check-workflows.sh
-    scripts/tools/tool-dispatch.sh
-    scripts/tools/tool-dispatch.ps1
-    scripts/run-pwsh.sh
-    scripts/lint-skill-sizes.ps1
     scripts/lint-path-inputs.sh
     scripts/lint-runtime-gid-shared.sh
-    scripts/private-dir-permissions.test.sh
-    scripts/byte-size-units.test.sh
-    scripts/docker-compose.test.sh
-    scripts/api-response-write-errors.test.sh
-    scripts/go-format-scope.test.sh
-    scripts/sqlite-driver-registration-contract.test.sh
-    scripts/pgx-driver-registration-contract.test.sh
-    scripts/actionlint-install-contracts.test.sh
 )
 for hook_fast_file in "${hook_fast_reachable_files[@]}"; do
     assert_hook_fast_file_has_no_expensive_commands "$hook_fast_file"
 done
 
 hook_fast_make_targets=(
-    lint-workflows
-    lint-skill-sizes
     lint-path-inputs
     lint-runtime-gid-shared
 )
@@ -291,24 +302,6 @@ for __hook_path in "$PRE_COMMIT" "$PRE_PUSH"; do
         "$__hook_path must not use the unicode warning-sign glyph (was: U+26A0)" "$__hook_path"
 done
 
-# "Not triggered" fallback lines for every Step 3 guard MUST be present so
-# a disabled-guard run still produces a labeled log entry (downstream log
-# scrapers and the developer's terminal expect every guard to surface).
-assert_pattern_in_file 'Step 3a: Runtime directory permission guard not triggered' \
-    "pre-commit must emit a not-triggered line for Step 3a when disabled" "$PRE_COMMIT"
-assert_pattern_in_file 'Step 3c: Byte-size unit labeling guard not triggered' \
-    "pre-commit must emit a not-triggered line for Step 3c when disabled" "$PRE_COMMIT"
-assert_pattern_in_file 'Step 3d: Docker compose image pinning guard not triggered' \
-    "pre-commit must emit a not-triggered line for Step 3d when disabled" "$PRE_COMMIT"
-assert_pattern_in_file 'Step 3f: API response write-error guard not triggered' \
-    "pre-commit must emit a not-triggered line for Step 3f when disabled" "$PRE_COMMIT"
-assert_pattern_in_file 'Step 3g: Go format scope guard not triggered' \
-    "pre-commit must emit a not-triggered line for Step 3g when disabled" "$PRE_COMMIT"
-assert_pattern_in_file 'Step 3i: Database driver registration contract guards not triggered' \
-    "pre-commit must emit a not-triggered line for Step 3i when disabled" "$PRE_COMMIT"
-assert_pattern_in_file 'Step 3j: Actionlint install contract guard not triggered' \
-    "pre-commit must emit a not-triggered line for Step 3j when disabled" "$PRE_COMMIT"
-
 assert_pattern_in_file 'hook_collect_pre_push_changed_files' "pre-push must parse stdin ref updates through shared collector" "$PRE_PUSH"
 assert_pattern_in_file 'Analyzing push ref updates to scope checks' "pre-push must analyze push ref updates before scoped checks" "$PRE_PUSH"
 assert_pattern_in_file 'hook_collect_null_diff_output' "pre-push collector must use a parent-shell helper for diff output collection" "$CATEGORY_SCRIPT"
@@ -356,12 +349,6 @@ esac
 if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
     __CONTRACT_DRAINED=1
     contract_finish
-fi
-
-pre_commit_step3d_line=$(first_line_number "$PRE_COMMIT" 'Step 3d: Docker compose image pinning guard')
-pre_commit_step3f_line=$(first_line_number "$PRE_COMMIT" 'Step 3f: API response write-error guard')
-if (( pre_commit_step3d_line >= pre_commit_step3f_line )); then
-    fail "pre-commit Step 3f API response guard must execute after Step 3d"
 fi
 
 assert_pattern_in_file '^dev-reliability-after-preflight:' "Makefile must define dev-reliability-after-preflight target" "Makefile"
@@ -468,16 +455,69 @@ commit_all_in_fixture() {
     )
 }
 
+run_real_exec_bit_budget_fixture() {
+    local tmpdir fixture output_path i start_ns end_ns elapsed_ms
+    tmpdir="$(mktemp -d)"
+    fixture="$tmpdir/repo"
+    mkdir -p "$fixture/.githooks" "$fixture/scripts/lib"
+    trap 'rm -rf "$tmpdir"' RETURN
+
+    cp "$PRE_COMMIT" "$fixture/.githooks/pre-commit"
+    cp "$CATEGORY_SCRIPT" "$fixture/scripts/hook-change-categories.sh"
+    cp scripts/exec-bit-contracts.test.sh "$fixture/scripts/exec-bit-contracts.test.sh"
+    cp scripts/lib/contract-assertions.sh "$fixture/scripts/lib/contract-assertions.sh"
+    chmod +x "$fixture/.githooks/pre-commit"
+
+    (
+        set -euo pipefail
+        cd "$fixture"
+        git init --initial-branch=main >/dev/null 2>&1
+        printf '# Fixture\n' >README.md
+        commit_all_in_fixture "$fixture" "initial"
+
+        for ((i = 1; i <= 30; i++)); do
+            printf '#!/usr/bin/env node\nconsole.log("tool-%s");\n' "$i" >"scripts/tool-$i.mjs"
+            git add "scripts/tool-$i.mjs"
+            git update-index --chmod=-x -- "scripts/tool-$i.mjs"
+        done
+
+        output_path="$tmpdir/hook-real-exec-bit-budget.out"
+        start_ns="$(node -e 'process.stdout.write(process.hrtime.bigint().toString())')"
+        if ! bash scripts/exec-bit-contracts.test.sh --staged --fix >"$output_path" 2>&1; then
+            sed 's/^/    /' "$output_path" >&2
+            fail "real staged exec-bit guard must pass during budget measurement"
+        fi
+        end_ns="$(node -e 'process.stdout.write(process.hrtime.bigint().toString())')"
+        elapsed_ms=$(((end_ns - start_ns) / 1000000))
+
+        if (( elapsed_ms > 750 )); then
+            sed 's/^/    /' "$output_path" >&2
+            fail "real staged exec-bit guard exceeded 750ms warm budget (${elapsed_ms}ms)"
+        fi
+
+        for ((i = 1; i <= 30; i++)); do
+            git update-index --chmod=-x -- "scripts/tool-$i.mjs"
+        done
+        assert_hook_fast_repair_budget ".githooks/pre-commit" "$fixture" "$output_path"
+
+        for ((i = 1; i <= 30; i++)); do
+            git update-index --chmod=-x -- "scripts/tool-$i.mjs"
+        done
+        assert_hook_fast_warm_budget ".githooks/pre-commit" "$fixture" "$output_path"
+    )
+}
+
 run_hook_dispatch_fixture() {
     local tmpdir
     tmpdir="$(mktemp -d)"
     local fixture="$tmpdir/repo"
-    mkdir -p "$fixture/.githooks" "$fixture/scripts" "$fixture/bin" "$fixture/web/src"
+    mkdir -p "$fixture/.githooks" "$fixture/scripts" "$fixture/bin" "$fixture/web/src" "$fixture/node_modules/prettier/bin"
     trap 'rm -rf "$tmpdir"' RETURN
 
     cp "$PRE_COMMIT" "$fixture/.githooks/pre-commit"
     cp "$PRE_PUSH" "$fixture/.githooks/pre-push"
     cp "$CATEGORY_SCRIPT" "$fixture/scripts/hook-change-categories.sh"
+    printf 'prettier fixture\n' >"$fixture/node_modules/prettier/bin/prettier.cjs"
 
     write_hook_guard_stubs "$fixture"
 
@@ -490,6 +530,9 @@ exit 0'
     write_executable_stub "$fixture/bin/npx" '#!/usr/bin/env bash
 set -euo pipefail
 printf "%s\n" "$*" >>"${HOOK_NPX_LOG:?HOOK_NPX_LOG is required}"
+exit 0'
+    write_executable_stub "$fixture/bin/node" '#!/usr/bin/env bash
+set -euo pipefail
 exit 0'
     write_executable_stub "$fixture/bin/shellcheck" '#!/usr/bin/env bash
 set -euo pipefail
@@ -541,8 +584,9 @@ exit 0'
             sed 's/^/    /' "$pre_commit_readme_output" >&2
             fail "pre-commit dispatch fixture must pass for README-only changes"
         fi
+        assert_hook_fast_warm_budget ".githooks/pre-commit" "$fixture" "$tmpdir/hook-pre-commit-readme-warm.out"
         assert_file_absent_or_empty "$make_log" "pre-commit README-only make dispatch"
-        assert_file_equals "$npx_log" "--no-install prettier --write -- README.md" "pre-commit README-only npx dispatch"
+        assert_file_absent_or_empty "$npx_log" "pre-commit README-only npx dispatch"
         commit_all_in_fixture "$fixture" "readme"
 
         : >"$make_log"
@@ -557,7 +601,8 @@ exit 0'
             sed 's/^/    /' "$pre_commit_go_output" >&2
             fail "pre-commit dispatch fixture must pass for Go-file changes"
         fi
-        assert_file_equals "$go_format_log" $'gofmt -w internal/example.go\ngoimports -w internal/example.go' "pre-commit Go formatter dispatch"
+        assert_file_absent_or_empty "$go_format_log" "pre-commit Go formatter dispatch"
+        assert_fixed_string_in_file "Go formatting deferred to preflight" "pre-commit Go-file formatting guidance" "$pre_commit_go_output"
         assert_file_absent_or_empty "$go_log" "pre-commit Go-file go command dispatch"
         assert_file_absent_or_empty "$make_log" "pre-commit Go-file make dispatch"
         assert_file_absent_or_empty "$npx_log" "pre-commit Go-file npx dispatch"
@@ -588,23 +633,22 @@ exit 0'
             sed 's/^/    /' "$pre_commit_llm_output" >&2
             fail "pre-commit dispatch fixture must pass for .llm skill changes"
         fi
-        assert_file_equals "$make_log" "lint-skill-sizes" "pre-commit .llm skill make dispatch"
-        assert_file_equals "$npx_log" "--no-install prettier --write -- .llm/skills/test-skill.md" "pre-commit .llm skill npx dispatch"
+        assert_file_absent_or_empty "$make_log" "pre-commit .llm skill make dispatch"
+        assert_file_absent_or_empty "$npx_log" "pre-commit .llm skill npx dispatch"
+        assert_fixed_string_in_file "[skill-size] .llm/skills/test-skill.md: 1 lines" "pre-commit .llm skill fast size check output" "$pre_commit_llm_output"
         commit_all_in_fixture "$fixture" "llm"
 
         : >"$make_log"
         : >"$npx_log"
-        printf '\nstaged formatter change\n' >>README.md
+        printf '\nstaged docs change\n' >>README.md
         git add README.md
-        printf '\nunstaged formatter change\n' >>README.md
+        printf '\nunstaged docs change\n' >>README.md
         local pre_commit_partial_output="$tmpdir/hook-pre-commit-partial.out"
-        if PATH="$fixture/bin:$PATH" HOOK_MAKE_LOG="$make_log" HOOK_NPX_LOG="$npx_log" .githooks/pre-commit >"$pre_commit_partial_output" 2>&1; then
-            fail "pre-commit must block partially staged formatter targets"
-        fi
-        if ! grep -Fq "Hook target has unstaged changes: README.md" "$pre_commit_partial_output"; then
+        if ! PATH="$fixture/bin:$PATH" HOOK_MAKE_LOG="$make_log" HOOK_NPX_LOG="$npx_log" .githooks/pre-commit >"$pre_commit_partial_output" 2>&1; then
             sed 's/^/    /' "$pre_commit_partial_output" >&2
-            fail "pre-commit partial-staging failure must name the formatter target"
+            fail "pre-commit must allow partially staged non-mutated docs targets"
         fi
+        assert_fixed_string_in_file "Prettier formatting deferred to preflight" "pre-commit docs formatting guidance" "$pre_commit_partial_output"
         assert_file_absent_or_empty "$npx_log" "pre-commit partial-staging npx dispatch"
         git reset --hard HEAD >/dev/null
 
@@ -624,6 +668,26 @@ exit 0'
 
         : >"$make_log"
         : >"$npx_log"
+        printf '#!/usr/bin/env bash\nprintf "fixture-one\\n"\n' >scripts/one.sh
+        printf '#!/usr/bin/env bash\nif\n' >scripts/two.sh
+        printf '#!/usr/bin/env bash\nprintf "dash\\n"\n' >-hook.sh
+        git add scripts/one.sh scripts/two.sh -- -hook.sh
+        local pre_commit_many_shell_output="$tmpdir/hook-pre-commit-many-shell.out"
+        if PATH="$fixture/bin:$PATH" HOOK_MAKE_LOG="$make_log" HOOK_NPX_LOG="$npx_log" .githooks/pre-commit >"$pre_commit_many_shell_output" 2>&1; then
+            fail "pre-commit must fail when any staged shell file has invalid syntax"
+        fi
+        printf '#!/usr/bin/env bash\nprintf "fixture-two\\n"\n' >scripts/two.sh
+        git add scripts/two.sh
+        if ! PATH="$fixture/bin:$PATH" HOOK_MAKE_LOG="$make_log" HOOK_NPX_LOG="$npx_log" .githooks/pre-commit >"$pre_commit_many_shell_output" 2>&1; then
+            sed 's/^/    /' "$pre_commit_many_shell_output" >&2
+            fail "pre-commit must syntax-check multiple shell files and option-like names"
+        fi
+        assert_file_absent_or_empty "$make_log" "pre-commit many shell make dispatch"
+        assert_file_absent_or_empty "$npx_log" "pre-commit many shell npx dispatch"
+        commit_all_in_fixture "$fixture" "many shell scripts"
+
+        : >"$make_log"
+        : >"$npx_log"
         local exec_bit_log="$tmpdir/exec-bit.log"
         : >"$exec_bit_log"
         mkdir -p scripts/lib
@@ -635,7 +699,9 @@ exit 0'
         if PATH="$fixture/bin:$PATH" HOOK_MAKE_LOG="$make_log" HOOK_NPX_LOG="$npx_log" HOOK_EXEC_BIT_LOG="$exec_bit_log" HOOK_EXEC_BIT_FAIL=1 .githooks/pre-commit >"$pre_commit_rename_output" 2>&1; then
             fail "pre-commit must run staged exec-bit guard for rename-only commits"
         fi
-        assert_file_equals "$exec_bit_log" "--staged" "pre-commit rename-only exec-bit dispatch"
+        assert_file_equals "$exec_bit_log" "--staged --fix" "pre-commit rename-only exec-bit dispatch"
+        assert_file_absent_or_empty "$make_log" "pre-commit exec-bit failure make dispatch"
+        assert_file_absent_or_empty "$npx_log" "pre-commit exec-bit failure npx dispatch"
         if grep -Fq "No staged files" "$pre_commit_rename_output"; then
             sed 's/^/    /' "$pre_commit_rename_output" >&2
             fail "pre-commit must not treat rename-only commits as empty"
@@ -682,21 +748,20 @@ exit 0'
             sed 's/^/    /' "$go_log" >&2
             fail "pre-commit must not invoke Go for workflow-only changes"
         fi
-        assert_file_equals "$make_log" "lint-workflows" "pre-commit workflow-file make dispatch"
+        assert_file_absent_or_empty "$make_log" "pre-commit workflow-file make dispatch"
+        assert_fixed_string_in_file "Workflow YAML and GitHub Actions lint deferred to preflight" "pre-commit workflow-file lint guidance" "$pre_commit_mirror_output"
         git reset --hard HEAD >/dev/null
 
-        # Negative: a partially staged ci.yml must be rejected before hook work.
+        # Partially staged workflow files are allowed because the fast hook no
+        # longer mutates or lints workflow contents.
         printf '# pre-existing edit\n' >>.github/workflows/ci.yml
         git add .github/workflows/ci.yml
         printf '# unstaged edit\n' >>.github/workflows/ci.yml
         : >"$go_log"
         local pre_commit_partial_ci_output="$tmpdir/hook-pre-commit-partial-ci.out"
-        if PATH="$fixture/bin:$PATH" HOOK_MAKE_LOG="$make_log" HOOK_NPX_LOG="$npx_log" HOOK_GO_LOG="$go_log" HOOK_GO_WRITE=1 .githooks/pre-commit >"$pre_commit_partial_ci_output" 2>&1; then
-            fail "pre-commit must block a partially staged ci.yml before Postgres mirror guidance"
-        fi
-        if ! grep -Fq "Hook target has unstaged changes: .github/workflows/ci.yml" "$pre_commit_partial_ci_output"; then
+        if ! PATH="$fixture/bin:$PATH" HOOK_MAKE_LOG="$make_log" HOOK_NPX_LOG="$npx_log" HOOK_GO_LOG="$go_log" HOOK_GO_WRITE=1 .githooks/pre-commit >"$pre_commit_partial_ci_output" 2>&1; then
             sed 's/^/    /' "$pre_commit_partial_ci_output" >&2
-            fail "pre-commit partial-staging failure must name ci.yml as the mirror target"
+            fail "pre-commit must allow partially staged non-mutated workflow targets"
         fi
         assert_file_absent_or_empty "$go_log" "pre-commit must not run the generator when ci.yml is partially staged"
         git reset --hard HEAD >/dev/null
@@ -789,6 +854,7 @@ exit 0'
     )
 }
 
+run_real_exec_bit_budget_fixture
 run_hook_dispatch_fixture
 
 __CONTRACT_DRAINED=1

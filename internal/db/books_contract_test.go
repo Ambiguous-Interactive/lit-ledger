@@ -306,6 +306,16 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if _, err := books.FindByTitleAndAuthor(ctx, "contract book alpha updated", "missing author"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("FindByTitleAndAuthor(missing author) error = %v, want ErrNotFound", err)
 	}
+	byFuzzyTitleAuthor, err := books.FindByFuzzyTitleAndAuthor(ctx, "contract book alfa updated", bookContractTitlePrefix+"Author A")
+	if err != nil {
+		t.Fatalf("FindByFuzzyTitleAndAuthor(alpha typo/author A) returned error: %v", err)
+	}
+	if byFuzzyTitleAuthor.ID != alphaID {
+		t.Fatalf("FindByFuzzyTitleAndAuthor(alpha typo/author A) id = %d, want %d", byFuzzyTitleAuthor.ID, alphaID)
+	}
+	if _, err := books.FindByFuzzyTitleAndAuthor(ctx, "contract book alpha updated", "missing author"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindByFuzzyTitleAndAuthor(missing author) error = %v, want ErrNotFound", err)
+	}
 
 	searchResults, err := books.Search(ctx, "zephyrterm", 10, 0)
 	if err != nil {

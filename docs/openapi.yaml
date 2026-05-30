@@ -172,6 +172,38 @@ paths:
           description: OIDC login is not configured.
         "500":
           description: Internal server error during OIDC login start.
+    post:
+      operationId: startNativeOidcLogin
+      summary: Start a native/mobile OIDC authorization-code login flow.
+      description: >
+        Creates short-lived server-side OIDC state and returns the provider
+        authorization URL for an exact-match allowlisted native/mobile redirect
+        URI. The returned URL includes PKCE S256 challenge parameters, the
+        requested redirect URI, and a native handoff verifier that the app must
+        return when completing the callback.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NativeOidcStartRequest"
+      responses:
+        "200":
+          description: Native/mobile OIDC authorization URL created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcStartResponse"
+        "400":
+          description: Redirect URI is missing, invalid, or not allowlisted.
+        "429":
+          description: OIDC login attempts are rate-limited.
+        "503":
+          description: OIDC login is not configured.
+        "500":
+          description: Internal server error during native/mobile OIDC login start.
   /api/auth/oidc/callback:
     post:
       operationId: completeOidcCallback
@@ -662,6 +694,13 @@ components:
         authorizationUrl:
           type: string
           format: uri
+        nativeHandoffVerifier:
+          type: string
+          description: >
+            One-use verifier returned only for native/mobile OIDC starts. Native
+            clients must store it locally and send it as nativeHandoffVerifier
+            when completing the callback so intercepted custom-scheme code/state
+            values cannot be exchanged by another app.
     OidcStartResponse:
       type: object
       additionalProperties: false
@@ -670,6 +709,16 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/OidcStartPayload"
+    NativeOidcStartRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - redirectUri
+      properties:
+        redirectUri:
+          type: string
+          format: uri
+          description: Native/mobile redirect URI allowlisted in OIDC_NATIVE_REDIRECT_URLS.
     OidcCallbackRequest:
       type: object
       additionalProperties: false
@@ -681,6 +730,12 @@ components:
           type: string
         state:
           type: string
+        nativeHandoffVerifier:
+          type: string
+          description: >
+            One-use native handoff verifier returned by POST
+            /api/auth/oidc/start. Required for native/mobile starts and omitted
+            for web starts.
     OidcCallbackPayload:
       type: object
       additionalProperties: false

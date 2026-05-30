@@ -38,23 +38,24 @@ const AppConfigKeyDataDirectoryOverride = "data_directory_override"
 
 // Config holds application-wide configuration values.
 type Config struct {
-	Port                 int
-	DBPath               string
-	DBReaders            int
-	DataDir              string
-	TrustProxyHeaders    bool
-	TrustedProxyCIDRs    []netip.Prefix
-	UnsafeAdminEndpoints bool
-	AdminToken           string
-	RecoveryToken        string
-	OIDCIssuerURL        string
-	OIDCClientID         string
-	OIDCClientSecret     string
-	OIDCRedirectURL      string
-	OIDCScopes           []string
-	OllamaURL            string
-	OllamaModel          string
-	OllamaEmbedModel     string
+	Port                   int
+	DBPath                 string
+	DBReaders              int
+	DataDir                string
+	TrustProxyHeaders      bool
+	TrustedProxyCIDRs      []netip.Prefix
+	UnsafeAdminEndpoints   bool
+	AdminToken             string
+	RecoveryToken          string
+	OIDCIssuerURL          string
+	OIDCClientID           string
+	OIDCClientSecret       string
+	OIDCRedirectURL        string
+	OIDCNativeRedirectURLs []string
+	OIDCScopes             []string
+	OllamaURL              string
+	OllamaModel            string
+	OllamaEmbedModel       string
 
 	// SNS fields for mobile push notifications (optional, disabled by default).
 	SNSEnabled            bool
@@ -177,6 +178,9 @@ func Load() (*Config, error) {
 	}
 	if v := os.Getenv("OIDC_REDIRECT_URL"); v != "" {
 		cfg.OIDCRedirectURL = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("OIDC_NATIVE_REDIRECT_URLS"); v != "" {
+		cfg.OIDCNativeRedirectURLs = splitOIDCNativeRedirectURLs(v)
 	}
 	if v := os.Getenv("OIDC_SCOPES"); v != "" {
 		cfg.OIDCScopes = splitOIDCScopes(v)
@@ -309,7 +313,11 @@ func validateOIDCConfig(cfg *Config) error {
 	if cfg == nil {
 		return nil
 	}
-	enabled := cfg.OIDCIssuerURL != "" || cfg.OIDCClientID != "" || cfg.OIDCClientSecret != "" || cfg.OIDCRedirectURL != ""
+	enabled := cfg.OIDCIssuerURL != "" ||
+		cfg.OIDCClientID != "" ||
+		cfg.OIDCClientSecret != "" ||
+		cfg.OIDCRedirectURL != "" ||
+		len(cfg.OIDCNativeRedirectURLs) > 0
 	if !enabled {
 		return nil
 	}
@@ -327,6 +335,11 @@ func validateOIDCConfig(cfg *Config) error {
 	}
 	if err := validateOIDCSettingURL(cfg.OIDCRedirectURL, "OIDC_REDIRECT_URL", true); err != nil {
 		return err
+	}
+	for _, redirectURL := range cfg.OIDCNativeRedirectURLs {
+		if err := validateOIDCNativeRedirectURL(redirectURL); err != nil {
+			return err
+		}
 	}
 	if len(cfg.OIDCScopes) == 0 {
 		cfg.OIDCScopes = []string{"openid", "profile", "email"}
@@ -355,6 +368,48 @@ func validateOIDCSettingURL(value, settingName string, allowQuery bool) error {
 	return nil
 }
 
+func validateOIDCNativeRedirectURL(value string) error {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return fmt.Errorf("OIDC_NATIVE_REDIRECT_URLS entries must not be empty")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" {
+		return fmt.Errorf("OIDC_NATIVE_REDIRECT_URLS entries must be valid URLs")
+	}
+	if u.User != nil {
+		return fmt.Errorf("OIDC_NATIVE_REDIRECT_URLS entries must not include userinfo")
+	}
+	if u.Fragment != "" {
+		return fmt.Errorf("OIDC_NATIVE_REDIRECT_URLS entries must not include a fragment")
+	}
+	if u.RawQuery != "" {
+		return fmt.Errorf("OIDC_NATIVE_REDIRECT_URLS entries must not include a query string")
+	}
+	if u.Scheme == "https" {
+		if _, err := oidcurl.Setting(trimmed, false); err != nil {
+			return fmt.Errorf("OIDC_NATIVE_REDIRECT_URLS entries %s", err.Error())
+		}
+		return nil
+	}
+	if u.Scheme == "http" || isBlockedNativeRedirectScheme(u.Scheme) {
+		return fmt.Errorf("OIDC_NATIVE_REDIRECT_URLS entries must use https or a private-use app scheme")
+	}
+	if u.Host == "" && u.Path == "" && u.Opaque == "" {
+		return fmt.Errorf("OIDC_NATIVE_REDIRECT_URLS entries must include a host or path")
+	}
+	return nil
+}
+
+func isBlockedNativeRedirectScheme(scheme string) bool {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "", "data", "file", "ftp", "javascript", "mailto", "tel":
+		return true
+	default:
+		return false
+	}
+}
+
 func splitOIDCScopes(value string) []string {
 	fields := strings.FieldsFunc(value, func(r rune) bool {
 		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
@@ -373,6 +428,26 @@ func splitOIDCScopes(value string) []string {
 		scopes = append(scopes, scope)
 	}
 	return scopes
+}
+
+func splitOIDCNativeRedirectURLs(value string) []string {
+	fields := strings.FieldsFunc(value, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	redirects := make([]string, 0, len(fields))
+	seen := map[string]struct{}{}
+	for _, field := range fields {
+		redirectURL := strings.TrimSpace(field)
+		if redirectURL == "" {
+			continue
+		}
+		if _, ok := seen[redirectURL]; ok {
+			continue
+		}
+		seen[redirectURL] = struct{}{}
+		redirects = append(redirects, redirectURL)
+	}
+	return redirects
 }
 
 func ensureDirectorySettingPath(path, settingName, settingValue string) error {

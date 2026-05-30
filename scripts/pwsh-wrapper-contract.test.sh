@@ -37,8 +37,8 @@ assert_fixed_string_in_file 'scripts/run-pwsh.sh' \
 
 assert_absent_fixed_string_in_file 'make lint-llm-instructions' \
     "pre-commit must not invoke full LLM lint in the fast default hook" "$PRE_COMMIT"
-assert_fixed_string_in_file 'make lint-skill-sizes' \
-    "pre-commit must invoke make lint-skill-sizes" "$PRE_COMMIT"
+assert_fixed_string_in_file 'run_staged_skill_size_check' \
+    "pre-commit must use the fast staged skill-size check" "$PRE_COMMIT"
 assert_pattern_in_file '\.llm/context\.md' \
     "pre-commit Step 9 must include .llm/context.md trigger" "$PRE_COMMIT"
 assert_absent_fixed_string_in_file 'make check-llm-lint-deps' \

@@ -520,6 +520,7 @@ func TestLoadOIDCConfig(t *testing.T) {
 		t.Setenv("OIDC_CLIENT_ID", " lit-ledger ")
 		t.Setenv("OIDC_CLIENT_SECRET", " secret ")
 		t.Setenv("OIDC_REDIRECT_URL", " https://app.example.test/auth/callback ")
+		t.Setenv("OIDC_NATIVE_REDIRECT_URLS", " litledger:///auth/callback, https://mobile.example.test/auth/callback litledger:///auth/callback ")
 		t.Setenv("OIDC_SCOPES", "openid,profile email")
 
 		cfg, err := Load()
@@ -534,6 +535,9 @@ func TestLoadOIDCConfig(t *testing.T) {
 		}
 		if cfg.OIDCRedirectURL != "https://app.example.test/auth/callback" {
 			t.Fatalf("OIDCRedirectURL = %q", cfg.OIDCRedirectURL)
+		}
+		if got := strings.Join(cfg.OIDCNativeRedirectURLs, ","); got != "litledger:///auth/callback,https://mobile.example.test/auth/callback" {
+			t.Fatalf("OIDCNativeRedirectURLs = %q", got)
 		}
 		if got := strings.Join(cfg.OIDCScopes, ","); got != "openid,profile,email" {
 			t.Fatalf("OIDCScopes = %q, want openid,profile,email", got)
@@ -603,6 +607,36 @@ func TestLoadOIDCConfig(t *testing.T) {
 				"OIDC_REDIRECT_URL": "https://app.example.test/auth/callback#token",
 			},
 			want: "OIDC_REDIRECT_URL must not include a fragment",
+		},
+		{
+			name: "native redirect rejects unallowlisted http",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":           "https://issuer.example.test",
+				"OIDC_CLIENT_ID":            "client",
+				"OIDC_REDIRECT_URL":         "https://app.example.test/auth/callback",
+				"OIDC_NATIVE_REDIRECT_URLS": "http://127.0.0.1:8081/auth/callback",
+			},
+			want: "OIDC_NATIVE_REDIRECT_URLS entries must use https or a private-use app scheme",
+		},
+		{
+			name: "native redirect rejects query",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":           "https://issuer.example.test",
+				"OIDC_CLIENT_ID":            "client",
+				"OIDC_REDIRECT_URL":         "https://app.example.test/auth/callback",
+				"OIDC_NATIVE_REDIRECT_URLS": "litledger:///auth/callback?next=/",
+			},
+			want: "OIDC_NATIVE_REDIRECT_URLS entries must not include a query string",
+		},
+		{
+			name: "native redirect rejects blocked scheme",
+			env: map[string]string{
+				"OIDC_ISSUER_URL":           "https://issuer.example.test",
+				"OIDC_CLIENT_ID":            "client",
+				"OIDC_REDIRECT_URL":         "https://app.example.test/auth/callback",
+				"OIDC_NATIVE_REDIRECT_URLS": "javascript:alert(1)",
+			},
+			want: "OIDC_NATIVE_REDIRECT_URLS entries must use https or a private-use app scheme",
 		},
 		{
 			name: "issuer rejects userinfo",

@@ -327,6 +327,202 @@ func TestAuthOIDCStartCallbackFlow(t *testing.T) {
 	}
 }
 
+func TestAuthNativeOIDCStartCallbackFlow(t *testing.T) {
+	t.Parallel()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "oidc-api-native-test.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(context.Background(), database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	const nativeRedirectURI = "litledger:///auth/callback"
+	provider := &apiFakeOIDCProvider{
+		identity: services.OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "api-native-subject",
+			Email:       "API-NATIVE-OIDC@EXAMPLE.TEST",
+			DisplayName: "API Native OIDC User",
+		},
+	}
+	userRepo := db.NewUserRepository(database)
+	identityRepo := db.NewExternalIdentityRepository(database)
+	linkedUser := &models.User{
+		DisplayName: "API Native OIDC User",
+		Email:       "api-native-oidc@example.test",
+		Status:      models.UserStatusActive,
+	}
+	if _, err := userRepo.Create(context.Background(), linkedUser); err != nil {
+		t.Fatalf("Create(linked user): %v", err)
+	}
+	if _, err := identityRepo.Create(context.Background(), &models.ExternalIdentity{
+		UserID:        linkedUser.ID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "api-native-subject",
+		EmailSnapshot: "api-native-oidc@example.test",
+	}); err != nil {
+		t.Fatalf("Create(external identity): %v", err)
+	}
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		userRepo,
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{
+		OIDCRedirectURL:        "https://app.example.test/auth/callback",
+		OIDCNativeRedirectURLs: []string{nativeRedirectURI},
+	})
+	e.POST("/api/auth/oidc/start", auth.StartNativeOIDCLogin)
+	e.POST("/api/auth/oidc/callback", auth.CompleteOIDCCallback)
+
+	start := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/oidc/start",
+		fmt.Sprintf(`{"redirectUri":%q}`, nativeRedirectURI),
+		map[string]string{"User-Agent": "oidc-api-native-start"},
+	)
+	if start.Code != http.StatusOK {
+		t.Fatalf("native oidc start status = %d, want 200. body=%s", start.Code, start.Body.String())
+	}
+	var startResp struct {
+		Data struct {
+			AuthorizationURL      string `json:"authorizationUrl"`
+			NativeHandoffVerifier string `json:"nativeHandoffVerifier"`
+		} `json:"data"`
+	}
+	parseJSON(t, start.Body, &startResp)
+	if !strings.Contains(startResp.Data.AuthorizationURL, "redirect_uri="+nativeRedirectURI) {
+		t.Fatalf("authorizationUrl = %s, missing native redirect URI", startResp.Data.AuthorizationURL)
+	}
+	if startResp.Data.NativeHandoffVerifier == "" {
+		t.Fatal("nativeHandoffVerifier is empty")
+	}
+	provider.identity.Nonce = provider.lastNonce
+
+	missingVerifier := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		fmt.Sprintf(`{"code":"provider-native-code","state":%q}`, provider.lastState),
+		"198.51.100.20:4321",
+		map[string]string{"User-Agent": "oidc-api-native-callback-missing"},
+	)
+	if missingVerifier.Code != http.StatusUnauthorized {
+		t.Fatalf("native oidc callback without verifier status = %d, want 401. body=%s", missingVerifier.Code, missingVerifier.Body.String())
+	}
+
+	callback := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		fmt.Sprintf(`{"code":"provider-native-code","state":%q,"nativeHandoffVerifier":%q}`, provider.lastState, startResp.Data.NativeHandoffVerifier),
+		"198.51.100.21:4321",
+		map[string]string{"User-Agent": "oidc-api-native-callback"},
+	)
+	if callback.Code != http.StatusCreated {
+		t.Fatalf("native oidc callback status = %d, want 201. body=%s", callback.Code, callback.Body.String())
+	}
+	if provider.lastExchangeRedirect != nativeRedirectURI {
+		t.Fatalf("exchange redirect URI = %q, want %q", provider.lastExchangeRedirect, nativeRedirectURI)
+	}
+}
+
+func TestAuthNativeOIDCStartRejectsUnallowlistedRedirect(t *testing.T) {
+	t.Parallel()
+
+	database := newTestIdentityAPIURLDB(t)
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		&apiFakeOIDCProvider{},
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{
+		OIDCRedirectURL:        "https://app.example.test/auth/callback",
+		OIDCNativeRedirectURLs: []string{"litledger:///auth/callback"},
+	})
+	e.POST("/api/auth/oidc/start", auth.StartNativeOIDCLogin)
+
+	rec := doRequest(t, e, http.MethodPost, "/api/auth/oidc/start", `{"redirectUri":"evil:///auth/callback"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("native oidc unallowlisted status = %d, want 400. body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "litledger:///auth/callback") {
+		t.Fatalf("native oidc unallowlisted response leaked allowlist: %s", rec.Body.String())
+	}
+}
+
+func TestAuthNativeOIDCStartDisabledWhenNativeRedirectsUnconfigured(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		svc  func(*db.DB) *services.IdentityService
+		cfg  *config.Config
+	}{
+		{
+			name: "oidc provider unconfigured",
+			svc: func(database *db.DB) *services.IdentityService {
+				return services.NewIdentityService(
+					db.NewIdentityBootstrapRepository(database),
+					db.NewUserRepository(database),
+					db.NewSessionRepository(database),
+					db.NewInstanceAdminRepository(database),
+					db.NewInvitationRepository(database),
+				)
+			},
+			cfg: &config.Config{
+				OIDCRedirectURL:        "https://app.example.test/auth/callback",
+				OIDCNativeRedirectURLs: []string{"litledger:///auth/callback"},
+			},
+		},
+		{
+			name: "native redirects unconfigured",
+			svc: func(database *db.DB) *services.IdentityService {
+				return services.NewIdentityService(
+					db.NewIdentityBootstrapRepository(database),
+					db.NewUserRepository(database),
+					db.NewSessionRepository(database),
+					db.NewInstanceAdminRepository(database),
+					db.NewInvitationRepository(database),
+				).WithOIDC(
+					db.NewExternalIdentityRepository(database),
+					db.NewOIDCAuthStateRepository(database),
+					&apiFakeOIDCProvider{},
+				)
+			},
+			cfg: &config.Config{OIDCRedirectURL: "https://app.example.test/auth/callback"},
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			database := newTestIdentityAPIURLDB(t)
+			e := echo.New()
+			e.HTTPErrorHandler = api.ErrorHandler
+			auth := api.NewAuthHandler(tc.svc(database), tc.cfg)
+			e.POST("/api/auth/oidc/start", auth.StartNativeOIDCLogin)
+
+			rec := doRequest(t, e, http.MethodPost, "/api/auth/oidc/start", `{"redirectUri":"https://evil.example.test/auth/callback"}`)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("native oidc unconfigured status = %d, want 503. body=%s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestAuthOIDCCallbackInvalidProviderEmailReturnsUnauthorized(t *testing.T) {
 	t.Parallel()
 
@@ -582,6 +778,39 @@ func TestAuthOIDCStartRateLimited(t *testing.T) {
 	}
 }
 
+func TestAuthNativeOIDCStartRateLimited(t *testing.T) {
+	t.Parallel()
+
+	const nativeRedirectURI = "litledger:///auth/callback"
+
+	database := newTestIdentityAPIURLDB(t)
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		&apiFakeOIDCProvider{},
+	)
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	auth := api.NewAuthHandler(svc, &config.Config{OIDCNativeRedirectURLs: []string{nativeRedirectURI}})
+	e.POST("/api/auth/oidc/start", auth.StartNativeOIDCLogin)
+
+	body := fmt.Sprintf(`{"redirectUri":%q}`, nativeRedirectURI)
+	first := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/start", body, "203.0.113.10:1234", nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first native oidc start status = %d, want 200. body=%s", first.Code, first.Body.String())
+	}
+	second := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/start", body, "203.0.113.10:1234", nil)
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second native oidc start status = %d, want 429. body=%s", second.Code, second.Body.String())
+	}
+}
+
 func TestAuthOIDCStartDisabledWhenUnconfigured(t *testing.T) {
 	t.Parallel()
 
@@ -605,9 +834,10 @@ func TestAuthOIDCStartDisabledWhenUnconfigured(t *testing.T) {
 }
 
 type apiFakeOIDCProvider struct {
-	identity  services.OIDCProviderIdentity
-	lastState string
-	lastNonce string
+	identity             services.OIDCProviderIdentity
+	lastState            string
+	lastNonce            string
+	lastExchangeRedirect string
 }
 
 func (p *apiFakeOIDCProvider) AuthCodeURL(ctx context.Context, state, nonce, codeChallenge, redirectURI string) (string, error) {
@@ -620,6 +850,7 @@ func (p *apiFakeOIDCProvider) Exchange(ctx context.Context, input services.OIDCE
 	if input.Code == "" || input.CodeVerifier == "" || input.RedirectURI == "" {
 		return services.OIDCProviderIdentity{}, errors.New("missing exchange input")
 	}
+	p.lastExchangeRedirect = input.RedirectURI
 	return p.identity, nil
 }
 

@@ -116,22 +116,25 @@ type CreateInvitationResult struct {
 
 // OIDCStartInput carries request metadata for a new OIDC auth-code flow.
 type OIDCStartInput struct {
-	RedirectURI string
-	UserAgent   string
-	IPAddress   string
+	RedirectURI   string
+	UserAgent     string
+	IPAddress     string
+	NativeHandoff bool
 }
 
 // OIDCStartResult is returned after creating an OIDC auth-code flow.
 type OIDCStartResult struct {
-	AuthorizationURL string
+	AuthorizationURL      string
+	NativeHandoffVerifier string
 }
 
 // OIDCCallbackInput carries the provider authorization-code callback.
 type OIDCCallbackInput struct {
-	Code      string
-	State     string
-	UserAgent string
-	IPAddress string
+	Code                  string
+	State                 string
+	NativeHandoffVerifier string
+	UserAgent             string
+	IPAddress             string
 }
 
 // OIDCCallbackResult carries the authenticated principal and one-time raw
@@ -546,6 +549,17 @@ func (s *IdentityService) StartOIDCLogin(ctx context.Context, input OIDCStartInp
 		return nil, fmt.Errorf("generating oidc code verifier: %w", err)
 	}
 	codeChallenge := pkceS256Challenge(codeVerifier)
+	var nativeHandoffVerifier, nativeHandoffVerifierHash string
+	if input.NativeHandoff {
+		nativeHandoffVerifier, err = s.token()
+		if err != nil {
+			return nil, fmt.Errorf("generating oidc native handoff verifier: %w", err)
+		}
+		nativeHandoffVerifierHash, err = models.HashOIDCNativeHandoffVerifier(nativeHandoffVerifier)
+		if err != nil {
+			return nil, fmt.Errorf("hashing oidc native handoff verifier: %w", err)
+		}
+	}
 
 	// Build the authorization URL BEFORE persisting the state row. If
 	// AuthCodeURL fails (discovery/network), an early Create would leave an
@@ -558,18 +572,22 @@ func (s *IdentityService) StartOIDCLogin(ctx context.Context, input OIDCStartInp
 
 	now := s.now()
 	state := &models.OIDCAuthState{
-		StateHash:    stateHash,
-		NonceHash:    nonceHash,
-		CodeVerifier: codeVerifier,
-		RedirectURI:  redirectURI,
-		ExpiresAt:    models.UnixTime{Time: now.Time.Add(oidcAuthStateTTL)},
-		UserAgent:    strings.TrimSpace(input.UserAgent),
-		IPAddress:    strings.TrimSpace(input.IPAddress),
+		StateHash:                 stateHash,
+		NonceHash:                 nonceHash,
+		CodeVerifier:              codeVerifier,
+		RedirectURI:               redirectURI,
+		NativeHandoffVerifierHash: nativeHandoffVerifierHash,
+		ExpiresAt:                 models.UnixTime{Time: now.Time.Add(oidcAuthStateTTL)},
+		UserAgent:                 strings.TrimSpace(input.UserAgent),
+		IPAddress:                 strings.TrimSpace(input.IPAddress),
 	}
 	if _, err := s.oidcStateRepo.Create(ctx, state); err != nil {
 		return nil, err
 	}
-	return &OIDCStartResult{AuthorizationURL: authURL}, nil
+	return &OIDCStartResult{
+		AuthorizationURL:      authURL,
+		NativeHandoffVerifier: nativeHandoffVerifier,
+	}, nil
 }
 
 // CompleteOIDCCallback validates a one-use OIDC callback state, resolves the
@@ -590,7 +608,14 @@ func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCa
 	if err != nil {
 		return nil, ErrUnauthenticated
 	}
-	state, err := s.oidcStateRepo.Consume(ctx, stateHash)
+	nativeHandoffVerifierHash := ""
+	if nativeHandoffVerifier := strings.TrimSpace(input.NativeHandoffVerifier); nativeHandoffVerifier != "" {
+		nativeHandoffVerifierHash, err = models.HashOIDCNativeHandoffVerifier(nativeHandoffVerifier)
+		if err != nil {
+			return nil, ErrUnauthenticated
+		}
+	}
+	state, err := s.oidcStateRepo.ConsumeWithNativeHandoffVerifierHash(ctx, stateHash, nativeHandoffVerifierHash)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return nil, ErrUnauthenticated

@@ -38,7 +38,9 @@ npm run stage:safe -- <paths>
 This command is required for agent workflows.
 
 This catches changelog and dependency gaps while changes are still in the
-working tree, before hook-time staged checks.
+working tree, before hook-time staged checks. It also repairs staged shebang
+script git executable modes after staging, which is required on filemode-blind
+Windows and mounted filesystems.
 
 Important: `preflight:changelog` runs against the working tree, while
 pre-commit re-checks staged changes. Stage `CHANGELOG.md` together with
@@ -213,18 +215,21 @@ make lint-llm-instructions
 
 ## Pre-Commit Hook Coverage
 
-The pre-commit hook automatically runs changed-path scoped checks:
+The pre-commit hook automatically runs fast staged guards and guidance:
 
-1. Staged Go formatting/import organization (`gofmt`, `goimports`)
-2. Fast changed-path source/text guardrails
-3. Workflow YAML/action lint when workflow files are staged
-4. Prettier formatting once for staged Markdown, JSON, and YAML
-5. Shell script linting via `scripts/lint-shell-files.sh` when shell files are staged
-6. Skill/context size checks when `.llm` files are staged
+1. Staged shebang executable-bit auto-repair
+2. Go formatting/import organization guidance (`gofmt`, `goimports`)
+3. Fast changed-path source/text guardrail guidance
+4. Workflow YAML/action lint guidance when workflow files are staged
+5. Prettier formatting guidance for staged Markdown, JSON, and YAML
+6. Fast shell syntax checks when shell files are staged
+7. Fast staged-blob skill/context size checks when `.llm` files are staged
 
 The hook deliberately does not run `go vet`, Go tests, type-aware frontend
-ESLint, workflow contract tests, or full LLM lint. Those are full-verify gates
-through `npm run check:agent-workflow`, focused Make targets, and CI.
+ESLint, workflow lint/contract tests, full ShellCheck, full skill-size scans, or
+full LLM lint. Those are preflight/full-verify gates through
+`npm run preflight:all-early`, `npm run check:agent-workflow`, focused Make
+targets, and CI.
 
 If any remaining check fails, the commit is blocked.
 

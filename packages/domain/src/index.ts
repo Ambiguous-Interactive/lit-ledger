@@ -247,13 +247,19 @@ export type AuthStatusResponse = ItemResponse<AuthStatusPayload>;
 
 export interface OidcStartPayload {
   authorizationUrl: string;
+  nativeHandoffVerifier?: string;
 }
 
 export type OidcStartResponse = ItemResponse<OidcStartPayload>;
 
+export interface NativeOidcStartRequest {
+  redirectUri: string;
+}
+
 export interface OidcCallbackRequest {
   code: string;
   state: string;
+  nativeHandoffVerifier?: string;
 }
 
 export interface OidcCallbackPayload extends AuthPrincipalPayload {

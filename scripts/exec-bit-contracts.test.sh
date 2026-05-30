@@ -5,7 +5,9 @@ set -euo pipefail
 # tracked file whose first byte is a shebang (`#!`) has git mode 100755 in the
 # index — regardless of the directory it lives in. With `--staged`, it checks
 # only staged additions/copies/modifications so hooks can run a fast commit-
-# scoped guard.
+# scoped guard. With `--staged --fix`, safe violations are repaired by updating
+# the git index mode; on filemode-aware worktrees the worktree mode is repaired
+# too. On native Windows/filemode-blind mounts the index repair is sufficient.
 #
 # Failure mode this guards against: on WSL2 / devcontainer mounts the
 # filesystem reports `-rwxrwxrwx` for everything regardless of git's stored
@@ -31,17 +33,28 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 mode="tracked"
-case "${1:-}" in
-    "")
-        ;;
-    --staged)
-        mode="staged"
-        ;;
-    *)
-        echo "usage: $0 [--staged]" >&2
-        exit 2
-        ;;
-esac
+fix_mode=false
+while [[ $# -gt 0 ]]; do
+    case "${1:-}" in
+        --staged)
+            mode="staged"
+            ;;
+        --fix)
+            fix_mode=true
+            ;;
+        *)
+            echo "usage: $0 [--staged] [--fix]" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+if [[ "$fix_mode" == "true" && "$mode" != "staged" ]]; then
+    echo "usage: $0 [--staged] [--fix]" >&2
+    echo "--fix requires --staged; refusing to mutate the full tracked index" >&2
+    exit 2
+fi
 
 if [[ "$mode" == "staged" ]]; then
     contract_init "exec-bit invariants on staged shebang-bearing scripts"
@@ -66,7 +79,11 @@ fi
 
 checked_shebangs=0
 skipped_source_only=0
+fixed_modes=0
 shebang_candidate_paths=()
+index_modes=()
+index_shas=()
+index_paths=()
 
 quote_shell_arg() {
     printf '%q' "$1"
@@ -76,33 +93,89 @@ literal_pathspec() {
     printf ':(literal)%s' "$1"
 }
 
-index_first_bytes() {
-    local path="$1"
-    local blob_sha first_bytes
+load_index_metadata() {
+    local path pathspecs=() record meta mode_field sha_field stage_field record_path
 
-    blob_sha="$(git ls-files --stage -- "$(literal_pathspec "$path")" | awk 'NR == 1 {print $2}')"
-    if [[ -z "$blob_sha" ]]; then
+    if [[ ${#candidate_paths[@]} -eq 0 ]]; then
         return 0
     fi
 
-    # Read only the first two INDEX bytes (autocrlf-immune, binary-safe).
-    # Using `git cat-file blob <sha> | head -c 2` keeps memory bounded AND avoids
-    # bash's "command substitution: ignored null byte" warning that fires
-    # when piping binary blobs (PNG, etc.) through $(...).
-    #
-    # `git cat-file | head -c 2` closes the read end of the pipe early; under
-    # `set -o pipefail` the producer's SIGPIPE would normally turn the
-    # whole pipeline into a failure. We disable pipefail just for this
-    # one read to keep the producer's exit code from masking the result.
-    set +o pipefail
-    first_bytes=$(git cat-file blob "$blob_sha" 2>/dev/null | head -c 2)
-    set -o pipefail
+    for path in "${candidate_paths[@]}"; do
+        pathspecs+=("$(literal_pathspec "$path")")
+    done
 
-    printf '%s' "$first_bytes"
+    while IFS= read -r -d '' record; do
+        meta="${record%%$'\t'*}"
+        record_path="${record#*$'\t'}"
+        # shellcheck disable=SC2086 # git ls-files metadata is three whitespace-separated fields.
+        set -- $meta
+        mode_field="${1:-}"
+        sha_field="${2:-}"
+        stage_field="${3:-}"
+        [[ "$stage_field" != "0" ]] && continue
+        index_modes+=("$mode_field")
+        index_shas+=("$sha_field")
+        index_paths+=("$record_path")
+    done < <(git ls-files --stage -z -- "${pathspecs[@]}")
+}
+
+lookup_index_metadata() {
+    local path="$1"
+    local out_mode_var="$2"
+    local out_sha_var="$3"
+    local i
+
+    for ((i = 0; i < ${#index_paths[@]}; i++)); do
+        if [[ "${index_paths[$i]}" == "$path" ]]; then
+            printf -v "$out_mode_var" '%s' "${index_modes[$i]}"
+            printf -v "$out_sha_var" '%s' "${index_shas[$i]}"
+            return 0
+        fi
+    done
+
+    printf -v "$out_mode_var" '%s' ''
+    printf -v "$out_sha_var" '%s' ''
+    return 1
+}
+
+update_index_executable() {
+    local path="$1"
+
+    # `git update-index` accepts file paths rather than pathspecs. Prefixing
+    # with ./ keeps filenames such as `:(top)script.sh` literal.
+    git update-index --chmod=+x -- "./$path"
+}
+
+git_tracks_filemode() {
+    local value
+    if value="$(git config --type=bool core.filemode 2>/dev/null)"; then
+        [[ "$value" == "true" ]]
+        return
+    fi
+    return 1
+}
+
+repair_executable_mode() {
+    local path="$1"
+
+    if git_tracks_filemode && [[ -e "$path" ]]; then
+        chmod +x -- "$path"
+    fi
+
+    update_index_executable "$path"
+}
+
+refresh_index_mode() {
+    local path="$1"
+    local out_mode_var="$2"
+    local mode_value
+
+    mode_value="$(git ls-files --stage -- "$(literal_pathspec "$path")" | awk 'NR == 1 {print $1}')"
+    printf -v "$out_mode_var" '%s' "$mode_value"
 }
 
 prefilter_shebang_candidates() {
-    local tmp rc=0 pathspecs=() path
+    local tmp rc=0 pathspecs=() path line _match
 
     if [[ ${#candidate_paths[@]} -eq 0 ]]; then
         return 0
@@ -114,12 +187,14 @@ prefilter_shebang_candidates() {
 
     tmp="$(mktemp)"
     set +e
-    git grep -lz --cached -e '^#!' -- "${pathspecs[@]}" >"$tmp"
+    git grep -n -z --cached -e '^#!' -- "${pathspecs[@]}" >"$tmp"
     rc=$?
     set -e
     if [[ "$rc" -eq 0 ]]; then
-        while IFS= read -r -d '' path; do
-            shebang_candidate_paths+=("$path")
+        while IFS= read -r -d '' path && IFS= read -r -d '' line && IFS= read -r _match; do
+            if [[ "$line" == "1" ]]; then
+                shebang_candidate_paths+=("$path")
+            fi
         done <"$tmp"
         rm -f "$tmp"
         return 0
@@ -134,15 +209,12 @@ prefilter_shebang_candidates() {
     exit "$rc"
 }
 
+load_index_metadata
 prefilter_shebang_candidates
 
 for path in "${shebang_candidate_paths[@]+"${shebang_candidate_paths[@]}"}"; do
     [[ -z "$path" ]] && continue
-
-    first_bytes="$(index_first_bytes "$path")"
-    if [[ "$first_bytes" != '#!' ]]; then
-        continue
-    fi
+    git_mode=""
 
     case "$path" in
         scripts/lib/*)
@@ -152,8 +224,18 @@ for path in "${shebang_candidate_paths[@]+"${shebang_candidate_paths[@]}"}"; do
     esac
 
     checked_shebangs=$((checked_shebangs + 1))
-    git_mode=$(git ls-files --stage -- "$(literal_pathspec "$path")" | awk 'NR == 1 {print $1}')
+    lookup_index_metadata "$path" git_mode _unused_sha || true
     if [[ "$git_mode" != "100755" ]]; then
+        if [[ "$fix_mode" == "true" ]]; then
+            if repair_executable_mode "$path"; then
+                refresh_index_mode "$path" git_mode
+                if [[ "$git_mode" == "100755" ]]; then
+                    fixed_modes=$((fixed_modes + 1))
+                    echo "Auto-repaired executable git mode: $path"
+                    continue
+                fi
+            fi
+        fi
         quoted_path="$(quote_shell_arg "./$path")"
         if [[ -e "$path" ]]; then
             if [[ -x "$path" ]]; then
@@ -172,6 +254,6 @@ for path in "${shebang_candidate_paths[@]+"${shebang_candidate_paths[@]}"}"; do
     fi
 done
 
-echo "Exec-bit diagnostics: mode=$mode paths=${#candidate_paths[@]} prefilter=${#shebang_candidate_paths[@]} shebangs=$checked_shebangs skipped-source-only=$skipped_source_only"
+echo "Exec-bit diagnostics: mode=$mode fix=$fix_mode paths=${#candidate_paths[@]} prefilter=${#shebang_candidate_paths[@]} shebangs=$checked_shebangs skipped-source-only=$skipped_source_only fixed=$fixed_modes"
 
 contract_finish

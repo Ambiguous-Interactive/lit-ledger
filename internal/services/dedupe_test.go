@@ -8,6 +8,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/sources"
+	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
 )
 
 // Build an ImportService wired with the editions repo so the dedupe
@@ -53,6 +54,43 @@ func seedCalibreBookWithEdition(t *testing.T, bookRepo *db.BookRepository, editi
 		t.Fatalf("recompute media_type: %v", err)
 	}
 	return id
+}
+
+func seedCalibreBookWithAuthorAndEditionWithoutWorkKey(t *testing.T, database *db.DB, bookRepo *db.BookRepository, editions *db.EditionsRepository, title, author string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	authorRepo := db.NewAuthorRepository(database)
+	authorID, err := authorRepo.Create(ctx, &models.Author{Name: author})
+	if err != nil {
+		t.Fatalf("create author: %v", err)
+	}
+	book := &models.Book{
+		Title:     title,
+		Source:    sources.CalibreID,
+		MediaType: models.MediaTypeDigital,
+	}
+	id, err := bookRepo.Create(ctx, book)
+	if err != nil {
+		t.Fatalf("create calibre book: %v", err)
+	}
+	if err := bookRepo.SetBookAuthors(ctx, id, []int64{authorID}); err != nil {
+		t.Fatalf("set book authors: %v", err)
+	}
+	if _, err := editions.UpsertByBookSourceFormat(ctx, &models.Edition{
+		BookID: id, SourceID: sources.CalibreID, IsPhysical: false, Format: "epub",
+	}); err != nil {
+		t.Fatalf("upsert calibre edition: %v", err)
+	}
+	return id
+}
+
+func readBookWorkKey(t *testing.T, database *db.DB, bookID int64) string {
+	t.Helper()
+	var workKey string
+	if err := database.Reader().QueryRow(`SELECT COALESCE(work_key, '') FROM books WHERE id = ?`, bookID).Scan(&workKey); err != nil {
+		t.Fatalf("read work_key for book %d: %v", bookID, err)
+	}
+	return workKey
 }
 
 // buildLibraryThingTSV composes the minimum TSV shape the importer
@@ -363,6 +401,169 @@ func TestDedupe_LegacyNullWorkKeyFolds_ByISBN(t *testing.T) {
 	}
 	if len(eds) != 2 {
 		t.Errorf("expected 2 editions, got %d", len(eds))
+	}
+}
+
+// TestDedupe_LegacyNullWorkKeyFolds_ByFuzzyTitleAuthor pins the ADR-0001
+// fallback after work_key and ISBN both miss: a high-confidence title+author
+// typo still folds onto the existing row, but does not stamp the typo-derived
+// work_key onto that row.
+func TestDedupe_LegacyNullWorkKeyFolds_ByFuzzyTitleAuthor(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	_, database, editions, bookRepo := newTestImportServiceWithEditions(t)
+	authorRepo := db.NewAuthorRepository(database)
+
+	authorID, err := authorRepo.Create(ctx, &models.Author{Name: "Ray Bradbury"})
+	if err != nil {
+		t.Fatalf("create author: %v", err)
+	}
+	legacyBook := &models.Book{
+		Title:     "Fahrenheit 451",
+		Source:    sources.LibraryThingID,
+		MediaType: models.MediaTypePhysical,
+	}
+	id, err := bookRepo.Create(ctx, legacyBook)
+	if err != nil {
+		t.Fatalf("create legacy book: %v", err)
+	}
+	if err := bookRepo.SetBookAuthors(ctx, id, []int64{authorID}); err != nil {
+		t.Fatalf("set book authors: %v", err)
+	}
+	if _, err := editions.UpsertByBookSourceFormat(ctx, &models.Edition{
+		BookID: id, SourceID: sources.LibraryThingID, IsPhysical: true, Format: "other",
+	}); err != nil {
+		t.Fatalf("seed LT edition: %v", err)
+	}
+
+	incomingWorkKey := WorkKey(models.Book{}, "", "", "Farenheit 451", "Ray Bradbery")
+	if incomingWorkKey == "" {
+		t.Fatalf("WorkKey returned empty")
+	}
+	existing, err := FindExistingBook(ctx, DedupeRepos{Books: bookRepo, Editions: editions}, ExistingBookLookup{
+		WorkKey:       incomingWorkKey,
+		Title:         "Farenheit 451",
+		PrimaryAuthor: "Ray Bradbery",
+	})
+	if err != nil {
+		t.Fatalf("FindExistingBook: %v", err)
+	}
+	if existing == nil || existing.ID != id {
+		t.Fatalf("expected fuzzy fallback match on legacy book id %d, got %+v", id, existing)
+	}
+
+	var postWorkKey string
+	if err := database.Reader().QueryRow(`SELECT COALESCE(work_key, '') FROM books WHERE id = ?`, id).Scan(&postWorkKey); err != nil {
+		t.Fatalf("read work_key post-fuzzy-fold: %v", err)
+	}
+	if postWorkKey != "" {
+		t.Errorf("work_key after fuzzy fold = %q, want empty so typo-derived key is not stamped", postWorkKey)
+	}
+
+	if _, err := editions.UpsertByBookSourceFormat(ctx, &models.Edition{
+		BookID: existing.ID, SourceID: sources.CalibreID, IsPhysical: false, Format: "epub",
+	}); err != nil {
+		t.Fatalf("upsert calibre edition: %v", err)
+	}
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Errorf("expected 1 book after fuzzy fold, got %d", total)
+	}
+}
+
+func TestDedupe_LibraryThingTSVFuzzyFoldDoesNotStampWorkKey(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, database, editions, bookRepo := newTestImportServiceWithEditions(t)
+	existingID := seedCalibreBookWithAuthorAndEditionWithoutWorkKey(t, database, bookRepo, editions, "Fahrenheit 451", "Ray Bradbury")
+
+	tsv := buildLibraryThingTSV("Farenheit 451", "Ray Bradbery", "")
+	res, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt-fuzzy.tsv", strings.NewReader(tsv))
+	if err != nil {
+		t.Fatalf("import TSV: %v", err)
+	}
+	if res.Skipped != 1 {
+		t.Fatalf("Skipped = %d, want 1 fuzzy fold", res.Skipped)
+	}
+	if got := readBookWorkKey(t, database, existingID); got != "" {
+		t.Fatalf("work_key after TSV fuzzy fold = %q, want empty", got)
+	}
+
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("expected 1 book after TSV fuzzy fold, got %d", total)
+	}
+	updated, err := bookRepo.GetByID(ctx, existingID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if updated.MediaType != models.MediaTypeBoth {
+		t.Errorf("media_type after TSV fuzzy fold = %q, want %q", updated.MediaType, models.MediaTypeBoth)
+	}
+}
+
+func TestDedupe_LibraryThingRSSFuzzyFoldDoesNotStampWorkKey(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, database, editions, bookRepo := newTestImportServiceWithEditions(t)
+	existingID := seedCalibreBookWithAuthorAndEditionWithoutWorkKey(t, database, bookRepo, editions, "The Left Hand of Darkness", "Ursula K. Le Guin")
+
+	res, err := svc.ImportLibraryThingRSSItems(ctx, []ltapi.RSSItem{
+		{Title: "The Left Hand of Darknes", Author: "Ursula K Le Guin"},
+	})
+	if err != nil {
+		t.Fatalf("import RSS: %v", err)
+	}
+	if res.Skipped != 1 {
+		t.Fatalf("Skipped = %d, want 1 fuzzy fold", res.Skipped)
+	}
+	if got := readBookWorkKey(t, database, existingID); got != "" {
+		t.Fatalf("work_key after RSS fuzzy fold = %q, want empty", got)
+	}
+
+	total, err := bookRepo.CountTotal(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("expected 1 book after RSS fuzzy fold, got %d", total)
+	}
+	updated, err := bookRepo.GetByID(ctx, existingID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if updated.MediaType != models.MediaTypeBoth {
+		t.Errorf("media_type after RSS fuzzy fold = %q, want %q", updated.MediaType, models.MediaTypeBoth)
+	}
+}
+
+func TestDedupe_LibraryThingTSVExactFoldStampsWorkKey(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, database, editions, bookRepo := newTestImportServiceWithEditions(t)
+	existingID := seedCalibreBookWithAuthorAndEditionWithoutWorkKey(t, database, bookRepo, editions, "Kindred", "Octavia Butler")
+
+	tsv := buildLibraryThingTSV("Kindred", "Octavia Butler", "")
+	res, err := svc.ImportLibraryThingTSVDetailed(ctx, "lt-exact.tsv", strings.NewReader(tsv))
+	if err != nil {
+		t.Fatalf("import TSV: %v", err)
+	}
+	if res.Skipped != 1 {
+		t.Fatalf("Skipped = %d, want 1 exact fold", res.Skipped)
+	}
+	wantWorkKey := WorkKey(models.Book{}, "", "", "Kindred", "Octavia Butler")
+	if got := readBookWorkKey(t, database, existingID); got != wantWorkKey {
+		t.Fatalf("work_key after exact fold = %q, want %q", got, wantWorkKey)
 	}
 }
 

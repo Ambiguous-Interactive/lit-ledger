@@ -83,6 +83,15 @@ classifications:
       one-use server-side state and returning the provider authorization URL.
       The handler is rate-limited per canonical client identifier.
   - method: POST
+    path: /api/auth/oidc/start
+    classification: public
+    rationale: >-
+      Starts an OIDC authorization-code + PKCE login flow for an exact-match
+      allowlisted native/mobile redirect URI. For custom-scheme redirects, a
+      server-stored native handoff verifier is also required at callback time
+      so intercepted code/state values are not sufficient to mint a bearer
+      session. The handler is rate-limited per canonical client identifier.
+  - method: POST
     path: /api/auth/oidc/callback
     classification: public
     rationale: >-

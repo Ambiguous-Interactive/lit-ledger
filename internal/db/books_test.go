@@ -1,14 +1,446 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
+
+func TestTokenJaccardSimilarity_BoundedAndOrderAware(t *testing.T) {
+	t.Parallel()
+
+	duplicateScore := tokenJaccardSimilarity(
+		[]string{"alpha", "beta"},
+		[]string{"alpha", "beta", "beta", "beta"},
+	)
+	if duplicateScore <= 0 || duplicateScore >= 1 {
+		t.Fatalf("duplicate-token score = %v, want bounded below perfect identity", duplicateScore)
+	}
+
+	reorderedScore := tokenJaccardSimilarity(
+		[]string{"alpha", "beta", "gamma"},
+		[]string{"gamma", "beta", "alpha"},
+	)
+	if reorderedScore >= fuzzyDedupeMinTitleSimilarity {
+		t.Fatalf("reordered-token score = %v, want below title dedupe threshold %v", reorderedScore, fuzzyDedupeMinTitleSimilarity)
+	}
+	if reorderedScore < 0 || reorderedScore > 1 {
+		t.Fatalf("reordered-token score = %v, want bounded [0,1]", reorderedScore)
+	}
+}
+
+func TestFuzzyTextSimilarityRejectsAmbiguousIdentityMatches(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{name: "duplicate-token inflation", a: "alpha beta gamma", b: "alpha beta gamma gamma"},
+		{name: "reordered same tokens", a: "alpha beta gamma", b: "gamma beta alpha"},
+		{name: "short roman suffix", a: "the dark tower i", b: "the dark tower ii"},
+		{name: "numeric suffix", a: "fahrenheit 451", b: "fahrenheit 452"},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := fuzzyTextSimilarity(tc.a, tc.b)
+			if got < 0 || got > 1 {
+				t.Fatalf("fuzzyTextSimilarity(%q, %q) = %v, want bounded [0,1]", tc.a, tc.b, got)
+			}
+			if got >= fuzzyDedupeMinTitleSimilarity {
+				t.Fatalf("fuzzyTextSimilarity(%q, %q) = %v, want below title dedupe threshold %v", tc.a, tc.b, got, fuzzyDedupeMinTitleSimilarity)
+			}
+		})
+	}
+
+	if got := fuzzyTextSimilarity("farenheit 451", "fahrenheit 451"); got < fuzzyDedupeMinTitleSimilarity {
+		t.Fatalf("typo score = %v, want high-confidence title typo to remain eligible", got)
+	}
+}
+
+func TestGenericFuzzyTitleAuthorCandidateQueryIsBoundedAndInputAware(t *testing.T) {
+	t.Parallel()
+
+	repo := NewBookRepository(&DB{dialect: dialect.NewSQLite()})
+	query, args, ok := repo.genericFuzzyTitleAuthorCandidateQueryAndArgs(
+		newFuzzyTitleAuthorInput("Farenheit 451", "Ray Bradbery"),
+	)
+	if !ok {
+		t.Fatal("genericFuzzyTitleAuthorCandidateQueryAndArgs() ok = false, want true")
+	}
+	for _, want := range []string{
+		"WHERE books_title_fuzzy_fts MATCH ?",
+		"AND authors_fuzzy_fts MATCH ?",
+		"ORDER BY bm25(books_title_fuzzy_fts) ASC",
+		"LIMIT ?",
+	} {
+		if !strings.Contains(query, want) {
+			t.Fatalf("candidate query missing %q:\n%s", want, query)
+		}
+	}
+	if strings.Contains(query, "ORDER BY b.id ASC\n\t\tLIMIT ?") {
+		t.Fatalf("candidate query regressed to id-only LIMIT ordering:\n%s", query)
+	}
+	if strings.Contains(query, "author_candidates") || strings.Contains(query, "candidate_keys") {
+		t.Fatalf("title candidate query should not include author-only fallback CTEs:\n%s", query)
+	}
+	if strings.Contains(query, "LOWER(a.name) LIKE ?") || strings.Contains(query, "LOWER(b.title) LIKE ?") {
+		t.Fatalf("candidate query must use indexed FTS matches, not raw title/author LIKE:\n%s", query)
+	}
+	if got, want := args[0], "title:fa* OR title:451*"; got != want {
+		t.Fatalf("candidate FTS query arg = %v, want title-only prefix query %q", got, want)
+	}
+	if got, want := args[1], "name:ray* OR name:br*"; got != want {
+		t.Fatalf("candidate author FTS query arg = %v, want normalized author prefix query %q", got, want)
+	}
+	if got := args[len(args)-1]; got != genericFuzzyCandidateLimit {
+		t.Fatalf("last candidate query arg = %v, want limit %d", got, genericFuzzyCandidateLimit)
+	}
+}
+
+func TestGenericFuzzyTitleAuthorSQLiteCommonPathUsesBooksFTSOnly(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewBookRepository(database)
+	query, args, ok := repo.genericFuzzyTitleAuthorCandidateQueryAndArgs(
+		newFuzzyTitleAuthorInput("Farenheit 451", "Ray Bradbery"),
+	)
+	if !ok {
+		t.Fatal("genericFuzzyTitleAuthorCandidateQueryAndArgs() ok = false, want true")
+	}
+	if got := args[0]; !strings.Contains(fmt.Sprint(got), "title:") {
+		t.Fatalf("common title candidate query FTS arg = %v, want title-qualified prefixes", got)
+	}
+	if got := args[1]; !strings.Contains(fmt.Sprint(got), "name:") {
+		t.Fatalf("common author candidate query FTS arg = %v, want author-qualified prefixes", got)
+	}
+	for _, forbidden := range []string{
+		"author_candidates",
+		"candidate_keys",
+		"WHERE (LOWER(a.name) LIKE ?)\n\t\tORDER BY ABS(LENGTH(b.title)",
+	} {
+		if strings.Contains(query, forbidden) {
+			t.Fatalf("common title candidate query includes author-only fallback fragment %q:\n%s", forbidden, query)
+		}
+	}
+
+	rows, err := database.Reader().QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		t.Fatalf("explaining common title candidate query: %v\n%s", err, query)
+	}
+	defer rows.Close()
+
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			t.Fatalf("scanning query plan: %v", err)
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterating query plan: %v", err)
+	}
+	plan := strings.Join(details, "\n")
+	if !strings.Contains(plan, "books_title_fuzzy_fts") && !strings.Contains(plan, "VIRTUAL TABLE") {
+		t.Fatalf("common title candidate query plan did not use books_title_fuzzy_fts/FTS:\n%s\n\nquery:\n%s", plan, query)
+	}
+	if !strings.Contains(plan, "authors_fuzzy_fts") && !strings.Contains(plan, "VIRTUAL TABLE") {
+		t.Fatalf("common author candidate query plan did not use authors_fuzzy_fts/FTS:\n%s\n\nquery:\n%s", plan, query)
+	}
+	for _, detail := range details {
+		if detail == "SCAN b" || strings.HasPrefix(detail, "SCAN b ") {
+			t.Fatalf("common title candidate query plan includes a broad books scan:\n%s\n\nquery:\n%s", plan, query)
+		}
+	}
+}
+
+func TestGenericFuzzyTitleAuthorPostgresUsesTitleSearchVector(t *testing.T) {
+	t.Parallel()
+
+	repo := NewBookRepository(&DB{dialect: dialect.NewPostgres()})
+	query, args, ok := repo.genericFuzzyTitleAuthorCandidateQueryAndArgs(
+		newFuzzyTitleAuthorInput("Farenheit 451", "Ray Bradbery"),
+	)
+	if !ok {
+		t.Fatal("genericFuzzyTitleAuthorCandidateQueryAndArgs() ok = false, want true")
+	}
+	for _, want := range []string{
+		"WHERE b.title_search_vector @@ q.title_query",
+		"AND a.name_search_vector @@ q.author_query",
+		"ORDER BY ts_rank(b.title_search_vector, q.title_query) DESC",
+		"ts_rank(a.name_search_vector, q.author_query) DESC",
+		"LIMIT ?",
+	} {
+		if !strings.Contains(query, want) {
+			t.Fatalf("Postgres title candidate query missing %q:\n%s", want, query)
+		}
+	}
+	if strings.Contains(query, "b.search_vector @@ q.title_query") ||
+		strings.Contains(query, "ts_rank(b.search_vector, q.title_query)") ||
+		strings.Contains(query, "to_tsvector(") {
+		t.Fatalf("Postgres title candidate query must use the title-only generated search vector:\n%s", query)
+	}
+	if got, want := args[0], "fa:* | 451:*"; got != want {
+		t.Fatalf("Postgres title candidate tsquery arg = %v, want %q", got, want)
+	}
+	if got, want := args[1], "ray:* | br:*"; got != want {
+		t.Fatalf("Postgres author candidate tsquery arg = %v, want %q", got, want)
+	}
+}
+
+func TestBookRepositoryFindByFuzzyTitleAndAuthorUsesBoundedGenericCandidates(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	var logs bytes.Buffer
+	database.SetLogger(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	bookRepo := NewBookRepository(database)
+	authorRepo := NewAuthorRepository(database)
+	ctx := context.Background()
+
+	authorID, err := authorRepo.Create(ctx, &models.Author{Name: "Ray Bradbury"})
+	if err != nil {
+		t.Fatalf("creating author: %v", err)
+	}
+	for i := 0; i < genericFuzzyCandidateLimit+25; i++ {
+		bookID, err := bookRepo.Create(ctx, &models.Book{Title: fmt.Sprintf("Fahrenheit Decoy %03d", i)})
+		if err != nil {
+			t.Fatalf("creating decoy book %d: %v", i, err)
+		}
+		if err := bookRepo.SetBookAuthors(ctx, bookID, []int64{authorID}); err != nil {
+			t.Fatalf("linking decoy author %d: %v", i, err)
+		}
+	}
+	targetID, err := bookRepo.Create(ctx, &models.Book{Title: "Fahrenheit 451"})
+	if err != nil {
+		t.Fatalf("creating target book: %v", err)
+	}
+	if err := bookRepo.SetBookAuthors(ctx, targetID, []int64{authorID}); err != nil {
+		t.Fatalf("linking target author: %v", err)
+	}
+
+	got, err := bookRepo.FindByFuzzyTitleAndAuthor(ctx, "Farenheit 451", "Ray Bradbery")
+	if err != nil {
+		t.Fatalf("FindByFuzzyTitleAndAuthor() returned error: %v", err)
+	}
+	if got.ID != targetID {
+		t.Fatalf("FindByFuzzyTitleAndAuthor() id = %d, want %d", got.ID, targetID)
+	}
+
+	logOutput := logs.String()
+	for _, want := range []string{
+		"db: fuzzy title+author generic candidates",
+		"candidates=250",
+		"limit=250",
+		"limit_hit=true",
+		"title_candidates=250",
+		"fallback_used=false",
+		"fallback_candidates=0",
+	} {
+		if !strings.Contains(logOutput, want) {
+			t.Fatalf("fuzzy diagnostics missing %q in logs:\n%s", want, logOutput)
+		}
+	}
+}
+
+func TestBookRepositoryFindByFuzzyTitleAndAuthorIgnoresSubtitleDescriptionOnlyHits(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	var logs bytes.Buffer
+	database.SetLogger(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	bookRepo := NewBookRepository(database)
+	authorRepo := NewAuthorRepository(database)
+	ctx := context.Background()
+
+	authorID, err := authorRepo.Create(ctx, &models.Author{Name: "Ray Bradbury"})
+	if err != nil {
+		t.Fatalf("creating author: %v", err)
+	}
+	for i := 0; i < genericFuzzyCandidateLimit+25; i++ {
+		bookID, err := bookRepo.Create(ctx, &models.Book{
+			Title:       fmt.Sprintf("Description Only Decoy %03d", i),
+			Subtitle:    "Fahrenheit 451",
+			Description: "Farenheit 451 Fahrenheit 451 Ray Bradbery Ray Bradbury",
+		})
+		if err != nil {
+			t.Fatalf("creating description-only decoy book %d: %v", i, err)
+		}
+		if err := bookRepo.SetBookAuthors(ctx, bookID, []int64{authorID}); err != nil {
+			t.Fatalf("linking description-only decoy author %d: %v", i, err)
+		}
+	}
+	targetID, err := bookRepo.Create(ctx, &models.Book{Title: "Fahrenheit 451"})
+	if err != nil {
+		t.Fatalf("creating target book: %v", err)
+	}
+	if err := bookRepo.SetBookAuthors(ctx, targetID, []int64{authorID}); err != nil {
+		t.Fatalf("linking target author: %v", err)
+	}
+
+	got, err := bookRepo.FindByFuzzyTitleAndAuthor(ctx, "Farenheit 451", "Ray Bradbery")
+	if err != nil {
+		t.Fatalf("FindByFuzzyTitleAndAuthor() returned error: %v", err)
+	}
+	if got.ID != targetID {
+		t.Fatalf("FindByFuzzyTitleAndAuthor() id = %d, want %d", got.ID, targetID)
+	}
+
+	logOutput := logs.String()
+	for _, want := range []string{
+		"fallback_used=false",
+		"title_candidates=1",
+		"fallback_candidates=0",
+	} {
+		if !strings.Contains(logOutput, want) {
+			t.Fatalf("title-only fuzzy diagnostics missing %q in logs:\n%s", want, logOutput)
+		}
+	}
+}
+
+func TestBookRepositoryFindByFuzzyTitleAndAuthorMatchesAccentNormalizedCandidates(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	var logs bytes.Buffer
+	database.SetLogger(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	bookRepo := NewBookRepository(database)
+	authorRepo := NewAuthorRepository(database)
+	ctx := context.Background()
+
+	authorID, err := authorRepo.Create(ctx, &models.Author{Name: "Ráy Brádbury"})
+	if err != nil {
+		t.Fatalf("creating accented author: %v", err)
+	}
+	targetID, err := bookRepo.Create(ctx, &models.Book{Title: "Fahrënheit 451"})
+	if err != nil {
+		t.Fatalf("creating accented title book: %v", err)
+	}
+	if err := bookRepo.SetBookAuthors(ctx, targetID, []int64{authorID}); err != nil {
+		t.Fatalf("linking accented author: %v", err)
+	}
+
+	got, err := bookRepo.FindByFuzzyTitleAndAuthor(ctx, "Farenheit 451", "Ray Bradbery")
+	if err != nil {
+		t.Fatalf("FindByFuzzyTitleAndAuthor() returned error: %v", err)
+	}
+	if got.ID != targetID {
+		t.Fatalf("FindByFuzzyTitleAndAuthor() id = %d, want %d", got.ID, targetID)
+	}
+
+	logOutput := logs.String()
+	for _, want := range []string{
+		"fallback_used=false",
+		"title_candidates=1",
+		"fallback_candidates=0",
+	} {
+		if !strings.Contains(logOutput, want) {
+			t.Fatalf("accent-normalized fuzzy diagnostics missing %q in logs:\n%s", want, logOutput)
+		}
+	}
+}
+
+func TestBookRepositoryFindByFuzzyTitleAndAuthorDoesNotUseAuthorOnlyFallback(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	var logs bytes.Buffer
+	database.SetLogger(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	bookRepo := NewBookRepository(database)
+	authorRepo := NewAuthorRepository(database)
+	ctx := context.Background()
+
+	authorID, err := authorRepo.Create(ctx, &models.Author{Name: "Ray Bradbury"})
+	if err != nil {
+		t.Fatalf("creating author: %v", err)
+	}
+	for i := 0; i < genericFuzzyCandidateLimit+25; i++ {
+		bookID, err := bookRepo.Create(ctx, &models.Book{Title: fmt.Sprintf("Fahrenheit Decoy Volume %03d", i)})
+		if err != nil {
+			t.Fatalf("creating decoy book %d: %v", i, err)
+		}
+		if err := bookRepo.SetBookAuthors(ctx, bookID, []int64{authorID}); err != nil {
+			t.Fatalf("linking decoy author %d: %v", i, err)
+		}
+	}
+	targetID, err := bookRepo.Create(ctx, &models.Book{Title: "Fahrenheit"})
+	if err != nil {
+		t.Fatalf("creating target book: %v", err)
+	}
+	if err := bookRepo.SetBookAuthors(ctx, targetID, []int64{authorID}); err != nil {
+		t.Fatalf("linking target author: %v", err)
+	}
+
+	if _, err := bookRepo.FindByFuzzyTitleAndAuthor(ctx, "Gahrenheit", "Ray Bradbury"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindByFuzzyTitleAndAuthor() error = %v, want ErrNotFound when title-indexed candidates miss", err)
+	}
+
+	logOutput := logs.String()
+	for _, want := range []string{
+		"fallback_used=false",
+		"title_candidates=0",
+		"fallback_candidates=0",
+	} {
+		if !strings.Contains(logOutput, want) {
+			t.Fatalf("title-indexed fuzzy diagnostics missing %q in logs:\n%s", want, logOutput)
+		}
+	}
+}
+
+func TestFindBestFuzzyTitleAuthorMatchPostgresTrigramMissFallsThroughToGeneric(t *testing.T) {
+	t.Parallel()
+
+	input := newFuzzyTitleAuthorInput("Farenheit 451", "Ray Bradbery")
+	var trigramCalled bool
+	var genericCalled bool
+	got, err := findBestFuzzyTitleAuthorMatch(
+		context.Background(),
+		input,
+		dialect.NamePostgres,
+		func(context.Context, fuzzyTitleAuthorInput) ([]bookTitleAuthorCandidate, error) {
+			trigramCalled = true
+			return []bookTitleAuthorCandidate{}, nil
+		},
+		func(context.Context, fuzzyTitleAuthorInput) ([]bookTitleAuthorCandidate, error) {
+			genericCalled = true
+			return []bookTitleAuthorCandidate{
+				{
+					book:       &models.Book{ID: 42, Title: "Fahrenheit 451"},
+					authorName: "Ray Bradbury",
+				},
+			}, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("findBestFuzzyTitleAuthorMatch() returned error: %v", err)
+	}
+	if got == nil || got.ID != 42 {
+		t.Fatalf("findBestFuzzyTitleAuthorMatch() = %+v, want generic fallback match id 42", got)
+	}
+	if !trigramCalled {
+		t.Fatal("findBestFuzzyTitleAuthorMatch() did not call Postgres trigram provider")
+	}
+	if !genericCalled {
+		t.Fatal("findBestFuzzyTitleAuthorMatch() did not fall through to generic provider after trigram miss")
+	}
+}
 
 func TestBookRepository_Create(t *testing.T) {
 	t.Parallel()

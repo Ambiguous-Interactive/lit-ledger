@@ -82,8 +82,8 @@ cat > "$tmpdir/scripts/exec-bit-contracts.test.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$#" -ne 1 || "${1:-}" != "--staged" ]]; then
-    echo "stage-safe must run exec-bit staged guard" >&2
+if [[ "$#" -ne 2 || "${1:-}" != "--staged" || "${2:-}" != "--fix" ]]; then
+    echo "stage-safe must run exec-bit staged repair guard" >&2
     exit 64
 fi
 

@@ -51,17 +51,31 @@ run_policy() {
     DB_PORTABILITY_REPO_ROOT="$root" bash "$CHECK_SCRIPT"
 }
 
+expect_policy_pass() {
+    local root="$1"
+    local description="$2"
+    local output rc
+    output="$(run_policy "$root" 2>&1)" && rc=0 || rc=$?
+    if (( rc != 0 )); then
+        printf 'Policy checker output for failed pass case (%s):\n%s\n' "$description" "$output" >&2
+        fail "$description"
+    fi
+}
+
 expect_policy_fail() {
     local root="$1"
     local description="$2"
-    if run_policy "$root" >/dev/null 2>&1; then
+    local output rc
+    output="$(run_policy "$root" 2>&1)" && rc=0 || rc=$?
+    if (( rc == 0 )); then
+        printf 'Policy checker output for unexpectedly passing fail case (%s):\n%s\n' "$description" "$output" >&2
         fail "$description"
     fi
 }
 
 case_root="$tmp_root/pass"
 write_minimal_repo "$case_root"
-run_policy "$case_root" >/dev/null || fail "baseline-only fixture should pass"
+expect_policy_pass "$case_root" "baseline-only fixture should pass"
 
 case_root="$tmp_root/unmarked"
 write_minimal_repo "$case_root"
@@ -340,7 +354,7 @@ cat > "$case_root/internal/db/migrations/027_accounts.sql" <<'EOF'
 -- Postgres: deferred until the dual-dialect migration layout exists.
 CREATE TABLE users (id INTEGER PRIMARY KEY) STRICT;
 EOF
-run_policy "$case_root" >/dev/null || fail "SQLite-only migration with ADR and Postgres rationale should pass"
+expect_policy_pass "$case_root" "SQLite-only migration with ADR and Postgres rationale should pass"
 
 case_root="$tmp_root/sqlite-approved-in-postgres-substream"
 write_minimal_repo "$case_root"
@@ -359,7 +373,7 @@ cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
 -- lit-ledger:db-portability portable
 CREATE TABLE users (id INTEGER PRIMARY KEY);
 EOF
-run_policy "$case_root" >/dev/null || fail "marked Postgres substream migration should pass"
+expect_policy_pass "$case_root" "marked Postgres substream migration should pass"
 
 case_root="$tmp_root/postgres-only-outside-postgres-substream"
 write_minimal_repo "$case_root"
@@ -389,8 +403,8 @@ cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
 -- lit-ledger:migration-transaction none
 CREATE INDEX CONCURRENTLY idx_users_name ON users (name);
 EOF
-run_policy "$case_root" >/dev/null || fail "Postgres-only migration with transaction directive should pass"
+expect_policy_pass "$case_root" "Postgres-only migration with transaction directive should pass"
 
-run_policy "$REPO_ROOT" >/dev/null || fail "repository policy should pass"
+expect_policy_pass "$REPO_ROOT" "repository policy should pass"
 
 echo "PASS: database portability policy checker self-test passed"

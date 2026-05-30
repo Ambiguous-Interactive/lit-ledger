@@ -1,0 +1,1588 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { collectUnusedValueExports } from "./check-mobile-unused-exports.mjs";
+
+test("collectUnusedValueExports reports exported values with no importing call site", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+        export function deadRequest(): string { return "dead"; }
+        export type Payload = { value: string };
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth/api";
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports does not count type-only imports as value usage", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export const runtimeValue = "value";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import type { runtimeValue } from "../src/auth/api";
+        type RuntimeValue = typeof runtimeValue;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "runtimeValue" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports ignores mobile source tests as import sites", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.test.ts",
+      `
+        import { deadRequest } from "./api";
+
+        deadRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports does not count unused named imports as value usage", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { deadRequest } from "../src/auth/api";
+
+        export const screen = "home";
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports does not count shadowed named imports as value usage", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function deadRequest(): string { return "dead"; }
+        export function usedRequest(): string { return "used"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { deadRequest, usedRequest } from "../src/auth/api";
+
+        function invokeShadow(deadRequest) {
+          return deadRequest();
+        }
+
+        usedRequest();
+        void invokeShadow;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports counts named imports used as class bases", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export class Dead {}
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { Dead } from "../src/auth/api";
+
+        class Example extends Dead {}
+
+        void Example;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports keeps class base type arguments type-only", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export class Dead<T = unknown> {}
+        export class TypeArg {}
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { Dead, TypeArg } from "../src/auth/api";
+
+        class Example extends Dead<TypeArg> {}
+
+        void Example;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "TypeArg" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports only counts real named import references", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export const objectKey = "object";
+        export const propertyName = "property";
+        export const jsxAttr = "jsx";
+        export const labelName = "label";
+        export const memberName = "member";
+        export const NamedClass = "class";
+        export const destructureKey = "destructure";
+        export const shorthandUsed = "shorthand";
+        export function callUsed(): string { return "call"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import {
+          objectKey,
+          propertyName,
+          jsxAttr,
+          labelName,
+          memberName,
+          NamedClass,
+          destructureKey,
+          shorthandUsed,
+          callUsed,
+        } from "../src/auth/api";
+
+        const labels = { objectKey: "copy", shorthandUsed };
+        const holder = { value: true };
+        holder.propertyName;
+        const source = { destructureKey: "copy" };
+        const { destructureKey: localValue } = source;
+
+        function Screen() {
+          return <View jsxAttr="copy" />;
+        }
+
+        labelName: for (const value of [1]) {
+          if (value) break labelName;
+        }
+
+        class Example {
+          memberName() {
+            return "member";
+          }
+        }
+
+        const classHolder = { NamedClass: class NamedClass {} };
+
+        callUsed();
+        void labels;
+        void Screen;
+        void Example;
+        void classHolder;
+        void localValue;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "destructureKey" },
+      { file: "apps/mobile/src/auth/api.ts", name: "jsxAttr" },
+      { file: "apps/mobile/src/auth/api.ts", name: "labelName" },
+      { file: "apps/mobile/src/auth/api.ts", name: "memberName" },
+      { file: "apps/mobile/src/auth/api.ts", name: "NamedClass" },
+      { file: "apps/mobile/src/auth/api.ts", name: "objectKey" },
+      { file: "apps/mobile/src/auth/api.ts", name: "propertyName" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports tracks static namespace property usage by export name", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+        export function third(): string { return "third"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as api from "../src/auth/api";
+        api.first();
+        api["second"]();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "third" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports tracks namespace destructuring by export name", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as api from "../src/auth/api";
+
+        const { first } = api;
+
+        first();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "second" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports keeps dynamic namespace usage conservative", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as api from "../src/auth/api";
+
+        function register(surface: unknown) {
+          return surface;
+        }
+
+        register(api);
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports counts namespace imports used as class bases", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export class Dead {}
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as api from "../src/auth/api";
+
+        class Example extends api.Dead {}
+
+        void Example;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports does not count namespace non-references as module usage", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as api from "../src/auth/api";
+
+        const labels = { api: "copy" };
+        const holder = { value: true };
+        holder.api;
+
+        function Screen() {
+          return <View api="copy" />;
+        }
+
+        api: for (const value of [1]) {
+          if (value) break api;
+        }
+
+        class Example {
+          api() {
+            return "member";
+          }
+        }
+
+        const classHolder = { api: class api {} };
+
+        void labels;
+        void Screen;
+        void Example;
+        void classHolder;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "first" },
+      { file: "apps/mobile/src/auth/api.ts", name: "second" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports keeps implements-only heritage type-only", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export class Dead {}
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { Dead } from "../src/auth/api";
+        import * as api from "../src/auth/api";
+
+        class NamedExample implements Dead {}
+        class NamespaceExample implements api.Dead {}
+
+        void NamedExample;
+        void NamespaceExample;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "Dead" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports does not count unused namespace imports as module usage", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as api from "../src/auth/api";
+
+        export const screen = "home";
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "first" },
+      { file: "apps/mobile/src/auth/api.ts", name: "second" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports does not count shadowed namespace imports as module usage", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as api from "../src/auth/api";
+
+        function invokeShadow(api) {
+          return api.first();
+        }
+
+        void invokeShadow;
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "first" },
+      { file: "apps/mobile/src/auth/api.ts", name: "second" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports reports unused local export-list values by exported alias", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        const usedRequest = "used";
+        const deadRequest = "dead";
+        type Payload = { value: string };
+
+        export {
+          usedRequest as publicUsedRequest,
+          deadRequest as publicDeadRequest,
+          type Payload,
+        };
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { publicUsedRequest } from "../src/auth/api";
+        publicUsedRequest.toUpperCase();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "publicDeadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports propagates static namespace reexport property usage", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        import * as api from "./api";
+        export { api };
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { api } from "../src/auth";
+        api.first();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "second" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports keeps dynamic namespace reexports conservative", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * as api from "./api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { api } from "../src/auth";
+
+        function register(surface: unknown) {
+          return surface;
+        }
+
+        register(api);
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports propagates nested namespace reexport static access", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * as api from "./api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as auth from "../src/auth";
+
+        auth.api.first();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "second" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports keeps nested dynamic namespace reexports conservative", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function first(): string { return "first"; }
+        export function second(): string { return "second"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * as api from "./api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import * as auth from "../src/auth";
+
+        const key = "first";
+
+        auth.api[key]();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports does not let unimported barrels mask source exports", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        import { deadRequest } from "./api";
+        export { deadRequest };
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        export const screen = "home";
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+      { file: "apps/mobile/src/auth/index.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports propagates real imports through aliased barrels", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        import { usedRequest as localUsedRequest } from "./api";
+        export { localUsedRequest as publicUsedRequest };
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { publicUsedRequest } from "../src/auth";
+        publicUsedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports reports unused direct named re-export surfaces", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export { usedRequest } from "./api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth/api";
+
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/index.ts", name: "usedRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports reports unused direct star re-export surfaces", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * from "./api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth/api";
+
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/index.ts", name: "usedRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports reports unused direct namespace re-export surfaces", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * as api from "./api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth/api";
+
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/index.ts", name: "api" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports reports unused external named re-export surfaces", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export { startOidcLogin } from "@lit-ledger/api-client";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        export const screen = "home";
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/index.ts", name: "startOidcLogin" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports counts used external named re-export surfaces", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export { startOidcLogin } from "@lit-ledger/api-client";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { startOidcLogin } from "../src/auth";
+
+        startOidcLogin();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports reports unused external namespace re-export surfaces", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * as api from "@lit-ledger/api-client";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        export const screen = "home";
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/index.ts", name: "api" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports counts used external namespace re-export surfaces", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * as api from "@lit-ledger/api-client";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { api } from "../src/auth";
+
+        api.startOidcLogin();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports reports unused resolvable external star re-export values", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeExternalApiClientModule(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * from "@lit-ledger/api-client";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        export const screen = "home";
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/index.ts", name: "startOidcLogin" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports counts used resolvable external star re-export values", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeExternalApiClientModule(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * from "@lit-ledger/api-client";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { startOidcLogin } from "../src/auth";
+
+        startOidcLogin();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports resolves external star re-exports through package exports maps", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeMobileTsconfig(repoRoot);
+    writeExportsOnlyExternalModule(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * from "exports-only-pkg";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth";
+
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/index.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports reports unresolved external star re-export surfaces", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * from "@missing/api-client";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        export const screen = "home";
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      {
+        file: "apps/mobile/src/auth/index.ts",
+        name: 'export * from "@missing/api-client"',
+      },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports propagates real imports through direct re-exports", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export { usedRequest as publicUsedRequest } from "./api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { publicUsedRequest } from "../src/auth";
+        publicUsedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports resolves local .js imports to TypeScript sources", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeMobileTsconfig(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth/api.js";
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports resolves local .js direct named re-exports to TypeScript sources", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeMobileTsconfig(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export { usedRequest as publicUsedRequest } from "./api.js";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { publicUsedRequest } from "../src/auth";
+        publicUsedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports resolves local .js star re-exports to TypeScript sources", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeMobileTsconfig(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * from "./api.js";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth";
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+      { file: "apps/mobile/src/auth/index.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports resolves local .js namespace re-exports to TypeScript sources", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeMobileTsconfig(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * as api from "./api.js";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { api } from "../src/auth";
+        api.usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports resolves tsconfig path alias imports", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeMobileTsconfigWithSrcAlias(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "@src/auth/api";
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports resolves tsconfig path alias direct re-exports", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeMobileTsconfigWithSrcAlias(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export { usedRequest as publicUsedRequest } from "@src/auth/api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { publicUsedRequest } from "../src/auth";
+        publicUsedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), []);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports resolves tsconfig path alias star re-exports", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeMobileTsconfigWithSrcAlias(repoRoot);
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/api.ts",
+      `
+        export function usedRequest(): string { return "used"; }
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * from "@src/auth/api";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth";
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/api.ts", name: "deadRequest" },
+      { file: "apps/mobile/src/auth/index.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports honors explicit exports shadowing star exports", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/a.ts",
+      `
+        export function usedRequest(): string { return "a"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/b.ts",
+      `
+        export function usedRequest(): string { return "b"; }
+        export function deadRequest(): string { return "dead"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export { usedRequest } from "./a";
+        export * from "./b";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth";
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/b.ts", name: "deadRequest" },
+      { file: "apps/mobile/src/auth/b.ts", name: "usedRequest" },
+      { file: "apps/mobile/src/auth/index.ts", name: "deadRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+test("collectUnusedValueExports does not propagate ambiguous duplicate star exports", () => {
+  const repoRoot = mkdtempSync(join(tmpdir(), "mobile-unused-exports-"));
+  try {
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/a.ts",
+      `
+        export function usedRequest(): string { return "a"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/b.ts",
+      `
+        export function usedRequest(): string { return "b"; }
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/src/auth/index.ts",
+      `
+        export * from "./a";
+        export * from "./b";
+      `,
+    );
+    writeProjectFile(
+      repoRoot,
+      "apps/mobile/app/index.tsx",
+      `
+        import { usedRequest } from "../src/auth";
+        usedRequest();
+      `,
+    );
+
+    assert.deepEqual(collectUnusedValueExports({ repoRoot }), [
+      { file: "apps/mobile/src/auth/a.ts", name: "usedRequest" },
+      { file: "apps/mobile/src/auth/b.ts", name: "usedRequest" },
+    ]);
+  } finally {
+    rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
+function writeProjectFile(repoRoot, relativePath, body) {
+  const path = join(repoRoot, relativePath);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${body.trim()}\n`, "utf8");
+}
+
+function writeExternalApiClientModule(repoRoot) {
+  writeProjectFile(
+    repoRoot,
+    "node_modules/@lit-ledger/api-client/index.d.ts",
+    `
+      export declare function startOidcLogin(): string;
+      export type StartOidcLoginPayload = { redirectUri: string };
+    `,
+  );
+}
+
+function writeMobileTsconfig(repoRoot) {
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/tsconfig.json",
+    `
+      {
+        "compilerOptions": {
+          "target": "ES2022",
+          "module": "ESNext",
+          "moduleResolution": "Bundler",
+          "jsx": "react-jsx",
+          "noEmit": true,
+          "skipLibCheck": true
+        },
+        "include": [
+          "app/**/*.ts",
+          "app/**/*.tsx",
+          "src/**/*.ts",
+          "src/**/*.tsx",
+          "index.ts"
+        ]
+      }
+    `,
+  );
+}
+
+function writeMobileTsconfigWithSrcAlias(repoRoot) {
+  writeProjectFile(
+    repoRoot,
+    "apps/mobile/tsconfig.json",
+    `
+      {
+        "compilerOptions": {
+          "target": "ES2022",
+          "module": "ESNext",
+          "moduleResolution": "Bundler",
+          "jsx": "react-jsx",
+          "baseUrl": ".",
+          "paths": {
+            "@src/*": ["src/*"]
+          },
+          "noEmit": true,
+          "skipLibCheck": true
+        },
+        "include": [
+          "app/**/*.ts",
+          "app/**/*.tsx",
+          "src/**/*.ts",
+          "src/**/*.tsx",
+          "index.ts"
+        ]
+      }
+    `,
+  );
+}
+
+function writeExportsOnlyExternalModule(repoRoot) {
+  writeProjectFile(
+    repoRoot,
+    "node_modules/exports-only-pkg/package.json",
+    `
+      {
+        "name": "exports-only-pkg",
+        "version": "1.0.0",
+        "exports": {
+          ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+          }
+        }
+      }
+    `,
+  );
+  writeProjectFile(
+    repoRoot,
+    "node_modules/exports-only-pkg/dist/index.d.ts",
+    `
+      export declare function usedRequest(): string;
+      export declare function deadRequest(): string;
+      export type RequestPayload = { redirectUri: string };
+    `,
+  );
+}

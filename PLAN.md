@@ -1224,10 +1224,16 @@ DESC` with three contract rows on the Alpha book whose scores
     repository search parity is backed by focused pagination-normalization
     and SQLite ORDER BY assertions plus the dual-DB behavior checks;
     service-layer parity remains open.
-- Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
+- [x] Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - [x] Use Postgres full-text search for core catalog search. ✅ Initial
         `BookRepository.Search` dialect branch added.
-  - [ ] Add trigram/fuzzy matching only where needed for dedupe/search quality.
+  - [x] Add trigram/fuzzy matching only where needed for dedupe/search quality.
+        ✅ Implemented narrowly for dedupe quality: `BookRepository` now keeps
+        exact work-key/ISBN/title-author precedence, then applies a
+        high-confidence fuzzy title+author fallback only for dedupe. Postgres
+        gets optional `pg_trgm` candidate prefilter/index support when
+        available; SQLite keeps portable repository-side scoring. General
+        catalog search ranking is intentionally unchanged.
 - [ ] Refactor repository SQL to use the dialect's placeholder rewriter and upsert
       helpers (`AuthorRepository`, `TagRepository`, `CategoryRepository`,
       `ConfigRepository`, `EmbeddingRepository`, `ContactRepository`,
@@ -1850,7 +1856,7 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
     before issuing any session, rejects forwarded client headers, rate-limits
     local attempts, does not expose token hashes, and is documented with a
     reverse-proxy deny rule in `docs/runbooks/emergency-recovery.md`.
-- Implement OIDC login:
+- [x] Implement OIDC login:
   - [x] Backend/API authorization-code + PKCE flow for already-bound
         identities. ✅ `GET /api/auth/oidc/start` creates a one-use state,
         nonce, and PKCE verifier; `POST /api/auth/oidc/callback` consumes the
@@ -1872,7 +1878,15 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
         one-use OIDC code/state exchange, and an `/invite` page redeems
         invitations — each minting a session and entering the app. The
         authenticated shell shows the signed-in identity and a sign-out control.
-  - [ ] Native/mobile authorization code with PKCE app handoff.
+  - [x] Native/mobile authorization code with PKCE app handoff. ✅
+        `POST /api/auth/oidc/start` accepts an exact-match
+        `OIDC_NATIVE_REDIRECT_URLS` redirect URI, creates the normal one-use
+        authorization-code + PKCE state, and returns a native handoff verifier
+        that must be supplied to `POST /api/auth/oidc/callback`. The verifier
+        is hashed on the server so intercepted custom-scheme `code`/`state`
+        values are insufficient to mint a bearer session, and the Expo mobile
+        shell now opens the provider flow, stores pending handoff/session data
+        in SecureStore, and completes sign-in through the generated client.
   - [x] Do not use email as stable identity. ✅ OIDC login resolves stable
         issuer + subject; email is stored only as mutable profile/contact
         metadata from the verified token.
@@ -1914,9 +1928,10 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
         except `unsafe-admin` break-glass routes, which remain delegated to the
         existing unsafe-admin token/loopback guard.
   - [x] OIDC callback/start public-route additions. ✅
-        `GET /api/auth/oidc/start` and `POST /api/auth/oidc/callback` are
-        registered as public routes because provider state/token material is
-        their credential.
+        `GET /api/auth/oidc/start`, `POST /api/auth/oidc/start`, and
+        `POST /api/auth/oidc/callback` are registered as public routes because
+        provider state/token material plus the native handoff verifier are
+        their credentials.
   - [ ] Invite landing public-route additions. (Deferred until frontend invite
         landing and OIDC invite binding land.)
   - [ ] Library membership filtering at service/repository layer. (Deferred
@@ -1939,10 +1954,11 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
         `POST /api/auth/bootstrap` and `POST /api/auth/invitations/redeem`
         bucket through `requestRateLimitIdentifier` so loopback aliases and
         IPv6 `/64` neighbours share one cooldown window.
-  - [x] OIDC login start/callback rate limits: both
-        `GET /api/auth/oidc/start` and `POST /api/auth/oidc/callback` use the
-        same proxy-aware canonical bucket key helper, with a separate callback
-        limiter so provider round-trips do not consume the start bucket.
+  - [x] OIDC login start/callback rate limits: `GET /api/auth/oidc/start`,
+        `POST /api/auth/oidc/start`, and `POST /api/auth/oidc/callback` use
+        the same proxy-aware canonical bucket key helper, with a separate
+        callback limiter so provider round-trips do not consume the start
+        bucket.
   - [x] Token refresh rate limit: `POST /api/auth/session/refresh` is bucketed
         per authenticated user (`user:<id>`, not per IP) — the route is
         unreachable without a valid principal, so the abuse subject is the
@@ -1963,8 +1979,12 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   rotation family).
 - `GET /api/auth/oidc/start` ✅ Starts backend OIDC login with one-use state,
   nonce, and PKCE challenge for configured providers.
+- `POST /api/auth/oidc/start` ✅ Starts native/mobile OIDC login for an
+  exact-match allowlisted redirect URI and returns a callback-time native
+  handoff verifier.
 - `POST /api/auth/oidc/callback` ✅ Completes backend OIDC login for existing
-  bound issuer+subject identities and returns a bearer session.
+  bound issuer+subject identities and returns a bearer session; native/mobile
+  starts must also present the one-use native handoff verifier.
 - Invitation creation/list/revoke endpoints. ✅ Initial instance-admin
   management slice added.
 - `POST /api/auth/invitations/redeem` ✅ Invitation redeem endpoint.
@@ -1994,7 +2014,11 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
 - [x] OIDC callback tests with mocked provider. ✅ Service/API tests cover
       start URL generation, one-use state replay rejection, nonce mismatch,
       unknown/unbound identities, disabled users, and bearer-session creation
-      for existing issuer+subject bindings.
+      for existing issuer+subject bindings. Native/mobile coverage verifies the
+      allowlisted redirect start route, callback-time handoff verifier
+      requirement, rate limiting, and unconfigured/unallowlisted failures. The
+      Expo mobile workspace has focused Vitest coverage for server URL
+      normalization and SecureStore-backed session/native handoff persistence.
 - [x] OIDC provider token verification tests. ✅ Provider tests cover discovery,
       PKCE token exchange, JWKS signature verification, issuer/audience/expiry
       validation, unknown key IDs, bad signatures, disallowed algorithms, and

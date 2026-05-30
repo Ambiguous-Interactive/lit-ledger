@@ -37,12 +37,13 @@ export function OidcCallbackPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const { applySession } = useAuth();
+  const code = params.get("code");
   const callbackState = params.get("state");
   const fallbackDestination = authDestinationFromState(location.state);
 
   // The OIDC state is one-use server-side: a double exchange (e.g. React
   // StrictMode's double effect-invoke) would 401 the second attempt. Guard
-  // with a ref so the exchange runs exactly once per mount.
+  // with a ref so the first complete callback is exchanged once per mount.
   const exchangedRef = useRef(false);
   // Tracks mount state so a late-resolving exchange never calls setState after
   // unmount. We deliberately do NOT abort the in-flight exchange (the OIDC
@@ -59,20 +60,13 @@ export function OidcCallbackPage() {
   }, []);
 
   useEffect(() => {
-    // The ref guard is the real lock. We deliberately do NOT abort the
-    // in-flight exchange on cleanup: the OIDC state is one-use server-side, so
-    // once we've committed to exchanging it we must apply that single result
-    // (under StrictMode the effect cleanup+rerun must not discard the in-flight
-    // exchange's outcome, or the user would never be signed in).
     if (exchangedRef.current) {
       return;
     }
-    exchangedRef.current = true;
 
-    const code = params.get("code");
     if (!code || !callbackState) {
       // Synchronizing UI state from the URL query (an external system) during
-      // the one-shot exchange effect.
+      // the callback readiness effect.
       // eslint-disable-next-line react-hooks/set-state-in-effect -- derive error from missing URL params
       setError({
         message: "This sign-in link is missing required information.",
@@ -80,6 +74,12 @@ export function OidcCallbackPage() {
       });
       return;
     }
+
+    // The ref guard is the real lock, but it is only set after the URL has a
+    // complete code/state pair. That lets router params hydrate on a later
+    // render without burning the one allowed exchange attempt.
+    exchangedRef.current = true;
+    setError(null);
 
     void (async () => {
       const destination =
@@ -102,10 +102,7 @@ export function OidcCallbackPage() {
         setError({ message: callbackErrorMessage(caught), destination });
       }
     })();
-    // Exchange-once: deps intentionally omitted so a re-render never re-fires
-    // the one-use code/state. The ref guard is the real lock.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [applySession, callbackState, code, fallbackDestination, navigate]);
 
   if (error) {
     return (

@@ -10,6 +10,16 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add native/mobile OIDC authorization-code handoff support via an exact-match
+  `OIDC_NATIVE_REDIRECT_URLS` allowlist plus a one-use native handoff verifier,
+  generated native start client support for `POST /api/auth/oidc/start`, and an
+  Expo mobile sign-in shell that stores bearer sessions in SecureStore.
+
+- Add a high-confidence fuzzy title+author dedupe fallback for imports after
+  exact work-key, ISBN, and title+author matches miss. Postgres installs get
+  optional `pg_trgm` candidate prefilter/index support when available, while
+  SQLite keeps the portable repository-side scorer.
+
 - Add `scripts/clean-node-modules.{sh,ps1}` recovery helper for cross-platform
   `node_modules` state (and `make clean-node-modules` Makefile target).
 
@@ -18,6 +28,15 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Switch workspace dependency specs from `file:...` to `"*"` in
   `web/package.json` and `packages/api-client/package.json` for deterministic
   workspace symlink creation (especially on Windows).
+
+- Bound the portable fuzzy title+author dedupe fallback with an input-aware
+  normalized title+author candidate prefilter, hard candidate limit, and debug
+  diagnostics, and add title/author expression indexes for the exact dedupe
+  probe that runs before fuzzy matching. SQLite now uses dedicated normalized
+  title/author FTS tables, while Postgres uses indexed normalized title/author
+  search vectors so subtitle/description hits cannot fill the fuzzy candidate
+  cap and accented legacy rows can still match unaccented imports; fuzzy misses
+  no longer fall through to a broad author-only scan.
 
 - `scripts/dev.ps1` and `scripts/dev.sh` now launch the Vite frontend through
   the repo-root npm workspace command and auto-run `npm install` at the repo
@@ -308,6 +327,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Web and mobile OIDC callback screens now wait for both `code` and `state`
+  query params before locking the one-use exchange guard, so a first render
+  with incomplete router params can still complete sign-in after the params
+  hydrate on the same screen.
 - The dev launcher scripts are more reliable on a cold start. On Windows,
   `scripts/dev.ps1` no longer aborts the frontend launch with
   `%1 is not a valid Win32 application`: npm and other `.cmd`/`.bat`/

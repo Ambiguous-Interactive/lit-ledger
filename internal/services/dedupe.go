@@ -41,8 +41,9 @@ type DedupeRepos struct {
 // (Title, PrimaryAuthor). The order reflects strength of identity:
 // work-key matches on canonical ISBN-13 or normalized title+author pair;
 // ISBN matches the identifiers table (a separate index from work_key);
-// title+author is the weakest fallback and the most likely to produce a
-// false positive (e.g., two different translations).
+// exact title+author is the weakest work-key-stamping fallback; fuzzy
+// title+author is tried last and does not stamp work_key because the incoming
+// typo should not become the canonical fast-path key.
 type ExistingBookLookup struct {
 	WorkKey       string
 	ISBNs         []string
@@ -110,9 +111,9 @@ func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBoo
 	title := strings.TrimSpace(lookup.Title)
 	author := strings.TrimSpace(lookup.PrimaryAuthor)
 	if title != "" && author != "" {
-		existing, err := repos.Books.FindByTitleAndAuthor(ctx, title, author)
+		existing, exact, err := findBookByTitleAuthorForDedupe(ctx, repos.Books, title, author)
 		if err == nil && existing != nil {
-			if workKey != "" {
+			if exact && workKey != "" {
 				stampWorkKeyIfMissing(ctx, repos, existing, workKey)
 			}
 			return existing, nil
@@ -123,6 +124,25 @@ func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBoo
 	}
 
 	return nil, nil
+}
+
+func findBookByTitleAuthorForDedupe(ctx context.Context, books *db.BookRepository, title, author string) (*models.Book, bool, error) {
+	existing, err := books.FindByTitleAndAuthor(ctx, title, author)
+	if err == nil && existing != nil {
+		return existing, true, nil
+	}
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return nil, false, err
+	}
+
+	existing, err = books.FindByFuzzyTitleAndAuthor(ctx, title, author)
+	if err == nil && existing != nil {
+		return existing, false, nil
+	}
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return nil, false, err
+	}
+	return nil, false, db.ErrNotFound
 }
 
 // stampWorkKeyIfMissing stamps the computed work_key onto an existing

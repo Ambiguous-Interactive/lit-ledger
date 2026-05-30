@@ -61,7 +61,21 @@ var sqliteOnlyQueryAllowList = []sqliteOnlyQueryAllowEntry{
 		pathSuffix:  "internal/db/books.go",
 		snippet:     "WHERE books_fts MATCH ?",
 		detector:    "fts5_match",
-		reason:      "Catalog search is now dialect-selected; this is the SQLite FTS5 branch paired with the Postgres tsvector branch in BookRepository.searchQueryAndArgs.",
+		reason:      "Catalog search is dialect-selected; this is the SQLite FTS5 branch paired with the Postgres tsvector branch.",
+		expectedHit: 1,
+	},
+	{
+		pathSuffix:  "internal/db/books.go",
+		snippet:     "WHERE books_title_fuzzy_fts MATCH ?",
+		detector:    "fts5_match",
+		reason:      "Fuzzy dedupe title candidates are dialect-selected; SQLite uses a normalized FTS5 branch paired with a Postgres tsvector branch.",
+		expectedHit: 1,
+	},
+	{
+		pathSuffix:  "internal/db/books.go",
+		snippet:     "AND authors_fuzzy_fts MATCH ?",
+		detector:    "fts5_match",
+		reason:      "Fuzzy dedupe author candidates are dialect-selected; SQLite uses a normalized FTS5 branch paired with a Postgres tsvector branch.",
 		expectedHit: 1,
 	},
 	{

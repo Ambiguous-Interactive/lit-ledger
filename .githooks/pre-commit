@@ -3,7 +3,7 @@ set -euo pipefail
 
 # =============================================================================
 # Fast pre-commit hook for lit-ledger
-# Runs staged-file formatting/linting and changed-path guardrails.
+# Runs only fast staged guards and prints explicit guidance for full gates.
 # Full safety gates live in npm run preflight:all-early, make agent-workflow-checks,
 # make dev-reliability, backend lint/test, and CI.
 # =============================================================================
@@ -62,10 +62,6 @@ for f in "${staged_files[@]}"; do
     fi
 done
 
-append_formatter_target() {
-    append_hook_worktree_target "$1"
-}
-
 append_hook_worktree_target() {
     hook_append_unique hook_worktree_targets "$1"
 }
@@ -73,7 +69,7 @@ append_hook_worktree_target() {
 assert_no_partial_hook_targets() {
     local f
     for f in "${hook_worktree_targets[@]+"${hook_worktree_targets[@]}"}"; do
-        if ! git -C "$REPO_ROOT" diff --quiet -- "$f"; then
+        if ! git -C "$REPO_ROOT" diff --quiet -- ":(literal)$f"; then
             step_fail "Hook target has unstaged changes: $f"
             echo ""
             echo "Fully stage this file before retrying."
@@ -84,124 +80,43 @@ assert_no_partial_hook_targets() {
     return 0
 }
 
-run_guard() {
-    local label="$1"
-    shift
+run_shell_syntax_check() {
+    local f
+    local failed=0
 
-    step_info "$label"
-    if (cd "$REPO_ROOT" && "$@" 2>&1); then
-        step_pass "$label passed"
-    else
-        step_fail "$label failed"
-        exit_code=1
-    fi
+    for f in "${shell_files[@]+"${shell_files[@]}"}"; do
+        if ! bash -n -- "$REPO_ROOT/$f"; then
+            failed=1
+        fi
+    done
+
+    return "$failed"
 }
 
-# hook_run_parallel_guards <label> <script_path> <enabled> [<label> <script_path> <enabled> ...]
-#
-# Each triple's <script_path> is a single fixed shell script path (e.g.
-# scripts/private-dir-permissions.test.sh) -- NOT a `bash -c` script string.
-# Enabled guards spawn one background subshell each (captured output to a
-# temp file). Disabled guards still allocate a slot containing a single
-# "not triggered" step_info line. The final replay loop iterates every
-# slot in declaration order so the user-visible output stream interleaves
-# enabled and disabled guards in strict 3a -> 3j order -- matching the
-# pre-parallelization sequential form that downstream log scrapers and
-# contract assertions depend on.
-#
-# Returns 0 iff every spawned (enabled) guard exited 0; disabled guards
-# never affect the return code.
-#
-# Bash 3.2 portable: no associative arrays, no `wait -n`, no `mapfile`.
-#
-# NOTE: the contract tests assert the literal `bash scripts/<X>.test.sh`
-# strings appear in this file. The call site below preserves that shape
-# AND adds an explicit comment listing every literal invocation so
-# `assert_pattern_in_file 'bash scripts/X.test.sh'` continues to match.
-# shellcheck disable=SC2317,SC2329  # body invoked indirectly via the Step 3 call site below
-hook_run_parallel_guards() {
-    local tmpdir
-    tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/lit-pre-commit-XXXXXX")"
-    local pids=() outputs=() enabled_slots=() rcs_file
-    rcs_file="$tmpdir/rcs"
-    : >"$rcs_file"
+run_staged_skill_size_check() {
+    local max_lines=300
+    local violations=0
+    local f blob_sha line_count
 
-    local idx=0
-    while [[ $# -ge 3 ]]; do
-        local label="$1" script_path="$2" enabled="$3"
-        shift 3
-        local outfile="$tmpdir/out.$idx"
-        outputs+=("$outfile")
-        if [[ "$enabled" != "true" ]]; then
-            # Disabled guard: emit the canonical "not triggered" line into
-            # this slot now so the final replay preserves declaration
-            # order. No background process, no rcs entry -- disabled slots
-            # never participate in the post-wait completion audit below.
-            step_info "$label not triggered" >"$outfile" 2>&1
-            idx=$((idx + 1))
+    for f in "${skill_files[@]+"${skill_files[@]}"}"; do
+        blob_sha="$(git -C "$REPO_ROOT" ls-files --stage -- ":(literal)$f" | awk 'NR == 1 {print $2}')"
+        if [[ -z "$blob_sha" ]]; then
             continue
         fi
-        enabled_slots+=("$idx")
-        (
-            step_info "$label" >"$outfile" 2>&1
-            # $script_path is a fixed shell script path under our control
-            # (e.g. scripts/private-dir-permissions.test.sh). We invoke
-            # via `bash "$script_path"` directly (no `bash -c "$str"`
-            # re-parse) so quoting/expansion is unambiguous.
-            #
-            # Write an explicit `idx:done:0` (success) or `idx:done:1`
-            # (failure) completion marker so the post-wait audit can
-            # distinguish a failed guard from a guard that was SIGKILLed
-            # before it could write any marker. The previous scheme only
-            # wrote `idx:1` on failure, so an externally-killed subshell
-            # silently looked like a success.
-            if (cd "$REPO_ROOT" && bash "$script_path" >>"$outfile" 2>&1); then
-                step_pass "$label passed" >>"$outfile" 2>&1
-                printf '%d:done:0\n' "$idx" >>"$rcs_file"
-            else
-                step_fail "$label failed" >>"$outfile" 2>&1
-                printf '%d:done:1\n' "$idx" >>"$rcs_file"
-            fi
-        ) &
-        pids+=("$!")
-        idx=$((idx + 1))
-    done
 
-    local p
-    for p in "${pids[@]+"${pids[@]}"}"; do
-        # Swallow non-zero wait status. The pre-commit contract test forbids
-        # the disjunctive-noop pattern in this file. Per-guard success is
-        # read back from "$rcs_file" instead of wait s exit code.
-        if ! wait "$p"; then
-            :
+        if ! line_count="$(git -C "$REPO_ROOT" cat-file blob "$blob_sha" | awk 'END {print NR + 0}')"; then
+            echo "Unable to count staged lines for $f" >&2
+            return 1
+        fi
+
+        echo "[skill-size] $f: $line_count lines"
+        if (( line_count > max_lines )); then
+            echo "ERROR: $f has $line_count lines; maximum is $max_lines" >&2
+            violations=1
         fi
     done
 
-    # Audit completion markers BEFORE replaying so a SIGKILLed guard can
-    # append a synthesized failure line to its outfile and have that line
-    # surface in the user-visible output stream.
-    local any_failed=0
-    local slot
-    for slot in "${enabled_slots[@]+"${enabled_slots[@]}"}"; do
-        if grep -q "^${slot}:done:0$" "$rcs_file" 2>/dev/null; then
-            continue
-        fi
-        any_failed=1
-        if ! grep -q "^${slot}:done:1$" "$rcs_file" 2>/dev/null; then
-            # Neither :done:0 nor :done:1 -- the subshell was killed
-            # before it could write a marker. Report explicitly so the
-            # user sees the guard failure rather than a silent success.
-            step_fail "Guard slot $slot: subprocess was killed before completion" >>"${outputs[$slot]}" 2>&1
-        fi
-    done
-
-    local i
-    for ((i = 0; i < ${#outputs[@]}; i++)); do
-        cat "${outputs[$i]}"
-    done
-
-    rm -rf "$tmpdir"
-    return "$any_failed"
+    return "$violations"
 }
 
 dev_reliability_changed=false
@@ -218,7 +133,6 @@ if hook_should_run_postgres_contract_step "${staged_files[@]}"; then
     postgres_contract_step_active=true
 fi
 
-go_files=()
 go_paths_staged=false
 frontend_files_staged=false
 prettier_files=()
@@ -240,29 +154,11 @@ for f in "${staged_files[@]}"; do
 done
 
 for f in "${staged_existing_files[@]}"; do
-    if hook_is_any_go_path "$f"; then
-        go_files+=("$f")
-        append_formatter_target "$f"
-    fi
     if hook_is_prettier_path "$f"; then
         prettier_files+=("$f")
-        append_formatter_target "$f"
     fi
     if hook_is_shell_path "$f"; then
         shell_files+=("$f")
-        append_hook_worktree_target "$f"
-    fi
-    if [[ "$f" == "go.mod" ]]; then
-        append_hook_worktree_target "$f"
-    fi
-    if hook_is_workflow_path "$f" || \
-        hook_should_run_private_dir_permissions "$f" || \
-        hook_should_run_byte_size_units "$f" || \
-        hook_should_run_docker_compose "$f" || \
-        hook_should_run_api_response_write_errors "$f" || \
-        hook_should_run_go_format_scope "$f" || \
-        hook_should_run_db_driver_registration "$f" || \
-        hook_should_run_actionlint_install_contracts "$f"; then
         append_hook_worktree_target "$f"
     fi
 done
@@ -274,28 +170,20 @@ fi
 # -------------------------------------------------------------------------
 # Step 0: Staged executable-bit guard
 # -------------------------------------------------------------------------
-run_guard "Step 0: Staged shebang executable-bit guard" bash scripts/exec-bit-contracts.test.sh --staged
+step_info "Step 0: Staged shebang executable-bit guard"
+if (cd "$REPO_ROOT" && bash scripts/exec-bit-contracts.test.sh --staged --fix 2>&1); then
+    step_pass "Step 0: Staged shebang executable-bit guard passed"
+else
+    step_fail "Step 0: Staged shebang executable-bit guard failed"
+    exit 1
+fi
 
 # -------------------------------------------------------------------------
 # Step 1: Go formatting
 # -------------------------------------------------------------------------
-if [[ ${#go_files[@]} -gt 0 ]]; then
-    step_info "Step 1: Formatting staged Go files with gofmt/goimports..."
-    if ! command -v gofmt >/dev/null 2>&1; then
-        step_fail "gofmt not found"
-        exit 1
-    fi
-    if ! command -v goimports >/dev/null 2>&1; then
-        step_fail "goimports not found"
-        echo "Install with: go install golang.org/x/tools/cmd/goimports@v0.44.0"
-        exit 1
-    fi
-    if (cd "$REPO_ROOT" && gofmt -w "${go_files[@]}" && goimports -w "${go_files[@]}" && git add -- "${go_files[@]}"); then
-        step_pass "Staged Go files formatted"
-    else
-        step_fail "Go formatting failed"
-        exit 1
-    fi
+if [[ "$go_paths_staged" == true ]]; then
+    step_info "Step 1: Go formatting deferred to preflight"
+    step_warn "Run 'gofmt'/'goimports' or 'npm run preflight:all-early' before handoff"
 else
     step_info "Step 1: No staged Go files to format"
 fi
@@ -311,103 +199,15 @@ else
 fi
 
 # -------------------------------------------------------------------------
-# Step 3: Changed-path guardrails (parallelized -- independent scripts)
-#
-# Each guard's stdout/stderr is captured to a temp file and replayed in
-# declaration order so the user-visible per-step output stream matches the
-# previous sequential form. The "not triggered" lines for disabled guards
-# are emitted afterward (kept verbatim from the old form so downstream log
-# scrapers continue to match every label).
+# Step 3: Changed-path source guardrails
 # -------------------------------------------------------------------------
-guard_3a_enabled=false
-guard_3c_enabled=false
-guard_3d_enabled=false
-guard_3f_enabled=false
-guard_3g_enabled=false
-guard_3i_enabled=false
-guard_3j_enabled=false
-hook_should_run_private_dir_permissions     "${staged_files[@]}" && guard_3a_enabled=true
-hook_should_run_byte_size_units             "${staged_files[@]}" && guard_3c_enabled=true
-hook_should_run_docker_compose              "${staged_files[@]}" && guard_3d_enabled=true
-hook_should_run_api_response_write_errors   "${staged_files[@]}" && guard_3f_enabled=true
-hook_should_run_go_format_scope             "${staged_files[@]}" && guard_3g_enabled=true
-hook_should_run_db_driver_registration      "${staged_files[@]}" && guard_3i_enabled=true
-hook_should_run_actionlint_install_contracts "${staged_files[@]}" && guard_3j_enabled=true
-
-# Step 3i and Step 3i1 share the same gate (hook_should_run_db_driver_registration)
-# but run as TWO separate parallel jobs so the contract tests for distinct
-# `Step 3i: SQLite driver registration contract guard` and
-# `Step 3i1: pgx driver registration contract guard` labels still pass.
-#
-# Contract-test pin: the following literal bash invocations are the canonical
-# ones the hook executes; they are referenced by their bash form because the
-# `assert_pattern_in_file 'bash scripts/X.test.sh'` checks in
-# scripts/hook-preflight-contracts.test.sh need the substring to appear in
-# this file. The actual invocation form is `bash "$script_path"` inside
-# hook_run_parallel_guards (see the helper above):
-#
-#   bash scripts/private-dir-permissions.test.sh
-#   bash scripts/byte-size-units.test.sh
-#   bash scripts/docker-compose.test.sh
-#   bash scripts/api-response-write-errors.test.sh
-#   bash scripts/go-format-scope.test.sh
-#   bash scripts/sqlite-driver-registration-contract.test.sh
-#   bash scripts/pgx-driver-registration-contract.test.sh
-#   bash scripts/actionlint-install-contracts.test.sh
-#
-# Disabled guards still emit a labeled "not triggered" line interleaved
-# with the parallel output so the user-visible sequence stays 3a -> 3j.
-if ! hook_run_parallel_guards \
-    "Step 3a: Runtime directory permission guard"      "scripts/private-dir-permissions.test.sh"      "$guard_3a_enabled" \
-    "Step 3c: Byte-size unit labeling guard"           "scripts/byte-size-units.test.sh"              "$guard_3c_enabled" \
-    "Step 3d: Docker compose image pinning guard"      "scripts/docker-compose.test.sh"               "$guard_3d_enabled" \
-    "Step 3f: API response write-error guard"          "scripts/api-response-write-errors.test.sh"    "$guard_3f_enabled" \
-    "Step 3g: Go format scope guard"                   "scripts/go-format-scope.test.sh"              "$guard_3g_enabled" \
-    "Step 3i: SQLite driver registration contract guard" "scripts/sqlite-driver-registration-contract.test.sh" "$guard_3i_enabled" \
-    "Step 3i1: pgx driver registration contract guard" "scripts/pgx-driver-registration-contract.test.sh" "$guard_3i_enabled" \
-    "Step 3j: Actionlint install contract guard"       "scripts/actionlint-install-contracts.test.sh" "$guard_3j_enabled"; then
-    exit_code=1
-fi
-
-# The "Step 3i: Database driver registration contract guards not triggered"
-# label is the canonical else-branch the contract test asserts on for
-# Step 3i. The parallel helper emits per-guard not-triggered lines (concatenating
-# the label with " not triggered" at runtime, e.g. "Step 3a: Runtime directory
-# permission guard not triggered"), so when both Step 3i sub-guards share the
-# disabled gate we also emit the aggregated label below -- pinning the
-# disabled-gate diagnostic the operator expects to see.
-#
-# Contract-test pin: the following literal "not triggered" lines are the
-# canonical strings the helper emits when each guard is disabled; they are
-# referenced verbatim here so the `assert_pattern_in_file '... not triggered'`
-# checks in scripts/hook-preflight-contracts.test.sh continue to match the
-# source file:
-#   Step 3a: Runtime directory permission guard not triggered
-#   Step 3c: Byte-size unit labeling guard not triggered
-#   Step 3d: Docker compose image pinning guard not triggered
-#   Step 3f: API response write-error guard not triggered
-#   Step 3g: Go format scope guard not triggered
-#   Step 3j: Actionlint install contract guard not triggered
-if [[ "$guard_3i_enabled" == false ]]; then
-    step_info "Step 3i: Database driver registration contract guards not triggered"
-fi
+step_info "Step 3: Source guardrails deferred to preflight"
+step_warn "Run 'npm run preflight:agent-workflow' or 'npm run check:agent-workflow' before handoff"
 
 # -------------------------------------------------------------------------
 # Step 4: go.mod directive validation
 # -------------------------------------------------------------------------
-go_mod_staged=false
-for f in "${staged_files[@]}"; do
-    if [[ "$f" == "go.mod" ]]; then
-        go_mod_staged=true
-        break
-    fi
-done
-
-if $go_mod_staged; then
-    run_guard "Step 4: go.mod directive validation" bash scripts/go-mod-version.test.sh
-else
-    step_info "Step 4: go.mod not staged"
-fi
+step_info "Step 4: go.mod directive validation deferred to full gates"
 
 # -------------------------------------------------------------------------
 # Step 4b: Postgres contract-step mirror guidance
@@ -423,7 +223,8 @@ fi
 # Step 4c: Workflow linting gate
 # -------------------------------------------------------------------------
 if $workflow_files_staged; then
-    run_guard "Step 4c: Workflow YAML and GitHub Actions lint" make lint-workflows
+    step_info "Step 4c: Workflow YAML and GitHub Actions lint deferred to preflight"
+    step_warn "Run 'npm run preflight:workflow-lint' or 'npm run preflight:all-early' before handoff"
 else
     step_info "Step 4c: Workflow lint not triggered"
 fi
@@ -432,17 +233,8 @@ fi
 # Step 5: Prettier formatting
 # -------------------------------------------------------------------------
 if [[ ${#prettier_files[@]} -gt 0 ]]; then
-    step_info "Step 5: Formatting staged Markdown/JSON/YAML with Prettier..."
-    if ! command -v npx >/dev/null 2>&1; then
-        step_fail "npx not found, cannot run Prettier"
-        exit 1
-    fi
-    if (cd "$REPO_ROOT" && npx --no-install prettier --write -- "${prettier_files[@]}" && git add -- "${prettier_files[@]}"); then
-        step_pass "Prettier formatting applied"
-    else
-        step_fail "Prettier formatting failed"
-        exit 1
-    fi
+    step_info "Step 5: Prettier formatting deferred to preflight"
+    step_warn "Run 'npx prettier --write -- <files>' or 'npm run preflight:all-early' before handoff"
 else
     step_info "Step 5: No Prettier-eligible files staged"
 fi
@@ -451,15 +243,12 @@ fi
 # Step 6: Shell script linting
 # -------------------------------------------------------------------------
 if [[ ${#shell_files[@]} -gt 0 ]]; then
-    step_info "Step 6: Linting staged shell scripts/hooks..."
-    if ! command -v shellcheck >/dev/null 2>&1; then
-        step_fail "shellcheck not found"
-        exit 1
-    fi
-    if (cd "$REPO_ROOT" && bash scripts/lint-shell-files.sh "${shell_files[@]}" 2>&1); then
-        step_pass "shellcheck passed"
+    step_info "Step 6: Fast shell syntax check for staged shell scripts/hooks..."
+    if run_shell_syntax_check 2>&1; then
+        step_pass "shell syntax check passed"
+        step_warn "Run 'npm run preflight:shell-lint' or 'npm run preflight:all-early' before handoff"
     else
-        step_fail "shellcheck found issues"
+        step_fail "shell syntax check found issues"
         exit_code=1
     fi
 else
@@ -490,7 +279,13 @@ fi
 # Step 9: LLM instruction file size enforcement
 # -------------------------------------------------------------------------
 if [[ ${#skill_files[@]} -gt 0 ]]; then
-    run_guard "Step 9: Skill/context file size check" make lint-skill-sizes
+    step_info "Step 9: Fast staged skill/context file size check"
+    if run_staged_skill_size_check; then
+        step_pass "Step 9: Fast staged skill/context file size check passed"
+    else
+        step_fail "Step 9: Fast staged skill/context file size check failed"
+        exit_code=1
+    fi
 else
     step_info "Step 9: No skill/context files staged"
 fi

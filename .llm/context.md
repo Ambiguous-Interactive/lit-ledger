@@ -67,7 +67,7 @@ All code must pass mandatory quality gates before landing. Gates are tiered (pre
 
 The single `CI Success` gate (`ci-success` in `.github/workflows/ci.yml`) is the only required status check; every CI job must be wired into its `needs`, the gate uses `if: ${{ always() }}`, and no job (gate included) may carry a `pull_request`-falsifiable `if` or trigger on `pull_request: edited` (a skipped required check counts as passing, so that would launder a red gate into a false green) — all enforced by `scripts/check-ci-workflow-guards.mjs`. See [ci-single-gate](./skills/ci-single-gate.md).
 
-Before commit/push workflows for user-visible or reliability-sensitive changes, run `npm run preflight:all-early`. Required first staging action for agents: `npm run stage:safe -- <paths>` (runs `preflight:all-early`; the agent workflow preflight includes agent contracts and shell lint for staged/unstaged/untracked shell/hook files before invoking `git add`). `preflight:all-early` also runs `lint-skill-sizes` so oversize `.llm/**/*.md` files are caught before staging.
+Before commit/push workflows for user-visible or reliability-sensitive changes, run `npm run preflight:all-early`. Required first staging action for agents: `npm run stage:safe -- <paths>` (runs `preflight:all-early`; auto-repairs staged shebang git executable modes after `git add`; agent workflow preflight includes agent contracts and shell lint for staged/unstaged/untracked shell/hook files before invoking `git add`). `preflight:all-early` also runs `lint-skill-sizes` so oversize `.llm/**/*.md` files are caught before staging.
 
 Before full reliability checks, run `make check-dev-reliability-deps`.
 
@@ -88,9 +88,9 @@ make check-agent-workflow-preflights
 make agent-workflow-checks
 ```
 
-`check-agent-workflow-preflights` = shift-left preflight (deps + `preflight-shell-lint` for staged/unstaged/untracked shell files + diff-scoped contract tests); `agent-workflow-checks` = full pre-handoff gate (guardrails + backend lint/test). Default Git hooks are `hook-fast`: strict <5s warm target, staged-file formatting plus fast textual/source scans only. Compiler/type-program gates (`go vet`, Go tests, type-aware ESLint, workflow contracts, full LLM lint) live in explicit Make/npm/CI gates. Quick reference:
+`check-agent-workflow-preflights` = shift-left preflight (deps + `preflight-shell-lint` for staged/unstaged/untracked shell files + diff-scoped contract tests); `agent-workflow-checks` = full pre-handoff gate (guardrails + backend lint/test). Default Git hooks are `hook-fast`: strict <1s warm target, staged shebang exec-bit repair plus fast shell syntax/skill-size checks, and guidance for heavier gates. Formatting, source/text scans, compiler/type-program gates (`go vet`, Go tests, type-aware ESLint, workflow lint/contracts, full LLM lint) live in explicit Make/npm/CI gates. Quick reference:
 
-- **Pre-commit**: staged `gofmt`/`goimports`, Prettier, staged shell lint, skill/context size check, workflow lint, and fast changed-path source guards (changelog enforcement is shift-left via `preflight:changelog` / `stage:safe`, not in-hook)
+- **Pre-commit**: staged shebang exec-bit auto-repair, fast staged shell syntax check, fast staged skill/context size check, and explicit full-gate guidance (formatters, source guards, changelog, workflow lint, and ShellCheck are shift-left via `preflight:*` / `stage:safe`, not in-hook)
 - **Pre-push**: stdin-ref diff parsing, lightweight source guards, and `check:agent-workflow` reminders; unknown scope stays lightweight and prints full-gate guidance instead of running exhaustive gates
 - **Preflight-fast**: changed-path scoped preflights; no relevant changed files should finish in <5s warm
 - **Full-verify**: `npm run check:agent-workflow`, frontend lint, backend lint/test, workflow contracts, LLM lint, coverage, and CI
@@ -240,6 +240,13 @@ Use `Makefile` and `package.json` scripts as the source of truth.
 - Setup/reliability: `npm run hooks:install` (cross-platform: dispatches to `scripts/install-hooks.sh` on Unix and `scripts/install-hooks.ps1` on Windows via `scripts/install-hooks.mjs`), `npm run preflight:dev-reliability`, `make dev-reliability`
 - Guardrail preflights: `npm run preflight:all-early` (includes `npm run preflight:agent-workflow`), `npm run stage:safe -- <paths>`, `npm run check:guardrails` (`make agent-workflow-checks`, including backend lint/test)
 - Validation: `go test ./...`, `make lint-llm-instructions`, `make lint-skill-sizes`, `make lint-plan-checkboxes`
+- Mobile source value exports must be imported by another mobile module; run
+  `npm run check:mobile-unused-exports` after touching `apps/mobile/src`.
+- Import fuzzy title+author dedupe must stay title-indexed and row-bounded:
+  SQLite candidates should use dedicated `books_title_fuzzy_fts` and
+  `authors_fuzzy_fts` FTS matches (not raw table scans), Postgres candidates
+  should use indexed normalized `title_search_vector`/`name_search_vector`,
+  and broad author-only fallback scans are not acceptable on the import path.
 - Formatting quick refs:
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`,
   `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`,

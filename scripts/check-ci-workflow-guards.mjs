@@ -76,6 +76,7 @@ export const TEST_FRONTEND_E2E_JOB_ID = "test-frontend-e2e";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
   "dev-script-reliability-windows";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER = "windows-11-arm";
+export const API_CONTRACTS_JOB_ID = "api-contracts";
 // Race/coverage cadence policy (see .llm/context.md rule 53). The PR/push/
 // merge_group `test-backend` job MUST NOT pass -race or -coverprofile (their
 // combined 10x + atomic-mode tax drove Ubuntu wall time to ~25m, baseline run
@@ -478,6 +479,44 @@ const validateWindowsDevReliabilityJob = (jobs, errors) => {
       errors,
       `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must verify Vite before dev.ps1 tests`,
     );
+  }
+};
+
+const validateApiContractsJob = (jobs, errors) => {
+  const job = jobs[API_CONTRACTS_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${API_CONTRACTS_JOB_ID} must exist`);
+    return;
+  }
+
+  const requiredRuns = [
+    "npm run typecheck:mobile",
+    "npm run check:mobile-unused-exports",
+    "npm run test:mobile-unused-exports",
+  ];
+  const indexes = requiredRuns.map((line) => {
+    const index = findStepIndex(job, (step) =>
+      runContainsLine(stepRun(step), line),
+    );
+    if (index === -1) {
+      record(errors, `jobs.${API_CONTRACTS_JOB_ID} must run ${line}`);
+    }
+    return index;
+  });
+
+  for (let index = 1; index < requiredRuns.length; index += 1) {
+    const previousIndex = indexes[index - 1];
+    const currentIndex = indexes[index];
+    if (
+      previousIndex !== -1 &&
+      currentIndex !== -1 &&
+      previousIndex > currentIndex
+    ) {
+      record(
+        errors,
+        `jobs.${API_CONTRACTS_JOB_ID} must run ${requiredRuns[index - 1]} before ${requiredRuns[index]}`,
+      );
+    }
   }
 };
 
@@ -975,6 +1014,7 @@ export const checkCiWorkflowGuards = (workflow) => {
 
   validateFrontendJobs(jobs, errors);
   validateWindowsDevReliabilityJob(jobs, errors);
+  validateApiContractsJob(jobs, errors);
 
   // Race/coverage cadence (.llm/context.md rule 53): the PR/push/merge_group
   // test-backend job MUST run without -race and -coverprofile (those moved to

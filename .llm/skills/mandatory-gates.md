@@ -36,8 +36,9 @@ are non-negotiable quality checks that must pass.
 
 ### Tier 1: Hook-Fast / Pre-Commit
 
-Default hooks are fast and changed-path scoped with a strict <5s warm SLO.
-They run staged-file formatting and fast textual/source scans only:
+Default hooks are fast and changed-path scoped with a strict <1s warm SLO.
+They run staged shebang exec-bit repair, fast staged shell syntax checks,
+fast staged skill/context size checks, and guidance for heavier gates:
 
 - [ ] `npm run preflight:all-early` passes for potentially user-visible or reliability-sensitive changes (run before first `git add`; `preflight:agent-workflow` runs changed-path agent contracts and shell lint for staged, unstaged, and untracked shell/hook files)
 - [ ] First staging action in agent workflows is `npm run stage:safe -- <paths>`; if plain `git add` is used, `npm run preflight:all-early` must pass first

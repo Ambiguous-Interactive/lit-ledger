@@ -17,6 +17,13 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["react"]
   },
-  "include": ["app/**/*.ts", "app/**/*.tsx", "index.ts", "expo-env.d.ts"],
+  "include": [
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "index.ts",
+    "expo-env.d.ts"
+  ],
   "exclude": ["node_modules", ".expo", "dist", "web-build"]
 }

@@ -1145,17 +1145,17 @@ func normalizeAuthorName(raw string) string {
 // LibraryThing row whose work-key (or ISBN, or title+author) already
 // matched an existing book. Re-derives media_type from the full edition
 // set so a Calibre digital + LibraryThing physical pair surfaces as
-// 'both'. Backfills work_key on legacy book rows that pre-date
-// migration 021. Returns errLibraryThingRowSkipped so the caller's
-// Skipped counter still increments — from the user's perspective the
-// TSV row did not create a new Book.
+// 'both'. Work-key backfill happens in the dedupe lookup before this attach
+// step, where the match provenance is still known. Returns
+// errLibraryThingRowSkipped so the caller's Skipped counter still increments
+// — from the user's perspective the TSV row did not create a new Book.
 //
 // `incoming` (nullable) carries the metadata parsed from the TSV row so
 // fields that the existing book left blank can be filled in (M-2: when
 // LT folds onto a Calibre book missing pageCount, LT's pageCount lands
 // on the shared row). Existing non-empty fields WIN — see
 // MergeBlankFields.
-func (s *ImportService) attachLibraryThingEditionToExisting(ctx context.Context, existing *models.Book, workKey string) error {
+func (s *ImportService) attachLibraryThingEditionToExisting(ctx context.Context, existing *models.Book) error {
 	if s.editionsRepo == nil || existing == nil {
 		return errLibraryThingRowSkipped
 	}
@@ -1169,11 +1169,6 @@ func (s *ImportService) attachLibraryThingEditionToExisting(ctx context.Context,
 	if _, err := s.editionsRepo.UpsertByBookSourceFormat(ctx, edition); err != nil {
 		return fmt.Errorf("attaching librarything edition to book %d: %w", bookID, err)
 	}
-	if workKey != "" {
-		if err := s.bookRepo.SetWorkKey(ctx, bookID, workKey); err != nil {
-			return fmt.Errorf("stamping work_key on book %d: %w", bookID, err)
-		}
-	}
 	if err := RecomputeMediaTypeFromEditions(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, bookID); err != nil {
 		return fmt.Errorf("recomputing media_type for book %d: %w", bookID, err)
 	}
@@ -1185,7 +1180,7 @@ func (s *ImportService) attachLibraryThingEditionToExisting(ctx context.Context,
 // TSV/RSS row-import paths where we have a populated `incoming` Book.
 // The dedupe-only callers (post-Create race recovery) call the plain
 // variant above.
-func (s *ImportService) attachLibraryThingEditionWithMerge(ctx context.Context, existing, incoming *models.Book, workKey string) error {
+func (s *ImportService) attachLibraryThingEditionWithMerge(ctx context.Context, existing, incoming *models.Book) error {
 	if existing != nil && incoming != nil {
 		merged := *existing
 		if MergeBlankFields(&merged, incoming) {
@@ -1200,7 +1195,7 @@ func (s *ImportService) attachLibraryThingEditionWithMerge(ctx context.Context, 
 			}
 		}
 	}
-	return s.attachLibraryThingEditionToExisting(ctx, existing, workKey)
+	return s.attachLibraryThingEditionToExisting(ctx, existing)
 }
 
 // errLibraryThingRowSkipped is a sentinel returned by importLibraryThingRow
@@ -1348,7 +1343,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 			if r := parseLibraryThingRating(getField("Rating")); r != nil {
 				incoming.Rating = r
 			}
-			return s.attachLibraryThingEditionWithMerge(ctx, existing, incoming, workKey)
+			return s.attachLibraryThingEditionWithMerge(ctx, existing, incoming)
 		}
 	} else {
 		// editionsRepo unwired: preserve the pre-PR-4 skip semantics.
@@ -1362,7 +1357,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 			}
 		}
 		if len(isbns) == 0 {
-			existing, err := s.bookRepo.FindByTitleAndAuthor(ctx, title, authorNames[0])
+			existing, _, err := findBookByTitleAuthorForDedupe(ctx, s.bookRepo, title, authorNames[0])
 			if err == nil && existing != nil {
 				return errLibraryThingRowSkipped
 			}
@@ -1468,7 +1463,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 			// handles the blank-fill merge + edition attach + media_type
 			// recompute, then returns errLibraryThingRowSkipped so the
 			// caller's "Skipped" counter bumps.
-			return s.attachLibraryThingEditionWithMerge(ctx, created, book, workKey)
+			return s.attachLibraryThingEditionWithMerge(ctx, created, book)
 		}
 		s.publishBookCreated(ctx, bookID)
 		edition := &models.Edition{
@@ -1725,7 +1720,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 			return fmt.Errorf("dedupe lookup for librarything row: %w", err)
 		}
 		if existing != nil {
-			return s.attachLibraryThingEditionWithMerge(ctx, existing, book, workKey)
+			return s.attachLibraryThingEditionWithMerge(ctx, existing, book)
 		}
 	} else {
 		for _, isbn := range isbns {
@@ -1738,7 +1733,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 			}
 		}
 		if len(isbns) == 0 {
-			existing, err := s.bookRepo.FindByTitleAndAuthor(ctx, title, authorNames[0])
+			existing, _, err := findBookByTitleAuthorForDedupe(ctx, s.bookRepo, title, authorNames[0])
 			if err == nil && existing != nil {
 				return errLibraryThingRowSkipped
 			}

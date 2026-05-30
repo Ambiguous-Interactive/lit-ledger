@@ -56,8 +56,13 @@ type redeemInvitationRequest struct {
 }
 
 type oidcCallbackRequest struct {
-	Code  string `json:"code"`
-	State string `json:"state"`
+	Code                  string `json:"code"`
+	State                 string `json:"state"`
+	NativeHandoffVerifier string `json:"nativeHandoffVerifier,omitempty"`
+}
+
+type oidcNativeStartRequest struct {
+	RedirectURI string `json:"redirectUri"`
 }
 
 type createInvitationRequest struct {
@@ -112,7 +117,8 @@ type redeemInvitationPayload struct {
 }
 
 type oidcStartPayload struct {
-	AuthorizationURL string `json:"authorizationUrl"`
+	AuthorizationURL      string `json:"authorizationUrl"`
+	NativeHandoffVerifier string `json:"nativeHandoffVerifier,omitempty"`
 }
 
 type authStatusPayload struct {
@@ -152,23 +158,24 @@ type createInvitationPayload struct {
 
 // AuthHandler handles bootstrap and bearer-session requests.
 type AuthHandler struct {
-	svc                  *services.IdentityService
-	recoveryToken        string
-	trustProxyHeaders    bool
-	trustedProxyCIDRs    []netip.Prefix
-	recoveryLimiterOnce  sync.Once
-	recoveryRateLimiter  *resetRateLimiter
-	redeemLimiterOnce    sync.Once
-	redeemRateLimiter    *resetRateLimiter
-	oidcLimiterOnce      sync.Once
-	oidcRateLimiter      *resetRateLimiter
-	oidcCallbackOnce     sync.Once
-	oidcCallbackLimiter  *resetRateLimiter
-	bootstrapLimiterOnce sync.Once
-	bootstrapRateLimiter *resetRateLimiter
-	refreshLimiterOnce   sync.Once
-	refreshRateLimiter   *resetRateLimiter
-	oidcRedirectURL      string
+	svc                    *services.IdentityService
+	recoveryToken          string
+	trustProxyHeaders      bool
+	trustedProxyCIDRs      []netip.Prefix
+	recoveryLimiterOnce    sync.Once
+	recoveryRateLimiter    *resetRateLimiter
+	redeemLimiterOnce      sync.Once
+	redeemRateLimiter      *resetRateLimiter
+	oidcLimiterOnce        sync.Once
+	oidcRateLimiter        *resetRateLimiter
+	oidcCallbackOnce       sync.Once
+	oidcCallbackLimiter    *resetRateLimiter
+	bootstrapLimiterOnce   sync.Once
+	bootstrapRateLimiter   *resetRateLimiter
+	refreshLimiterOnce     sync.Once
+	refreshRateLimiter     *resetRateLimiter
+	oidcRedirectURL        string
+	oidcNativeRedirectURLs []string
 }
 
 // NewAuthHandler returns an AuthHandler backed by the given identity service.
@@ -176,11 +183,12 @@ func NewAuthHandler(svc *services.IdentityService, cfg *config.Config) *AuthHand
 	requireNonNilDependency("NewAuthHandler", "IdentityService", svc)
 	requireNonNilDependency("NewAuthHandler", "Config", cfg)
 	return &AuthHandler{
-		svc:               svc,
-		recoveryToken:     strings.TrimSpace(cfg.RecoveryToken),
-		trustProxyHeaders: cfg.TrustProxyHeaders,
-		trustedProxyCIDRs: cfg.TrustedProxyCIDRs,
-		oidcRedirectURL:   strings.TrimSpace(cfg.OIDCRedirectURL),
+		svc:                    svc,
+		recoveryToken:          strings.TrimSpace(cfg.RecoveryToken),
+		trustProxyHeaders:      cfg.TrustProxyHeaders,
+		trustedProxyCIDRs:      cfg.TrustedProxyCIDRs,
+		oidcRedirectURL:        strings.TrimSpace(cfg.OIDCRedirectURL),
+		oidcNativeRedirectURLs: append([]string(nil), cfg.OIDCNativeRedirectURLs...),
 	}
 }
 
@@ -311,6 +319,71 @@ func (h *AuthHandler) StartOIDCLogin(c echo.Context) error {
 	})
 }
 
+// StartNativeOIDCLogin creates a one-use OIDC flow for an allowlisted native
+// redirect URI and returns a callback-time handoff verifier.
+func (h *AuthHandler) StartNativeOIDCLogin(c echo.Context) error {
+	if !h.nativeOIDCConfigured() {
+		return handleError(c, services.ErrOIDCNotConfigured)
+	}
+	if h.rejectOIDCRateLimited(c) {
+		return nil
+	}
+	var req oidcNativeStartRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{
+			Field:   "body",
+			Message: "invalid request body",
+		})
+	}
+	redirectURI := strings.TrimSpace(req.RedirectURI)
+	if !h.oidcNativeRedirectAllowed(redirectURI) {
+		return handleError(c, &services.ValidationError{
+			Field:   "redirectUri",
+			Message: "redirect URI is not allowed",
+			Detail:  "native OIDC redirect URI was not present in OIDC_NATIVE_REDIRECT_URLS",
+		})
+	}
+	result, err := h.svc.StartOIDCLogin(c.Request().Context(), services.OIDCStartInput{
+		RedirectURI:   redirectURI,
+		UserAgent:     c.Request().UserAgent(),
+		IPAddress:     requestRemoteIdentifier(c.Request()),
+		NativeHandoff: true,
+	})
+	if err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusOK, ItemResponse[oidcStartPayload]{
+		Data: oidcStartPayload{
+			AuthorizationURL:      result.AuthorizationURL,
+			NativeHandoffVerifier: result.NativeHandoffVerifier,
+		},
+	})
+}
+
+func (h *AuthHandler) nativeOIDCConfigured() bool {
+	if !h.svc.OIDCEnabled() {
+		return false
+	}
+	for _, allowed := range h.oidcNativeRedirectURLs {
+		if strings.TrimSpace(allowed) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *AuthHandler) oidcNativeRedirectAllowed(redirectURI string) bool {
+	if redirectURI == "" {
+		return false
+	}
+	for _, allowed := range h.oidcNativeRedirectURLs {
+		if redirectURI == strings.TrimSpace(allowed) {
+			return true
+		}
+	}
+	return false
+}
+
 // CompleteOIDCCallback exchanges an OIDC authorization code and returns a
 // one-time bearer session token.
 func (h *AuthHandler) CompleteOIDCCallback(c echo.Context) error {
@@ -325,10 +398,11 @@ func (h *AuthHandler) CompleteOIDCCallback(c echo.Context) error {
 		})
 	}
 	result, err := h.svc.CompleteOIDCCallback(c.Request().Context(), services.OIDCCallbackInput{
-		Code:      req.Code,
-		State:     req.State,
-		UserAgent: c.Request().UserAgent(),
-		IPAddress: requestRemoteIdentifier(c.Request()),
+		Code:                  req.Code,
+		State:                 req.State,
+		NativeHandoffVerifier: req.NativeHandoffVerifier,
+		UserAgent:             c.Request().UserAgent(),
+		IPAddress:             requestRemoteIdentifier(c.Request()),
 	})
 	if err != nil {
 		return handleError(c, err)

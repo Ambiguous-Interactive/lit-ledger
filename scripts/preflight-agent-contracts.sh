@@ -166,7 +166,7 @@ is_release_contract_path() {
 is_hook_preflight_contract_path() {
     local path="$1"
     case "$path" in
-        .githooks/pre-commit|.githooks/pre-push|scripts/hook-change-categories.sh|scripts/hook-preflight-contracts.test.sh|Makefile)
+        .githooks/pre-commit|.githooks/pre-push|scripts/hook-change-categories.sh|scripts/hook-preflight-contracts.test.sh|scripts/exec-bit-contracts.test.sh|Makefile)
             return 0
             ;;
         *)
@@ -206,6 +206,39 @@ is_docker_workspace_manifest_contract_path() {
             return 0
             ;;
         web/package.json|packages/*/package.json|apps/*/package.json)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_db_portability_policy_path() {
+    local path="$1"
+    # Bash `case` `*` spans `/`, so a single internal/db/migrations/*.sql
+    # branch covers nested dialect directories such as
+    # internal/db/migrations/postgres/*.sql.
+    case "$path" in
+        internal/db/migrations/*.sql)
+            return 0
+            ;;
+        docs/adr/0003-database-portability-strategy.md|docs/db-portability/migration-rules.md|PLAN.md)
+            return 0
+            ;;
+        Makefile|package.json)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_db_portability_policy_self_test_path() {
+    local path="$1"
+    case "$path" in
+        scripts/check-db-portability-policy.sh|scripts/check-db-portability-policy.test.sh)
             return 0
             ;;
         *)
@@ -507,6 +540,27 @@ is_esm_entrypoint_contract_path() {
     esac
 }
 
+is_mobile_unused_exports_path() {
+    local path="$1"
+    case "$path" in
+        apps/mobile/src/*.ts|apps/mobile/src/*.tsx)
+            return 0
+            ;;
+        apps/mobile/app/*.ts|apps/mobile/app/*.tsx)
+            return 0
+            ;;
+        apps/mobile/index.ts|apps/mobile/tsconfig.json)
+            return 0
+            ;;
+        scripts/check-mobile-unused-exports.mjs|scripts/check-mobile-unused-exports.test.mjs)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 run_contract_if_needed() {
     local enabled="$1"
     local script_path="$2"
@@ -538,6 +592,32 @@ run_make_target_if_needed() {
     make -C "$REPO_ROOT" "$target"
 }
 
+run_npm_script_if_needed() {
+    local enabled="$1"
+    local script_name="$2"
+    local label="$3"
+
+    if [[ "$enabled" != "true" ]]; then
+        return 0
+    fi
+
+    echo "Running $label..."
+    npm --prefix "$REPO_ROOT" run "$script_name"
+}
+
+repair_staged_exec_bits_if_needed() {
+    if [[ "${LIT_LEDGER_SKIP_PREFLIGHT_EXEC_BIT_FIX:-0}" == "1" ]]; then
+        return 0
+    fi
+
+    if git -C "$REPO_ROOT" diff --cached --quiet --diff-filter=ACMR; then
+        return 0
+    fi
+
+    echo "Repairing staged shebang executable modes..."
+    bash "$EXEC_BIT_CONTRACT_SCRIPT" --staged --fix
+}
+
 main() {
     local changed_path=""
     local run_changelog_contracts=false
@@ -548,6 +628,8 @@ main() {
     local run_dependabot_contracts=false
     local run_devcontainer_contracts=false
     local run_docker_workspace_manifest_contracts=false
+    local run_db_portability_policy=false
+    local run_db_portability_policy_self_test=false
     local run_contract_assertions_lib=false
     local run_shell_lint_contracts=false
     local run_llm_size_contracts=false
@@ -562,12 +644,14 @@ main() {
     local run_editor_safety_contracts=false
     local run_exec_bit_contracts=false
     local run_esm_entrypoint_contracts=false
+    local run_mobile_unused_exports=false
     local run_settings_registry_mirror=false
     local run_skills_index_mirror=false
     local run_postgres_contract_step_mirror=false
 
     changed_paths=()
     collect_changed_paths
+    repair_staged_exec_bits_if_needed
 
     if [[ ${#changed_paths[@]} -eq 0 ]]; then
         echo "No changed files detected for preflight guardrail contract checks"
@@ -598,6 +682,12 @@ main() {
         fi
         if is_docker_workspace_manifest_contract_path "$changed_path"; then
             run_docker_workspace_manifest_contracts=true
+        fi
+        if is_db_portability_policy_path "$changed_path"; then
+            run_db_portability_policy=true
+        fi
+        if is_db_portability_policy_self_test_path "$changed_path"; then
+            run_db_portability_policy_self_test=true
         fi
         if is_contract_assertions_lib_path "$changed_path"; then
             run_contract_assertions_lib=true
@@ -641,6 +731,9 @@ main() {
         if is_esm_entrypoint_contract_path "$changed_path"; then
             run_esm_entrypoint_contracts=true
         fi
+        if is_mobile_unused_exports_path "$changed_path"; then
+            run_mobile_unused_exports=true
+        fi
         if is_settings_registry_mirror_path "$changed_path"; then
             run_settings_registry_mirror=true
         fi
@@ -652,7 +745,7 @@ main() {
         fi
     done
 
-    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_workflow_lint" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false && "$run_npmrc_workspace_contracts" == false && "$run_clean_node_modules_contracts" == false && "$run_workspace_dep_spec_contracts" == false && "$run_dev_launcher_workspace_resolution_contracts" == false && "$run_ruleset_contracts" == false && "$run_editor_safety_contracts" == false && "$run_exec_bit_contracts" == false && "$run_esm_entrypoint_contracts" == false && "$run_settings_registry_mirror" == false && "$run_skills_index_mirror" == false && "$run_postgres_contract_step_mirror" == false ]]; then
+    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_workflow_lint" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_db_portability_policy" == false && "$run_db_portability_policy_self_test" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false && "$run_npmrc_workspace_contracts" == false && "$run_clean_node_modules_contracts" == false && "$run_workspace_dep_spec_contracts" == false && "$run_dev_launcher_workspace_resolution_contracts" == false && "$run_ruleset_contracts" == false && "$run_editor_safety_contracts" == false && "$run_exec_bit_contracts" == false && "$run_esm_entrypoint_contracts" == false && "$run_mobile_unused_exports" == false && "$run_settings_registry_mirror" == false && "$run_skills_index_mirror" == false && "$run_postgres_contract_step_mirror" == false ]]; then
         echo "No guardrail contract-sensitive file changes detected for preflight"
         return 0
     fi
@@ -665,6 +758,8 @@ main() {
     run_contract_if_needed "$run_dependabot_contracts" "$DEPENDABOT_CONTRACT_SCRIPT" "dependabot contracts"
     run_contract_if_needed "$run_devcontainer_contracts" "$DEVCONTAINER_CONTRACT_SCRIPT" "devcontainer contracts"
     run_contract_if_needed "$run_docker_workspace_manifest_contracts" "$DOCKER_WORKSPACE_MANIFESTS_CONTRACT_SCRIPT" "Docker workspace manifest contracts"
+    run_make_target_if_needed "$run_db_portability_policy" "check-db-portability-policy" "DB portability policy check"
+    run_make_target_if_needed "$run_db_portability_policy_self_test" "test-db-portability-policy" "DB portability policy self-test"
     run_contract_if_needed "$run_contract_assertions_lib" "$CONTRACT_ASSERTIONS_LIB_SCRIPT" "contract-assertions lib self-test"
     run_contract_if_needed "$run_shell_lint_contracts" "$SHELL_LINT_CONTRACT_SCRIPT" "shell lint contracts"
     run_contract_if_needed "$run_stat_card_lint_self_test" "$STAT_CARD_LINT_SELF_TEST_SCRIPT" "stat-card link belt-guard self-test"
@@ -682,6 +777,8 @@ main() {
     run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_CONTRACT_SCRIPT" "exec-bit contracts"
     run_contract_if_needed "$run_exec_bit_contracts" "$EXEC_BIT_BEHAVIOR_SCRIPT" "exec-bit contract behavior"
     run_make_target_if_needed "$run_esm_entrypoint_contracts" "test-esm-entrypoint-contracts" "ESM entrypoint contracts"
+    run_npm_script_if_needed "$run_mobile_unused_exports" "check:mobile-unused-exports" "mobile unused export check"
+    run_npm_script_if_needed "$run_mobile_unused_exports" "test:mobile-unused-exports" "mobile unused export guard tests"
     run_contract_if_needed "$run_settings_registry_mirror" "$SETTINGS_REGISTRY_MIRROR_SCRIPT" "settings-registry mirror lint"
     run_make_target_if_needed "$run_skills_index_mirror" "lint-llm-instructions" "skills-index mirror lint"
     run_contract_if_needed "$run_postgres_contract_step_mirror" "$POSTGRES_CONTRACT_STEP_MIRROR_SCRIPT" "Postgres contract-step mirror lint"

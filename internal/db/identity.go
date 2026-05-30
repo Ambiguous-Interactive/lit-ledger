@@ -1570,11 +1570,17 @@ func (r *OIDCAuthStateRepository) Create(ctx context.Context, state *models.OIDC
 	}
 	state.CodeVerifier = strings.TrimSpace(state.CodeVerifier)
 	state.RedirectURI = strings.TrimSpace(state.RedirectURI)
+	state.NativeHandoffVerifierHash = strings.TrimSpace(state.NativeHandoffVerifierHash)
 	if state.CodeVerifier == "" {
 		return 0, fmt.Errorf("oidc code verifier is empty")
 	}
 	if state.RedirectURI == "" {
 		return 0, fmt.Errorf("oidc redirect uri is empty")
+	}
+	if state.NativeHandoffVerifierHash != "" {
+		if err := validateOIDCStateHash(state.NativeHandoffVerifierHash); err != nil {
+			return 0, fmt.Errorf("native handoff verifier hash: %w", err)
+		}
 	}
 	now := r.trustedNow()
 	state.CreatedAt = now
@@ -1582,10 +1588,11 @@ func (r *OIDCAuthStateRepository) Create(ctx context.Context, state *models.OIDC
 
 	query := r.db.Dialect().RewritePlaceholders(`
 		INSERT INTO oidc_auth_states (
-			state_hash, nonce_hash, code_verifier, redirect_uri, expires_at,
+			state_hash, nonce_hash, code_verifier, redirect_uri,
+			native_handoff_verifier_hash, expires_at,
 			user_agent, ip_address, created_at, updated_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
@@ -1596,6 +1603,7 @@ func (r *OIDCAuthStateRepository) Create(ctx context.Context, state *models.OIDC
 		state.NonceHash,
 		state.CodeVerifier,
 		state.RedirectURI,
+		nullString(state.NativeHandoffVerifierHash),
 		state.ExpiresAt,
 		nullString(state.UserAgent),
 		nullString(state.IPAddress),
@@ -1615,17 +1623,33 @@ func (r *OIDCAuthStateRepository) Create(ctx context.Context, state *models.OIDC
 // ErrNotFound; a second Consume of the same state also returns ErrNotFound
 // because the row no longer exists.
 func (r *OIDCAuthStateRepository) Consume(ctx context.Context, stateHash string) (*models.OIDCAuthState, error) {
+	return r.ConsumeWithNativeHandoffVerifierHash(ctx, stateHash, "")
+}
+
+// ConsumeWithNativeHandoffVerifierHash atomically deletes an unexpired OIDC
+// state and, when the row is native-bound, requires the stored handoff verifier
+// hash to match. A mismatched verifier returns ErrNotFound without consuming
+// the row, preserving the legitimate app's one-use callback.
+func (r *OIDCAuthStateRepository) ConsumeWithNativeHandoffVerifierHash(ctx context.Context, stateHash, nativeHandoffVerifierHash string) (*models.OIDCAuthState, error) {
 	if err := validateOIDCStateHash(stateHash); err != nil {
 		return nil, err
+	}
+	nativeHandoffVerifierHash = strings.TrimSpace(nativeHandoffVerifierHash)
+	if nativeHandoffVerifierHash != "" {
+		if err := validateOIDCStateHash(nativeHandoffVerifierHash); err != nil {
+			return nil, fmt.Errorf("native handoff verifier hash: %w", err)
+		}
 	}
 	now := r.trustedNow()
 	query := r.db.Dialect().RewritePlaceholders(`
 		DELETE FROM oidc_auth_states
 		WHERE state_hash = ? AND expires_at > ?
+		  AND (native_handoff_verifier_hash IS NULL OR native_handoff_verifier_hash = ?)
 		RETURNING id, state_hash, nonce_hash, code_verifier, redirect_uri,
-			expires_at, user_agent, ip_address, created_at, updated_at`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; state hash and timestamp are still bound as parameters
-	state, err := scanOIDCAuthState(r.db.Writer().QueryRowContext(ctx, query, stateHash, now))
+			native_handoff_verifier_hash, expires_at, user_agent, ip_address,
+			created_at, updated_at`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; state hash/verifier and timestamp are still bound as parameters
+	state, err := scanOIDCAuthState(r.db.Writer().QueryRowContext(ctx, query, stateHash, now, nativeHandoffVerifierHash))
 	if err != nil {
 		return nil, err
 	}
@@ -1666,13 +1690,14 @@ func scanOIDCAuthStateRow(row interface {
 	Scan(dest ...any) error
 }) (*models.OIDCAuthState, error) {
 	var state models.OIDCAuthState
-	var userAgent, ipAddress sql.NullString
+	var nativeHandoffVerifierHash, userAgent, ipAddress sql.NullString
 	if err := row.Scan(
 		&state.ID,
 		&state.StateHash,
 		&state.NonceHash,
 		&state.CodeVerifier,
 		&state.RedirectURI,
+		&nativeHandoffVerifierHash,
 		&state.ExpiresAt,
 		&userAgent,
 		&ipAddress,
@@ -1681,6 +1706,7 @@ func scanOIDCAuthStateRow(row interface {
 	); err != nil {
 		return nil, err
 	}
+	state.NativeHandoffVerifierHash = nativeHandoffVerifierHash.String
 	state.UserAgent = userAgent.String
 	state.IPAddress = ipAddress.String
 	return &state, nil

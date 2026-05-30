@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  API_CONTRACTS_JOB_ID,
   EXPECTED_ALWAYS_GUARD,
   EXPECTED_CANCEL_IN_PROGRESS,
   DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID,
@@ -170,6 +171,25 @@ const baseWorkflow = () => ({
         },
       ],
     },
+    [API_CONTRACTS_JOB_ID]: {
+      "timeout-minutes": 20,
+      "runs-on": "ubuntu-latest",
+      steps: [
+        { name: "Check API client generated", run: "npm run check:api-client" },
+        {
+          name: "Typecheck mobile app",
+          run: "npm run typecheck:mobile",
+        },
+        {
+          name: "Check mobile unused exports",
+          run: "npm run check:mobile-unused-exports",
+        },
+        {
+          name: "Test mobile unused export guard",
+          run: "npm run test:mobile-unused-exports",
+        },
+      ],
+    },
     [DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID]: {
       "timeout-minutes": 15,
       if: EXPECTED_ALWAYS_GUARD,
@@ -233,6 +253,7 @@ const baseWorkflow = () => ({
         "test-frontend",
         "test-frontend-e2e",
         "dev-script-reliability",
+        API_CONTRACTS_JOB_ID,
         DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID,
       ],
       "runs-on": "ubuntu-latest",
@@ -818,6 +839,94 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
       },
       want: [
         `jobs.${TEST_FRONTEND_E2E_JOB_ID} must run npm run test:e2e --workspace web`,
+      ],
+    },
+  ];
+
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(
+      checkCiWorkflowGuards(workflow),
+      want,
+      `${name} should fail with targeted diagnostic`,
+    );
+  }
+});
+
+test("api-contracts job must gate mobile unused export checks", () => {
+  const cases = [
+    {
+      name: "missing mobile typecheck",
+      mutate: (workflow) => {
+        workflow.jobs[API_CONTRACTS_JOB_ID].steps = workflow.jobs[
+          API_CONTRACTS_JOB_ID
+        ].steps.filter((step) => step.run !== "npm run typecheck:mobile");
+      },
+      want: [`jobs.${API_CONTRACTS_JOB_ID} must run npm run typecheck:mobile`],
+    },
+    {
+      name: "missing mobile unused export check",
+      mutate: (workflow) => {
+        workflow.jobs[API_CONTRACTS_JOB_ID].steps = workflow.jobs[
+          API_CONTRACTS_JOB_ID
+        ].steps.filter(
+          (step) => step.run !== "npm run check:mobile-unused-exports",
+        );
+      },
+      want: [
+        `jobs.${API_CONTRACTS_JOB_ID} must run npm run check:mobile-unused-exports`,
+      ],
+    },
+    {
+      name: "missing mobile unused export tests",
+      mutate: (workflow) => {
+        workflow.jobs[API_CONTRACTS_JOB_ID].steps = workflow.jobs[
+          API_CONTRACTS_JOB_ID
+        ].steps.filter(
+          (step) => step.run !== "npm run test:mobile-unused-exports",
+        );
+      },
+      want: [
+        `jobs.${API_CONTRACTS_JOB_ID} must run npm run test:mobile-unused-exports`,
+      ],
+    },
+    {
+      name: "unused export check before mobile typecheck",
+      mutate: (workflow) => {
+        const steps = workflow.jobs[API_CONTRACTS_JOB_ID].steps;
+        const typecheckIndex = steps.findIndex(
+          (step) => step.run === "npm run typecheck:mobile",
+        );
+        const checkIndex = steps.findIndex(
+          (step) => step.run === "npm run check:mobile-unused-exports",
+        );
+        [steps[typecheckIndex], steps[checkIndex]] = [
+          steps[checkIndex],
+          steps[typecheckIndex],
+        ];
+      },
+      want: [
+        `jobs.${API_CONTRACTS_JOB_ID} must run npm run typecheck:mobile before npm run check:mobile-unused-exports`,
+      ],
+    },
+    {
+      name: "unused export tests before check",
+      mutate: (workflow) => {
+        const steps = workflow.jobs[API_CONTRACTS_JOB_ID].steps;
+        const checkIndex = steps.findIndex(
+          (step) => step.run === "npm run check:mobile-unused-exports",
+        );
+        const testIndex = steps.findIndex(
+          (step) => step.run === "npm run test:mobile-unused-exports",
+        );
+        [steps[checkIndex], steps[testIndex]] = [
+          steps[testIndex],
+          steps[checkIndex],
+        ];
+      },
+      want: [
+        `jobs.${API_CONTRACTS_JOB_ID} must run npm run check:mobile-unused-exports before npm run test:mobile-unused-exports`,
       ],
     },
   ];

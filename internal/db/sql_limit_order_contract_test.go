@@ -87,6 +87,19 @@ var limitOrderAllowList = []limitOrderAllowEntry{
 		reason:  "ListBooks query builder: ORDER BY is appended to the same strings.Builder earlier in the query construction; the trailing standalone literal carries only the LIMIT clause.",
 	},
 	{
+		// books.go genericFuzzyTitleAuthorCandidateQueryAndArgs: title and
+		// author rank expressions are assembled as dynamic fixed fragments,
+		// so the trailing literal starts in the middle of the ORDER BY list.
+		// The query orders by fuzzy token-rank, title-length distance,
+		// author-length distance, and b.id before applying the hard candidate
+		// cap.
+		snippet: `ABS(LENGTH(a.name) - ?) ASC,
+		         b.id ASC,
+		         a.id ASC
+		LIMIT ?`,
+		reason: "Generic fuzzy title+author candidate prefilter assembles fixed rank fragments before this trailing ORDER BY/LIMIT literal; the final book+author id tie-breaker makes the bounded candidate order deterministic.",
+	},
+	{
 		// editions.go UpsertByBookSourceFormat: the lookup filters on the
 		// (book_id, source_id, canonical-format) key set enforced by the
 		// partial UNIQUE index from migration 022, so the LIMIT 1 is

@@ -241,6 +241,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.POST("/api/auth/logout", auth.Logout)
 	e.POST("/api/auth/session/refresh", auth.RefreshSession)
 	e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+	e.POST("/api/auth/oidc/start", auth.StartNativeOIDCLogin)
 	e.POST("/api/auth/oidc/callback", auth.CompleteOIDCCallback)
 	e.POST("/api/auth/invitations", auth.CreateInvitation)
 	e.GET("/api/auth/invitations", auth.ListInvitations)

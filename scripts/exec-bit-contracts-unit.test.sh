@@ -101,7 +101,9 @@ run_contract_case() {
     )
 
     if [[ -n "$mode_arg" ]]; then
-        if output="$(cd "$repo" && bash scripts/exec-bit-contracts.test.sh "$mode_arg" 2>&1)"; then
+        # shellcheck disable=SC2206 # Test fixtures pass fixed flag lists only.
+        local mode_args=($mode_arg)
+        if output="$(cd "$repo" && bash scripts/exec-bit-contracts.test.sh "${mode_args[@]}" 2>&1)"; then
             rc=0
         else
             rc=$?
@@ -142,6 +144,96 @@ run_contract_case() {
     rm -rf "$tmpdir"
 }
 
+run_usage_case() {
+    local name="$1"
+    local expected_needle="$2"
+
+    local output rc=0
+    if output="$(cd "$REPO_ROOT" && bash scripts/exec-bit-contracts.test.sh --fix 2>&1)"; then
+        rc=0
+    else
+        rc=$?
+    fi
+
+    if [[ "$rc" -ne 2 ]]; then
+        printf '%s\n' "$output" | sed 's/^/    /' >&2
+        fail "$name expected usage failure rc=2, got rc=$rc"
+    fi
+
+    if [[ "$output" != *"$expected_needle"* ]]; then
+        printf '%s\n' "$output" | sed 's/^/    /' >&2
+        fail "$name missing expected output: $expected_needle"
+    fi
+}
+
+run_fix_case() {
+    local name="$1"
+    local path="$2"
+    local expected_needle="$3"
+    local core_filemode="${4:-false}"
+    local expect_worktree_exec="${5:-false}"
+
+    local tmpdir repo output rc=0 mode_after
+    tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/exec-bit-contract-fix-XXXXXX")"
+    repo="$tmpdir/repo"
+    mkdir -p "$repo"
+
+    (
+        set -euo pipefail
+        cd "$repo"
+        git init --initial-branch=main >/dev/null 2>&1
+        git config user.email "exec-bit-contract@example.invalid"
+        git config user.name "Exec Bit Contract"
+        git config core.filemode "$core_filemode"
+        copy_contract_under_test "$repo"
+
+        write_case_file "$repo" "$path" shebang
+        chmod 0644 "$path"
+        git add -- "./$path"
+        git update-index --chmod=-x -- "./$path"
+    )
+
+    if output="$(cd "$repo" && bash scripts/exec-bit-contracts.test.sh --staged --fix 2>&1)"; then
+        rc=0
+    else
+        rc=$?
+    fi
+
+    if [[ "$rc" -ne 0 ]]; then
+        printf '%s\n' "$output" | sed 's/^/    /' >&2
+        rm -rf "$tmpdir"
+        fail "$name expected fix mode to pass but failed with rc=$rc"
+    fi
+
+    if [[ "$output" != *"$expected_needle"* ]]; then
+        printf '%s\n' "$output" | sed 's/^/    /' >&2
+        rm -rf "$tmpdir"
+        fail "$name missing expected output: $expected_needle"
+    fi
+
+    mode_after="$(cd "$repo" && git ls-files --stage -- "./$path" | awk 'NR == 1 {print $1}')"
+    if [[ "$mode_after" != "100755" ]]; then
+        printf '%s\n' "$output" | sed 's/^/    /' >&2
+        rm -rf "$tmpdir"
+        fail "$name expected fixed git mode 100755, got ${mode_after:-missing}"
+    fi
+
+    if ! (cd "$repo" && git diff --quiet -- "./$path"); then
+        printf '%s\n' "$output" | sed 's/^/    /' >&2
+        (cd "$repo" && git diff --summary -- "./$path") >&2 || true
+        rm -rf "$tmpdir"
+        fail "$name expected no unstaged mode drift after fix"
+    fi
+
+    if [[ "$expect_worktree_exec" == "true" && ! -x "$repo/$path" ]]; then
+        printf '%s\n' "$output" | sed 's/^/    /' >&2
+        rm -rf "$tmpdir"
+        fail "$name expected executable worktree mode after fix"
+    fi
+
+    rm -rf "$tmpdir"
+}
+
 contract_init "exec-bit contract behavior"
 contract_assert_file_exists "$CONTRACT_SCRIPT" "exec-bit contract script must exist"
 contract_assert_file_exists "$CONTRACT_LIB" "contract assertions lib must exist"
@@ -165,5 +257,11 @@ for case_spec in "${cases[@]}"; do
     IFS='|' read -r name mode_arg path kind index_mode mutation expected expected_needle <<<"$case_spec"
     run_contract_case "$name" "$mode_arg" "$path" "$kind" "$index_mode" "$mutation" "$expected" "$expected_needle"
 done
+
+run_fix_case "fix-mode repairs filemode-blind staged script" "scripts/run-me.sh" "fixed=1"
+run_fix_case "fix-mode repairs path with spaces" "scripts/path with space.sh" "Auto-repaired executable git mode: scripts/path with space.sh"
+run_fix_case "fix-mode repairs pathspec-magic filename" ":(top)evil.sh" "Auto-repaired executable git mode: :(top)evil.sh"
+run_fix_case "fix-mode repairs filemode-aware worktree script" "scripts/native-run-me.sh" "fixed=1" true true
+run_usage_case "fix-mode refuses tracked index repair" "--fix requires --staged"
 
 contract_finish

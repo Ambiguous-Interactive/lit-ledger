@@ -118,8 +118,9 @@ assert_fixed_string_in_file 'docker/*' "check-changelog script must classify rel
 assert_fixed_string_in_file 'check-changelog.sh' "ci workflow must run changelog gate" "$CI_WORKFLOW"
 
 assert_fixed_string_in_file 'preflight:all-early' "$STAGE_SAFE_SCRIPT must run preflight:all-early before git add (preflight hook)" "$STAGE_SAFE_SCRIPT"
+assert_fixed_string_in_file 'LIT_LEDGER_SKIP_PREFLIGHT_EXEC_BIT_FIX=1 npm run preflight:all-early' "$STAGE_SAFE_SCRIPT must skip duplicate preflight exec-bit repair before git add" "$STAGE_SAFE_SCRIPT"
 assert_fixed_string_in_file 'git add "$@"' "$STAGE_SAFE_SCRIPT must run preflight:all-early before git add (git add call)" "$STAGE_SAFE_SCRIPT"
-assert_fixed_string_in_file 'exec-bit-contracts.test.sh" --staged' "$STAGE_SAFE_SCRIPT must verify staged shebang executable modes after git add" "$STAGE_SAFE_SCRIPT"
+assert_fixed_string_in_file 'exec-bit-contracts.test.sh" --staged --fix' "$STAGE_SAFE_SCRIPT must repair staged shebang executable modes after git add" "$STAGE_SAFE_SCRIPT"
 assert_fixed_string_in_file 'check-changelog.sh' "$STAGE_SAFE_SCRIPT must align staged CHANGELOG state before completion (check-changelog)" "$STAGE_SAFE_SCRIPT"
 assert_fixed_string_in_file 'Detected unstaged CHANGELOG.md update; staging it automatically' "$STAGE_SAFE_SCRIPT must align staged CHANGELOG state before completion (diagnostic)" "$STAGE_SAFE_SCRIPT"
 
@@ -395,10 +396,16 @@ EOF
 - Added executable-mode failure fixture.
 EOF
 
-    run_script_expect fail \
-        "stage-safe must fail when a staged shebang script lacks git executable mode" \
+    git config core.filemode false
+    run_script_expect pass \
+        "stage-safe must repair staged shebang executable mode when git filemode detection is disabled" \
         env PATH="$tmpdir_stage_safe/bin:$PATH" STAGE_SAFE_TEST_NPM_FAIL=0 \
             bash scripts/stage-safe.sh -- scripts/generated/not-executable.sh
+
+    fixed_mode="$(git ls-files --stage -- scripts/generated/not-executable.sh | awk 'NR == 1 {print $1}')"
+    if [[ "$fixed_mode" != "100755" ]]; then
+        fail "stage-safe must stage shebang scripts with git mode 100755, got ${fixed_mode:-missing}"
+    fi
 )
 
 contract_finish

@@ -176,6 +176,54 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		snippet:    "ALTER TABLE personal_recommendations DROP CONSTRAINT IF EXISTS personal_recommendations_book_id_contact_id_key",
 		reason:     "Phase 5 per-user scope: DELIBERATE BREAKING CHANGE, NOT rolling-deploy safe. Replaces the global UNIQUE(book_id, contact_id) with the per-user UNIQUE(user_id, book_id, contact_id). The prior binary's writes have no matching unique index once the old constraint is dropped, so an old instance running concurrently with the new schema no longer enforces the same duplicate-prevention key; per-user scoping is fundamentally incompatible with the old global UNIQUE(book_id, contact_id). Requires a full stop/start restart (operators must stop the old binary before applying). Acceptable at the current single-node/pre-production stage; strict expand/contract for uniqueness-key changes is deferred to the Phase 10 AWS multi-instance work.",
 	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/039_books_dedupe_trigram.sql",
+		detector:   "do_block",
+		snippet:    "CREATE EXTENSION IF NOT EXISTS pg_trgm",
+		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive extension enablement. The DO block only attempts to install optional pg_trgm support and catches unavailable/unauthorized installs; existing table shape and old-binary writes are unchanged, and the repository falls back to portable scoring if similarity() remains unavailable.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/039_books_dedupe_trigram.sql",
+		detector:   "do_block",
+		snippet:    "CREATE INDEX IF NOT EXISTS idx_books_title_trgm ON books USING GIN",
+		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive indexes for the new fuzzy dedupe candidate prefilter. The DO block creates only IF NOT EXISTS trigram indexes after confirming gin_trgm_ops exists; old binaries can ignore the indexes and continue writing unchanged.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/038_books_title_author_match_indexes.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER books_title_fuzzy_ai AFTER INSERT ON books",
+		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive trigger for the normalized fuzzy-title FTS index. It mirrors new book rows into a new auxiliary FTS table only; old binaries can ignore the table and continue their existing writes.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/038_books_title_author_match_indexes.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER books_title_fuzzy_ad AFTER DELETE ON books",
+		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive trigger for the normalized fuzzy-title FTS index. It removes only auxiliary FTS rows for deleted books and does not change old-binary write semantics.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/038_books_title_author_match_indexes.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER books_title_fuzzy_au AFTER UPDATE OF title ON books",
+		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive trigger for the normalized fuzzy-title FTS index. It refreshes only auxiliary FTS rows after title updates and leaves old-binary writes compatible.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/038_books_title_author_match_indexes.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER authors_fuzzy_ai AFTER INSERT ON authors",
+		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive trigger for the normalized fuzzy-author FTS index. It mirrors new author rows into a new auxiliary FTS table only; old binaries can ignore the table and continue their existing writes.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/038_books_title_author_match_indexes.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER authors_fuzzy_ad AFTER DELETE ON authors",
+		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive trigger for the normalized fuzzy-author FTS index. It removes only auxiliary FTS rows for deleted authors and does not change old-binary write semantics.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/038_books_title_author_match_indexes.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER authors_fuzzy_au AFTER UPDATE OF name ON authors",
+		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive trigger for the normalized fuzzy-author FTS index. It refreshes only auxiliary FTS rows after name updates and leaves old-binary writes compatible.",
+	},
 }
 
 type rollingDeployMigrationFinding struct {

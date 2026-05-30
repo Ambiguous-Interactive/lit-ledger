@@ -61,6 +61,55 @@ func TestOIDCAuthStateRepositoryUsesInjectedClock(t *testing.T) {
 	}
 }
 
+func TestOIDCAuthStateRepositoryNativeHandoffVerifierGuardsConsume(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewOIDCAuthStateRepository(database)
+	ctx := context.Background()
+
+	stateHash, err := models.HashOIDCState("native-state")
+	if err != nil {
+		t.Fatalf("HashOIDCState(state): %v", err)
+	}
+	nonceHash, err := models.HashOIDCState("native-nonce")
+	if err != nil {
+		t.Fatalf("HashOIDCState(nonce): %v", err)
+	}
+	verifierHash, err := models.HashOIDCNativeHandoffVerifier("native-verifier")
+	if err != nil {
+		t.Fatalf("HashOIDCNativeHandoffVerifier: %v", err)
+	}
+	wrongVerifierHash, err := models.HashOIDCNativeHandoffVerifier("wrong-verifier")
+	if err != nil {
+		t.Fatalf("HashOIDCNativeHandoffVerifier(wrong): %v", err)
+	}
+	state := &models.OIDCAuthState{
+		StateHash:                 stateHash,
+		NonceHash:                 nonceHash,
+		CodeVerifier:              "pkce-verifier",
+		RedirectURI:               "litledger:///auth/callback",
+		NativeHandoffVerifierHash: verifierHash,
+		ExpiresAt:                 models.FromUnixMilli(4_102_444_800_000),
+	}
+	if _, err := repo.Create(ctx, state); err != nil {
+		t.Fatalf("Create(native state): %v", err)
+	}
+	if _, err := repo.ConsumeWithNativeHandoffVerifierHash(ctx, stateHash, wrongVerifierHash); err != ErrNotFound {
+		t.Fatalf("ConsumeWithNativeHandoffVerifierHash(wrong) error = %v, want ErrNotFound", err)
+	}
+	consumed, err := repo.ConsumeWithNativeHandoffVerifierHash(ctx, stateHash, verifierHash)
+	if err != nil {
+		t.Fatalf("ConsumeWithNativeHandoffVerifierHash(correct): %v", err)
+	}
+	if consumed.NativeHandoffVerifierHash != verifierHash {
+		t.Fatalf("NativeHandoffVerifierHash = %q, want %q", consumed.NativeHandoffVerifierHash, verifierHash)
+	}
+	if _, err := repo.ConsumeWithNativeHandoffVerifierHash(ctx, stateHash, verifierHash); err != ErrNotFound {
+		t.Fatalf("ConsumeWithNativeHandoffVerifierHash(replay) error = %v, want ErrNotFound", err)
+	}
+}
+
 func TestOIDCAuthStateDeleteOnConsumeSchemaHasNoConsumedMarker(t *testing.T) {
 	t.Parallel()
 

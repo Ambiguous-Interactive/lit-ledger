@@ -4,11 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/sources"
+	"golang.org/x/text/unicode/norm"
 )
 
 // BookFilter contains optional filter parameters for listing books.
@@ -871,6 +875,653 @@ func (r *BookRepository) FindByTitleAndAuthor(ctx context.Context, title, author
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; title/author values are still bound as parameters
 	row := r.db.Reader().QueryRowContext(ctx, query, normTitle, normAuthor)
 	return scanBook(row)
+}
+
+// FindByFuzzyTitleAndAuthor returns the best high-confidence fuzzy
+// title+author match for dedupe callers. It is intentionally separate from
+// Search: this path is a last-resort identity fallback after work key, ISBN,
+// and exact title+author matching have all missed.
+func (r *BookRepository) FindByFuzzyTitleAndAuthor(ctx context.Context, title, authorName string) (*models.Book, error) {
+	input := newFuzzyTitleAuthorInput(title, authorName)
+	if !input.usable() {
+		return nil, ErrNotFound
+	}
+
+	return findBestFuzzyTitleAuthorMatch(
+		ctx,
+		input,
+		r.db.Dialect().Name(),
+		r.postgresTrigramTitleAuthorCandidates,
+		r.genericFuzzyTitleAuthorCandidates,
+	)
+}
+
+type fuzzyTitleAuthorCandidateProvider func(context.Context, fuzzyTitleAuthorInput) ([]bookTitleAuthorCandidate, error)
+
+func findBestFuzzyTitleAuthorMatch(
+	ctx context.Context,
+	input fuzzyTitleAuthorInput,
+	dialectName string,
+	postgresTrigramCandidates fuzzyTitleAuthorCandidateProvider,
+	genericCandidates fuzzyTitleAuthorCandidateProvider,
+) (*models.Book, error) {
+	if dialectName == dialect.NamePostgres {
+		candidates, err := postgresTrigramCandidates(ctx, input)
+		if err == nil {
+			if book, found := bestFuzzyTitleAuthorMatch(input, candidates); found {
+				return book, nil
+			}
+			// pg_trgm is only a fast prefilter. If its threshold misses or its
+			// candidates fail final Go scoring, continue into the indexed
+			// title-search-vector path before declaring no match.
+		} else if !isPostgresTrigramUnavailable(err) {
+			return nil, err
+		}
+	}
+
+	candidates, err := genericCandidates(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if book, found := bestFuzzyTitleAuthorMatch(input, candidates); found {
+		return book, nil
+	}
+	return nil, ErrNotFound
+}
+
+func (r *BookRepository) postgresTrigramTitleAuthorCandidates(ctx context.Context, input fuzzyTitleAuthorInput) ([]bookTitleAuthorCandidate, error) {
+	query := r.rewrite(`WITH q AS (
+			SELECT lower(?) AS title, lower(?) AS author
+		)
+		SELECT ` + bookSelectColumnsAliased + `, a.name
+		FROM books b
+		JOIN book_authors ba ON ba.book_id = b.id
+		JOIN authors      a  ON a.id = ba.author_id
+		CROSS JOIN q
+		CROSS JOIN LATERAL (
+			SELECT similarity(lower(b.title), q.title) AS title_similarity,
+			       similarity(lower(a.name), q.author) AS author_similarity
+		) s
+		WHERE lower(b.title) % q.title
+		  AND lower(a.name) % q.author
+		  AND s.title_similarity >= ?
+		  AND s.author_similarity >= ?
+		ORDER BY ((s.title_similarity * 0.6) + (s.author_similarity * 0.4)) DESC, b.id ASC
+		LIMIT ?`)
+	//#nosec G701 -- query is repository-owned Postgres SQL passed through the fixed dialect placeholder rewriter; fuzzy lookup values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx,
+		query,
+		input.normalizedTitle,
+		input.normalizedAuthor,
+		postgresTrigramCandidateMinSimilarity,
+		postgresTrigramCandidateMinSimilarity,
+		postgresTrigramCandidateLimit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("finding fuzzy title+author candidates with pg_trgm: %w", err)
+	}
+	defer rows.Close()
+
+	candidates, err := scanBookTitleAuthorCandidates(rows)
+	if err != nil {
+		return nil, err
+	}
+	return candidates, nil
+}
+
+func (r *BookRepository) genericFuzzyTitleAuthorCandidates(ctx context.Context, input fuzzyTitleAuthorInput) ([]bookTitleAuthorCandidate, error) {
+	query, args, ok := r.genericFuzzyTitleAuthorCandidateQueryAndArgs(input)
+	if !ok {
+		return nil, nil
+	}
+
+	started := time.Now()
+	titleCandidates, err := r.queryGenericFuzzyTitleAuthorCandidates(ctx, query, args, "title")
+	if err != nil {
+		return nil, err
+	}
+	r.logGenericFuzzyTitleAuthorCandidates(input, len(titleCandidates), len(titleCandidates), 0, false, time.Since(started))
+	return titleCandidates, nil
+}
+
+func (r *BookRepository) queryGenericFuzzyTitleAuthorCandidates(ctx context.Context, query string, args []any, stage string) ([]bookTitleAuthorCandidate, error) {
+	query = r.rewrite(query)
+	//#nosec G701 -- query is repository-owned SQL assembled from fixed fuzzy candidate fragments and passed through the fixed dialect placeholder rewriter; fuzzy values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("finding fuzzy title+author %s candidates: %w", stage, err)
+	}
+	defer rows.Close()
+
+	candidates, err := scanBookTitleAuthorCandidates(rows)
+	if err != nil {
+		return nil, err
+	}
+	return candidates, nil
+}
+
+func (r *BookRepository) genericFuzzyTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthorInput) (string, []any, bool) {
+	switch r.db.Dialect().Name() {
+	case dialect.NameSQLite:
+		return sqliteFuzzyTitleAuthorCandidateQueryAndArgs(input)
+	case dialect.NamePostgres:
+		return postgresSearchVectorTitleAuthorCandidateQueryAndArgs(input)
+	default:
+		return portableFuzzyTitleAuthorCandidateQueryAndArgs(input)
+	}
+}
+
+func sqliteFuzzyTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthorInput) (string, []any, bool) {
+	titlePrefixes := fuzzyCandidateTokenPrefixes(input.normalizedTitle)
+	authorPrefixes := fuzzyCandidateTokenPrefixes(input.normalizedAuthor)
+	if len(titlePrefixes) == 0 || len(authorPrefixes) == 0 {
+		return "", nil, false
+	}
+
+	args := make([]any, 0)
+	args = append(args, sqliteFTSPrefixQuery("title", titlePrefixes))
+	args = append(args, sqliteFTSPrefixQuery("name", authorPrefixes))
+	args = appendFuzzyCandidateLengthOrderArgs(args, input)
+	args = append(args, genericFuzzyCandidateLimit)
+
+	query := `SELECT ` + bookSelectColumnsAliased + `, a.name
+		FROM books_title_fuzzy_fts
+		JOIN books b ON b.id = books_title_fuzzy_fts.rowid
+		JOIN book_authors ba ON ba.book_id = b.id
+		JOIN authors      a  ON a.id = ba.author_id
+		JOIN authors_fuzzy_fts ON authors_fuzzy_fts.rowid = a.id
+		WHERE books_title_fuzzy_fts MATCH ?
+		  AND authors_fuzzy_fts MATCH ?
+		ORDER BY bm25(books_title_fuzzy_fts) ASC,
+		         bm25(authors_fuzzy_fts) ASC,
+		         ABS(LENGTH(b.title) - ?) ASC,
+		         ABS(LENGTH(a.name) - ?) ASC,
+		         b.id ASC,
+		         a.id ASC
+		LIMIT ?`
+	return query, args, true
+}
+
+func postgresSearchVectorTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthorInput) (string, []any, bool) {
+	titlePrefixes := fuzzyCandidateTokenPrefixes(input.normalizedTitle)
+	authorPrefixes := fuzzyCandidateTokenPrefixes(input.normalizedAuthor)
+	if len(titlePrefixes) == 0 || len(authorPrefixes) == 0 {
+		return "", nil, false
+	}
+
+	args := make([]any, 0)
+	args = append(args, postgresTSPrefixQuery(titlePrefixes))
+	args = append(args, postgresTSPrefixQuery(authorPrefixes))
+	args = appendFuzzyCandidateLengthOrderArgs(args, input)
+	args = append(args, genericFuzzyCandidateLimit)
+
+	query := `WITH q AS (
+			SELECT to_tsquery('simple', ?) AS title_query,
+			       to_tsquery('simple', ?) AS author_query
+		)
+		SELECT ` + bookSelectColumnsAliased + `, a.name
+		FROM books b
+		JOIN book_authors ba ON ba.book_id = b.id
+		JOIN authors      a  ON a.id = ba.author_id
+		CROSS JOIN q
+		WHERE b.title_search_vector @@ q.title_query
+		  AND a.name_search_vector @@ q.author_query
+		ORDER BY ts_rank(b.title_search_vector, q.title_query) DESC,
+		         ts_rank(a.name_search_vector, q.author_query) DESC,
+		         ABS(LENGTH(b.title) - ?) ASC,
+		         ABS(LENGTH(a.name) - ?) ASC,
+		         b.id ASC,
+		         a.id ASC
+		LIMIT ?`
+	return query, args, true
+}
+
+func portableFuzzyTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthorInput) (string, []any, bool) {
+	titlePatterns := fuzzyCandidateLikePatterns(input.normalizedTitle)
+	authorPatterns := fuzzyCandidateLikePatterns(input.normalizedAuthor)
+	if len(titlePatterns) == 0 || len(authorPatterns) == 0 {
+		return "", nil, false
+	}
+
+	titleWhere, titleWhereArgs := fuzzyLikeAnySQL("LOWER(b.title)", titlePatterns)
+	authorWhere, authorWhereArgs := fuzzyLikeAnySQL("LOWER(a.name)", authorPatterns)
+	titleRank, titleRankArgs := fuzzyLikeRankSQL("LOWER(b.title)", titlePatterns)
+	authorRank, authorRankArgs := fuzzyLikeRankSQL("LOWER(a.name)", authorPatterns)
+
+	args := make([]any, 0)
+	args = append(args, titleWhereArgs...)
+	args = append(args, authorWhereArgs...)
+	args = append(args, titleRankArgs...)
+	args = append(args, authorRankArgs...)
+	args = appendFuzzyCandidateLengthOrderArgs(args, input)
+	args = append(args, genericFuzzyCandidateLimit)
+
+	query := `SELECT ` + bookSelectColumnsAliased + `, a.name
+		FROM books b
+		JOIN book_authors ba ON ba.book_id = b.id
+		JOIN authors      a  ON a.id = ba.author_id
+		WHERE ` + titleWhere + `
+		  AND ` + authorWhere + `
+		ORDER BY (` + titleRank + ` + ` + authorRank + `) DESC,
+		         ABS(LENGTH(b.title) - ?) ASC,
+		         ABS(LENGTH(a.name) - ?) ASC,
+		         b.id ASC,
+		         a.id ASC
+		LIMIT ?`
+	return query, args, true
+}
+
+func appendFuzzyCandidateLengthOrderArgs(args []any, input fuzzyTitleAuthorInput) []any {
+	return append(args, runeLen(input.normalizedTitle), runeLen(input.normalizedAuthor))
+}
+
+func sqliteFTSPrefixQuery(column string, prefixes []string) string {
+	terms := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		terms = append(terms, column+":"+prefix+"*")
+	}
+	return strings.Join(terms, " OR ")
+}
+
+func postgresTSPrefixQuery(prefixes []string) string {
+	terms := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		terms = append(terms, prefix+":*")
+	}
+	return strings.Join(terms, " | ")
+}
+
+func fuzzyLikeAnySQL(expr string, patterns []string) (string, []any) {
+	clauses := make([]string, 0, len(patterns))
+	args := make([]any, 0, len(patterns))
+	for _, pattern := range patterns {
+		clauses = append(clauses, expr+" LIKE ?")
+		args = append(args, pattern)
+	}
+	return "(" + strings.Join(clauses, " OR ") + ")", args
+}
+
+func fuzzyLikeRankSQL(expr string, patterns []string) (string, []any) {
+	terms := make([]string, 0, len(patterns))
+	args := make([]any, 0, len(patterns))
+	for _, pattern := range patterns {
+		terms = append(terms, "CASE WHEN "+expr+" LIKE ? THEN 1 ELSE 0 END")
+		args = append(args, pattern)
+	}
+	return "(" + strings.Join(terms, " + ") + ")", args
+}
+
+func fuzzyCandidateLikePatterns(normalized string) []string {
+	return fuzzyCandidateLikePatternsFromPrefixes(fuzzyCandidateTokenPrefixes(normalized))
+}
+
+func fuzzyCandidateLikePatternsFromPrefixes(prefixes []string) []string {
+	patterns := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		patterns = append(patterns, "%"+prefix+"%")
+	}
+	return patterns
+}
+
+func fuzzyCandidateTokenPrefixes(normalized string) []string {
+	seen := make(map[string]struct{})
+	prefixes := make([]string, 0, 4)
+	for _, token := range strings.Fields(normalized) {
+		prefix := fuzzyCandidateTokenPrefix(token)
+		if prefix == "" {
+			continue
+		}
+		if _, exists := seen[prefix]; exists {
+			continue
+		}
+		seen[prefix] = struct{}{}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes
+}
+
+func fuzzyCandidateTokenPrefix(token string) string {
+	if runeLen(token) < genericFuzzyCandidateMinTokenRunes {
+		return ""
+	}
+	if allASCIIDigits(token) || runeLen(token) <= genericFuzzyCandidateFullTokenRunes {
+		return token
+	}
+	return firstRunes(token, genericFuzzyCandidatePrefixRunes)
+}
+
+func firstRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	for idx := range s {
+		if n == 0 {
+			return s[:idx]
+		}
+		n--
+	}
+	return s
+}
+
+func allASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *BookRepository) logGenericFuzzyTitleAuthorCandidates(input fuzzyTitleAuthorInput, candidateCount, titleCandidateCount, fallbackCandidateCount int, fallbackUsed bool, elapsed time.Duration) {
+	if r.db == nil || r.db.logger == nil || r.db.Dialect() == nil {
+		return
+	}
+	r.db.logger.Debug("db: fuzzy title+author generic candidates",
+		slog.String("dialect", r.db.Dialect().Name()),
+		slog.Int("candidates", candidateCount),
+		slog.Int("limit", genericFuzzyCandidateLimit),
+		slog.Bool("limit_hit", titleCandidateCount >= genericFuzzyCandidateLimit || fallbackCandidateCount >= genericFuzzyCandidateLimit),
+		slog.Int("title_candidates", titleCandidateCount),
+		slog.Bool("fallback_used", fallbackUsed),
+		slog.Int("fallback_candidates", fallbackCandidateCount),
+		slog.Int("title_tokens", len(strings.Fields(input.normalizedTitle))),
+		slog.Int("author_tokens", len(strings.Fields(input.normalizedAuthor))),
+		slog.Duration("elapsed", elapsed),
+	)
+}
+
+func isPostgresTrigramUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlstate 42883") ||
+		(strings.Contains(msg, "function similarity") && strings.Contains(msg, "does not exist"))
+}
+
+const (
+	fuzzyDedupeMinTitleRunes         = 6
+	fuzzyDedupeMinAuthorRunes        = 6
+	fuzzyDedupeMinTitleSimilarity    = 0.86
+	fuzzyDedupeMinAuthorSimilarity   = 0.91
+	fuzzyDedupeMinCombinedSimilarity = 0.90
+	fuzzyDedupeReorderedTokenMax     = 0.85
+
+	postgresTrigramCandidateLimit         = 50
+	postgresTrigramCandidateMinSimilarity = 0.30
+
+	genericFuzzyCandidateLimit          = 250
+	genericFuzzyCandidateMinTokenRunes  = 2
+	genericFuzzyCandidateFullTokenRunes = 3
+	genericFuzzyCandidatePrefixRunes    = 2
+)
+
+type fuzzyTitleAuthorInput struct {
+	normalizedTitle  string
+	normalizedAuthor string
+}
+
+func newFuzzyTitleAuthorInput(title, author string) fuzzyTitleAuthorInput {
+	return fuzzyTitleAuthorInput{
+		normalizedTitle:  normalizeForFuzzyMatch(title),
+		normalizedAuthor: normalizeForFuzzyMatch(author),
+	}
+}
+
+func (input fuzzyTitleAuthorInput) usable() bool {
+	return runeLen(input.normalizedTitle) >= fuzzyDedupeMinTitleRunes &&
+		runeLen(input.normalizedAuthor) >= fuzzyDedupeMinAuthorRunes
+}
+
+type bookTitleAuthorCandidate struct {
+	book       *models.Book
+	authorName string
+}
+
+func bestFuzzyTitleAuthorMatch(input fuzzyTitleAuthorInput, candidates []bookTitleAuthorCandidate) (*models.Book, bool) {
+	var best *models.Book
+	var bestScore float64
+	for _, candidate := range candidates {
+		if candidate.book == nil {
+			continue
+		}
+		titleScore := fuzzyTextSimilarity(input.normalizedTitle, normalizeForFuzzyMatch(candidate.book.Title))
+		authorScore := fuzzyTextSimilarity(input.normalizedAuthor, normalizeForFuzzyMatch(candidate.authorName))
+		combined := titleScore*0.6 + authorScore*0.4
+		if titleScore < fuzzyDedupeMinTitleSimilarity ||
+			authorScore < fuzzyDedupeMinAuthorSimilarity ||
+			combined < fuzzyDedupeMinCombinedSimilarity {
+			continue
+		}
+		if best == nil || combined > bestScore || (combined == bestScore && candidate.book.ID < best.ID) {
+			bookCopy := *candidate.book
+			best = &bookCopy
+			bestScore = combined
+		}
+	}
+	if best == nil {
+		return nil, false
+	}
+	return best, true
+}
+
+func scanBookTitleAuthorCandidates(rows *sql.Rows) ([]bookTitleAuthorCandidate, error) {
+	var candidates []bookTitleAuthorCandidate
+	for rows.Next() {
+		var b models.Book
+		var buf bookScanBuffer
+		var authorName string
+		targets := append(buf.targets(&b), &authorName)
+		if err := rows.Scan(targets...); err != nil {
+			return nil, fmt.Errorf("scanning fuzzy title+author candidate row: %w", err)
+		}
+		buf.applyTo(&b)
+		bookCopy := b
+		candidates = append(candidates, bookTitleAuthorCandidate{book: &bookCopy, authorName: authorName})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating fuzzy title+author candidate rows: %w", err)
+	}
+	return candidates, nil
+}
+
+func normalizeForFuzzyMatch(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	decomposed := norm.NFKD.String(raw)
+	var b strings.Builder
+	b.Grow(len(decomposed))
+	for _, r := range decomposed {
+		switch {
+		case unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r) || unicode.Is(unicode.Me, r):
+			continue
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(unicode.ToLower(r))
+		default:
+			b.WriteByte(' ')
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func fuzzyTextSimilarity(a, b string) float64 {
+	if a == "" || b == "" {
+		return 0
+	}
+	if a == b {
+		return 1
+	}
+	aTokens := strings.Fields(a)
+	bTokens := strings.Fields(b)
+	edit := damerauLevenshteinSimilarity(a, b)
+	if hasConflictingShortIdentityTokens(aTokens, bTokens) && edit > fuzzyDedupeReorderedTokenMax {
+		edit = fuzzyDedupeReorderedTokenMax
+	}
+	jaccard := tokenJaccardSimilarity(aTokens, bTokens)
+	if jaccard > edit {
+		return jaccard
+	}
+	return edit
+}
+
+func damerauLevenshteinSimilarity(a, b string) float64 {
+	ar := []rune(a)
+	br := []rune(b)
+	maxLen := len(ar)
+	if len(br) > maxLen {
+		maxLen = len(br)
+	}
+	if maxLen == 0 {
+		return 1
+	}
+	distance := damerauLevenshteinDistance(ar, br)
+	return 1 - float64(distance)/float64(maxLen)
+}
+
+func damerauLevenshteinDistance(a, b []rune) int {
+	rows := len(a) + 1
+	cols := len(b) + 1
+	dp := make([][]int, rows)
+	for i := range dp {
+		dp[i] = make([]int, cols)
+		dp[i][0] = i
+	}
+	for j := 0; j < cols; j++ {
+		dp[0][j] = j
+	}
+	for i := 1; i < rows; i++ {
+		for j := 1; j < cols; j++ {
+			cost := 0
+			if a[i-1] != b[j-1] {
+				cost = 1
+			}
+			dp[i][j] = minInt(
+				dp[i-1][j]+1,
+				dp[i][j-1]+1,
+				dp[i-1][j-1]+cost,
+			)
+			if i > 1 && j > 1 && a[i-1] == b[j-2] && a[i-2] == b[j-1] {
+				dp[i][j] = minInt(dp[i][j], dp[i-2][j-2]+1)
+			}
+		}
+	}
+	return dp[len(a)][len(b)]
+}
+
+func tokenJaccardSimilarity(a, b []string) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	aCounts := make(map[string]int, len(a))
+	for _, token := range a {
+		aCounts[token]++
+	}
+	bCounts := make(map[string]int, len(b))
+	for _, token := range b {
+		bCounts[token]++
+	}
+
+	intersection, union := 0, 0
+	for token, aCount := range aCounts {
+		bCount := bCounts[token]
+		if aCount < bCount {
+			intersection += aCount
+			union += bCount
+		} else {
+			intersection += bCount
+			union += aCount
+		}
+		delete(bCounts, token)
+	}
+	for _, bCount := range bCounts {
+		union += bCount
+	}
+	if union == 0 {
+		return 0
+	}
+	score := float64(intersection) / float64(union)
+	if score > 1 {
+		score = 1
+	}
+	if score == 1 && !sameTokenSequence(a, b) {
+		return fuzzyDedupeReorderedTokenMax
+	}
+	return score
+}
+
+func hasConflictingShortIdentityTokens(a, b []string) bool {
+	aCounts := make(map[string]int, len(a))
+	for _, token := range a {
+		aCounts[token]++
+	}
+	bCounts := make(map[string]int, len(b))
+	for _, token := range b {
+		bCounts[token]++
+	}
+
+	aHasShortMismatch := false
+	for token, aCount := range aCounts {
+		if aCount > bCounts[token] && isShortIdentityToken(token) {
+			aHasShortMismatch = true
+			break
+		}
+	}
+	if !aHasShortMismatch {
+		return false
+	}
+	for token, bCount := range bCounts {
+		if bCount > aCounts[token] && isShortIdentityToken(token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isShortIdentityToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	if runeLen(token) <= 3 {
+		return true
+	}
+	allDigits := true
+	for _, r := range token {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return allDigits
+}
+
+func sameTokenSequence(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func runeLen(s string) int {
+	return len([]rune(s))
+}
+
+func minInt(v int, rest ...int) int {
+	min := v
+	for _, candidate := range rest {
+		if candidate < min {
+			min = candidate
+		}
+	}
+	return min
 }
 
 // normalizeISBN strips dashes and whitespace from an ISBN so

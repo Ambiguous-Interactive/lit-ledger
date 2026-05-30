@@ -778,6 +778,12 @@ jobs:
       - name: Typecheck mobile shell
         run: npm run typecheck:mobile
 
+      - name: Check mobile unused exports
+        run: npm run check:mobile-unused-exports
+
+      - name: Test mobile unused export guard
+        run: npm run test:mobile-unused-exports
+
       - name: Verify permission matrix internal consistency
         run: npm run check:permissions
 

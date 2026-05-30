@@ -271,8 +271,7 @@ if [[ -f "$PLAN_FILE" ]]; then
 fi
 
 if [[ -d "$MIGRATION_DIR" ]]; then
-    shopt -s globstar nullglob
-    for migration in "$MIGRATION_DIR"/**/*.sql; do
+    while IFS= read -r migration; do
         rel_path="${migration#"$MIGRATION_DIR"/}"
         name="$(basename "$migration")"
         number="$(migration_number "$name")"
@@ -332,8 +331,7 @@ if [[ -d "$MIGRATION_DIR" ]]; then
                 fi
                 ;;
         esac
-    done
-    shopt -u globstar nullglob
+    done < <(find "$MIGRATION_DIR" \( -type f -o -type l \) -name '*.sql' | sort)
 fi
 
 if (( ${#failures[@]} > 0 )); then

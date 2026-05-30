@@ -38,9 +38,14 @@ assert_pattern_in_file 'scripts/check-ci-workflow-guards\.mjs\|scripts/check-ci-
 assert_pattern_in_file 'scripts/release-contracts\.test\.sh' "preflight agent contracts must be able to run release contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/workflows/release\.yml\|\.goreleaser\.yml\|docker/Dockerfile\|scripts/release-contracts\.test\.sh' "preflight agent contracts must dispatch release contracts for release build path changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/hook-preflight-contracts\.test\.sh' "preflight agent contracts must be able to run hook preflight contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/exec-bit-contracts\.test\.sh.*Makefile|Makefile.*scripts/exec-bit-contracts\.test\.sh' "preflight agent contracts must dispatch hook preflight contracts for exec-bit hook-step changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dependabot-contracts\.test\.sh' "preflight agent contracts must be able to run dependabot contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must be able to run devcontainer contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/docker-workspace-manifests\.test\.sh' "preflight agent contracts must be able to run Docker workspace manifest contracts" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_db_portability_policy_path\(\)' "preflight agent contracts must define the DB portability policy dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_db_portability_policy_self_test_path\(\)' "preflight agent contracts must define the DB portability policy self-test dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'check-db-portability-policy' "preflight agent contracts must be able to run the DB portability policy Make target" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'test-db-portability-policy' "preflight agent contracts must be able to run the DB portability policy self-test Make target" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/contract-assertions-lib\.test\.sh' "preflight agent contracts must be able to run the contract-assertions lib self-test" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/shell-lint-contracts\.test\.sh' "preflight agent contracts must be able to run shell lint contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/dev-deps-otel-required\.test\.sh' "preflight agent contracts must be able to run the dev-deps OTEL wrapper test" "$PREFLIGHT_SCRIPT"
@@ -63,6 +68,8 @@ assert_pattern_in_file 'scripts/exec-bit-contracts\.test\.sh' "preflight agent c
 assert_pattern_in_file 'scripts/exec-bit-contracts-unit\.test\.sh' "preflight agent contracts must be able to run exec-bit behavior tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_exec_bit_contract_path\(\)' "preflight agent contracts must define the exec-bit dispatcher" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/exec-bit-contracts\.test\.sh\|scripts/exec-bit-contracts-unit\.test\.sh' "preflight agent contracts must dispatch exec-bit checks for exec-bit contract changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'EXEC_BIT_CONTRACT_SCRIPT" --staged --fix' "preflight agent contracts must auto-repair staged shebang executable modes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'LIT_LEDGER_SKIP_PREFLIGHT_EXEC_BIT_FIX' "preflight agent contracts must allow stage-safe to avoid duplicate exec-bit repair" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'test-esm-entrypoint-contracts' "preflight agent contracts must be able to run ESM entrypoint contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_esm_entrypoint_contract_path\(\)' "preflight agent contracts must define the ESM entrypoint dispatcher" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\*\.mjs\|Makefile' "preflight agent contracts must dispatch ESM entrypoint contracts for tracked mjs changes anywhere in the repo" "$PREFLIGHT_SCRIPT"
@@ -79,6 +86,9 @@ assert_pattern_in_file 'internal/db/\*/\*_test\.go' "preflight agent contracts m
 assert_pattern_in_file '\.devcontainer/\*\|scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must dispatch devcontainer contracts for .devcontainer and script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'docker/Dockerfile\|package\.json\|package-lock\.json\|scripts/docker-workspace-manifests\.test\.sh' "preflight agent contracts must dispatch Docker workspace manifest contracts for Docker/npm manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'web/package\.json\|packages/\*/package\.json\|apps/\*/package\.json' "preflight agent contracts must dispatch Docker workspace manifest contracts for workspace package manifest changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'internal/db/migrations/\*\.sql' "preflight agent contracts must dispatch DB portability policy checks for migration SQL changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'docs/adr/0003-database-portability-strategy\.md\|docs/db-portability/migration-rules\.md\|PLAN\.md' "preflight agent contracts must dispatch DB portability policy checks for portability docs/plan changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/check-db-portability-policy\.sh\|scripts/check-db-portability-policy\.test\.sh' "preflight agent contracts must dispatch DB portability policy checks for policy script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lib/contract-assertions\.sh' "preflight agent contracts must dispatch contract-assertions lib self-test when the shared library changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lint-shell-files\.sh' "preflight agent contracts must dispatch shell lint contracts when shell lint helper wiring changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/preflight-shell-lint\.sh' "preflight agent contracts must dispatch shell lint contracts when preflight shell lint wiring changes" "$PREFLIGHT_SCRIPT"
@@ -279,7 +289,7 @@ EOF
 chmod +x "$tmp_repo/scripts/dep-state-init.sh" "$tmp_repo/scripts/dev-deps-doctor.sh"
 
 cat > "$tmp_repo/Makefile" <<'MKEOF'
-.PHONY: lint-skill-sizes lint-workflows lint-llm-instructions test-esm-entrypoint-contracts
+.PHONY: lint-skill-sizes lint-workflows lint-llm-instructions test-esm-entrypoint-contracts check-db-portability-policy test-db-portability-policy
 lint-skill-sizes:
 	@echo "lint-skill-sizes" >> $${TMP_CONTRACT_LOG}
 lint-workflows:
@@ -288,10 +298,17 @@ lint-llm-instructions:
 	@echo "lint-llm-instructions" >> $${TMP_CONTRACT_LOG}
 test-esm-entrypoint-contracts:
 	@echo "test-esm-entrypoint-contracts" >> $${TMP_CONTRACT_LOG}
+check-db-portability-policy:
+	@echo "check-db-portability-policy" >> $${TMP_CONTRACT_LOG}
+test-db-portability-policy:
+	@echo "test-db-portability-policy" >> $${TMP_CONTRACT_LOG}
 MKEOF
 
 cat > "$tmp_repo/.llm/context.md" <<'EOF'
 # baseline
+EOF
+cat > "$tmp_repo/PLAN.md" <<'EOF'
+# Plan
 EOF
 mkdir -p "$tmp_repo/.llm/skills"
 cat > "$tmp_repo/.llm/skills/dev-launcher-contracts.md" <<'EOF'
@@ -327,6 +344,14 @@ cat > "$tmp_repo/scripts/check-workflows.sh" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
+cat > "$tmp_repo/scripts/check-db-portability-policy.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+cat > "$tmp_repo/scripts/check-db-portability-policy.test.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
 cat > "$tmp_repo/scripts/check-ci-workflow-guards.mjs" <<'EOF'
 #!/usr/bin/env node
 process.exit(0);
@@ -347,7 +372,7 @@ mkdir -p "$tmp_repo/scripts/lib"
 cat > "$tmp_repo/scripts/lib/esm-entrypoint.mjs" <<'EOF'
 export const isMainModule = () => false;
 EOF
-chmod +x "$tmp_repo/scripts/check-workflows.sh"
+chmod +x "$tmp_repo/scripts/check-workflows.sh" "$tmp_repo/scripts/check-db-portability-policy.sh" "$tmp_repo/scripts/check-db-portability-policy.test.sh"
 cat > "$tmp_repo/.goreleaser.yml" <<'EOF'
 version: 2
 EOF
@@ -358,6 +383,13 @@ EOF
 mkdir -p "$tmp_repo/docker"
 cat > "$tmp_repo/docker/Dockerfile" <<'EOF'
 FROM scratch
+EOF
+mkdir -p "$tmp_repo/docs/adr" "$tmp_repo/docs/db-portability"
+cat > "$tmp_repo/docs/adr/0003-database-portability-strategy.md" <<'EOF'
+# Database Portability Strategy
+EOF
+cat > "$tmp_repo/docs/db-portability/migration-rules.md" <<'EOF'
+# Migration Rules
 EOF
 cat > "$tmp_repo/docker/docker-compose.dev-deps.yml" <<'EOF'
 services: {}
@@ -386,6 +418,14 @@ mkdir -p "$tmp_repo/web/scripts"
 cat > "$tmp_repo/web/scripts/client-tool.mjs" <<'EOF'
 #!/usr/bin/env node
 process.exit(0);
+EOF
+cat > "$tmp_repo/package.json" <<'EOF'
+{
+  "scripts": {
+    "check:mobile-unused-exports": "printf '%s\\n' check:mobile-unused-exports >> \"$TMP_CONTRACT_LOG\"",
+    "test:mobile-unused-exports": "printf '%s\\n' test:mobile-unused-exports >> \"$TMP_CONTRACT_LOG\""
+  }
+}
 EOF
 
 (
@@ -479,6 +519,76 @@ EOF
 
     git reset --hard HEAD >/dev/null 2>&1
     rm -rf internal/db
+
+    # Migration SQL and DB portability supporting docs/plan must run the
+    # Makefile-backed portability policy check during early preflight.
+    mkdir -p internal/db/migrations/postgres
+    cat > internal/db/migrations/postgres/999_contract.sql <<'EOF'
+-- lit-ledger:db-portability portable
+SELECT 1;
+EOF
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for migration SQL changes"
+    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for migration SQL changes"
+    assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for migration-SQL-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf internal/db/migrations
+
+    echo "# portability ADR edit" >> docs/adr/0003-database-portability-strategy.md
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for DB portability ADR changes"
+    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for ADR changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# migration rules edit" >> docs/db-portability/migration-rules.md
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for DB portability migration-rules doc changes"
+    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for migration-rules doc changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# portability plan edit" >> PLAN.md
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for DB portability PLAN.md changes"
+    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for PLAN.md changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# policy script edit" >> scripts/check-db-portability-policy.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for DB portability policy script changes"
+    assert_log_contains "$contract_log" "test-db-portability-policy" "preflight agent contracts must run DB portability policy self-tests for policy script changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# policy self-test edit" >> scripts/check-db-portability-policy.test.sh
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for DB portability policy self-test changes"
+    assert_log_contains "$contract_log" "test-db-portability-policy" "preflight agent contracts must run DB portability policy self-tests for policy self-test changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# portability target wiring edit" >> Makefile
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for DB portability Makefile wiring changes"
+    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for Makefile wiring changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    cat > package.json <<'EOF'
+{
+  "scripts": {
+    "check:db-portability": "bash scripts/check-db-portability-policy.sh"
+  }
+}
+EOF
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for DB portability package.json wiring changes"
+    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for package.json wiring changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
 
     mkdir -p internal/settings
     echo "package settings" > internal/settings/sample_registry.go
@@ -590,6 +700,7 @@ EOF
     run_preflight "preflight agent contracts must pass for exec-bit contract changes"
     assert_log_contains "$contract_log" "exec-bit-contracts.test.sh" "preflight agent contracts must run exec-bit contracts for exec-bit contract changes"
     assert_log_contains "$contract_log" "exec-bit-contracts-unit.test.sh" "preflight agent contracts must run exec-bit behavior tests for exec-bit contract changes"
+    assert_log_contains "$contract_log" "hook-preflight-contracts.test.sh" "preflight agent contracts must run hook preflight contracts for exec-bit hook-step changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -693,6 +804,16 @@ EOF
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for apps workspace package changes"
     assert_log_contains "$contract_log" "docker-workspace-manifests.test.sh" "preflight agent contracts must run Docker workspace manifest contracts for apps workspace package changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf apps
+
+    mkdir -p apps/mobile/src/auth
+    echo "export const mobileAuthApi = true;" > apps/mobile/src/auth/api.ts
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for mobile source changes"
+    assert_log_contains "$contract_log" "check:mobile-unused-exports" "preflight agent contracts must run the mobile unused-export check for mobile source changes"
+    assert_log_contains "$contract_log" "test:mobile-unused-exports" "preflight agent contracts must run the mobile unused-export guard tests for mobile source changes"
 
     git reset --hard HEAD >/dev/null 2>&1
     rm -rf apps

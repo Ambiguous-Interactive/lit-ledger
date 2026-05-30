@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse, delay } from "msw";
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { render } from "@testing-library/react";
 
 import { screen, waitFor } from "@/test/test-utils";
@@ -44,6 +50,36 @@ function mountCallback(url: string, strict = false) {
     </QueryClientProvider>
   );
   return render(strict ? <StrictMode>{tree}</StrictMode> : tree);
+}
+
+function ParamHydratingCallback({ finalUrl }: { finalUrl: string }) {
+  const navigate = useNavigate();
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      void navigate(finalUrl, { replace: true });
+    }, 0);
+    return () => window.clearTimeout(timeout);
+  }, [finalUrl, navigate]);
+  return <OidcCallbackPage />;
+}
+
+function mountCallbackWithParamHydration(initialUrl: string, finalUrl: string) {
+  const queryClient = new QueryClient();
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[initialUrl]}>
+        <AuthProvider>
+          <Routes>
+            <Route
+              path="/auth/callback"
+              element={<ParamHydratingCallback finalUrl={finalUrl} />}
+            />
+            <Route path="/" element={<div data-testid="home" />} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
 }
 
 describe("OidcCallbackPage", () => {
@@ -121,6 +157,31 @@ describe("OidcCallbackPage", () => {
     expect(
       screen.getByRole("link", { name: /back to sign in/i }),
     ).toBeInTheDocument();
+  });
+
+  it("exchanges when initially missing params hydrate on the same mount", async () => {
+    let exchangeCount = 0;
+    server.use(
+      http.post("/api/auth/oidc/callback", () => {
+        exchangeCount += 1;
+        return HttpResponse.json(
+          item({ ...testPrincipal, sessionToken: "oidc-session" }),
+        );
+      }),
+    );
+
+    mountCallbackWithParamHydration(
+      "/auth/callback?code=abc",
+      "/auth/callback?code=abc&state=xyz",
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("home")).toBeInTheDocument();
+    });
+    expect(exchangeCount).toBe(1);
+    expect(localStorage.getItem("lit-ledger.session")).toContain(
+      "oidc-session",
+    );
   });
 
   it("maps a 401 exchange failure to a readable error", async () => {
