@@ -6,6 +6,7 @@ import {
   API_CONTRACTS_JOB_ID,
   EXPECTED_ALWAYS_GUARD,
   EXPECTED_CANCEL_IN_PROGRESS,
+  DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES,
   DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID,
   DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
   FORBIDDEN_PULL_REQUEST_TYPE,
@@ -191,7 +192,7 @@ const baseWorkflow = () => ({
       ],
     },
     [DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID]: {
-      "timeout-minutes": 15,
+      "timeout-minutes": DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES,
       if: EXPECTED_ALWAYS_GUARD,
       needs: ["lint-workflows"],
       "runs-on": DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
@@ -546,6 +547,17 @@ test("Windows ARM64 dev reliability job must verify workspace Vite before dev.ps
       },
       want: [
         `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
+      ],
+    },
+    {
+      name: "timeout too low for double install smoke",
+      mutate: (workflow) => {
+        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID][
+          "timeout-minutes"
+        ] = DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES - 1;
+      },
+      want: [
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.timeout-minutes must be at least ${DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES} because the Windows ARM64 lane performs npm ci plus an auto-heal clean/reinstall smoke`,
       ],
     },
     {

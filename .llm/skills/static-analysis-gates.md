@@ -72,8 +72,12 @@ Install: `go install go.uber.org/nilaway/cmd/nilaway@latest`.
 ## Frontend: ESLint security + type-aware rules
 
 `npm run lint` runs `guard:eslint-major` and `guard:peer-deps` before
-`eslint . --max-warnings=0`. The flat config (`web/eslint.config.js`)
-adds `eslint-plugin-security` (recommended set, scoped to `src/**`;
+`eslint . --max-warnings=0`. The ESLint major guard derives the supported
+major from `eslint` and requires `@eslint/js` to stay on the same major, so
+major upgrades can move forward without changing the guard; set
+`ESLINT_REQUIRED_MAJOR` only when a branch intentionally pins a specific
+major. The flat config (`web/eslint.config.js`) adds
+`eslint-plugin-security` (recommended set, scoped to `src/**`;
 `detect-object-injection` is off due to false positives on typed
 `Record<...>` lookups; `detect-non-literal-fs-filename` and
 `detect-non-literal-regexp` are off in tests where fixture paths and

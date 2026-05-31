@@ -25,6 +25,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Keep the frontend ESLint dependency guard and cover routing helper compatible
+  with ESLint 10 so package upgrade branches fail on real lint issues instead
+  of stale major-version policy.
+
 - Switch workspace dependency specs from `file:...` to `"*"` in
   `web/package.json` and `packages/api-client/package.json` for deterministic
   workspace symlink creation (especially on Windows).

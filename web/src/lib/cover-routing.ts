@@ -53,7 +53,7 @@ export function routeCoverValue(raw: string | null | undefined): CoverRouting {
     return { coverImagePath: null, coverImageUrl: null };
   }
 
-  let parsed: URL | null = null;
+  let parsed: URL | null;
   try {
     parsed = new URL(trimmed);
   } catch {

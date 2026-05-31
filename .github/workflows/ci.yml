@@ -832,7 +832,7 @@ jobs:
   dev-script-reliability-windows:
     name: Dev Script Reliability (Windows ARM64)
     runs-on: windows-11-arm
-    timeout-minutes: 15
+    timeout-minutes: 30
     # always() so this job still RUNS and fails loudly with attribution (via the
     # "Verify lint prerequisite" step) when an upstream prerequisite fails,
     # instead of being skipped-in-needs. It must NEVER carry a job-level if that

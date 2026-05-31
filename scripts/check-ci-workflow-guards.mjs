@@ -76,6 +76,7 @@ export const TEST_FRONTEND_E2E_JOB_ID = "test-frontend-e2e";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
   "dev-script-reliability-windows";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER = "windows-11-arm";
+export const DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES = 30;
 export const API_CONTRACTS_JOB_ID = "api-contracts";
 // Race/coverage cadence policy (see .llm/context.md rule 53). The PR/push/
 // merge_group `test-backend` job MUST NOT pass -race or -coverprofile (their
@@ -321,6 +322,16 @@ const validateWindowsDevReliabilityJob = (jobs, errors) => {
     record(
       errors,
       `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
+    );
+  }
+  if (
+    typeof job["timeout-minutes"] === "number" &&
+    job["timeout-minutes"] <
+      DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES
+  ) {
+    record(
+      errors,
+      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.timeout-minutes must be at least ${DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES} because the Windows ARM64 lane performs npm ci plus an auto-heal clean/reinstall smoke`,
     );
   }
 

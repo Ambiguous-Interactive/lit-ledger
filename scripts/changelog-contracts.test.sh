@@ -110,6 +110,7 @@ assert_fixed_string_in_file 'CHANGELOG_DIFF_RANGE' "check-changelog script must 
 assert_fixed_string_in_file '--working-tree' "check-changelog script must support --working-tree mode for early preflight" scripts/check-changelog.sh
 assert_fixed_string_in_file 'updates are unstaged while user-visible files are staged' "check-changelog staged-mode errors must disambiguate unstaged updates vs missing index state (unstaged)" scripts/check-changelog.sh
 assert_fixed_string_in_file 'present in the git index for staged-mode changelog checks' "check-changelog staged-mode errors must disambiguate unstaged updates vs missing index state (index)" scripts/check-changelog.sh
+assert_fixed_string_in_file 'changelog gate diagnostics:' "check-changelog failures must include mode/count diagnostics" scripts/check-changelog.sh
 assert_fixed_string_in_file "'@{u}'" "check-changelog script must compare against upstream branch in auto mode" scripts/check-changelog.sh
 assert_fixed_string_in_file '.github/workflows/release.yml' "check-changelog script must classify release/deployment artifacts (release workflow) as user-visible" scripts/check-changelog.sh
 assert_fixed_string_in_file '.goreleaser.yml' "check-changelog script must classify release/deployment artifacts (goreleaser config) as user-visible" scripts/check-changelog.sh
@@ -236,6 +237,10 @@ EOF
 
     if [[ "$staged_unstaged_output" != *"updates are unstaged"* ]]; then
         fail "staged mode must explain unstaged CHANGELOG updates"
+    fi
+
+    if [[ "$staged_unstaged_output" != *"changelog gate diagnostics:"* ]]; then
+        fail "staged mode must include changelog gate diagnostics"
     fi
 
     git add CHANGELOG.md

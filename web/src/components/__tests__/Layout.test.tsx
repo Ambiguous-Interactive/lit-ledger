@@ -97,6 +97,7 @@ async function waitForCalibreLink(path: string): Promise<void> {
   } catch (error) {
     throw new Error(
       `Calibre nav link did not render for path=${path}; location=${window.location.pathname}; links=${allLinkSnapshot()}; original_error=${errorMessage(error)}`,
+      { cause: error },
     );
   }
 }
@@ -109,6 +110,7 @@ function getDesktopSidebar(path: string): HTMLElement {
   } catch (error) {
     throw new Error(
       `Desktop sidebar not found for path=${path}; location=${window.location.pathname}; links=${allLinkSnapshot()}; original_error=${errorMessage(error)}`,
+      { cause: error },
     );
   }
 }
@@ -121,6 +123,7 @@ function getMobileSidebar(path: string): HTMLElement {
   } catch (error) {
     throw new Error(
       `Mobile sidebar not found for path=${path}; location=${window.location.pathname}; links=${allLinkSnapshot()}; original_error=${errorMessage(error)}`,
+      { cause: error },
     );
   }
 }

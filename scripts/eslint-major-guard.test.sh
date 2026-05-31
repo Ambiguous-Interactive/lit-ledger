@@ -57,13 +57,29 @@ run_case "declared eslint 10 stack passes explicit 10 policy" \
   '{"devDependencies":{"eslint":"^10.3.0","@eslint/js":"^10.0.1"}}' \
   10 0 0
 
-run_case "declared eslint 10 stack fails default 9 policy" \
+run_case "declared eslint 10 stack passes default sync policy" \
+  '{"devDependencies":{"eslint":"^10.3.0","@eslint/js":"^10.0.1"}}' \
+  "" 0 0
+
+run_case "declared eslint 10 stack fails explicit 9 policy" \
   '{"devDependencies":{"eslint":"^10.3.0","@eslint/js":"^10.0.1"}}' \
   9 1 2
 
+run_case "mismatched eslint companion fails default sync policy" \
+  '{"devDependencies":{"eslint":"^10.3.0","@eslint/js":"^9.39.4"}}' \
+  "" 1 1
+
+run_case "missing eslint package fails default sync policy" \
+  '{"devDependencies":{"@eslint/js":"^10.0.1"}}' \
+  "" 1 2
+
+run_case "missing entire eslint stack fails default sync policy" \
+  '{"devDependencies":{}}' \
+  "" 1 2
+
 run_case "missing companion package fails with one mismatch" \
   '{"devDependencies":{"eslint":"^9.39.4"}}' \
-  9 1 1
+  "" 1 1
 
 live_report="$(mktemp)"
 trap 'rm -f "$live_report" /tmp/lit-ledger-eslint-guard-stdout.txt /tmp/lit-ledger-eslint-guard-stderr.txt' EXIT

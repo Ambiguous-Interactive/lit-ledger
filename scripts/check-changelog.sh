@@ -232,6 +232,7 @@ if ! $changelog_changed; then
     else
         echo "user-visible changes detected, but CHANGELOG.md is not updated" >&2
     fi
+    echo "changelog gate diagnostics: mode=$MODE changed_files=${#changed_files[@]} user_visible_files=${#user_visible_files[@]} changelog_changed=$changelog_changed" >&2
     echo "user-visible files requiring changelog coverage:" >&2
     for f in "${user_visible_files[@]}"; do
         echo "  - $f" >&2
