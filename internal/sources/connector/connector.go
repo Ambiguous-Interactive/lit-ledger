@@ -56,9 +56,11 @@ const (
 // Config holds a user-created instance of a source (e.g. "My LibraryThing").
 // Settings is a connector-defined JSON blob whose shape must match
 // SettingsSchema; the HTTP layer parses/validates before it reaches the
-// connector. Timestamps are populated from the DB row on load.
+// connector. LibraryID is the shared library that owns any rows the connector
+// imports or syncs. Timestamps are populated from the DB row on load.
 type Config struct {
 	ID        int64           `json:"id"`
+	LibraryID int64           `json:"libraryId"`
 	SourceID  string          `json:"sourceId"`
 	Label     string          `json:"label"`
 	Settings  json.RawMessage `json:"settings"`

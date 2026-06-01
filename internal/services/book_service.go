@@ -87,9 +87,9 @@ func (s *BookService) Update(ctx context.Context, book *models.Book) error {
 }
 
 // validateBookSource enforces that any non-empty Source on the incoming book
-// matches a registered source ID. Empty is allowed and falls back to the
-// registry default at the repository layer. Whitespace is trimmed in place so
-// the persisted value is canonical.
+// matches a registered source ID. Empty is allowed: create paths default to
+// the registry default, while updates preserve the row's current source.
+// Whitespace is trimmed in place so the persisted value is canonical.
 func validateBookSource(book *models.Book) error {
 	trimmed := strings.TrimSpace(book.Source)
 	if trimmed == "" {

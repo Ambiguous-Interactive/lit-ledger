@@ -1082,13 +1082,15 @@ func TestMigration021BackfillCoercesUnknownFormatsToOther(t *testing.T) {
 
 // TestMigration021PartialUniqueWorkKey pins the H-3 race-protection
 // from the PR-4 review: two concurrent writers must not both succeed
-// creating Books with the same work_key. The partial UNIQUE index
-// idx_books_work_key_unique enforces this at the storage layer;
+// creating Books with the same work_key in the same shared library. The
+// Phase 6 partial UNIQUE index idx_books_library_work_key_unique enforces
+// this at the storage layer;
 // the dedupe helper re-runs FindByWorkKey on the conflict.
 //
 // This test asserts the index exists AND that a second INSERT with the
-// same non-NULL work_key fails with a UNIQUE constraint error, while
-// NULL work_key rows stay unconstrained (the partial index skips them).
+// same non-NULL work_key fails with a UNIQUE constraint error, the same key
+// can exist in another library, and NULL work_key rows stay unconstrained
+// (the partial index skips them).
 func TestMigration021PartialUniqueWorkKey(t *testing.T) {
 	t.Parallel()
 
@@ -1101,27 +1103,40 @@ func TestMigration021PartialUniqueWorkKey(t *testing.T) {
 	// Index must exist.
 	var name string
 	if err := writer.QueryRow(
-		`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_books_work_key_unique'`,
+		`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_books_library_work_key_unique'`,
 	).Scan(&name); err != nil {
-		t.Fatalf("idx_books_work_key_unique missing: %v", err)
+		t.Fatalf("idx_books_library_work_key_unique missing: %v", err)
 	}
 
 	now := time.Now().UnixMilli()
 	if _, err := writer.Exec(
-		`INSERT INTO books (title, source, media_type, work_key, created_at, updated_at)
-		 VALUES ('A', 'manual', 'unknown', 'dupe-key', ?, ?)`,
+		`INSERT INTO books (library_id, title, source, media_type, work_key, created_at, updated_at)
+		 VALUES (1, 'A', 'manual', 'unknown', 'dupe-key', ?, ?)`,
 		now, now,
 	); err != nil {
 		t.Fatalf("first insert: %v", err)
 	}
-	// Second insert with same work_key must fail.
+	// Second insert with same work_key in the same library must fail.
 	_, err := writer.Exec(
-		`INSERT INTO books (title, source, media_type, work_key, created_at, updated_at)
-		 VALUES ('B', 'manual', 'unknown', 'dupe-key', ?, ?)`,
+		`INSERT INTO books (library_id, title, source, media_type, work_key, created_at, updated_at)
+		 VALUES (1, 'B', 'manual', 'unknown', 'dupe-key', ?, ?)`,
 		now, now,
 	)
 	if err == nil {
 		t.Errorf("second insert with same work_key unexpectedly succeeded")
+	}
+	if _, err := writer.Exec(
+		`INSERT INTO libraries (name, created_at, updated_at) VALUES ('Work Key Library B', ?, ?)`,
+		now, now,
+	); err != nil {
+		t.Fatalf("second library seed: %v", err)
+	}
+	if _, err := writer.Exec(
+		`INSERT INTO books (library_id, title, source, media_type, work_key, created_at, updated_at)
+		 VALUES ((SELECT id FROM libraries WHERE name = 'Work Key Library B'), 'B2', 'manual', 'unknown', 'dupe-key', ?, ?)`,
+		now, now,
+	); err != nil {
+		t.Fatalf("same work_key in another library should be allowed: %v", err)
 	}
 
 	// Two NULL work_key rows must coexist (the partial index skips them).
@@ -1172,9 +1187,9 @@ func TestMigration021TransactionalReplay(t *testing.T) {
 	// Same columns must still be there, same unique index still present.
 	var name string
 	if err := writer.QueryRow(
-		`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_books_work_key_unique'`,
+		`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_books_library_work_key_unique'`,
 	).Scan(&name); err != nil {
-		t.Errorf("idx_books_work_key_unique missing after replay: %v", err)
+		t.Errorf("idx_books_library_work_key_unique missing after replay: %v", err)
 	}
 }
 

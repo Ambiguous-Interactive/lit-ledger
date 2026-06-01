@@ -19,7 +19,7 @@ func TestIdentityServiceCreateInvitationValidationUsesRequestFieldNames(t *testi
 	svc := newTestIdentityService(t)
 	_, err := svc.CreateInvitation(context.Background(), CreateInvitationInput{
 		TargetEmail:  "not-email",
-		LibraryScope: "library:main",
+		LibraryScope: models.FormatLibraryScope(1),
 		Role:         models.InvitationRoleReader,
 	})
 	if err == nil {
@@ -37,6 +37,44 @@ func TestIdentityServiceCreateInvitationValidationUsesRequestFieldNames(t *testi
 	}
 }
 
+func TestIdentityServiceCreateInvitationValidatesCanonicalLibraryScope(t *testing.T) {
+	t.Parallel()
+
+	database := newTestIdentityDB(t)
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithLibraries(db.NewLibraryRepository(database))
+
+	for _, tc := range []struct {
+		name    string
+		scope   string
+		message string
+	}{
+		{name: "malformed", scope: "library:main", message: "must be a valid library scope"},
+		{name: "missing", scope: models.FormatLibraryScope(999_999_999), message: "must reference an existing library"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := svc.CreateInvitation(context.Background(), CreateInvitationInput{
+				Label:        "Scoped Invite",
+				LibraryScope: tc.scope,
+				Role:         models.InvitationRoleReader,
+			})
+			var valErr *ValidationError
+			if !errors.As(err, &valErr) {
+				t.Fatalf("CreateInvitation(%s) error type = %T, want *ValidationError", tc.name, err)
+			}
+			if valErr.Field != "libraryScope" || valErr.Message != tc.message {
+				t.Fatalf("ValidationError = %s: %s, want libraryScope: %s", valErr.Field, valErr.Message, tc.message)
+			}
+		})
+	}
+}
+
 func TestIdentityServiceInvitationOutputsExcludeTokenVerifierMaterial(t *testing.T) {
 	t.Parallel()
 
@@ -47,7 +85,7 @@ func TestIdentityServiceInvitationOutputsExcludeTokenVerifierMaterial(t *testing
 
 	result, err := svc.CreateInvitation(context.Background(), CreateInvitationInput{
 		TargetEmail:  "reader@example.test",
-		LibraryScope: "library:main",
+		LibraryScope: models.FormatLibraryScope(1),
 		Role:         models.InvitationRoleReader,
 	})
 	if err != nil {
@@ -123,6 +161,21 @@ func assertNoVerifierFieldNames(t *testing.T, value any) {
 	}
 }
 
+func ensureServiceTestLibraryScope(t *testing.T, database *db.DB, role, scope string) string {
+	t.Helper()
+	if role == models.InvitationRoleInstanceAdmin || strings.TrimSpace(scope) == "" {
+		return scope
+	}
+	if _, err := models.ParseLibraryScopeID(scope); err == nil {
+		return scope
+	}
+	library := &models.Library{Name: "Service Test Library " + strings.TrimPrefix(scope, models.LibraryScopePrefix)}
+	if _, err := db.NewLibraryRepository(database).Create(context.Background(), library); err != nil {
+		t.Fatalf("Create(test library for scope %q) returned error: %v", scope, err)
+	}
+	return models.FormatLibraryScope(library.ID)
+}
+
 func TestIdentityServiceRedeemInvitation(t *testing.T) {
 	t.Parallel()
 
@@ -156,6 +209,7 @@ func TestIdentityServiceRedeemInvitation(t *testing.T) {
 		issuedTokens := map[string]struct{}{}
 		issueFn := func(role, label, scope, target string) string {
 			issued++
+			scope = ensureServiceTestLibraryScope(t, database, role, scope)
 			scopeKey := scope
 			if scopeKey == "" {
 				scopeKey = "any"

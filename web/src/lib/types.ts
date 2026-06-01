@@ -26,6 +26,7 @@ export interface ErrorResponse {
 
 export interface Book {
   id: number;
+  libraryId: number;
   title: string;
   subtitle?: string;
   description?: string;
@@ -488,6 +489,7 @@ export interface BackupRecord {
 
 export interface CalibreLibrary {
   id: number;
+  ownerLibraryId: number;
   name: string;
   libraryPath: string;
   isActive: boolean;
@@ -597,6 +599,7 @@ export interface UpdateCalibreScheduleRequest {
 
 export interface ImportHistory {
   id: number;
+  libraryId: number;
   source: string;
   filename?: string;
   recordCount?: number;
@@ -915,6 +918,7 @@ export interface SourceConnectorDescriptor {
 
 export interface SourceConfig {
   id: number;
+  libraryId: number;
   sourceId: string;
   label: string;
   settings: Record<string, unknown>;
@@ -1080,6 +1084,7 @@ export interface DepStatus {
 export type SystemStatus = import("@lit-ledger/domain").SystemStatusPayload;
 
 export interface CreateSourceConfigRequest {
+  libraryId?: number;
   sourceId: string;
   label: string;
   settings?: Record<string, unknown>;

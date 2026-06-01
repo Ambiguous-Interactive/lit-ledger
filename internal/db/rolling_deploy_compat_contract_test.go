@@ -224,6 +224,66 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		snippet:    "CREATE TRIGGER authors_fuzzy_au AFTER UPDATE OF name ON authors",
 		reason:     "Phase 3 dedupe quality: rolling-deploy safe additive trigger for the normalized fuzzy-author FTS index. It refreshes only auxiliary FTS rows after name updates and leaves old-binary writes compatible.",
 	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER books_au AFTER UPDATE OF title, subtitle, description ON books",
+		reason:     "Phase 6 ownership rollout: narrows the legacy FTS repair trigger so old-binary ownership backfills do not rewrite FTS rows for metadata-neutral library_id updates.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER books_library_id_default_ai",
+		reason:     "Phase 6 ownership rollout: additive old-binary repair trigger for omitted books.library_id values.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER source_configs_library_id_default_ai",
+		reason:     "Phase 6 ownership rollout: additive old-binary repair trigger for omitted source_configs.library_id values.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE source_config_schedules",
+		reason:     "Phase 6 ownership uniqueness-key swap: source_config_schedules is copied to a migration-local table before rebuilding its source_configs parent, then restored before commit.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE source_configs",
+		reason:     "Phase 6 ownership uniqueness-key swap: SQLite cannot drop inline UNIQUE(source_id, label), so source_configs is rebuilt to enforce UNIQUE(library_id, source_id, label). Requires the migration transaction to complete before old binaries resume writes.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "drop_table",
+		snippet:    "DROP TABLE source_config_schedules_040_saved",
+		reason:     "Drops only the migration-local schedule preservation table after source_config_schedules has been restored.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "rename_table",
+		snippet:    "ALTER TABLE source_configs_040_new RENAME TO source_configs",
+		reason:     "Phase 6 ownership uniqueness-key swap: installs the rebuilt source_configs table with per-library label uniqueness after copying all rows.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/postgres/044_library_ownership.sql",
+		detector:   "drop_constraint",
+		snippet:    "ALTER TABLE source_configs DROP CONSTRAINT IF EXISTS source_configs_source_id_label_key",
+		reason:     "Phase 6 ownership uniqueness-key swap: replaces global source config label uniqueness with per-library label uniqueness.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER import_history_library_id_default_ai",
+		reason:     "Phase 6 ownership rollout: additive old-binary repair trigger for omitted import_history.library_id values.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/040_library_ownership.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER calibre_libraries_owner_library_id_default_ai",
+		reason:     "Phase 6 ownership rollout: additive old-binary repair trigger for omitted calibre_libraries.owner_library_id values.",
+	},
 }
 
 type rollingDeployMigrationFinding struct {

@@ -53,22 +53,24 @@ func (stubCalibreSync) GetLibrary(ctx context.Context, id int64) (*models.Calibr
 // ImportOnce can be exercised without spinning up a real DB.
 type stubLTImport struct{}
 
-func (stubLTImport) ImportLibraryThingTSVDetailed(
+func (stubLTImport) ImportLibraryThingTSVDetailedToLibrary(
 	ctx context.Context,
+	libraryID int64,
 	filename string,
 	reader io.Reader,
 ) (*services.LibraryThingImportResult, error) {
 	return &services.LibraryThingImportResult{}, nil
 }
 
-// ImportLibraryThingRSSItems satisfies the adapter surface required by the
+// ImportLibraryThingRSSItemsToLibrary satisfies the adapter surface required by the
 // LibraryThing connector's Sync path. The contract test never exercises
 // Sync with a real client (LibraryThingAPIClient is intentionally left
 // nil in the production deps below), so this method is unreachable from
 // the table-driven assertions; it exists only so the interface check
 // compiles.
-func (stubLTImport) ImportLibraryThingRSSItems(
+func (stubLTImport) ImportLibraryThingRSSItemsToLibrary(
 	ctx context.Context,
+	libraryID int64,
 	items []ltapi.RSSItem,
 ) (*services.LibraryThingImportResult, error) {
 	return &services.LibraryThingImportResult{}, nil

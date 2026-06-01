@@ -329,6 +329,7 @@ func (s *SourceSchedulerService) runTick(configID int64) {
 		}
 		tickReport, tickErr = conn.Sync(ctx, connector.Config{
 			ID:        cfg.ID,
+			LibraryID: cfg.LibraryID,
 			SourceID:  cfg.SourceID,
 			Label:     cfg.Label,
 			Settings:  cfg.Settings,

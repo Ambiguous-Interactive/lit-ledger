@@ -29,6 +29,7 @@ var erasureContractTables = []string{
 	"user_preferences",
 	"notification_hidden_state",
 	"personal_recommendations",
+	"library_memberships",
 	"external_identities",
 	"sessions",
 	"instance_admins",
@@ -471,6 +472,7 @@ func seedAllErasureContractTables(t *testing.T, database *DB, userID int64) {
 	contactID := seedErasureContractContact(t, database, userID)
 	notificationID := seedErasureContractNotification(t, database, userID)
 	recommendationID := seedErasureContractRecommendation(t, database, bookID, userID)
+	libraryID := seedErasureContractLibrary(t, database, userID)
 
 	now := models.Now()
 	for _, ins := range []struct {
@@ -497,6 +499,8 @@ func seedAllErasureContractTables(t *testing.T, database *DB, userID int64) {
 			[]any{notificationID, userID, now}},
 		{`INSERT INTO personal_recommendations (book_id, contact_id, user_id, note, created_at) VALUES (?, ?, ?, ?, ?)`,
 			[]any{bookID, contactID, userID, "note", now}},
+		{`INSERT INTO library_memberships (library_id, user_id, role, granted_by_user_id, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)`,
+			[]any{libraryID, userID, models.InvitationRoleReader, now, now}},
 		{`INSERT INTO external_identities (user_id, provider, issuer, subject, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
 			[]any{userID, "oidc", "https://issuer.example.test", "subject-" + intToStr(userID), now, now}},
 	} {
@@ -508,6 +512,14 @@ func seedAllErasureContractTables(t *testing.T, database *DB, userID int64) {
 	// An instance-admin grant for the user (erasing the user removes its grant;
 	// a co-existing keep-admin ensures the user is never the sole active admin).
 	seedErasureContractAdmin(t, database, userID)
+}
+
+func seedErasureContractLibrary(t *testing.T, database *DB, salt int64) int64 {
+	t.Helper()
+	now := models.Now()
+	return insertReturningID(t, database,
+		`INSERT INTO libraries (name, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING id`,
+		"Erasure Library "+intToStr(salt), salt, now, now)
 }
 
 func seedErasureContractBook(t *testing.T, database *DB, salt int64) int64 {

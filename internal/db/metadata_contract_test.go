@@ -255,6 +255,39 @@ func runMetadataRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("beta source clobbered by alpha replace: %+v", betaAfterReplace[0])
 	}
 
+	// ReplaceSourcesByBookID owns the parent book id. A stale or sparse
+	// child payload must not attach replacements to another book after the
+	// target parent's rows have been deleted.
+	mismatchedReplacement := []*models.MetadataSource{
+		{
+			BookID:     beta,
+			Source:     "openlibrary",
+			ExternalID: "mismatched-ext",
+			FetchedAt:  models.FromUnixMilli(1_700_000_005_000),
+			RawData:    `{"r":3}`,
+		},
+	}
+	if err := repo.ReplaceSourcesByBookID(ctx, alpha, mismatchedReplacement); err != nil {
+		t.Fatalf("ReplaceSourcesByBookID(alpha, mismatchedReplacement) returned error: %v", err)
+	}
+	if mismatchedReplacement[0].BookID != alpha {
+		t.Fatalf("ReplaceSourcesByBookID did not normalize child BookID: got %d want %d", mismatchedReplacement[0].BookID, alpha)
+	}
+	gotSources, err = repo.GetSourcesByBookID(ctx, alpha)
+	if err != nil {
+		t.Fatalf("GetSourcesByBookID(alpha after mismatched replace) returned error: %v", err)
+	}
+	if len(gotSources) != 1 || gotSources[0].BookID != alpha || gotSources[0].ExternalID != "mismatched-ext" {
+		t.Fatalf("alpha mismatched replacement rows = %+v, want one normalized alpha row", gotSources)
+	}
+	betaAfterMismatch, err := repo.GetSourcesByBookID(ctx, beta)
+	if err != nil {
+		t.Fatalf("GetSourcesByBookID(beta after mismatched replace) returned error: %v", err)
+	}
+	if len(betaAfterMismatch) != 1 || betaAfterMismatch[0].ExternalID != "beta-ext" {
+		t.Fatalf("mismatched replacement leaked into beta rows: %+v", betaAfterMismatch)
+	}
+
 	// ReplaceSourcesByBookID(empty slice) deletes all of alpha's sources.
 	if err := repo.ReplaceSourcesByBookID(ctx, alpha, []*models.MetadataSource{}); err != nil {
 		t.Fatalf("ReplaceSourcesByBookID(alpha, empty) returned error: %v", err)

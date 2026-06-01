@@ -183,6 +183,10 @@ var calibreMapBookAllowlist = map[string]string{
 	"PublisherID":    "FK id resolved by sync service via UpsertPublisher, not at mapping time",
 	"SeriesID":       "FK id resolved by sync service via UpsertSeries, not at mapping time",
 	"SeriesPosition": "set by sync service alongside SeriesID using cb.SeriesIndex",
+	// Library ownership comes from CalibreLibrary.OwnerLibraryID, not the
+	// Calibre book row. CalibreSyncService stamps it after MapBook and before
+	// BookRepository.Create.
+	"LibraryID": "owner library id assigned by sync service from CalibreLibrary.OwnerLibraryID",
 	// Persistence bookkeeping, not content:
 	"ID":        "assigned by the books INSERT, not known at mapping time",
 	"CreatedAt": "stamped to import time by the mapper (verified in a sibling test)",
@@ -280,6 +284,9 @@ func TestMapBookFieldCoverage(t *testing.T) {
 	}
 	if got.SeriesPosition != nil {
 		t.Errorf("SeriesPosition was populated by MapBook; that is the sync service's job")
+	}
+	if got.LibraryID != 0 {
+		t.Errorf("LibraryID was populated by MapBook; that is the sync service's job")
 	}
 
 	// Exhaustiveness guardrail: enumerate every field on models.Book via

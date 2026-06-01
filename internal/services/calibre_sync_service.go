@@ -622,7 +622,7 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 		case err == nil:
 			syncLog.BooksSkipped++
 		case errors.Is(err, db.ErrNotFound):
-			importedMapping, importErr := s.importBook(ctx, lib.ID, cb, reader, formatHashes)
+			importedMapping, importErr := s.importBook(ctx, lib.ID, lib.OwnerLibraryID, cb, reader, formatHashes)
 			if importErr != nil {
 				errMsg := fmt.Sprintf("calibre book %d (%s): %v", cb.ID, cb.Title, importErr)
 				s.logger.Warn("calibre sync: skipping import", "error", errMsg)
@@ -855,6 +855,7 @@ func (s *CalibreSyncService) emitTombstoneDiff(
 func (s *CalibreSyncService) importBook(
 	ctx context.Context,
 	libraryID int64,
+	ownerLibraryID int64,
 	cb *calibre.CalibreBook,
 	reader calibreReader,
 	formatHashes map[string]calibreFormatRecord,
@@ -892,6 +893,7 @@ func (s *CalibreSyncService) importBook(
 	}
 
 	book := calibre.MapBook(cb)
+	book.LibraryID = ownerLibraryID
 
 	// Pre-compute the per-book format set so we can stamp `media_type`
 	// onto the Book before Create rather than PATCHing it in afterwards.
@@ -1002,6 +1004,7 @@ func (s *CalibreSyncService) importBook(
 		isbnList = append(isbnList, isbn10)
 	}
 	existing, err := FindExistingBook(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, ExistingBookLookup{
+		LibraryID:     ownerLibraryID,
 		WorkKey:       workKey,
 		ISBNs:         isbnList,
 		Title:         book.Title,

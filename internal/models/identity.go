@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 const (
@@ -25,6 +27,9 @@ const (
 	InvitationTokenHashHexLength = IdentityTokenHashHexLength
 	// InvitationTokenHashLength is the complete canonical invitation token hash length.
 	InvitationTokenHashLength = IdentityTokenHashLength
+	// DefaultLibraryID is the migration-created shared library that owns
+	// legacy single-library data and old-binary writes during rollout.
+	DefaultLibraryID int64 = 1
 )
 
 // UserStatusActive is the normal account state.
@@ -50,6 +55,57 @@ const InvitationRoleReader = "reader"
 
 // InvitationRoleRevoked marks a revoked membership or invitation role.
 const InvitationRoleRevoked = "revoked"
+
+// LibraryScopePrefix prefixes canonical library invitation scopes.
+const LibraryScopePrefix = "library:"
+
+// FormatLibraryScope formats a canonical library invitation scope.
+func FormatLibraryScope(libraryID int64) string {
+	return LibraryScopePrefix + strconv.FormatInt(libraryID, 10)
+}
+
+// ParseLibraryScopeID parses a canonical library invitation scope.
+func ParseLibraryScopeID(scope string) (int64, error) {
+	if scope != strings.TrimSpace(scope) || !strings.HasPrefix(scope, LibraryScopePrefix) {
+		return 0, fmt.Errorf("library scope must use %s<id>", LibraryScopePrefix)
+	}
+	rawID := strings.TrimPrefix(scope, LibraryScopePrefix)
+	if rawID == "" {
+		return 0, fmt.Errorf("library scope missing id")
+	}
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != rawID {
+		return 0, fmt.Errorf("library scope id must be a positive decimal integer")
+	}
+	return id, nil
+}
+
+// IsLibraryMembershipRole reports whether role can be stored on a
+// library_memberships row.
+func IsLibraryMembershipRole(role string) bool {
+	switch role {
+	case InvitationRoleLibraryAdmin,
+		InvitationRoleContributor,
+		InvitationRoleReader,
+		InvitationRoleRevoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsRedeemableLibraryRole reports whether an invitation role grants active
+// library membership at redemption time.
+func IsRedeemableLibraryRole(role string) bool {
+	switch role {
+	case InvitationRoleLibraryAdmin,
+		InvitationRoleContributor,
+		InvitationRoleReader:
+		return true
+	default:
+		return false
+	}
+}
 
 // HashOIDCState hashes a raw OIDC state value into the canonical persisted
 // format.
@@ -186,6 +242,27 @@ type Invitation struct {
 	CreatedByUserID  *int64    `json:"createdByUserId,omitempty"`
 	CreatedAt        UnixTime  `json:"createdAt"`
 	UpdatedAt        UnixTime  `json:"updatedAt"`
+}
+
+// Library represents a shared collection boundary for role memberships.
+type Library struct {
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description,omitempty"`
+	CreatedByUserID *int64   `json:"createdByUserId,omitempty"`
+	CreatedAt       UnixTime `json:"createdAt"`
+	UpdatedAt       UnixTime `json:"updatedAt"`
+}
+
+// LibraryMembership records a user's role within one shared library.
+type LibraryMembership struct {
+	LibraryID       int64     `json:"libraryId"`
+	UserID          int64     `json:"userId"`
+	Role            string    `json:"role"`
+	GrantedByUserID *int64    `json:"grantedByUserId,omitempty"`
+	RevokedAt       *UnixTime `json:"revokedAt,omitempty"`
+	CreatedAt       UnixTime  `json:"createdAt"`
+	UpdatedAt       UnixTime  `json:"updatedAt"`
 }
 
 // InstanceAdmin records service-wide administrative authority for a user.

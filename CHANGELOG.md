@@ -10,6 +10,17 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add the Phase 6 library-membership foundation: additive SQLite/Postgres
+  `libraries` and `library_memberships` tables, dual-database repository
+  contracts, and atomic library-role invitation redemption that binds canonical
+  `library:<id>` invitations to membership rows.
+
+- Add Phase 6 library ownership for catalog and import data: books, source
+  configs, import history, and Calibre library roots now carry default-library
+  backed ownership; LibraryThing TSV/RSS, scheduled source sync, JSON/CSV
+  imports, Calibre sync, and dedupe lookups preserve the target library; source
+  config labels are unique per library.
+
 - Add native/mobile OIDC authorization-code handoff support via an exact-match
   `OIDC_NATIVE_REDIRECT_URLS` allowlist plus a one-use native handoff verifier,
   generated native start client support for `POST /api/auth/oidc/start`, and an
@@ -331,6 +342,19 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Book, source-config, import-history, and Calibre-library update paths now
+  preserve existing library ownership when an in-memory update model leaves the
+  ownership field unset, import-history updates preserve the current source
+  when the update model leaves it blank, and book updates likewise preserve the
+  existing source and media type when those fields are unset instead of silently
+  reattributing the row to `manual` or downgrading it to `unknown`.
+- Metadata-source replacement now derives every inserted child row's `book_id`
+  from the parent argument, so stale child payloads cannot attach replacement
+  rows to a different book.
+- CI/dev reliability checks no longer fail on an empty-but-created Windows npm
+  marker file, a stale import-history helper, or an undocumented Calibre book
+  library ownership mapping decision; the Windows marker failure path now emits
+  marker, process, PATH, and command-resolution diagnostics.
 - Web and mobile OIDC callback screens now wait for both `code` and `state`
   query params before locking the one-use exchange guard, so a first render
   with incomplete router params can still complete sign-in after the params
@@ -551,11 +575,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   redeemers collapse to one winner; the loser's user/session/admin inserts
   are rolled back. Expired and revoked invitations return HTTP 410, already-
   redeemed invitations return HTTP 409, unknown/missing tokens return HTTP
-  401, and `instance_admin` invitations grant the new account `InstanceAdmin`
-  alongside the materialized user row. Library role membership grants
-  remain deferred to Phase 6. OpenAPI, the route-classification fixture,
-  and the route authentication middleware now treat the redeem endpoint as
-  public because the invitation token is itself the credential.
+  401, `instance_admin` invitations grant the new account `InstanceAdmin`
+  alongside the materialized user row, and library-role invitations now bind
+  the invitee to the referenced `library:<id>` membership atomically. OpenAPI,
+  the route-classification fixture, and the route authentication middleware
+  now treat the redeem endpoint as public because the invitation token is
+  itself the credential.
 - Bootstrap and invitation-redemption endpoints are now rate-limited per
   canonical client identifier via the shared `requestRateLimitIdentifier`
   bucket key, so loopback aliases (`127.0.0.1`, `::1`,

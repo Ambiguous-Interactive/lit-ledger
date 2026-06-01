@@ -7,13 +7,14 @@ import (
 
 // CalibreLibrary represents a configured Calibre library connection.
 type CalibreLibrary struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	LibraryPath string    `json:"libraryPath"`
-	IsActive    bool      `json:"isActive"`
-	LastSyncAt  *UnixTime `json:"lastSyncAt,omitempty"`
-	CreatedAt   UnixTime  `json:"createdAt"`
-	UpdatedAt   UnixTime  `json:"updatedAt"`
+	ID             int64     `json:"id"`
+	OwnerLibraryID int64     `json:"ownerLibraryId"`
+	Name           string    `json:"name"`
+	LibraryPath    string    `json:"libraryPath"`
+	IsActive       bool      `json:"isActive"`
+	LastSyncAt     *UnixTime `json:"lastSyncAt,omitempty"`
+	CreatedAt      UnixTime  `json:"createdAt"`
+	UpdatedAt      UnixTime  `json:"updatedAt"`
 }
 
 // CalibreSyncLog records the result of a sync operation.

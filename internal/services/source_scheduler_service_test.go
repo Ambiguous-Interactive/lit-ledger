@@ -33,9 +33,14 @@ func TestSourceScheduler_LoadsAndFiresJob(t *testing.T) {
 	t.Parallel()
 	d := newTestDBForSourceSched(t)
 	repo := db.NewSourceConfigRepository(d)
+	libraryRepo := db.NewLibraryRepository(d)
 	ctx := context.Background()
 
-	cfg := &models.SourceConfig{SourceID: "librarything", Label: "S", Enabled: true}
+	library := &models.Library{Name: "Source Scheduler Library Scope"}
+	if _, err := libraryRepo.Create(ctx, library); err != nil {
+		t.Fatalf("Create(library): %v", err)
+	}
+	cfg := &models.SourceConfig{LibraryID: library.ID, SourceID: "librarything", Label: "S", Enabled: true}
 	if err := repo.Create(ctx, cfg); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -45,11 +50,13 @@ func TestSourceScheduler_LoadsAndFiresJob(t *testing.T) {
 
 	registry := connector.NewRegistry()
 	var calls int32
+	var seenLibraryID int64
 	fake := &connector.Fake{
 		SourceIDValue: "librarything",
 		CapsValue:     []connector.Capability{connector.CapContinuousSync},
 		SyncFunc: func(ctx context.Context, cfg connector.Config) (*connector.SyncReport, error) {
 			atomic.AddInt32(&calls, 1)
+			atomic.StoreInt64(&seenLibraryID, cfg.LibraryID)
 			return &connector.SyncReport{Added: 1}, nil
 		},
 	}
@@ -79,6 +86,9 @@ func TestSourceScheduler_LoadsAndFiresJob(t *testing.T) {
 	}
 	if atomic.LoadInt32(&calls) == 0 {
 		t.Error("expected Sync to be called")
+	}
+	if got := atomic.LoadInt64(&seenLibraryID); got != library.ID {
+		t.Fatalf("scheduled sync libraryID = %d, want %d", got, library.ID)
 	}
 }
 

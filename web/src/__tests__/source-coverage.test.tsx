@@ -112,6 +112,7 @@ function surfacedIds(): string[] {
 function makeBook(source: string): Book {
   return {
     id: 1,
+    libraryId: 1,
     title: `Book from ${source}`,
     source,
     createdAt: "2024-01-01T00:00:00Z",

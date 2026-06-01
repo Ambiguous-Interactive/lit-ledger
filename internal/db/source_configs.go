@@ -83,6 +83,7 @@ func scanSourceConfig(scanner interface {
 	)
 	if err := scanner.Scan(
 		&cfg.ID,
+		&cfg.LibraryID,
 		&cfg.SourceID,
 		&cfg.Label,
 		&settings,
@@ -124,6 +125,11 @@ func (r *SourceConfigRepository) Create(ctx context.Context, cfg *models.SourceC
 	if cfg.Label == "" {
 		return errors.New("source config: Create: Label must not be empty")
 	}
+	libraryID, err := defaultLibraryIDWhenUnset("source config repository", cfg.LibraryID)
+	if err != nil {
+		return err
+	}
+	cfg.LibraryID = libraryID
 	settings := string(cfg.Settings)
 	if settings == "" {
 		settings = "{}"
@@ -135,15 +141,15 @@ func (r *SourceConfigRepository) Create(ctx context.Context, cfg *models.SourceC
 	now := models.Now().Time.UTC().Format(sourceConfigTimestampFormat)
 
 	query := r.db.Dialect().RewritePlaceholders(
-		`INSERT INTO source_configs (source_id, label, settings, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)
+		`INSERT INTO source_configs (library_id, source_id, label, settings, enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 RETURNING id`)
 
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; source config fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err = r.db.Writer().QueryRowContext(ctx,
 		query,
-		cfg.SourceID, cfg.Label, settings, enabled, now, now,
+		cfg.LibraryID, cfg.SourceID, cfg.Label, settings, enabled, now, now,
 	).Scan(&id)
 	if err != nil {
 		return fmt.Errorf("inserting source config: %w", err)
@@ -160,7 +166,7 @@ func (r *SourceConfigRepository) Create(ctx context.Context, cfg *models.SourceC
 // Get fetches a single source config by ID.
 func (r *SourceConfigRepository) Get(ctx context.Context, id int64) (*models.SourceConfig, error) {
 	query := r.db.Dialect().RewritePlaceholders(
-		`SELECT id, source_id, label, settings, enabled, created_at, updated_at
+		`SELECT id, library_id, source_id, label, settings, enabled, created_at, updated_at
 		   FROM source_configs WHERE id = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
 	row := r.db.Reader().QueryRowContext(ctx, query, id)
@@ -174,11 +180,11 @@ func (r *SourceConfigRepository) Get(ctx context.Context, id int64) (*models.Sou
 	return cfg, nil
 }
 
-// List returns every source config row ordered by (source_id, label).
+// List returns every source config row ordered by (source_id, label, library_id, id).
 func (r *SourceConfigRepository) List(ctx context.Context) ([]models.SourceConfig, error) {
 	query := r.db.Dialect().RewritePlaceholders(
-		`SELECT id, source_id, label, settings, enabled, created_at, updated_at
-		   FROM source_configs ORDER BY source_id, label`)
+		`SELECT id, library_id, source_id, label, settings, enabled, created_at, updated_at
+		   FROM source_configs ORDER BY source_id, label, library_id, id`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
 	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
@@ -203,8 +209,8 @@ func (r *SourceConfigRepository) List(ctx context.Context) ([]models.SourceConfi
 // ListBySource returns every source config row for a specific source ID.
 func (r *SourceConfigRepository) ListBySource(ctx context.Context, sourceID string) ([]models.SourceConfig, error) {
 	query := r.db.Dialect().RewritePlaceholders(
-		`SELECT id, source_id, label, settings, enabled, created_at, updated_at
-		   FROM source_configs WHERE source_id = ? ORDER BY label`)
+		`SELECT id, library_id, source_id, label, settings, enabled, created_at, updated_at
+		   FROM source_configs WHERE source_id = ? ORDER BY label, library_id, id`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; source id is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, sourceID)
 	if err != nil {
@@ -243,6 +249,10 @@ func (r *SourceConfigRepository) Update(ctx context.Context, cfg *models.SourceC
 	if cfg.ID == 0 {
 		return errors.New("source config: Update: ID must be set")
 	}
+	libraryID, updateLibraryID, err := libraryIDUpdate("source config repository", cfg.LibraryID)
+	if err != nil {
+		return err
+	}
 	settings := string(cfg.Settings)
 	if settings == "" {
 		settings = "{}"
@@ -253,19 +263,24 @@ func (r *SourceConfigRepository) Update(ctx context.Context, cfg *models.SourceC
 	}
 	now := models.Now().Time.UTC().Format(sourceConfigTimestampFormat)
 
-	query := r.db.Dialect().RewritePlaceholders(
-		`UPDATE source_configs
+	query := `UPDATE source_configs
 		    SET label      = ?,
 		        settings   = ?,
-		        enabled    = ?,
+		        enabled    = ?,`
+	args := []any{cfg.Label, settings, enabled}
+	if updateLibraryID {
+		query += `
+		        library_id = ?,`
+		args = append(args, libraryID)
+		cfg.LibraryID = libraryID
+	}
+	query += `
 		        updated_at = ?
-		  WHERE id = ?`)
+		  WHERE id = ?`
+	args = append(args, now, cfg.ID)
 
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; source config fields and id are still bound as parameters
-	res, err := r.db.Writer().ExecContext(ctx,
-		query,
-		cfg.Label, settings, enabled, now, cfg.ID,
-	)
+	res, err := r.db.Writer().ExecContext(ctx, r.db.Dialect().RewritePlaceholders(query), args...)
 	if err != nil {
 		return fmt.Errorf("updating source config: %w", err)
 	}

@@ -8,6 +8,7 @@ import type { Book } from "@/lib/types";
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
     id: 42,
+    libraryId: 1,
     title: "Foundation",
     source: "calibre",
     createdAt: "2024-01-01T00:00:00Z",

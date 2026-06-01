@@ -30,7 +30,10 @@ const (
 	MediaTypeBoth = "both"
 )
 
-// Book represents a cataloged work in the library.
+// Book represents a cataloged work in one shared library.
+//
+// LibraryID is the Phase 6 authorization boundary; legacy single-library rows
+// live in DefaultLibraryID.
 //
 // Scalar fields describe the work itself (Title, Subtitle, Description,
 // PageCount, Language, PublicationDate). CoverImagePath points at a local
@@ -52,6 +55,7 @@ const (
 // `026_book_cover_generation.sql` for the column rationale.
 type Book struct {
 	ID              int64    `json:"id"`
+	LibraryID       int64    `json:"libraryId"`
 	Title           string   `json:"title"`
 	Subtitle        string   `json:"subtitle,omitempty"`
 	Description     string   `json:"description,omitempty"`

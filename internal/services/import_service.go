@@ -275,6 +275,15 @@ type exportBook struct {
 
 // ImportCSV imports books from a CSV file with the given column mapping.
 func (s *ImportService) ImportCSV(ctx context.Context, filename string, reader io.Reader, columnMapping map[string]string) (*models.ImportHistory, error) {
+	return s.ImportCSVToLibrary(ctx, models.DefaultLibraryID, filename, reader, columnMapping)
+}
+
+// ImportCSVToLibrary imports books from a CSV file into the given shared library.
+func (s *ImportService) ImportCSVToLibrary(ctx context.Context, libraryID int64, filename string, reader io.Reader, columnMapping map[string]string) (*models.ImportHistory, error) {
+	libraryID, err := normalizeImportLibraryID(libraryID)
+	if err != nil {
+		return nil, err
+	}
 	if columnMapping == nil {
 		return nil, &ValidationError{Field: "mapping", Message: "column mapping is required"}
 	}
@@ -291,7 +300,7 @@ func (s *ImportService) ImportCSV(ctx context.Context, filename string, reader i
 		return nil, &ValidationError{Field: "mapping", Message: "mapping must include a 'title' column"}
 	}
 
-	hist := s.newImportRecord("csv", filename)
+	hist := s.newImportRecordForLibrary("csv", filename, libraryID)
 	if _, err := s.importRepo.Create(ctx, hist); err != nil {
 		return nil, fmt.Errorf("creating import history: %w", err)
 	}
@@ -334,7 +343,7 @@ func (s *ImportService) ImportCSV(ctx context.Context, filename string, reader i
 			continue
 		}
 
-		if rowErr := s.importCSVRow(ctx, row, colMap, authorCache, tagCache); rowErr != nil {
+		if rowErr := s.importCSVRow(ctx, libraryID, row, colMap, authorCache, tagCache); rowErr != nil {
 			importErrors = append(importErrors, fmt.Sprintf("row %d: %v", rowNum+1, rowErr))
 		} else {
 			count++
@@ -380,7 +389,16 @@ func (s *ImportService) ImportLibraryThingTSV(ctx context.Context, filename stri
 // in one of the ingestion files, and the legacy literals were migrated
 // to the constant as part of the source-connector refactor.
 func (s *ImportService) ImportLibraryThingTSVDetailed(ctx context.Context, filename string, reader io.Reader) (*LibraryThingImportResult, error) {
-	hist := s.newImportRecord(sources.LibraryThingID, filename)
+	return s.ImportLibraryThingTSVDetailedToLibrary(ctx, models.DefaultLibraryID, filename, reader)
+}
+
+// ImportLibraryThingTSVDetailedToLibrary imports a LibraryThing TSV into the given shared library.
+func (s *ImportService) ImportLibraryThingTSVDetailedToLibrary(ctx context.Context, libraryID int64, filename string, reader io.Reader) (*LibraryThingImportResult, error) {
+	libraryID, err := normalizeImportLibraryID(libraryID)
+	if err != nil {
+		return nil, err
+	}
+	hist := s.newImportRecordForLibrary(sources.LibraryThingID, filename, libraryID)
 	if _, err := s.importRepo.Create(ctx, hist); err != nil {
 		return nil, fmt.Errorf("creating import history: %w", err)
 	}
@@ -424,7 +442,7 @@ func (s *ImportService) ImportLibraryThingTSVDetailed(ctx context.Context, filen
 			continue
 		}
 
-		rowErr := s.importLibraryThingRow(ctx, row, headerIdx, authorCache, tagCache)
+		rowErr := s.importLibraryThingRow(ctx, libraryID, row, headerIdx, authorCache, tagCache)
 		switch {
 		case rowErr == nil:
 			count++
@@ -441,7 +459,16 @@ func (s *ImportService) ImportLibraryThingTSVDetailed(ctx context.Context, filen
 
 // ImportJSON imports library data from the native JSON export format.
 func (s *ImportService) ImportJSON(ctx context.Context, filename string, reader io.Reader) (*models.ImportHistory, error) {
-	hist := s.newImportRecord("json", filename)
+	return s.ImportJSONToLibrary(ctx, models.DefaultLibraryID, filename, reader)
+}
+
+// ImportJSONToLibrary imports library data from the native JSON export format into the given shared library.
+func (s *ImportService) ImportJSONToLibrary(ctx context.Context, libraryID int64, filename string, reader io.Reader) (*models.ImportHistory, error) {
+	libraryID, err := normalizeImportLibraryID(libraryID)
+	if err != nil {
+		return nil, err
+	}
+	hist := s.newImportRecordForLibrary("json", filename, libraryID)
 	if _, err := s.importRepo.Create(ctx, hist); err != nil {
 		return nil, fmt.Errorf("creating import history: %w", err)
 	}
@@ -531,6 +558,7 @@ func (s *ImportService) ImportJSON(ctx context.Context, filename string, reader 
 	for _, eb := range data.Books {
 		book := eb.Book
 		book.ID = 0
+		book.LibraryID = libraryID
 		book.Source = "json"
 		bookID, err := s.bookRepo.Create(ctx, &book)
 		if err != nil {
@@ -909,9 +937,20 @@ func (s *ImportService) findOrCreateCategory(ctx context.Context, name string) (
 	return id, nil
 }
 
-// newImportRecord creates a new ImportHistory record with running status.
-func (s *ImportService) newImportRecord(source, filename string) *models.ImportHistory {
+func normalizeImportLibraryID(libraryID int64) (int64, error) {
+	if libraryID == 0 {
+		return models.DefaultLibraryID, nil
+	}
+	if libraryID < 0 {
+		return 0, &ValidationError{Field: "libraryId", Message: "must be a positive integer"}
+	}
+	return libraryID, nil
+}
+
+// newImportRecordForLibrary creates a new ImportHistory record with running status.
+func (s *ImportService) newImportRecordForLibrary(source, filename string, libraryID int64) *models.ImportHistory {
 	return &models.ImportHistory{
+		LibraryID:  libraryID,
 		Source:     source,
 		Filename:   filename,
 		ImportedAt: models.Now(),
@@ -951,8 +990,8 @@ func (s *ImportService) completeImport(ctx context.Context, hist *models.ImportH
 }
 
 // importCSVRow imports a single CSV row using the column mapping.
-func (s *ImportService) importCSVRow(ctx context.Context, row []string, colMap map[int]string, authorCache map[string]int64, tagCache map[string]int64) error {
-	book := &models.Book{Source: "csv"}
+func (s *ImportService) importCSVRow(ctx context.Context, libraryID int64, row []string, colMap map[int]string, authorCache map[string]int64, tagCache map[string]int64) error {
+	book := &models.Book{LibraryID: libraryID, Source: "csv"}
 	var authorName, isbn, tagsStr, categoriesStr string
 
 	for i, val := range row {
@@ -1263,7 +1302,7 @@ func parseLibraryThingISBNs(field string) []string {
 // Calibre sync carries in calibre_sync_service.importBook); the orphan
 // rows left behind by a mid-row failure are benign (idempotent upserts
 // clean them up on the next import) but not truly atomic.
-func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string, headerIdx map[string]int, authorCache map[string]int64, tagCache map[string]int64) error {
+func (s *ImportService) importLibraryThingRow(ctx context.Context, libraryID int64, row []string, headerIdx map[string]int, authorCache map[string]int64, tagCache map[string]int64) error {
 	getField := func(name string) string {
 		idx, ok := headerIdx[name]
 		if !ok || idx >= len(row) {
@@ -1312,6 +1351,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 		// each ISBN → title+author and stamps work_key on legacy rows
 		// that matched by fallback (H-2).
 		existing, err := FindExistingBook(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, ExistingBookLookup{
+			LibraryID:     libraryID,
 			WorkKey:       workKey,
 			ISBNs:         isbns,
 			Title:         title,
@@ -1328,6 +1368,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 			// separate repo calls that would only fire on the
 			// Create path below.
 			incoming := &models.Book{
+				LibraryID:       libraryID,
 				Title:           title,
 				Summary:         getField("Summary"),
 				Description:     firstNonEmpty(getField("Review"), getField("Comments"), getField("Review (long)")),
@@ -1348,7 +1389,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 	} else {
 		// editionsRepo unwired: preserve the pre-PR-4 skip semantics.
 		for _, isbn := range isbns {
-			existing, err := s.bookRepo.FindByISBN(ctx, isbn)
+			existing, err := findByISBNForLookup(ctx, s.bookRepo, libraryID, isbn)
 			if err == nil && existing != nil {
 				return errLibraryThingRowSkipped
 			}
@@ -1357,7 +1398,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 			}
 		}
 		if len(isbns) == 0 {
-			existing, _, err := findBookByTitleAuthorForDedupe(ctx, s.bookRepo, title, authorNames[0])
+			existing, _, err := findBookByTitleAuthorForDedupe(ctx, s.bookRepo, libraryID, title, authorNames[0])
 			if err == nil && existing != nil {
 				return errLibraryThingRowSkipped
 			}
@@ -1377,6 +1418,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, row []string,
 	//   "Review" / "Comments"           -> books.description (long text)
 	//   "Dimensions" / "Physical descr" -> DROP (no home column)
 	book := &models.Book{
+		LibraryID:   libraryID,
 		Title:       title,
 		Summary:     getField("Summary"),
 		Description: firstNonEmpty(getField("Review"), getField("Comments"), getField("Review (long)")),
@@ -1611,8 +1653,17 @@ func collectLibraryThingTagNames(getField func(string) string) []string {
 // Returns a LibraryThingImportResult mirroring the TSV helper's shape so
 // the SourceConnector can use projectResult uniformly for both surfaces.
 func (s *ImportService) ImportLibraryThingRSSItems(ctx context.Context, items []ltapi.RSSItem) (*LibraryThingImportResult, error) {
+	return s.ImportLibraryThingRSSItemsToLibrary(ctx, models.DefaultLibraryID, items)
+}
+
+// ImportLibraryThingRSSItemsToLibrary ingests LibraryThing RSS items into the given shared library.
+func (s *ImportService) ImportLibraryThingRSSItemsToLibrary(ctx context.Context, libraryID int64, items []ltapi.RSSItem) (*LibraryThingImportResult, error) {
+	libraryID, err := normalizeImportLibraryID(libraryID)
+	if err != nil {
+		return nil, err
+	}
 	filename := fmt.Sprintf("librarything-rss-%s.xml", models.Now().Time.Format("20060102T150405Z0700"))
-	hist := s.newImportRecord(sources.LibraryThingID, filename)
+	hist := s.newImportRecordForLibrary(sources.LibraryThingID, filename, libraryID)
 	if _, err := s.importRepo.Create(ctx, hist); err != nil {
 		return nil, fmt.Errorf("creating import history: %w", err)
 	}
@@ -1635,7 +1686,7 @@ func (s *ImportService) ImportLibraryThingRSSItems(ctx context.Context, items []
 			importErrors = append(importErrors, fmt.Sprintf("cancelled mid-batch at item %d: %v", i+1, err))
 			break
 		}
-		rowErr := s.importLibraryThingRSSItem(ctx, item, authorCache)
+		rowErr := s.importLibraryThingRSSItem(ctx, libraryID, item, authorCache)
 		switch {
 		case rowErr == nil:
 			count++
@@ -1656,7 +1707,7 @@ func (s *ImportService) ImportLibraryThingRSSItems(ctx context.Context, items []
 
 // importLibraryThingRSSItem imports a single RSS item. Returns
 // errLibraryThingRowSkipped when the dedupe pass matches an existing book.
-func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltapi.RSSItem, authorCache map[string]int64) error {
+func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, libraryID int64, item ltapi.RSSItem, authorCache map[string]int64) error {
 	title := strings.TrimSpace(item.Title)
 	if title == "" {
 		return fmt.Errorf("missing title")
@@ -1702,6 +1753,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 	// struct is cheap to stack-allocate and the alternate code path
 	// (miss) reuses it directly for Create.
 	book := &models.Book{
+		LibraryID:   libraryID,
 		Title:       title,
 		Description: strings.TrimSpace(item.Description),
 		Source:      sources.LibraryThingID,
@@ -1711,6 +1763,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 
 	if s.editionsRepo != nil {
 		existing, err := FindExistingBook(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, ExistingBookLookup{
+			LibraryID:     libraryID,
 			WorkKey:       workKey,
 			ISBNs:         isbns,
 			Title:         title,
@@ -1724,7 +1777,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 		}
 	} else {
 		for _, isbn := range isbns {
-			existing, err := s.bookRepo.FindByISBN(ctx, isbn)
+			existing, err := findByISBNForLookup(ctx, s.bookRepo, libraryID, isbn)
 			if err == nil && existing != nil {
 				return errLibraryThingRowSkipped
 			}
@@ -1733,7 +1786,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 			}
 		}
 		if len(isbns) == 0 {
-			existing, _, err := findBookByTitleAuthorForDedupe(ctx, s.bookRepo, title, authorNames[0])
+			existing, _, err := findBookByTitleAuthorForDedupe(ctx, s.bookRepo, libraryID, title, authorNames[0])
 			if err == nil && existing != nil {
 				return errLibraryThingRowSkipped
 			}
@@ -1750,20 +1803,20 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 		}
 	}
 
-	bookID, err := s.bookRepo.Create(ctx, book)
-	if err != nil {
-		return fmt.Errorf("creating book %q: %w", title, err)
-	}
-	s.publishBookCreated(ctx, bookID)
-
-	// PR-4 Workstream 4c: stamp work_key + attach a physical edition so
-	// a later Calibre sync matching the same work folds into this row.
+	var bookID int64
 	if s.editionsRepo != nil {
-		if workKey != "" {
-			if err := s.bookRepo.SetWorkKey(ctx, bookID, workKey); err != nil {
-				return fmt.Errorf("stamping work_key on book %d: %w", bookID, err)
-			}
+		created, wasCreated, cErr := CreateBookWithWorkKey(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, book, workKey)
+		if cErr != nil && created == nil {
+			return fmt.Errorf("creating book %q: %w", title, cErr)
 		}
+		if cErr != nil {
+			s.logger.Warn("import: create-book non-fatal error", slog.Any("err", cErr))
+		}
+		bookID = created.ID
+		if !wasCreated {
+			return s.attachLibraryThingEditionWithMerge(ctx, created, book)
+		}
+		s.publishBookCreated(ctx, bookID)
 		edition := &models.Edition{
 			BookID:     bookID,
 			SourceID:   sources.LibraryThingID,
@@ -1773,6 +1826,13 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, item ltap
 		if _, err := s.editionsRepo.UpsertByBookSourceFormat(ctx, edition); err != nil {
 			return fmt.Errorf("attaching librarything edition to book %d: %w", bookID, err)
 		}
+	} else {
+		createdID, err := s.bookRepo.Create(ctx, book)
+		if err != nil {
+			return fmt.Errorf("creating book %q: %w", title, err)
+		}
+		bookID = createdID
+		s.publishBookCreated(ctx, bookID)
 	}
 
 	authorIDs := make([]int64, 0, len(authorNames))

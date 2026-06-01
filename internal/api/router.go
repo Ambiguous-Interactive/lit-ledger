@@ -152,6 +152,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	sessionRepo := db.NewSessionRepository(database)
 	instanceAdminRepo := db.NewInstanceAdminRepository(database)
 	invitationRepo := db.NewInvitationRepository(database)
+	libraryRepo := db.NewLibraryRepository(database)
 	externalIdentityRepo := db.NewExternalIdentityRepository(database)
 	oidcStateRepo := db.NewOIDCAuthStateRepository(database)
 
@@ -174,7 +175,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	categorySvc := services.NewCategoryService(categoryRepo, commonOpts...)
 	tagSvc := services.NewTagService(tagRepo, commonOpts...)
 	configSvc := services.NewConfigService(configRepo, commonOpts...)
-	identitySvc := services.NewIdentityService(identityBootstrapRepo, userRepo, sessionRepo, instanceAdminRepo, invitationRepo)
+	identitySvc := services.NewIdentityService(identityBootstrapRepo, userRepo, sessionRepo, instanceAdminRepo, invitationRepo).WithLibraries(libraryRepo)
 	if strings.TrimSpace(cfg.OIDCIssuerURL) != "" {
 		oidcProvider, err := services.NewHTTPClientOIDCProvider(services.HTTPClientOIDCProviderConfig{
 			IssuerURL:    cfg.OIDCIssuerURL,

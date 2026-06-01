@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/models"
 )
@@ -20,15 +21,22 @@ func NewImportHistoryRepository(db *DB) *ImportHistoryRepository {
 
 // Create inserts a new import history record and returns its ID.
 func (r *ImportHistoryRepository) Create(ctx context.Context, record *models.ImportHistory) (int64, error) {
+	libraryID, err := defaultLibraryIDWhenUnset("import history repository", record.LibraryID)
+	if err != nil {
+		return 0, err
+	}
+	record.LibraryID = libraryID
+
 	query := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO import_history (source, filename, record_count, imported_at, status, errors)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO import_history (library_id, source, filename, record_count, imported_at, status, errors)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err = r.db.Writer().QueryRowContext(ctx,
 		query,
+		record.LibraryID,
 		record.Source,
 		nullString(record.Filename),
 		nullIntPreserveZero(record.RecordCount),
@@ -46,14 +54,28 @@ func (r *ImportHistoryRepository) Create(ctx context.Context, record *models.Imp
 
 // Update updates an import history record by ID.
 func (r *ImportHistoryRepository) Update(ctx context.Context, record *models.ImportHistory) error {
-	query := r.db.Dialect().RewritePlaceholders(`
-		UPDATE import_history SET source = ?, filename = ?, record_count = ?, imported_at = ?, status = ?, errors = ?
-		WHERE id = ?`)
+	source, updateSource := importHistorySourceUpdate(record.Source)
+	libraryID, updateLibraryID, err := libraryIDUpdate("import history repository", record.LibraryID)
+	if err != nil {
+		return err
+	}
 
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields and ID are still bound as parameters
-	result, err := r.db.Writer().ExecContext(ctx,
-		query,
-		record.Source,
+	query := `
+		UPDATE import_history SET`
+	args := []any{}
+	if updateLibraryID {
+		query += ` library_id = ?,`
+		args = append(args, libraryID)
+		record.LibraryID = libraryID
+	}
+	if updateSource {
+		query += ` source = ?,`
+		args = append(args, source)
+		record.Source = source
+	}
+	query += ` filename = ?, record_count = ?, imported_at = ?, status = ?, errors = ?
+		WHERE id = ?`
+	args = append(args,
 		nullString(record.Filename),
 		nullIntPreserveZero(record.RecordCount),
 		record.ImportedAt,
@@ -61,6 +83,9 @@ func (r *ImportHistoryRepository) Update(ctx context.Context, record *models.Imp
 		nullString(record.Errors),
 		record.ID,
 	)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; record fields and ID are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, r.db.Dialect().RewritePlaceholders(query), args...)
 	if err != nil {
 		return fmt.Errorf("updating import history record: %w", err)
 	}
@@ -72,7 +97,38 @@ func (r *ImportHistoryRepository) Update(ctx context.Context, record *models.Imp
 	if affected == 0 {
 		return fmt.Errorf("import history record %d: %w", record.ID, ErrNotFound)
 	}
+	if !updateLibraryID || !updateSource {
+		libraryID, source, err := r.currentImportHistoryPreservedFields(ctx, record.ID)
+		if err != nil {
+			return err
+		}
+		if !updateLibraryID {
+			record.LibraryID = libraryID
+		}
+		if !updateSource {
+			record.Source = source
+		}
+	}
 	return nil
+}
+
+func importHistorySourceUpdate(source string) (string, bool) {
+	trimmed := strings.TrimSpace(source)
+	if trimmed == "" {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func (r *ImportHistoryRepository) currentImportHistoryPreservedFields(ctx context.Context, recordID int64) (int64, string, error) {
+	query := r.db.Dialect().RewritePlaceholders(`SELECT library_id, source FROM import_history WHERE id = ?`)
+	var libraryID int64
+	var source string
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; recordID is still bound as a parameter
+	if err := r.db.Writer().QueryRowContext(ctx, query, recordID).Scan(&libraryID, &source); err != nil {
+		return 0, "", fmt.Errorf("reading import history record %d preserved fields after update: %w", recordID, err)
+	}
+	return libraryID, source, nil
 }
 
 // GetByID retrieves an import history record by ID.
@@ -82,12 +138,12 @@ func (r *ImportHistoryRepository) GetByID(ctx context.Context, id int64) (*model
 	var recordCount sql.NullInt64
 
 	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, source, filename, record_count, imported_at, status, errors
+		SELECT id, library_id, source, filename, record_count, imported_at, status, errors
 		FROM import_history WHERE id = ?`)
 
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
 	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
-		&rec.ID, &rec.Source, &filename, &recordCount, &rec.ImportedAt, &rec.Status, &errors,
+		&rec.ID, &rec.LibraryID, &rec.Source, &filename, &recordCount, &rec.ImportedAt, &rec.Status, &errors,
 	)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
@@ -118,7 +174,7 @@ func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) (
 	}
 
 	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, source, filename, record_count, imported_at, status, errors
+		SELECT id, library_id, source, filename, record_count, imported_at, status, errors
 		FROM import_history
 		ORDER BY imported_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
@@ -137,7 +193,7 @@ func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) (
 		var recordCount sql.NullInt64
 
 		if err := rows.Scan(
-			&rec.ID, &rec.Source, &filename, &recordCount, &rec.ImportedAt, &rec.Status, &errors,
+			&rec.ID, &rec.LibraryID, &rec.Source, &filename, &recordCount, &rec.ImportedAt, &rec.Status, &errors,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scanning import history record row: %w", err)
 		}

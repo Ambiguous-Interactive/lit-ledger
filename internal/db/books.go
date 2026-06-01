@@ -60,13 +60,31 @@ func validateOrDefaultSource(book *models.Book) error {
 	return nil
 }
 
+func sourceIDUpdate(book *models.Book) (string, bool, error) {
+	trimmed := strings.TrimSpace(book.Source)
+	if trimmed == "" {
+		return "", false, nil
+	}
+	if !sources.Valid(trimmed) {
+		return "", false, fmt.Errorf("source %q: %w", trimmed, ErrInvalidSource)
+	}
+	return trimmed, true, nil
+}
+
+func mediaTypeUpdate(book *models.Book) (string, bool) {
+	if book.MediaType == "" {
+		return "", false
+	}
+	return book.MediaType, true
+}
+
 // bookSelectColumns is the single source of truth for the SELECT projection
 // used every time we materialize a *models.Book. Adding a new persisted field
 // is a four-touchpoint change: models.Book, this constant, scanBook/scanBookRows,
 // and the Create/Update INSERT/UPDATE column lists. Centralizing the SELECT
 // list here makes Wave-N widening a single-diff chore and prevents the
 // historical drift where GetByID reads columns Search silently skips.
-const bookSelectColumns = `id, title, subtitle, description, page_count, language, publication_date,
+const bookSelectColumns = `id, library_id, title, subtitle, description, page_count, language, publication_date,
 		cover_image_path, summary, rating, cover_image_url,
 		publisher_id, series_id, series_position,
 		source, media_type, created_at, updated_at, cover_generation`
@@ -142,6 +160,11 @@ func (r *BookRepository) createWith(ctx context.Context, tx *sql.Tx, book *model
 	if err := validateOrDefaultSource(book); err != nil {
 		return 0, err
 	}
+	libraryID, err := defaultLibraryIDWhenUnset("book repository", book.LibraryID)
+	if err != nil {
+		return 0, err
+	}
+	book.LibraryID = libraryID
 
 	// media_type: fall back to "unknown" when the caller did not stamp
 	// one. Invalid values are caught by the migration-020 CHECK constraint,
@@ -154,16 +177,17 @@ func (r *BookRepository) createWith(ctx context.Context, tx *sql.Tx, book *model
 	ex := r.pickExecer(tx)
 	query := r.rewrite(`
 		INSERT INTO books (
-			title, subtitle, description, page_count, language, publication_date,
+			library_id, title, subtitle, description, page_count, language, publication_date,
 			cover_image_path, summary, rating, cover_image_url,
 			publisher_id, series_id, series_position,
 			source, media_type, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book fields are still bound as parameters
-	err := ex.QueryRowContext(ctx,
+	err = ex.QueryRowContext(ctx,
 		query,
+		book.LibraryID,
 		book.Title,
 		nullString(book.Subtitle),
 		nullString(book.Description),
@@ -447,25 +471,23 @@ func (r *BookRepository) UpdateInTx(ctx context.Context, tx *sql.Tx, book *model
 // The tx may be nil; in that case writes route through the writer pool.
 func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *models.Book) error {
 	book.UpdatedAt = models.Now()
-	if err := validateOrDefaultSource(book); err != nil {
+	source, updateSource, err := sourceIDUpdate(book)
+	if err != nil {
 		return err
 	}
-
-	if book.MediaType == "" {
-		book.MediaType = models.MediaTypeUnknown
+	libraryID, updateLibraryID, err := libraryIDUpdate("book repository", book.LibraryID)
+	if err != nil {
+		return err
 	}
+	mediaType, updateMediaType := mediaTypeUpdate(book)
 
 	ex := r.pickExecer(tx)
-	query := r.rewrite(`
+	query := `
 		UPDATE books SET
 			title = ?, subtitle = ?, description = ?, page_count = ?, language = ?,
 			publication_date = ?, cover_image_path = ?, summary = ?, rating = ?,
-			cover_image_url = ?, publisher_id = ?, series_id = ?, series_position = ?,
-			source = ?, media_type = ?, updated_at = ?
-		WHERE id = ?`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book fields are still bound as parameters
-	result, err := ex.ExecContext(ctx,
-		query,
+			cover_image_url = ?, publisher_id = ?, series_id = ?, series_position = ?,`
+	args := []any{
 		book.Title,
 		nullString(book.Subtitle),
 		nullString(book.Description),
@@ -479,11 +501,31 @@ func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *model
 		nullInt64Ptr(book.PublisherID),
 		nullInt64Ptr(book.SeriesID),
 		nullFloat64Ptr(book.SeriesPosition),
-		book.Source,
-		book.MediaType,
-		book.UpdatedAt,
-		book.ID,
-	)
+	}
+	if updateMediaType {
+		query += `
+			media_type = ?,`
+		args = append(args, mediaType)
+		book.MediaType = mediaType
+	}
+	if updateSource {
+		query += `
+			source = ?,`
+		args = append(args, source)
+		book.Source = source
+	}
+	if updateLibraryID {
+		query += `
+			library_id = ?,`
+		args = append(args, libraryID)
+		book.LibraryID = libraryID
+	}
+	query += `
+			updated_at = ?
+		WHERE id = ?`
+	args = append(args, book.UpdatedAt, book.ID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book fields are still bound as parameters
+	result, err := ex.ExecContext(ctx, r.rewrite(query), args...)
 	if err != nil {
 		return fmt.Errorf("updating book: %w", err)
 	}
@@ -495,7 +537,33 @@ func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *model
 	if affected == 0 {
 		return fmt.Errorf("book %d: %w", book.ID, ErrNotFound)
 	}
+	if !updateLibraryID || !updateSource || !updateMediaType {
+		libraryID, source, mediaType, err := r.currentBookPreservedFields(ctx, ex, book.ID)
+		if err != nil {
+			return err
+		}
+		if !updateLibraryID {
+			book.LibraryID = libraryID
+		}
+		if !updateSource {
+			book.Source = source
+		}
+		if !updateMediaType {
+			book.MediaType = mediaType
+		}
+	}
 	return nil
+}
+
+func (r *BookRepository) currentBookPreservedFields(ctx context.Context, ex execer, bookID int64) (int64, string, string, error) {
+	query := r.rewrite(`SELECT library_id, source, media_type FROM books WHERE id = ?`)
+	var libraryID int64
+	var source string
+	var mediaType string
+	if err := ex.QueryRowContext(ctx, query, bookID).Scan(&libraryID, &source, &mediaType); err != nil {
+		return 0, "", "", fmt.Errorf("reading book %d preserved fields after update: %w", bookID, err)
+	}
+	return libraryID, source, mediaType, nil
 }
 
 // WithTxWriter runs fn against the writer pool inside a transaction.
@@ -705,11 +773,48 @@ func (r *BookRepository) Search(ctx context.Context, query string, limit, offset
 	return books, nil
 }
 
+// SearchInLibrary performs full-text search restricted to one shared library.
+func (r *BookRepository) SearchInLibrary(ctx context.Context, libraryID int64, query string, limit, offset int) ([]models.Book, error) {
+	if err := requirePositiveLibraryID("book repository search", libraryID); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(query) == "" {
+		return []models.Book{}, nil
+	}
+
+	searchQuery, args := r.searchQueryAndArgsForLibrary(query, limit, offset, libraryID)
+	searchQuery = r.rewrite(searchQuery)
+	//#nosec G701 -- searchQuery is selected from repository-owned dialect branches and passed through the fixed dialect placeholder rewriter; search/pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, searchQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("searching books in library %d: %w", libraryID, err)
+	}
+	defer rows.Close()
+
+	var books []models.Book
+	for rows.Next() {
+		b, err := scanBookRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		books = append(books, *b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating library search rows: %w", err)
+	}
+	return books, nil
+}
+
 func (r *BookRepository) searchQueryAndArgs(query string, limit, offset int) (string, []any) {
+	return r.searchQueryAndArgsForLibrary(query, limit, offset, 0)
+}
+
+func (r *BookRepository) searchQueryAndArgsForLibrary(query string, limit, offset int, libraryID int64) (string, []any) {
 	limit, offset = normalizePagination(limit, offset)
 
 	switch r.db.Dialect().Name() {
 	case dialect.NamePostgres:
+		libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", libraryID)
 		return `WITH q AS (
 					SELECT plainto_tsquery('simple', ?) AS ts_query
 				)
@@ -717,14 +822,24 @@ func (r *BookRepository) searchQueryAndArgs(query string, limit, offset int) (st
 				FROM books b
 				CROSS JOIN q
 				WHERE b.search_vector @@ q.ts_query
+				` + libraryWhere + `
 				ORDER BY ts_rank(b.search_vector, q.ts_query) DESC, b.id ASC
-				LIMIT ? OFFSET ?`, []any{query, limit, offset}
+				LIMIT ? OFFSET ?`, append(append([]any{query}, libraryArgs...), limit, offset)
 	default:
+		libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", libraryID)
 		return `SELECT ` + bookSelectColumnsAliased + `
 				FROM books_fts fts JOIN books b ON b.id = fts.rowid
 			WHERE books_fts MATCH ?
-			ORDER BY rank, b.id ASC LIMIT ? OFFSET ?`, []any{sanitizeFTSQuery(query), limit, offset}
+			` + libraryWhere + `
+			ORDER BY rank, b.id ASC LIMIT ? OFFSET ?`, append(append([]any{sanitizeFTSQuery(query)}, libraryArgs...), limit, offset)
 	}
+}
+
+func libraryFilterSQL(column string, libraryID int64) (string, []any) {
+	if libraryID <= 0 {
+		return "", nil
+	}
+	return " AND " + column + " = ?", []any{libraryID}
 }
 
 // FindByWorkKey returns the book whose `work_key` column exactly matches the
@@ -737,17 +852,35 @@ func (r *BookRepository) searchQueryAndArgs(query string, limit, offset int) (st
 // treat "no work key" as "cannot dedupe" and skip straight to Create.
 // Returns ErrNotFound when no matching row exists.
 func (r *BookRepository) FindByWorkKey(ctx context.Context, workKey string) (*models.Book, error) {
+	return r.findByWorkKey(ctx, 0, workKey)
+}
+
+// FindByWorkKeyInLibrary returns the matching book within one shared library.
+func (r *BookRepository) FindByWorkKeyInLibrary(ctx context.Context, libraryID int64, workKey string) (*models.Book, error) {
+	if err := requirePositiveLibraryID("book repository work-key lookup", libraryID); err != nil {
+		return nil, err
+	}
+	return r.findByWorkKey(ctx, libraryID, workKey)
+}
+
+func (r *BookRepository) findByWorkKey(ctx context.Context, libraryID int64, workKey string) (*models.Book, error) {
 	workKey = strings.TrimSpace(workKey)
 	if workKey == "" {
 		return nil, ErrNotFound
 	}
+	whereClause := "WHERE work_key = ?"
+	args := []any{workKey}
+	if libraryID > 0 {
+		whereClause += " AND library_id = ?"
+		args = append(args, libraryID)
+	}
 	query := r.rewrite(`SELECT ` + bookSelectColumns + `
 		FROM books
-		WHERE work_key = ?
+		` + whereClause + `
 		ORDER BY id ASC
 		LIMIT 1`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; workKey is still bound as a parameter
-	row := r.db.Reader().QueryRowContext(ctx, query, workKey)
+	row := r.db.Reader().QueryRowContext(ctx, query, args...)
 	return scanBook(row)
 }
 
@@ -838,18 +971,32 @@ func (r *BookRepository) UpdateMediaType(ctx context.Context, bookID int64, medi
 // CSV, JSON) call before issuing Create so re-importing the same export
 // does not produce duplicate book rows.
 func (r *BookRepository) FindByISBN(ctx context.Context, isbn string) (*models.Book, error) {
+	return r.findByISBN(ctx, 0, isbn)
+}
+
+// FindByISBNInLibrary returns the matching ISBN book within one shared library.
+func (r *BookRepository) FindByISBNInLibrary(ctx context.Context, libraryID int64, isbn string) (*models.Book, error) {
+	if err := requirePositiveLibraryID("book repository ISBN lookup", libraryID); err != nil {
+		return nil, err
+	}
+	return r.findByISBN(ctx, libraryID, isbn)
+}
+
+func (r *BookRepository) findByISBN(ctx context.Context, libraryID int64, isbn string) (*models.Book, error) {
 	norm := normalizeISBN(isbn)
 	if norm == "" {
 		return nil, ErrNotFound
 	}
+	libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", libraryID)
 	query := r.rewrite(`SELECT ` + bookSelectColumnsAliased + `
 		FROM books b
 		JOIN identifiers i ON i.book_id = b.id
 		WHERE i.type IN ('isbn10','isbn13') AND i.value = ?
+		` + libraryWhere + `
 		ORDER BY b.id ASC
 		LIMIT 1`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ISBN is still bound as a parameter
-	row := r.db.Reader().QueryRowContext(ctx, query, norm)
+	row := r.db.Reader().QueryRowContext(ctx, query, append([]any{norm}, libraryArgs...)...)
 	return scanBook(row)
 }
 
@@ -859,21 +1006,35 @@ func (r *BookRepository) FindByISBN(ctx context.Context, isbn string) (*models.B
 // "The Great Gatsby" / "the great  gatsby" dedupe. Returns ErrNotFound
 // when no match exists.
 func (r *BookRepository) FindByTitleAndAuthor(ctx context.Context, title, authorName string) (*models.Book, error) {
+	return r.findByTitleAndAuthor(ctx, 0, title, authorName)
+}
+
+// FindByTitleAndAuthorInLibrary returns the matching title+author book within one shared library.
+func (r *BookRepository) FindByTitleAndAuthorInLibrary(ctx context.Context, libraryID int64, title, authorName string) (*models.Book, error) {
+	if err := requirePositiveLibraryID("book repository title+author lookup", libraryID); err != nil {
+		return nil, err
+	}
+	return r.findByTitleAndAuthor(ctx, libraryID, title, authorName)
+}
+
+func (r *BookRepository) findByTitleAndAuthor(ctx context.Context, libraryID int64, title, authorName string) (*models.Book, error) {
 	normTitle := normalizeForMatch(title)
 	normAuthor := normalizeForMatch(authorName)
 	if normTitle == "" || normAuthor == "" {
 		return nil, ErrNotFound
 	}
+	libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", libraryID)
 	query := r.rewrite(`SELECT ` + bookSelectColumnsAliased + `
 		FROM books b
 		JOIN book_authors ba ON ba.book_id = b.id
 		JOIN authors      a  ON a.id = ba.author_id
 		WHERE LOWER(TRIM(b.title)) = ?
 		  AND LOWER(TRIM(a.name))  = ?
+		` + libraryWhere + `
 		ORDER BY b.id ASC
 		LIMIT 1`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; title/author values are still bound as parameters
-	row := r.db.Reader().QueryRowContext(ctx, query, normTitle, normAuthor)
+	row := r.db.Reader().QueryRowContext(ctx, query, append([]any{normTitle, normAuthor}, libraryArgs...)...)
 	return scanBook(row)
 }
 
@@ -883,6 +1044,20 @@ func (r *BookRepository) FindByTitleAndAuthor(ctx context.Context, title, author
 // and exact title+author matching have all missed.
 func (r *BookRepository) FindByFuzzyTitleAndAuthor(ctx context.Context, title, authorName string) (*models.Book, error) {
 	input := newFuzzyTitleAuthorInput(title, authorName)
+	return r.findByFuzzyTitleAndAuthor(ctx, input)
+}
+
+// FindByFuzzyTitleAndAuthorInLibrary returns the best fuzzy title+author match within one shared library.
+func (r *BookRepository) FindByFuzzyTitleAndAuthorInLibrary(ctx context.Context, libraryID int64, title, authorName string) (*models.Book, error) {
+	if err := requirePositiveLibraryID("book repository fuzzy title+author lookup", libraryID); err != nil {
+		return nil, err
+	}
+	input := newFuzzyTitleAuthorInput(title, authorName)
+	input.libraryID = libraryID
+	return r.findByFuzzyTitleAndAuthor(ctx, input)
+}
+
+func (r *BookRepository) findByFuzzyTitleAndAuthor(ctx context.Context, input fuzzyTitleAuthorInput) (*models.Book, error) {
 	if !input.usable() {
 		return nil, ErrNotFound
 	}
@@ -930,6 +1105,17 @@ func findBestFuzzyTitleAuthorMatch(
 }
 
 func (r *BookRepository) postgresTrigramTitleAuthorCandidates(ctx context.Context, input fuzzyTitleAuthorInput) ([]bookTitleAuthorCandidate, error) {
+	libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", input.libraryID)
+	args := []any{
+		input.normalizedTitle,
+		input.normalizedAuthor,
+	}
+	args = append(args, libraryArgs...)
+	args = append(args,
+		postgresTrigramCandidateMinSimilarity,
+		postgresTrigramCandidateMinSimilarity,
+		postgresTrigramCandidateLimit,
+	)
 	query := r.rewrite(`WITH q AS (
 			SELECT lower(?) AS title, lower(?) AS author
 		)
@@ -944,19 +1130,13 @@ func (r *BookRepository) postgresTrigramTitleAuthorCandidates(ctx context.Contex
 		) s
 		WHERE lower(b.title) % q.title
 		  AND lower(a.name) % q.author
+		` + libraryWhere + `
 		  AND s.title_similarity >= ?
 		  AND s.author_similarity >= ?
 		ORDER BY ((s.title_similarity * 0.6) + (s.author_similarity * 0.4)) DESC, b.id ASC
 		LIMIT ?`)
 	//#nosec G701 -- query is repository-owned Postgres SQL passed through the fixed dialect placeholder rewriter; fuzzy lookup values are still bound as parameters
-	rows, err := r.db.Reader().QueryContext(ctx,
-		query,
-		input.normalizedTitle,
-		input.normalizedAuthor,
-		postgresTrigramCandidateMinSimilarity,
-		postgresTrigramCandidateMinSimilarity,
-		postgresTrigramCandidateLimit,
-	)
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("finding fuzzy title+author candidates with pg_trgm: %w", err)
 	}
@@ -1021,6 +1201,8 @@ func sqliteFuzzyTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthorInput) (s
 	args := make([]any, 0)
 	args = append(args, sqliteFTSPrefixQuery("title", titlePrefixes))
 	args = append(args, sqliteFTSPrefixQuery("name", authorPrefixes))
+	libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", input.libraryID)
+	args = append(args, libraryArgs...)
 	args = appendFuzzyCandidateLengthOrderArgs(args, input)
 	args = append(args, genericFuzzyCandidateLimit)
 
@@ -1032,6 +1214,7 @@ func sqliteFuzzyTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthorInput) (s
 		JOIN authors_fuzzy_fts ON authors_fuzzy_fts.rowid = a.id
 		WHERE books_title_fuzzy_fts MATCH ?
 		  AND authors_fuzzy_fts MATCH ?
+		` + libraryWhere + `
 		ORDER BY bm25(books_title_fuzzy_fts) ASC,
 		         bm25(authors_fuzzy_fts) ASC,
 		         ABS(LENGTH(b.title) - ?) ASC,
@@ -1052,6 +1235,8 @@ func postgresSearchVectorTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthor
 	args := make([]any, 0)
 	args = append(args, postgresTSPrefixQuery(titlePrefixes))
 	args = append(args, postgresTSPrefixQuery(authorPrefixes))
+	libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", input.libraryID)
+	args = append(args, libraryArgs...)
 	args = appendFuzzyCandidateLengthOrderArgs(args, input)
 	args = append(args, genericFuzzyCandidateLimit)
 
@@ -1066,6 +1251,7 @@ func postgresSearchVectorTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthor
 		CROSS JOIN q
 		WHERE b.title_search_vector @@ q.title_query
 		  AND a.name_search_vector @@ q.author_query
+		` + libraryWhere + `
 		ORDER BY ts_rank(b.title_search_vector, q.title_query) DESC,
 		         ts_rank(a.name_search_vector, q.author_query) DESC,
 		         ABS(LENGTH(b.title) - ?) ASC,
@@ -1091,6 +1277,8 @@ func portableFuzzyTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthorInput) 
 	args := make([]any, 0)
 	args = append(args, titleWhereArgs...)
 	args = append(args, authorWhereArgs...)
+	libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", input.libraryID)
+	args = append(args, libraryArgs...)
 	args = append(args, titleRankArgs...)
 	args = append(args, authorRankArgs...)
 	args = appendFuzzyCandidateLengthOrderArgs(args, input)
@@ -1102,6 +1290,7 @@ func portableFuzzyTitleAuthorCandidateQueryAndArgs(input fuzzyTitleAuthorInput) 
 		JOIN authors      a  ON a.id = ba.author_id
 		WHERE ` + titleWhere + `
 		  AND ` + authorWhere + `
+		` + libraryWhere + `
 		ORDER BY (` + titleRank + ` + ` + authorRank + `) DESC,
 		         ABS(LENGTH(b.title) - ?) ASC,
 		         ABS(LENGTH(a.name) - ?) ASC,
@@ -1262,6 +1451,7 @@ const (
 type fuzzyTitleAuthorInput struct {
 	normalizedTitle  string
 	normalizedAuthor string
+	libraryID        int64
 }
 
 func newFuzzyTitleAuthorInput(title, author string) fuzzyTitleAuthorInput {
@@ -1562,12 +1752,12 @@ type bookScanBuffer struct {
 }
 
 // targets returns the Scan argument list in the exact order declared by
-// bookSelectColumns. Non-nullable fields (id, title, source, timestamps,
-// cover_generation) are written directly into the destination Book;
+// bookSelectColumns. Non-nullable fields (id, library_id, title, source,
+// timestamps, cover_generation) are written directly into the destination Book;
 // nullable fields are unwrapped by applyTo.
 func (buf *bookScanBuffer) targets(b *models.Book) []any {
 	return []any{
-		&b.ID, &b.Title, &buf.subtitle, &buf.description, &buf.pageCount,
+		&b.ID, &b.LibraryID, &b.Title, &buf.subtitle, &buf.description, &buf.pageCount,
 		&buf.language, &buf.pubDate, &buf.coverPath,
 		&buf.summary, &buf.rating, &buf.coverURL,
 		&buf.publisherID, &buf.seriesID, &buf.seriesPosition,

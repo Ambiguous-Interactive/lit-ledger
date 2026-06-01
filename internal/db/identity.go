@@ -413,6 +413,7 @@ var purgeAccountChildTables = []string{
 	"user_preferences",
 	"notification_hidden_state",
 	"personal_recommendations",
+	"library_memberships",
 	"external_identities",
 	"sessions",
 	"instance_admins",
@@ -765,9 +766,6 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 // the service layer translates into "already redeemed" once it
 // re-reads the row. Postgres sequence gaps left by rolled-back user
 // inserts are acceptable.
-//
-// Library role/scope membership grants are deferred to Phase 6 — see
-// the TODO marker below for the exact insertion point.
 func (r *IdentityBootstrapRepository) RedeemInvitation(
 	ctx context.Context,
 	invitationTokenHash string,
@@ -804,6 +802,43 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var invitationRole string
+	var invitationLibraryScope sql.NullString
+	invitationGrantQuery := r.db.Dialect().RewritePlaceholders(`
+		SELECT role, library_scope
+		FROM invitations
+		WHERE token_hash = ?`)
+	//#nosec G701 -- invitationGrantQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; token hash is still bound as a parameter
+	if err := tx.QueryRowContext(ctx, invitationGrantQuery, invitationTokenHash).Scan(&invitationRole, &invitationLibraryScope); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("reading invitation grant scope: %w", err)
+	}
+
+	var libraryMembership *models.LibraryMembership
+	invitationIsInstanceAdmin := invitationRole == models.InvitationRoleInstanceAdmin
+	if grantInstanceAdmin != invitationIsInstanceAdmin {
+		return nil, fmt.Errorf("invitation grant type mismatch for role %q: %w", invitationRole, ErrNotFound)
+	}
+	if !grantInstanceAdmin && invitationRole != models.InvitationRoleInstanceAdmin {
+		if !models.IsRedeemableLibraryRole(invitationRole) {
+			return nil, fmt.Errorf("invitation role %q cannot be redeemed as a library membership: %w", invitationRole, ErrNotFound)
+		}
+		libraryID, err := parseCanonicalLibraryScopeID(invitationLibraryScope.String)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireLibraryExists(ctx, r.db.Dialect(), tx, libraryID); err != nil {
+			return nil, err
+		}
+		libraryMembership = &models.LibraryMembership{
+			LibraryID:       libraryID,
+			Role:            invitationRole,
+			GrantedByUserID: grantedByUserID,
+		}
+	}
+
 	insertUser := r.db.Dialect().RewritePlaceholders(insertUserReturningIDSQL)
 	var userID int64
 	//#nosec G701 -- insertUser is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
@@ -835,11 +870,12 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 		}
 	}
 
-	// TODO(PHASE_6_MEMBERSHIP_BACKFILL): For non-instance-admin roles
-	// (library_admin/contributor/reader), insert the corresponding
-	// library role/scope membership row here once the membership
-	// repository lands. Until then, library-role redemptions create the
-	// user/session but defer the actual library grant.
+	if libraryMembership != nil {
+		libraryMembership.UserID = userID
+		if err := upsertLibraryMembership(ctx, r.db.Dialect(), tx, libraryMembership); err != nil {
+			return nil, fmt.Errorf("inserting redeemed invitation library membership: %w", err)
+		}
+	}
 
 	redeemQuery := r.db.Dialect().RewritePlaceholders(markInvitationRedeemedSQL)
 	//#nosec G701 -- redeemQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; redemption fields and token hash are still bound as parameters

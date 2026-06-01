@@ -111,8 +111,12 @@ func (r *MetadataRepository) ReplaceSourcesByBookID(ctx context.Context, bookID 
 		defer stmt.Close()
 
 		for _, src := range sources {
+			if src == nil {
+				return fmt.Errorf("metadata source for book %d must not be nil", bookID)
+			}
+			src.BookID = bookID
 			if _, err := stmt.ExecContext(ctx,
-				src.BookID, src.Source, nullString(src.ExternalID), src.FetchedAt, nullString(src.RawData),
+				bookID, src.Source, nullString(src.ExternalID), src.FetchedAt, nullString(src.RawData),
 			); err != nil {
 				return fmt.Errorf("inserting metadata source: %w", err)
 			}

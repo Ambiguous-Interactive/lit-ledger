@@ -27,9 +27,10 @@ type AppConfig struct {
 	Value string `json:"value"` // JSON blob
 }
 
-// ImportHistory records a data import operation.
+// ImportHistory records a data import operation for one shared library.
 type ImportHistory struct {
 	ID          int64    `json:"id"`
+	LibraryID   int64    `json:"libraryId"`
 	Source      string   `json:"source"`
 	Filename    string   `json:"filename,omitempty"`
 	RecordCount int      `json:"recordCount,omitempty"`

@@ -688,16 +688,26 @@ func runIdentityRedemptionSubCases(
 	t.Helper()
 
 	ctx := context.Background()
+	libraryRepo := NewLibraryRepository(database)
+	membershipRepo := NewLibraryMembershipRepository(database)
 
 	// Pick expiry well in the future relative to models.Now() (the clock
 	// the RedeemInvitation method observes). 4_102_444_800_000 = 2100-01-01.
 	farFuture := models.FromUnixMilli(4_102_444_800_000)
 	farPast := models.FromUnixMilli(1)
+	library := &models.Library{
+		Name:            "Contract Redeem Library",
+		CreatedByUserID: &inviterUserID,
+	}
+	if _, err := libraryRepo.Create(ctx, library); err != nil {
+		t.Fatalf("Create(contract redeem library) returned error: %v", err)
+	}
+	libraryScope := canonicalLibraryScope(library.ID)
 
 	// 1. Happy library redemption.
 	libraryInvite := &models.Invitation{
 		TargetEmail:     identityContractPrefix + "redeem-library@example.test",
-		LibraryScope:    "library:contract-redeem",
+		LibraryScope:    libraryScope,
 		Role:            models.InvitationRoleReader,
 		TokenHash:       mustIdentityContractInvitationHash(t, "redeem-library-invite-token-hash"),
 		ExpiresAt:       farFuture,
@@ -733,6 +743,11 @@ func runIdentityRedemptionSubCases(
 	if _, err := adminRepo.GetByUserID(ctx, libraryUser.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("library redemption created instance-admin row for non-admin role: err=%v", err)
 	}
+	gotMembership, err := membershipRepo.Get(ctx, library.ID, libraryUser.ID)
+	if err != nil {
+		t.Fatalf("Get(library redemption membership) returned error: %v", err)
+	}
+	assertLibraryMembership(t, gotMembership, library.ID, libraryUser.ID, models.InvitationRoleReader, &inviterUserID)
 	gotLibraryInvite, err := invitationRepo.GetByTokenHash(ctx, libraryInvite.TokenHash)
 	if err != nil {
 		t.Fatalf("GetByTokenHash(library invite after redeem) returned error: %v", err)
@@ -785,7 +800,7 @@ func runIdentityRedemptionSubCases(
 	expiredInvite := &models.Invitation{
 		Label:           identityContractPrefix + "Expired Redeem Invite",
 		Role:            models.InvitationRoleReader,
-		LibraryScope:    "library:contract-redeem",
+		LibraryScope:    libraryScope,
 		TokenHash:       mustIdentityContractInvitationHash(t, "redeem-expired-invite-token-hash"),
 		ExpiresAt:       farPast,
 		CreatedByUserID: &inviterUserID,
@@ -809,7 +824,7 @@ func runIdentityRedemptionSubCases(
 	revokedInvite := &models.Invitation{
 		Label:           identityContractPrefix + "Revoked Redeem Invite",
 		Role:            models.InvitationRoleReader,
-		LibraryScope:    "library:contract-redeem",
+		LibraryScope:    libraryScope,
 		TokenHash:       mustIdentityContractInvitationHash(t, "redeem-revoked-invite-token-hash"),
 		ExpiresAt:       farFuture,
 		CreatedByUserID: &inviterUserID,
@@ -869,6 +884,7 @@ func runIdentityRedemptionSubCases(
 	if strings.Contains(string(encoded), libraryInvite.TokenHash) {
 		t.Fatalf("redeemed library invitation JSON exposed token hash: %s", string(encoded))
 	}
+	runLibraryInvitationRedemptionMembershipContract(t, database, bootstrapRepo, invitationRepo, inviterUserID)
 	_ = database
 }
 
@@ -1323,6 +1339,8 @@ func TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency(t 
 		userRepo := NewUserRepository(database)
 		bootstrapRepo := NewIdentityBootstrapRepository(database)
 		invitationRepo := NewInvitationRepository(database)
+		libraryRepo := NewLibraryRepository(database)
+		membershipRepo := NewLibraryMembershipRepository(database)
 
 		inviter := &models.User{
 			DisplayName: "Contract Concurrency Inviter",
@@ -1331,11 +1349,18 @@ func TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency(t 
 		if _, err := userRepo.Create(ctx, inviter); err != nil {
 			t.Fatalf("Create(concurrency inviter) returned error: %v", err)
 		}
+		library := &models.Library{
+			Name:            "Contract Concurrency Library",
+			CreatedByUserID: &inviter.ID,
+		}
+		if _, err := libraryRepo.Create(ctx, library); err != nil {
+			t.Fatalf("Create(concurrency library) returned error: %v", err)
+		}
 
 		farFuture := models.FromUnixMilli(4_102_444_800_000)
 		invite := &models.Invitation{
 			TargetEmail:     identityContractPrefix + "concurrency-redeemer@example.test",
-			LibraryScope:    "library:contract-concurrency",
+			LibraryScope:    canonicalLibraryScope(library.ID),
 			Role:            models.InvitationRoleReader,
 			TokenHash:       mustIdentityContractInvitationHash(t, "concurrency-invite-token-hash"),
 			ExpiresAt:       farFuture,
@@ -1428,6 +1453,11 @@ func TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency(t 
 		}
 		if afterSessions-baselineSessions != 1 {
 			t.Fatalf("sessions delta = %d, want 1 (rolled-back loser sessions committed?)", afterSessions-baselineSessions)
+		}
+		if memberships, err := membershipRepo.ListByLibrary(ctx, library.ID); err != nil {
+			t.Fatalf("ListByLibrary(concurrency library) returned error: %v", err)
+		} else if len(memberships) != 1 {
+			t.Fatalf("library memberships after concurrent redemption = %+v, want exactly one", memberships)
 		}
 
 		// Invitation must record exactly the winner.

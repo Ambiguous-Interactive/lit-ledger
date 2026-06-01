@@ -30,10 +30,19 @@ func cleanImportHistoryContractTables(t *testing.T, database *DB) {
 
 	assertRepositoryContractPostgresIsolation(t, database, importHistoryContractSlug, "")
 
-	query := database.Dialect().RewritePlaceholders("DELETE FROM import_history WHERE source LIKE ?")
-	//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; the contract source pattern is still bound as a parameter
-	if _, err := database.Writer().ExecContext(context.Background(), query, importHistoryContractSourcePattern); err != nil {
-		t.Fatalf("cleaning import history contract table with %q: %v", query, err)
+	ctx := context.Background()
+	for _, cleanup := range []struct {
+		query string
+		args  []any
+	}{
+		{query: "DELETE FROM import_history WHERE source LIKE ?", args: []any{importHistoryContractSourcePattern}},
+		{query: "DELETE FROM libraries WHERE name LIKE ?", args: []any{"Import History Contract %"}},
+	} {
+		query := database.Dialect().RewritePlaceholders(cleanup.query)
+		//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; contract values are still bound as parameters
+		if _, err := database.Writer().ExecContext(ctx, query, cleanup.args...); err != nil {
+			t.Fatalf("cleaning import history contract table with %q: %v", query, err)
+		}
 	}
 }
 
@@ -42,6 +51,7 @@ func runImportHistoryRepositoryContract(t *testing.T, database *DB) {
 
 	ctx := context.Background()
 	repo := NewImportHistoryRepository(database)
+	libraryRepo := NewLibraryRepository(database)
 
 	assertImportHistoryNotFound(t, repo, -1)
 
@@ -54,6 +64,9 @@ func runImportHistoryRepositoryContract(t *testing.T, database *DB) {
 	if _, err := repo.Create(ctx, decoy); err != nil {
 		t.Fatalf("Create(decoy) returned error: %v", err)
 	}
+	if decoy.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("Create(decoy) LibraryID = %d, want default library %d", decoy.LibraryID, models.DefaultLibraryID)
+	}
 	// contract records sort after every pre-existing row so baseline-relative
 	// offsets keep the pagination contract seed-resilient under ORDER BY
 	// imported_at DESC.
@@ -64,8 +77,13 @@ func runImportHistoryRepositoryContract(t *testing.T, database *DB) {
 	firstImportedAt := minImportHistoryImportedAtMillis(t, database) - 1
 	secondImportedAt := firstImportedAt - 1
 	thirdImportedAt := secondImportedAt - 1
+	contractLibrary := &models.Library{Name: "Import History Contract Library"}
+	if _, err := libraryRepo.Create(ctx, contractLibrary); err != nil {
+		t.Fatalf("Create(contract library) returned error: %v", err)
+	}
 
 	first := &models.ImportHistory{
+		LibraryID:   contractLibrary.ID,
 		Source:      importHistoryContractSourcePrefix + "alpha",
 		Filename:    "alpha.csv",
 		RecordCount: 0,
@@ -91,12 +109,14 @@ func runImportHistoryRepositoryContract(t *testing.T, database *DB) {
 	assertImportHistoryFields(t, got, first)
 
 	second := &models.ImportHistory{
+		LibraryID:   contractLibrary.ID,
 		Source:      importHistoryContractSourcePrefix + "beta",
 		RecordCount: 42,
 		ImportedAt:  models.FromUnixMilli(secondImportedAt),
 		Status:      "running",
 	}
 	third := &models.ImportHistory{
+		LibraryID:   contractLibrary.ID,
 		Source:      importHistoryContractSourcePrefix + "gamma",
 		Filename:    "gamma.json",
 		RecordCount: 7,
@@ -127,6 +147,52 @@ func runImportHistoryRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("GetByID(updated second) returned error: %v", err)
 	}
 	assertImportHistoryFields(t, gotSecond, second)
+
+	second.LibraryID = 0
+	if err := repo.Update(ctx, second); err != nil {
+		t.Fatalf("Update(second with unset LibraryID) returned error: %v", err)
+	}
+	if second.LibraryID != contractLibrary.ID {
+		t.Fatalf("Update(second with unset LibraryID) model LibraryID = %d, want preserved %d", second.LibraryID, contractLibrary.ID)
+	}
+	gotSecond, err = repo.GetByID(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("GetByID(second after unset-LibraryID update) returned error: %v", err)
+	}
+	if gotSecond.LibraryID != contractLibrary.ID {
+		t.Fatalf("Update(second with unset LibraryID) persisted LibraryID = %d, want preserved %d", gotSecond.LibraryID, contractLibrary.ID)
+	}
+
+	second.Source = "   "
+	if err := repo.Update(ctx, second); err != nil {
+		t.Fatalf("Update(second with blank Source) returned error: %v", err)
+	}
+	if second.Source != importHistoryContractSourcePrefix+"beta" {
+		t.Fatalf("Update(second with blank Source) model Source = %q, want preserved %q", second.Source, importHistoryContractSourcePrefix+"beta")
+	}
+	gotSecond, err = repo.GetByID(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("GetByID(second after blank-Source update) returned error: %v", err)
+	}
+	if gotSecond.Source != importHistoryContractSourcePrefix+"beta" {
+		t.Fatalf("Update(second with blank Source) persisted Source = %q, want preserved %q", gotSecond.Source, importHistoryContractSourcePrefix+"beta")
+	}
+
+	updatedSource := importHistoryContractSourcePrefix + "beta-renamed"
+	second.Source = "  " + updatedSource + "  "
+	if err := repo.Update(ctx, second); err != nil {
+		t.Fatalf("Update(second with padded Source) returned error: %v", err)
+	}
+	if second.Source != updatedSource {
+		t.Fatalf("Update(second with padded Source) model Source = %q, want %q", second.Source, updatedSource)
+	}
+	gotSecond, err = repo.GetByID(ctx, second.ID)
+	if err != nil {
+		t.Fatalf("GetByID(second after padded-Source update) returned error: %v", err)
+	}
+	if gotSecond.Source != updatedSource {
+		t.Fatalf("Update(second with padded Source) persisted Source = %q, want %q", gotSecond.Source, updatedSource)
+	}
 
 	missing := *second
 	missing.ID = -1
@@ -206,6 +272,9 @@ func assertImportHistoryFields(t *testing.T, got, want *models.ImportHistory) {
 	}
 	if got.Source != want.Source {
 		t.Fatalf("import history.Source = %q, want %q", got.Source, want.Source)
+	}
+	if got.LibraryID != want.LibraryID {
+		t.Fatalf("import history.LibraryID = %d, want %d", got.LibraryID, want.LibraryID)
 	}
 	if got.Filename != want.Filename {
 		t.Fatalf("import history.Filename = %q, want %q", got.Filename, want.Filename)

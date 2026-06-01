@@ -449,6 +449,120 @@ func TestCalibreSyncService_Sync(t *testing.T) {
 	}
 }
 
+func TestCalibreSyncService_SyncStampsImportedBooksWithCalibreOwnerLibrary(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		ownerFor func(t *testing.T, ctx context.Context, database *db.DB) int64
+		wantID   func(t *testing.T, ownerID int64) int64
+	}{
+		{
+			name: "omitted owner uses default library",
+			ownerFor: func(t *testing.T, ctx context.Context, database *db.DB) int64 {
+				t.Helper()
+				return 0
+			},
+			wantID: func(t *testing.T, ownerID int64) int64 {
+				t.Helper()
+				return models.DefaultLibraryID
+			},
+		},
+		{
+			name: "explicit owner uses non-default library",
+			ownerFor: func(t *testing.T, ctx context.Context, database *db.DB) int64 {
+				t.Helper()
+
+				owner := &models.Library{Name: "Calibre Sync Owner " + t.Name()}
+				if _, err := db.NewLibraryRepository(database).Create(ctx, owner); err != nil {
+					t.Fatalf("Create(owner library): %v", err)
+				}
+				if owner.ID == models.DefaultLibraryID {
+					t.Fatalf("owner library ID = default library ID %d; test requires a non-default owner", owner.ID)
+				}
+				return owner.ID
+			},
+			wantID: func(t *testing.T, ownerID int64) int64 {
+				t.Helper()
+				return ownerID
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			database := setupTestDB(t)
+			svc := newSyncService(t, database)
+			ctx := context.Background()
+
+			dir := t.TempDir()
+			createTestCalibreDBWithBooks(t, dir)
+
+			ownerID := tt.ownerFor(t, ctx, database)
+			wantOwnerID := tt.wantID(t, ownerID)
+
+			calibreRepo := db.NewCalibreRepository(database)
+			lib := &models.CalibreLibrary{
+				OwnerLibraryID: ownerID,
+				Name:           "Owner Stamp Sync " + tt.name,
+				LibraryPath:    dir,
+				IsActive:       true,
+			}
+			if _, err := calibreRepo.CreateLibrary(ctx, lib); err != nil {
+				t.Fatalf("CreateLibrary: %v", err)
+			}
+			if lib.OwnerLibraryID != wantOwnerID {
+				t.Fatalf("created CalibreLibrary.OwnerLibraryID = %d, want %d", lib.OwnerLibraryID, wantOwnerID)
+			}
+
+			syncLog, err := svc.Sync(ctx, lib.ID)
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if syncLog == nil {
+				t.Fatal("Sync returned nil sync log")
+			}
+			if syncLog.Status != "completed" {
+				t.Fatalf("syncLog.Status = %q, want completed; log=%+v", syncLog.Status, syncLog)
+			}
+			if syncLog.BooksAdded != 2 {
+				t.Fatalf("syncLog.BooksAdded = %d, want 2; log=%+v", syncLog.BooksAdded, syncLog)
+			}
+
+			mappings, err := calibreRepo.ListBookMappings(ctx, lib.ID)
+			if err != nil {
+				t.Fatalf("ListBookMappings: %v", err)
+			}
+			if len(mappings) != 2 {
+				t.Fatalf("ListBookMappings returned %d mappings, want 2: %+v", len(mappings), mappings)
+			}
+
+			bookRepo := db.NewBookRepository(database)
+			for _, mapping := range mappings {
+				book, err := bookRepo.GetByID(ctx, mapping.BookID)
+				if err != nil {
+					t.Fatalf("GetByID(mapped book %d for calibre book %d): %v", mapping.BookID, mapping.CalibreBookID, err)
+				}
+				if book.LibraryID != wantOwnerID {
+					t.Errorf(
+						"mapped book id=%d calibreBookID=%d title=%q LibraryID=%d, want CalibreLibrary.OwnerLibraryID=%d (calibreLibraryID=%d defaultLibraryID=%d rawOwnerInput=%d)",
+						book.ID,
+						mapping.CalibreBookID,
+						book.Title,
+						book.LibraryID,
+						wantOwnerID,
+						lib.ID,
+						models.DefaultLibraryID,
+						ownerID,
+					)
+				}
+			}
+		})
+	}
+}
+
 func TestCalibreSyncService_SyncIdempotent(t *testing.T) {
 	t.Parallel()
 

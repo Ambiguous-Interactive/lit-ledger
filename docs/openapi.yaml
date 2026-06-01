@@ -822,6 +822,7 @@ components:
           type: string
         libraryScope:
           type: string
+          description: Canonical library scope in the form `library:<id>`.
         role:
           type: string
           enum:
@@ -863,7 +864,8 @@ components:
         - role
       description: >
         Either targetEmail or label is required. Library role invitations
-        require libraryScope; instance_admin invitations must omit libraryScope.
+        require a canonical libraryScope in the form `library:<id>`;
+        instance_admin invitations must omit libraryScope.
       properties:
         targetEmail:
           type: string
@@ -872,6 +874,7 @@ components:
           type: string
         libraryScope:
           type: string
+          description: Canonical library scope in the form `library:<id>`.
         role:
           type: string
           enum:
@@ -903,6 +906,7 @@ components:
           type: string
         libraryScope:
           type: string
+          description: Canonical library scope in the form `library:<id>`.
         role:
           type: string
           enum:

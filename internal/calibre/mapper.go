@@ -37,6 +37,10 @@ import (
 //     UpsertPublisher / UpsertSeries inside the import
 //     transaction, then writes those ids back onto the
 //     freshly-created Book row.
+//   - LibraryID:      the mapper is pure and cannot know which lit-ledger
+//     library owns the Calibre source. CalibreSyncService
+//     stamps CalibreLibrary.OwnerLibraryID immediately after
+//     mapping and before inserting the Book row.
 //   - ID,
 //     CreatedAt,
 //     UpdatedAt,

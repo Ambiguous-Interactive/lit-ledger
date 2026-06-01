@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -19,6 +20,11 @@ import (
 )
 
 func newSourcesTestRig(t *testing.T) (*echo.Echo, *db.SourceConfigRepository, *connector.Registry, *connector.Fake) {
+	e, _, repo, registry, fake := newSourcesTestRigWithDB(t)
+	return e, repo, registry, fake
+}
+
+func newSourcesTestRigWithDB(t *testing.T) (*echo.Echo, *db.DB, *db.SourceConfigRepository, *connector.Registry, *connector.Fake) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	database, err := db.NewDB(dbPath, 1)
@@ -60,7 +66,7 @@ func newSourcesTestRig(t *testing.T) (*echo.Echo, *db.SourceConfigRepository, *c
 	e.PUT("/api/source-configs/:id/schedule", h.SetSchedule)
 	e.DELETE("/api/source-configs/:id/schedule", h.ClearSchedule)
 
-	return e, repo, registry, fake
+	return e, database, repo, registry, fake
 }
 
 func doSourcesRequest(t *testing.T, e *echo.Echo, method, path, body string) *httptest.ResponseRecorder {
@@ -95,9 +101,13 @@ func TestSourcesHandler_ListConnectors(t *testing.T) {
 
 func TestSourcesHandler_CreateAndGetConfig(t *testing.T) {
 	t.Parallel()
-	e, _, _, _ := newSourcesTestRig(t)
+	e, database, _, _, _ := newSourcesTestRigWithDB(t)
+	library := &models.Library{Name: "Sources Handler Library"}
+	if _, err := db.NewLibraryRepository(database).Create(context.Background(), library); err != nil {
+		t.Fatalf("Create(library): %v", err)
+	}
 	rec := doSourcesRequest(t, e, http.MethodPost, "/api/source-configs",
-		`{"sourceId":"librarything","label":"Primary","settings":{"username":"alice"}}`)
+		fmt.Sprintf(`{"libraryId":%d,"sourceId":"librarything","label":"Primary","settings":{"username":"alice"}}`, library.ID))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("Create: status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -107,6 +117,9 @@ func TestSourcesHandler_CreateAndGetConfig(t *testing.T) {
 	}
 	if created.Data.ID == 0 {
 		t.Fatal("expected non-zero ID")
+	}
+	if created.Data.LibraryID != library.ID {
+		t.Fatalf("created libraryId = %d, want %d", created.Data.LibraryID, library.ID)
 	}
 
 	rec = doSourcesRequest(t, e, http.MethodGet, "/api/source-configs", "")

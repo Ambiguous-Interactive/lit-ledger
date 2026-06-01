@@ -128,6 +128,36 @@ func TestBookRepositoryReadingStatusFilterRequiresPositiveUserIDGuard(t *testing
 	}
 }
 
+func TestLibraryOwnershipUpdatePathsDoNotApplyCreateDefaults(t *testing.T) {
+	t.Parallel()
+
+	dbRoot := filepath.Join(dbRepositoryRoot(t), "internal", "db")
+	files := testutil.WalkGoSourceFiles(t, []string{dbRoot}, testutil.WalkOptions{})
+
+	fset := token.NewFileSet()
+	var violations []string
+	for _, path := range files {
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("ParseFile(%q): %v", path, err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || !strings.HasPrefix(strings.ToLower(fn.Name.Name), "update") {
+				continue
+			}
+			if !callsCreateTimeOwnershipDefault(fn.Body) {
+				continue
+			}
+			pos := fset.Position(fn.Pos())
+			violations = append(violations, pos.String()+": "+fn.Name.Name+" applies create-time ownership/default-source normalization in an update path")
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf("repository update paths must preserve ownership/scope fields when the in-memory model has unset values; use update-specific helpers and update owner/source columns only for explicit positive or non-empty values:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
 func TestRepositoryModelUserIDFieldsRequirePositiveGuard(t *testing.T) {
 	t.Parallel()
 
@@ -188,6 +218,28 @@ func TestRepositoryModelUserIDFieldsRequirePositiveGuard(t *testing.T) {
 	if len(violations) > 0 {
 		t.Fatalf("repository methods persisting model-carried UserID fields must fail fast:\n%s", strings.Join(violations, "\n"))
 	}
+}
+
+func callsCreateTimeOwnershipDefault(body *ast.BlockStmt) bool {
+	if body == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(body, func(node ast.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		ident, ok := call.Fun.(*ast.Ident)
+		if ok && (ident.Name == "defaultLibraryIDWhenUnset" || ident.Name == "validateOrDefaultSource") {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 func dbRepositoryRoot(t *testing.T) string {

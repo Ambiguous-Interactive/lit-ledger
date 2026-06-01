@@ -204,6 +204,7 @@ type IdentityService struct {
 	sessionRepo    *db.SessionRepository
 	adminRepo      *db.InstanceAdminRepository
 	invitationRepo *db.InvitationRepository
+	libraryRepo    *db.LibraryRepository
 	identityRepo   *db.ExternalIdentityRepository
 	oidcStateRepo  *db.OIDCAuthStateRepository
 	oidcProvider   OIDCProvider
@@ -241,6 +242,12 @@ func (s *IdentityService) WithOIDC(identityRepo *db.ExternalIdentityRepository, 
 	s.identityRepo = identityRepo
 	s.oidcStateRepo = stateRepo
 	s.oidcProvider = provider
+	return s
+}
+
+// WithLibraries enables library-scope existence checks for invitation creation.
+func (s *IdentityService) WithLibraries(libraryRepo *db.LibraryRepository) *IdentityService {
+	s.libraryRepo = libraryRepo
 	return s
 }
 
@@ -732,12 +739,11 @@ type RedeemInvitationResult struct {
 	SessionToken string
 }
 
-// RedeemInvitation consumes a single-use invitation token, materializes
-// the invitee account, and issues an initial bearer session. Library
-// role/scope membership grants are deferred to Phase 6; the redemption
-// currently writes the user/session (and an instance_admin row when the
-// invitation role is instance_admin) atomically with the invitation
-// state update.
+// RedeemInvitation consumes a single-use invitation token, materializes the
+// invitee account, and issues an initial bearer session. Instance-admin
+// invitations write an instance-admin row; library-role invitations write the
+// matching library_memberships row. Both grant types are atomic with the
+// user/session insert and invitation state update.
 func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvitationInput) (*RedeemInvitationResult, error) {
 	rawToken := strings.TrimSpace(input.InvitationToken)
 	if rawToken == "" {
@@ -877,6 +883,19 @@ func (s *IdentityService) CreateInvitation(ctx context.Context, input CreateInvi
 		}
 	} else if libraryScope == "" {
 		return nil, &ValidationError{Field: "libraryScope", Message: "is required for library role invitations"}
+	} else if libraryID, err := models.ParseLibraryScopeID(libraryScope); err != nil {
+		return nil, &ValidationError{
+			Field:   "libraryScope",
+			Message: "must be a valid library scope",
+			Detail:  err.Error(),
+		}
+	} else if s.libraryRepo != nil {
+		if _, err := s.libraryRepo.GetByID(ctx, libraryID); err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				return nil, &ValidationError{Field: "libraryScope", Message: "must reference an existing library"}
+			}
+			return nil, err
+		}
 	}
 
 	now := s.now()

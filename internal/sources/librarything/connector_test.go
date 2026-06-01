@@ -20,13 +20,16 @@ type fakeImport struct {
 	err       error
 	saw       []byte
 	sawFN     string
+	sawLibID  int64
 	rssItems  []ltapi.RSSItem
+	rssLibID  int64
 	rssResult *services.LibraryThingImportResult
 	rssErr    error
 	rssCalled bool
 }
 
-func (f *fakeImport) ImportLibraryThingTSVDetailed(ctx context.Context, filename string, reader io.Reader) (*services.LibraryThingImportResult, error) {
+func (f *fakeImport) ImportLibraryThingTSVDetailedToLibrary(ctx context.Context, libraryID int64, filename string, reader io.Reader) (*services.LibraryThingImportResult, error) {
+	f.sawLibID = libraryID
 	f.sawFN = filename
 	f.saw, _ = io.ReadAll(reader)
 	if f.err != nil && f.hist == nil {
@@ -35,8 +38,9 @@ func (f *fakeImport) ImportLibraryThingTSVDetailed(ctx context.Context, filename
 	return &services.LibraryThingImportResult{History: f.hist, Skipped: f.skipped}, f.err
 }
 
-func (f *fakeImport) ImportLibraryThingRSSItems(ctx context.Context, items []ltapi.RSSItem) (*services.LibraryThingImportResult, error) {
+func (f *fakeImport) ImportLibraryThingRSSItemsToLibrary(ctx context.Context, libraryID int64, items []ltapi.RSSItem) (*services.LibraryThingImportResult, error) {
 	f.rssCalled = true
+	f.rssLibID = libraryID
 	f.rssItems = items
 	if f.rssResult != nil || f.rssErr != nil {
 		return f.rssResult, f.rssErr
@@ -176,7 +180,7 @@ func TestConnector_ImportOnceDispatches(t *testing.T) {
 	c := New(fake)
 	rep, err := c.ImportOnce(
 		context.Background(),
-		connector.Config{Label: "MyLT"},
+		connector.Config{LibraryID: models.DefaultLibraryID, Label: "MyLT"},
 		strings.NewReader("Title\tAuthor\nExample\tSomeone\n"),
 	)
 	if err != nil {
@@ -187,6 +191,25 @@ func TestConnector_ImportOnceDispatches(t *testing.T) {
 	}
 	if !strings.Contains(fake.sawFN, "MyLT") {
 		t.Errorf("filename does not include label: %q", fake.sawFN)
+	}
+	if fake.sawLibID != models.DefaultLibraryID {
+		t.Errorf("library id = %d, want default library %d", fake.sawLibID, models.DefaultLibraryID)
+	}
+}
+
+func TestConnector_ImportOnceDispatchesConfiguredLibrary(t *testing.T) {
+	t.Parallel()
+	fake := &fakeImport{hist: &models.ImportHistory{RecordCount: 1}}
+	c := New(fake)
+	if _, err := c.ImportOnce(
+		context.Background(),
+		connector.Config{LibraryID: 42, Label: "Library Scoped"},
+		strings.NewReader("Title\tAuthor\nExample\tSomeone\n"),
+	); err != nil {
+		t.Fatalf("ImportOnce: %v", err)
+	}
+	if fake.sawLibID != 42 {
+		t.Fatalf("library id = %d, want 42", fake.sawLibID)
 	}
 }
 
@@ -243,7 +266,7 @@ func TestConnector_SyncIngestsItems(t *testing.T) {
 		},
 	}
 	c := New(fake).WithAPIClient(newStubFactory(stub))
-	rep, err := c.Sync(context.Background(), connector.Config{Settings: json.RawMessage(`{"apiKey":"k","username":"u"}`)})
+	rep, err := c.Sync(context.Background(), connector.Config{LibraryID: 43, Settings: json.RawMessage(`{"apiKey":"k","username":"u"}`)})
 	if err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
@@ -252,6 +275,9 @@ func TestConnector_SyncIngestsItems(t *testing.T) {
 	}
 	if len(fake.rssItems) != 2 {
 		t.Errorf("received %d items, want 2", len(fake.rssItems))
+	}
+	if fake.rssLibID != 43 {
+		t.Errorf("library id = %d, want 43", fake.rssLibID)
 	}
 	if rep.Added != 2 {
 		t.Errorf("Added = %d, want 2", rep.Added)

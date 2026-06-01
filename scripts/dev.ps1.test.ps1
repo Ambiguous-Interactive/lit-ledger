@@ -33,6 +33,154 @@ function Find-FreePort([int]$StartPort) {
     throw "Could not find a free port after 100 attempts starting at $StartPort"
 }
 
+function Read-FileRawOrEmpty([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return ''
+    }
+
+    $content = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+    if ($null -eq $content) {
+        return ''
+    }
+
+    return [string]$content
+}
+
+function Read-FileTrimmedOrEmpty([string]$Path) {
+    return (Read-FileRawOrEmpty -Path $Path).Trim()
+}
+
+function Wait-ForTrimmedFileContent([string]$Path, [datetime]$Deadline) {
+    while ((Get-Date) -lt $Deadline) {
+        $content = Read-FileTrimmedOrEmpty -Path $Path
+        if (-not [string]::IsNullOrWhiteSpace($content)) {
+            return $content
+        }
+        Start-Sleep -Milliseconds 100
+    }
+
+    return Read-FileTrimmedOrEmpty -Path $Path
+}
+
+function Escape-DiagnosticText([string]$Text) {
+    if ($null -eq $Text) {
+        return '<null>'
+    }
+
+    return $Text.Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
+}
+
+function Format-FileDiagnostic([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return "path='$Path' exists=false"
+    }
+
+    try {
+        $raw = Read-FileRawOrEmpty -Path $Path
+        $byteCount = [System.Text.Encoding]::UTF8.GetByteCount($raw)
+        $escaped = Escape-DiagnosticText -Text $raw
+        return "path='$Path' exists=true chars=$($raw.Length) utf8Bytes=$byteCount raw='$escaped'"
+    }
+    catch {
+        return "path='$Path' exists=true readError='$($_.Exception.Message)'"
+    }
+}
+
+function Format-CommandMatches([string]$Name) {
+    try {
+        $matches = @(
+            Get-Command -Name $Name -All -ErrorAction SilentlyContinue |
+                ForEach-Object { "$($_.CommandType):$($_.Source)" }
+        )
+        if ($matches.Count -eq 0) {
+            return '<none>'
+        }
+        return ($matches -join ' | ')
+    }
+    catch {
+        return "<error: $($_.Exception.Message)>"
+    }
+}
+
+function Format-PathHead([int]$Count) {
+    $separator = if ($IsWindows) { ';' } else { ':' }
+    $entries = @($env:PATH -split [regex]::Escape($separator) | Select-Object -First $Count)
+    return ($entries -join ' | ')
+}
+
+function Format-ProcessDiagnostic([System.Diagnostics.Process]$Process) {
+    if ($null -eq $Process) {
+        return 'process=<null>'
+    }
+
+    $state = if ($Process.HasExited) { "exited code=$($Process.ExitCode)" } else { 'running' }
+    $descendants = '<unavailable>'
+    try {
+        $descendantIds = @(Get-DescendantProcessIds -RootPid $Process.Id)
+        if ($descendantIds.Count -eq 0) {
+            $descendants = '<none>'
+        }
+        else {
+            $descendants = ($descendantIds -join ',')
+        }
+    }
+    catch {
+        $descendants = "<error: $($_.Exception.Message)>"
+    }
+
+    return "pid=$($Process.Id) state=$state descendantPids=$descendants"
+}
+
+function Format-NpmMarkerDiagnostic([string]$MarkerFile, [System.Diagnostics.Process]$Process) {
+    $fileDiagnostic = Format-FileDiagnostic -Path $MarkerFile
+    $processDiagnostic = Format-ProcessDiagnostic -Process $Process
+    $pathHead = Format-PathHead -Count 4
+    $commandMatches = Format-CommandMatches -Name 'npm'
+    return "marker={$fileDiagnostic}; process={$processDiagnostic}; markerEnv='$env:LIT_LEDGER_DEV_PS1_TEST_NPM_MARKER'; pathHead='$pathHead'; npmMatches='$commandMatches'"
+}
+
+function Test-ReadFileHelpersHandleEmptyAndMissingFiles {
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("lit-ledger-dev-ps1-read-file-" + [guid]::NewGuid().ToString('N'))
+    try {
+        $null = New-Item -ItemType Directory -Path $tempRoot -Force
+
+        $missingPath = Join-Path $tempRoot 'missing.txt'
+        $emptyPath = Join-Path $tempRoot 'empty.txt'
+        $spacePath = Join-Path $tempRoot 'space.txt'
+        $valuePath = Join-Path $tempRoot 'value.txt'
+
+        $null = New-Item -ItemType File -Path $emptyPath -Force
+        Set-Content -Path $spacePath -Value " `t " -NoNewline -Encoding utf8NoBOM
+        Set-Content -Path $valuePath -Value " marker `r`n" -NoNewline -Encoding utf8NoBOM
+
+        $cases = @(
+            @{ Name = 'missing'; Path = $missingPath; Raw = ''; Trimmed = '' },
+            @{ Name = 'empty'; Path = $emptyPath; Raw = ''; Trimmed = '' },
+            @{ Name = 'whitespace'; Path = $spacePath; Raw = " `t "; Trimmed = '' },
+            @{ Name = 'value'; Path = $valuePath; Raw = " marker `r`n"; Trimmed = 'marker' }
+        )
+
+        foreach ($case in $cases) {
+            $raw = Read-FileRawOrEmpty -Path $case.Path
+            if ($raw -ne $case.Raw) {
+                throw "Read-FileRawOrEmpty($($case.Name)) returned '$raw', want '$($case.Raw)'"
+            }
+
+            $trimmed = Read-FileTrimmedOrEmpty -Path $case.Path
+            if ($trimmed -ne $case.Trimmed) {
+                throw "Read-FileTrimmedOrEmpty($($case.Name)) returned '$trimmed', want '$($case.Trimmed)'"
+            }
+        }
+
+        Write-Host 'PASS: file read helpers handle missing, empty, whitespace, and populated files'
+    }
+    finally {
+        if (Test-Path -LiteralPath $tempRoot) {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Test-DevPs1FailsFastWithoutSetsidOnUnix {
     if (-not ($IsLinux -or $IsMacOS)) {
         Write-Host 'SKIP: setsid preflight behavior applies only on Linux/macOS'
@@ -72,14 +220,14 @@ exit 0
             -RedirectStandardError $stderrPath
 
         if ($proc.ExitCode -eq 0) {
-            $stdout = if (Test-Path $stdoutPath) { Get-Content -Path $stdoutPath -Raw } else { '' }
-            $stderr = if (Test-Path $stderrPath) { Get-Content -Path $stderrPath -Raw } else { '' }
+            $stdout = Read-FileRawOrEmpty -Path $stdoutPath
+            $stderr = Read-FileRawOrEmpty -Path $stderrPath
             throw "Expected dev.ps1 to fail when setsid is missing, but it exited 0`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
         }
 
         $combined = @(
-            if (Test-Path $stdoutPath) { Get-Content -Path $stdoutPath -Raw }
-            if (Test-Path $stderrPath) { Get-Content -Path $stderrPath -Raw }
+            Read-FileRawOrEmpty -Path $stdoutPath
+            Read-FileRawOrEmpty -Path $stderrPath
         ) -join "`n"
 
         if ($combined -notmatch 'Required command not found: setsid') {
@@ -256,14 +404,14 @@ wait "$!"
 
         while ((Get-Date) -lt $deadline) {
             if ($null -eq $devPid -and (Test-Path $devPidFile)) {
-                $devPidRaw = (Get-Content -Path $devPidFile -Raw).Trim()
+                $devPidRaw = Read-FileTrimmedOrEmpty -Path $devPidFile
                 if (-not [string]::IsNullOrWhiteSpace($devPidRaw)) {
                     $devPid = [int]$devPidRaw
                 }
             }
 
-            $stdout = if (Test-Path $stdoutPath) { Get-Content -Path $stdoutPath -Raw } else { '' }
-            $stderr = if (Test-Path $stderrPath) { Get-Content -Path $stderrPath -Raw } else { '' }
+            $stdout = Read-FileRawOrEmpty -Path $stdoutPath
+            $stderr = Read-FileRawOrEmpty -Path $stderrPath
 
             if ($stdout -match 'STATE: running') {
                 $sawRunning = $true
@@ -289,8 +437,8 @@ wait "$!"
         }
 
         if ($null -eq $devPid) {
-            $stderr = if (Test-Path $stderrPath) { Get-Content -Path $stderrPath -Raw } else { '' }
-            $stdout = if (Test-Path $stdoutPath) { Get-Content -Path $stdoutPath -Raw } else { '' }
+            $stderr = Read-FileRawOrEmpty -Path $stderrPath
+            $stdout = Read-FileRawOrEmpty -Path $stdoutPath
             throw "Did not capture dev.ps1 process id before readiness timeout`nSTDOUT:`n$stdout`nSTDERR:`n$stderr"
         }
 
@@ -314,7 +462,7 @@ wait "$!"
             throw 'Fake backend env file was not created'
         }
 
-        $backendEnv = Get-Content -Path $backendEnvFile -Raw
+        $backendEnv = Read-FileRawOrEmpty -Path $backendEnvFile
         if ($backendEnv -notmatch 'LIT_LEDGER_DEPS_DEV_FALLBACK=1') {
             throw "Expected -NoDeps to set LIT_LEDGER_DEPS_DEV_FALLBACK=1 for backend`nENV:`n$backendEnv"
         }
@@ -323,14 +471,14 @@ wait "$!"
             throw "Expected -NoOtel to set OTEL_OPT_OUT=1 for backend`nENV:`n$backendEnv"
         }
 
-        $workerPidRaw = (Get-Content -Path $workerPidFile -Raw).Trim()
+        $workerPidRaw = Read-FileTrimmedOrEmpty -Path $workerPidFile
         if ([string]::IsNullOrWhiteSpace($workerPidRaw)) {
             throw 'Fake backend worker pid file was empty'
         }
 
         $workerPid = [int]$workerPidRaw
 
-        $backendRootPidRaw = (Get-Content -Path $backendRootPidFile -Raw).Trim()
+        $backendRootPidRaw = Read-FileTrimmedOrEmpty -Path $backendRootPidFile
         if ([string]::IsNullOrWhiteSpace($backendRootPidRaw)) {
             throw 'Fake backend root pid file was empty'
         }
@@ -911,16 +1059,16 @@ exit 73
             throw 'Start-ManagedProcess returned a null Process'
         }
 
-        # Poll up to ~10s for the marker file (proves the fake npm.cmd actually
-        # executed through cmd.exe).
+        # Poll up to ~10s for non-empty marker content. On Windows a batch
+        # redirect can create the marker before the echo payload is visible;
+        # treating existence alone as readiness made this test flaky under
+        # CI when Get-Content -Raw briefly returned $null.
         $markerDeadline = (Get-Date).AddSeconds(10)
-        while ((Get-Date) -lt $markerDeadline -and -not (Test-Path $markerFile)) {
-            Start-Sleep -Milliseconds 100
-        }
-
-        if (-not (Test-Path $markerFile)) {
-            $exitState = if ($proc.HasExited) { "exited (code=$($proc.ExitCode))" } else { 'running' }
-            throw "Fake npm.cmd marker file was not created within 10s (process state: $exitState); shim was not launched via cmd.exe (regression: ExternalScript precedence selected npm.ps1, OR multi-match array coerced to space-joined string)"
+        $markerText = Wait-ForTrimmedFileContent -Path $markerFile -Deadline $markerDeadline
+        if ([string]::IsNullOrWhiteSpace($markerText)) {
+            $markerState = if (Test-Path -LiteralPath $markerFile) { 'exists but is empty' } else { 'absent' }
+            $diagnostic = Format-NpmMarkerDiagnostic -MarkerFile $markerFile -Process $proc
+            throw "Fake npm.cmd marker content was not readable within 10s (marker state: $markerState); shim was not launched via cmd.exe or marker write did not complete. Diagnostic: $diagnostic"
         }
 
         # PATH-first determinism: marker MUST be 'launched-from-A' (dirA is
@@ -928,16 +1076,18 @@ exit 73
         # is following the wrong ordering. If it contains "BUG:" the .ps1
         # tripwire was somehow selected. Use exact equality (not regex) so
         # accidental whitespace / extra content surfaces.
-        $markerText = (Get-Content -Path $markerFile -Raw).Trim()
         if ($markerText -match 'BUG:') {
-            throw "npm.ps1 tripwire was invoked (marker text: '$markerText'); -CommandType Application filter regressed"
+            $diagnostic = Format-NpmMarkerDiagnostic -MarkerFile $markerFile -Process $proc
+            throw "npm.ps1 tripwire was invoked (marker text: '$markerText'); -CommandType Application filter regressed. Diagnostic: $diagnostic"
         }
         if ($markerText -ne 'launched-from-A') {
-            throw "Marker file content was '$markerText'; expected exactly 'launched-from-A' (proves PATH-first wins with Select-Object -First 1; 'launched-from-B' would indicate wrong-direction selection, anything else indicates multi-match array coercion or shim corruption)"
+            $diagnostic = Format-NpmMarkerDiagnostic -MarkerFile $markerFile -Process $proc
+            throw "Marker file content was '$markerText'; expected exactly 'launched-from-A' (proves PATH-first wins with Select-Object -First 1; 'launched-from-B' would indicate wrong-direction selection, anything else indicates multi-match array coercion or shim corruption). Diagnostic: $diagnostic"
         }
 
         if ($proc.HasExited) {
-            throw "Process unexpectedly exited (code=$($proc.ExitCode)) before cleanup; expected to be idling via ping"
+            $diagnostic = Format-NpmMarkerDiagnostic -MarkerFile $markerFile -Process $proc
+            throw "Process unexpectedly exited (code=$($proc.ExitCode)) before cleanup; expected to be idling via ping. Diagnostic: $diagnostic"
         }
 
         # Capture descendants BEFORE killing (kill removes them from the table).
@@ -956,13 +1106,15 @@ exit 73
 
         $rootAlive = $null -ne (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)
         if ($rootAlive -and -not $proc.HasExited) {
-            throw "Stop-ProcessTree did not terminate root cmd.exe process (pid=$($proc.Id))"
+            $diagnostic = Format-NpmMarkerDiagnostic -MarkerFile $markerFile -Process $proc
+            throw "Stop-ProcessTree did not terminate root cmd.exe process (pid=$($proc.Id)). Diagnostic: $diagnostic"
         }
 
         foreach ($descPid in $capturedDescendantPids) {
             $descAlive = $null -ne (Get-Process -Id $descPid -ErrorAction SilentlyContinue)
             if ($descAlive) {
-                throw "Stop-ProcessTree did not terminate descendant process (pid=$descPid)"
+                $diagnostic = Format-NpmMarkerDiagnostic -MarkerFile $markerFile -Process $proc
+                throw "Stop-ProcessTree did not terminate descendant process (pid=$descPid). Diagnostic: $diagnostic"
             }
         }
 
@@ -1476,7 +1628,7 @@ exit 0
             throw "Fake npm stub was not invoked -- marker file '$markerFile' was not created"
         }
 
-        $markerContent = (Get-Content -Path $markerFile -Raw).Trim()
+        $markerContent = Read-FileTrimmedOrEmpty -Path $markerFile
         $expectedInstall = 'install --workspaces --include-workspace-root --include=dev --include=optional'
         $expectedExec = 'exec --no --workspace web -- vite --version'
         $markerLines = @($markerContent -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
@@ -2077,7 +2229,7 @@ function Test-GetWorkspaceResolutionDiagnosticIncludesProbeStderr {
             $stderrWriter.Dispose()
             [Console]::SetError($origErr)
         }
-        $capturedString = Get-Content -Path $stderrFile -Raw
+        $capturedString = Read-FileRawOrEmpty -Path $stderrFile
 
         if ($capturedString -notmatch 'Node probe stderr') {
             throw "Diagnostic missing 'Node probe stderr' section: $capturedString"
@@ -2104,7 +2256,7 @@ function Test-GetWorkspaceResolutionDiagnosticIncludesProbeStderr {
             $stderrWriter2.Dispose()
             [Console]::SetError($origErr)
         }
-        $capturedEmptyString = Get-Content -Path $stderrFileEmpty -Raw
+        $capturedEmptyString = Read-FileRawOrEmpty -Path $stderrFileEmpty
         if ($capturedEmptyString -match 'Node probe stderr') {
             throw "Diagnostic emitted 'Node probe stderr' section even though ProbeStderr was empty"
         }
@@ -2224,7 +2376,7 @@ exit 0
             throw "Heal stubs were not invoked -- marker file '$markerFile' was not created"
         }
 
-        $markerContent = (Get-Content -Path $markerFile -Raw)
+        $markerContent = Read-FileRawOrEmpty -Path $markerFile
         # `clean` must appear before any `install ` line.
         $cleanIdx = $markerContent.IndexOf('clean')
         $installIdx = $markerContent.IndexOf('install ')
@@ -2368,6 +2520,7 @@ function Test-StopProcessTreeManyDescendantsDoesNotThrow {
     Invoke-StopProcessTreeWithFakeDescendantCount -DescendantCount 3
 }
 
+Test-ReadFileHelpersHandleEmptyAndMissingFiles
 Test-DevPs1FailsFastWithoutSetsidOnUnix
 Test-DevPs1BackendOnlyWithFakeGo
 Test-DevPs1InotifyPreflightNoOp

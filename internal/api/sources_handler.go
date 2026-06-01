@@ -125,10 +125,11 @@ func (h *SourcesHandlerV2) ListConnectors(c echo.Context) error {
 
 // createSourceConfigRequest is the JSON body of POST /api/source-configs.
 type createSourceConfigRequest struct {
-	SourceID string          `json:"sourceId"`
-	Label    string          `json:"label"`
-	Settings json.RawMessage `json:"settings,omitempty"`
-	Enabled  *bool           `json:"enabled,omitempty"`
+	LibraryID int64           `json:"libraryId,omitempty"`
+	SourceID  string          `json:"sourceId"`
+	Label     string          `json:"label"`
+	Settings  json.RawMessage `json:"settings,omitempty"`
+	Enabled   *bool           `json:"enabled,omitempty"`
 }
 
 // updateSourceConfigRequest is the JSON body of PUT /api/source-configs/:id.
@@ -248,10 +249,11 @@ func (h *SourcesHandlerV2) CreateConfig(c echo.Context) error {
 		enabled = *req.Enabled
 	}
 	cfg := &models.SourceConfig{
-		SourceID: req.SourceID,
-		Label:    req.Label,
-		Settings: req.Settings,
-		Enabled:  enabled,
+		LibraryID: req.LibraryID,
+		SourceID:  req.SourceID,
+		Label:     req.Label,
+		Settings:  req.Settings,
+		Enabled:   enabled,
 	}
 	if err := h.repo.Create(c.Request().Context(), cfg); err != nil {
 		return handleError(c, err)
@@ -521,6 +523,7 @@ func (h *SourcesHandlerV2) ClearSchedule(c echo.Context) error {
 func toConnectorConfig(cfg *models.SourceConfig) connector.Config {
 	return connector.Config{
 		ID:        cfg.ID,
+		LibraryID: cfg.LibraryID,
 		SourceID:  cfg.SourceID,
 		Label:     cfg.Label,
 		Settings:  cfg.Settings,

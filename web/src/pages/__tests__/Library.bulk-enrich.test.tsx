@@ -16,6 +16,7 @@ import realtimeManager from "@/lib/realtime";
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
     id: 1,
+    libraryId: 1,
     title: "Some Book",
     source: "manual",
     createdAt: "2026-04-26T00:00:00Z",

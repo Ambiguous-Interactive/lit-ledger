@@ -5,11 +5,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/sources"
 	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
 )
+
+func TestDedupeWorkKeyUniqueViolationRecognizesPostgresSQLState(t *testing.T) {
+	t.Parallel()
+
+	err := &pgconn.PgError{Code: "23505", ConstraintName: "idx_books_library_work_key_unique"}
+	if !isWorkKeyUniqueViolation(err) {
+		t.Fatal("Postgres unique_violation SQLSTATE 23505 was not classified as a work-key unique violation")
+	}
+}
 
 // Build an ImportService wired with the editions repo so the dedupe
 // pathway fires. Returns the service plus the DB so tests can inspect.

@@ -118,6 +118,11 @@ func (r *CalibreRepository) InsertDigitalFileForEdition(
 
 // CreateLibrary inserts a new Calibre library and returns its ID.
 func (r *CalibreRepository) CreateLibrary(ctx context.Context, lib *models.CalibreLibrary) (int64, error) {
+	ownerLibraryID, err := defaultLibraryIDWhenUnset("calibre repository", lib.OwnerLibraryID)
+	if err != nil {
+		return 0, err
+	}
+	lib.OwnerLibraryID = ownerLibraryID
 	if lib.CreatedAt.Time.IsZero() {
 		lib.CreatedAt = models.Now()
 	}
@@ -136,12 +141,13 @@ func (r *CalibreRepository) CreateLibrary(ctx context.Context, lib *models.Calib
 	}
 
 	query := r.rewrite(
-		`INSERT INTO calibre_libraries (name, library_path, is_active, last_sync_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		`INSERT INTO calibre_libraries (owner_library_id, name, library_path, is_active, last_sync_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err = r.db.Writer().QueryRowContext(ctx,
 		query,
+		lib.OwnerLibraryID,
 		lib.Name,
 		lib.LibraryPath,
 		isActive,
@@ -159,7 +165,7 @@ func (r *CalibreRepository) CreateLibrary(ctx context.Context, lib *models.Calib
 // GetLibrary retrieves a Calibre library by ID.
 func (r *CalibreRepository) GetLibrary(ctx context.Context, id int64) (*models.CalibreLibrary, error) {
 	query := r.rewrite(
-		`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
+		`SELECT id, owner_library_id, name, library_path, is_active, last_sync_at, created_at, updated_at
 		FROM calibre_libraries WHERE id = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
 	row := r.db.Reader().QueryRowContext(ctx, query, id)
@@ -174,7 +180,7 @@ func (r *CalibreRepository) GetLibrary(ctx context.Context, id int64) (*models.C
 // GetLibraryByPath retrieves a Calibre library by its library path.
 func (r *CalibreRepository) GetLibraryByPath(ctx context.Context, path string) (*models.CalibreLibrary, error) {
 	query := r.rewrite(
-		`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
+		`SELECT id, owner_library_id, name, library_path, is_active, last_sync_at, created_at, updated_at
 		FROM calibre_libraries WHERE library_path = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; path is still bound as a parameter
 	row := r.db.Reader().QueryRowContext(ctx, query, path)
@@ -188,7 +194,7 @@ func (r *CalibreRepository) GetLibraryByPath(ctx context.Context, path string) (
 
 // ListLibraries returns all Calibre libraries.
 func (r *CalibreRepository) ListLibraries(ctx context.Context) ([]models.CalibreLibrary, error) {
-	query := r.rewrite(`SELECT id, name, library_path, is_active, last_sync_at, created_at, updated_at
+	query := r.rewrite(`SELECT id, owner_library_id, name, library_path, is_active, last_sync_at, created_at, updated_at
 		FROM calibre_libraries ORDER BY id`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
 	rows, err := r.db.Reader().QueryContext(ctx, query)
@@ -203,7 +209,7 @@ func (r *CalibreRepository) ListLibraries(ctx context.Context) ([]models.Calibre
 		var isActive sql.NullInt64
 		var lastSyncAt sql.NullInt64
 
-		if err := rows.Scan(&lib.ID, &lib.Name, &lib.LibraryPath, &isActive, &lastSyncAt, &lib.CreatedAt, &lib.UpdatedAt); err != nil {
+		if err := rows.Scan(&lib.ID, &lib.OwnerLibraryID, &lib.Name, &lib.LibraryPath, &isActive, &lastSyncAt, &lib.CreatedAt, &lib.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scanning calibre library row: %w", err)
 		}
 
@@ -226,6 +232,10 @@ func (r *CalibreRepository) ListLibraries(ctx context.Context) ([]models.Calibre
 
 // UpdateLibrary modifies an existing Calibre library.
 func (r *CalibreRepository) UpdateLibrary(ctx context.Context, lib *models.CalibreLibrary) error {
+	ownerLibraryID, updateOwnerLibraryID, err := libraryIDUpdate("calibre repository", lib.OwnerLibraryID)
+	if err != nil {
+		return err
+	}
 	lib.UpdatedAt = models.Now()
 
 	isActive := int64(0)
@@ -238,18 +248,18 @@ func (r *CalibreRepository) UpdateLibrary(ctx context.Context, lib *models.Calib
 		lastSyncAt = sql.NullInt64{Int64: lib.LastSyncAt.Time.UnixMilli(), Valid: true}
 	}
 
-	query := r.rewrite(
-		`UPDATE calibre_libraries SET name = ?, library_path = ?, is_active = ?, last_sync_at = ?, updated_at = ?
-		WHERE id = ?`)
+	query := `UPDATE calibre_libraries SET`
+	args := []any{}
+	if updateOwnerLibraryID {
+		query += ` owner_library_id = ?,`
+		args = append(args, ownerLibraryID)
+		lib.OwnerLibraryID = ownerLibraryID
+	}
+	query += ` name = ?, library_path = ?, is_active = ?, last_sync_at = ?, updated_at = ?
+		WHERE id = ?`
+	args = append(args, lib.Name, lib.LibraryPath, isActive, lastSyncAt, lib.UpdatedAt, lib.ID)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library fields are still bound as parameters
-	result, err := r.db.Writer().ExecContext(ctx, query,
-		lib.Name,
-		lib.LibraryPath,
-		isActive,
-		lastSyncAt,
-		lib.UpdatedAt,
-		lib.ID,
-	)
+	result, err := r.db.Writer().ExecContext(ctx, r.rewrite(query), args...)
 	if err != nil {
 		return fmt.Errorf("updating calibre library: %w", err)
 	}
@@ -261,7 +271,24 @@ func (r *CalibreRepository) UpdateLibrary(ctx context.Context, lib *models.Calib
 	if affected == 0 {
 		return fmt.Errorf("calibre library %d: %w", lib.ID, ErrNotFound)
 	}
+	if !updateOwnerLibraryID {
+		ownerLibraryID, err := r.currentCalibreOwnerLibraryID(ctx, lib.ID)
+		if err != nil {
+			return err
+		}
+		lib.OwnerLibraryID = ownerLibraryID
+	}
 	return nil
+}
+
+func (r *CalibreRepository) currentCalibreOwnerLibraryID(ctx context.Context, libraryID int64) (int64, error) {
+	query := r.rewrite(`SELECT owner_library_id FROM calibre_libraries WHERE id = ?`)
+	var ownerLibraryID int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; libraryID is still bound as a parameter
+	if err := r.db.Writer().QueryRowContext(ctx, query, libraryID).Scan(&ownerLibraryID); err != nil {
+		return 0, fmt.Errorf("reading calibre library %d owner_library_id after update: %w", libraryID, err)
+	}
+	return ownerLibraryID, nil
 }
 
 // DeleteLibrary removes a Calibre library by ID.
@@ -1188,7 +1215,7 @@ func scanCalibreLibrary(row *sql.Row) (*models.CalibreLibrary, error) {
 	var isActive sql.NullInt64
 	var lastSyncAt sql.NullInt64
 
-	err := row.Scan(&lib.ID, &lib.Name, &lib.LibraryPath, &isActive, &lastSyncAt, &lib.CreatedAt, &lib.UpdatedAt)
+	err := row.Scan(&lib.ID, &lib.OwnerLibraryID, &lib.Name, &lib.LibraryPath, &isActive, &lastSyncAt, &lib.CreatedAt, &lib.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}

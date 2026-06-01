@@ -45,6 +45,7 @@ type DedupeRepos struct {
 // title+author is tried last and does not stamp work_key because the incoming
 // typo should not become the canonical fast-path key.
 type ExistingBookLookup struct {
+	LibraryID     int64
 	WorkKey       string
 	ISBNs         []string
 	Title         string
@@ -75,7 +76,7 @@ func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBoo
 	// 1) Fast path: the work key is the canonical dedupe primitive.
 	workKey := strings.TrimSpace(lookup.WorkKey)
 	if workKey != "" {
-		existing, err := repos.Books.FindByWorkKey(ctx, workKey)
+		existing, err := findByWorkKeyForLookup(ctx, repos.Books, lookup.LibraryID, workKey)
 		if err == nil && existing != nil {
 			return existing, nil
 		}
@@ -92,7 +93,7 @@ func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBoo
 		if isbn == "" {
 			continue
 		}
-		existing, err := repos.Books.FindByISBN(ctx, isbn)
+		existing, err := findByISBNForLookup(ctx, repos.Books, lookup.LibraryID, isbn)
 		if err == nil && existing != nil {
 			if workKey != "" {
 				stampWorkKeyIfMissing(ctx, repos, existing, workKey)
@@ -111,7 +112,7 @@ func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBoo
 	title := strings.TrimSpace(lookup.Title)
 	author := strings.TrimSpace(lookup.PrimaryAuthor)
 	if title != "" && author != "" {
-		existing, exact, err := findBookByTitleAuthorForDedupe(ctx, repos.Books, title, author)
+		existing, exact, err := findBookByTitleAuthorForDedupe(ctx, repos.Books, lookup.LibraryID, title, author)
 		if err == nil && existing != nil {
 			if exact && workKey != "" {
 				stampWorkKeyIfMissing(ctx, repos, existing, workKey)
@@ -126,8 +127,28 @@ func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBoo
 	return nil, nil
 }
 
-func findBookByTitleAuthorForDedupe(ctx context.Context, books *db.BookRepository, title, author string) (*models.Book, bool, error) {
-	existing, err := books.FindByTitleAndAuthor(ctx, title, author)
+func findByWorkKeyForLookup(ctx context.Context, books *db.BookRepository, libraryID int64, workKey string) (*models.Book, error) {
+	if libraryID > 0 {
+		return books.FindByWorkKeyInLibrary(ctx, libraryID, workKey)
+	}
+	return books.FindByWorkKey(ctx, workKey)
+}
+
+func findByISBNForLookup(ctx context.Context, books *db.BookRepository, libraryID int64, isbn string) (*models.Book, error) {
+	if libraryID > 0 {
+		return books.FindByISBNInLibrary(ctx, libraryID, isbn)
+	}
+	return books.FindByISBN(ctx, isbn)
+}
+
+func findBookByTitleAuthorForDedupe(ctx context.Context, books *db.BookRepository, libraryID int64, title, author string) (*models.Book, bool, error) {
+	var existing *models.Book
+	var err error
+	if libraryID > 0 {
+		existing, err = books.FindByTitleAndAuthorInLibrary(ctx, libraryID, title, author)
+	} else {
+		existing, err = books.FindByTitleAndAuthor(ctx, title, author)
+	}
 	if err == nil && existing != nil {
 		return existing, true, nil
 	}
@@ -135,7 +156,11 @@ func findBookByTitleAuthorForDedupe(ctx context.Context, books *db.BookRepositor
 		return nil, false, err
 	}
 
-	existing, err = books.FindByFuzzyTitleAndAuthor(ctx, title, author)
+	if libraryID > 0 {
+		existing, err = books.FindByFuzzyTitleAndAuthorInLibrary(ctx, libraryID, title, author)
+	} else {
+		existing, err = books.FindByFuzzyTitleAndAuthor(ctx, title, author)
+	}
 	if err == nil && existing != nil {
 		return existing, false, nil
 	}
@@ -173,7 +198,7 @@ func stampWorkKeyIfMissing(ctx context.Context, repos DedupeRepos, existing *mod
 
 // CreateBookWithWorkKey performs an INSERT on books and stamps work_key
 // in the same logical step. If a concurrent writer wins the race on the
-// partial UNIQUE index (idx_books_work_key_unique, migration 021), this
+// partial UNIQUE index (idx_books_library_work_key_unique, migration 040), this
 // call's SetWorkKey fails with a UNIQUE-constraint error; we delete the
 // orphaned Book row we just inserted, re-run FindByWorkKey, and return
 // the winner's Book so the caller attaches its edition to that row.
@@ -199,7 +224,7 @@ func CreateBookWithWorkKey(ctx context.Context, repos DedupeRepos, incoming *mod
 		return incoming, true, nil
 	}
 	if sErr := repos.Books.SetWorkKey(ctx, id, workKey); sErr != nil {
-		if isUniqueViolation(sErr) {
+		if isWorkKeyUniqueViolation(sErr) {
 			// A concurrent writer already landed a row with this
 			// work_key. Delete our just-created orphan so the
 			// two goroutines together end up with exactly one
@@ -207,7 +232,7 @@ func CreateBookWithWorkKey(ctx context.Context, repos DedupeRepos, incoming *mod
 			// if it fails we still return the winner, and a nightly
 			// "orphan rows with no editions" sweep (which this
 			// project doesn't ship yet) would clean up.
-			if existing, fErr := repos.Books.FindByWorkKey(ctx, workKey); fErr == nil && existing != nil {
+			if existing, fErr := findByWorkKeyForLookup(ctx, repos.Books, incoming.LibraryID, workKey); fErr == nil && existing != nil {
 				if existing.ID != id {
 					_ = repos.Books.Delete(ctx, id)
 				}
@@ -219,17 +244,8 @@ func CreateBookWithWorkKey(ctx context.Context, repos DedupeRepos, incoming *mod
 	return incoming, true, nil
 }
 
-// isUniqueViolation reports whether `err` is a SQLite UNIQUE-constraint
-// failure. Kept as a helper (rather than inlined at every call site) so
-// adding a second driver later — or switching to error codes via
-// errors.As — is a one-line change.
-func isUniqueViolation(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "UNIQUE constraint failed") ||
-		strings.Contains(msg, "constraint failed: UNIQUE")
+func isWorkKeyUniqueViolation(err error) bool {
+	return db.IsUniqueConstraintErr(err)
 }
 
 // RecomputeMediaTypeFromEditions reads every edition on `bookID`, derives

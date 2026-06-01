@@ -39,6 +39,7 @@ func cleanCalibreContractTables(t *testing.T, database *DB) {
 	}{
 		{query: "DELETE FROM calibre_libraries WHERE library_path LIKE ?", args: []any{calibreContractPathPrefix + "%"}},
 		{query: "DELETE FROM books WHERE title LIKE ?", args: []any{calibreContractBookTitlePrefix + "%"}},
+		{query: "DELETE FROM libraries WHERE name LIKE ?", args: []any{calibreContractLibraryNamePrefix + "%"}},
 	}
 	for _, cleanup := range cleanups {
 		query := database.Dialect().RewritePlaceholders(cleanup.query)
@@ -54,6 +55,7 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 
 	ctx := context.Background()
 	repo := NewCalibreRepository(database)
+	libraryRepo := NewLibraryRepository(database)
 
 	// --- Library lifecycle ---------------------------------------------
 
@@ -64,12 +66,17 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("GetLibraryByPath(missing) error = %v, want ErrNotFound", err)
 	}
 
+	ownerLibrary := &models.Library{Name: calibreContractLibraryNamePrefix + "Owner"}
+	if _, err := libraryRepo.Create(ctx, ownerLibrary); err != nil {
+		t.Fatalf("Create(owner library) returned error: %v", err)
+	}
 	lastSync := models.FromUnixMilli(1_700_000_010_000)
 	alpha := &models.CalibreLibrary{
-		Name:        calibreContractLibraryNamePrefix + "Alpha",
-		LibraryPath: calibreContractPathPrefix + "alpha",
-		IsActive:    true,
-		LastSyncAt:  &lastSync,
+		OwnerLibraryID: ownerLibrary.ID,
+		Name:           calibreContractLibraryNamePrefix + "Alpha",
+		LibraryPath:    calibreContractPathPrefix + "alpha",
+		IsActive:       true,
+		LastSyncAt:     &lastSync,
 	}
 	alphaID, err := repo.CreateLibrary(ctx, alpha)
 	if err != nil {
@@ -89,6 +96,9 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	if _, err := repo.CreateLibrary(ctx, beta); err != nil {
 		t.Fatalf("CreateLibrary(beta) returned error: %v", err)
 	}
+	if beta.OwnerLibraryID != models.DefaultLibraryID {
+		t.Fatalf("CreateLibrary(beta) OwnerLibraryID = %d, want default library %d", beta.OwnerLibraryID, models.DefaultLibraryID)
+	}
 
 	libraries, err := repo.ListLibraries(ctx)
 	if err != nil {
@@ -105,6 +115,21 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	}
 	assertCalibreLibraryFields(t, repo, alpha)
 	assertCalibreLibraryLastSyncNull(t, database, alpha.ID)
+
+	alpha.OwnerLibraryID = 0
+	if err := repo.UpdateLibrary(ctx, alpha); err != nil {
+		t.Fatalf("UpdateLibrary(alpha with unset OwnerLibraryID) returned error: %v", err)
+	}
+	if alpha.OwnerLibraryID != ownerLibrary.ID {
+		t.Fatalf("UpdateLibrary(alpha with unset OwnerLibraryID) model OwnerLibraryID = %d, want preserved %d", alpha.OwnerLibraryID, ownerLibrary.ID)
+	}
+	gotLibrary, err := repo.GetLibrary(ctx, alpha.ID)
+	if err != nil {
+		t.Fatalf("GetLibrary(alpha after unset-OwnerLibraryID update) returned error: %v", err)
+	}
+	if gotLibrary.OwnerLibraryID != ownerLibrary.ID {
+		t.Fatalf("UpdateLibrary(alpha with unset OwnerLibraryID) persisted OwnerLibraryID = %d, want preserved %d", gotLibrary.OwnerLibraryID, ownerLibrary.ID)
+	}
 
 	newSyncAt := models.FromUnixMilli(1_700_000_011_000)
 	if err := repo.UpdateLastSyncAt(ctx, alpha.ID, newSyncAt); err != nil {
@@ -726,7 +751,7 @@ func assertCalibreLibraryFields(t *testing.T, repo *CalibreRepository, want *mod
 	if err != nil {
 		t.Fatalf("GetLibrary(%d) returned error: %v", want.ID, err)
 	}
-	if got.Name != want.Name || got.LibraryPath != want.LibraryPath || got.IsActive != want.IsActive {
+	if got.Name != want.Name || got.LibraryPath != want.LibraryPath || got.IsActive != want.IsActive || got.OwnerLibraryID != want.OwnerLibraryID {
 		t.Fatalf("library fields = %+v, want %+v", got, want)
 	}
 	if (got.LastSyncAt == nil) != (want.LastSyncAt == nil) {

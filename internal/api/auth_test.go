@@ -1252,11 +1252,12 @@ func TestAuthRecoverySessionNoActiveAdmin(t *testing.T) {
 func TestAuthInvitationManagementFlow(t *testing.T) {
 	t.Parallel()
 
-	e, _ := setupTestServer(t)
+	e, database := setupTestServer(t)
 	adminToken := bootstrapAdminSessionToken(t, e, "Invitation Admin")
+	libraryScope := createAuthTestLibraryScope(t, database, "Invitation Management Library")
 
 	create := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations",
-		`{"targetEmail":" INVITE@EXAMPLE.TEST ","label":" Reader Invite ","libraryScope":" library:main ","role":"reader"}`,
+		fmt.Sprintf(`{"targetEmail":" INVITE@EXAMPLE.TEST ","label":" Reader Invite ","libraryScope":" %s ","role":"reader"}`, libraryScope),
 		map[string]string{echo.HeaderAuthorization: "Bearer " + adminToken})
 	if create.Code != http.StatusCreated {
 		t.Fatalf("create invitation status = %d, want 201. body=%s", create.Code, create.Body.String())
@@ -1289,8 +1290,8 @@ func TestAuthInvitationManagementFlow(t *testing.T) {
 	if createResp.Data.Role != models.InvitationRoleReader {
 		t.Fatalf("role = %q, want %q", createResp.Data.Role, models.InvitationRoleReader)
 	}
-	if createResp.Data.LibraryScope != "library:main" {
-		t.Fatalf("libraryScope = %q, want trimmed library:main", createResp.Data.LibraryScope)
+	if createResp.Data.LibraryScope != libraryScope {
+		t.Fatalf("libraryScope = %q, want trimmed %s", createResp.Data.LibraryScope, libraryScope)
 	}
 	if createResp.Data.CreatedByUserID == nil || *createResp.Data.CreatedByUserID == 0 {
 		t.Fatalf("createdByUserId = %v, want admin user id", createResp.Data.CreatedByUserID)
@@ -1477,8 +1478,9 @@ func TestAuthInvitationCreateValidation(t *testing.T) {
 
 // createInvitationAsAdmin issues a fresh invitation via the admin API
 // and returns the one-time raw invitation token plus the invitation id.
-func createInvitationAsAdmin(t *testing.T, e *echo.Echo, adminToken, body string) (string, int64) {
+func createInvitationAsAdmin(t *testing.T, e *echo.Echo, database *db.DB, adminToken, body string) (string, int64) {
 	t.Helper()
+	body = canonicalizeInvitationLibraryScopeForTest(t, database, body)
 	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations", body, map[string]string{
 		echo.HeaderAuthorization: "Bearer " + adminToken,
 	})
@@ -1498,12 +1500,46 @@ func createInvitationAsAdmin(t *testing.T, e *echo.Echo, adminToken, body string
 	return resp.Data.InvitationToken, resp.Data.ID
 }
 
+func canonicalizeInvitationLibraryScopeForTest(t *testing.T, database *db.DB, body string) string {
+	t.Helper()
+	if database == nil || !strings.Contains(body, `"libraryScope"`) {
+		return body
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		return body
+	}
+	role, _ := payload["role"].(string)
+	scope, _ := payload["libraryScope"].(string)
+	if role == models.InvitationRoleInstanceAdmin || strings.TrimSpace(scope) == "" {
+		return body
+	}
+	if _, err := models.ParseLibraryScopeID(scope); err == nil {
+		return body
+	}
+	payload["libraryScope"] = createAuthTestLibraryScope(t, database, "Auth Test Library "+strings.TrimPrefix(scope, models.LibraryScopePrefix))
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal canonicalized invitation request: %v", err)
+	}
+	return string(encoded)
+}
+
+func createAuthTestLibraryScope(t *testing.T, database *db.DB, name string) string {
+	t.Helper()
+	library := &models.Library{Name: name}
+	if _, err := db.NewLibraryRepository(database).Create(context.Background(), library); err != nil {
+		t.Fatalf("Create(test library %q) returned error: %v", name, err)
+	}
+	return models.FormatLibraryScope(library.ID)
+}
+
 func TestAuthRedeemInvitationHappyLibrary(t *testing.T) {
 	t.Parallel()
 
-	e, _ := setupTestServer(t)
+	e, database := setupTestServer(t)
 	adminToken := bootstrapAdminSessionToken(t, e, "Redeem Library Admin")
-	rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+	rawInvite, _ := createInvitationAsAdmin(t, e, database, adminToken,
 		`{"targetEmail":"redeem-library@example.test","label":"Library Invitee","libraryScope":"library:main","role":"reader"}`)
 
 	body := `{"invitationToken":"` + rawInvite + `","displayName":"Library Invitee Override","email":" REDEEM-LIBRARY@EXAMPLE.TEST "}`
@@ -1574,9 +1610,9 @@ func TestAuthRedeemInvitationHappyLibrary(t *testing.T) {
 func TestAuthRedeemInvitationHappyInstanceAdmin(t *testing.T) {
 	t.Parallel()
 
-	e, _ := setupTestServer(t)
+	e, database := setupTestServer(t)
 	adminToken := bootstrapAdminSessionToken(t, e, "Redeem Admin Inviter")
-	rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+	rawInvite, _ := createInvitationAsAdmin(t, e, database, adminToken,
 		`{"label":"New Admin Invite","role":"instance_admin"}`)
 
 	body := `{"invitationToken":"` + rawInvite + `","displayName":"New Admin"}`
@@ -1620,15 +1656,17 @@ func TestAuthRedeemInvitationErrorMapping(t *testing.T) {
 
 	tests := []struct {
 		name       string
-		setup      func(t *testing.T, e *echo.Echo, adminToken string) string
+		setup      func(t *testing.T, e *echo.Echo, database *db.DB, adminToken string) string
 		body       func(invite string) string
 		wantCode   int
 		wantMsg    string
 		bodyDirect string
 	}{
 		{
-			name:     "unknown token returns 401",
-			setup:    func(t *testing.T, e *echo.Echo, adminToken string) string { return "raw-unknown-invite-token" },
+			name: "unknown token returns 401",
+			setup: func(t *testing.T, e *echo.Echo, database *db.DB, adminToken string) string {
+				return "raw-unknown-invite-token"
+			},
 			body:     func(invite string) string { return `{"invitationToken":"` + invite + `"}` },
 			wantCode: http.StatusUnauthorized,
 		},
@@ -1649,8 +1687,8 @@ func TestAuthRedeemInvitationErrorMapping(t *testing.T) {
 		},
 		{
 			name: "targeted invite rejects mismatched email",
-			setup: func(t *testing.T, e *echo.Echo, adminToken string) string {
-				rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+			setup: func(t *testing.T, e *echo.Echo, database *db.DB, adminToken string) string {
+				rawInvite, _ := createInvitationAsAdmin(t, e, database, adminToken,
 					`{"targetEmail":"targeted@example.test","label":"Targeted","libraryScope":"library:targeted","role":"reader"}`)
 				return rawInvite
 			},
@@ -1671,8 +1709,8 @@ func TestAuthRedeemInvitationErrorMapping(t *testing.T) {
 		},
 		{
 			name: "revoked token returns 410",
-			setup: func(t *testing.T, e *echo.Echo, adminToken string) string {
-				rawInvite, id := createInvitationAsAdmin(t, e, adminToken,
+			setup: func(t *testing.T, e *echo.Echo, database *db.DB, adminToken string) string {
+				rawInvite, id := createInvitationAsAdmin(t, e, database, adminToken,
 					`{"label":"Revoked","libraryScope":"library:revoked","role":"reader"}`)
 				revokeBody := `{"id":` + strconv.FormatInt(id, 10) + `}`
 				rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations/revoke", revokeBody,
@@ -1688,8 +1726,8 @@ func TestAuthRedeemInvitationErrorMapping(t *testing.T) {
 		},
 		{
 			name: "already redeemed returns 409",
-			setup: func(t *testing.T, e *echo.Echo, adminToken string) string {
-				rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+			setup: func(t *testing.T, e *echo.Echo, database *db.DB, adminToken string) string {
+				rawInvite, _ := createInvitationAsAdmin(t, e, database, adminToken,
 					`{"label":"AlreadyRedeemed","libraryScope":"library:already","role":"reader"}`)
 				// First redemption succeeds. Use a distinct
 				// non-loopback remote so it does not consume the
@@ -1721,12 +1759,12 @@ func TestAuthRedeemInvitationErrorMapping(t *testing.T) {
 			case tc.bodyDirect != "":
 				body = tc.bodyDirect
 			case tc.name == "expired token returns 410":
-				rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+				rawInvite, _ := createInvitationAsAdmin(t, e, database, adminToken,
 					`{"label":"Expired","libraryScope":"library:expired","role":"reader"}`)
 				expireInvitationDirectly(t, database, rawInvite)
 				body = `{"invitationToken":"` + rawInvite + `"}`
 			case tc.setup != nil:
-				invite := tc.setup(t, e, adminToken)
+				invite := tc.setup(t, e, database, adminToken)
 				body = tc.body(invite)
 			default:
 				body = tc.body("")
@@ -1777,9 +1815,9 @@ func TestAuthRedeemInvitationDoesNotLeakRawTokenOnUnknownInvite(t *testing.T) {
 func TestAuthRedeemInvitationRateLimitSharedAcrossLoopbackFamilies(t *testing.T) {
 	t.Parallel()
 
-	e, _ := setupTestServer(t)
+	e, database := setupTestServer(t)
 	adminToken := bootstrapAdminSessionToken(t, e, "Redeem RateLimit Admin")
-	rawInvite, _ := createInvitationAsAdmin(t, e, adminToken,
+	rawInvite, _ := createInvitationAsAdmin(t, e, database, adminToken,
 		`{"label":"RateLimitInvite","libraryScope":"library:ratelimit","role":"reader"}`)
 
 	first := doRequestWithRemoteAndHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem",
@@ -1841,12 +1879,12 @@ func TestAuthRedeemInvitationProxyHeadersGiveSeparateBuckets(t *testing.T) {
 		TrustProxyHeaders: true,
 		TrustedProxyCIDRs: []netip.Prefix{proxyCIDR},
 	}
-	e, _ := setupTestServerWithConfig(t, cfg)
+	e, database := setupTestServerWithConfig(t, cfg)
 	adminToken := bootstrapAdminSessionToken(t, e, "Redeem Proxy Admin")
 
-	rawInviteA, _ := createInvitationAsAdmin(t, e, adminToken,
+	rawInviteA, _ := createInvitationAsAdmin(t, e, database, adminToken,
 		`{"label":"Proxy Invite A","libraryScope":"library:proxy-a","role":"reader"}`)
-	rawInviteB, _ := createInvitationAsAdmin(t, e, adminToken,
+	rawInviteB, _ := createInvitationAsAdmin(t, e, database, adminToken,
 		`{"label":"Proxy Invite B","libraryScope":"library:proxy-b","role":"reader"}`)
 
 	// Both requests arrive from the same proxy RemoteAddr (within the

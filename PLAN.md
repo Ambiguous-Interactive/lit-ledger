@@ -1198,7 +1198,12 @@ DESC` with three contract rows on the Alpha book whose scores
       matching, author join deduplication, source/author AND semantics,
       media-type filtering, and missing-description filtering.
 - [ ] Add Postgres migrations for new platform resources as Phase 4-8 auth,
-      membership, upload, asset, and variant schemas are introduced.
+      membership, upload, asset, and variant schemas are introduced. ✅ Phase 6
+      library/membership foundation is now present in SQLite migration
+      `039_libraries.sql` and Postgres migration `043_libraries.sql`, including
+      a default library row for existing single-library installs and legacy
+      library-role invitations; upload, asset, variant, and later
+      membership-enforcement schema remains future work.
 - Add a repository/service contract test harness that runs against:
   - SQLite.
   - Postgres test container/service in CI.
@@ -1912,8 +1917,12 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
   - [x] Bind user to instance-admin membership for instance_admin invites. ✅
         `instance_admin` invitations grant the new account `InstanceAdmin`
         (atomic with user+session insert).
-  - [ ] Bind user to library role/scope memberships. (Deferred to Phase 6 —
-        `TODO(PHASE_6_MEMBERSHIP_BACKFILL)` marker pins the insertion point.)
+  - [x] Bind user to library role/scope memberships. ✅ Library-role
+        invitations now require canonical `library:<id>` scopes; creation
+        validates the referenced library in the API wiring, migration 039/043
+        rewrites legacy placeholder scopes to `library:1`, and redemption
+        atomically inserts/updates `library_memberships` with the new
+        user/session/invitation update.
   - [x] Mark invite redeemed. ✅ The guarded
         `UPDATE invitations ... WHERE redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`
         is atomic with user/session/admin inserts; concurrent redeemers
@@ -1994,12 +2003,14 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
 
 - A first admin can bootstrap the server. ✅
 - An admin can invite a user to a library role. ✅ Initial invitation record
-  creation/list/revoke APIs added; library-scope membership binding stays
-  Phase 6 (`TODO(PHASE_6_MEMBERSHIP_BACKFILL)` marker in repo/service).
+  creation/list/revoke APIs added; library-role invites use canonical
+  `library:<id>` scopes backed by a real `libraries` row (with `library:1` as
+  the default migration-created library for existing single-library installs),
+  and redemption now grants the matching `library_memberships` row atomically.
 - Invited user can sign in through OIDC and redeem membership. (Redeem path
-  exists via `POST /api/auth/invitations/redeem`; OIDC login exists for
-  already-bound identities, but invite-specific OIDC subject binding remains
-  deferred.)
+  exists via `POST /api/auth/invitations/redeem` and now binds library
+  membership for library roles; OIDC login exists for already-bound identities,
+  but invite-specific OIDC subject binding remains deferred.)
 - Revoked/expired/reused invites fail safely. ✅ Redemption endpoint maps
   expired/revoked → 410, already-redeemed → 409, unknown token → 401;
   repository concurrency test fans 8 goroutines through SQLite + Postgres and
@@ -2024,7 +2035,8 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
       validation, unknown key IDs, bad signatures, disallowed algorithms, and
       endpoint URL hygiene.
 - [ ] Invite redemption tests.
-  - [x] valid (library role + instance-admin role). ✅
+  - [x] valid (library role + instance-admin role). ✅ Library-role redemption
+        now asserts membership creation and rollback across SQLite/Postgres.
   - [x] expired. ✅
   - [x] reused / already-redeemed. ✅
   - [x] revoked. ✅
@@ -2268,10 +2280,21 @@ Enforce library-scoped access everywhere catalog or media data can leak.
 
 ### Implementation
 
-- Add library ownership to books and source/import results.
-- Add membership-aware query filters for:
+- [x] Add library and membership foundation schema/repositories. ✅
+      `libraries` and `library_memberships` now exist in SQLite/Postgres,
+      with dual-DB repository contracts and invite-redemption membership
+      binding.
+- [x] Add library ownership to books and source/import results. ✅
+      Books, source configs, import history, and Calibre library roots now carry
+      default-library-backed ownership in SQLite/Postgres. LibraryThing TSV/RSS,
+      scheduled source sync, JSON/CSV import paths, Calibre sync, and
+      work-key/ISBN/title-author dedupe now keep ownership scoped to the target
+      library; source config labels are unique per library rather than
+      instance-wide.
+- [ ] Add membership-aware query filters for:
   - book lists.
-  - search.
+  - search. (Repository-level library-scoped search helpers exist, but
+    production service/handler authorization remains open.)
   - detail.
   - covers.
   - formats.
@@ -2280,7 +2303,7 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   - reading status views.
   - notifications.
   - contacts/loans where applicable.
-- Gate admin/operator surfaces:
+- [ ] Gate admin/operator surfaces:
   - source configs.
   - imports.
   - filesystem browser.
@@ -2288,8 +2311,8 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   - dependency management.
   - observability exports.
   - unsafe admin endpoints.
-- Make authorization service-level, not only handler-level.
-- Ensure list endpoints never fetch all rows then filter in memory for
+- [ ] Make authorization service-level, not only handler-level.
+- [ ] Ensure list endpoints never fetch all rows then filter in memory for
   security-sensitive resources.
 
 ### Public Interfaces

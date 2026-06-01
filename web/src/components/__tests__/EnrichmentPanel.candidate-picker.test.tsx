@@ -26,6 +26,7 @@ import type { Book, EnrichmentResult } from "@/lib/types";
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
     id: 42,
+    libraryId: 1,
     title: "Original Title",
     source: "calibre",
     createdAt: "2024-01-01T00:00:00Z",

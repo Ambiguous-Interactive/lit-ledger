@@ -61,8 +61,8 @@ var probeAuthorKeys = []string{"lewis,c_s", "tolkien,jrr", "austen,jane"}
 // (dedupe hits) into connector.SyncReport.Skipped, and the RSS variant is
 // used by Sync.
 type LibraryThingImportAdapter interface {
-	ImportLibraryThingTSVDetailed(ctx context.Context, filename string, reader io.Reader) (*services.LibraryThingImportResult, error)
-	ImportLibraryThingRSSItems(ctx context.Context, items []ltapi.RSSItem) (*services.LibraryThingImportResult, error)
+	ImportLibraryThingTSVDetailedToLibrary(ctx context.Context, libraryID int64, filename string, reader io.Reader) (*services.LibraryThingImportResult, error)
+	ImportLibraryThingRSSItemsToLibrary(ctx context.Context, libraryID int64, items []ltapi.RSSItem) (*services.LibraryThingImportResult, error)
 }
 
 // APIClient is the subset of *ltapi.Client the connector consumes. Kept as
@@ -245,7 +245,7 @@ func (c *Connector) ImportOnce(ctx context.Context, cfg connector.Config, payloa
 	}
 	filename := fmt.Sprintf("librarything-%s.tsv", cfg.Label)
 	start := time.Now()
-	res, err := c.svc.ImportLibraryThingTSVDetailed(ctx, filename, payload)
+	res, err := c.svc.ImportLibraryThingTSVDetailedToLibrary(ctx, configLibraryID(cfg), filename, payload)
 	duration := time.Since(start)
 	if err != nil {
 		return nil, fmt.Errorf("librarything: importing TSV: %w", err)
@@ -298,12 +298,19 @@ func (c *Connector) Sync(ctx context.Context, cfg connector.Config) (*connector.
 		}
 		return nil, wrapped
 	}
-	res, err := c.svc.ImportLibraryThingRSSItems(ctx, items)
+	res, err := c.svc.ImportLibraryThingRSSItemsToLibrary(ctx, configLibraryID(cfg), items)
 	duration := time.Since(start)
 	if err != nil {
 		return projectResult(res, duration), fmt.Errorf("librarything: ingesting RSS items: %w", err)
 	}
 	return projectResult(res, duration), nil
+}
+
+func configLibraryID(cfg connector.Config) int64 {
+	if cfg.LibraryID == 0 {
+		return models.DefaultLibraryID
+	}
+	return cfg.LibraryID
 }
 
 // defaultRateLimitedBackoff is the RetryAfter value surfaced on SyncReport

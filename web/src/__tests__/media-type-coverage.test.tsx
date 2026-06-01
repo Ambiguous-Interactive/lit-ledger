@@ -92,6 +92,7 @@ describe("media-type coverage invariant", () => {
   it("Dashboard recent-added / currently-reading / want-to-read rows render MediaTypeBadge per book", async () => {
     const sampleBook = {
       id: 42,
+      libraryId: 1,
       title: "Cover Test",
       source: "calibre",
       mediaType: "digital",

@@ -10,6 +10,8 @@ import (
 // source_configs table created in migration 017 and carries an opaque
 // Settings JSON blob whose shape is defined by the connector's
 // SettingsSchema.
+// LibraryID identifies the shared library that owns imports and syncs
+// produced by this config.
 //
 // The Calibre connector does NOT use SourceConfig rows -- Calibre adapts
 // the calibre_libraries table (migration 004 / 014) so its per-library
@@ -18,6 +20,7 @@ import (
 // SourceConfig rows.
 type SourceConfig struct {
 	ID        int64           `json:"id"`
+	LibraryID int64           `json:"libraryId"`
 	SourceID  string          `json:"sourceId"`
 	Label     string          `json:"label"`
 	Settings  json.RawMessage `json:"settings"`

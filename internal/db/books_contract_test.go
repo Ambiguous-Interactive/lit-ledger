@@ -66,6 +66,10 @@ func cleanBookContractTables(t *testing.T, database *DB) {
 			args:  []any{bookContractTitlePattern, bookContractDecoyTitle},
 		},
 		{
+			query: "DELETE FROM libraries WHERE name LIKE ?",
+			args:  []any{bookContractTitlePattern},
+		},
+		{
 			query: "DELETE FROM publishers WHERE name LIKE ?",
 			args:  []any{bookContractTitlePattern},
 		},
@@ -107,6 +111,7 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	categories := NewCategoryRepository(database)
 	tags := NewTagRepository(database)
 	readingStatus := NewReadingStatusRepository(database)
+	libraries := NewLibraryRepository(database)
 	// Phase 5: reading_status is per-user, so seed an owner for the row this
 	// book contract upserts to exercise the BookFilter.ReadingStatus join.
 	readingStatusOwnerID := createUserContentContractUser(t, database, bookContractReadingStatusUserDisplayName)
@@ -122,6 +127,10 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 		MediaType: models.MediaTypeDigital,
 	}); err != nil {
 		t.Fatalf("Create(decoy) returned error: %v", err)
+	}
+	contractLibrary := &models.Library{Name: bookContractTitlePrefix + "Library"}
+	if _, err := libraries.Create(ctx, contractLibrary); err != nil {
+		t.Fatalf("Create(contract library) returned error: %v", err)
 	}
 
 	baselineTotal, err := books.CountTotal(ctx)
@@ -164,6 +173,7 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	position := 1.5
 	rating := 4.25
 	alpha := &models.Book{
+		LibraryID:       contractLibrary.ID,
 		Title:           bookContractTitlePrefix + "alpha",
 		Subtitle:        "Portable create subtitle",
 		Description:     "zephyrterm unique alpha search body",
@@ -190,6 +200,7 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	betaID, err := books.Create(ctx, &models.Book{
+		LibraryID:   contractLibrary.ID,
 		Title:       bookContractTitlePrefix + "Bravo",
 		Description: "portable beta branch",
 		Language:    "en",
@@ -201,6 +212,7 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Create(beta) returned error: %v", err)
 	}
 	gammaID, err := books.Create(ctx, &models.Book{
+		LibraryID:   contractLibrary.ID,
 		Title:       bookContractTitlePrefix + "charlie",
 		Description: "zephyrterm unique gamma search body",
 		Language:    "fr",
@@ -241,6 +253,32 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 
 	assertBookContractList(t, books, readingStatusOwnerID, categoryID, tagAID, tagBID, alphaID, betaID, gammaID)
 
+	betaPreserveSource, err := books.GetByID(ctx, betaID)
+	if err != nil {
+		t.Fatalf("GetByID(beta before unset-Source update) returned error: %v", err)
+	}
+	betaPreserveSource.Source = ""
+	betaPreserveSource.MediaType = ""
+	if err := books.Update(ctx, betaPreserveSource); err != nil {
+		t.Fatalf("Update(beta with unset Source/MediaType) returned error: %v", err)
+	}
+	if betaPreserveSource.Source != "librarything" {
+		t.Fatalf("Update(beta with unset Source) model Source = %q, want preserved librarything", betaPreserveSource.Source)
+	}
+	if betaPreserveSource.MediaType != models.MediaTypeDigital {
+		t.Fatalf("Update(beta with unset MediaType) model MediaType = %q, want preserved %q", betaPreserveSource.MediaType, models.MediaTypeDigital)
+	}
+	gotBetaPreservedSource, err := books.GetByID(ctx, betaID)
+	if err != nil {
+		t.Fatalf("GetByID(beta after unset-Source/MediaType update) returned error: %v", err)
+	}
+	if gotBetaPreservedSource.Source != "librarything" {
+		t.Fatalf("Update(beta with unset Source) persisted Source = %q, want preserved librarything", gotBetaPreservedSource.Source)
+	}
+	if gotBetaPreservedSource.MediaType != models.MediaTypeDigital {
+		t.Fatalf("Update(beta with unset MediaType) persisted MediaType = %q, want preserved %q", gotBetaPreservedSource.MediaType, models.MediaTypeDigital)
+	}
+
 	alpha.Title = bookContractTitlePrefix + "Alpha Updated"
 	alpha.Subtitle = "Updated subtitle"
 	alpha.PageCount = 654
@@ -254,6 +292,22 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("GetByID(updated alpha) returned error: %v", err)
 	}
 	assertBookContractFields(t, updatedAlpha, alpha)
+
+	preserveLibraryUpdate := *updatedAlpha
+	preserveLibraryUpdate.LibraryID = 0
+	if err := books.Update(ctx, &preserveLibraryUpdate); err != nil {
+		t.Fatalf("Update(alpha with unset LibraryID) returned error: %v", err)
+	}
+	if preserveLibraryUpdate.LibraryID != contractLibrary.ID {
+		t.Fatalf("Update(alpha with unset LibraryID) model LibraryID = %d, want preserved %d", preserveLibraryUpdate.LibraryID, contractLibrary.ID)
+	}
+	preservedAlpha, err := books.GetByID(ctx, alphaID)
+	if err != nil {
+		t.Fatalf("GetByID(alpha after unset-LibraryID update) returned error: %v", err)
+	}
+	if preservedAlpha.LibraryID != contractLibrary.ID {
+		t.Fatalf("Update(alpha with unset LibraryID) persisted LibraryID = %d, want preserved %d", preservedAlpha.LibraryID, contractLibrary.ID)
+	}
 
 	missing := *alpha
 	missing.ID = -1
@@ -275,12 +329,37 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if err := books.SetWorkKey(ctx, alphaID, "contract-book-work-key-alpha"); err != nil {
 		t.Fatalf("SetWorkKey(alpha) returned error: %v", err)
 	}
+	defaultLibraryPeerID, err := books.Create(ctx, &models.Book{
+		Title:     bookContractTitlePrefix + "Default Library Peer",
+		Source:    "manual",
+		MediaType: models.MediaTypePhysical,
+	})
+	if err != nil {
+		t.Fatalf("Create(default library peer) returned error: %v", err)
+	}
+	if err := books.SetWorkKey(ctx, defaultLibraryPeerID, "contract-book-work-key-alpha"); err != nil {
+		t.Fatalf("SetWorkKey(default library peer) returned error: %v", err)
+	}
 	byWorkKey, err := books.FindByWorkKey(ctx, "contract-book-work-key-alpha")
 	if err != nil {
 		t.Fatalf("FindByWorkKey(alpha) returned error: %v", err)
 	}
 	if byWorkKey.ID != alphaID {
 		t.Fatalf("FindByWorkKey(alpha) id = %d, want %d", byWorkKey.ID, alphaID)
+	}
+	byWorkKeyInLibrary, err := books.FindByWorkKeyInLibrary(ctx, contractLibrary.ID, "contract-book-work-key-alpha")
+	if err != nil {
+		t.Fatalf("FindByWorkKeyInLibrary(alpha) returned error: %v", err)
+	}
+	if byWorkKeyInLibrary.ID != alphaID {
+		t.Fatalf("FindByWorkKeyInLibrary(alpha) id = %d, want %d", byWorkKeyInLibrary.ID, alphaID)
+	}
+	byWorkKeyInDefaultLibrary, err := books.FindByWorkKeyInLibrary(ctx, models.DefaultLibraryID, "contract-book-work-key-alpha")
+	if err != nil {
+		t.Fatalf("FindByWorkKeyInLibrary(default peer) returned error: %v", err)
+	}
+	if byWorkKeyInDefaultLibrary.ID != defaultLibraryPeerID {
+		t.Fatalf("FindByWorkKeyInLibrary(default peer) id = %d, want %d", byWorkKeyInDefaultLibrary.ID, defaultLibraryPeerID)
 	}
 	if _, err := books.FindByWorkKey(ctx, "contract-book-work-key-missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("FindByWorkKey(missing) error = %v, want ErrNotFound", err)
@@ -293,6 +372,13 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if byISBN.ID != betaID {
 		t.Fatalf("FindByISBN(beta) id = %d, want %d", byISBN.ID, betaID)
 	}
+	byISBNInLibrary, err := books.FindByISBNInLibrary(ctx, contractLibrary.ID, "978-0-306-40615-7")
+	if err != nil {
+		t.Fatalf("FindByISBNInLibrary(beta) returned error: %v", err)
+	}
+	if byISBNInLibrary.ID != betaID {
+		t.Fatalf("FindByISBNInLibrary(beta) id = %d, want %d", byISBNInLibrary.ID, betaID)
+	}
 	if _, err := books.FindByISBN(ctx, "not an isbn"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("FindByISBN(invalid) error = %v, want ErrNotFound", err)
 	}
@@ -302,6 +388,13 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	}
 	if byTitleAuthor.ID != alphaID {
 		t.Fatalf("FindByTitleAndAuthor(alpha/author A) id = %d, want %d", byTitleAuthor.ID, alphaID)
+	}
+	byTitleAuthorInLibrary, err := books.FindByTitleAndAuthorInLibrary(ctx, contractLibrary.ID, "contract book alpha updated", bookContractTitlePrefix+"Author A")
+	if err != nil {
+		t.Fatalf("FindByTitleAndAuthorInLibrary(alpha/author A) returned error: %v", err)
+	}
+	if byTitleAuthorInLibrary.ID != alphaID {
+		t.Fatalf("FindByTitleAndAuthorInLibrary(alpha/author A) id = %d, want %d", byTitleAuthorInLibrary.ID, alphaID)
 	}
 	if _, err := books.FindByTitleAndAuthor(ctx, "contract book alpha updated", "missing author"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("FindByTitleAndAuthor(missing author) error = %v, want ErrNotFound", err)
@@ -313,6 +406,13 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if byFuzzyTitleAuthor.ID != alphaID {
 		t.Fatalf("FindByFuzzyTitleAndAuthor(alpha typo/author A) id = %d, want %d", byFuzzyTitleAuthor.ID, alphaID)
 	}
+	byFuzzyTitleAuthorInLibrary, err := books.FindByFuzzyTitleAndAuthorInLibrary(ctx, contractLibrary.ID, "contract book alfa updated", bookContractTitlePrefix+"Author A")
+	if err != nil {
+		t.Fatalf("FindByFuzzyTitleAndAuthorInLibrary(alpha typo/author A) returned error: %v", err)
+	}
+	if byFuzzyTitleAuthorInLibrary.ID != alphaID {
+		t.Fatalf("FindByFuzzyTitleAndAuthorInLibrary(alpha typo/author A) id = %d, want %d", byFuzzyTitleAuthorInLibrary.ID, alphaID)
+	}
 	if _, err := books.FindByFuzzyTitleAndAuthor(ctx, "contract book alpha updated", "missing author"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("FindByFuzzyTitleAndAuthor(missing author) error = %v, want ErrNotFound", err)
 	}
@@ -322,6 +422,11 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("Search(zephyrterm) returned error: %v", err)
 	}
 	assertBookSearchIDs(t, searchResults, []int64{alphaID, gammaID})
+	librarySearchResults, err := books.SearchInLibrary(ctx, contractLibrary.ID, "zephyrterm", 10, 0)
+	if err != nil {
+		t.Fatalf("SearchInLibrary(zephyrterm) returned error: %v", err)
+	}
+	assertBookSearchIDs(t, librarySearchResults, []int64{alphaID, gammaID})
 	searchWithDefaultPagination, err := books.Search(ctx, "zephyrterm", -1, -1)
 	if err != nil {
 		t.Fatalf("Search(zephyrterm, negative pagination) returned error: %v", err)
@@ -580,15 +685,15 @@ func assertBookContractCounts(t *testing.T, repo *BookRepository, baselineTotal 
 	if err != nil {
 		t.Fatalf("CountTotal returned error: %v", err)
 	}
-	if total != baselineTotal+4 {
-		t.Fatalf("CountTotal = %d, want %d", total, baselineTotal+4)
+	if total != baselineTotal+5 {
+		t.Fatalf("CountTotal = %d, want %d", total, baselineTotal+5)
 	}
 
 	sourceCounts, err := repo.CountBySource(ctx)
 	if err != nil {
 		t.Fatalf("CountBySource returned error: %v", err)
 	}
-	assertCountDelta(t, sourceCounts, sourceBaseline, "manual", 3)
+	assertCountDelta(t, sourceCounts, sourceBaseline, "manual", 4)
 	assertCountDelta(t, sourceCounts, sourceBaseline, "librarything", 1)
 
 	mediaCounts, err := repo.CountByMediaType(ctx)
@@ -597,7 +702,7 @@ func assertBookContractCounts(t *testing.T, repo *BookRepository, baselineTotal 
 	}
 	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeUnknown, 2)
 	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeDigital, 1)
-	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypePhysical, 1)
+	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypePhysical, 2)
 }
 
 func assertCountDelta(t *testing.T, got, baseline map[string]int, key string, wantDelta int) {
@@ -615,6 +720,7 @@ func assertBookContractFields(t *testing.T, got, want *models.Book) {
 		t.Fatal("book = nil, want non-nil")
 	}
 	if got.ID != want.ID || got.Title != want.Title || got.Subtitle != want.Subtitle ||
+		got.LibraryID != want.LibraryID ||
 		got.Description != want.Description || got.PageCount != want.PageCount ||
 		got.Language != want.Language || got.PublicationDate != want.PublicationDate ||
 		got.CoverImagePath != want.CoverImagePath || got.Summary != want.Summary ||

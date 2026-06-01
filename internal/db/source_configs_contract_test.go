@@ -72,6 +72,10 @@ func cleanSourceConfigsContractTables(t *testing.T, database *DB) {
 			query: `DELETE FROM source_configs WHERE source_id LIKE ? OR source_id = ?`,
 			args:  []any{sourceConfigsContractSourcePrefix + "%", sourceConfigsContractDecoySource},
 		},
+		{
+			query: "DELETE FROM libraries WHERE name LIKE ?",
+			args:  []any{"Source Config Contract %"},
+		},
 	} {
 		query := database.Dialect().RewritePlaceholders(cleanup.query)
 		//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; contract patterns are still bound as parameters
@@ -86,6 +90,7 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 
 	ctx := context.Background()
 	repo := NewSourceConfigRepository(database)
+	libraryRepo := NewLibraryRepository(database)
 
 	// --- Missing-row paths up front so they do not depend on any seeded
 	// row state. Get(0) and Get(unknown id) both surface ErrNotFound; the
@@ -142,16 +147,24 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 	if err := repo.Create(ctx, decoy); err != nil {
 		t.Fatalf("Create(decoy) returned error: %v", err)
 	}
+	if decoy.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("Create(decoy) LibraryID = %d, want default library %d", decoy.LibraryID, models.DefaultLibraryID)
+	}
 
 	// --- Create happy path: empty Settings round-trips as "{}", non-empty
 	// JSON round-trips identically. CreatedAt / UpdatedAt are populated
 	// within 1s of the wall clock at the moment of the call.
+	contractLibrary := &models.Library{Name: "Source Config Contract Library"}
+	if _, err := libraryRepo.Create(ctx, contractLibrary); err != nil {
+		t.Fatalf("Create(contract library) returned error: %v", err)
+	}
 	beforeCreate := time.Now().UTC()
 	enabled := &models.SourceConfig{
-		SourceID: sourceConfigsContractSourcePrefix + "librarything",
-		Label:    "Primary",
-		Settings: json.RawMessage(`{"username":"alice"}`),
-		Enabled:  true,
+		LibraryID: contractLibrary.ID,
+		SourceID:  sourceConfigsContractSourcePrefix + "librarything",
+		Label:     "Primary",
+		Settings:  json.RawMessage(`{"username":"alice"}`),
+		Enabled:   true,
 	}
 	if err := repo.Create(ctx, enabled); err != nil {
 		t.Fatalf("Create(enabled) returned error: %v", err)
@@ -162,6 +175,9 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 	}
 	if !enabled.Enabled {
 		t.Fatalf("Create(enabled) round-trip Enabled = false, want true")
+	}
+	if enabled.LibraryID != contractLibrary.ID {
+		t.Fatalf("Create(enabled) LibraryID = %d, want %d", enabled.LibraryID, contractLibrary.ID)
 	}
 	if string(enabled.Settings) != `{"username":"alice"}` {
 		t.Fatalf("Create(enabled) round-trip Settings = %q, want %q", string(enabled.Settings), `{"username":"alice"}`)
@@ -200,21 +216,32 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("Get(enabled.ID) returned error: %v", err)
 	}
-	if got.SourceID != enabled.SourceID || got.Label != enabled.Label || string(got.Settings) != string(enabled.Settings) || got.Enabled != enabled.Enabled {
+	if got.SourceID != enabled.SourceID || got.Label != enabled.Label || string(got.Settings) != string(enabled.Settings) || got.Enabled != enabled.Enabled || got.LibraryID != enabled.LibraryID {
 		t.Fatalf("Get(enabled.ID) mismatch: got=%+v, want=%+v", got, enabled)
 	}
 	if !got.CreatedAt.Equal(enabled.CreatedAt) {
 		t.Fatalf("Get(enabled.ID) CreatedAt = %v, want %v", got.CreatedAt, enabled.CreatedAt)
 	}
 
-	// --- UNIQUE(source_id, label) collision: second Create with the
-	// same (source_id, label) MUST fail and not populate an ID. ---
-	collider := &models.SourceConfig{
+	// --- UNIQUE(library_id, source_id, label): the same connector label may
+	// exist in a different library, but not twice within one library. ---
+	crossLibrarySameLabel := &models.SourceConfig{
 		SourceID: enabled.SourceID,
 		Label:    enabled.Label,
 	}
+	if err := repo.Create(ctx, crossLibrarySameLabel); err != nil {
+		t.Fatalf("Create(crossLibrarySameLabel) returned error: %v", err)
+	}
+	if crossLibrarySameLabel.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("Create(crossLibrarySameLabel) LibraryID = %d, want default library %d", crossLibrarySameLabel.LibraryID, models.DefaultLibraryID)
+	}
+	collider := &models.SourceConfig{
+		LibraryID: enabled.LibraryID,
+		SourceID:  enabled.SourceID,
+		Label:     enabled.Label,
+	}
 	if err := repo.Create(ctx, collider); err == nil {
-		t.Fatalf("Create(collider) returned nil error, want UNIQUE constraint failure")
+		t.Fatalf("Create(collider same library) returned nil error, want UNIQUE constraint failure")
 	}
 	if collider.ID != 0 {
 		t.Fatalf("Create(collider) populated ID=%d after error; want 0", collider.ID)
@@ -246,21 +273,23 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 	}
 	contractList := filterSourceConfigsContractRows(all)
 	wantOrder := []struct {
-		SourceID string
-		Label    string
+		SourceID  string
+		Label     string
+		LibraryID int64
 	}{
-		{SourceID: sourceConfigsContractSourcePrefix + "librarything", Label: "EmptySettings"},
-		{SourceID: sourceConfigsContractSourcePrefix + "librarything", Label: "Primary"},
-		{SourceID: sourceConfigsContractSourcePrefix + "manual", Label: "Alpha"},
-		{SourceID: sourceConfigsContractSourcePrefix + "manual", Label: "Beta"},
+		{SourceID: sourceConfigsContractSourcePrefix + "librarything", Label: "EmptySettings", LibraryID: models.DefaultLibraryID},
+		{SourceID: sourceConfigsContractSourcePrefix + "librarything", Label: "Primary", LibraryID: models.DefaultLibraryID},
+		{SourceID: sourceConfigsContractSourcePrefix + "librarything", Label: "Primary", LibraryID: contractLibrary.ID},
+		{SourceID: sourceConfigsContractSourcePrefix + "manual", Label: "Alpha", LibraryID: models.DefaultLibraryID},
+		{SourceID: sourceConfigsContractSourcePrefix + "manual", Label: "Beta", LibraryID: models.DefaultLibraryID},
 	}
 	if len(contractList) != len(wantOrder) {
 		t.Fatalf("List() contract rows len = %d, want %d (rows=%+v)", len(contractList), len(wantOrder), contractList)
 	}
 	for i, want := range wantOrder {
-		if contractList[i].SourceID != want.SourceID || contractList[i].Label != want.Label {
-			t.Fatalf("List()[%d] = (%q, %q), want (%q, %q) — ORDER BY (source_id ASC, label ASC) violated",
-				i, contractList[i].SourceID, contractList[i].Label, want.SourceID, want.Label)
+		if contractList[i].SourceID != want.SourceID || contractList[i].Label != want.Label || contractList[i].LibraryID != want.LibraryID {
+			t.Fatalf("List()[%d] = (%q, %q, %d), want (%q, %q, %d) - ORDER BY (source_id ASC, label ASC, library_id ASC, id ASC) violated",
+				i, contractList[i].SourceID, contractList[i].Label, contractList[i].LibraryID, want.SourceID, want.Label, want.LibraryID)
 		}
 	}
 	// Decoy must NOT appear in any contract-prefixed subset; sanity-check
@@ -315,6 +344,21 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 	}
 	if !enabled.UpdatedAt.After(enabled.CreatedAt) {
 		t.Fatalf("Update did not advance UpdatedAt: CreatedAt=%v UpdatedAt=%v", enabled.CreatedAt, enabled.UpdatedAt)
+	}
+
+	enabled.LibraryID = 0
+	if err := repo.Update(ctx, enabled); err != nil {
+		t.Fatalf("Update(enabled with unset LibraryID) returned error: %v", err)
+	}
+	if enabled.LibraryID != contractLibrary.ID {
+		t.Fatalf("Update(enabled with unset LibraryID) model LibraryID = %d, want preserved %d", enabled.LibraryID, contractLibrary.ID)
+	}
+	gotEnabled, err := repo.Get(ctx, enabled.ID)
+	if err != nil {
+		t.Fatalf("Get(enabled after unset-LibraryID update) returned error: %v", err)
+	}
+	if gotEnabled.LibraryID != contractLibrary.ID {
+		t.Fatalf("Update(enabled with unset LibraryID) persisted LibraryID = %d, want preserved %d", gotEnabled.LibraryID, contractLibrary.ID)
 	}
 
 	// --- Update validation: nil cfg, ID==0. ---
@@ -458,8 +502,8 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("ListWithSchedules returned error: %v", err)
 	}
 	contractPairs := filterSourceConfigsContractPairs(pairs)
-	if len(contractPairs) != 4 {
-		t.Fatalf("ListWithSchedules contract pairs len = %d, want 4 (got=%+v)", len(contractPairs), contractPairs)
+	if len(contractPairs) != 5 {
+		t.Fatalf("ListWithSchedules contract pairs len = %d, want 5 (got=%+v)", len(contractPairs), contractPairs)
 	}
 	var scheduledFor int64
 	var withScheduleCount, withoutScheduleCount int
@@ -471,8 +515,8 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 			withoutScheduleCount++
 		}
 	}
-	if withScheduleCount != 1 || withoutScheduleCount != 3 {
-		t.Fatalf("ListWithSchedules schedule counts: scheduled=%d unscheduled=%d, want 1 scheduled and 3 unscheduled", withScheduleCount, withoutScheduleCount)
+	if withScheduleCount != 1 || withoutScheduleCount != 4 {
+		t.Fatalf("ListWithSchedules schedule counts: scheduled=%d unscheduled=%d, want 1 scheduled and 4 unscheduled", withScheduleCount, withoutScheduleCount)
 	}
 	if scheduledFor != enabled.ID {
 		t.Fatalf("ListWithSchedules scheduled config = %d, want %d", scheduledFor, enabled.ID)
