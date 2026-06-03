@@ -77,6 +77,10 @@ The major gaps are:
   variants.
 - OpenAPI coverage is only a minimal health/status seed, not a complete
   authoritative contract for all public API surfaces.
+- The Claude Design export under `design-system/` has not been fully accepted
+  and migrated into production web/mobile UI.
+- No complete visual regression gate exists for the canonical design system
+  across web desktop, web mobile widths, and the Expo app.
 - No monorepo mobile app.
 - No AWS production infrastructure or Postgres path.
 
@@ -97,6 +101,10 @@ started broadly until their prerequisites are stable.
 10. AWS production walking skeleton.
 11. Mobile app v1.
 12. Public release and app-store readiness.
+
+Phase 6.5, Product UX and Design System Foundation, is a required bridge
+between Phase 6 and Phase 7 so new upload, variant, OPDS, and mobile surfaces
+land on stable UI patterns instead of expanding the legacy visual system.
 
 ## Phase 1: Monorepo And API Contract Foundation
 
@@ -2292,17 +2300,25 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       library; source config labels are unique per library rather than
       instance-wide.
 - [ ] Add membership-aware query filters for:
-  - book lists.
-  - search. (Repository-level library-scoped search helpers exist, but
-    production service/handler authorization remains open.)
-  - detail.
-  - covers.
-  - formats.
-  - downloads.
-  - recommendations.
-  - reading status views.
-  - notifications.
-  - contacts/loans where applicable.
+  - [x] Book lists, search, detail, relationships reads, source/media counts,
+        recent feed, covers, formats, and downloads. ✅ BookService now exposes
+        principal-aware list/search/detail/count methods backed by SQL-level
+        `library_memberships` filters; media handlers preflight the same
+        visibility check before serving files.
+  - [x] Book metadata mutations and relationship mutations. ✅ Create/update/
+        delete/relationship writes now require instance admin, library_admin, or
+        contributor access to the owning library; readers can browse but cannot
+        edit.
+  - [x] User-content book surfaces. ✅ Ratings, reviews, reading-status lists
+        and counts, personal recommendations, and recent generated
+        recommendations are scoped to books visible to the caller.
+  - [x] Calibre per-book overlap projections. ✅ Presence and version timelines
+        now require principal-visible book access before exposing Calibre
+        metadata.
+  - [x] Contacts/loans where applicable. ✅ Active, by-contact, by-book, detail,
+        create, and return loan routes now use membership-aware loan reads and
+        book edit gates.
+  - [ ] Notifications.
 - [ ] Gate admin/operator surfaces:
   - source configs.
   - imports.
@@ -2311,9 +2327,15 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   - dependency management.
   - observability exports.
   - unsafe admin endpoints.
-- [ ] Make authorization service-level, not only handler-level.
+- [ ] Make authorization service-level, not only handler-level. ✅ Book,
+      user-content, recommendation-list, and loan services now have
+      principal-aware methods for the completed catalog slice; enrichment and
+      some projection services still rely on handler preflights and should stay
+      open.
 - [ ] Ensure list endpoints never fetch all rows then filter in memory for
-  security-sensitive resources.
+      security-sensitive resources. ✅ Completed catalog, user-content,
+      recommendation, and loan list endpoints use SQL-level membership filters;
+      remaining Phase 6 surfaces stay open.
 
 ### Public Interfaces
 
@@ -2340,8 +2362,103 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   - instance admin.
   - revoked member.
 - Search/list leakage tests.
-- Download and cover authorization tests.
+- Download and cover authorization tests. ✅
+- Book mutation role tests. ✅
+- User-content, recent recommendation, Calibre presence/version, and loan
+  membership-scope tests. ✅
 - Admin surface access tests.
+
+## Phase 6.5: Product UX And Design System Foundation
+
+### Goal
+
+Turn the Claude Design export into the canonical, accessible product design
+system before broad upload, variant, OPDS, and mobile feature work expands the
+UI surface area.
+
+### Implementation
+
+- [x] Add `.llm/design-system.md` as the production design contract for future UI
+      generation and reviews. ✅ It documents the warm/paper/dusk theme family,
+      typography, density, shell, primitives, cover behavior, and accessibility
+      rules derived from the Claude Design export.
+- [x] Start the web token bridge from the Claude Design export into
+      `web/src/index.css`. ✅ The live Tailwind theme now exposes the warm,
+      paper, and dusk semantic palette, density variables, serif/sans/mono
+      stacks, and Claude-compatible aliases while preserving existing
+      `--color-*` tokens.
+- [x] Start adapting shared web primitives and shell chrome. ✅ Buttons, cards,
+      badges, inputs, selects, tables, skeletons, realtime/status pills, cover
+      placeholders, and the global admin shell now follow the new token and
+      density model.
+- [x] Add first design-system regression checks. ✅ Built-in primary action
+      states now have AA contrast coverage, and active reading-status controls
+      are guarded against low-contrast text/background pairings.
+- [ ] Decide the long-term role of `design-system/`: canonical reference,
+      exploratory prototype, or generator input. Until then, production code
+      should not import prototype globals directly.
+- [ ] Finish productionizing shared primitives:
+  - icon button.
+  - avatar.
+  - tabs/segmented controls.
+  - menus/dropdowns.
+  - toast/status banners.
+  - upload/status/progress widgets.
+- [ ] Migrate high-value web surfaces to the new design system:
+  - auth/login/invite/bootstrap/callback states.
+  - setup and library-seed onboarding.
+  - dashboard.
+  - library grid/list/filtering.
+  - book detail/edit.
+  - contacts, loans, and membership management.
+  - activity and observability.
+  - imports/exports, ebook sync, source configuration, and Calibre screens.
+- [ ] Define the mobile token/theme module for `apps/mobile` so Expo screens
+      share the same semantic palette, typography intent, spacing, and density
+      rules instead of re-creating web styles by hand.
+- [ ] Define reader-facing mobile/web screen patterns:
+  - catalog browse/search.
+  - book detail.
+  - checkout/request/hold flows.
+  - shelf/progress.
+  - loans.
+  - notifications.
+  - settings/profile.
+- [ ] Replace legacy raw semantic color classes in production UI with design
+      tokens or shared tone components.
+- [ ] Add visual-regression coverage for critical routes at desktop and mobile
+      widths before declaring the overhaul complete.
+
+### Public Interfaces
+
+- `.llm/design-system.md`: canonical design-system guidance for agents and reviewers.
+- `web/src/index.css`: production web token bridge and density variables.
+- `web/src/components/ui/*`: accessible production primitives.
+- Future mobile theme module under `apps/mobile`.
+
+### Acceptance Criteria
+
+- A contributor can implement a new UI surface without reading the Claude
+  prototype code directly.
+- The web shell, core primitives, and page headings share the same warm/paper/
+  dusk token model.
+- Auth, onboarding, catalog, detail, upload, membership, activity,
+  observability, and settings flows are visually coherent at mobile and desktop
+  widths.
+- Mobile screens use the same semantic tokens and interaction patterns as web.
+- No critical flow relies on raw status colors, ad hoc button styling, or
+  untested custom interactive controls.
+
+### Tests
+
+- Token contract tests for web and mobile theme parity.
+- Contrast checks for semantic foreground/background pairs.
+- Playwright screenshots for auth, dashboard, library, book detail, upload,
+  membership, activity, observability, and settings routes.
+- Axe checks for the same critical routes.
+- Keyboard/focus-order tests for shell navigation, dialogs, menus, tabs, and
+  forms.
+- Reduced-motion and forced-colors smoke checks for interactive states.
 
 ## Phase 7: Background Jobs, Storage, Uploads, And Media Safety
 
@@ -2426,6 +2543,9 @@ S3 storage.
 - Failed/infected/quarantined files cannot be downloaded or indexed.
 - S3 uploads do not proxy large file bodies through the Go server.
 - Local provider works in development.
+- Web and mobile upload lifecycle UI uses the design-system status/progress
+  patterns for `uploading`, `scanning`, `clean`, `failed`, `quarantined`, and
+  `rejected` states.
 
 ### Tests
 
@@ -2437,6 +2557,8 @@ S3 storage.
 - Quarantine visibility tests.
 - Failed scanner/metadata extractor tests.
 - Authorization tests for every upload/download state.
+- UI tests for upload lifecycle state transitions, retry affordances, and
+  quarantined/failed visibility.
 
 ## Phase 8: Variants, Editions, Assets, And Holdings
 
@@ -2494,6 +2616,9 @@ Calibre imports, and user uploads.
   according to the viewer's permissions.
 - A library admin can mark one variant as superseded or duplicate.
 - Calibre re-sync remains idempotent.
+- Variant, asset, and holding UI follows the design-system book-detail pattern:
+  secure cover, primary action rail, availability summary, and dense
+  permission-aware variant tables.
 
 ### Tests
 
@@ -2502,6 +2627,8 @@ Calibre imports, and user uploads.
 - Cross-source dedupe tests.
 - Permission-aware variant visibility tests.
 - Calibre/LibraryThing regression tests.
+- Web/mobile visual and interaction tests for variant selection, supersession,
+  holding availability, and empty-state behavior.
 
 ## Phase 9: OPDS, Progress Sync, And Plugin APIs
 
@@ -2638,6 +2765,7 @@ client experience.
   - React Query.
   - generated API client from `packages/api-client`.
   - shared types from `packages/domain`.
+  - shared design-system tokens and mobile component patterns from Phase 6.5.
   - secure token storage.
   - push notification support.
 - Initial app flows:
@@ -2678,6 +2806,9 @@ client experience.
 - Mobile cannot access unauthorized libraries or unclean assets.
 - Expired/revoked sessions fail cleanly and return the user to login.
 - Push device registration is user-owned and revocable.
+- Mobile screens visually match the web design paradigm: warm/paper/dusk token
+  family, dense catalog/detail patterns, accessible touch targets, and the same
+  status/empty/error semantics.
 
 ### Tests
 
@@ -2689,6 +2820,8 @@ client experience.
 - Offline queue tests when implemented.
 - Download/open-in-reader behavior tests.
 - Expo config validation.
+- Mobile visual smoke screenshots for auth, catalog, detail, shelf/progress,
+  loans, notifications, and settings.
 
 ## Phase 12: Public Release And App Store Readiness
 
@@ -2774,6 +2907,21 @@ Make the platform and mobile apps safe to publish and operate.
 - Calibre/Ollama auto-hosting remains local/dev until explicitly redesigned as
   separate production workers/services.
 
+### Product Design
+
+- `.llm/design-system.md` is the canonical production design-system guide for web and
+  mobile work.
+- `design-system/` remains a reference artifact unless a future change promotes
+  it into a tracked generator/input workflow with freshness checks.
+- Web and mobile must share semantic tokens for color, typography intent,
+  density, status tones, and component behavior.
+- New UI must use shared primitives for buttons, cards, forms, pills/badges,
+  tables, dialogs, empty/error states, progress, and secure book covers.
+- Critical flows need responsive, keyboard, accessibility, and visual-regression
+  coverage before the design overhaul is considered complete.
+- Operational screens should be dense and scannable; user/reader screens should
+  be warmer and more editorial without sacrificing task efficiency.
+
 ### Product Positioning
 
 - Family/friend access is invite-based, scoped, and operator-controlled.
@@ -2812,6 +2960,19 @@ Make the platform and mobile apps safe to publish and operate.
 - Generated client freshness.
 - Generated client compile tests.
 - Backward compatibility checks for public/mobile/plugin APIs.
+
+### Design System / UX
+
+- Web/mobile theme token parity.
+- Semantic color contrast checks.
+- Playwright visual screenshots for critical desktop and mobile-width web
+  routes.
+- Mobile visual smoke screenshots for critical Expo screens.
+- Axe checks for auth, dashboard, library, book detail, membership, upload, and
+  settings flows.
+- Keyboard/focus-order checks for shell navigation, dialogs, menus, tabs, and
+  forms.
+- Reduced-motion and forced-colors smoke checks.
 
 ### Web
 

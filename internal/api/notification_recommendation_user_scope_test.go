@@ -121,9 +121,11 @@ func TestRecommendationDismissalIsUserScoped(t *testing.T) {
 	t.Parallel()
 
 	e, database := setupTestServer(t)
-	secondToken := seedSecondUserSession(t, database, "rec-scope-second@example.test")
 
 	bookID := seedRecommendationScopeBook(t, database)
+	libraryID := mustBookAuthzBookLibraryID(t, database, bookID)
+	second := seedBookAuthzPrincipal(t, database, "rec-scope-second@example.test")
+	seedBookAuthzMembership(t, database, libraryID, second.UserID, models.InvitationRoleReader)
 	recRepo := db.NewRecommendationRepository(database)
 	ctx := context.Background()
 	dismissID, err := recRepo.Create(ctx, &models.Recommendation{
@@ -146,7 +148,7 @@ func TestRecommendationDismissalIsUserScoped(t *testing.T) {
 	if got := bookRecommendationCount(t, e, nil, bookPath); got != 2 {
 		t.Fatalf("admin initial recommendations = %d, want 2", got)
 	}
-	if got := bookRecommendationCount(t, e, bearer(secondToken), bookPath); got != 2 {
+	if got := bookRecommendationCount(t, e, bearer(second.Token), bookPath); got != 2 {
 		t.Fatalf("second user initial recommendations = %d, want 2", got)
 	}
 
@@ -158,7 +160,7 @@ func TestRecommendationDismissalIsUserScoped(t *testing.T) {
 	if got := bookRecommendationCount(t, e, nil, bookPath); got != 1 {
 		t.Fatalf("admin recommendations after dismiss = %d, want 1", got)
 	}
-	if got := bookRecommendationCount(t, e, bearer(secondToken), bookPath); got != 2 {
+	if got := bookRecommendationCount(t, e, bearer(second.Token), bookPath); got != 2 {
 		t.Fatalf("second user recommendations after admin dismiss = %d, want 2 (cross-user dismiss leak)", got)
 	}
 
@@ -166,7 +168,7 @@ func TestRecommendationDismissalIsUserScoped(t *testing.T) {
 	if adminRecent := recentRecommendationTitles(t, e, nil); containsTitle(adminRecent, "Rec To Dismiss") {
 		t.Fatalf("admin recent list still contains the dismissed recommendation: %v", adminRecent)
 	}
-	if secondRecent := recentRecommendationTitles(t, e, bearer(secondToken)); !containsTitle(secondRecent, "Rec To Dismiss") {
+	if secondRecent := recentRecommendationTitles(t, e, bearer(second.Token)); !containsTitle(secondRecent, "Rec To Dismiss") {
 		t.Fatalf("second user recent list missing the recommendation admin dismissed: %v", secondRecent)
 	}
 

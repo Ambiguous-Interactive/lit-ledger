@@ -612,8 +612,12 @@ function Settings() {
   useEffect(() => {
     if (!calibreHasRunningBackup) return;
     const interval = setInterval(() => {
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-history"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-status"],
+      });
     }, 2000);
     return () => clearInterval(interval);
   }, [calibreHasRunningBackup, queryClient]);
@@ -621,8 +625,12 @@ function Settings() {
   const saveCalibreConfigMutation = useMutation({
     mutationFn: (config: MegaBackupConfig) => saveCalibreBackupConfig(config),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-config"] });
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-config"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-status"],
+      });
       setCalibreConfigDraft(null);
     },
   });
@@ -630,16 +638,24 @@ function Settings() {
   const runCalibreBackupMutation = useMutation({
     mutationFn: runCalibreBackup,
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-history"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-status"],
+      });
     },
   });
 
   const deleteCalibreHistoryMutation = useMutation({
     mutationFn: (id: number) => deleteCalibreBackupHistory(id),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-status"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-history"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-status"],
+      });
       setCalibreDeleteTarget(null);
     },
   });
@@ -647,7 +663,9 @@ function Settings() {
   const verifyCalibreMutation = useMutation({
     mutationFn: (id: number) => verifyCalibreBackup(id),
     onSuccess: (data) => {
-      void queryClient.invalidateQueries({ queryKey: ["calibre-backup-history"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-backup-history"],
+      });
       setCalibreVerifyingId(null);
       setCalibreVerifyResult(data.data);
     },
@@ -909,7 +927,9 @@ function Settings() {
       setSyncingLibraryId(id);
       setExpandedSyncHistory(id);
       void queryClient.invalidateQueries({ queryKey: ["calibre-libraries"] });
-      void queryClient.invalidateQueries({ queryKey: ["calibre-sync-history", id] });
+      void queryClient.invalidateQueries({
+        queryKey: ["calibre-sync-history", id],
+      });
       void queryClient.invalidateQueries({
         queryKey: ["calibre-sync-history-active", id],
       });
@@ -1020,9 +1040,7 @@ function Settings() {
                 <DependencyStatusCard
                   key={dep.id}
                   dep={dep}
-                  displayLabel={
-                    REGISTRY_BY_KEY[dep.modeKey].group ?? undefined
-                  }
+                  displayLabel={REGISTRY_BY_KEY[dep.modeKey].group ?? undefined}
                 />
               ))}
             </div>
@@ -1152,7 +1170,7 @@ function Settings() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {builtInThemes.map((theme) => {
               const active = isActiveBuiltIn(theme);
               return (

@@ -8,6 +8,7 @@ import {
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import Dashboard from "@/pages/Dashboard";
+import { requireElement } from "@/test/dom-assertions";
 
 function listWithTotal(total: number) {
   return { data: [], meta: { total, limit: 20, offset: 0 } };
@@ -63,12 +64,20 @@ describe("Dashboard", () => {
     const readingBadge = await screen.findByText("4");
     const wantBadge = await screen.findByText("11");
 
-    const readingAnchor = readingBadge.closest("a");
-    const wantAnchor = wantBadge.closest("a");
-    expect(readingAnchor?.getAttribute("href")).toBe(
+    const readingAnchor = requireElement(
+      readingBadge.closest("a"),
+      "reading shelf link",
+    );
+    const wantAnchor = requireElement(
+      wantBadge.closest("a"),
+      "want-to-read link",
+    );
+    expect(readingAnchor).toHaveAttribute(
+      "href",
       "/library?readingStatus=reading",
     );
-    expect(wantAnchor?.getAttribute("href")).toBe(
+    expect(wantAnchor).toHaveAttribute(
+      "href",
       "/library?readingStatus=want_to_read",
     );
   });
@@ -125,8 +134,11 @@ describe("Dashboard", () => {
     await waitFor(() => {
       expect(screen.getByText("Recent Book")).toBeInTheDocument();
     });
-    const row = screen.getByText("Recent Book").closest("a");
-    expect(row?.getAttribute("href")).toBe("/books/42");
+    const row = requireElement(
+      screen.getByText("Recent Book").closest("a"),
+      "recent book link",
+    );
+    expect(row).toHaveAttribute("href", "/books/42");
   });
 
   it("media-type strip hides zero-count categories", async () => {

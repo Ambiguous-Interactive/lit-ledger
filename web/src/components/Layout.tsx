@@ -38,17 +38,25 @@ export const navItems = [
   { to: "/library", label: "Library", icon: Library },
   { to: "/contacts", label: "Contacts", icon: Users },
   { to: "/loans", label: "Loans", icon: ArrowLeftRight },
-  { to: "/settings", label: "Settings", icon: Settings },
-  { to: "/settings/sources", label: "Sources", icon: Cable },
-  { to: "/recommendations", label: "Recommendations", icon: Sparkles },
   { to: "/activity", label: "Activity", icon: Activity },
   { to: "/admin/observability", label: "Observability", icon: Gauge },
+  { to: "/recommendations", label: "Recommendations", icon: Sparkles },
   { to: "/import-export", label: "Import / Export", icon: ArrowUpFromLine },
   { to: "/sync", label: "Ebook Sync", icon: RefreshCw },
+  { to: "/settings/sources", label: "Sources", icon: Cable },
+  { to: "/settings", label: "Settings", icon: Settings },
   { to: "/calibre/libraries", label: "Calibre", icon: BookMarked },
 ] as const;
 
 const CALIBRE_NAV_PATHS = new Set<string>(["/calibre/libraries"]);
+const TOOL_NAV_PATHS = new Set<string>([
+  "/recommendations",
+  "/import-export",
+  "/sync",
+  "/settings/sources",
+  "/settings",
+  "/calibre/libraries",
+]);
 
 function SidebarContent({
   onNavigate,
@@ -59,36 +67,66 @@ function SidebarContent({
 }) {
   return (
     <>
-      <div className="flex items-center gap-3 px-4 py-6">
-        <BookOpen className="h-7 w-7 text-primary" />
-        <h1 className="text-xl font-bold text-sidebar-foreground">
+      <div className="flex items-center gap-3 px-4 pb-4 pt-[18px]">
+        <span className="grid h-[30px] w-[30px] place-items-center rounded-md bg-primary text-primary-foreground">
+          <BookOpen className="h-[17px] w-[17px]" strokeWidth={1.8} />
+        </span>
+        <h1 className="ll-serif text-[1.2rem] font-semibold text-sidebar-foreground">
           Lit Ledger
         </h1>
       </div>
 
-      <nav className="flex flex-col gap-1 px-3">
-        {items.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end
-              onClick={onNavigate}
-              className={({ isActive }) =>
-                cn(
-                  "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
-                  isActive
-                    ? "bg-primary text-primary-foreground"
-                    : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-                )
-              }
-            >
-              <Icon className="h-5 w-5 shrink-0" />
-              {item.label}
-            </NavLink>
-          );
-        })}
+      <nav className="flex flex-1 flex-col gap-1 px-2.5" aria-label="Primary">
+        {items
+          .filter((item) => !TOOL_NAV_PATHS.has(item.to))
+          .map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  cn(
+                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                    isActive
+                      ? "bg-primary text-primary-foreground"
+                      : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                  )
+                }
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                {item.label}
+              </NavLink>
+            );
+          })}
+        <div className="mx-1.5 mb-3 mt-4 h-px bg-sidebar-border" />
+        <div className="ll-eyebrow px-3 pb-1">Tools</div>
+        {items
+          .filter((item) => TOOL_NAV_PATHS.has(item.to))
+          .map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end
+                onClick={onNavigate}
+                className={({ isActive }) =>
+                  cn(
+                    "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+                    isActive
+                      ? "bg-primary text-primary-foreground"
+                      : "text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                  )
+                }
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {item.label}
+              </NavLink>
+            );
+          })}
       </nav>
 
       {/* Account control pinned to the bottom of the sidebar: shows who's
@@ -128,28 +166,43 @@ function AccountControl({ onNavigate }: { onNavigate?: () => void }) {
   // graceful fallback rather than crashing if it is ever null.
   const displayName =
     principal?.user.displayName || principal?.user.email || "Account";
+  const roleLabel = principal?.instanceAdmin ? "Instance admin" : "Member";
+  const accountSublabel = principal
+    ? principal.user.email
+      ? `${roleLabel} · ${principal.user.email}`
+      : roleLabel
+    : "Signed in";
 
   return (
-    <div className="mt-auto border-t border-sidebar-border px-3 py-4">
-      <div
-        className="truncate px-3 pb-2 text-sm font-medium text-sidebar-foreground"
-        title={displayName}
-        data-testid="account-display-name"
-      >
-        {displayName}
+    <div className="mt-auto border-t border-sidebar-border p-2.5">
+      <div className="rounded-md px-3 py-2 hover:bg-sidebar-accent">
+        <div
+          className="truncate text-sm font-semibold text-sidebar-foreground"
+          title={displayName}
+          data-testid="account-display-name"
+        >
+          {displayName}
+        </div>
+        <div
+          className="truncate text-xs text-muted-foreground"
+          title={accountSublabel}
+          data-testid="account-sublabel"
+        >
+          {accountSublabel}
+        </div>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            void handleSignOut();
+          }}
+          disabled={signingOut}
+          aria-label="Sign out"
+          className="mt-2 h-8 w-full justify-start gap-2 px-0 text-xs text-muted-foreground hover:bg-transparent hover:text-foreground"
+        >
+          <LogOut className="h-4 w-4 shrink-0" />
+          Sign out
+        </Button>
       </div>
-      <Button
-        variant="ghost"
-        onClick={() => {
-          void handleSignOut();
-        }}
-        disabled={signingOut}
-        aria-label="Sign out"
-        className="w-full justify-start gap-3 px-3 py-2.5 text-sm font-medium text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-      >
-        <LogOut className="h-5 w-5 shrink-0" />
-        Sign out
-      </Button>
     </div>
   );
 }
@@ -224,10 +277,10 @@ function Layout() {
     <div className="flex min-h-screen bg-background text-foreground">
       {/* Desktop Sidebar */}
       <aside
-        className="hidden w-64 shrink-0 border-r border-sidebar-border bg-sidebar md:block"
+        className="hidden w-[232px] shrink-0 border-r border-sidebar-border bg-sidebar md:block"
         aria-label="Desktop sidebar navigation"
       >
-        <div className="sticky top-0 flex h-screen flex-col overflow-y-auto">
+        <div className="ll-scroll sticky top-0 flex h-screen flex-col overflow-y-auto">
           <SidebarContent items={visibleItems} />
         </div>
       </aside>
@@ -245,11 +298,11 @@ function Layout() {
 
           {/* Slide-out Sidebar */}
           <aside
-            className="fixed inset-y-0 left-0 z-50 w-64 border-r border-sidebar-border bg-sidebar shadow-lg md:hidden"
+            className="fixed inset-y-0 left-0 z-50 w-[232px] border-r border-sidebar-border bg-sidebar shadow-[var(--shadow-3)] md:hidden"
             aria-label="Mobile sidebar navigation"
             id="mobile-sidebar-navigation"
           >
-            <div className="flex h-screen flex-col overflow-y-auto">
+            <div className="ll-scroll flex h-screen flex-col overflow-y-auto">
               <div className="flex items-center justify-end px-3 pt-4">
                 <Button
                   variant="ghost"
@@ -272,7 +325,7 @@ function Layout() {
       {/* Main Content Area */}
       <div className="flex flex-1 flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 flex h-16 items-center gap-4 border-b border-border bg-background px-4 md:px-6">
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-4 border-b border-border-subtle bg-background px-4 md:px-6">
           {/* Mobile Menu Button */}
           <Button
             variant="ghost"
@@ -289,13 +342,13 @@ function Layout() {
           {/* Search */}
           <form
             onSubmit={handleSearchSubmit}
-            className="relative flex-1 md:max-w-sm"
+            className="relative flex-1 md:max-w-md"
             role="search"
           >
             <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
-              placeholder="Search library..."
+              placeholder="Search library, members, loans..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-9"
@@ -326,7 +379,7 @@ function Layout() {
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 overflow-y-auto p-6">
+        <main className="ll-scroll flex-1 overflow-y-auto px-4 py-6 md:px-8 md:py-7">
           <Outlet />
         </main>
       </div>

@@ -173,14 +173,14 @@ classifications:
     path: /api/books
     classification: library-scoped
     rationale: >-
-      Per-user library catalog list. Future repo filter must scope rows
-      by caller's library memberships.
+      Per-user library catalog list scoped by the caller's active library
+      memberships.
   - method: POST
     path: /api/books
     classification: library-scoped
     rationale: >-
-      Create a book inside a library. Future authz must accept a
-      library_id and require contributor on it.
+      Create a book inside a library; requires contributor access to the
+      target library.
   - method: GET
     path: /api/books/source-counts
     classification: library-scoped
@@ -415,9 +415,8 @@ classifications:
     path: /api/search
     classification: library-scoped
     rationale: >-
-      Cross-library catalog search. Future repo filter must restrict
-      to accessible libraries; MUST NOT fetch all rows and filter in
-      the handler.
+      Cross-library catalog search restricted to the caller's accessible
+      libraries; MUST NOT fetch all rows and filter in the handler.
 
   # ---------------------------------------------------------------
   # Metadata enrichment (single-book)
@@ -733,13 +732,12 @@ classifications:
     rationale: Per-book recommendations; library membership.
   - method: POST
     path: /api/books/:id/recommendations
-    classification: admin-scoped
-    admin_scope: instance
+    classification: library-scoped
     rationale: >-
       Generate and replace stored LLM recommendations for a book. Stored
-      recommendation rows are global content and replacement cascades
-      per-user dismissal rows, so until library-admin permissions exist this
-      mutating operation is restricted to instance_admin.
+      recommendation rows are global content for that book, so the handler
+      requires library edit permission on the parent book (contributor,
+      library_admin, or instance_admin).
   - method: POST
     path: /api/books/:id/similar
     classification: library-scoped

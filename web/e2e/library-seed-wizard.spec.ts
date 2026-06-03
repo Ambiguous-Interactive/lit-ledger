@@ -1,6 +1,6 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
-import AxeBuilder from "@axe-core/playwright";
 import { seedAuthenticatedSession } from "./helpers/auth";
+import { expectNoSeriousOrCriticalAxeViolations } from "./helpers/a11y";
 
 // E2E coverage for the second-stage onboarding gate (LibrarySeedWizard).
 // Mirrors the network-stub approach used by `wizard-completion.spec.ts`:
@@ -193,15 +193,6 @@ test.describe("Library seed wizard flow", () => {
     await expect(page.getByTestId("library-seed-wizard-root")).toBeVisible();
     await page.waitForLoadState("networkidle");
 
-    const results = await new AxeBuilder({ page }).analyze();
-    const blocking = results.violations.filter(
-      (v) => v.impact === "serious" || v.impact === "critical",
-    );
-    expect(
-      blocking,
-      `serious/critical axe violations on /onboard: ${JSON.stringify(
-        blocking.map((v) => ({ id: v.id, nodes: v.nodes.length })),
-      )}`,
-    ).toEqual([]);
+    await expectNoSeriousOrCriticalAxeViolations(page, "/onboard");
   });
 });

@@ -1,13 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { http, HttpResponse, delay } from "msw";
 
-import {
-  renderWithProviders,
-  screen,
-  waitFor,
-} from "@/test/test-utils";
+import { renderWithProviders, screen, waitFor } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import Dashboard from "@/pages/Dashboard";
+import { requireElement } from "@/test/dom-assertions";
 
 // -----------------------------------------------------------------------------
 // Stat-card link-contract invariant.
@@ -33,12 +30,11 @@ function assertEveryStatCardNavigable(cards: HTMLElement[]) {
   for (const card of cards) {
     const isStatic = card.getAttribute("data-stat-card-static") === "true";
     if (isStatic) continue;
-    const anchor = card.closest("a");
-    expect(
-      anchor,
+    const anchor = requireElement(
+      card.closest("a"),
       `expected ${card.getAttribute("data-testid") ?? "stat-card"} to be inside an <a> or carry data-stat-card-static="true"`,
-    ).not.toBeNull();
-    const href = anchor?.getAttribute("href") ?? "";
+    );
+    const href = anchor.getAttribute("href") ?? "";
     expect(
       href.length,
       `expected non-empty href for ${card.getAttribute("data-testid") ?? "stat-card"}`,

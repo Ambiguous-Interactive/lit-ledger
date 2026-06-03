@@ -191,6 +191,11 @@ Significant changes go through multi-stage review:
     fields. Zero/empty `library_id`/`owner_library_id`/`source`/`media_type`
     on an update model means preserve the current row unless the caller passes
     an explicit positive/non-empty value. Guarded by DB repository contracts.
+57. API handler private dependency fields must be named/read by handler methods.
+    Principal-aware service helpers/mutators that validate/authorize must use
+    private prevalidated helpers and must fail closed with `ErrForbidden` before
+    repository/parent lookups when optional auth wiring is nil. Pin with
+    admin/non-admin/sentinel tests and services principal-mutator contracts.
 
 ### Python Code Rules
 

@@ -13,6 +13,7 @@ import {
 import EnrichmentPanel from "@/components/EnrichmentPanel";
 import { PREFERRED_SOURCE_STORAGE_KEY } from "@/lib/enrichment";
 import type { Book, EnrichmentResult } from "@/lib/types";
+import { requireElement } from "@/test/dom-assertions";
 
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
@@ -343,8 +344,11 @@ describe("EnrichmentPanel per-field selector", () => {
     // The select is labeled via aria-labelledby pointing at the row header.
     const labelledBy = select.getAttribute("aria-labelledby");
     expect(labelledBy).toBeTruthy();
-    const header = document.getElementById(labelledBy as string);
-    expect(header?.textContent).toBe("Title");
+    const header = requireElement(
+      document.getElementById(labelledBy as string),
+      "enrichment field header",
+    );
+    expect(header).toHaveTextContent("Title");
   });
 });
 
@@ -464,9 +468,11 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
 
     await screen.findByTestId("enrichment-row-publicationDate");
     const row = screen.getByTestId("enrichment-row-publicationDate");
-    const hint = row.querySelector('[data-testid="preferred-source-missing"]');
-    expect(hint).not.toBeNull();
-    expect(hint?.textContent).toMatch(/Google Books/);
+    const hint = requireElement(
+      row.querySelector('[data-testid="preferred-source-missing"]'),
+      "preferred source missing hint",
+    );
+    expect(hint).toHaveTextContent(/Google Books/);
     // The title row, where google IS present, does not show the hint.
     const titleRow = screen.getByTestId("enrichment-row-title");
     expect(

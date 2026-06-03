@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -13,7 +14,8 @@ import (
 
 // BookService provides business logic for book operations.
 type BookService struct {
-	repo *db.BookRepository
+	repo           *db.BookRepository
+	membershipRepo *db.LibraryMembershipRepository
 	// bus is optional; when non-nil, mutating methods publish a generic
 	// event on [eventbus.TopicBooks] so the universal /api/events SSE
 	// endpoint and the realtime invalidation hooks pick the change up.
@@ -27,6 +29,13 @@ func NewBookService(repo *db.BookRepository, opts ...Option) *BookService {
 	svc := &BookService{repo: repo}
 	applyOptions(svc, opts)
 	return svc
+}
+
+// WithLibraryMemberships wires library role checks for principal-aware
+// mutating methods.
+func (s *BookService) WithLibraryMemberships(repo *db.LibraryMembershipRepository) *BookService {
+	s.membershipRepo = repo
+	return s
 }
 
 // setBus implements busSetter so [WithBus] can attach an event bus.
@@ -48,9 +57,63 @@ func (s *BookService) Create(ctx context.Context, book *models.Book) (int64, err
 	return id, nil
 }
 
+// CreateForPrincipal validates and inserts a book in a library the principal
+// may edit. Instance admins keep the legacy default-library behavior when no
+// library id is supplied; non-admin contributors/admins must target a specific
+// library.
+func (s *BookService) CreateForPrincipal(ctx context.Context, principal *AuthPrincipal, book *models.Book) (int64, error) {
+	_, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return 0, err
+	}
+	if !unrestricted {
+		if book == nil || book.LibraryID <= 0 {
+			return 0, &ValidationError{Field: "libraryId", Message: "must be a positive integer"}
+		}
+		if err := s.requireLibraryEdit(ctx, principal, book.LibraryID); err != nil {
+			return 0, err
+		}
+	}
+	return s.Create(ctx, book)
+}
+
 // GetByID retrieves a single book by ID.
 func (s *BookService) GetByID(ctx context.Context, id int64) (*models.Book, error) {
 	return s.repo.GetByID(ctx, id)
+}
+
+// GetByIDForPrincipal retrieves one book visible to the authenticated
+// principal. Instance admins retain global catalog visibility; other users
+// must have an active membership in the book's owning library.
+func (s *BookService) GetByIDForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) (*models.Book, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	if unrestricted {
+		return s.repo.GetByID(ctx, id)
+	}
+	return s.repo.GetByIDVisibleToUser(ctx, id, userID)
+}
+
+// RequireBookEditForPrincipal retrieves a visible book and verifies the
+// principal can edit metadata in the owning library.
+func (s *BookService) RequireBookEditForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) (*models.Book, error) {
+	_, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	if !unrestricted && s.membershipRepo == nil {
+		return nil, ErrForbidden
+	}
+	book, err := s.GetByIDForPrincipal(ctx, principal, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireLibraryEdit(ctx, principal, book.LibraryID); err != nil {
+		return nil, err
+	}
+	return book, nil
 }
 
 // GetPublisherByID resolves a publisher id to its display record. Intended for
@@ -71,6 +134,24 @@ func (s *BookService) List(ctx context.Context, limit, offset int, filter db.Boo
 	return s.repo.List(ctx, limit, offset, filter)
 }
 
+// ListForPrincipal retrieves books visible to the authenticated principal with
+// SQL-level membership filtering for non-admin users.
+func (s *BookService) ListForPrincipal(ctx context.Context, principal *AuthPrincipal, limit, offset int, filter db.BookFilter) ([]models.Book, int, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, 0, err
+	}
+	if filter.ReadingStatus != "" {
+		filter.UserID = userID
+	}
+	if unrestricted {
+		filter.VisibleToUserID = 0
+	} else {
+		filter.VisibleToUserID = userID
+	}
+	return s.repo.List(ctx, limit, offset, filter)
+}
+
 // Update validates the book and applies the changes.
 func (s *BookService) Update(ctx context.Context, book *models.Book) error {
 	if strings.TrimSpace(book.Title) == "" {
@@ -84,6 +165,21 @@ func (s *BookService) Update(ctx context.Context, book *models.Book) error {
 	}
 	s.publishBookEvent(ctx, eventbus.ActionUpdated, book.ID)
 	return nil
+}
+
+// UpdateForPrincipal applies book updates only when the principal may edit
+// the book's owning library.
+func (s *BookService) UpdateForPrincipal(ctx context.Context, principal *AuthPrincipal, book *models.Book) error {
+	current, err := s.RequireBookEditForPrincipal(ctx, principal, book.ID)
+	if err != nil {
+		return err
+	}
+	if book.LibraryID == 0 {
+		book.LibraryID = current.LibraryID
+	} else if book.LibraryID != current.LibraryID {
+		return &ValidationError{Field: "libraryId", Message: "cannot be changed here"}
+	}
+	return s.Update(ctx, book)
 }
 
 // validateBookSource enforces that any non-empty Source on the incoming book
@@ -112,12 +208,46 @@ func (s *BookService) Delete(ctx context.Context, id int64) error {
 	return nil
 }
 
+// DeleteForPrincipal removes a book only when the principal may edit its
+// owning library.
+func (s *BookService) DeleteForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) error {
+	_, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	if unrestricted {
+		return s.Delete(ctx, id)
+	}
+	_, err = s.RequireBookEditForPrincipal(ctx, principal, id)
+	if err != nil {
+		return err
+	}
+	return s.Delete(ctx, id)
+}
+
 // Search performs full-text search for books matching the given query.
 func (s *BookService) Search(ctx context.Context, query string, limit, offset int) ([]models.Book, error) {
 	if strings.TrimSpace(query) == "" {
 		return nil, &ValidationError{Field: "query", Message: "must not be empty"}
 	}
 	return s.repo.Search(ctx, query, limit, offset)
+}
+
+// SearchForPrincipal performs full-text search over the principal's visible
+// catalog. Instance admins search globally; other users search only active
+// membership libraries.
+func (s *BookService) SearchForPrincipal(ctx context.Context, principal *AuthPrincipal, query string, limit, offset int) ([]models.Book, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(query) == "" {
+		return nil, &ValidationError{Field: "query", Message: "must not be empty"}
+	}
+	if unrestricted {
+		return s.repo.Search(ctx, query, limit, offset)
+	}
+	return s.repo.SearchVisibleToUser(ctx, query, limit, offset, userID)
 }
 
 // GetBookAuthors returns all authors linked to a book.
@@ -171,9 +301,32 @@ func (s *BookService) SetBookRelationships(ctx context.Context, bookID int64, au
 	return nil
 }
 
+// SetBookRelationshipsForPrincipal replaces relationships only when the
+// principal may edit the book's owning library.
+func (s *BookService) SetBookRelationshipsForPrincipal(ctx context.Context, principal *AuthPrincipal, bookID int64, authorIDs, categoryIDs, tagIDs []int64) error {
+	_, err := s.RequireBookEditForPrincipal(ctx, principal, bookID)
+	if err != nil {
+		return err
+	}
+	return s.SetBookRelationships(ctx, bookID, authorIDs, categoryIDs, tagIDs)
+}
+
 // CountBySource returns the number of books per registered source.
 func (s *BookService) CountBySource(ctx context.Context) (map[string]int, error) {
 	return s.repo.CountBySource(ctx)
+}
+
+// CountBySourceForPrincipal returns per-source counts over the principal's
+// visible catalog.
+func (s *BookService) CountBySourceForPrincipal(ctx context.Context, principal *AuthPrincipal) (map[string]int, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	if unrestricted {
+		return s.repo.CountBySource(ctx)
+	}
+	return s.repo.CountBySourceVisibleToUser(ctx, userID)
 }
 
 // CountTotal returns the total number of books across all sources.
@@ -181,9 +334,34 @@ func (s *BookService) CountTotal(ctx context.Context) (int, error) {
 	return s.repo.CountTotal(ctx)
 }
 
+// CountTotalForPrincipal returns the number of books visible to the principal.
+func (s *BookService) CountTotalForPrincipal(ctx context.Context, principal *AuthPrincipal) (int, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return 0, err
+	}
+	if unrestricted {
+		return s.repo.CountTotal(ctx)
+	}
+	return s.repo.CountTotalVisibleToUser(ctx, userID)
+}
+
 // CountByMediaType returns the number of books per media_type value.
 func (s *BookService) CountByMediaType(ctx context.Context) (map[string]int, error) {
 	return s.repo.CountByMediaType(ctx)
+}
+
+// CountByMediaTypeForPrincipal returns per-media-type counts over the
+// principal's visible catalog.
+func (s *BookService) CountByMediaTypeForPrincipal(ctx context.Context, principal *AuthPrincipal) (map[string]int, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	if unrestricted {
+		return s.repo.CountByMediaType(ctx)
+	}
+	return s.repo.CountByMediaTypeVisibleToUser(ctx, userID)
 }
 
 // ReattributeManualSource rewrites `source` from 'manual' to target for books
@@ -213,6 +391,42 @@ func (s *BookService) ReattributeManualSource(ctx context.Context, target string
 		s.publishBookListEvent(ctx, eventbus.ActionUpdated)
 	}
 	return rows, nil
+}
+
+func catalogScopeForPrincipal(principal *AuthPrincipal) (userID int64, unrestricted bool, err error) {
+	if principal == nil || principal.User.ID <= 0 {
+		return 0, false, ErrUnauthenticated
+	}
+	return principal.User.ID, principal.InstanceAdmin, nil
+}
+
+func (s *BookService) requireLibraryEdit(ctx context.Context, principal *AuthPrincipal, libraryID int64) error {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	if unrestricted {
+		return nil
+	}
+	if s.membershipRepo == nil {
+		return ErrForbidden
+	}
+	membership, err := s.membershipRepo.Get(ctx, libraryID, userID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return ErrForbidden
+		}
+		return err
+	}
+	if membership.RevokedAt != nil {
+		return ErrForbidden
+	}
+	switch membership.Role {
+	case models.InvitationRoleLibraryAdmin, models.InvitationRoleContributor:
+		return nil
+	default:
+		return ErrForbidden
+	}
 }
 
 // publishBookEvent emits a per-resource book event with both list and

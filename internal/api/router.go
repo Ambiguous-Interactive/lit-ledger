@@ -153,6 +153,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	instanceAdminRepo := db.NewInstanceAdminRepository(database)
 	invitationRepo := db.NewInvitationRepository(database)
 	libraryRepo := db.NewLibraryRepository(database)
+	libraryMembershipRepo := db.NewLibraryMembershipRepository(database)
 	externalIdentityRepo := db.NewExternalIdentityRepository(database)
 	oidcStateRepo := db.NewOIDCAuthStateRepository(database)
 
@@ -168,10 +169,10 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	if bus != nil {
 		commonOpts = append(commonOpts, services.WithBus(bus))
 	}
-	bookSvc := services.NewBookService(bookRepo, commonOpts...)
+	bookSvc := services.NewBookService(bookRepo, commonOpts...).WithLibraryMemberships(libraryMembershipRepo)
 	authorSvc := services.NewAuthorService(authorRepo, commonOpts...)
 	contactSvc := services.NewContactService(contactRepo, commonOpts...)
-	loanSvc := services.NewLoanService(loanRepo, bookRepo, contactRepo, commonOpts...)
+	loanSvc := services.NewLoanService(loanRepo, bookRepo, contactRepo, commonOpts...).WithBookService(bookSvc)
 	categorySvc := services.NewCategoryService(categoryRepo, commonOpts...)
 	tagSvc := services.NewTagService(tagRepo, commonOpts...)
 	configSvc := services.NewConfigService(configRepo, commonOpts...)
@@ -226,7 +227,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	editionsRepo := db.NewEditionsRepository(database)
 	authors := NewAuthorHandler(authorSvc)
 	contacts := NewContactHandler(contactSvc)
-	loans := NewLoanHandler(loanSvc)
+	loans := NewLoanHandler(loanSvc).WithBookService(bookSvc)
 	categories := NewCategoryHandler(categorySvc)
 	tags := NewTagHandler(tagSvc)
 	config := NewConfigHandler(configSvc)
@@ -351,7 +352,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	enrichmentSvcOpts := append([]services.Option{}, commonOpts...)
 	enrichmentSvcOpts = append(enrichmentSvcOpts, services.WithConfigRepo(configRepo))
 	enrichmentSvc := services.NewEnrichmentService(enricher, metadataRepo, bookRepo, authorRepo, enrichmentSvcOpts...)
-	metadataHandler := NewMetadataHandler(enrichmentSvc)
+	metadataHandler := NewMetadataHandler(enrichmentSvc).WithBookService(bookSvc)
 
 	e.POST("/api/books/:id/enrich", metadataHandler.EnrichBook)
 	e.GET("/api/books/:id/metadata-sources", metadataHandler.GetSources)
@@ -525,7 +526,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// handler is registered only when a scheduler was threaded in (see the
 	// RegisterRoutes doc comment for why it may be nil).
 	overlapSvc := services.NewOverlapService(calibreRepo)
-	overlapHandler := NewCalibreOverlapHandler(overlapSvc)
+	overlapHandler := NewCalibreOverlapHandler(overlapSvc).WithBookService(bookSvc)
 
 	e.GET("/api/calibre/overlap", overlapHandler.ListOverlap)
 	e.GET("/api/calibre/books/:bookId/presence", overlapHandler.GetBookPresence)
@@ -561,8 +562,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	recEngine := recommendations.NewEngine(tasteDiveClient, recCacheRepo, bookRepo, authorRepo)
 
 	recSvc := services.NewRecommendationService(recEngine, recRepo, embRepo, bookRepo, authorRepo, tagRepo, llmClient, commonOpts...)
-	recHandler := NewRecommendationHandler(recSvc)
-	engineHandler := NewRecommendationEngineHandler(recEngine, bookRepo)
+	recHandler := NewRecommendationHandler(recSvc).WithBookService(bookSvc)
+	engineHandler := NewRecommendationEngineHandler(recEngine).WithBookService(bookSvc)
 
 	e.GET("/api/llm/status", recHandler.Status)
 	e.GET("/api/llm/stats", recHandler.EmbeddingStats)
@@ -627,7 +628,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	ingestSvc := services.NewIngestService(syncRepo, bookRepo, authorRepo, commonOpts...)
 	syncHandler := NewSyncHandler(ingestSvc, syncSvc, e.Logger)
 	webhookHandler := NewWebhookHandler(ingestSvc, syncSvc)
-	feedHandler := NewFeedHandler(bookRepo, cfg.TrustProxyHeaders)
+	feedHandler := NewFeedHandler(cfg.TrustProxyHeaders).WithBookService(bookSvc)
 
 	e.GET("/api/sync/configs", syncHandler.ListConfigs)
 	e.POST("/api/sync/configs", syncHandler.CreateConfig)

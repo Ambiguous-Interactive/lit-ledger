@@ -15,13 +15,21 @@ import (
 
 // RecommendationHandler handles LLM recommendation endpoints.
 type RecommendationHandler struct {
-	svc *services.RecommendationService
+	svc     *services.RecommendationService
+	bookSvc *services.BookService
 }
 
 // NewRecommendationHandler creates a new RecommendationHandler.
 func NewRecommendationHandler(svc *services.RecommendationService) *RecommendationHandler {
 	requireNonNilDependency("NewRecommendationHandler", "RecommendationService", svc)
 	return &RecommendationHandler{svc: svc}
+}
+
+// WithBookService wires library membership checks for book-scoped
+// recommendation routes.
+func (h *RecommendationHandler) WithBookService(bookSvc *services.BookService) *RecommendationHandler {
+	h.bookSvc = bookSvc
+	return h
 }
 
 // Status returns the LLM connection status.
@@ -53,6 +61,13 @@ func (h *RecommendationHandler) ListProviders(c echo.Context) error {
 func (h *RecommendationHandler) GetRecommendations(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.requireVisibleBook(c, principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -110,16 +125,6 @@ func (h *RecommendationHandler) GetRecommendations(c echo.Context) error {
 		})
 	}
 
-	// Both paths are authenticated by the global bearer-session middleware (this
-	// route is library-scoped). The engine-dispatch path above returns before
-	// here and simply does not need the caller's userID, because live provider
-	// suggestions carry no per-user dismissal state. The stored-recommendations
-	// path below DOES need the principal: it computes the dismissed flag per
-	// user.
-	principal, err := requireAuthenticatedPrincipal(c)
-	if err != nil {
-		return handleError(c, err)
-	}
 	includeDismissed := c.QueryParam("include_dismissed") == "true"
 	recs, err := h.svc.ListRecommendations(c.Request().Context(), principal.User.ID, id, includeDismissed)
 	if err != nil {
@@ -138,6 +143,13 @@ func (h *RecommendationHandler) GenerateRecommendations(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.requireEditableBook(c, principal, id); err != nil {
+		return handleError(c, err)
+	}
 
 	recs, err := h.svc.GenerateAndStoreRecommendations(c.Request().Context(), id)
 	if err != nil {
@@ -154,6 +166,13 @@ func (h *RecommendationHandler) GenerateRecommendations(c echo.Context) error {
 func (h *RecommendationHandler) FindSimilar(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.requireVisibleBook(c, principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -176,6 +195,13 @@ type embedResult struct {
 func (h *RecommendationHandler) EmbedBook(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.requireEditableBook(c, principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -214,7 +240,7 @@ func (h *RecommendationHandler) DismissRecommendation(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.DismissRecommendation(c.Request().Context(), principal.User.ID, id); err != nil {
+	if err := h.svc.DismissRecommendationForPrincipal(c.Request().Context(), principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -234,7 +260,7 @@ func (h *RecommendationHandler) ListRecent(c echo.Context) error {
 	limit, offset := parsePagination(c)
 	engine := c.QueryParam("engine")
 
-	recs, total, err := h.svc.ListRecentRecommendations(c.Request().Context(), principal.User.ID, limit, offset, engine)
+	recs, total, err := h.svc.ListRecentRecommendationsForPrincipal(c.Request().Context(), principal, limit, offset, engine)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -258,6 +284,13 @@ func (h *RecommendationHandler) EnhanceBook(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.requireEditableBook(c, principal, id); err != nil {
+		return handleError(c, err)
+	}
 
 	result, err := h.svc.EnhanceBook(c.Request().Context(), id)
 	if err != nil {
@@ -265,6 +298,22 @@ func (h *RecommendationHandler) EnhanceBook(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, ItemResponse[models.EnhancementResult]{Data: *result})
+}
+
+func (h *RecommendationHandler) requireVisibleBook(c echo.Context, principal *services.AuthPrincipal, bookID int64) error {
+	if h.bookSvc == nil {
+		return services.ErrForbidden
+	}
+	_, err := h.bookSvc.GetByIDForPrincipal(c.Request().Context(), principal, bookID)
+	return err
+}
+
+func (h *RecommendationHandler) requireEditableBook(c echo.Context, principal *services.AuthPrincipal, bookID int64) error {
+	if h.bookSvc == nil {
+		return services.ErrForbidden
+	}
+	_, err := h.bookSvc.RequireBookEditForPrincipal(c.Request().Context(), principal, bookID)
+	return err
 }
 
 type embeddingStats struct {

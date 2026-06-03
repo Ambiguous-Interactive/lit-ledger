@@ -13,9 +13,11 @@ readonly HOOK_PREFLIGHT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/hook-preflight-contr
 readonly DEPENDABOT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/dependabot-contracts.test.sh"
 readonly DEVCONTAINER_CONTRACT_SCRIPT="$REPO_ROOT/scripts/devcontainer-contracts.test.sh"
 readonly DOCKER_WORKSPACE_MANIFESTS_CONTRACT_SCRIPT="$REPO_ROOT/scripts/docker-workspace-manifests.test.sh"
+readonly GO_MOD_VERSION_CONTRACT_SCRIPT="$REPO_ROOT/scripts/go-mod-version.test.sh"
 readonly CONTRACT_ASSERTIONS_LIB_SCRIPT="$REPO_ROOT/scripts/contract-assertions-lib.test.sh"
 readonly SHELL_LINT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/shell-lint-contracts.test.sh"
 readonly STAT_CARD_LINT_SELF_TEST_SCRIPT="$REPO_ROOT/scripts/lint-stat-card-link.test.sh"
+readonly DESIGN_SYSTEM_CONTRACT_SCRIPT="$REPO_ROOT/scripts/check-design-system-contracts.mjs"
 readonly LLM_CONTEXT_TEST_REFS_SCRIPT="$REPO_ROOT/scripts/llm-context-test-refs.test.sh"
 readonly DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT="$REPO_ROOT/scripts/dev-deps-otel-required.test.sh"
 readonly NPMRC_WORKSPACE_CONTRACT_SCRIPT="$REPO_ROOT/scripts/npmrc-workspace-contracts.test.sh"
@@ -50,11 +52,11 @@ collect_changed_paths() {
 
     while IFS= read -r -d '' path; do
         append_unique_path "$path"
-    done < <(git -C "$REPO_ROOT" diff --name-only -z --diff-filter=ACMRD)
+    done < <(git -C "$REPO_ROOT" diff --name-only -z --diff-filter=ACMRDTU)
 
     while IFS= read -r -d '' path; do
         append_unique_path "$path"
-    done < <(git -C "$REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMRD)
+    done < <(git -C "$REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMRDTU)
 
     while IFS= read -r -d '' path; do
         append_unique_path "$path"
@@ -214,6 +216,18 @@ is_docker_workspace_manifest_contract_path() {
     esac
 }
 
+is_go_mod_version_contract_path() {
+    local path="$1"
+    case "$path" in
+        go.mod|docker/Dockerfile|docker/Dockerfile.supervisor|.devcontainer/Dockerfile|scripts/go-mod-version.test.sh)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 is_db_portability_policy_path() {
     local path="$1"
     # Bash `case` `*` spans `/`, so a single internal/db/migrations/*.sql
@@ -357,6 +371,18 @@ is_stat_card_lint_path() {
             return 0
             ;;
         web/e2e/detail-page-backlink.spec.ts|web/e2e/a11y-regression.spec.ts)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_design_system_contract_path() {
+    local path="$1"
+    case "$path" in
+        design-system/*|scripts/check-design-system-contracts.mjs|scripts/check-design-system-contracts.test.mjs|.llm/design-system.md|Makefile)
             return 0
             ;;
         *)
@@ -571,7 +597,14 @@ run_contract_if_needed() {
     fi
 
     if [[ ! -f "$script_path" ]]; then
-        echo "missing $script_path" >&2
+        echo "missing contract script for $label: $script_path" >&2
+        if [[ ${#changed_paths[@]} -gt 0 ]]; then
+            echo "changed paths considered by preflight:" >&2
+            local changed_path=""
+            for changed_path in "${changed_paths[@]}"; do
+                echo "  - $changed_path" >&2
+            done
+        fi
         exit 1
     fi
 
@@ -605,6 +638,31 @@ run_npm_script_if_needed() {
     npm --prefix "$REPO_ROOT" run "$script_name"
 }
 
+run_node_script_if_needed() {
+    local enabled="$1"
+    local script_path="$2"
+    local label="$3"
+
+    if [[ "$enabled" != "true" ]]; then
+        return 0
+    fi
+
+    if [[ ! -f "$script_path" ]]; then
+        echo "missing node contract script for $label: $script_path" >&2
+        if [[ ${#changed_paths[@]} -gt 0 ]]; then
+            echo "changed paths considered by preflight:" >&2
+            local changed_path=""
+            for changed_path in "${changed_paths[@]}"; do
+                echo "  - $changed_path" >&2
+            done
+        fi
+        exit 1
+    fi
+
+    echo "Running $label..."
+    node "$script_path"
+}
+
 repair_staged_exec_bits_if_needed() {
     if [[ "${LIT_LEDGER_SKIP_PREFLIGHT_EXEC_BIT_FIX:-0}" == "1" ]]; then
         return 0
@@ -628,12 +686,14 @@ main() {
     local run_dependabot_contracts=false
     local run_devcontainer_contracts=false
     local run_docker_workspace_manifest_contracts=false
+    local run_go_mod_version_contracts=false
     local run_db_portability_policy=false
     local run_db_portability_policy_self_test=false
     local run_contract_assertions_lib=false
     local run_shell_lint_contracts=false
     local run_llm_size_contracts=false
     local run_stat_card_lint_self_test=false
+    local run_design_system_contracts=false
     local run_llm_context_test_refs=false
     local run_dev_deps_otel_required_test=false
     local run_npmrc_workspace_contracts=false
@@ -648,6 +708,9 @@ main() {
     local run_settings_registry_mirror=false
     local run_skills_index_mirror=false
     local run_postgres_contract_step_mirror=false
+    local dispatch_any_enabled=false
+    local dispatch_flag_name=""
+    local dispatch_flag_names=()
 
     changed_paths=()
     collect_changed_paths
@@ -683,6 +746,9 @@ main() {
         if is_docker_workspace_manifest_contract_path "$changed_path"; then
             run_docker_workspace_manifest_contracts=true
         fi
+        if is_go_mod_version_contract_path "$changed_path"; then
+            run_go_mod_version_contracts=true
+        fi
         if is_db_portability_policy_path "$changed_path"; then
             run_db_portability_policy=true
         fi
@@ -700,6 +766,9 @@ main() {
         fi
         if is_stat_card_lint_path "$changed_path"; then
             run_stat_card_lint_self_test=true
+        fi
+        if is_design_system_contract_path "$changed_path"; then
+            run_design_system_contracts=true
         fi
         if is_llm_context_test_refs_path "$changed_path"; then
             run_llm_context_test_refs=true
@@ -745,7 +814,17 @@ main() {
         fi
     done
 
-    if [[ "$run_changelog_contracts" == false && "$run_workflow_contracts" == false && "$run_workflow_lint" == false && "$run_release_contracts" == false && "$run_hook_preflight_contracts" == false && "$run_dependabot_contracts" == false && "$run_devcontainer_contracts" == false && "$run_docker_workspace_manifest_contracts" == false && "$run_db_portability_policy" == false && "$run_db_portability_policy_self_test" == false && "$run_contract_assertions_lib" == false && "$run_shell_lint_contracts" == false && "$run_llm_size_contracts" == false && "$run_stat_card_lint_self_test" == false && "$run_llm_context_test_refs" == false && "$run_dev_deps_otel_required_test" == false && "$run_npmrc_workspace_contracts" == false && "$run_clean_node_modules_contracts" == false && "$run_workspace_dep_spec_contracts" == false && "$run_dev_launcher_workspace_resolution_contracts" == false && "$run_ruleset_contracts" == false && "$run_editor_safety_contracts" == false && "$run_exec_bit_contracts" == false && "$run_esm_entrypoint_contracts" == false && "$run_mobile_unused_exports" == false && "$run_settings_registry_mirror" == false && "$run_skills_index_mirror" == false && "$run_postgres_contract_step_mirror" == false ]]; then
+    # Derive this dynamically from local run_* flags so adding a new dispatcher
+    # doesn't require updating a long boolean chain.
+    dispatch_flag_names=("${!run_@}")
+    for dispatch_flag_name in "${dispatch_flag_names[@]}"; do
+        if [[ "${!dispatch_flag_name}" == "true" ]]; then
+            dispatch_any_enabled=true
+            break
+        fi
+    done
+
+    if [[ "$dispatch_any_enabled" == "false" ]]; then
         echo "No guardrail contract-sensitive file changes detected for preflight"
         return 0
     fi
@@ -758,11 +837,14 @@ main() {
     run_contract_if_needed "$run_dependabot_contracts" "$DEPENDABOT_CONTRACT_SCRIPT" "dependabot contracts"
     run_contract_if_needed "$run_devcontainer_contracts" "$DEVCONTAINER_CONTRACT_SCRIPT" "devcontainer contracts"
     run_contract_if_needed "$run_docker_workspace_manifest_contracts" "$DOCKER_WORKSPACE_MANIFESTS_CONTRACT_SCRIPT" "Docker workspace manifest contracts"
+    run_contract_if_needed "$run_go_mod_version_contracts" "$GO_MOD_VERSION_CONTRACT_SCRIPT" "Go toolchain/runtime pin contract"
     run_make_target_if_needed "$run_db_portability_policy" "check-db-portability-policy" "DB portability policy check"
     run_make_target_if_needed "$run_db_portability_policy_self_test" "test-db-portability-policy" "DB portability policy self-test"
     run_contract_if_needed "$run_contract_assertions_lib" "$CONTRACT_ASSERTIONS_LIB_SCRIPT" "contract-assertions lib self-test"
     run_contract_if_needed "$run_shell_lint_contracts" "$SHELL_LINT_CONTRACT_SCRIPT" "shell lint contracts"
     run_contract_if_needed "$run_stat_card_lint_self_test" "$STAT_CARD_LINT_SELF_TEST_SCRIPT" "stat-card link belt-guard self-test"
+    run_node_script_if_needed "$run_design_system_contracts" "$DESIGN_SYSTEM_CONTRACT_SCRIPT" "design-system contracts"
+    run_make_target_if_needed "$run_design_system_contracts" "test-design-system-contracts" "design-system contract tests"
     run_contract_if_needed "$run_llm_context_test_refs" "$LLM_CONTEXT_TEST_REFS_SCRIPT" "llm-context _test.go reference contract"
     run_contract_if_needed "$run_dev_deps_otel_required_test" "$DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT" "dev-deps OTEL hard-prereq wrapper test"
     run_contract_if_needed "$run_npmrc_workspace_contracts" "$NPMRC_WORKSPACE_CONTRACT_SCRIPT" "npmrc workspace contracts"
@@ -783,6 +865,10 @@ main() {
     run_make_target_if_needed "$run_skills_index_mirror" "lint-llm-instructions" "skills-index mirror lint"
     run_contract_if_needed "$run_postgres_contract_step_mirror" "$POSTGRES_CONTRACT_STEP_MIRROR_SCRIPT" "Postgres contract-step mirror lint"
 
+    # Keep this direct invocation (outside run_make_target_if_needed) so the
+    # lint remains coupled to .llm path matching semantics; fixture tests mirror
+    # it via explicit lint-skill-sizes registration in
+    # scripts/preflight-agent-contracts.test.sh::stub_preflight_make_targets.
     if [[ "$run_llm_size_contracts" == "true" ]]; then
         echo "Running LLM file size contracts..."
         make -C "$REPO_ROOT" lint-skill-sizes

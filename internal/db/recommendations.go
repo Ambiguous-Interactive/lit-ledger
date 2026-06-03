@@ -91,6 +91,45 @@ func (r *RecommendationRepository) GetByID(ctx context.Context, userID, id int64
 	return &rec, nil
 }
 
+// GetByIDVisibleToUser returns a recommendation only when its source book is in
+// a library where the user has an active membership.
+func (r *RecommendationRepository) GetByIDVisibleToUser(ctx context.Context, userID, id int64) (*models.Recommendation, error) {
+	if err := requirePositiveUserID("RecommendationRepository.GetByIDVisibleToUser", userID); err != nil {
+		return nil, err
+	}
+
+	var rec models.Recommendation
+	var author, reason sql.NullString
+	var generatedAt int64
+	var dismissedState sql.NullInt64
+
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT r.id, r.book_id, r.title, r.author, r.reason, r.confidence, r.source, r.generated_at, rd.user_id
+		FROM recommendations r
+		JOIN books b ON b.id = r.book_id
+		LEFT JOIN recommendation_dismissals rd
+			ON rd.recommendation_id = r.id AND rd.user_id = ?
+		WHERE r.id = ? AND ` + bookVisibleToUserCondition("b.library_id"))
+	args := appendBookVisibleToUserArgs([]any{userID, id}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and id are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, args...).Scan(
+		&rec.ID, &rec.BookID, &rec.Title, &author, &reason,
+		&rec.Confidence, &rec.Source, &generatedAt, &dismissedState,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning visible recommendation: %w", err)
+	}
+
+	rec.Author = author.String
+	rec.Reason = reason.String
+	rec.GeneratedAt = models.FromUnixMilli(generatedAt)
+	rec.Dismissed = dismissedState.Valid
+	return &rec, nil
+}
+
 // ListByBookID returns recommendations for a book with the Dismissed flag
 // computed per user via a LEFT JOIN on recommendation_dismissals. When
 // includeDismissed is false, rows dismissed by THIS user are excluded.
@@ -216,6 +255,79 @@ func (r *RecommendationRepository) ListRecent(ctx context.Context, userID int64,
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("iterating recent recommendation rows: %w", err)
+	}
+	return recs, total, nil
+}
+
+// ListRecentVisibleToUser returns recent recommendations restricted to books in
+// libraries where the user has an active membership.
+func (r *RecommendationRepository) ListRecentVisibleToUser(ctx context.Context, userID int64, limit, offset int, source string) ([]models.Recommendation, int, error) {
+	if err := requirePositiveUserID("RecommendationRepository.ListRecentVisibleToUser", userID); err != nil {
+		return nil, 0, err
+	}
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := `SELECT COUNT(*)
+		FROM recommendations r
+		JOIN books b ON b.id = r.book_id
+		LEFT JOIN recommendation_dismissals rd
+			ON rd.recommendation_id = r.id AND rd.user_id = ?
+		WHERE rd.user_id IS NULL AND ` + bookVisibleToUserCondition("b.library_id")
+	listQuery := `SELECT r.id, r.book_id, r.title, r.author, r.reason, r.confidence, r.source, r.generated_at, rd.user_id
+		FROM recommendations r
+		JOIN books b ON b.id = r.book_id
+		LEFT JOIN recommendation_dismissals rd
+			ON rd.recommendation_id = r.id AND rd.user_id = ?
+		WHERE rd.user_id IS NULL AND ` + bookVisibleToUserCondition("b.library_id")
+	countArgs := appendBookVisibleToUserArgs([]any{userID}, userID)
+	listArgs := appendBookVisibleToUserArgs([]any{userID}, userID)
+	if source != "" {
+		countQuery += ` AND r.source = ?`
+		listQuery += ` AND r.source = ?`
+		countArgs = append(countArgs, source)
+		listArgs = append(listArgs, source)
+	}
+	listQuery += ` ORDER BY r.generated_at DESC, r.id DESC LIMIT ? OFFSET ?`
+	listArgs = append(listArgs, limit, offset)
+
+	countQuery = r.db.Dialect().RewritePlaceholders(countQuery)
+	listQuery = r.db.Dialect().RewritePlaceholders(listQuery)
+
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and optional source filter are still bound as parameters
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting visible recent recommendations (userID=%d limit=%d offset=%d source=%q): %w", userID, limit, offset, source, err)
+	}
+
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination, user id and optional source filter are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing visible recent recommendations (userID=%d limit=%d offset=%d source=%q): %w", userID, limit, offset, source, err)
+	}
+	defer rows.Close()
+
+	var recs []models.Recommendation
+	for rows.Next() {
+		var rec models.Recommendation
+		var author, reason sql.NullString
+		var generatedAt int64
+		var dismissedState sql.NullInt64
+
+		if err := rows.Scan(
+			&rec.ID, &rec.BookID, &rec.Title, &author, &reason,
+			&rec.Confidence, &rec.Source, &generatedAt, &dismissedState,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning visible recent recommendation row: %w", err)
+		}
+
+		rec.Author = author.String
+		rec.Reason = reason.String
+		rec.GeneratedAt = models.FromUnixMilli(generatedAt)
+		rec.Dismissed = dismissedState.Valid
+		recs = append(recs, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating visible recent recommendation rows: %w", err)
 	}
 	return recs, total, nil
 }

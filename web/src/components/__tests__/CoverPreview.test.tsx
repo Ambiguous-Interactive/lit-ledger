@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 
 import CoverPreview from "@/components/CoverPreview";
+import { requireElement } from "@/test/dom-assertions";
 
 afterEach(() => {
   cleanup();
@@ -12,24 +13,26 @@ describe("CoverPreview", () => {
     const { container } = render(
       <CoverPreview url="https://example.com/cover.jpg" alt="Foundation" />,
     );
-    const img = container.querySelector("img");
-    expect(img).not.toBeNull();
-    expect(img?.getAttribute("src")).toBe("https://example.com/cover.jpg");
-    expect(img?.getAttribute("loading")).toBe("lazy");
-    expect(img?.getAttribute("decoding")).toBe("async");
-    expect(img?.getAttribute("alt")).toBe("Foundation");
+    const img = requireElement(
+      container.querySelector("img"),
+      "cover preview image",
+    );
+    expect(img).toHaveAttribute("src", "https://example.com/cover.jpg");
+    expect(img).toHaveAttribute("loading", "lazy");
+    expect(img).toHaveAttribute("decoding", "async");
+    expect(img).toHaveAttribute("alt", "Foundation");
 
-    const anchor = container.querySelector("a");
-    expect(anchor).not.toBeNull();
-    expect(anchor?.getAttribute("href")).toBe("https://example.com/cover.jpg");
-    expect(anchor?.getAttribute("target")).toBe("_blank");
-    expect(anchor?.getAttribute("rel")).toBe("noopener noreferrer");
+    const anchor = requireElement(
+      container.querySelector("a"),
+      "cover preview link",
+    );
+    expect(anchor).toHaveAttribute("href", "https://example.com/cover.jpg");
+    expect(anchor).toHaveAttribute("target", "_blank");
+    expect(anchor).toHaveAttribute("rel", "noopener noreferrer");
   });
 
   it("renders the placeholder when no URL is supplied", () => {
-    const { getByTestId, container } = render(
-      <CoverPreview alt="Bare" />,
-    );
+    const { getByTestId, container } = render(<CoverPreview alt="Bare" />);
     expect(getByTestId("cover-preview-placeholder")).toBeInTheDocument();
     expect(container.querySelector("img")).toBeNull();
   });
@@ -46,8 +49,10 @@ describe("CoverPreview", () => {
     const { container, getByTestId } = render(
       <CoverPreview url="https://broken.example/404.jpg" alt="Broken" />,
     );
-    const img = container.querySelector("img");
-    expect(img).not.toBeNull();
+    const img = requireElement(
+      container.querySelector("img"),
+      "cover preview image before error",
+    );
     fireEvent.error(img as HTMLImageElement);
     const ph = getByTestId("cover-preview-placeholder");
     expect(ph).toBeInTheDocument();
@@ -59,18 +64,24 @@ describe("CoverPreview", () => {
     const { container } = render(
       <CoverPreview url="https://example.com/x.jpg" alt="small" size="sm" />,
     );
-    const img = container.querySelector("img");
-    expect(img?.className).toMatch(/w-16/);
-    expect(img?.className).toMatch(/h-24/);
+    const img = requireElement(
+      container.querySelector("img"),
+      "small cover preview image",
+    );
+    expect(img.className).toMatch(/w-16/);
+    expect(img.className).toMatch(/h-24/);
   });
 
   it("applies the md size class by default", () => {
     const { container } = render(
       <CoverPreview url="https://example.com/y.jpg" alt="md" />,
     );
-    const img = container.querySelector("img");
-    expect(img?.className).toMatch(/w-28/);
-    expect(img?.className).toMatch(/h-40/);
+    const img = requireElement(
+      container.querySelector("img"),
+      "medium cover preview image",
+    );
+    expect(img.className).toMatch(/w-28/);
+    expect(img.className).toMatch(/h-40/);
   });
 
   // M12: relative URLs must not be wrapped in an anchor — opening a
@@ -80,9 +91,11 @@ describe("CoverPreview", () => {
     const { container } = render(
       <CoverPreview url="/api/books/42/cover" alt="Relative" />,
     );
-    const img = container.querySelector("img");
-    expect(img).not.toBeNull();
-    expect(img?.getAttribute("src")).toBe("/api/books/42/cover");
+    const img = requireElement(
+      container.querySelector("img"),
+      "relative cover preview image",
+    );
+    expect(img).toHaveAttribute("src", "/api/books/42/cover");
     // No new-tab anchor wrapper.
     expect(container.querySelector("a")).toBeNull();
   });
@@ -94,16 +107,21 @@ describe("CoverPreview", () => {
     const { container, rerender, queryByTestId } = render(
       <CoverPreview url="https://broken.example/404.jpg" alt="First" />,
     );
-    const img = container.querySelector("img") as HTMLImageElement;
+    const img = requireElement(
+      container.querySelector("img"),
+      "cover preview image before url change",
+    ) as HTMLImageElement;
     fireEvent.error(img);
     expect(queryByTestId("cover-preview-placeholder")).not.toBeNull();
 
     rerender(<CoverPreview url="https://fine.example/ok.jpg" alt="First" />);
     // The placeholder must be gone and a fresh <img> must render.
     expect(queryByTestId("cover-preview-placeholder")).toBeNull();
-    const newImg = container.querySelector("img");
-    expect(newImg).not.toBeNull();
-    expect(newImg?.getAttribute("src")).toBe("https://fine.example/ok.jpg");
+    const newImg = requireElement(
+      container.querySelector("img"),
+      "cover preview image after url change",
+    );
+    expect(newImg).toHaveAttribute("src", "https://fine.example/ok.jpg");
   });
 
   // M19: the placeholder must carry role=img and an aria-label so

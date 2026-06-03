@@ -14,11 +14,10 @@ COPY web/ ./web/
 RUN npm run build --workspace web
 
 # Stage 2: Build Go backend with embedded frontend
-# Pinned to 1.26.3 (matches `toolchain go1.26.3` in go.mod) so the runtime
-# image is built with the patched stdlib (crypto/tls / crypto/x509 /
-# html/template / archive/tar fixes vs. 1.26.1). Bump in lockstep with
-# go.mod's toolchain directive and docker/Dockerfile.supervisor.
-FROM golang:1.26.3-alpine AS backend-builder
+# Pinned to 1.26.4 (matches `toolchain go1.26.4` in go.mod) so the runtime
+# image is built with the patched stdlib. Bump in lockstep with go.mod's
+# toolchain directive and docker/Dockerfile.supervisor.
+FROM golang:1.26.4-alpine AS backend-builder
 
 WORKDIR /app
 COPY go.mod go.sum ./

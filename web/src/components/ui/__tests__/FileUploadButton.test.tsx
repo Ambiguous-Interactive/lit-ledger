@@ -2,7 +2,8 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, cleanup, fireEvent } from "@testing-library/react";
 
 import FileUploadButton from "../FileUploadButton";
-import { buttonVariants } from "../button";
+import { Button } from "../button";
+import { requireElement } from "@/test/dom-assertions";
 
 afterEach(() => {
   cleanup();
@@ -16,10 +17,10 @@ describe("FileUploadButton", () => {
         Upload
       </FileUploadButton>,
     );
-    const input = container.querySelector(
-      'input[type="file"]',
+    const input = requireElement(
+      container.querySelector('input[type="file"]'),
+      "file input",
     ) as HTMLInputElement;
-    expect(input).not.toBeNull();
     const file = new File(["payload"], "sample.txt", { type: "text/plain" });
     fireEvent.change(input, { target: { files: [file] } });
     expect(onFileSelected).toHaveBeenCalledTimes(1);
@@ -33,8 +34,9 @@ describe("FileUploadButton", () => {
         Upload
       </FileUploadButton>,
     );
-    const input = container.querySelector(
-      'input[type="file"]',
+    const input = requireElement(
+      container.querySelector('input[type="file"]'),
+      "disabled file input",
     ) as HTMLInputElement;
     expect(input.disabled).toBe(true);
     // Even if a change event fires (simulated), the handler must no-op
@@ -44,23 +46,64 @@ describe("FileUploadButton", () => {
     expect(onFileSelected).not.toHaveBeenCalled();
   });
 
-  it("applies the Button variant/size classes so it matches <Button>", () => {
+  it.each([
+    { variant: undefined, size: undefined },
+    { variant: "outline", size: "sm" },
+    { variant: "ghost", size: "icon" },
+  ] as const)(
+    "applies the same classes as <Button> for variant=$variant size=$size",
+    ({ variant, size }) => {
+      const { container } = render(
+        <div>
+          <Button variant={variant} size={size}>
+            Button
+          </Button>
+          <FileUploadButton
+            onFileSelected={() => {}}
+            variant={variant}
+            size={size}
+          >
+            Upload
+          </FileUploadButton>
+        </div>,
+      );
+      const button = requireElement(
+        container.querySelector("button"),
+        "button",
+      );
+      const label = requireElement(
+        container.querySelector("label"),
+        "upload label",
+      );
+      expect(label.className).toBe(button.className);
+    },
+  );
+
+  it("merges caller className in the same order as <Button>", () => {
     const { container } = render(
-      <FileUploadButton
-        onFileSelected={() => {}}
-        variant="outline"
-        size="sm"
-      >
-        Upload
-      </FileUploadButton>,
+      <div>
+        <Button variant="outline" size="sm" className="h-12 px-8 text-lg">
+          Button
+        </Button>
+        <FileUploadButton
+          onFileSelected={() => {}}
+          variant="outline"
+          size="sm"
+          className="h-12 px-8 text-lg"
+        >
+          Upload
+        </FileUploadButton>
+      </div>,
     );
-    const label = container.querySelector("label");
-    expect(label).not.toBeNull();
-    const expected = buttonVariants({ variant: "outline", size: "sm" });
-    // Every class produced by buttonVariants() should appear on the label.
-    for (const cls of expected.split(/\s+/).filter(Boolean)) {
-      expect(label?.className.split(/\s+/)).toContain(cls);
-    }
+    const button = requireElement(container.querySelector("button"), "button");
+    const label = requireElement(
+      container.querySelector("label"),
+      "upload label",
+    );
+    expect(label.className).toBe(button.className);
+    expect(label.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["h-12", "px-8", "text-lg"]),
+    );
   });
 
   // Regression for H6: the component MUST NOT accept an ariaLabel prop
@@ -74,8 +117,9 @@ describe("FileUploadButton", () => {
         <span className="sr-only"> file for my-source</span>
       </FileUploadButton>,
     );
-    const input = container.querySelector(
-      'input[type="file"]',
+    const input = requireElement(
+      container.querySelector('input[type="file"]'),
+      "file input",
     ) as HTMLInputElement;
     expect(input.getAttribute("aria-label")).toBeNull();
     // The SR-only text is rendered so AT announces the full phrase via

@@ -2,7 +2,7 @@ module github.com/wallstop/lit-ledger
 
 go 1.26.0
 
-toolchain go1.26.3
+toolchain go1.26.4
 
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0

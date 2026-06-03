@@ -136,6 +136,7 @@ export default defineConfig([
     rules: {
       "security/detect-non-literal-fs-filename": "off",
       "security/detect-non-literal-regexp": "off",
+      "lit-ledger/no-dom-query-optional-assertion": "error",
     },
   },
   // ---------------------------------------------------------------------------

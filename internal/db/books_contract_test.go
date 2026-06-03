@@ -19,6 +19,7 @@ const (
 	// upserts. Shares userContentContractUserDisplayNamePrefix so the cleanup
 	// can wipe it via a `display_name LIKE` pattern.
 	bookContractReadingStatusUserDisplayName = userContentContractUserDisplayNamePrefix + "Book Contract"
+	bookContractVisibilityUserPrefix         = userContentContractUserDisplayNamePrefix + "Book Visibility "
 )
 
 func TestBookRepositoryContract(t *testing.T) {
@@ -90,8 +91,8 @@ func cleanBookContractTables(t *testing.T, database *DB) {
 			args:  []any{"contract-book-%"},
 		},
 		{
-			query: "DELETE FROM users WHERE display_name = ?",
-			args:  []any{bookContractReadingStatusUserDisplayName},
+			query: "DELETE FROM users WHERE display_name = ? OR display_name LIKE ?",
+			args:  []any{bookContractReadingStatusUserDisplayName, bookContractVisibilityUserPrefix + "%"},
 		},
 	} {
 		query := database.Dialect().RewritePlaceholders(cleanup.query)
@@ -112,6 +113,7 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	tags := NewTagRepository(database)
 	readingStatus := NewReadingStatusRepository(database)
 	libraries := NewLibraryRepository(database)
+	memberships := NewLibraryMembershipRepository(database)
 	// Phase 5: reading_status is per-user, so seed an owner for the row this
 	// book contract upserts to exercise the BookFilter.ReadingStatus join.
 	readingStatusOwnerID := createUserContentContractUser(t, database, bookContractReadingStatusUserDisplayName)
@@ -131,6 +133,23 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	contractLibrary := &models.Library{Name: bookContractTitlePrefix + "Library"}
 	if _, err := libraries.Create(ctx, contractLibrary); err != nil {
 		t.Fatalf("Create(contract library) returned error: %v", err)
+	}
+	visibleUserID := createUserContentContractUser(t, database, bookContractVisibilityUserPrefix+"Active")
+	revokedUserID := createUserContentContractUser(t, database, bookContractVisibilityUserPrefix+"Revoked")
+	noMemberUserID := createUserContentContractUser(t, database, bookContractVisibilityUserPrefix+"No Member")
+	if err := memberships.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: contractLibrary.ID,
+		UserID:    visibleUserID,
+		Role:      models.InvitationRoleReader,
+	}); err != nil {
+		t.Fatalf("Upsert(visible user membership) returned error: %v", err)
+	}
+	if err := memberships.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: contractLibrary.ID,
+		UserID:    revokedUserID,
+		Role:      models.InvitationRoleRevoked,
+	}); err != nil {
+		t.Fatalf("Upsert(revoked user membership) returned error: %v", err)
 	}
 
 	baselineTotal, err := books.CountTotal(ctx)
@@ -463,6 +482,7 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	assertBookContractCounts(t, books, baselineTotal, sourceBaseline, mediaBaseline)
+	assertBookContractVisibility(t, database, books, visibleUserID, revokedUserID, noMemberUserID, contractLibrary.ID, alphaID, betaID, gammaID)
 
 	if err := books.UpdateMediaType(ctx, gammaID, models.MediaTypeBoth); err != nil {
 		t.Fatalf("UpdateMediaType(gamma) returned error: %v", err)
@@ -703,6 +723,102 @@ func assertBookContractCounts(t *testing.T, repo *BookRepository, baselineTotal 
 	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeUnknown, 2)
 	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeDigital, 1)
 	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypePhysical, 2)
+}
+
+func assertBookContractVisibility(t *testing.T, database *DB, repo *BookRepository, visibleUserID, revokedUserID, noMemberUserID, libraryID, alphaID, betaID, gammaID int64) {
+	t.Helper()
+
+	ctx := context.Background()
+	hiddenLibrary := &models.Library{Name: bookContractTitlePrefix + "Hidden Visibility Library"}
+	if _, err := NewLibraryRepository(database).Create(ctx, hiddenLibrary); err != nil {
+		t.Fatalf("Create(hidden visibility library) returned error: %v", err)
+	}
+	hiddenID, err := repo.Create(ctx, &models.Book{
+		LibraryID:   hiddenLibrary.ID,
+		Title:       bookContractTitlePrefix + "Hidden Visibility",
+		Description: "zephyrterm hidden from visible user",
+		Source:      "json",
+		MediaType:   models.MediaTypeDigital,
+	})
+	if err != nil {
+		t.Fatalf("Create(hidden visibility book) returned error: %v", err)
+	}
+
+	got, err := repo.GetByIDVisibleToUser(ctx, alphaID, visibleUserID)
+	if err != nil {
+		t.Fatalf("GetByIDVisibleToUser(alpha) returned error: %v", err)
+	}
+	if got.ID != alphaID || got.LibraryID != libraryID {
+		t.Fatalf("GetByIDVisibleToUser(alpha) = %+v, want id=%d libraryID=%d", got, alphaID, libraryID)
+	}
+	if _, err := repo.GetByIDVisibleToUser(ctx, hiddenID, visibleUserID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByIDVisibleToUser(hidden) error = %v, want ErrNotFound", err)
+	}
+	if _, err := repo.GetByIDVisibleToUser(ctx, alphaID, revokedUserID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByIDVisibleToUser(revoked) error = %v, want ErrNotFound", err)
+	}
+	if _, err := repo.GetByIDVisibleToUser(ctx, alphaID, noMemberUserID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByIDVisibleToUser(no member) error = %v, want ErrNotFound", err)
+	}
+
+	page, total, err := repo.List(ctx, 10, 0, BookFilter{VisibleToUserID: visibleUserID, Sort: "title"})
+	if err != nil {
+		t.Fatalf("List(visible user) returned error: %v", err)
+	}
+	if total != 3 {
+		t.Fatalf("List(visible user) total = %d, want 3", total)
+	}
+	assertBookSearchIDs(t, page, []int64{alphaID, betaID, gammaID})
+	page, total, err = repo.List(ctx, 10, 0, BookFilter{VisibleToUserID: revokedUserID})
+	if err != nil {
+		t.Fatalf("List(revoked user) returned error: %v", err)
+	}
+	if total != 0 || len(page) != 0 {
+		t.Fatalf("List(revoked user) = total %d rows %+v, want empty", total, page)
+	}
+
+	searchResults, err := repo.SearchVisibleToUser(ctx, "zephyrterm", 10, 0, visibleUserID)
+	if err != nil {
+		t.Fatalf("SearchVisibleToUser(visible user) returned error: %v", err)
+	}
+	assertBookSearchIDs(t, searchResults, []int64{alphaID, gammaID})
+	searchResults, err = repo.SearchVisibleToUser(ctx, "zephyrterm", 10, 0, revokedUserID)
+	if err != nil {
+		t.Fatalf("SearchVisibleToUser(revoked user) returned error: %v", err)
+	}
+	if len(searchResults) != 0 {
+		t.Fatalf("SearchVisibleToUser(revoked user) = %+v, want empty", searchResults)
+	}
+
+	totalVisible, err := repo.CountTotalVisibleToUser(ctx, visibleUserID)
+	if err != nil {
+		t.Fatalf("CountTotalVisibleToUser(visible user) returned error: %v", err)
+	}
+	if totalVisible != 3 {
+		t.Fatalf("CountTotalVisibleToUser(visible user) = %d, want 3", totalVisible)
+	}
+	totalVisible, err = repo.CountTotalVisibleToUser(ctx, noMemberUserID)
+	if err != nil {
+		t.Fatalf("CountTotalVisibleToUser(no member) returned error: %v", err)
+	}
+	if totalVisible != 0 {
+		t.Fatalf("CountTotalVisibleToUser(no member) = %d, want 0", totalVisible)
+	}
+
+	sourceCounts, err := repo.CountBySourceVisibleToUser(ctx, visibleUserID)
+	if err != nil {
+		t.Fatalf("CountBySourceVisibleToUser returned error: %v", err)
+	}
+	if sourceCounts["manual"] != 2 || sourceCounts["librarything"] != 1 || sourceCounts["json"] != 0 {
+		t.Fatalf("visible source counts = %v, want manual=2 librarything=1 json=0", sourceCounts)
+	}
+	mediaCounts, err := repo.CountByMediaTypeVisibleToUser(ctx, visibleUserID)
+	if err != nil {
+		t.Fatalf("CountByMediaTypeVisibleToUser returned error: %v", err)
+	}
+	if mediaCounts[models.MediaTypePhysical] != 1 || mediaCounts[models.MediaTypeDigital] != 1 || mediaCounts[models.MediaTypeUnknown] != 1 {
+		t.Fatalf("visible media counts = %v, want physical=1 digital=1 unknown=1", mediaCounts)
+	}
 }
 
 func assertCountDelta(t *testing.T, got, baseline map[string]int, key string, wantDelta int) {

@@ -1060,6 +1060,46 @@ _assert_eq 1 "$(_count_failures_by_kind multi-read-single-line)" \
 _assert_eq 0 "$(_count_failures_by_kind consecutive-pipestatus-reads)" \
     "semicolon-chained reads must NOT also record consecutive-pipestatus-reads"
 
+# --- Scenario 30K2: snapshot plus same-line raw reads → 1 multi-read-single-line ---
+# A snapshot assignment must reset the cross-line chain, but it must not
+# blind the scanner to raw `${PIPESTATUS[N]}` reads later on that same
+# logical line.
+ps_snapshot_raw_same_line_fixture="$tmp_root/pipestatus-snapshot-raw-same-line.sh"
+cat > "$ps_snapshot_raw_same_line_fixture" <<'PS_SNAPSHOT_RAW_SAME_LINE_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true; pipestatus=("${PIPESTATUS[@]}"); a_rc=${PIPESTATUS[0]}; b_rc=${PIPESTATUS[1]}
+echo "$a_rc $b_rc ${pipestatus[*]}"
+PS_SNAPSHOT_RAW_SAME_LINE_EOF
+contract_init "selftest-pipestatus-snapshot-raw-same-line"
+assert_no_consecutive_pipestatus_reads \
+    "same-line raw PIPESTATUS reads after snapshot must be flagged" \
+    "$ps_snapshot_raw_same_line_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "same-line raw reads after snapshot must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind multi-read-single-line)" \
+    "same-line raw reads after snapshot must carry kind=multi-read-single-line"
+
+# --- Scenario 30K3: snapshot plus one same-line raw read → 1 multi-read-single-line ---
+# Even one raw indexed read on the snapshot line is disallowed. The snapshot
+# line should be review-obvious: capture PIPESTATUS once, then read only from
+# the named snapshot array on later statements.
+ps_snapshot_one_raw_same_line_fixture="$tmp_root/pipestatus-snapshot-one-raw-same-line.sh"
+cat > "$ps_snapshot_one_raw_same_line_fixture" <<'PS_SNAPSHOT_ONE_RAW_SAME_LINE_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+false | true; pipestatus=("${PIPESTATUS[@]}"); a_rc=${PIPESTATUS[0]}
+echo "$a_rc ${pipestatus[*]}"
+PS_SNAPSHOT_ONE_RAW_SAME_LINE_EOF
+contract_init "selftest-pipestatus-snapshot-one-raw-same-line"
+assert_no_consecutive_pipestatus_reads \
+    "single same-line raw PIPESTATUS read after snapshot must be flagged" \
+    "$ps_snapshot_one_raw_same_line_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "single same-line raw read after snapshot must record one failure"
+_assert_eq 1 "$(_count_failures_by_kind multi-read-single-line)" \
+    "single same-line raw read after snapshot must carry kind=multi-read-single-line"
+
 # --- Scenario 30L: backslash-continuation-only broken pair → 0 failures ---
 # A `var=${PIPESTATUS[0]} \` line joined to `b_rc=${PIPESTATUS[1]}` is
 # ONE bash statement: two variable-assignments in a single command
@@ -1114,6 +1154,7 @@ _assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
 
 unset ps_three_fixture ps_snapshot_break_fixture ps_local_fixture \
       ps_trailing_comment_fixture ps_semi_fixture \
+      ps_snapshot_raw_same_line_fixture ps_snapshot_one_raw_same_line_fixture \
       ps_continuation_fixture ps_spaced_snapshot_fixture
 
 # --- Scenario 30N: echo / printf with TWO PIPESTATUS reads on one line is OK ---

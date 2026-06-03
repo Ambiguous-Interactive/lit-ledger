@@ -207,6 +207,86 @@ func TestRegisterRoutesDepsHandlerThreadsLogger(t *testing.T) {
 	}
 }
 
+func TestRegisterRoutesWiresMembershipAwareBookServices(t *testing.T) {
+	t.Parallel()
+
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+
+	routerPath := filepath.Join(filepath.Dir(thisFile), "router.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, routerPath, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("ParseFile(%q): %v", routerPath, err)
+	}
+	registerRoutes := findFunctionByName(file, "RegisterRoutes")
+	if registerRoutes == nil || registerRoutes.Body == nil {
+		t.Fatal("RegisterRoutes function must exist")
+	}
+
+	requiredBookServiceAssignments := map[string]bool{
+		"bookSvc": false,
+		"loanSvc": false,
+	}
+	requiredBookServiceHandlers := map[string]bool{
+		"loans":           false,
+		"metadataHandler": false,
+		"overlapHandler":  false,
+		"recHandler":      false,
+		"engineHandler":   false,
+		"feedHandler":     false,
+	}
+
+	ast.Inspect(registerRoutes.Body, func(node ast.Node) bool {
+		if _, ok := node.(*ast.FuncLit); ok {
+			return false
+		}
+		assign, ok := node.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+			return true
+		}
+		for i, lhs := range assign.Lhs {
+			ident, ok := lhs.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			rhs := assign.Rhs[i]
+			switch ident.Name {
+			case "bookSvc":
+				requiredBookServiceAssignments["bookSvc"] =
+					callTreeContainsSelector(rhs, "NewBookService") &&
+						selectorChainCalls(rhs, "WithLibraryMemberships", "libraryMembershipRepo")
+			case "loanSvc":
+				requiredBookServiceAssignments["loanSvc"] =
+					callTreeContainsSelector(rhs, "NewLoanService") &&
+						selectorChainCalls(rhs, "WithBookService", "bookSvc")
+			default:
+				if _, required := requiredBookServiceHandlers[ident.Name]; required {
+					requiredBookServiceHandlers[ident.Name] = selectorChainCalls(rhs, "WithBookService", "bookSvc")
+				}
+			}
+		}
+		return true
+	})
+
+	var missing []string
+	for name, found := range requiredBookServiceAssignments {
+		if !found {
+			missing = append(missing, name)
+		}
+	}
+	for name, found := range requiredBookServiceHandlers {
+		if !found {
+			missing = append(missing, name+".WithBookService(bookSvc)")
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("RegisterRoutes must keep membership-aware book/loan service wiring: missing %s", strings.Join(missing, ", "))
+	}
+}
+
 func selectorChainCalls(expr ast.Expr, methodName, singleIdentArg string) bool {
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
@@ -224,6 +304,28 @@ func selectorChainCalls(expr ast.Expr, methodName, singleIdentArg string) bool {
 		return ok && arg.Name == singleIdentArg
 	}
 	return selectorChainCalls(sel.X, methodName, singleIdentArg)
+}
+
+func callTreeContainsSelector(expr ast.Expr, selectorName string) bool {
+	switch n := unwrapParenExpr(expr).(type) {
+	case *ast.CallExpr:
+		if callTreeContainsSelector(n.Fun, selectorName) {
+			return true
+		}
+		for _, arg := range n.Args {
+			if callTreeContainsSelector(arg, selectorName) {
+				return true
+			}
+		}
+	case *ast.SelectorExpr:
+		if n.Sel != nil && n.Sel.Name == selectorName {
+			return true
+		}
+		return callTreeContainsSelector(n.X, selectorName)
+	case *ast.Ident:
+		return n.Name == selectorName
+	}
+	return false
 }
 
 func buildTypeInfo(fset *token.FileSet, file *ast.File) *types.Info {

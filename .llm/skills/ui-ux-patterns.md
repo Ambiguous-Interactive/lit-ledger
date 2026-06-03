@@ -273,7 +273,7 @@ Quick wins:
 
 ## Related Skills
 
-- [web-design-systems](./web-design-systems.md) — design tokens and DESIGN.md
+- [web-design-systems](./web-design-systems.md) — design tokens and design-system docs
 - [web-accessibility](./web-accessibility.md) — WCAG compliance for all UI
 - [defensive-programming](./defensive-programming.md) — error handling
 - [ui-empty-error-states](./ui-empty-error-states.md) — fetch empty/degraded/blocking ladder

@@ -48,7 +48,7 @@ func (h *UserContentHandler) GetRating(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	rating, err := h.svc.GetRating(c.Request().Context(), principal.User.ID, bookID)
+	rating, err := h.svc.GetRatingForPrincipal(c.Request().Context(), principal, bookID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -72,7 +72,7 @@ func (h *UserContentHandler) SetRating(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	rating, err := h.svc.SetRating(c.Request().Context(), principal.User.ID, bookID, req.Rating)
+	rating, err := h.svc.SetRatingForPrincipal(c.Request().Context(), principal, bookID, req.Rating)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -91,7 +91,7 @@ func (h *UserContentHandler) DeleteRating(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.DeleteRating(c.Request().Context(), principal.User.ID, bookID); err != nil {
+	if err := h.svc.DeleteRatingForPrincipal(c.Request().Context(), principal, bookID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -106,7 +106,7 @@ func (h *UserContentHandler) ListRatings(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	ratings, total, err := h.svc.ListRatings(c.Request().Context(), principal.User.ID, limit, offset)
+	ratings, total, err := h.svc.ListRatingsForPrincipal(c.Request().Context(), principal, limit, offset)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -135,7 +135,7 @@ func (h *UserContentHandler) GetReview(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	review, err := h.svc.GetReview(c.Request().Context(), principal.User.ID, bookID)
+	review, err := h.svc.GetReviewForPrincipal(c.Request().Context(), principal, bookID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -159,7 +159,7 @@ func (h *UserContentHandler) SetReview(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	review, err := h.svc.SetReview(c.Request().Context(), principal.User.ID, bookID, req.ReviewText, req.ContainsSpoilers)
+	review, err := h.svc.SetReviewForPrincipal(c.Request().Context(), principal, bookID, req.ReviewText, req.ContainsSpoilers)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -178,7 +178,7 @@ func (h *UserContentHandler) DeleteReview(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.DeleteReview(c.Request().Context(), principal.User.ID, bookID); err != nil {
+	if err := h.svc.DeleteReviewForPrincipal(c.Request().Context(), principal, bookID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -193,7 +193,7 @@ func (h *UserContentHandler) ListReviews(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	reviews, total, err := h.svc.ListReviews(c.Request().Context(), principal.User.ID, limit, offset)
+	reviews, total, err := h.svc.ListReviewsForPrincipal(c.Request().Context(), principal, limit, offset)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -222,7 +222,7 @@ func (h *UserContentHandler) GetReadingStatus(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	status, err := h.svc.GetReadingStatus(c.Request().Context(), principal.User.ID, bookID)
+	status, err := h.svc.GetReadingStatusForPrincipal(c.Request().Context(), principal, bookID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -246,7 +246,7 @@ func (h *UserContentHandler) SetReadingStatus(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	status, err := h.svc.SetReadingStatus(c.Request().Context(), principal.User.ID, bookID, req.Status)
+	status, err := h.svc.SetReadingStatusForPrincipal(c.Request().Context(), principal, bookID, req.Status)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -265,7 +265,7 @@ func (h *UserContentHandler) DeleteReadingStatus(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.DeleteReadingStatus(c.Request().Context(), principal.User.ID, bookID); err != nil {
+	if err := h.svc.DeleteReadingStatusForPrincipal(c.Request().Context(), principal, bookID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -286,9 +286,9 @@ func (h *UserContentHandler) ListReadingStatuses(c echo.Context) error {
 	var total int
 
 	if statusFilter != "" {
-		statuses, total, err = h.svc.ListByStatus(c.Request().Context(), principal.User.ID, statusFilter, limit, offset)
+		statuses, total, err = h.svc.ListByStatusForPrincipal(c.Request().Context(), principal, statusFilter, limit, offset)
 	} else {
-		statuses, total, err = h.svc.ListReadingStatuses(c.Request().Context(), principal.User.ID, limit, offset)
+		statuses, total, err = h.svc.ListReadingStatusesForPrincipal(c.Request().Context(), principal, limit, offset)
 	}
 	if err != nil {
 		return handleError(c, err)
@@ -314,7 +314,7 @@ func (h *UserContentHandler) ReadingStatusCounts(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	counts, err := h.svc.ReadingStatusCounts(c.Request().Context(), principal.User.ID)
+	counts, err := h.svc.ReadingStatusCountsForPrincipal(c.Request().Context(), principal)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -338,7 +338,7 @@ func (h *UserContentHandler) RecommendToContact(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
-	rec, err := h.svc.RecommendToContact(c.Request().Context(), principal.User.ID, bookID, req.ContactID, req.Note)
+	rec, err := h.svc.RecommendToContactForPrincipal(c.Request().Context(), principal, bookID, req.ContactID, req.Note)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -357,7 +357,7 @@ func (h *UserContentHandler) GetPersonalRecommendation(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	rec, err := h.svc.GetPersonalRecommendation(c.Request().Context(), principal.User.ID, id)
+	rec, err := h.svc.GetPersonalRecommendationForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -379,7 +379,7 @@ func (h *UserContentHandler) ListBookRecommendations(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	recs, err := h.svc.ListRecommendationsForBook(c.Request().Context(), principal.User.ID, bookID)
+	recs, err := h.svc.ListRecommendationsForBookForPrincipal(c.Request().Context(), principal, bookID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -407,7 +407,7 @@ func (h *UserContentHandler) ListContactRecommendations(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	recs, err := h.svc.ListRecommendationsForContact(c.Request().Context(), principal.User.ID, contactID)
+	recs, err := h.svc.ListRecommendationsForContactForPrincipal(c.Request().Context(), principal, contactID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -432,7 +432,7 @@ func (h *UserContentHandler) DeletePersonalRecommendation(c echo.Context) error 
 		return handleError(c, err)
 	}
 
-	if err := h.svc.DeletePersonalRecommendation(c.Request().Context(), principal.User.ID, id); err != nil {
+	if err := h.svc.DeletePersonalRecommendationForPrincipal(c.Request().Context(), principal, id); err != nil {
 		return handleError(c, err)
 	}
 

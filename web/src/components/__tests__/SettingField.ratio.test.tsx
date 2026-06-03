@@ -4,6 +4,7 @@ import { fireEvent } from "@testing-library/react";
 import { renderWithProviders, screen, userEvent } from "@/test/test-utils";
 import { SettingField } from "@/components/SettingField";
 import type { Setting } from "@/lib/settings-registry";
+import { requireElement } from "@/test/dom-assertions";
 
 // ---------------------------------------------------------------------------
 // SettingField — KindRatio control (slider + numeric override pair).
@@ -220,15 +221,18 @@ describe("SettingField — KindRatio", () => {
     const label = document.querySelector<HTMLLabelElement>(
       `label[for="${fieldId}"]`,
     );
-    expect(label).not.toBeNull();
-    expect(label?.textContent).toContain(ratioSetting.label);
+    expect(requireElement(label, "ratio setting label")).toHaveTextContent(
+      ratioSetting.label,
+    );
 
     // aria-describedby must point at the description paragraph's id so
     // the input's focus announcement includes the help text.
     expect(input.getAttribute("aria-describedby")).toBe(descriptionId);
-    const descPara = document.getElementById(descriptionId);
-    expect(descPara).not.toBeNull();
-    expect(descPara?.textContent).toContain(ratioSetting.description);
+    const descPara = requireElement(
+      document.getElementById(descriptionId),
+      "ratio setting description",
+    );
+    expect(descPara).toHaveTextContent(ratioSetting.description);
   });
 
   it("respects existing isModified+Reset semantics", () => {

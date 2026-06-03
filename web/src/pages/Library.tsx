@@ -429,7 +429,7 @@ function Library() {
     <div className="flex flex-col gap-6">
       {/* Header row */}
       <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold text-foreground">
+        <h1 className="ll-serif text-[2.125rem] font-medium leading-tight text-foreground">
           {searchMode ? (
             <>
               Search: <span className="font-semibold">&lsquo;{q}&rsquo;</span>

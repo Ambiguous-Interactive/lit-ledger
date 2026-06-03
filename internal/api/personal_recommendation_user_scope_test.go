@@ -22,9 +22,11 @@ func TestPersonalRecommendationsAreUserScoped(t *testing.T) {
 	t.Parallel()
 
 	e, database := setupTestServer(t)
-	secondToken := seedSecondUserSession(t, database, "personal-rec-scope-second@example.test")
 
 	bookID := seedPersonalRecScopeBook(t, database)
+	libraryID := mustBookAuthzBookLibraryID(t, database, bookID)
+	second := seedBookAuthzPrincipal(t, database, "personal-rec-scope-second@example.test")
+	seedBookAuthzMembership(t, database, libraryID, second.UserID, models.InvitationRoleReader)
 	contactID := seedPersonalRecScopeContact(t, database)
 	bookPath := "/api/books/" + strconv.FormatInt(bookID, 10)
 	contactPath := "/api/contacts/" + strconv.FormatInt(contactID, 10)
@@ -34,7 +36,7 @@ func TestPersonalRecommendationsAreUserScoped(t *testing.T) {
 
 	// Second user recommends the SAME book to the SAME contact: the composite
 	// UNIQUE(user_id, book_id, contact_id) must allow a second owner.
-	secondRecID := createPersonalRec(t, e, bearer(secondToken), bookID, contactID, "second user note")
+	secondRecID := createPersonalRec(t, e, bearer(second.Token), bookID, contactID, "second user note")
 	if secondRecID == adminRecID {
 		t.Fatalf("second user recommendation id = %d equals admin's; want distinct per-user rows", secondRecID)
 	}
@@ -43,7 +45,7 @@ func TestPersonalRecommendationsAreUserScoped(t *testing.T) {
 	if ids := listPersonalRecIDs(t, e, nil, bookPath+"/personal-recommendations"); !containsOnlyID(ids, adminRecID) {
 		t.Fatalf("admin per-book recommendations = %v, want only %d", ids, adminRecID)
 	}
-	if ids := listPersonalRecIDs(t, e, bearer(secondToken), bookPath+"/personal-recommendations"); !containsOnlyID(ids, secondRecID) {
+	if ids := listPersonalRecIDs(t, e, bearer(second.Token), bookPath+"/personal-recommendations"); !containsOnlyID(ids, secondRecID) {
 		t.Fatalf("second user per-book recommendations = %v, want only %d", ids, secondRecID)
 	}
 
@@ -51,7 +53,7 @@ func TestPersonalRecommendationsAreUserScoped(t *testing.T) {
 	if ids := listPersonalRecIDs(t, e, nil, contactPath+"/personal-recommendations"); !containsOnlyID(ids, adminRecID) {
 		t.Fatalf("admin per-contact recommendations = %v, want only %d", ids, adminRecID)
 	}
-	if ids := listPersonalRecIDs(t, e, bearer(secondToken), contactPath+"/personal-recommendations"); !containsOnlyID(ids, secondRecID) {
+	if ids := listPersonalRecIDs(t, e, bearer(second.Token), contactPath+"/personal-recommendations"); !containsOnlyID(ids, secondRecID) {
 		t.Fatalf("second user per-contact recommendations = %v, want only %d", ids, secondRecID)
 	}
 
@@ -62,13 +64,13 @@ func TestPersonalRecommendationsAreUserScoped(t *testing.T) {
 	}
 
 	// Cross-user GetByID → 404 (second user cannot read admin's recommendation).
-	rec = doRequestWithHeaders(t, e, http.MethodGet, "/api/personal-recommendations/"+strconv.FormatInt(adminRecID, 10), "", bearer(secondToken))
+	rec = doRequestWithHeaders(t, e, http.MethodGet, "/api/personal-recommendations/"+strconv.FormatInt(adminRecID, 10), "", bearer(second.Token))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("cross-user GetByID status = %d, want 404. body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Cross-user Delete → 404, and the admin's row must survive.
-	rec = doRequestWithHeaders(t, e, http.MethodDelete, "/api/personal-recommendations/"+strconv.FormatInt(adminRecID, 10), "", bearer(secondToken))
+	rec = doRequestWithHeaders(t, e, http.MethodDelete, "/api/personal-recommendations/"+strconv.FormatInt(adminRecID, 10), "", bearer(second.Token))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("cross-user delete status = %d, want 404. body=%s", rec.Code, rec.Body.String())
 	}
@@ -86,7 +88,7 @@ func TestPersonalRecommendationsAreUserScoped(t *testing.T) {
 		t.Fatalf("admin per-book recommendations after owner delete = %v, want empty", ids)
 	}
 	// Second user's recommendation is unaffected by admin's delete.
-	if ids := listPersonalRecIDs(t, e, bearer(secondToken), bookPath+"/personal-recommendations"); !containsOnlyID(ids, secondRecID) {
+	if ids := listPersonalRecIDs(t, e, bearer(second.Token), bookPath+"/personal-recommendations"); !containsOnlyID(ids, secondRecID) {
 		t.Fatalf("second user per-book recommendations after admin owner delete = %v, want only %d", ids, secondRecID)
 	}
 

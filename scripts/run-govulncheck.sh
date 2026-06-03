@@ -34,8 +34,8 @@
 #                                  Default behaviour pins GOTOOLCHAIN=auto so
 #                                  the patched stdlib in go.mod's `toolchain`
 #                                  directive is the one analysed (this is what
-#                                  eliminates the 6 stdlib findings present in
-#                                  Go 1.26.1). Set to "1" only when you
+#                                  eliminates stdlib findings fixed after the
+#                                  base Go minor release). Set to "1" only when you
 #                                  intentionally want to scan against the host
 #                                  runtime's own stdlib.
 #   GOVULNCHECK_STALE_FAIL_DAYS  - hard-fail threshold (default 90). When a
@@ -70,12 +70,12 @@ if [[ ! -f "$SUPPRESS_FILE" ]]; then
 fi
 
 # Force GOTOOLCHAIN=auto so the toolchain pinned in go.mod
-# (`toolchain go1.26.3`) drives the stdlib version govulncheck analyses,
+# (`toolchain go1.26.4`) drives the stdlib version govulncheck analyses,
 # even when the host has GOTOOLCHAIN=local set globally (devcontainers
 # and CI runners often do — we MUST override). Operators who genuinely
 # want to scan against the host runtime can set GOTOOLCHAIN_OVERRIDE=1
 # and re-export GOTOOLCHAIN themselves before invoking; the default is
-# "always honour go.mod" because that is what fixes the 6 stdlib vulns.
+# "always honour go.mod" because that is what fixes stdlib vulns.
 if [[ "${GOTOOLCHAIN_OVERRIDE:-0}" != "1" ]]; then
   export GOTOOLCHAIN=auto
 fi

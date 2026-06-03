@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // Atom feed XML types
@@ -43,19 +44,31 @@ type atomEntry struct {
 
 // FeedHandler handles Atom feed generation.
 type FeedHandler struct {
-	bookRepo          *db.BookRepository
+	bookSvc           *services.BookService
 	trustProxyHeaders bool
 }
 
-// NewFeedHandler returns a FeedHandler backed by the given repository.
-func NewFeedHandler(bookRepo *db.BookRepository, trustProxyHeaders bool) *FeedHandler {
-	requireNonNilDependency("NewFeedHandler", "BookRepository", bookRepo)
-	return &FeedHandler{bookRepo: bookRepo, trustProxyHeaders: trustProxyHeaders}
+// NewFeedHandler returns a FeedHandler.
+func NewFeedHandler(trustProxyHeaders bool) *FeedHandler {
+	return &FeedHandler{trustProxyHeaders: trustProxyHeaders}
+}
+
+// WithBookService wires principal-aware catalog filtering for feed entries.
+func (h *FeedHandler) WithBookService(bookSvc *services.BookService) *FeedHandler {
+	h.bookSvc = bookSvc
+	return h
 }
 
 // RecentBooks returns an Atom feed of recently added books.
 func (h *FeedHandler) RecentBooks(c echo.Context) error {
-	books, _, err := h.bookRepo.List(c.Request().Context(), 50, 0, db.BookFilter{Sort: "-created"})
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if h.bookSvc == nil {
+		return handleError(c, services.ErrForbidden)
+	}
+	books, _, err := h.bookSvc.ListForPrincipal(c.Request().Context(), principal, 50, 0, db.BookFilter{Sort: "-created"})
 	if err != nil {
 		return handleError(c, err)
 	}

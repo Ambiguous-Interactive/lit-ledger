@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import BookCover from "@/components/BookCover";
 import { coverBustValue, coverUrlFor } from "@/lib/cover-url";
 import type { Book } from "@/lib/types";
+import { requireElement } from "@/test/dom-assertions";
 
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
@@ -39,12 +40,11 @@ describe("BookCover", () => {
     const { container } = render(
       <BookCover book={makeBook({ hasCover: true })} size="card" />,
     );
-    const img = container.querySelector("img");
-    expect(img).not.toBeNull();
+    const img = requireElement(container.querySelector("img"), "cover image");
     // Hardened endpoint — never the raw cover URL from the source.
-    assertCoverSrc(img?.getAttribute("src") ?? null, 7);
-    expect(img?.getAttribute("loading")).toBe("lazy");
-    expect(img?.getAttribute("decoding")).toBe("async");
+    assertCoverSrc(img.getAttribute("src"), 7);
+    expect(img).toHaveAttribute("loading", "lazy");
+    expect(img).toHaveAttribute("decoding", "async");
   });
 
   it("requests /api/books/{id}/cover even when only coverImageUrl is set", () => {
@@ -53,10 +53,10 @@ describe("BookCover", () => {
         book={makeBook({ coverImageUrl: "https://evil.example/xss" })}
       />,
     );
-    const img = container.querySelector("img");
-    assertCoverSrc(img?.getAttribute("src") ?? null, 7);
+    const img = requireElement(container.querySelector("img"), "cover image");
+    assertCoverSrc(img.getAttribute("src"), 7);
     // Critical: the raw URL must not reach the DOM.
-    expect(img?.getAttribute("src")).not.toContain("evil.example");
+    expect(img.getAttribute("src")).not.toContain("evil.example");
   });
 
   it("renders the placeholder with role=img and aria-label when no cover signal", () => {
@@ -65,6 +65,11 @@ describe("BookCover", () => {
     const ph = getByTestId("cover-placeholder");
     expect(ph.getAttribute("role")).toBe("img");
     expect(ph.getAttribute("aria-label")).toBe("No cover for Frankenstein");
+    const icon = requireElement(
+      container.querySelector("svg"),
+      "placeholder icon",
+    );
+    expect(icon.className.baseVal).toContain("text-current");
   });
 
   it("uses the supplied alt for both <img alt> and placeholder aria-label", () => {
@@ -89,8 +94,10 @@ describe("BookCover", () => {
     const { container, getByTestId } = render(
       <BookCover book={makeBook({ hasCover: true })} />,
     );
-    const img = container.querySelector("img") as HTMLImageElement;
-    expect(img).not.toBeNull();
+    const img = requireElement(
+      container.querySelector("img"),
+      "cover image before error",
+    ) as HTMLImageElement;
     fireEvent.error(img);
     // Sticky: re-render within the same instance must keep the placeholder.
     expect(container.querySelector("img")).toBeNull();
@@ -123,8 +130,8 @@ describe("BookCover cache-bust (Fix 2)", () => {
     const { container } = render(
       <BookCover book={makeBook({ hasCover: true, updatedAt })} />,
     );
-    const img = container.querySelector("img");
-    const bust = assertCoverSrc(img?.getAttribute("src") ?? null, 7);
+    const img = requireElement(container.querySelector("img"), "cover image");
+    const bust = assertCoverSrc(img.getAttribute("src"), 7);
     // Generation defaults to 0 when omitted; the bust value composes
     // both signals so a future no-op apply still varies the URL.
     expect(bust).toBe(`${updatedAt}.0`);
@@ -141,8 +148,8 @@ describe("BookCover cache-bust (Fix 2)", () => {
     const { container } = render(
       <BookCover book={makeBook({ hasCover: true, updatedAt: "" })} />,
     );
-    const img = container.querySelector("img");
-    const bust = assertCoverSrc(img?.getAttribute("src") ?? null, 7);
+    const img = requireElement(container.querySelector("img"), "cover image");
+    const bust = assertCoverSrc(img.getAttribute("src"), 7);
     expect(bust).toBe("7");
   });
 
@@ -159,7 +166,10 @@ describe("BookCover cache-bust (Fix 2)", () => {
         })}
       />,
     );
-    const before = container.querySelector("img")?.getAttribute("src");
+    const before = requireElement(
+      container.querySelector("img"),
+      "cover image before rerender",
+    ).getAttribute("src");
     rerender(
       <BookCover
         book={makeBook({
@@ -168,7 +178,10 @@ describe("BookCover cache-bust (Fix 2)", () => {
         })}
       />,
     );
-    const after = container.querySelector("img")?.getAttribute("src");
+    const after = requireElement(
+      container.querySelector("img"),
+      "cover image after rerender",
+    ).getAttribute("src");
     expect(after).not.toBe(before);
     // Both still point at the same hardened endpoint — the change is
     // strictly in the bust query param.
@@ -202,13 +215,19 @@ describe("BookCover cache-bust (Fix 2)", () => {
         book={makeBook({ hasCover: true, updatedAt, coverGeneration: 1 })}
       />,
     );
-    const before = container.querySelector("img")?.getAttribute("src");
+    const before = requireElement(
+      container.querySelector("img"),
+      "cover image before generation bump",
+    ).getAttribute("src");
     rerender(
       <BookCover
         book={makeBook({ hasCover: true, updatedAt, coverGeneration: 2 })}
       />,
     );
-    const after = container.querySelector("img")?.getAttribute("src");
+    const after = requireElement(
+      container.querySelector("img"),
+      "cover image after generation bump",
+    ).getAttribute("src");
     expect(after).not.toBe(before);
     // Same id, same updatedAt — only the bust suffix moved.
     expect(before).toMatch(/\.1$/);

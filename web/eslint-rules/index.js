@@ -24,6 +24,8 @@
  *   - stat-card-zero-policy: every <StatCard> must declare its zero-count
  *     behavior via `hideWhenZero`, `showWhenZero`, or
  *     `data-stat-card-zero-policy`. See ./stat-card-zero-policy.js.
+ *   - no-dom-query-optional-assertion: tests must assert queried DOM elements
+ *     exist before reading attributes/classes/text from them.
  */
 
 import noBarePathInput from "./no-bare-path-input.js";
@@ -35,22 +37,24 @@ import detailPageRequiresBacklink from "./detail-page-requires-backlink.js";
 import dashboardDensityCap from "./dashboard-density-cap.js";
 import noRawDataErrorText from "./no-raw-data-error-text.js";
 import statCardZeroPolicy from "./stat-card-zero-policy.js";
+import noDomQueryOptionalAssertion from "./no-dom-query-optional-assertion.js";
 
 const plugin = {
-    meta: {
-        name: "lit-ledger",
-    },
-    rules: {
-        "no-bare-path-input": noBarePathInput,
-        "require-source-badge": requireSourceBadge,
-        "no-raw-dangerous-html": noRawDangerousHtml,
-        "no-ad-hoc-button": noAdHocButton,
-        "stat-card-must-link": statCardMustLink,
-        "detail-page-requires-backlink": detailPageRequiresBacklink,
-        "dashboard-density-cap": dashboardDensityCap,
-        "no-raw-data-error-text": noRawDataErrorText,
-        "stat-card-zero-policy": statCardZeroPolicy,
-    },
+  meta: {
+    name: "lit-ledger",
+  },
+  rules: {
+    "no-bare-path-input": noBarePathInput,
+    "require-source-badge": requireSourceBadge,
+    "no-raw-dangerous-html": noRawDangerousHtml,
+    "no-ad-hoc-button": noAdHocButton,
+    "stat-card-must-link": statCardMustLink,
+    "detail-page-requires-backlink": detailPageRequiresBacklink,
+    "dashboard-density-cap": dashboardDensityCap,
+    "no-raw-data-error-text": noRawDataErrorText,
+    "stat-card-zero-policy": statCardZeroPolicy,
+    "no-dom-query-optional-assertion": noDomQueryOptionalAssertion,
+  },
 };
 
 export default plugin;

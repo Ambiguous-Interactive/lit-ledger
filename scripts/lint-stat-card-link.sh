@@ -68,6 +68,7 @@ if [[ ${#tsx_files[@]} -eq 0 ]]; then
 fi
 
 violations=0
+LINK_MARKER_RE='<Link|to=|href=|as="static"'
 
 is_exempt() {
     local file="$1"
@@ -89,6 +90,27 @@ report() {
     violations=$((violations + 1))
 }
 
+grep_statcard_matches() {
+    local file="$1"
+    local output_file="$2"
+    local stderr_file rc
+    stderr_file="$(mktemp)"
+    set +e
+    grep -nE '<StatCard([[:space:]]|/)' "$file" >"$output_file" 2>"$stderr_file"
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 || "$rc" -eq 1 ]]; then
+        rm -f "$stderr_file"
+        return "$rc"
+    fi
+    echo "lint-stat-card-link: grep failed while scanning $file (exit=$rc)" >&2
+    if [[ -s "$stderr_file" ]]; then
+        sed 's/^/  /' "$stderr_file" >&2
+    fi
+    rm -f "$stderr_file"
+    exit "$rc"
+}
+
 for file in "${tsx_files[@]}"; do
     if is_exempt "$file"; then
         continue
@@ -101,7 +123,13 @@ for file in "${tsx_files[@]}"; do
     # flag prose like "<Card> or <StatCard>" in comments. We accept the
     # narrow false-negative (an attribute-less StatCard closer in prose)
     # in exchange for no false positives on comments.
-    matches="$(grep -nE '<StatCard([[:space:]]|/)' "$file" 2>/dev/null || true)"
+    matches_file="$(mktemp)"
+    grep_statcard_matches "$file" "$matches_file" || {
+        rm -f "$matches_file"
+        continue
+    }
+    matches="$(cat "$matches_file")"
+    rm -f "$matches_file"
     if [[ -z "$matches" ]]; then
         continue
     fi
@@ -114,7 +142,7 @@ for file in "${tsx_files[@]}"; do
         if [[ $start -lt 1 ]]; then start=1; fi
         window="$(awk -v a="$start" -v b="$lineno" 'NR>=a && NR<=b' "$file")"
 
-        if echo "$window" | grep -qE '<Link|to=|href=|as="static"'; then
+        if [[ "$window" =~ $LINK_MARKER_RE ]]; then
             continue
         fi
         rel="${file#"$REPO_ROOT"/}"

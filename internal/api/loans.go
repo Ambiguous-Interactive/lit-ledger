@@ -27,6 +27,12 @@ func NewLoanHandler(svc *services.LoanService) *LoanHandler {
 	return &LoanHandler{svc: svc}
 }
 
+// WithBookService wires library membership checks for book-scoped loan routes.
+func (h *LoanHandler) WithBookService(bookSvc *services.BookService) *LoanHandler {
+	h.svc.WithBookService(bookSvc)
+	return h
+}
+
 // ListActive returns a paginated page of loans that have not been returned.
 //
 // Accepts the standard `?limit=` and `?offset=` query params (parsed via
@@ -37,8 +43,12 @@ func NewLoanHandler(svc *services.LoanService) *LoanHandler {
 // on the SQL-level pagination delivered by the repository.
 func (h *LoanHandler) ListActive(c echo.Context) error {
 	limit, offset := parsePagination(c)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	loans, total, err := h.svc.ListActive(c.Request().Context(), limit, offset)
+	loans, total, err := h.svc.ListActiveForPrincipal(c.Request().Context(), principal, limit, offset)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -57,6 +67,10 @@ func (h *LoanHandler) ListActive(c echo.Context) error {
 
 // Create inserts a new loan and returns it.
 func (h *LoanHandler) Create(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	var req createLoanRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -70,12 +84,12 @@ func (h *LoanHandler) Create(c echo.Context) error {
 		Notes:              req.Notes,
 	}
 
-	id, err := h.svc.Create(c.Request().Context(), loan)
+	id, err := h.svc.CreateForPrincipal(c.Request().Context(), principal, loan)
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	created, err := h.svc.GetByID(c.Request().Context(), id)
+	created, err := h.svc.GetByIDForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -89,8 +103,12 @@ func (h *LoanHandler) GetByID(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	loan, err := h.svc.GetByID(c.Request().Context(), id)
+	loan, err := h.svc.GetByIDForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -104,12 +122,16 @@ func (h *LoanHandler) Return(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-
-	if err := h.svc.Return(c.Request().Context(), id); err != nil {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
 		return handleError(c, err)
 	}
 
-	loan, err := h.svc.GetByID(c.Request().Context(), id)
+	if err := h.svc.ReturnForPrincipal(c.Request().Context(), principal, id); err != nil {
+		return handleError(c, err)
+	}
+
+	loan, err := h.svc.GetByIDForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -126,8 +148,12 @@ func (h *LoanHandler) ListByContact(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	loans, err := h.svc.ListByContact(c.Request().Context(), id)
+	loans, err := h.svc.ListByContactForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -150,8 +176,12 @@ func (h *LoanHandler) ListByBook(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	loans, err := h.svc.ListByBook(c.Request().Context(), id)
+	loans, err := h.svc.ListByBookForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}

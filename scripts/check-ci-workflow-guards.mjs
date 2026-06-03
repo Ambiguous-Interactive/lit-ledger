@@ -73,6 +73,8 @@ export const LIVE_REQUIRED_CHECK_JOB_ID = "live-required-check";
 export const LINT_FRONTEND_JOB_ID = "lint-frontend";
 export const TEST_FRONTEND_JOB_ID = "test-frontend";
 export const TEST_FRONTEND_E2E_JOB_ID = "test-frontend-e2e";
+export const TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF =
+  "actions/upload-artifact@v7";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
   "dev-script-reliability-windows";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER = "windows-11-arm";
@@ -195,6 +197,17 @@ const requireRunStep = (job, errors, { jobId, name, line, text, message }) => {
   return index;
 };
 
+const requireUsesStep = (job, errors, { jobId, name, uses, message }) => {
+  const index = findStepIndex(
+    job,
+    (step) => stepName(step) === name && step.uses === uses,
+  );
+  if (index === -1) {
+    record(errors, message ?? `jobs.${jobId} must include step '${name}'`);
+  }
+  return index;
+};
+
 const validateFrontendJobs = (jobs, errors) => {
   const lintJob = jobs[LINT_FRONTEND_JOB_ID];
   if (!lintJob || typeof lintJob !== "object" || Array.isArray(lintJob)) {
@@ -276,6 +289,7 @@ const validateFrontendJobs = (jobs, errors) => {
         `jobs.${TEST_FRONTEND_E2E_JOB_ID}.needs must include ${LINT_FRONTEND_JOB_ID}`,
       );
     }
+    const e2eRunStepIndexes = new Map();
     for (const [name, line] of [
       ["Typecheck Playwright specs", "npm run typecheck:e2e --workspace web"],
       ["Build frontend", "npm run build --workspace web"],
@@ -285,12 +299,76 @@ const validateFrontendJobs = (jobs, errors) => {
       ],
       ["Run Playwright tests", "npm run test:e2e --workspace web"],
     ]) {
-      requireRunStep(e2eJob, errors, {
+      const index = requireRunStep(e2eJob, errors, {
         jobId: TEST_FRONTEND_E2E_JOB_ID,
         name,
         line,
         message: `jobs.${TEST_FRONTEND_E2E_JOB_ID} must run ${line}`,
       });
+      e2eRunStepIndexes.set(name, index);
+    }
+    const diagnosticsIndex = requireUsesStep(e2eJob, errors, {
+      jobId: TEST_FRONTEND_E2E_JOB_ID,
+      name: "Upload Playwright diagnostics",
+      uses: TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF,
+      message: `jobs.${TEST_FRONTEND_E2E_JOB_ID} must upload Playwright diagnostics with ${TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF}`,
+    });
+    if (diagnosticsIndex !== -1) {
+      const diagnosticsStep = asArray(e2eJob.steps)[diagnosticsIndex];
+      const runPlaywrightIndex =
+        e2eRunStepIndexes.get("Run Playwright tests") ?? -1;
+      if (
+        runPlaywrightIndex !== -1 &&
+        diagnosticsIndex < runPlaywrightIndex
+      ) {
+        record(
+          errors,
+          `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics upload must run after Playwright tests`,
+        );
+      }
+      if (normalizeExpression(diagnosticsStep.if) !== "failure()") {
+        record(
+          errors,
+          `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics upload must run on failure() only`,
+        );
+      }
+      const artifactWith = diagnosticsStep.with;
+      if (
+        !artifactWith ||
+        typeof artifactWith !== "object" ||
+        Array.isArray(artifactWith)
+      ) {
+        record(
+          errors,
+          `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics upload must configure artifact inputs`,
+        );
+      } else {
+        if (artifactWith.name !== "frontend-e2e-diagnostics") {
+          record(
+            errors,
+            `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics artifact must be named frontend-e2e-diagnostics`,
+          );
+        }
+        const artifactPaths = String(artifactWith.path ?? "")
+          .split(/\r?\n/)
+          .map((path) => path.trim())
+          .filter(Boolean);
+        if (
+          artifactPaths.length !== 1 ||
+          artifactPaths[0] !== "web/test-results"
+        ) {
+          record(
+            errors,
+            `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics artifact path must be exactly web/test-results`,
+          );
+        }
+        if (artifactWith["if-no-files-found"] !== "warn") {
+          record(
+            errors,
+            `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics artifact must warn when files are absent`,
+          );
+        }
+      }
     }
   }
 };

@@ -36,43 +36,40 @@ assert_pattern_in_file '^\* text=auto eol=lf' \
     ".gitattributes must contain '* text=auto eol=lf' (the repo-wide LF anchor)" \
     "$GITATTRIBUTES"
 
-# Walk tracked files. For each, ask git whether it's binary (either via the
-# `binary` attribute or `-text`). Skip those. For the rest, read INDEX bytes
-# via `git show :path` and grep for any CR — that catches both CRLF and lone
-# CR. We do per-file calls; the tree is small enough that batch perf is not
-# a concern (and clearer error attribution outweighs the gain).
-# Materialize the file list up front so a per-path SIGPIPE in the inner
-# pipelines (e.g. `git show | grep -q`) cannot turn the outer `git ls-files`
-# producer into a confusing whole-script exit 141.
-mapfile -t tracked_paths < <(git ls-files)
-
-for path in "${tracked_paths[@]}"; do
-    [[ -z "$path" ]] && continue
-
-    # Skip if marked binary or text=unset in .gitattributes.
-    attrs=$(git check-attr binary text -- "$path" 2>/dev/null || true)
-    if grep -qE ': binary: set$' <<<"$attrs"; then
-        continue
-    fi
-    if grep -qE ': text: unset$' <<<"$attrs"; then
-        continue
-    fi
-
-    # Read index bytes. `git show :path` always emits LF for text blobs
-    # (it bypasses worktree autocrlf normalization), so any CR we see here
-    # is genuinely stored in the object database.
-    blob=$(git show ":$path" 2>/dev/null || true)
-    [[ -z "$blob" ]] && continue
-
-    # Detect any CR byte via bash string match (no spawn, no pipe).
-    if [[ "$blob" == *$'\r'* ]]; then
-        # shellcheck disable=SC2016
+# Read index bytes with git's own binary heuristic. `--cached` keeps the
+# contract tied to committed bytes, `-I` skips binary blobs without loading
+# NUL-bearing data into Bash strings, and `-z` keeps odd path names intact.
+cr_scan="$(mktemp)"
+if git grep --cached -I -z -l $'\r' -- . > "$cr_scan"; then
+    :
+else
+    grep_status=$?
+    if [[ "$grep_status" -ne 1 ]]; then
         contract_record_failure \
-            "tracked text file has CR/CRLF in the git index ($path); strip with: printf '%s' \"\$(git show :$path | tr -d '\\r')\" > $path && git add $path" \
-            "$path" \
+            "failed to scan tracked index text files for CR bytes" \
+            "." \
             "line-ending" \
-            "CR byte present in index blob"
+            "git grep --cached -I -z -l exited $grep_status"
     fi
+fi
+mapfile -d '' cr_paths < "$cr_scan"
+rm -f "$cr_scan"
+
+for path in "${cr_paths[@]}"; do
+    [[ -z "$path" ]] && continue
+    attrs=$(git check-attr binary text -- "$path" 2>/dev/null || true)
+
+    # Defensive double-check: explicit binary/-text attributes win even if a
+    # future git-grep behavior change reports the path.
+    if grep -qE ': binary: set$|: text: unset$' <<<"$attrs"; then
+        continue
+    fi
+
+    contract_record_failure \
+        "tracked text file has CR/CRLF in the git index ($path); normalize it with: perl -0pi -e 's/\\r//g' $path && git add $path" \
+        "$path" \
+        "line-ending" \
+        "CR byte present in index blob; attrs: ${attrs//$'\n'/; }"
 done
 
 contract_finish

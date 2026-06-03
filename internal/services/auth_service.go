@@ -18,6 +18,9 @@ import (
 // ErrUnauthenticated is returned when a request has no valid authenticated principal.
 var ErrUnauthenticated = errors.New("unauthenticated")
 
+// ErrForbidden is returned when an authenticated principal lacks permission.
+var ErrForbidden = errors.New("forbidden")
+
 // ErrBootstrapAlreadyCompleted is returned after first-admin bootstrap is complete.
 var ErrBootstrapAlreadyCompleted = errors.New("identity bootstrap already completed")
 

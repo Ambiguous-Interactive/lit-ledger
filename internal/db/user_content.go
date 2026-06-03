@@ -224,6 +224,59 @@ func (r *UserRatingRepository) List(ctx context.Context, userID int64, limit, of
 	return ratings, total, nil
 }
 
+// ListVisibleToUser retrieves the given user's ratings for books in libraries
+// where that same user has an active membership.
+func (r *UserRatingRepository) ListVisibleToUser(ctx context.Context, userID int64, limit, offset int) ([]models.UserRating, int, error) {
+	if err := requirePositiveUserID("user content repository", userID); err != nil {
+		return nil, 0, err
+	}
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*)
+		FROM user_ratings ur
+		JOIN books b ON b.id = ur.book_id
+		WHERE ur.user_id = ? AND ` + bookVisibleToUserCondition("b.library_id"))
+	countArgs := appendBookVisibleToUserArgs([]any{userID}, userID)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting visible user ratings for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	listQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT ur.id, ur.book_id, ur.rating, ur.created_at, ur.updated_at
+		FROM user_ratings ur
+		JOIN books b ON b.id = ur.book_id
+		WHERE ur.user_id = ? AND ` + bookVisibleToUserCondition("b.library_id") + `
+		ORDER BY ur.created_at DESC, ur.id DESC
+		LIMIT ? OFFSET ?`)
+	listArgs := appendBookVisibleToUserArgs([]any{userID}, userID)
+	listArgs = append(listArgs, limit, offset)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing visible user ratings (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var ratings []models.UserRating
+	for rows.Next() {
+		var rating models.UserRating
+
+		if err := rows.Scan(
+			&rating.ID, &rating.BookID, &rating.Rating, &rating.CreatedAt, &rating.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning visible user rating row: %w", err)
+		}
+
+		ratings = append(ratings, rating)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating visible user rating rows: %w", err)
+	}
+	return ratings, total, nil
+}
+
 // ListAllByUser returns every rating owned by userID, ordered by id ascending,
 // for data export. There is no LIMIT — this is a full dump of the user's rows.
 func (r *UserRatingRepository) ListAllByUser(ctx context.Context, userID int64) ([]models.UserRating, error) {
@@ -436,6 +489,62 @@ func (r *UserReviewRepository) List(ctx context.Context, userID int64, limit, of
 	return reviews, total, nil
 }
 
+// ListVisibleToUser retrieves the given user's reviews for books in libraries
+// where that same user has an active membership.
+func (r *UserReviewRepository) ListVisibleToUser(ctx context.Context, userID int64, limit, offset int) ([]models.UserReview, int, error) {
+	if err := requirePositiveUserID("user content repository", userID); err != nil {
+		return nil, 0, err
+	}
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*)
+		FROM user_reviews ur
+		JOIN books b ON b.id = ur.book_id
+		WHERE ur.user_id = ? AND ` + bookVisibleToUserCondition("b.library_id"))
+	countArgs := appendBookVisibleToUserArgs([]any{userID}, userID)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting visible user reviews for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	listQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT ur.id, ur.book_id, ur.review_text, ur.contains_spoilers, ur.created_at, ur.updated_at
+		FROM user_reviews ur
+		JOIN books b ON b.id = ur.book_id
+		WHERE ur.user_id = ? AND ` + bookVisibleToUserCondition("b.library_id") + `
+		ORDER BY ur.created_at DESC, ur.id DESC
+		LIMIT ? OFFSET ?`)
+	listArgs := appendBookVisibleToUserArgs([]any{userID}, userID)
+	listArgs = append(listArgs, limit, offset)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing visible user reviews (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var reviews []models.UserReview
+	for rows.Next() {
+		var review models.UserReview
+		var containsSpoilersInt int64
+
+		if err := rows.Scan(
+			&review.ID, &review.BookID, &review.ReviewText, &containsSpoilersInt,
+			&review.CreatedAt, &review.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning visible user review row: %w", err)
+		}
+
+		review.ContainsSpoilers = containsSpoilersInt != 0
+		reviews = append(reviews, review)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating visible user review rows: %w", err)
+	}
+	return reviews, total, nil
+}
+
 // ListAllByUser returns every review owned by userID, ordered by id ascending,
 // for data export. There is no LIMIT — this is a full dump of the user's rows.
 func (r *UserReviewRepository) ListAllByUser(ctx context.Context, userID int64) ([]models.UserReview, error) {
@@ -642,6 +751,69 @@ func (r *ReadingStatusRepository) ListByStatus(ctx context.Context, userID int64
 	return statuses, total, nil
 }
 
+// ListByStatusVisibleToUser retrieves reading statuses filtered by status for
+// books in libraries where the user has an active membership.
+func (r *ReadingStatusRepository) ListByStatusVisibleToUser(ctx context.Context, userID int64, status string, limit, offset int) ([]models.ReadingStatus, int, error) {
+	if err := requirePositiveUserID("user content repository", userID); err != nil {
+		return nil, 0, err
+	}
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT COUNT(*)
+		FROM reading_status rs
+		JOIN books b ON b.id = rs.book_id
+		WHERE rs.user_id = ? AND rs.status = ? AND ` + bookVisibleToUserCondition("b.library_id"))
+	countArgs := appendBookVisibleToUserArgs([]any{userID, status}, userID)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and status filter are still bound as parameters
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting visible reading statuses by status for list (status=%q limit=%d offset=%d): %w", status, limit, offset, err)
+	}
+
+	listQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT rs.id, rs.book_id, rs.status, rs.started_at, rs.finished_at, rs.updated_at
+		FROM reading_status rs
+		JOIN books b ON b.id = rs.book_id
+		WHERE rs.user_id = ? AND rs.status = ? AND ` + bookVisibleToUserCondition("b.library_id") + `
+		ORDER BY rs.updated_at DESC, rs.id DESC
+		LIMIT ? OFFSET ?`)
+	listArgs := appendBookVisibleToUserArgs([]any{userID, status}, userID)
+	listArgs = append(listArgs, limit, offset)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id, status filter, and pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing visible reading statuses by status (status=%q limit=%d offset=%d): %w", status, limit, offset, err)
+	}
+	defer rows.Close()
+
+	var statuses []models.ReadingStatus
+	for rows.Next() {
+		var s models.ReadingStatus
+		var startedAt, finishedAt sql.NullInt64
+
+		if err := rows.Scan(
+			&s.ID, &s.BookID, &s.Status, &startedAt, &finishedAt, &s.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning visible reading status row: %w", err)
+		}
+
+		if startedAt.Valid {
+			t := models.FromUnixMilli(startedAt.Int64)
+			s.StartedAt = &t
+		}
+		if finishedAt.Valid {
+			t := models.FromUnixMilli(finishedAt.Int64)
+			s.FinishedAt = &t
+		}
+		statuses = append(statuses, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating visible reading status rows: %w", err)
+	}
+	return statuses, total, nil
+}
+
 // List retrieves all of the given user's reading statuses with pagination, newest updated_at first.
 func (r *ReadingStatusRepository) List(ctx context.Context, userID int64, limit, offset int) ([]models.ReadingStatus, int, error) {
 	if err := requirePositiveUserID("user content repository", userID); err != nil {
@@ -696,6 +868,68 @@ func (r *ReadingStatusRepository) List(ctx context.Context, userID int64, limit,
 	return statuses, total, nil
 }
 
+// ListVisibleToUser retrieves the given user's reading statuses for books in
+// libraries where that same user has an active membership.
+func (r *ReadingStatusRepository) ListVisibleToUser(ctx context.Context, userID int64, limit, offset int) ([]models.ReadingStatus, int, error) {
+	if err := requirePositiveUserID("user content repository", userID); err != nil {
+		return nil, 0, err
+	}
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*)
+		FROM reading_status rs
+		JOIN books b ON b.id = rs.book_id
+		WHERE rs.user_id = ? AND ` + bookVisibleToUserCondition("b.library_id"))
+	countArgs := appendBookVisibleToUserArgs([]any{userID}, userID)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting visible reading statuses for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	listQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT rs.id, rs.book_id, rs.status, rs.started_at, rs.finished_at, rs.updated_at
+		FROM reading_status rs
+		JOIN books b ON b.id = rs.book_id
+		WHERE rs.user_id = ? AND ` + bookVisibleToUserCondition("b.library_id") + `
+		ORDER BY rs.updated_at DESC, rs.id DESC
+		LIMIT ? OFFSET ?`)
+	listArgs := appendBookVisibleToUserArgs([]any{userID}, userID)
+	listArgs = append(listArgs, limit, offset)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and pagination params are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing visible reading statuses (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var statuses []models.ReadingStatus
+	for rows.Next() {
+		var s models.ReadingStatus
+		var startedAt, finishedAt sql.NullInt64
+
+		if err := rows.Scan(
+			&s.ID, &s.BookID, &s.Status, &startedAt, &finishedAt, &s.UpdatedAt,
+		); err != nil {
+			return nil, 0, fmt.Errorf("scanning visible reading status row: %w", err)
+		}
+
+		if startedAt.Valid {
+			t := models.FromUnixMilli(startedAt.Int64)
+			s.StartedAt = &t
+		}
+		if finishedAt.Valid {
+			t := models.FromUnixMilli(finishedAt.Int64)
+			s.FinishedAt = &t
+		}
+		statuses = append(statuses, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating visible reading status rows: %w", err)
+	}
+	return statuses, total, nil
+}
+
 // CountByStatus returns a map of status to count for the given user's reading statuses.
 func (r *ReadingStatusRepository) CountByStatus(ctx context.Context, userID int64) (map[string]int, error) {
 	if err := requirePositiveUserID("user content repository", userID); err != nil {
@@ -721,6 +955,41 @@ func (r *ReadingStatusRepository) CountByStatus(ctx context.Context, userID int6
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating reading status count rows: %w", err)
+	}
+	return counts, nil
+}
+
+// CountByStatusVisibleToUser returns reading-status counts for books in
+// libraries where the user has an active membership.
+func (r *ReadingStatusRepository) CountByStatusVisibleToUser(ctx context.Context, userID int64) (map[string]int, error) {
+	if err := requirePositiveUserID("user content repository", userID); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT rs.status, COUNT(*)
+		FROM reading_status rs
+		JOIN books b ON b.id = rs.book_id
+		WHERE rs.user_id = ? AND ` + bookVisibleToUserCondition("b.library_id") + `
+		GROUP BY rs.status`)
+	args := appendBookVisibleToUserArgs([]any{userID}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("counting visible reading statuses: %w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			return nil, fmt.Errorf("scanning visible reading status count row: %w", err)
+		}
+		counts[status] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating visible reading status count rows: %w", err)
 	}
 	return counts, nil
 }
@@ -843,6 +1112,36 @@ func (r *PersonalRecommendationRepository) GetByID(ctx context.Context, userID, 
 	return &rec, nil
 }
 
+// GetByIDVisibleToUser retrieves a personal recommendation only when its book
+// is in a library where the owning user has an active membership.
+func (r *PersonalRecommendationRepository) GetByIDVisibleToUser(ctx context.Context, userID, id int64) (*models.PersonalRecommendation, error) {
+	if err := requirePositiveUserID("PersonalRecommendationRepository", userID); err != nil {
+		return nil, err
+	}
+	var rec models.PersonalRecommendation
+	var note sql.NullString
+
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT pr.id, pr.book_id, pr.contact_id, pr.note, pr.created_at
+		FROM personal_recommendations pr
+		JOIN books b ON b.id = pr.book_id
+		WHERE pr.id = ? AND pr.user_id = ? AND ` + bookVisibleToUserCondition("b.library_id"))
+	args := appendBookVisibleToUserArgs([]any{id, userID}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id and user id are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, args...).Scan(
+		&rec.ID, &rec.BookID, &rec.ContactID, &note, &rec.CreatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning visible personal recommendation: %w", err)
+	}
+
+	rec.Note = note.String
+	return &rec, nil
+}
+
 // ListByBookID returns all of the given user's personal recommendations for a book.
 func (r *PersonalRecommendationRepository) ListByBookID(ctx context.Context, userID, bookID int64) ([]models.PersonalRecommendation, error) {
 	if err := requirePositiveUserID("PersonalRecommendationRepository", userID); err != nil {
@@ -911,6 +1210,46 @@ func (r *PersonalRecommendationRepository) ListByContactID(ctx context.Context, 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating personal recommendation rows: %w", err)
+	}
+	return recs, nil
+}
+
+// ListByContactIDVisibleToUser returns personal recommendations for a contact
+// restricted to books in libraries where the user has an active membership.
+func (r *PersonalRecommendationRepository) ListByContactIDVisibleToUser(ctx context.Context, userID, contactID int64) ([]models.PersonalRecommendation, error) {
+	if err := requirePositiveUserID("PersonalRecommendationRepository", userID); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT pr.id, pr.book_id, pr.contact_id, pr.note, pr.created_at
+		FROM personal_recommendations pr
+		JOIN books b ON b.id = pr.book_id
+		WHERE pr.user_id = ? AND pr.contact_id = ? AND ` + bookVisibleToUserCondition("b.library_id") + `
+		ORDER BY pr.created_at DESC, pr.id DESC`)
+	args := appendBookVisibleToUserArgs([]any{userID, contactID}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and contact id are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing visible personal recommendations by contact: %w", err)
+	}
+	defer rows.Close()
+
+	var recs []models.PersonalRecommendation
+	for rows.Next() {
+		var rec models.PersonalRecommendation
+		var note sql.NullString
+
+		if err := rows.Scan(
+			&rec.ID, &rec.BookID, &rec.ContactID, &note, &rec.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning visible personal recommendation row: %w", err)
+		}
+
+		rec.Note = note.String
+		recs = append(recs, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating visible personal recommendation rows: %w", err)
 	}
 	return recs, nil
 }

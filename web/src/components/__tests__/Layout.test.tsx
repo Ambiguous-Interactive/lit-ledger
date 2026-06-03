@@ -588,6 +588,45 @@ describe("Layout account control", () => {
     expect(names.length).toBeGreaterThan(0);
   });
 
+  it("derives the account sublabel from the admin principal", async () => {
+    installCalibreFlag("true");
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    const sublabels = await screen.findAllByTestId("account-sublabel");
+    expect(sublabels[0]).toHaveTextContent(
+      `Instance admin · ${testPrincipal.user.email}`,
+    );
+    expect(screen.queryByText("Admin workspace")).toBeNull();
+  });
+
+  it("does not label non-admin principals as admin", async () => {
+    installCalibreFlag("true");
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            user: {
+              ...testPrincipal.user,
+              displayName: "Reader User",
+              email: "reader@example.test",
+            },
+          },
+        }),
+      ),
+    );
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    const sublabels = await screen.findAllByTestId("account-sublabel");
+    expect(sublabels[0]).toHaveTextContent("Member · reader@example.test");
+    expect(screen.queryByText(/admin workspace/i)).toBeNull();
+  });
+
   it("signs out via the sign-out button, hitting logout and clearing storage", async () => {
     installCalibreFlag("true");
     let logoutHit = 0;

@@ -61,6 +61,15 @@ var busHavingMethodAllow = map[allowKey]string{
 	// query keys on success. No bus subscriber today. ImportService DOES
 	// hold a bus field, so this stays a per-method exemption.
 	{file: "import_service.go", method: "DeleteImportHistory"}: "internal bookkeeping; no realtime subscriber",
+	// Principal-aware book wrappers only perform authorization before
+	// delegating to Create/Update/Delete, which already publish exactly
+	// one event. A direct publish here would double-emit.
+	{file: "book_service.go", method: "CreateForPrincipal"}: "authorization wrapper delegates to Create, which publishes; direct publish would duplicate events",
+	{file: "book_service.go", method: "UpdateForPrincipal"}: "authorization wrapper delegates to Update, which publishes; direct publish would duplicate events",
+	{file: "book_service.go", method: "DeleteForPrincipal"}: "authorization wrapper delegates to Delete, which publishes; direct publish would duplicate events",
+	// Principal-aware loan return wrapper enforces library edit permission,
+	// then delegates to the publishing mutation.
+	{file: "loan_service.go", method: "ReturnForPrincipal"}: "authorization wrapper delegates to Return, which publishes; direct publish would duplicate events",
 	// notification_service.go Create publishes via the
 	// `s.broadcast` -> `s.publishToBus` chain — broadcast is the legacy
 	// in-process fan-out entry point and the bus emission piggybacks on
@@ -287,6 +296,7 @@ func TestEntityServiceEmitsBusEventContract(t *testing.T) {
 	for _, path := range serviceFiles {
 		base := filepath.Base(path)
 		file := parsedFiles[base]
+		methods := collectReceiverMethods(file)
 		cls := classifications[base]
 
 		for _, decl := range file.Decls {
@@ -313,10 +323,10 @@ func TestEntityServiceEmitsBusEventContract(t *testing.T) {
 			if _, ok := busHavingMethodAllow[allowKey{file: base, method: methodName}]; ok {
 				continue
 			}
-			recvIdent := receiverIdentName(fn.Recv)
-			if hasBusEmission(fn.Body, recvIdent) {
+			if hasBusEmission(fn, methods) {
 				continue
 			}
+			recvIdent := receiverIdentName(fn.Recv)
 			pos := fset.Position(fn.Pos())
 			violations = append(violations, fmt.Sprintf(
 				"%s: method (%s).%s at line %d is on a bus-HAVING service but has no bus emission — add %s.publish<Resource>Event(...) or %s.bus.Publish(...) (or extend busHavingMethodAllow with rationale)",
@@ -545,17 +555,51 @@ func receiverTypeName(recv *ast.FieldList) string {
 	return ""
 }
 
-// hasBusEmission reports whether body contains a recognised
-// publish-shaped call. The walker accepts:
+type receiverMethodKey struct {
+	receiverType string
+	method       string
+}
+
+func collectReceiverMethods(file *ast.File) map[receiverMethodKey]*ast.FuncDecl {
+	methods := map[receiverMethodKey]*ast.FuncDecl{}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || fn.Recv == nil || fn.Name == nil {
+			continue
+		}
+		receiverType := receiverTypeName(fn.Recv)
+		if receiverType == "" {
+			continue
+		}
+		methods[receiverMethodKey{receiverType: receiverType, method: fn.Name.Name}] = fn
+	}
+	return methods
+}
+
+// hasBusEmission reports whether fn contains a recognised publish-shaped call,
+// following same-receiver private helper methods transitively. The walker accepts:
 //
 //   - <recv>.<helperName>(...) where helperName starts with `publish`
 //     (lowercase p, e.g. publishBookEvent, publishToBus).
+//   - <recv>.<privateHelper>(...) when that helper reaches one of these
+//     publish shapes.
 //   - <recv>.bus.Publish(...) — the explicit shape that wraps an
 //     eventbus.Event.
 //   - <anything>.Publish(...) where the receiver chain ends in `bus`
 //     (s.bus.Publish, b.Publish on a bus parameter — covers helper
 //     functions that take *eventbus.Bus directly).
-func hasBusEmission(body *ast.BlockStmt, recvName string) bool {
+func hasBusEmission(fn *ast.FuncDecl, methods map[receiverMethodKey]*ast.FuncDecl) bool {
+	key := receiverMethodKey{receiverType: receiverTypeName(fn.Recv), method: fn.Name.Name}
+	return hasBusEmissionInBody(fn.Body, receiverIdentName(fn.Recv), key.receiverType, methods, map[receiverMethodKey]struct{}{key: {}})
+}
+
+func hasBusEmissionInBody(
+	body *ast.BlockStmt,
+	recvName string,
+	receiverType string,
+	methods map[receiverMethodKey]*ast.FuncDecl,
+	seen map[receiverMethodKey]struct{},
+) bool {
 	var found bool
 	ast.Inspect(body, func(n ast.Node) bool {
 		if found {
@@ -570,12 +614,29 @@ func hasBusEmission(body *ast.BlockStmt, recvName string) bool {
 			return true
 		}
 		// Pattern A: receiver.publish*(...) — helper method on the
-		// service's receiver ident.
+		// service's receiver ident. Private same-receiver helpers are followed
+		// transitively, so validation/event-boundary helpers can keep names
+		// that describe their full job rather than pretending to be only
+		// publishers.
 		if recvName != "" {
 			if recvIdent, ok := sel.X.(*ast.Ident); ok && recvIdent.Name == recvName {
-				if strings.HasPrefix(sel.Sel.Name, "publish") {
+				callee := sel.Sel.Name
+				if strings.HasPrefix(callee, "publish") {
 					found = true
 					return false
+				}
+				if !ast.IsExported(callee) {
+					key := receiverMethodKey{receiverType: receiverType, method: callee}
+					if helper, ok := methods[key]; ok {
+						if _, inProgress := seen[key]; !inProgress {
+							nextSeen := copyReceiverMethodSeen(seen)
+							nextSeen[key] = struct{}{}
+							if hasBusEmissionInBody(helper.Body, receiverIdentName(helper.Recv), receiverTypeName(helper.Recv), methods, nextSeen) {
+								found = true
+								return false
+							}
+						}
+					}
 				}
 			}
 		}
@@ -594,6 +655,14 @@ func hasBusEmission(body *ast.BlockStmt, recvName string) bool {
 	return found
 }
 
+func copyReceiverMethodSeen(seen map[receiverMethodKey]struct{}) map[receiverMethodKey]struct{} {
+	out := make(map[receiverMethodKey]struct{}, len(seen))
+	for key := range seen {
+		out[key] = struct{}{}
+	}
+	return out
+}
+
 // isBusReceiver reports whether expr's deepest ident or selector name
 // is `bus` — so `s.bus`, `svc.bus`, and `bus` all qualify, while
 // `s.broadcast` does not.
@@ -605,6 +674,57 @@ func isBusReceiver(expr ast.Expr) bool {
 		return e.Sel != nil && e.Sel.Name == "bus"
 	}
 	return false
+}
+
+func TestHasBusEmissionFollowsPrivateReceiverHelpers(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		source string
+		want   bool
+	}{
+		{
+			name:   "private helper publishes transitively",
+			method: "Create",
+			source: `package x
+type LoanService struct{}
+func (s *LoanService) Create() { s.createValidated() }
+func (s *LoanService) createValidated() { s.publishLoanEvent() }
+func (s *LoanService) publishLoanEvent() {}`,
+			want: true,
+		},
+		{
+			name:   "private helper cycle without publish is contained",
+			method: "Create",
+			source: `package x
+type LoanService struct{}
+func (s *LoanService) Create() { s.first() }
+func (s *LoanService) first() { s.second() }
+func (s *LoanService) second() { s.first() }`,
+			want: false,
+		},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "fixture.go", tc.source, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatalf("parser.ParseFile: %v", err)
+			}
+			methods := collectReceiverMethods(file)
+			fn := methods[receiverMethodKey{receiverType: "LoanService", method: tc.method}]
+			if fn == nil {
+				t.Fatalf("method %s not found in fixture", tc.method)
+			}
+			if got := hasBusEmission(fn, methods); got != tc.want {
+				t.Fatalf("hasBusEmission(%s) = %v, want %v", tc.method, got, tc.want)
+			}
+		})
+	}
 }
 
 // TestStructHasBusFieldDetection pins the exact shapes structHasBusField /

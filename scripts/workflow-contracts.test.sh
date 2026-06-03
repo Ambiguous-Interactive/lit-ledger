@@ -2198,6 +2198,18 @@ else
         "build job must depend on Postgres migration-up and repository contracts coverage" \
         "$CI_WORKFLOW" \
         "postgres-migrations" || true
+    if assert_pattern_in_block \
+        "$build_job_block" \
+        '^[[:space:]]*-[[:space:]]*vulncheck-backend[[:space:]]*$' \
+        "build job must not depend on vulncheck-backend; ci-success already gates both jobs" \
+        "$CI_WORKFLOW" \
+        "vulncheck-backend"; then
+        contract_record_failure \
+            "build job must not depend on vulncheck-backend; ci-success already gates both jobs" \
+            "$CI_WORKFLOW" \
+            "forbidden-need" \
+            "vulncheck-backend"
+    fi
 fi
 
 # The staticcheck step uses PIPESTATUS and must run under bash. A global

@@ -272,8 +272,41 @@ func (s *RecommendationService) ListRecentRecommendations(ctx context.Context, u
 	return s.recRepo.ListRecent(ctx, userID, limit, offset, filter)
 }
 
+// ListRecentRecommendationsForPrincipal returns recent recommendations scoped
+// to the principal's visible libraries unless the caller is an instance admin.
+func (s *RecommendationService) ListRecentRecommendationsForPrincipal(ctx context.Context, principal *AuthPrincipal, limit, offset int, engine string) ([]models.Recommendation, int, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, 0, err
+	}
+	filter := strings.TrimSpace(engine)
+	if filter == recommendations.AllProvidersID {
+		filter = ""
+	}
+	if unrestricted {
+		return s.recRepo.ListRecent(ctx, userID, limit, offset, filter)
+	}
+	return s.recRepo.ListRecentVisibleToUser(ctx, userID, limit, offset, filter)
+}
+
 // DismissRecommendation marks a recommendation as dismissed for the given user.
 func (s *RecommendationService) DismissRecommendation(ctx context.Context, userID, id int64) error {
+	return s.recRepo.Dismiss(ctx, userID, id)
+}
+
+// DismissRecommendationForPrincipal marks a recommendation as dismissed only
+// when its source book is visible to the principal.
+func (s *RecommendationService) DismissRecommendationForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) error {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	if unrestricted {
+		return s.recRepo.Dismiss(ctx, userID, id)
+	}
+	if _, err := s.recRepo.GetByIDVisibleToUser(ctx, userID, id); err != nil {
+		return err
+	}
 	return s.recRepo.Dismiss(ctx, userID, id)
 }
 

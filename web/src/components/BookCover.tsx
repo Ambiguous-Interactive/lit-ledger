@@ -51,7 +51,6 @@ import { BookOpen } from "lucide-react";
 
 import type { Book } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { coverColor } from "@/lib/format";
 import { coverUrlFor } from "@/lib/cover-url";
 
 type CoverSize = "card" | "detail";
@@ -71,12 +70,12 @@ const SIZE_CLASSES: Record<
   card: {
     wrapper: "flex h-40 items-center justify-center",
     image: "h-40 w-full object-cover",
-    icon: "h-10 w-10 text-white/70",
+    icon: "h-10 w-10 text-current",
   },
   detail: {
     wrapper: "flex h-72 items-center justify-center overflow-hidden rounded-lg",
     image: "h-full w-full object-cover",
-    icon: "h-16 w-16 text-white/70",
+    icon: "h-16 w-16 text-current",
   },
 };
 
@@ -85,6 +84,22 @@ function hasAnyCoverSignal(book: Book): boolean {
   if (book.coverImageUrl != null && book.coverImageUrl !== "") return true;
   if (book.coverImagePath != null && book.coverImagePath !== "") return true;
   return false;
+}
+
+const DESIGNER_COVER_PALETTES = [
+  ["#1A3A52", "#E8A23A"],
+  ["#7A3A4C", "#F3DCC6"],
+  ["#3A4A2E", "#D6C39A"],
+  ["#A8531E", "#FBF6E8"],
+  ["#264A4A", "#E0D6B4"],
+  ["#F4E2BD", "#1A1A1A"],
+] as const;
+
+function designerCoverPalette(bookID: number): readonly [string, string] {
+  return (
+    DESIGNER_COVER_PALETTES[bookID % DESIGNER_COVER_PALETTES.length] ??
+    DESIGNER_COVER_PALETTES[0]
+  );
 }
 
 function BookCover({ book, alt, size = "card", className }: BookCoverProps) {
@@ -98,10 +113,17 @@ function BookCover({ book, alt, size = "card", className }: BookCoverProps) {
   const accessibleAlt = alt ?? book.title;
   const sizes = SIZE_CLASSES[size];
   const showImage = hasAnyCoverSignal(book) && !coverFailed;
+  const [coverBg, coverFg] = designerCoverPalette(book.id);
 
   if (showImage) {
     return (
-      <div className={cn(sizes.wrapper, coverColor(book.id), className)}>
+      <div
+        className={cn(
+          sizes.wrapper,
+          "overflow-hidden bg-card shadow-[inset_1px_0_0_rgba(255,255,255,0.06),inset_-2px_0_4px_rgba(0,0,0,0.18)]",
+          className,
+        )}
+      >
         {/* onError is the correct HTML surface for image load failures;
             jsx-a11y/no-noninteractive-element-interactions conflates it
             with click/keyboard handlers, which is not what onError is. */}
@@ -120,12 +142,34 @@ function BookCover({ book, alt, size = "card", className }: BookCoverProps) {
 
   return (
     <div
-      className={cn(sizes.wrapper, coverColor(book.id), className)}
+      className={cn(
+        sizes.wrapper,
+        "relative overflow-hidden bg-card shadow-[inset_1px_0_0_rgba(255,255,255,0.06),inset_-2px_0_4px_rgba(0,0,0,0.18)]",
+        className,
+      )}
+      style={{
+        background: `linear-gradient(135deg, ${coverBg} 0%, ${coverBg} 58%, color-mix(in srgb, ${coverBg} 78%, black) 100%)`,
+        color: coverFg,
+      }}
       data-testid="cover-placeholder"
       role="img"
       aria-label={`No cover for ${accessibleAlt}`}
     >
-      <BookOpen className={sizes.icon} />
+      <div
+        aria-hidden="true"
+        className="absolute inset-y-0 left-0 w-1 bg-black/25"
+      />
+      <div
+        aria-hidden="true"
+        className="absolute inset-3 border opacity-40"
+        style={{ borderColor: coverFg }}
+      />
+      <div className="relative flex h-full w-full flex-col justify-between p-4">
+        <div className="line-clamp-4 text-balance text-sm font-bold leading-tight">
+          {book.title}
+        </div>
+        <BookOpen className={cn(sizes.icon, "self-end opacity-65")} />
+      </div>
     </div>
   );
 }

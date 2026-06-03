@@ -549,8 +549,10 @@ assert_line_followed_by_pattern() {
 #   - A snapshot-form line (regex
 #     `=\([[:space:]]*"\$\{PIPESTATUS\[@\]\}"[[:space:]]*\)`,
 #     permissive on whitespace inside the array literal) RESETS the
-#     chain to zero — this is the only legitimate way to capture the
-#     array before per-index reads.
+#     chain to zero. It must be the ONLY raw PIPESTATUS access in that
+#     logical line: any same-line indexed `${PIPESTATUS[N]}` read is
+#     flagged, even a single one, because it mixes safe and unsafe forms
+#     and makes the command-order dependency hard to review.
 #   - Each remaining logical line is checked for occurrences of any
 #     `${PIPESTATUS[<index>]}` READ (regex
 #     `\$\{[!#]?PIPESTATUS\[[^]]+\]`). The trailing `\}` close-sequence
@@ -775,22 +777,33 @@ assert_no_consecutive_pipestatus_reads() {
                 # — fall through to the read scan so any same-line
                 # reads still get counted.
             }
-            # Snapshot form RESETS the chain. Tested before the read
-            # check so a snapshot line that happens to also reference
-            # `${PIPESTATUS[@]}` (which it does by construction) is
-            # never mis-counted as a read.
+            # Snapshot form RESETS the chain. Remove the snapshot
+            # expression from the line before scanning so the required
+            # `${PIPESTATUS[@]}` reference is not mis-counted. Any raw
+            # indexed read that remains on the snapshot line is flagged
+            # below, even when there is only one of them.
+            scan_line = line
+            snapshot_seen = 0
             if (line ~ snap_pat) {
                 chain_state = 0
-                next
+                snapshot_seen = 1
+                gsub(snap_pat, "", scan_line)
             }
             # Count total reads on the logical line.
-            tmp = line
+            tmp = scan_line
             total_reads = 0
             while (match(tmp, read_pat) > 0) {
                 total_reads++
                 tmp = substr(tmp, RSTART + RLENGTH)
             }
             if (total_reads == 0) {
+                chain_state = 0
+                next
+            }
+            if (snapshot_seen == 1) {
+                body = line
+                sub(/^[[:space:]]+/, "", body)
+                printf "M%d:%s\n", joined_start, body
                 chain_state = 0
                 next
             }
@@ -801,7 +814,7 @@ assert_no_consecutive_pipestatus_reads() {
             # continuation also is NOT a separator: it joins physical
             # lines into one logical line that bash parses as a single
             # command.
-            n_chunks = split(line, chunks, /;|&&|\|\|/)
+            n_chunks = split(scan_line, chunks, /;|&&|\|\|/)
             chunks_with_reads = 0
             for (i = 1; i <= n_chunks; i++) {
                 if (chunks[i] ~ read_pat) chunks_with_reads++

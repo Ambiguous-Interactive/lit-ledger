@@ -1,7 +1,7 @@
-import * as React from "react"
-import { cva, type VariantProps } from "class-variance-authority"
+import * as React from "react";
+import { cva, type VariantProps } from "class-variance-authority";
 
-import { cn } from "@/lib/utils"
+import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
   "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2",
@@ -9,22 +9,23 @@ const badgeVariants = cva(
     variants: {
       variant: {
         default:
-          "border-transparent bg-primary text-primary-foreground hover:bg-primary/80",
+          "border-transparent bg-primary text-primary-foreground hover:bg-primary-hover",
         secondary:
-          "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80",
+          "border-transparent bg-muted text-secondary-foreground hover:bg-hover",
         destructive:
-          "border-transparent bg-destructive text-destructive-foreground hover:bg-destructive/80",
+          "border-transparent bg-destructive/10 text-destructive hover:bg-destructive/15",
         outline: "text-foreground border-border",
       },
     },
     defaultVariants: {
       variant: "default",
     },
-  }
-)
+  },
+);
 
 interface BadgeProps
-  extends React.ComponentPropsWithoutRef<"div">,
+  extends
+    React.ComponentPropsWithoutRef<"div">,
     VariantProps<typeof badgeVariants> {}
 
 const Badge = React.forwardRef<HTMLDivElement, BadgeProps>(
@@ -34,10 +35,10 @@ const Badge = React.forwardRef<HTMLDivElement, BadgeProps>(
       className={cn(badgeVariants({ variant }), className)}
       {...props}
     />
-  )
-)
-Badge.displayName = "Badge"
+  ),
+);
+Badge.displayName = "Badge";
 
 // eslint-disable-next-line react-refresh/only-export-components
-export { Badge, badgeVariants }
-export type { BadgeProps }
+export { Badge, badgeVariants };
+export type { BadgeProps };

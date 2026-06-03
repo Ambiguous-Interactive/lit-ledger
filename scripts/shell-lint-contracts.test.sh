@@ -32,7 +32,7 @@ contract_assert_file_exists "$SOURCE_DIRECTIVE_FIXTURE" "source-directive fixtur
 assert_pattern_in_file 'shellcheck -x --' "shared shell lint helper must run shellcheck with -x" "$LINT_HELPER"
 assert_pattern_in_file 'SC2317.*SC2329|SC2329.*SC2317' "shared shell lint helper must enforce paired SC2317/SC2329 suppressions" "$LINT_HELPER"
 assert_absent_pattern_in_file '\bmapfile\b' "shared shell lint helper must avoid mapfile for Bash 3.2 compatibility" "$LINT_HELPER"
-assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files -- "[$]dir_path/\*\.sh"' "shared shell lint helper directory expansion must use tracked files from git ls-files" "$LINT_HELPER"
+assert_pattern_in_file 'git -C "[$]REPO_ROOT" ls-files -- "[$]dir_path/\*\.sh" "[$]dir_path/\*\*/\*\.sh"' "shared shell lint helper directory expansion must use tracked files from git ls-files recursively" "$LINT_HELPER"
 assert_absent_pattern_in_file 'find "[$]REPO_ROOT/[$]file" -maxdepth 1 -type f -name '\''\*\.sh'\''' "shared shell lint helper directory expansion must not use find over working tree" "$LINT_HELPER"
 assert_pattern_in_file 'bash "[$]LINT_HELPER" "[$]{tracked_files\[@\]}"' "preflight shell lint must delegate tracked files to shared shell lint helper" "$PREFLIGHT_SHELL_LINT"
 assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMR' "preflight shell lint must inspect unstaged tracked files with null-delimited git diff output" "$PREFLIGHT_SHELL_LINT"
@@ -75,7 +75,7 @@ while IFS= read -r -d '' _ps_target; do
     assert_no_consecutive_pipestatus_reads \
         "shell file must snapshot PIPESTATUS in one statement before reading indices: $_ps_target" \
         "$_ps_target"
-done < <(git ls-files -z -- 'scripts/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
+done < <(git ls-files -z -- 'scripts/*.sh' 'scripts/**/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
 
 # awk `-v` regex invariant: scan every tracked shell file under scripts/,
 # .githooks/, and .devcontainer/ for `awk -v VAR=...` where VAR is used as
@@ -97,7 +97,8 @@ done < <(git ls-files -z -- 'scripts/*.sh' '.githooks/pre-commit' '.githooks/pre
 # without distinguishing heredoc-quoted fixture text — would otherwise
 # flag those intended-bad samples. Keeping the exclusion makes the sweep
 # robust to future fixture additions; the self-test file drives the
-# scanner against those fixtures directly instead.
+# scanner against those fixtures directly instead. scripts/**/*.sh also
+# keeps sourced runtime libraries under scripts/lib/ covered.
 while IFS= read -r -d '' _awkv_target; do
     if [[ "$_awkv_target" == "scripts/contract-assertions-lib.test.sh" ]]; then
         continue
@@ -105,7 +106,7 @@ while IFS= read -r -d '' _awkv_target; do
     assert_no_awk_dash_v_regex_pattern \
         "shell file must pass awk regex operands via ENVIRON, not -v (gawk strips backslash escapes from -v): $_awkv_target" \
         "$_awkv_target"
-done < <(git ls-files -z -- 'scripts/*.sh' 'scripts/tools/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
+done < <(git ls-files -z -- 'scripts/*.sh' 'scripts/**/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
 
 # Surface declarative contract violations before running the expensive
 # functional fixtures below.

@@ -59,6 +59,25 @@ extract_target_block() {
   ' "$MAKEFILE"
 }
 
+target_recipe_body() {
+  local target="$1"
+  extract_target_block "$target" | sed -n '/^[[:space:]]/ { s/^[[:space:]]*//; p; }'
+}
+
+target_go_test_recipe() {
+  local target="$1"
+  target_recipe_body "$target" | awk '
+    {
+      line = $0
+      sub(/^@/, "", line)
+      split(line, parts, /[[:space:]]+/)
+      if (parts[1] == "go" && parts[2] == "test") {
+        print line
+      }
+    }
+  '
+}
+
 record_dep_failure() {
   local description="$1"
   local got="$2"
@@ -86,6 +105,27 @@ fi
 test_backend_deps="$(extract_deps "test-backend")"
 if [[ "$test_backend_deps" != *"check-backend-test-deps"* ]]; then
   record_dep_failure "test-backend target must depend on check-backend-test-deps" "$test_backend_deps"
+fi
+
+expected_test_backend_recipe="go test -timeout=10m -shuffle=on -count=1 -tags fts5 \$\$(bash scripts/list-backend-packages.sh)"
+test_backend_recipe="$(target_go_test_recipe "test-backend")"
+if [[ "$test_backend_recipe" != "$expected_test_backend_recipe" ]]; then
+  record_dep_failure "test-backend must keep the canonical fast backend go test command" "${test_backend_recipe:-<empty>}"
+fi
+
+test_shuffle_deps="$(extract_deps "test-shuffle")"
+if [[ "$test_shuffle_deps" != *"check-backend-test-deps"* ]]; then
+  record_dep_failure "test-shuffle target must depend on check-backend-test-deps" "$test_shuffle_deps"
+fi
+expected_test_shuffle_recipe="go test -timeout=20m -race -shuffle=on -count=1 -tags fts5 \$\$(bash scripts/list-backend-packages.sh)"
+test_shuffle_recipe="$(target_go_test_recipe "test-shuffle")"
+if [[ "$test_shuffle_recipe" != "$expected_test_shuffle_recipe" ]]; then
+  record_dep_failure "test-shuffle must keep the canonical randomized race-detector go test command" "${test_shuffle_recipe:-<empty>}"
+fi
+if [[ -z "$test_backend_recipe" || -z "$test_shuffle_recipe" ]]; then
+  record_dep_failure "test-backend and test-shuffle must both have recipe bodies" "test-backend=${test_backend_recipe:-<empty>} test-shuffle=${test_shuffle_recipe:-<empty>}"
+elif [[ "$test_backend_recipe" == "$test_shuffle_recipe" ]]; then
+  record_dep_failure "test-backend and test-shuffle must not collapse to identical backend test commands" "$test_backend_recipe"
 fi
 
 check_backend_lint_block="$(extract_target_block "check-backend-lint-deps")"
@@ -286,7 +326,7 @@ done <<< "$observed_scripts"
 unset required_scripts required_script required_script_pattern observed_scripts observed_script listed
 
 agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
-for required_dep in lint-backend-after-preflight test-backend-after-preflight test-live-required-check; do
+for required_dep in lint-backend-after-preflight test-backend-after-preflight test-live-required-check test-design-system-contracts; do
   if [[ " $agent_workflow_deps " != *" $required_dep "* ]]; then
     record_dep_failure "agent-workflow-checks must include $required_dep" "$agent_workflow_deps"
   fi
@@ -308,6 +348,15 @@ if [[ "$live_required_check_block" != *"node --test scripts/check-live-required-
     "$MAKEFILE" \
     "target-scope" \
     "missing node --test scripts/check-live-required-check.test.mjs"
+fi
+
+design_system_contract_test_block="$(extract_target_block "test-design-system-contracts")"
+if [[ "$design_system_contract_test_block" != *"node --test scripts/check-design-system-contracts.test.mjs"* ]]; then
+  contract_record_failure \
+    "test-design-system-contracts must own design-system contract checker unit tests" \
+    "$MAKEFILE" \
+    "target-scope" \
+    "missing node --test scripts/check-design-system-contracts.test.mjs"
 fi
 
 assert_pattern_in_file '^check-backend-test-deps:.*## Verify dependencies required by backend tests' \

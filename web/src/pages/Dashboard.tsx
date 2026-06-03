@@ -257,7 +257,9 @@ function Dashboard() {
     <div className="space-y-6" data-testid="dashboard-root">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-3xl font-bold text-foreground">Dashboard</h1>
+          <h1 className="ll-serif text-[2.375rem] font-medium leading-tight text-foreground">
+            Dashboard
+          </h1>
           <p className="text-muted-foreground">
             Welcome to Lit Ledger. Here&apos;s an overview of your collection.
           </p>

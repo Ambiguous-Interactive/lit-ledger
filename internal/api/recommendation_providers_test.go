@@ -195,11 +195,21 @@ func TestRecommendationsEngineParamLimitValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create book: %v", err)
 		}
+		bookSvc := services.NewBookService(bookRepo).WithLibraryMemberships(db.NewLibraryMembershipRepository(database))
 		svc := services.NewRecommendationService(engine, nil, nil, bookRepo, nil, nil, nil)
-		handler := api.NewRecommendationHandler(svc)
+		handler := api.NewRecommendationHandler(svc).WithBookService(bookSvc)
 
 		ee := echo.New()
 		ee.HTTPErrorHandler = api.ErrorHandler
+		ee.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+			return func(c echo.Context) error {
+				c.Set("auth-principal", &services.AuthPrincipal{
+					User:          services.UserView{ID: 1},
+					InstanceAdmin: true,
+				})
+				return next(c)
+			}
+		})
 		ee.GET("/api/books/:id/recommendations", handler.GetRecommendations)
 
 		rec := doRequest(t, ee, http.MethodGet,

@@ -75,6 +75,13 @@ func handleError(c echo.Context, err error) error {
 				Message: invitationGoneMessage,
 			},
 		})
+	case errors.Is(err, services.ErrForbidden):
+		return c.JSON(http.StatusForbidden, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusForbidden,
+				Message: "forbidden",
+			},
+		})
 	case errors.Is(err, services.ErrSessionNotRefreshable):
 		// Generic "forbidden" body: every StatusForbidden response in the API
 		// returns the same opaque message so a caller cannot enumerate policy

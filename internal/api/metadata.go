@@ -11,7 +11,8 @@ import (
 
 // MetadataHandler handles HTTP requests for metadata enrichment.
 type MetadataHandler struct {
-	svc *services.EnrichmentService
+	svc     *services.EnrichmentService
+	bookSvc *services.BookService
 }
 
 // NewMetadataHandler returns a MetadataHandler backed by the given service.
@@ -20,10 +21,27 @@ func NewMetadataHandler(svc *services.EnrichmentService) *MetadataHandler {
 	return &MetadataHandler{svc: svc}
 }
 
+// WithBookService wires library membership checks for book-scoped metadata
+// endpoints.
+func (h *MetadataHandler) WithBookService(bookSvc *services.BookService) *MetadataHandler {
+	h.bookSvc = bookSvc
+	return h
+}
+
 // EnrichBook triggers metadata enrichment for a book and returns the results.
 func (h *MetadataHandler) EnrichBook(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if h.bookSvc == nil {
+		return handleError(c, services.ErrForbidden)
+	}
+	if _, err := h.bookSvc.RequireBookEditForPrincipal(c.Request().Context(), principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -42,6 +60,16 @@ func (h *MetadataHandler) GetSources(c echo.Context) error {
 		return handleError(c, err)
 	}
 	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if h.bookSvc == nil {
+		return handleError(c, services.ErrForbidden)
+	}
+	if _, err := h.bookSvc.GetByIDForPrincipal(c.Request().Context(), principal, id); err != nil {
 		return handleError(c, err)
 	}
 

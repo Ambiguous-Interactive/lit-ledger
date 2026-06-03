@@ -4,6 +4,7 @@ import { cleanup, fireEvent } from "@testing-library/react";
 import { renderWithProviders } from "@/test/test-utils";
 import BookCard from "@/components/BookCard";
 import type { Book } from "@/lib/types";
+import { requireElement } from "@/test/dom-assertions";
 
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
@@ -33,13 +34,15 @@ describe("BookCard", () => {
     const { container } = renderWithProviders(
       <BookCard book={makeBook({ hasCover: true })} />,
     );
-    const img = container.querySelector("img");
-    expect(img).not.toBeNull();
+    const img = requireElement(
+      container.querySelector("img"),
+      "book card cover",
+    );
     // Pin the src to the hardened backend endpoint, NOT whatever URL
     // the source handed us. This is the H4/H5 SSRF-hardening assertion.
-    expect(img?.getAttribute("src")).toMatch(COVER_RE);
-    expect(img?.getAttribute("loading")).toBe("lazy");
-    expect(img?.getAttribute("decoding")).toBe("async");
+    expect(img.getAttribute("src")).toMatch(COVER_RE);
+    expect(img).toHaveAttribute("loading", "lazy");
+    expect(img).toHaveAttribute("decoding", "async");
   });
 
   it("renders /api/books/{id}/cover (never coverImageUrl) when only coverImageUrl is set", () => {
@@ -48,21 +51,25 @@ describe("BookCard", () => {
         book={makeBook({ coverImageUrl: "https://example.com/x.jpg" })}
       />,
     );
-    const img = container.querySelector("img");
-    expect(img).not.toBeNull();
-    expect(img?.getAttribute("src")).toMatch(COVER_RE);
+    const img = requireElement(
+      container.querySelector("img"),
+      "book card cover",
+    );
+    expect(img.getAttribute("src")).toMatch(COVER_RE);
     // The raw source URL must not leak into the DOM — the backend
     // endpoint is responsible for redirecting to it after validation.
-    expect(img?.getAttribute("src")).not.toContain("example.com");
+    expect(img.getAttribute("src")).not.toContain("example.com");
   });
 
   it("renders /api/books/{id}/cover when only coverImagePath is set", () => {
     const { container } = renderWithProviders(
       <BookCard book={makeBook({ coverImagePath: "books/42/cover.jpg" })} />,
     );
-    const img = container.querySelector("img");
-    expect(img).not.toBeNull();
-    expect(img?.getAttribute("src")).toMatch(COVER_RE);
+    const img = requireElement(
+      container.querySelector("img"),
+      "book card cover",
+    );
+    expect(img.getAttribute("src")).toMatch(COVER_RE);
   });
 
   it("renders the placeholder (with data-testid) when the book has no cover signals", () => {
@@ -84,8 +91,10 @@ describe("BookCard", () => {
     const { container, getByTestId } = renderWithProviders(
       <BookCard book={makeBook({ hasCover: true })} />,
     );
-    const img = container.querySelector("img") as HTMLImageElement;
-    expect(img).not.toBeNull();
+    const img = requireElement(
+      container.querySelector("img"),
+      "book card cover before error",
+    ) as HTMLImageElement;
     fireEvent.error(img);
     // After the error the <img> is gone and the placeholder shows.
     expect(container.querySelector("img")).toBeNull();

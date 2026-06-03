@@ -1,9 +1,9 @@
 # Skill: Web Design Systems
 
-<!-- trigger: design-system, design-tokens, DESIGN.md, color-palette, typography-scale, spacing, theme | Creating and maintaining design systems and DESIGN.md files for consistent UI generation | Feature -->
+<!-- trigger: design-system, design-tokens, design-system.md, color-palette, typography-scale, spacing, theme | Creating and maintaining design-system docs for consistent UI generation | Feature -->
 
 **Trigger**: When creating, updating, or referencing a design system or
-DESIGN.md file for web UI generation.
+design-system doc for web UI generation.
 
 ---
 
@@ -11,7 +11,7 @@ DESIGN.md file for web UI generation.
 
 - Creating a new web project that needs consistent UI
 - Defining or updating design tokens (colors, spacing, typography)
-- Building a DESIGN.md file for AI-driven UI generation
+- Building a design-system doc for AI-driven UI generation
 - Establishing color palettes, depth strategies, or responsive rules
 - Onboarding a codebase to a shared visual language
 
@@ -23,48 +23,57 @@ DESIGN.md file for web UI generation.
 
 ---
 
-## DESIGN.md Format
+## Design-System Doc Format
 
-Every web project SHOULD have a `.llm/DESIGN.md` (or `DESIGN.md` at root)
-that agents consume when generating UI. Minimum sections:
+Every web project SHOULD have a kebab-case design-system doc such as
+`.llm/design-system.md` that agents consume when generating UI. Minimum
+sections:
 
 ```markdown
 # Design System: [Project Name]
 
 ## Visual Theme
+
 [One-sentence description: e.g., "Clean, modern SaaS with neutral tones"]
 
 ## Color Palette
-| Token              | Light          | Dark           | Usage           |
-| ------------------ | -------------- | -------------- | --------------- |
-| --color-primary    | #2563eb        | #3b82f6        | Actions, links  |
-| --color-surface    | #ffffff        | #1e1e2e        | Card/page bg    |
-| --color-text       | #1a1a2e        | #e2e8f0        | Body text       |
-| --color-border     | #e2e8f0        | #334155        | Dividers        |
-| --color-danger     | #dc2626        | #f87171        | Errors, delete  |
+
+| Token           | Light   | Dark    | Usage          |
+| --------------- | ------- | ------- | -------------- |
+| --color-primary | #2563eb | #3b82f6 | Actions, links |
+| --color-surface | #ffffff | #1e1e2e | Card/page bg   |
+| --color-text    | #1a1a2e | #e2e8f0 | Body text      |
+| --color-border  | #e2e8f0 | #334155 | Dividers       |
+| --color-danger  | #dc2626 | #f87171 | Errors, delete |
 
 ## Typography Scale
-| Token       | Size        | Weight | Line Height | Usage        |
-| ----------- | ----------- | ------ | ----------- | ------------ |
-| --text-xs   | 0.75rem     | 400    | 1rem        | Captions     |
-| --text-sm   | 0.875rem    | 400    | 1.25rem     | Secondary    |
-| --text-base | 1rem        | 400    | 1.5rem      | Body         |
-| --text-lg   | 1.125rem    | 600    | 1.75rem     | Subheadings  |
-| --text-xl   | 1.5rem      | 700    | 2rem        | Headings     |
+
+| Token       | Size     | Weight | Line Height | Usage       |
+| ----------- | -------- | ------ | ----------- | ----------- |
+| --text-xs   | 0.75rem  | 400    | 1rem        | Captions    |
+| --text-sm   | 0.875rem | 400    | 1.25rem     | Secondary   |
+| --text-base | 1rem     | 400    | 1.5rem      | Body        |
+| --text-lg   | 1.125rem | 600    | 1.75rem     | Subheadings |
+| --text-xl   | 1.5rem   | 700    | 2rem        | Headings    |
 
 ## Spacing System
+
 [Define base unit and spacing scale tokens — see below]
 
 ## Component Patterns
+
 [List reusable components with their token usage]
 
 ## Depth and Elevation
+
 [Choose strategy: borders, shadows, or layered surfaces]
 
 ## Responsive Behavior
+
 [Define breakpoints and mobile-first rules]
 
 ## Do's and Don'ts
+
 [Concrete examples of correct and incorrect token usage]
 ```
 
@@ -101,17 +110,18 @@ Use a consistent spacing scale based on a 4px base unit:
 :root {
   --space-0: 0;
   --space-1: 0.25rem; /* 4px  */
-  --space-2: 0.5rem;  /* 8px  */
+  --space-2: 0.5rem; /* 8px  */
   --space-3: 0.75rem; /* 12px */
-  --space-4: 1rem;    /* 16px */
-  --space-6: 1.5rem;  /* 24px */
-  --space-8: 2rem;    /* 32px */
-  --space-12: 3rem;   /* 48px */
-  --space-16: 4rem;   /* 64px */
+  --space-4: 1rem; /* 16px */
+  --space-6: 1.5rem; /* 24px */
+  --space-8: 2rem; /* 32px */
+  --space-12: 3rem; /* 48px */
+  --space-16: 4rem; /* 64px */
 }
 ```
 
 Rules:
+
 - Component internal padding: `--space-3` to `--space-4`
 - Between sibling components: `--space-4` to `--space-6`
 - Section-level gaps: `--space-8` to `--space-16`
@@ -134,7 +144,10 @@ Rules:
 }
 
 @media (prefers-color-scheme: dark) {
-  :root { --color-surface: #1e1e2e; --color-text: #e2e8f0; }
+  :root {
+    --color-surface: #1e1e2e;
+    --color-text: #e2e8f0;
+  }
 }
 ```
 
@@ -150,6 +163,7 @@ Use `clamp()` for fluid sizing between breakpoints:
 ```
 
 Rules:
+
 - Max 2-3 font families (1 sans-serif body, 1 optional heading, 1 mono)
 - Set `line-height` per scale step, not globally
 - Use `font-display: swap` for web fonts
@@ -158,11 +172,11 @@ Rules:
 
 Pick ONE depth strategy and apply consistently:
 
-| Strategy    | When to Use                   | Example                          |
-| ----------- | ----------------------------- | -------------------------------- |
-| Borders     | Flat/minimal design           | `border: 1px solid var(--color-border)` |
-| Shadows     | Elevated cards, modals        | `box-shadow: 0 1px 3px rgba(0,0,0,.1)` |
-| Background  | Layered surfaces              | Distinct `--color-surface-{n}` tokens  |
+| Strategy   | When to Use            | Example                                 |
+| ---------- | ---------------------- | --------------------------------------- |
+| Borders    | Flat/minimal design    | `border: 1px solid var(--color-border)` |
+| Shadows    | Elevated cards, modals | `box-shadow: 0 1px 3px rgba(0,0,0,.1)`  |
+| Background | Layered surfaces       | Distinct `--color-surface-{n}` tokens   |
 
 Define a shadow scale:
 
@@ -178,38 +192,42 @@ Define a shadow scale:
 
 ```css
 :root {
-  --radius-sm: 0.25rem;  /* 4px — pills, tags    */
-  --radius-md: 0.5rem;   /* 8px — cards, inputs  */
-  --radius-lg: 0.75rem;  /* 12px — modals        */
+  --radius-sm: 0.25rem; /* 4px — pills, tags    */
+  --radius-md: 0.5rem; /* 8px — cards, inputs  */
+  --radius-lg: 0.75rem; /* 12px — modals        */
   --radius-full: 9999px; /* circles, pill buttons */
 }
 ```
 
 ## Responsive Behavior
 
-Document breakpoints in DESIGN.md (all values are `min-width` for
+Document breakpoints in the design-system doc (all values are `min-width` for
 mobile-first):
 
-| Token  | Value     | Target           |
-| ------ | --------- | ---------------- |
-| sm     | 640px     | Large phones     |
-| md     | 768px     | Tablets          |
-| lg     | 1024px    | Laptops          |
-| xl     | 1280px    | Desktops         |
+| Token | Value  | Target       |
+| ----- | ------ | ------------ |
+| sm    | 640px  | Large phones |
+| md    | 768px  | Tablets      |
+| lg    | 1024px | Laptops      |
+| xl    | 1280px | Desktops     |
 
 Use container queries for component-level responsiveness when supported:
 
 ```css
-.card-container { container-type: inline-size; }
+.card-container {
+  container-type: inline-size;
+}
 
 @container (min-width: 400px) {
-  .card { flex-direction: row; }
+  .card {
+    flex-direction: row;
+  }
 }
 ```
 
 ## Checklist
 
-- [ ] DESIGN.md exists with color, typography, spacing, depth sections
+- [ ] Design-system doc exists with color, typography, spacing, depth sections
 - [ ] All visual values use design tokens (no magic numbers)
 - [ ] Color pairs meet WCAG 2.2 AA contrast ratios
 - [ ] Spacing follows the 4px/8px grid

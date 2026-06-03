@@ -1,62 +1,34 @@
-# React + TypeScript + Vite
+# Lit Ledger Web
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The web app is a React, TypeScript, Vite, and Tailwind v4 workspace for Lit
+Ledger. It consumes the shared API/domain workspaces and follows the production
+design contract in [`../.llm/design-system.md`](../.llm/design-system.md).
 
-Currently, two official plugins are available:
+## Development
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Run frontend commands from the repository root when possible so npm workspaces
+resolve consistently:
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(["dist"]),
-  {
-    files: ["**/*.{ts,tsx}"],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ["./tsconfig.node.json", "./tsconfig.app.json"],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-]);
+```bash
+npm run dev --workspace web
+npm run build --workspace web
+npm test --workspace web
 ```
+
+The local dev launcher (`npm run dev:quick` at the root) starts the backend and
+Vite together.
 
 ## Testing
 
 The frontend uses [Vitest](https://vitest.dev/) + [React Testing Library](https://testing-library.com/docs/react-testing-library/intro) for unit / component tests, [MSW](https://mswjs.io/) for API mocking, and [Playwright](https://playwright.dev/) for end-to-end tests.
 
-### Scope of the baseline suite
+### Scope of the suite
 
-The initial suite is **intentionally smoke-only**: roughly 30 tests that verify each route mounts, renders something non-empty, and doesn't throw against default MSW handlers. It deliberately does NOT exercise:
-
-- form submission, validation, or edit flows,
-- mutation success / error paths,
-- keyboard navigation, accessibility, or focus management,
-- visual / style assertions.
-
-Coverage sits at ~27% lines / ~18% functions after this baseline. The thresholds in `vitest.config.ts` are set just under the measured floor so CI blocks regressions without demanding coverage we don't yet have. **Future workstreams are expected to raise both the threshold and the reality** by adding substantive interaction tests — the project's long-term target is 70% lines / 65% branches.
+The suite includes route reachability, dashboard state/density contracts,
+component interaction tests, MSW-backed page tests, and Playwright E2E coverage
+including axe accessibility checks. It is not yet a complete visual regression
+suite; Phase 6.5 in `PLAN.md` tracks the remaining design-system screenshots,
+keyboard/focus-order coverage, contrast checks, and mobile parity work.
 
 ### Available scripts
 

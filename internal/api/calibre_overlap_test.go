@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/api"
+	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -41,6 +43,74 @@ func seedCalibreBook(t *testing.T, ctx context.Context, database *db.DB, id int6
 	); err != nil {
 		t.Fatalf("seed book %d: %v", id, err)
 	}
+}
+
+type calibreAuthzPrincipal struct {
+	UserID int64
+	Token  string
+}
+
+func seedCalibreAuthzPrincipal(t *testing.T, database *db.DB, email string) calibreAuthzPrincipal {
+	t.Helper()
+	ctx := context.Background()
+	user := &models.User{
+		DisplayName: "Calibre Authz " + email,
+		Email:       email,
+		Status:      models.UserStatusActive,
+	}
+	userID, err := db.NewUserRepository(database).Create(ctx, user)
+	if err != nil {
+		t.Fatalf("creating calibre authz user %q: %v", email, err)
+	}
+	token := "calibre-authz-session-token-" + email
+	tokenHash, err := models.HashSessionToken(token)
+	if err != nil {
+		t.Fatalf("HashSessionToken(%q): %v", email, err)
+	}
+	if _, err := db.NewSessionRepository(database).Create(ctx, &models.Session{
+		TokenHash: tokenHash,
+		UserID:    userID,
+		ExpiresAt: models.FromUnixMilli(4_102_444_800_000),
+	}); err != nil {
+		t.Fatalf("creating calibre authz session %q: %v", email, err)
+	}
+	return calibreAuthzPrincipal{UserID: userID, Token: token}
+}
+
+func calibreAuthHeaders(token string) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + token}
+}
+
+func seedCalibreOwnerLibrary(t *testing.T, database *db.DB, name string) int64 {
+	t.Helper()
+	library := &models.Library{Name: name}
+	if _, err := db.NewLibraryRepository(database).Create(context.Background(), library); err != nil {
+		t.Fatalf("creating owner library %q: %v", name, err)
+	}
+	return library.ID
+}
+
+func seedCalibreMembership(t *testing.T, database *db.DB, libraryID, userID int64, role string) {
+	t.Helper()
+	if err := db.NewLibraryMembershipRepository(database).Upsert(context.Background(), &models.LibraryMembership{
+		LibraryID: libraryID,
+		UserID:    userID,
+		Role:      role,
+	}); err != nil {
+		t.Fatalf("upserting calibre membership library=%d user=%d role=%q: %v", libraryID, userID, role, err)
+	}
+}
+
+func seedCalibreOwnedBook(t *testing.T, database *db.DB, libraryID int64, title string) int64 {
+	t.Helper()
+	id, err := db.NewBookRepository(database).Create(context.Background(), &models.Book{
+		LibraryID: libraryID,
+		Title:     title,
+	})
+	if err != nil {
+		t.Fatalf("creating owned calibre book %q: %v", title, err)
+	}
+	return id
 }
 
 // seedCalibreSyncLog inserts a completed sync_log row with the given
@@ -192,38 +262,106 @@ func TestCalibreBookPresenceInvalidBookID(t *testing.T) {
 	}
 }
 
-func TestCalibreBookPresenceUnknownBookIDReturnsEmptyTimeline(t *testing.T) {
+func TestCalibreBookPresenceAndVersionsRequireAuthentication(t *testing.T) {
+	t.Parallel()
+
+	e, _ := setupTestServerWithoutDefaultAuth(t, &config.Config{
+		DBPath:  filepath.Join(t.TempDir(), "calibre-overlap-auth.db"),
+		DataDir: t.TempDir(),
+	})
+
+	for _, path := range []string{
+		"/api/calibre/books/1/presence",
+		"/api/calibre/books/1/versions",
+	} {
+		path := path
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			rec := doRequestRaw(t, e, http.MethodGet, path, "", "", nil)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s status = %d, want 401. body=%s", path, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestCalibreBookPresenceUnknownBookIDReturnsNotFound(t *testing.T) {
 	t.Parallel()
 
 	e, _ := setupTestServer(t)
 
 	rec := doRequest(t, e, http.MethodGet, "/api/calibre/books/9999/presence", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCalibreBookPresenceAndVersionsRequireVisibleBook(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	ctx := context.Background()
+	repo := db.NewCalibreRepository(database)
+
+	visibleLibraryID := seedCalibreOwnerLibrary(t, database, "Calibre Visible Owner")
+	hiddenLibraryID := seedCalibreOwnerLibrary(t, database, "Calibre Hidden Owner")
+	reader := seedCalibreAuthzPrincipal(t, database, "calibre-reader@example.test")
+	revoked := seedCalibreAuthzPrincipal(t, database, "calibre-revoked@example.test")
+	noMember := seedCalibreAuthzPrincipal(t, database, "calibre-nomember@example.test")
+	seedCalibreMembership(t, database, visibleLibraryID, reader.UserID, models.InvitationRoleReader)
+	seedCalibreMembership(t, database, visibleLibraryID, revoked.UserID, models.InvitationRoleRevoked)
+
+	visibleBookID := seedCalibreOwnedBook(t, database, visibleLibraryID, "Visible Calibre Timeline")
+	hiddenBookID := seedCalibreOwnedBook(t, database, hiddenLibraryID, "Hidden Calibre Timeline")
+
+	calibreLibraryID := seedCalibreLibrary(t, ctx, repo, "presence-authz-api")
+	syncLogID := seedCalibreSyncLog(t, ctx, repo, calibreLibraryID, 1_700_000_000_000)
+	hash := strings.Repeat("c", 64)
+	seedCalibrePresence(t, ctx, repo, syncLogID, calibreLibraryID, 11, visibleBookID, &hash, 1_700_000_001_000)
+	seedCalibrePresence(t, ctx, repo, syncLogID, calibreLibraryID, 12, hiddenBookID, &hash, 1_700_000_002_000)
+
+	for _, path := range []string{
+		fmt.Sprintf("/api/calibre/books/%d/presence", visibleBookID),
+		fmt.Sprintf("/api/calibre/books/%d/versions", visibleBookID),
+	} {
+		rec := doRequestWithHeaders(t, e, http.MethodGet, path, "", calibreAuthHeaders(reader.Token))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("visible reader %s status = %d, want 200. body=%s", path, rec.Code, rec.Body.String())
+		}
 	}
 
-	var resp struct {
-		Data struct {
-			BookID       int64                         `json:"bookId"`
-			Observations []models.CalibreBookPresence  `json:"observations"`
-			Tombstones   []models.CalibreBookTombstone `json:"tombstones"`
-		} `json:"data"`
+	for _, tc := range []struct {
+		name   string
+		token  string
+		bookID int64
+	}{
+		{name: "non-member", token: noMember.Token, bookID: visibleBookID},
+		{name: "revoked-member", token: revoked.Token, bookID: visibleBookID},
+		{name: "other-library-reader", token: reader.Token, bookID: hiddenBookID},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			for _, path := range []string{
+				fmt.Sprintf("/api/calibre/books/%d/presence", tc.bookID),
+				fmt.Sprintf("/api/calibre/books/%d/versions", tc.bookID),
+			} {
+				rec := doRequestWithHeaders(t, e, http.MethodGet, path, "", calibreAuthHeaders(tc.token))
+				if rec.Code != http.StatusNotFound {
+					t.Fatalf("%s %s status = %d, want 404. body=%s", tc.name, path, rec.Code, rec.Body.String())
+				}
+			}
+		})
 	}
-	parseJSON(t, rec.Body, &resp)
-	if resp.Data.BookID != 9999 {
-		t.Fatalf("bookId = %d, want 9999", resp.Data.BookID)
-	}
-	if len(resp.Data.Observations) != 0 {
-		t.Fatalf("observations length = %d, want 0", len(resp.Data.Observations))
-	}
-	if len(resp.Data.Tombstones) != 0 {
-		t.Fatalf("tombstones length = %d, want 0", len(resp.Data.Tombstones))
-	}
-	// Nil slices must serialize as [] rather than null so the UI does not
-	// have to special-case missing fields.
-	body := rec.Body.String()
-	if strings.Contains(body, `"observations":null`) || strings.Contains(body, `"tombstones":null`) {
-		t.Fatalf("response contains null slice: %s", body)
+
+	for _, path := range []string{
+		fmt.Sprintf("/api/calibre/books/%d/presence", hiddenBookID),
+		fmt.Sprintf("/api/calibre/books/%d/versions", hiddenBookID),
+	} {
+		rec := doRequest(t, e, http.MethodGet, path, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("instance admin %s status = %d, want 200. body=%s", path, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -315,34 +453,14 @@ func TestCalibreBookVersionsReturnsListResponse(t *testing.T) {
 	}
 }
 
-func TestCalibreBookVersionsUnknownBookIDReturnsEmpty(t *testing.T) {
+func TestCalibreBookVersionsUnknownBookIDReturnsNotFound(t *testing.T) {
 	t.Parallel()
 
 	e, _ := setupTestServer(t)
 
 	rec := doRequest(t, e, http.MethodGet, fmt.Sprintf("/api/calibre/books/%d/versions", 424242), "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	// Capture the raw body before parseJSON consumes it so we can assert the
-	// envelope never emits "data":null -- the UI relies on an always-array
-	// data field (rule 12) even when the collection is empty.
-	rawBody := rec.Body.String()
-	if strings.Contains(rawBody, `"data":null`) {
-		t.Fatalf("response contains null data slice, want empty array: %s", rawBody)
-	}
-	var resp struct {
-		Data []models.BookVersion `json:"data"`
-		Meta struct {
-			Total int `json:"total"`
-		} `json:"meta"`
-	}
-	parseJSON(t, rec.Body, &resp)
-	if len(resp.Data) != 0 {
-		t.Fatalf("expected empty data, got %d", len(resp.Data))
-	}
-	if resp.Meta.Total != 0 {
-		t.Fatalf("meta.total = %d, want 0", resp.Meta.Total)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

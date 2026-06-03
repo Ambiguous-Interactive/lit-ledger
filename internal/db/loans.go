@@ -86,6 +86,81 @@ func (r *LoanRepository) GetByID(ctx context.Context, id int64) (*models.Loan, e
 	return &l, nil
 }
 
+// GetByIDVisibleToUser retrieves a loan only when its book is in a library
+// where userID has an active membership.
+func (r *LoanRepository) GetByIDVisibleToUser(ctx context.Context, id, userID int64) (*models.Loan, error) {
+	if err := requirePositiveUserID("LoanRepository.GetByIDVisibleToUser", userID); err != nil {
+		return nil, err
+	}
+	var l models.Loan
+	var expectedReturn, actualReturn sql.NullInt64
+	var notes sql.NullString
+
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT l.id, l.book_instance_id, l.contact_id, l.type, l.date_out, l.expected_return_date, l.actual_return_date, l.notes, l.created_at
+		FROM loans l
+		JOIN book_instances bi ON bi.id = l.book_instance_id
+		JOIN editions e ON e.id = bi.edition_id
+		JOIN books b ON b.id = e.book_id
+		WHERE l.id = ? AND ` + bookVisibleToUserCondition("b.library_id"))
+	args := appendBookVisibleToUserArgs([]any{id}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id and user id are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, args...).Scan(
+		&l.ID, &l.BookInstanceID, &l.ContactID, &l.Type, &l.DateOut,
+		&expectedReturn, &actualReturn, &notes, &l.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning visible loan: %w", err)
+	}
+
+	l.ExpectedReturnDate = toUnixTimePtr(expectedReturn)
+	l.ActualReturnDate = toUnixTimePtr(actualReturn)
+	l.Notes = notes.String
+	return &l, nil
+}
+
+// GetBookIDByLoanID returns the parent book id for a loan.
+func (r *LoanRepository) GetBookIDByLoanID(ctx context.Context, id int64) (int64, error) {
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT e.book_id
+		FROM loans l
+		JOIN book_instances bi ON bi.id = l.book_instance_id
+		JOIN editions e ON e.id = bi.edition_id
+		WHERE l.id = ?`)
+	var bookID int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(&bookID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("resolving loan book id: %w", err)
+	}
+	return bookID, nil
+}
+
+// GetBookIDByBookInstanceID returns the parent book id for a book instance.
+func (r *LoanRepository) GetBookIDByBookInstanceID(ctx context.Context, bookInstanceID int64) (int64, error) {
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT e.book_id
+		FROM book_instances bi
+		JOIN editions e ON e.id = bi.edition_id
+		WHERE bi.id = ?`)
+	var bookID int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book instance id is still bound as a parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, bookInstanceID).Scan(&bookID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("resolving book instance book id: %w", err)
+	}
+	return bookID, nil
+}
+
 // ListByContact retrieves all loans for a given contact, ordered by
 // date_out DESC (newest loans first).
 func (r *LoanRepository) ListByContact(ctx context.Context, contactID int64) ([]models.Loan, error) {
@@ -96,6 +171,31 @@ func (r *LoanRepository) ListByContact(ctx context.Context, contactID int64) ([]
 	rows, err := r.db.Reader().QueryContext(ctx, query, contactID)
 	if err != nil {
 		return nil, fmt.Errorf("listing loans by contact: %w", err)
+	}
+	defer rows.Close()
+
+	return scanLoanRows(rows)
+}
+
+// ListByContactVisibleToUser retrieves loans for a contact, restricted to
+// books in libraries where userID has an active membership.
+func (r *LoanRepository) ListByContactVisibleToUser(ctx context.Context, contactID, userID int64) ([]models.Loan, error) {
+	if err := requirePositiveUserID("LoanRepository.ListByContactVisibleToUser", userID); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT l.id, l.book_instance_id, l.contact_id, l.type, l.date_out, l.expected_return_date, l.actual_return_date, l.notes, l.created_at
+		FROM loans l
+		JOIN book_instances bi ON bi.id = l.book_instance_id
+		JOIN editions e ON e.id = bi.edition_id
+		JOIN books b ON b.id = e.book_id
+		WHERE l.contact_id = ? AND ` + bookVisibleToUserCondition("b.library_id") + `
+		ORDER BY l.date_out DESC, l.id DESC`)
+	args := appendBookVisibleToUserArgs([]any{contactID}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; contact id and user id are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing visible loans by contact: %w", err)
 	}
 	defer rows.Close()
 
@@ -165,6 +265,63 @@ func (r *LoanRepository) ListActive(ctx context.Context, limit, offset int) ([]m
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, 0, fmt.Errorf("committing active-loans snapshot tx: %w", err)
+	}
+	return loans, total, nil
+}
+
+// ListActiveVisibleToUser retrieves active loans restricted to books in
+// libraries where userID has an active membership.
+func (r *LoanRepository) ListActiveVisibleToUser(ctx context.Context, userID int64, limit, offset int) ([]models.Loan, int, error) {
+	if err := requirePositiveUserID("LoanRepository.ListActiveVisibleToUser", userID); err != nil {
+		return nil, 0, err
+	}
+	limit, offset = normalizePagination(limit, offset)
+
+	tx, err := r.db.Reader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, 0, fmt.Errorf("beginning visible active-loans snapshot tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	countQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT COUNT(*)
+		FROM loans l
+		JOIN book_instances bi ON bi.id = l.book_instance_id
+		JOIN editions e ON e.id = bi.edition_id
+		JOIN books b ON b.id = e.book_id
+		WHERE l.actual_return_date IS NULL AND ` + bookVisibleToUserCondition("b.library_id"))
+	countArgs := appendBookVisibleToUserArgs(nil, userID)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	if err := tx.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting visible active loans: %w", err)
+	}
+
+	listQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT l.id, l.book_instance_id, l.contact_id, l.type, l.date_out, l.expected_return_date, l.actual_return_date, l.notes, l.created_at
+		FROM loans l
+		JOIN book_instances bi ON bi.id = l.book_instance_id
+		JOIN editions e ON e.id = bi.edition_id
+		JOIN books b ON b.id = e.book_id
+		WHERE l.actual_return_date IS NULL AND ` + bookVisibleToUserCondition("b.library_id") + `
+		ORDER BY l.date_out DESC, l.id DESC LIMIT ? OFFSET ?`)
+	listArgs := appendBookVisibleToUserArgs(nil, userID)
+	listArgs = append(listArgs, limit, offset)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination and user id are still bound as parameters
+	rows, err := tx.QueryContext(ctx, listQuery, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing visible active loans (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	loans, err := scanLoanRows(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, fmt.Errorf("committing visible active-loans snapshot tx: %w", err)
 	}
 	return loans, total, nil
 }

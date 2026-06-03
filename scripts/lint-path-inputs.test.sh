@@ -319,6 +319,36 @@ export const X = () => <Input placeholder=\"/path/to/virtual\" data-pathinput-ov
     cleanup_repo "$tmp"
 }
 
+test_grep_failure_is_hard_error() {
+    local tmp fakebin log rc
+    tmp="$(make_fixture_repo "clean-for-grep-failure.tsx" \
+'import { Input } from "@/components/ui/input";
+export const X = () => <Input placeholder="search books" />;
+')"
+    fakebin="$(mktemp -d)"
+    log="$(mktemp)"
+    cat > "$fakebin/grep" <<'EOF'
+#!/usr/bin/env bash
+echo "fake grep failure" >&2
+exit 2
+EOF
+    chmod +x "$fakebin/grep"
+
+    rc=0
+    (cd "$tmp" && PATH="$fakebin:$PATH" bash scripts/lint-path-inputs.sh) >"$log" 2>&1 || rc=$?
+    if [[ $rc -eq 2 ]] && grep -q "grep failed while scanning path placeholders" "$log"; then
+        pass "grep_failure_is_hard_error"
+    else
+        echo "--- lint output (rc=$rc) ---" >&2
+        sed 's/^/    /' "$log" >&2
+        echo "--- end ---" >&2
+        fail "grep_failure_is_hard_error (expected exit 2 with diagnostic, got $rc)"
+    fi
+    rm -f "$log"
+    rm -rf "$fakebin"
+    cleanup_repo "$tmp"
+}
+
 test_violation_path_to
 test_violation_slash_path
 test_clean
@@ -330,6 +360,7 @@ test_comment_substring_does_not_bypass
 test_template_literal_not_flagged_by_grep
 test_brace_wrapped_string_not_flagged_by_grep
 test_escape_hatch_single_quoted_marker
+test_grep_failure_is_hard_error
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

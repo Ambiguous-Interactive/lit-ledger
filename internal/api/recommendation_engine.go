@@ -5,21 +5,26 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
-	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/recommendations"
+	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 // RecommendationEngineHandler handles HTTP requests for the multi-source recommendation engine.
 type RecommendationEngineHandler struct {
-	engine *recommendations.Engine
-	books  *db.BookRepository
+	engine  *recommendations.Engine
+	bookSvc *services.BookService
 }
 
 // NewRecommendationEngineHandler creates a new handler for engine-powered recommendations.
-func NewRecommendationEngineHandler(engine *recommendations.Engine, books *db.BookRepository) *RecommendationEngineHandler {
+func NewRecommendationEngineHandler(engine *recommendations.Engine) *RecommendationEngineHandler {
 	requireNonNilDependency("NewRecommendationEngineHandler", "Engine", engine)
-	requireNonNilDependency("NewRecommendationEngineHandler", "BookRepository", books)
-	return &RecommendationEngineHandler{engine: engine, books: books}
+	return &RecommendationEngineHandler{engine: engine}
+}
+
+// WithBookService wires library membership checks for book-scoped discovery.
+func (h *RecommendationEngineHandler) WithBookService(bookSvc *services.BookService) *RecommendationEngineHandler {
+	h.bookSvc = bookSvc
+	return h
 }
 
 // Recommend returns recommendations for a book from the specified source(s).
@@ -39,10 +44,9 @@ func (h *RecommendationEngineHandler) Recommend(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	if _, err := h.books.GetByID(c.Request().Context(), bookID); err != nil {
+	if err := h.requireVisibleBook(c, bookID); err != nil {
 		return handleError(c, err)
 	}
-
 	results, err := h.engine.Recommend(c.Request().Context(), bookID, source, fetchLimit)
 	if err != nil {
 		return handleError(c, err)
@@ -86,7 +90,7 @@ func (h *RecommendationEngineHandler) GetCachedRecommendations(c echo.Context) e
 	if err != nil {
 		return handleError(c, err)
 	}
-	if _, err := h.books.GetByID(c.Request().Context(), bookID); err != nil {
+	if err := h.requireVisibleBook(c, bookID); err != nil {
 		return handleError(c, err)
 	}
 	limit, offset := parsePagination(c)
@@ -112,6 +116,18 @@ func (h *RecommendationEngineHandler) GetCachedRecommendations(c echo.Context) e
 		Data: results,
 		Meta: ListMetadata{Total: total, Limit: limit, Offset: offset},
 	})
+}
+
+func (h *RecommendationEngineHandler) requireVisibleBook(c echo.Context, bookID int64) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return err
+	}
+	if h.bookSvc == nil {
+		return services.ErrForbidden
+	}
+	_, err = h.bookSvc.GetByIDForPrincipal(c.Request().Context(), principal, bookID)
+	return err
 }
 
 // ListAwards returns all available award lists.

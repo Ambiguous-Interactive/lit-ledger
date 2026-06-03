@@ -59,12 +59,11 @@ var strictParentScopedRoutes = []parentScopedRouteCase{
 	{name: "create calibre schedule", method: http.MethodPost, routePath: "/api/calibre/libraries/:libraryId/schedules", requestPath: "/api/calibre/libraries/999999/schedules", body: `{"kind":"sync","intervalSeconds":3600,"enabled":true}`, requiresScheduler: true},
 	{name: "update calibre schedule", method: http.MethodPut, routePath: "/api/calibre/libraries/:libraryId/schedules/:kind", requestPath: "/api/calibre/libraries/999999/schedules/sync", body: `{"intervalSeconds":3600,"enabled":true}`, requiresScheduler: true},
 	{name: "delete calibre schedule", method: http.MethodDelete, routePath: "/api/calibre/libraries/:libraryId/schedules/:id", requestPath: "/api/calibre/libraries/999999/schedules/1", requiresScheduler: true},
-}
-
-var projectionParentScopedRoutes = []parentScopedRouteCase{
 	{name: "calibre book presence", method: http.MethodGet, routePath: "/api/calibre/books/:bookId/presence", requestPath: "/api/calibre/books/999999/presence"},
 	{name: "calibre book versions", method: http.MethodGet, routePath: "/api/calibre/books/:bookId/versions", requestPath: "/api/calibre/books/999999/versions"},
 }
+
+var projectionParentScopedRoutes = []parentScopedRouteCase{}
 
 func TestRegisteredParentScopedRoutesAreClassified(t *testing.T) {
 	t.Parallel()

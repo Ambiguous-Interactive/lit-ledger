@@ -119,11 +119,11 @@ for file in "$@"; do
     normalized_path="$(to_repo_relative_if_under_root "$file")"
 
     if [[ -d "$REPO_ROOT/$normalized_path" ]]; then
-        # Directory inputs expand to tracked shell scripts under repo root.
+        # Directory inputs expand recursively to tracked shell scripts under repo root.
         dir_path="${normalized_path%/}"
         while IFS= read -r match; do
             lint_files+=("$match")
-        done < <(git -C "$REPO_ROOT" ls-files -- "$dir_path/*.sh")
+        done < <(git -C "$REPO_ROOT" ls-files -- "$dir_path/*.sh" "$dir_path/**/*.sh")
         continue
     fi
 

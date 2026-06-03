@@ -33,7 +33,7 @@
 #     /run/lit-ledger/supervisor.sock which the compose file mounts.
 #
 # To bump:
-#   - Go toolchain version: keep in sync with go.mod's `go` directive.
+#   - Go toolchain version: keep in sync with go.mod's `toolchain` directive.
 #   - Alpine runtime: pin to a current stable; bumping is a security review.
 #   - DOCKER_GID: override at build time on hosts where the docker daemon's
 #     group id differs (`--build-arg DOCKER_GID=$(getent group docker | cut -d: -f3)`).
@@ -48,9 +48,9 @@
 # -----------------------------------------------------------------------------
 # Stage 1: build the static supervisor binary.
 # -----------------------------------------------------------------------------
-# golang:1.26.3-alpine matches `go 1.26.0` / `toolchain go1.26.3` in go.mod.
+# golang:1.26.4-alpine matches `toolchain go1.26.4` in go.mod.
 # Bump both together when upgrading the Go runtime.
-FROM golang:1.26.3-alpine AS builder
+FROM golang:1.26.4-alpine AS builder
 
 WORKDIR /src
 

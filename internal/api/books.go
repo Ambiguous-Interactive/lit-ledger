@@ -32,6 +32,7 @@ type createBookRequest struct {
 	PublicationDate string `json:"publicationDate"`
 	CoverImagePath  string `json:"coverImagePath"`
 	Source          string `json:"source"`
+	LibraryID       *int64 `json:"libraryId"`
 }
 
 // updateBookRequest is the wire format for PUT /api/books/{id}. Every field
@@ -258,9 +259,21 @@ func (h *BookHandler) WithEditions(repo *db.EditionsRepository) *BookHandler {
 	return h
 }
 
+func (h *BookHandler) bookVisibleToPrincipal(c echo.Context, id int64) (*models.Book, error) {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return nil, err
+	}
+	return h.svc.GetByIDForPrincipal(c.Request().Context(), principal, id)
+}
+
 // List returns a paginated list of books with optional filters.
 func (h *BookHandler) List(c echo.Context) error {
 	limit, offset := parsePagination(c)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
 	var filter db.BookFilter
 	if v := c.QueryParam("category"); v != "" {
@@ -342,16 +355,12 @@ func (h *BookHandler) List(c echo.Context) error {
 		}
 		// reading_status is per-user (Phase 5): scope the filter join to the
 		// authenticated principal so the books list reflects only this user's
-		// reading state. The route is auth-gated, so a principal is present.
-		principal, err := requireAuthenticatedPrincipal(c)
-		if err != nil {
-			return handleError(c, err)
-		}
+		// reading state.
 		filter.UserID = principal.User.ID
 	}
 	filter.Sort = c.QueryParam("sort")
 
-	books, total, err := h.svc.List(c.Request().Context(), limit, offset, filter)
+	books, total, err := h.svc.ListForPrincipal(c.Request().Context(), principal, limit, offset, filter)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -374,6 +383,10 @@ func (h *BookHandler) List(c echo.Context) error {
 
 // Create inserts a new book and returns it.
 func (h *BookHandler) Create(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	var req createBookRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -397,13 +410,19 @@ func (h *BookHandler) Create(c echo.Context) error {
 		CoverImagePath:  req.CoverImagePath,
 		Source:          source,
 	}
+	if req.LibraryID != nil {
+		if *req.LibraryID <= 0 {
+			return handleError(c, &services.ValidationError{Field: "libraryId", Message: "must be a positive integer"})
+		}
+		book.LibraryID = *req.LibraryID
+	}
 
-	id, err := h.svc.Create(c.Request().Context(), book)
+	id, err := h.svc.CreateForPrincipal(c.Request().Context(), principal, book)
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	created, err := h.svc.GetByID(c.Request().Context(), id)
+	created, err := h.svc.GetByIDForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -428,7 +447,7 @@ func (h *BookHandler) GetByID(c echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	book, err := h.svc.GetByID(ctx, id)
+	book, err := h.bookVisibleToPrincipal(c, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -496,7 +515,7 @@ func (h *BookHandler) Cover(c echo.Context) error {
 	}
 	ctx := c.Request().Context()
 
-	book, err := h.svc.GetByID(ctx, id)
+	book, err := h.bookVisibleToPrincipal(c, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -572,7 +591,7 @@ func (h *BookHandler) ListFormats(c echo.Context) error {
 		return handleError(c, err)
 	}
 	ctx := c.Request().Context()
-	if _, err := h.svc.GetByID(ctx, id); err != nil {
+	if _, err := h.bookVisibleToPrincipal(c, id); err != nil {
 		return handleError(c, err)
 	}
 	if h.formatRepo == nil {
@@ -615,7 +634,7 @@ func (h *BookHandler) DownloadFormat(c echo.Context) error {
 		})
 	}
 	ctx := c.Request().Context()
-	book, err := h.svc.GetByID(ctx, id)
+	book, err := h.bookVisibleToPrincipal(c, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -810,6 +829,10 @@ func (h *BookHandler) Update(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
 	var req updateBookRequest
 	if err := c.Bind(&req); err != nil {
@@ -817,7 +840,7 @@ func (h *BookHandler) Update(c echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	book, err := h.svc.GetByID(ctx, id)
+	book, err := h.svc.GetByIDForPrincipal(ctx, principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -886,11 +909,11 @@ func (h *BookHandler) Update(c echo.Context) error {
 	}
 	book.ID = id
 
-	if err := h.svc.Update(ctx, book); err != nil {
+	if err := h.svc.UpdateForPrincipal(ctx, principal, book); err != nil {
 		return handleError(c, err)
 	}
 
-	updated, err := h.svc.GetByID(ctx, id)
+	updated, err := h.svc.GetByIDForPrincipal(ctx, principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -905,8 +928,12 @@ func (h *BookHandler) Delete(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	if err := h.svc.Delete(c.Request().Context(), id); err != nil {
+	if err := h.svc.DeleteForPrincipal(c.Request().Context(), principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -939,13 +966,17 @@ func (h *BookHandler) SourceCounts(c echo.Context) error {
 		return handleError(c, err)
 	}
 	ctx := c.Request().Context()
-
-	counts, err := h.svc.CountBySource(ctx)
+	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	total, err := h.svc.CountTotal(ctx)
+	counts, err := h.svc.CountBySourceForPrincipal(ctx, principal)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	total, err := h.svc.CountTotalForPrincipal(ctx, principal)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -1006,12 +1037,16 @@ type mediaTypeCountsResponse struct {
 // operators eyeball the ingest-classification health in one shot.
 func (h *BookHandler) MediaTypeCounts(c echo.Context) error {
 	ctx := c.Request().Context()
-
-	counts, err := h.svc.CountByMediaType(ctx)
+	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
 	}
-	total, err := h.svc.CountTotal(ctx)
+
+	counts, err := h.svc.CountByMediaTypeForPrincipal(ctx, principal)
+	if err != nil {
+		return handleError(c, err)
+	}
+	total, err := h.svc.CountTotalForPrincipal(ctx, principal)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -1028,8 +1063,12 @@ func (h *BookHandler) MediaTypeCounts(c echo.Context) error {
 func (h *BookHandler) Search(c echo.Context) error {
 	q := c.QueryParam("q")
 	limit, offset := parsePagination(c)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
-	books, err := h.svc.Search(c.Request().Context(), q, limit, offset)
+	books, err := h.svc.SearchForPrincipal(c.Request().Context(), principal, q, limit, offset)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -1059,7 +1098,7 @@ func (h *BookHandler) GetRelationships(c echo.Context) error {
 	}
 
 	ctx := c.Request().Context()
-	if _, err := h.svc.GetByID(ctx, id); err != nil {
+	if _, err := h.bookVisibleToPrincipal(c, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -1100,6 +1139,10 @@ func (h *BookHandler) SetRelationships(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
 	var req setBookRelationshipsRequest
 	if err := c.Bind(&req); err != nil {
@@ -1122,11 +1165,11 @@ func (h *BookHandler) SetRelationships(c echo.Context) error {
 	categoryIDs := req.CategoryIDs
 	tagIDs := req.TagIDs
 
-	if _, err := h.svc.GetByID(ctx, id); err != nil {
+	if _, err := h.svc.GetByIDForPrincipal(ctx, principal, id); err != nil {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.SetBookRelationships(ctx, id, authorIDs, categoryIDs, tagIDs); err != nil {
+	if err := h.svc.SetBookRelationshipsForPrincipal(ctx, principal, id, authorIDs, categoryIDs, tagIDs); err != nil {
 		return handleError(c, err)
 	}
 

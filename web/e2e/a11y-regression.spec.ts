@@ -1,6 +1,6 @@
-import { test, expect, type Route } from "@playwright/test";
-import AxeBuilder from "@axe-core/playwright";
+import { test, type Route } from "@playwright/test";
 import { seedAuthenticatedSession } from "./helpers/auth";
+import { expectNoSeriousOrCriticalAxeViolations } from "./helpers/a11y";
 
 // -----------------------------------------------------------------------------
 // Accessibility regression gate for the three critical pages under this
@@ -81,18 +81,11 @@ test.describe("axe a11y regression", () => {
       await page.goto(p.url);
       await page.waitForLoadState("networkidle");
 
-      const results = await new AxeBuilder({ page }).analyze();
-      const blocking = results.violations.filter(
-        (v) =>
-          (v.impact === "serious" || v.impact === "critical") &&
-          !ALLOWED_VIOLATION_IDS.includes(v.id),
+      await expectNoSeriousOrCriticalAxeViolations(
+        page,
+        p.url,
+        ALLOWED_VIOLATION_IDS,
       );
-      expect(
-        blocking,
-        `serious/critical axe violations on ${p.url}: ${JSON.stringify(
-          blocking.map((v) => ({ id: v.id, nodes: v.nodes.length })),
-        )}`,
-      ).toEqual([]);
     });
   }
 });

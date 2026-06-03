@@ -1,11 +1,105 @@
 import type { ThemeColors, ThemeDefinition } from "./types";
 
+const THEME_COLOR_KEYS = [
+  "primary",
+  "primaryForeground",
+  "secondary",
+  "secondaryForeground",
+  "accent",
+  "accentForeground",
+  "background",
+  "foreground",
+  "muted",
+  "mutedForeground",
+  "card",
+  "cardForeground",
+  "border",
+  "input",
+  "ring",
+  "destructive",
+  "destructiveForeground",
+  "sidebar",
+  "sidebarForeground",
+  "popover",
+  "popoverForeground",
+  "success",
+  "successForeground",
+  "warning",
+  "warningForeground",
+  "sidebarBorder",
+  "sidebarAccent",
+  "sidebarAccentForeground",
+] as const satisfies readonly (keyof ThemeColors)[];
+
+function isThemeColors(value: unknown): value is ThemeColors {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return THEME_COLOR_KEYS.every((key) => typeof record[key] === "string");
+}
+
+function colorsMatch(
+  left: ThemeColors,
+  right: ThemeColors,
+  options: { ignoreKeys?: readonly (keyof ThemeColors)[] } = {},
+): boolean {
+  const ignored = new Set(options.ignoreKeys ?? []);
+  return THEME_COLOR_KEYS.every(
+    (key) =>
+      ignored.has(key) || left[key].toLowerCase() === right[key].toLowerCase(),
+  );
+}
+
+function isDuskColors(colors: ThemeColors): boolean {
+  return (
+    colors.background.toLowerCase() === dusk.colors.background.toLowerCase()
+  );
+}
+
+function mixHexColor(base: string, target: string, baseWeight: number): string {
+  const toRgb = (value: string): [number, number, number] | null => {
+    const match = value.match(/^#([0-9a-f]{6})$/i);
+    if (!match) {
+      return null;
+    }
+    const hex = match[1];
+    return [0, 2, 4].map((index) =>
+      Number.parseInt(hex.slice(index, index + 2), 16),
+    ) as [number, number, number];
+  };
+
+  const baseRgb = toRgb(base);
+  const targetRgb = toRgb(target);
+  if (!baseRgb || !targetRgb) {
+    return `color-mix(in srgb, ${base} ${Math.round(baseWeight * 100)}%, ${target})`;
+  }
+
+  const mixed = baseRgb.map((channel, index) =>
+    Math.round(channel * baseWeight + targetRgb[index] * (1 - baseWeight)),
+  );
+  return `#${mixed.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function getPrimaryActionColors(colors: ThemeColors): {
+  foreground: string;
+  hover: string;
+  pressed: string;
+} {
+  const pressedWeight = isDuskColors(colors) ? 0.84 : 0.76;
+  return {
+    foreground: colors.primaryForeground,
+    hover: mixHexColor(colors.primary, "#000000", 0.88),
+    pressed: mixHexColor(colors.primary, "#000000", pressedWeight),
+  };
+}
+
 // Parse a JSON string into a ThemeDefinition, returning null if invalid.
 export function parseTheme(json: string): ThemeDefinition | null {
   try {
     const parsed = JSON.parse(json);
-    if (typeof parsed?.name === "string" && parsed?.colors) {
-      return parsed as ThemeDefinition;
+    if (typeof parsed?.name === "string" && isThemeColors(parsed.colors)) {
+      return canonicalizePersistedTheme(parsed as ThemeDefinition);
     }
   } catch {
     /* invalid JSON */
@@ -13,152 +107,145 @@ export function parseTheme(json: string): ThemeDefinition | null {
   return null;
 }
 
-// Autumn: warm oranges/tans/cream — matches the CSS @theme defaults in index.css
-const autumn: ThemeDefinition = {
-  name: "Autumn",
+// Warm: the Claude Design default. Paper and Dusk mirror the exported
+// `design-system/tokens.css` palettes while preserving the existing ThemeColors
+// wire shape used by Settings and persisted config values.
+const warm: ThemeDefinition = {
+  name: "Warm",
   colors: {
-    primary: "#A04F11",
-    primaryForeground: "#FFF8DC",
-    secondary: "#CD853F",
-    secondaryForeground: "#3E2723",
-    accent: "#DEB887",
-    accentForeground: "#3E2723",
-    background: "#FFF8DC",
-    foreground: "#3E2723",
-    muted: "#F5DEB3",
-    mutedForeground: "#6D4C41",
-    card: "#FFFFFF",
-    cardForeground: "#3E2723",
-    border: "#D2B48C",
-    input: "#D2B48C",
-    ring: "#A04F11",
-    destructive: "#DC2626",
+    primary: "#9A5224",
+    primaryForeground: "#FBF6E8",
+    secondary: "#F1E3C4",
+    secondaryForeground: "#6B4A2D",
+    accent: "#E9D4BE",
+    accentForeground: "#3B2618",
+    background: "#FAF1DD",
+    foreground: "#3B2618",
+    muted: "#F1E3C4",
+    mutedForeground: "#805936",
+    card: "#FBF6E8",
+    cardForeground: "#3B2618",
+    border: "#E6D4B2",
+    input: "#E6D4B2",
+    ring: "#9A5224",
+    destructive: "#B3402B",
     destructiveForeground: "#FFFFFF",
-    sidebar: "#FAEBD7",
-    sidebarForeground: "#3E2723",
+    sidebar: "#F4E6C8",
+    sidebarForeground: "#3B2618",
     popover: "#FFFFFF",
-    popoverForeground: "#3E2723",
-    success: "#16A34A",
+    popoverForeground: "#3B2618",
+    success: "#608554",
     successForeground: "#FFFFFF",
-    warning: "#D97706",
-    warningForeground: "#FFFFFF",
-    sidebarBorder: "#D2B48C",
-    sidebarAccent: "#F5DEB3",
-    sidebarAccentForeground: "#3E2723",
+    warning: "#B58517",
+    warningForeground: "#3B2618",
+    sidebarBorder: "#EDE0C3",
+    sidebarAccent: "#F1E3C4",
+    sidebarAccentForeground: "#3B2618",
   },
 };
 
-// Ocean: blues/teals/white
-const ocean: ThemeDefinition = {
-  name: "Ocean",
+const paper: ThemeDefinition = {
+  name: "Paper",
   colors: {
-    primary: "#0077B6",
-    primaryForeground: "#FFFFFF",
-    secondary: "#00B4D8",
-    secondaryForeground: "#023047",
-    accent: "#90E0EF",
-    accentForeground: "#023047",
-    background: "#F0F8FF",
-    foreground: "#023047",
-    muted: "#CAF0F8",
-    mutedForeground: "#4A6D7C",
+    primary: "#9A5224",
+    primaryForeground: "#FFFAF0",
+    secondary: "#F1EADB",
+    secondaryForeground: "#5D4631",
+    accent: "#ECDCC7",
+    accentForeground: "#2B1F14",
+    background: "#F9F5ED",
+    foreground: "#2B1F14",
+    muted: "#F1EADB",
+    mutedForeground: "#7A614B",
     card: "#FFFFFF",
-    cardForeground: "#023047",
-    border: "#ADE8F4",
-    input: "#ADE8F4",
-    ring: "#0077B6",
-    destructive: "#DC2626",
+    cardForeground: "#2B1F14",
+    border: "#E7DCC7",
+    input: "#E7DCC7",
+    ring: "#9A5224",
+    destructive: "#B3402B",
     destructiveForeground: "#FFFFFF",
-    sidebar: "#E0F2FE",
-    sidebarForeground: "#023047",
+    sidebar: "#F1EADB",
+    sidebarForeground: "#2B1F14",
     popover: "#FFFFFF",
-    popoverForeground: "#0C4A6E",
-    success: "#16A34A",
+    popoverForeground: "#2B1F14",
+    success: "#557A48",
     successForeground: "#FFFFFF",
-    warning: "#D97706",
-    warningForeground: "#FFFFFF",
-    sidebarBorder: "#7DD3FC",
-    sidebarAccent: "#BAE6FD",
-    sidebarAccentForeground: "#0C4A6E",
+    warning: "#A87A13",
+    warningForeground: "#2B1F14",
+    sidebarBorder: "#EFE6D3",
+    sidebarAccent: "#F1EADB",
+    sidebarAccentForeground: "#2B1F14",
   },
 };
 
-// Forest: greens/earthy tones
-const forest: ThemeDefinition = {
-  name: "Forest",
+const dusk: ThemeDefinition = {
+  name: "Dusk",
   colors: {
-    primary: "#2D6A4F",
-    primaryForeground: "#FFFFFF",
-    secondary: "#52B788",
-    secondaryForeground: "#1B4332",
-    accent: "#95D5B2",
-    accentForeground: "#1B4332",
-    background: "#F5FFF5",
-    foreground: "#1B4332",
-    muted: "#D8F3DC",
-    mutedForeground: "#40916C",
-    card: "#FFFFFF",
-    cardForeground: "#1B4332",
-    border: "#B7E4C7",
-    input: "#B7E4C7",
-    ring: "#2D6A4F",
-    destructive: "#DC2626",
-    destructiveForeground: "#FFFFFF",
-    sidebar: "#E8F5E9",
-    sidebarForeground: "#1B4332",
-    popover: "#FFFFFF",
-    popoverForeground: "#1A2E1A",
-    success: "#16A34A",
-    successForeground: "#FFFFFF",
-    warning: "#D97706",
-    warningForeground: "#FFFFFF",
-    sidebarBorder: "#86EFAC",
-    sidebarAccent: "#DCFCE7",
-    sidebarAccentForeground: "#1A2E1A",
+    primary: "#D08B4A",
+    primaryForeground: "#1F1812",
+    secondary: "#2D2218",
+    secondaryForeground: "#C9B495",
+    accent: "#3A2515",
+    accentForeground: "#F3E6CF",
+    background: "#1F1812",
+    foreground: "#F3E6CF",
+    muted: "#2D2218",
+    mutedForeground: "#A89173",
+    card: "#261D15",
+    cardForeground: "#F3E6CF",
+    border: "#3A2C1F",
+    input: "#3A2C1F",
+    ring: "#D08B4A",
+    destructive: "#D8624A",
+    destructiveForeground: "#1F1812",
+    sidebar: "#1A130D",
+    sidebarForeground: "#F3E6CF",
+    popover: "#2E231A",
+    popoverForeground: "#F3E6CF",
+    success: "#8AA978",
+    successForeground: "#1F1812",
+    warning: "#E0B657",
+    warningForeground: "#1F1812",
+    sidebarBorder: "#2B2017",
+    sidebarAccent: "#2D2218",
+    sidebarAccentForeground: "#F3E6CF",
   },
 };
 
-// Midnight: dark theme with indigo/slate
-const midnight: ThemeDefinition = {
-  name: "Midnight",
-  colors: {
-    primary: "#818CF8",
-    primaryForeground: "#FFFFFF",
-    secondary: "#6366F1",
-    secondaryForeground: "#E0E7FF",
-    accent: "#4F46E5",
-    accentForeground: "#E0E7FF",
-    background: "#0F172A",
-    foreground: "#E2E8F0",
-    muted: "#1E293B",
-    mutedForeground: "#94A3B8",
-    card: "#1E293B",
-    cardForeground: "#E2E8F0",
-    border: "#334155",
-    input: "#334155",
-    ring: "#818CF8",
-    destructive: "#EF4444",
-    destructiveForeground: "#FFFFFF",
-    sidebar: "#1E293B",
-    sidebarForeground: "#E2E8F0",
-    popover: "#1E293B",
-    popoverForeground: "#E2E8F0",
-    success: "#22C55E",
-    successForeground: "#FFFFFF",
-    warning: "#F59E0B",
-    warningForeground: "#FFFFFF",
-    sidebarBorder: "#334155",
-    sidebarAccent: "#334155",
-    sidebarAccentForeground: "#E2E8F0",
-  },
+export const builtInThemes: ThemeDefinition[] = [warm, paper, dusk];
+
+const LEGACY_BUILT_IN_MUTED_FOREGROUNDS: Record<string, string> = {
+  Warm: "#8E6A47",
+  Paper: "#87705A",
+  Dusk: "#998468",
 };
 
-export const builtInThemes: ThemeDefinition[] = [
-  autumn,
-  ocean,
-  forest,
-  midnight,
-];
+function canonicalizePersistedTheme(theme: ThemeDefinition): ThemeDefinition {
+  const builtIn = builtInThemes.find(
+    (candidate) => candidate.name === theme.name,
+  );
+  if (!builtIn) {
+    return theme;
+  }
+
+  if (colorsMatch(theme.colors, builtIn.colors)) {
+    return builtIn;
+  }
+
+  const legacyMutedForeground = LEGACY_BUILT_IN_MUTED_FOREGROUNDS[theme.name];
+  if (
+    legacyMutedForeground &&
+    theme.colors.mutedForeground.toLowerCase() ===
+      legacyMutedForeground.toLowerCase() &&
+    colorsMatch(theme.colors, builtIn.colors, {
+      ignoreKeys: ["mutedForeground"],
+    })
+  ) {
+    return builtIn;
+  }
+
+  return theme;
+}
 
 // Convert a camelCase key to a kebab-case CSS variable name.
 // e.g. "primaryForeground" -> "--color-primary-foreground"
@@ -169,13 +256,83 @@ function toColorVar(key: string): string {
 
 // Apply a set of theme colors to the document root as CSS custom properties.
 export function applyTheme(colors: ThemeColors): void {
-  const root = document.documentElement.style;
+  const rootElement = document.documentElement;
+  const root = rootElement.style;
+  const isDusk = isDuskColors(colors);
+  const info = isDusk ? "#8AA3CF" : "#5C7AAB";
+  const primaryAction = getPrimaryActionColors(colors);
   for (const [key, value] of Object.entries(colors)) {
     root.setProperty(toColorVar(key), value);
   }
+
+  root.setProperty("--color-primary-hover", primaryAction.hover);
+  root.setProperty("--color-primary-pressed", primaryAction.pressed);
+  root.setProperty(
+    "--color-hover",
+    `color-mix(in srgb, ${colors.primary} 8%, transparent)`,
+  );
+  root.setProperty("--color-tint", colors.muted);
+  root.setProperty("--color-elev", colors.popover);
+  root.setProperty("--color-border-strong", colors.input);
+  root.setProperty("--color-border-subtle", colors.sidebarBorder);
+  root.setProperty(
+    "--color-success-bg",
+    `color-mix(in srgb, ${colors.success} 20%, transparent)`,
+  );
+  root.setProperty(
+    "--color-warning-bg",
+    `color-mix(in srgb, ${colors.warning} 22%, transparent)`,
+  );
+  root.setProperty("--color-info", info);
+  root.setProperty(
+    "--color-info-bg",
+    `color-mix(in srgb, ${info} 20%, transparent)`,
+  );
+
+  root.setProperty("--ll-bg-canvas", colors.background);
+  root.setProperty("--ll-bg-sidebar", colors.sidebar);
+  root.setProperty("--ll-bg-card", colors.card);
+  root.setProperty("--ll-bg-elev", colors.popover);
+  root.setProperty(
+    "--ll-bg-hover",
+    `color-mix(in srgb, ${colors.primary} 8%, transparent)`,
+  );
+  root.setProperty("--ll-bg-tint", colors.muted);
+  root.setProperty("--ll-fg-1", colors.foreground);
+  root.setProperty("--ll-fg-2", colors.secondaryForeground);
+  root.setProperty("--ll-fg-3", colors.mutedForeground);
+  root.setProperty("--ll-fg-onaccent", colors.primaryForeground);
+  root.setProperty("--ll-border", colors.border);
+  root.setProperty("--ll-border-strong", colors.input);
+  root.setProperty("--ll-border-subtle", colors.sidebarBorder);
+  root.setProperty("--ll-accent", colors.primary);
+  root.setProperty("--ll-accent-hover", primaryAction.hover);
+  root.setProperty("--ll-accent-pressed", primaryAction.pressed);
+  root.setProperty("--ll-accent-soft", colors.accent);
+  root.setProperty("--ll-ok-500", colors.success);
+  root.setProperty(
+    "--ll-ok-bg",
+    `color-mix(in srgb, ${colors.success} 20%, transparent)`,
+  );
+  root.setProperty("--ll-warn-500", colors.warning);
+  root.setProperty(
+    "--ll-warn-bg",
+    `color-mix(in srgb, ${colors.warning} 22%, transparent)`,
+  );
+  root.setProperty("--ll-error-500", colors.destructive);
+  root.setProperty(
+    "--ll-error-bg",
+    `color-mix(in srgb, ${colors.destructive} 18%, transparent)`,
+  );
+  root.setProperty("--ll-info-500", info);
+  root.setProperty(
+    "--ll-info-bg",
+    `color-mix(in srgb, ${info} 20%, transparent)`,
+  );
+  root.setProperty("color-scheme", isDusk ? "dark" : "light");
 }
 
-// Returns the default (Autumn) theme.
+// Returns the default Claude Design warm theme.
 export function getDefaultTheme(): ThemeDefinition {
-  return autumn;
+  return warm;
 }

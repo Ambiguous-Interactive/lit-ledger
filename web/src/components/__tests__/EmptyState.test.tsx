@@ -3,6 +3,7 @@ import { BookOpen } from "lucide-react";
 
 import { renderWithProviders, screen } from "@/test/test-utils";
 import EmptyState from "@/components/EmptyState";
+import { requireElement } from "@/test/dom-assertions";
 
 describe("EmptyState", () => {
   it("renders title and description", () => {
@@ -49,10 +50,12 @@ describe("EmptyState", () => {
     const { container } = renderWithProviders(
       <EmptyState icon={BookOpen} title="No books yet" />,
     );
-    const root = container.querySelector("[data-empty-state]");
-    expect(root).not.toBeNull();
-    expect(root?.getAttribute("data-empty-state")).toBe("true");
-    expect(root?.getAttribute("role")).toBe("status");
+    const root = requireElement(
+      container.querySelector("[data-empty-state]"),
+      "empty state root",
+    );
+    expect(root).toHaveAttribute("data-empty-state", "true");
+    expect(root).toHaveAttribute("role", "status");
   });
 
   it("does NOT use `text-destructive` className (success state must not look like an error)", () => {
@@ -71,8 +74,11 @@ describe("EmptyState", () => {
     const { container } = renderWithProviders(
       <EmptyState icon={BookOpen} title="No books yet" compact />,
     );
-    const root = container.querySelector("[data-empty-state]");
-    expect(root?.getAttribute("data-compact")).toBe("true");
+    const root = requireElement(
+      container.querySelector("[data-empty-state]"),
+      "compact empty state root",
+    );
+    expect(root).toHaveAttribute("data-compact", "true");
     expect(screen.getByText("No books yet")).toBeInTheDocument();
   });
 });

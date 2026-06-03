@@ -93,12 +93,31 @@ raw_matches="$(mktemp)"
 # shellcheck disable=SC2064
 trap "rm -f '$tmp_matches' '$raw_matches'" EXIT
 
+grep_path_matches() {
+    local pattern="$1"
+    local stderr_file rc
+    stderr_file="$(mktemp)"
+    set +e
+    grep -EHnIi -- "$pattern" "${tsx_files[@]}" >>"$raw_matches" 2>"$stderr_file"
+    rc=$?
+    set -e
+    if [[ "$rc" -eq 0 || "$rc" -eq 1 ]]; then
+        rm -f "$stderr_file"
+        return "$rc"
+    fi
+    echo "lint-path-inputs: grep failed while scanning path placeholders (exit=$rc)" >&2
+    echo "  pattern: $pattern" >&2
+    if [[ -s "$stderr_file" ]]; then
+        sed 's/^/  /' "$stderr_file" >&2
+    fi
+    rm -f "$stderr_file"
+    exit "$rc"
+}
+
 for pattern in "${PATTERNS[@]}"; do
     # grep -E, -I (ignore binary), -n (line number), -H (filename), -i (case insensitive)
     # No -r so we explicitly control the file list.
-    if grep -EHnIi -- "$pattern" "${tsx_files[@]}" >>"$raw_matches" 2>/dev/null; then
-        :
-    fi
+    grep_path_matches "$pattern" || true
 done
 
 # Deduplicate: the same line can match more than one pattern (e.g. both
@@ -116,8 +135,8 @@ if [[ -s "$tmp_matches" ]]; then
     # matching how JSX attributes actually appear. We additionally reject
     # lines where the marker is clearly inside a block comment span.
     while IFS= read -r line; do
-        if echo "$line" | grep -Eq -- "$ESCAPE_HATCH_RE" \
-            && ! echo "$line" | grep -Eq -- "$COMMENT_BYPASS_RE"; then
+        if [[ "$line" =~ $ESCAPE_HATCH_RE ]] \
+            && ! [[ "$line" =~ $COMMENT_BYPASS_RE ]]; then
             continue
         fi
         if [[ $violations -eq 0 ]]; then

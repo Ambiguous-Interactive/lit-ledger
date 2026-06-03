@@ -47,7 +47,8 @@ func newBookPresenceTimelineDTO(t services.BookPresenceTimeline) BookPresenceTim
 // CalibreOverlapHandler serves the read-only Calibre overlap endpoints:
 // cross-library overlap rows and per-book presence / version timelines.
 type CalibreOverlapHandler struct {
-	svc *services.OverlapService
+	svc     *services.OverlapService
+	bookSvc *services.BookService
 }
 
 // NewCalibreOverlapHandler returns a CalibreOverlapHandler backed by the
@@ -55,6 +56,25 @@ type CalibreOverlapHandler struct {
 func NewCalibreOverlapHandler(svc *services.OverlapService) *CalibreOverlapHandler {
 	requireNonNilDependency("NewCalibreOverlapHandler", "OverlapService", svc)
 	return &CalibreOverlapHandler{svc: svc}
+}
+
+// WithBookService wires principal-aware book visibility checks for
+// book-scoped Calibre overlap routes.
+func (h *CalibreOverlapHandler) WithBookService(bookSvc *services.BookService) *CalibreOverlapHandler {
+	h.bookSvc = bookSvc
+	return h
+}
+
+func (h *CalibreOverlapHandler) requireVisibleBook(c echo.Context, bookID int64) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return err
+	}
+	if h.bookSvc == nil {
+		return services.ErrForbidden
+	}
+	_, err = h.bookSvc.GetByIDForPrincipal(c.Request().Context(), principal, bookID)
+	return err
 }
 
 // ListOverlap returns every book that is currently present in two or more
@@ -80,12 +100,13 @@ func (h *CalibreOverlapHandler) ListOverlap(c echo.Context) error {
 }
 
 // GetBookPresence returns the merged presence/tombstone timeline for one
-// logical book. An unknown bookID is not an error: the service returns empty
-// slices and this handler returns them verbatim so the UI can render a
-// clean "no history" state.
+// logical book.
 func (h *CalibreOverlapHandler) GetBookPresence(c echo.Context) error {
 	bookID, err := parseID(c, "bookId")
 	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.requireVisibleBook(c, bookID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -108,6 +129,9 @@ func (h *CalibreOverlapHandler) GetBookVersions(c echo.Context) error {
 		return handleError(c, err)
 	}
 	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
+	if err := h.requireVisibleBook(c, bookID); err != nil {
 		return handleError(c, err)
 	}
 

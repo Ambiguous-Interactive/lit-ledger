@@ -17,6 +17,7 @@ import {
   LIVE_REQUIRED_CHECK_JOB_ID,
   TEST_BACKEND_COVERAGE_JOB_ID,
   TEST_BACKEND_JOB_ID,
+  TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF,
   TEST_FRONTEND_E2E_JOB_ID,
   TEST_FRONTEND_JOB_ID,
   checkCiNightlyRaceWorkflow,
@@ -147,6 +148,16 @@ const baseWorkflow = () => ({
         {
           name: "Run Playwright tests",
           run: "npm run test:e2e --workspace web",
+        },
+        {
+          name: "Upload Playwright diagnostics",
+          if: "failure()",
+          uses: TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF,
+          with: {
+            name: "frontend-e2e-diagnostics",
+            path: "web/test-results",
+            "if-no-files-found": "warn",
+          },
         },
       ],
     },
@@ -851,6 +862,61 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
       },
       want: [
         `jobs.${TEST_FRONTEND_E2E_JOB_ID} must run npm run test:e2e --workspace web`,
+      ],
+    },
+    {
+      name: "missing playwright diagnostics upload",
+      mutate: (workflow) => {
+        workflow.jobs[TEST_FRONTEND_E2E_JOB_ID].steps = workflow.jobs[
+          TEST_FRONTEND_E2E_JOB_ID
+        ].steps.filter(
+          (step) => step.name !== "Upload Playwright diagnostics",
+        );
+      },
+      want: [
+        `jobs.${TEST_FRONTEND_E2E_JOB_ID} must upload Playwright diagnostics with ${TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF}`,
+      ],
+    },
+    {
+      name: "playwright diagnostics upload not failure scoped",
+      mutate: (workflow) => {
+        workflow.jobs[TEST_FRONTEND_E2E_JOB_ID].steps.find(
+          (step) => step.name === "Upload Playwright diagnostics",
+        ).if = "always()";
+      },
+      want: [
+        `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics upload must run on failure() only`,
+      ],
+    },
+    {
+      name: "playwright diagnostics upload missing test-results path",
+      mutate: (workflow) => {
+        workflow.jobs[TEST_FRONTEND_E2E_JOB_ID].steps.find(
+          (step) => step.name === "Upload Playwright diagnostics",
+        ).with.path = "web/test-results-old";
+      },
+      want: [
+        `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics artifact path must be exactly web/test-results`,
+      ],
+    },
+    {
+      name: "playwright diagnostics upload before playwright run",
+      mutate: (workflow) => {
+        const steps = workflow.jobs[TEST_FRONTEND_E2E_JOB_ID].steps;
+        const diagnostics = steps.splice(
+          steps.findIndex(
+            (step) => step.name === "Upload Playwright diagnostics",
+          ),
+          1,
+        )[0];
+        steps.splice(
+          steps.findIndex((step) => step.name === "Run Playwright tests"),
+          0,
+          diagnostics,
+        );
+      },
+      want: [
+        `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics upload must run after Playwright tests`,
       ],
     },
   ];

@@ -8,6 +8,7 @@ import {
   screen,
   userEvent,
   waitFor,
+  within,
 } from "@/test/test-utils";
 import Library from "@/pages/Library";
 import type { Book, EnrichmentJob, ListResponse } from "@/lib/types";
@@ -108,37 +109,38 @@ describe("Library bulk enrichment affordances", () => {
     expect(btn).toHaveAttribute("title", expect.stringContaining("2 / 4"));
   });
 
-  it("surfaces the contextual action bar when a book is selected", async () => {
-    renderWithProviders(<Library />);
-    await screen.findByText("Book One");
-    const user = userEvent.setup();
-    await user.click(screen.getByTestId("book-select-1"));
-    await waitFor(() => {
-      expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
-    });
-    expect(screen.getByText("1 selected")).toBeInTheDocument();
-  });
-
-  // --- List-view multi-select parity ---
-  // Before this fix, only the grid view rendered the row checkboxes;
-  // list-view users had no way to bulk-enrich. The test mirrors the
-  // grid-view assertion above against the list-view branch so
-  // regression in either view falls out of one suite.
-  it("renders a checkbox in list view that triggers the action bar", async () => {
-    renderWithProviders(<Library />);
-    await screen.findByText("Book One");
-    const user = userEvent.setup();
-    // Switch to list view via the toggle.
-    await user.click(screen.getByLabelText("List view"));
-    // Same data-testid as the grid checkbox so the contract is "every
-    // book has a select-N affordance regardless of view mode".
-    const checkbox = await screen.findByTestId("book-select-2");
-    await user.click(checkbox);
-    await waitFor(() => {
-      expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
-    });
-    expect(screen.getByText("1 selected")).toBeInTheDocument();
-  });
+  describe.each([
+    { mode: "grid", selectedID: 1, switchView: false },
+    { mode: "list", selectedID: 2, switchView: true },
+  ] as const)(
+    "bulk action selection in $mode view",
+    ({ selectedID, switchView }) => {
+      it("surfaces the contextual action bar when a book is selected", async () => {
+        renderWithProviders(<Library />);
+        const user = userEvent.setup();
+        let selectionScope: typeof screen | ReturnType<typeof within> = screen;
+        if (switchView) {
+          await user.click(screen.getByLabelText("List view"));
+          const table = await screen.findByRole("table");
+          expect(
+            within(table).getByRole("columnheader", { name: "Subtitle" }),
+          ).toBeInTheDocument();
+          selectionScope = within(table);
+        }
+        // Waiting on the checkbox pins the actual affordance under test.
+        // Book titles are intentionally rendered in both the card title and
+        // cover fallback, so title text queries are ambiguous by design.
+        const checkbox = await selectionScope.findByTestId(
+          `book-select-${selectedID}`,
+        );
+        await user.click(checkbox);
+        await waitFor(() => {
+          expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
+        });
+        expect(screen.getByText("1 selected")).toBeInTheDocument();
+      });
+    },
+  );
 
   // --- Books-list realtime invalidation on active job ---
   // When a bulk job is running the worker mutates books server-side.
@@ -305,7 +307,7 @@ describe("Library bulk enrichment affordances", () => {
       );
 
       renderWithProviders(<Library />);
-      await screen.findByText("Book One");
+      await screen.findByTestId("book-select-1");
       // Mount-time effect builds the EventSource with both topics on the
       // query string. Library subscribes to `books` AND `jobs` so the
       // bulk-enrich workflow's two distinct invalidation surfaces (per-row

@@ -259,11 +259,43 @@ test_data_attr_on_component_rejected() {
     cleanup_repo "$tmp"
 }
 
+test_grep_failure_is_hard_error() {
+    local tmp fakebin log rc
+    tmp="$(make_fixture_repo "pages/Clean.tsx" \
+'function Clean() {
+  return <div>Clean</div>;
+}
+')"
+    fakebin="$(mktemp -d)"
+    log="$(mktemp)"
+    cat > "$fakebin/grep" <<'EOF'
+#!/usr/bin/env bash
+echo "fake grep failure" >&2
+exit 2
+EOF
+    chmod +x "$fakebin/grep"
+
+    rc=0
+    (cd "$tmp" && PATH="$fakebin:$PATH" bash scripts/lint-stat-card-link.sh) >"$log" 2>&1 || rc=$?
+    if [[ $rc -eq 2 ]] && grep -q "grep failed while scanning" "$log"; then
+        pass "grep_failure_is_hard_error"
+    else
+        echo "--- lint output (rc=$rc) ---" >&2
+        sed 's/^/    /' "$log" >&2
+        echo "--- end ---" >&2
+        fail "grep_failure_is_hard_error (expected exit 2 with diagnostic, got $rc)"
+    fi
+    rm -f "$log"
+    rm -rf "$fakebin"
+    cleanup_repo "$tmp"
+}
+
 test_missing_link_wrapper
 test_static_opt_out_ok
 test_link_wrapper_ok
 test_to_prop_ok
 test_data_attr_on_component_rejected
+test_grep_failure_is_hard_error
 test_real_repo_clean
 test_missing_web_src
 test_statcard_primitive_exempt

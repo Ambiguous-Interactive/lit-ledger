@@ -29,6 +29,11 @@ type BookFilter struct {
 	// set ReadingStatus MUST set UserID to the authenticated principal's id; the
 	// readingStatus route is auth-gated, so a principal is always present.
 	UserID int64
+	// VisibleToUserID restricts rows to books whose library has an active
+	// library_memberships grant for the given user. It is independent of
+	// UserID: UserID scopes per-user reading_status rows, while
+	// VisibleToUserID scopes catalog metadata visibility.
+	VisibleToUserID int64
 	// Sources restricts results to rows whose source matches one of the IDs.
 	// Nil/empty slice means no source filter. Callers MUST bound the slice
 	// length to at most len(sources.IDs()) — the API layer deduplicates
@@ -227,10 +232,33 @@ func (r *BookRepository) GetByID(ctx context.Context, id int64) (*models.Book, e
 	return b, nil
 }
 
+// GetByIDVisibleToUser retrieves one book only when userID has an active
+// membership in the book's owning library.
+func (r *BookRepository) GetByIDVisibleToUser(ctx context.Context, id, userID int64) (*models.Book, error) {
+	if err := requirePositiveUserID("book repository visibility", userID); err != nil {
+		return nil, err
+	}
+	query := r.rewrite(`SELECT ` + bookSelectColumnsAliased + ` FROM books b WHERE b.id = ? AND ` + bookVisibleToUserCondition("b.library_id"))
+	args := appendBookVisibleToUserArgs([]any{id}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ids/roles are still bound as parameters
+	row := r.db.Reader().QueryRowContext(ctx, query, args...)
+
+	b, err := scanBook(row)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
 // List retrieves books with pagination and optional filters. Returns the books and total count.
 func (r *BookRepository) List(ctx context.Context, limit, offset int, filter BookFilter) ([]models.Book, int, error) {
 	if filter.ReadingStatus != "" {
 		if err := requirePositiveUserID("book repository reading status filter", filter.UserID); err != nil {
+			return nil, 0, err
+		}
+	}
+	if filter.VisibleToUserID != 0 {
+		if err := requirePositiveUserID("book repository visibility filter", filter.VisibleToUserID); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -287,6 +315,10 @@ func (r *BookRepository) List(ctx context.Context, limit, offset int, filter Boo
 			args = append(args, mt)
 		}
 		conditions = append(conditions, "b.media_type IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if filter.VisibleToUserID != 0 {
+		conditions = append(conditions, bookVisibleToUserCondition("b.library_id"))
+		args = appendBookVisibleToUserArgs(args, filter.VisibleToUserID)
 	}
 
 	whereClause := ""
@@ -358,6 +390,22 @@ func (r *BookRepository) CountTotal(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// CountTotalVisibleToUser returns the number of books visible to userID
+// through active library memberships.
+func (r *BookRepository) CountTotalVisibleToUser(ctx context.Context, userID int64) (int, error) {
+	if err := requirePositiveUserID("book repository visibility count", userID); err != nil {
+		return 0, err
+	}
+	query := r.rewrite(`SELECT COUNT(*) FROM books b WHERE ` + bookVisibleToUserCondition("b.library_id"))
+	args := appendBookVisibleToUserArgs(nil, userID)
+	var n int
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user/role values are still bound as parameters
+	if err := r.db.Reader().QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("counting visible books for user %d: %w", userID, err)
+	}
+	return n, nil
+}
+
 // CountBySource returns a map from source ID to the count of books with that
 // source. Sources with zero rows are omitted; callers that need a stable zero
 // baseline should fill in missing registry IDs explicitly.
@@ -380,6 +428,36 @@ func (r *BookRepository) CountBySource(ctx context.Context) (map[string]int, err
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating source count rows: %w", err)
+	}
+	return counts, nil
+}
+
+// CountBySourceVisibleToUser returns source counts restricted to libraries
+// where userID has an active membership.
+func (r *BookRepository) CountBySourceVisibleToUser(ctx context.Context, userID int64) (map[string]int, error) {
+	if err := requirePositiveUserID("book repository source visibility count", userID); err != nil {
+		return nil, err
+	}
+	query := r.rewrite(`SELECT b.source, COUNT(*) FROM books b WHERE ` + bookVisibleToUserCondition("b.library_id") + ` GROUP BY b.source`)
+	args := appendBookVisibleToUserArgs(nil, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user/role values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("counting visible books by source for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var src string
+		var n int
+		if err := rows.Scan(&src, &n); err != nil {
+			return nil, fmt.Errorf("scanning visible source count row: %w", err)
+		}
+		counts[src] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating visible source count rows: %w", err)
 	}
 	return counts, nil
 }
@@ -408,6 +486,36 @@ func (r *BookRepository) CountByMediaType(ctx context.Context) (map[string]int, 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating media_type count rows: %w", err)
+	}
+	return counts, nil
+}
+
+// CountByMediaTypeVisibleToUser returns media-type counts restricted to
+// libraries where userID has an active membership.
+func (r *BookRepository) CountByMediaTypeVisibleToUser(ctx context.Context, userID int64) (map[string]int, error) {
+	if err := requirePositiveUserID("book repository media-type visibility count", userID); err != nil {
+		return nil, err
+	}
+	query := r.rewrite(`SELECT b.media_type, COUNT(*) FROM books b WHERE ` + bookVisibleToUserCondition("b.library_id") + ` GROUP BY b.media_type`)
+	args := appendBookVisibleToUserArgs(nil, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user/role values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("counting visible books by media_type for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var mt string
+		var n int
+		if err := rows.Scan(&mt, &n); err != nil {
+			return nil, fmt.Errorf("scanning visible media_type count row: %w", err)
+		}
+		counts[mt] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating visible media_type count rows: %w", err)
 	}
 	return counts, nil
 }
@@ -773,6 +881,39 @@ func (r *BookRepository) Search(ctx context.Context, query string, limit, offset
 	return books, nil
 }
 
+// SearchVisibleToUser performs full-text search restricted to libraries where
+// userID has an active membership.
+func (r *BookRepository) SearchVisibleToUser(ctx context.Context, query string, limit, offset int, userID int64) ([]models.Book, error) {
+	if err := requirePositiveUserID("book repository search visibility", userID); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(query) == "" {
+		return []models.Book{}, nil
+	}
+
+	searchQuery, args := r.searchQueryAndArgsForVisibleUser(query, limit, offset, userID)
+	searchQuery = r.rewrite(searchQuery)
+	//#nosec G701 -- searchQuery is selected from repository-owned dialect branches and passed through the fixed dialect placeholder rewriter; search/user/pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, searchQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("searching visible books for user %d: %w", userID, err)
+	}
+	defer rows.Close()
+
+	var books []models.Book
+	for rows.Next() {
+		b, err := scanBookRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		books = append(books, *b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating visible search rows: %w", err)
+	}
+	return books, nil
+}
+
 // SearchInLibrary performs full-text search restricted to one shared library.
 func (r *BookRepository) SearchInLibrary(ctx context.Context, libraryID int64, query string, limit, offset int) ([]models.Book, error) {
 	if err := requirePositiveLibraryID("book repository search", libraryID); err != nil {
@@ -809,30 +950,52 @@ func (r *BookRepository) searchQueryAndArgs(query string, limit, offset int) (st
 	return r.searchQueryAndArgsForLibrary(query, limit, offset, 0)
 }
 
+func (r *BookRepository) searchQueryAndArgsForVisibleUser(query string, limit, offset int, principalID int64) (string, []any) {
+	limit, offset = normalizePagination(limit, offset)
+	visibilityArgs := appendBookVisibleToUserArgs(nil, principalID)
+
+	switch r.db.Dialect().Name() {
+	case dialect.NamePostgres:
+		return postgresBookSearchQuery(" AND " + bookVisibleToUserCondition("b.library_id")),
+			append(append([]any{query}, visibilityArgs...), limit, offset)
+	default:
+		return sqliteBookSearchQuery(" AND " + bookVisibleToUserCondition("b.library_id")),
+			append(append([]any{sanitizeFTSQuery(query)}, visibilityArgs...), limit, offset)
+	}
+}
+
 func (r *BookRepository) searchQueryAndArgsForLibrary(query string, limit, offset int, libraryID int64) (string, []any) {
 	limit, offset = normalizePagination(limit, offset)
 
 	switch r.db.Dialect().Name() {
 	case dialect.NamePostgres:
 		libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", libraryID)
-		return `WITH q AS (
+		return postgresBookSearchQuery(libraryWhere), append(append([]any{query}, libraryArgs...), limit, offset)
+	default:
+		libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", libraryID)
+		return sqliteBookSearchQuery(libraryWhere), append(append([]any{sanitizeFTSQuery(query)}, libraryArgs...), limit, offset)
+	}
+}
+
+func postgresBookSearchQuery(extraWhere string) string {
+	return `WITH q AS (
 					SELECT plainto_tsquery('simple', ?) AS ts_query
 				)
 				SELECT ` + bookSelectColumnsAliased + `
 				FROM books b
 				CROSS JOIN q
 				WHERE b.search_vector @@ q.ts_query
-				` + libraryWhere + `
+				` + extraWhere + `
 				ORDER BY ts_rank(b.search_vector, q.ts_query) DESC, b.id ASC
-				LIMIT ? OFFSET ?`, append(append([]any{query}, libraryArgs...), limit, offset)
-	default:
-		libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", libraryID)
-		return `SELECT ` + bookSelectColumnsAliased + `
+				LIMIT ? OFFSET ?`
+}
+
+func sqliteBookSearchQuery(extraWhere string) string {
+	return `SELECT ` + bookSelectColumnsAliased + `
 				FROM books_fts fts JOIN books b ON b.id = fts.rowid
 			WHERE books_fts MATCH ?
-			` + libraryWhere + `
-			ORDER BY rank, b.id ASC LIMIT ? OFFSET ?`, append(append([]any{sanitizeFTSQuery(query)}, libraryArgs...), limit, offset)
-	}
+			` + extraWhere + `
+			ORDER BY rank, b.id ASC LIMIT ? OFFSET ?`
 }
 
 func libraryFilterSQL(column string, libraryID int64) (string, []any) {
@@ -840,6 +1003,26 @@ func libraryFilterSQL(column string, libraryID int64) (string, []any) {
 		return "", nil
 	}
 	return " AND " + column + " = ?", []any{libraryID}
+}
+
+func bookVisibleToUserCondition(libraryColumn string) string {
+	return `EXISTS (
+					SELECT 1
+					FROM library_memberships lm
+					WHERE lm.library_id = ` + libraryColumn + `
+						AND lm.user_id = ?
+						AND lm.role IN (?, ?, ?)
+						AND lm.revoked_at IS NULL
+				)`
+}
+
+func appendBookVisibleToUserArgs(args []any, userID int64) []any {
+	return append(args,
+		userID,
+		models.InvitationRoleLibraryAdmin,
+		models.InvitationRoleContributor,
+		models.InvitationRoleReader,
+	)
 }
 
 // FindByWorkKey returns the book whose `work_key` column exactly matches the

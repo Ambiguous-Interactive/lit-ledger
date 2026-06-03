@@ -7,6 +7,7 @@ import {
   userEvent,
 } from "@/test/test-utils";
 import DataErrorState from "@/components/DataErrorState";
+import { requireElement } from "@/test/dom-assertions";
 
 describe("DataErrorState", () => {
   it("renders the default message when none provided", () => {
@@ -51,21 +52,28 @@ describe("DataErrorState", () => {
     const { container } = renderWithProviders(
       <DataErrorState onRetry={() => {}} />,
     );
-    const root = container.querySelector("[data-error-state]");
-    expect(root).not.toBeNull();
-    expect(root?.getAttribute("role")).toBeNull();
+    const root = requireElement(
+      container.querySelector("[data-error-state]"),
+      "data error state root",
+    );
+    expect(root.getAttribute("role")).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    const status = container.querySelector('[role="status"]');
-    expect(status).not.toBeNull();
-    expect(status?.tagName.toLowerCase()).toBe("span");
-    expect(status?.textContent).toBe("Couldn't load this. Try again.");
-    expect(status?.querySelector("button")).toBeNull();
+    const status = requireElement(
+      container.querySelector('[role="status"]'),
+      "status message",
+    );
+    expect(status.tagName.toLowerCase()).toBe("span");
+    expect(status).toHaveTextContent("Couldn't load this. Try again.");
+    expect(status.querySelector("button")).toBeNull();
   });
 
   it('container carries data-error-state="true"', () => {
     const { container } = renderWithProviders(<DataErrorState />);
-    const root = container.querySelector("[data-error-state]");
-    expect(root?.getAttribute("data-error-state")).toBe("true");
+    const root = requireElement(
+      container.querySelector("[data-error-state]"),
+      "data error state root",
+    );
+    expect(root).toHaveAttribute("data-error-state", "true");
   });
 
   it("does NOT use `text-destructive` className", () => {
@@ -79,13 +87,19 @@ describe("DataErrorState", () => {
     const { container: compactContainer } = renderWithProviders(
       <DataErrorState compact />,
     );
-    const compactRoot = compactContainer.querySelector("[data-error-state]");
-    expect(compactRoot?.getAttribute("data-compact")).toBe("true");
+    const compactRoot = requireElement(
+      compactContainer.querySelector("[data-error-state]"),
+      "compact data error state root",
+    );
+    expect(compactRoot).toHaveAttribute("data-compact", "true");
 
     const { container: fullContainer } = renderWithProviders(
       <DataErrorState />,
     );
-    const fullRoot = fullContainer.querySelector("[data-error-state]");
-    expect(fullRoot?.getAttribute("data-compact")).toBe("false");
+    const fullRoot = requireElement(
+      fullContainer.querySelector("[data-error-state]"),
+      "full data error state root",
+    );
+    expect(fullRoot).toHaveAttribute("data-compact", "false");
   });
 });

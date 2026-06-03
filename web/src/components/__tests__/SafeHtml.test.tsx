@@ -3,6 +3,7 @@ import { render, cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 
 import SafeHtml from "@/components/SafeHtml";
+import { requireElement } from "@/test/dom-assertions";
 
 afterEach(() => {
   cleanup();
@@ -13,9 +14,11 @@ describe("SafeHtml", () => {
     const { container } = render(
       <SafeHtml html="<p>hello <strong>world</strong></p>" />,
     );
-    const strong = container.querySelector("strong");
-    expect(strong).not.toBeNull();
-    expect(strong?.textContent).toBe("world");
+    const strong = requireElement(
+      container.querySelector("strong"),
+      "strong element",
+    );
+    expect(strong).toHaveTextContent("world");
     // The outer paragraph from the input must be preserved.
     expect(container.querySelector("p")).not.toBeNull();
   });
@@ -42,25 +45,28 @@ describe("SafeHtml", () => {
     const { container } = render(
       <SafeHtml html='<a href="javascript:alert(1)">click</a>' />,
     );
-    const anchor = container.querySelector("a");
+    const anchor = requireElement(
+      container.querySelector("a"),
+      "sanitized link",
+    );
     // DOMPurify drops dangerous href schemes entirely.
-    expect(anchor?.getAttribute("href") ?? "").not.toMatch(/^javascript:/i);
+    expect(anchor.getAttribute("href") ?? "").not.toMatch(/^javascript:/i);
   });
 
   it("forces target=_blank and rel=noopener noreferrer on anchors", () => {
     const { container } = render(
       <SafeHtml html='<a href="https://example.com/">ex</a>' />,
     );
-    const anchor = container.querySelector("a");
-    expect(anchor).not.toBeNull();
-    expect(anchor?.getAttribute("target")).toBe("_blank");
-    expect(anchor?.getAttribute("rel")).toBe("noopener noreferrer");
+    const anchor = requireElement(
+      container.querySelector("a"),
+      "external link",
+    );
+    expect(anchor).toHaveAttribute("target", "_blank");
+    expect(anchor).toHaveAttribute("rel", "noopener noreferrer");
   });
 
   it("renders fallback when html is empty", () => {
-    const { getByText } = render(
-      <SafeHtml html="" fallback="Nothing yet" />,
-    );
+    const { getByText } = render(<SafeHtml html="" fallback="Nothing yet" />);
     expect(getByText("Nothing yet")).toBeInTheDocument();
   });
 
@@ -75,10 +81,7 @@ describe("SafeHtml", () => {
   // like a layout bug. This is the H1 fix from the adversarial review.
   it("strips-to-empty input renders fallback, not empty div", () => {
     const { container, getByText } = render(
-      <SafeHtml
-        html="<script>alert(1)</script>"
-        fallback="Nothing useful"
-      />,
+      <SafeHtml html="<script>alert(1)</script>" fallback="Nothing useful" />,
     );
     expect(getByText("Nothing useful")).toBeInTheDocument();
     // The sanitized-div branch must not have rendered — assert the
@@ -135,11 +138,13 @@ describe("SafeHtml", () => {
     const { container } = render(
       <SafeHtml html='<p style="background: url(javascript:alert(1))">t</p>' />,
     );
-    const p = container.querySelector("p");
+    const p = requireElement(
+      container.querySelector("p"),
+      "sanitized paragraph",
+    );
     // The paragraph survives but the style attribute (not in ALLOWED_ATTR)
     // must not — no javascript: URL must reach the DOM through it.
-    expect(p).not.toBeNull();
-    expect(p?.getAttribute("style")).toBeNull();
+    expect(p.getAttribute("style")).toBeNull();
     expect(container.innerHTML).not.toMatch(/javascript:/i);
   });
 
@@ -147,8 +152,11 @@ describe("SafeHtml", () => {
     const { container } = render(
       <SafeHtml html='<a href="data:text/html,<script>alert(1)</script>">click</a>' />,
     );
-    const anchor = container.querySelector("a");
-    const href = anchor?.getAttribute("href") ?? "";
+    const anchor = requireElement(
+      container.querySelector("a"),
+      "sanitized data-url link",
+    );
+    const href = anchor.getAttribute("href") ?? "";
     // DOMPurify's default URI allowlist rejects data: on anchors.
     expect(href).not.toMatch(/^data:/i);
     expect(container.innerHTML).not.toContain("<script>");

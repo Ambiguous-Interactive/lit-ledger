@@ -734,6 +734,16 @@ jobs:
       - name: Run Playwright tests
         run: npm run test:e2e --workspace web
 
+      - name: Upload Playwright diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-e2e-diagnostics
+          path: |
+            web/test-results
+          retention-days: 14
+          if-no-files-found: warn
+
   api-contracts:
     name: API Contracts
     runs-on: ubuntu-latest
@@ -1067,7 +1077,6 @@ jobs:
       - api-contracts
       - dev-script-reliability
       - supervisor-integration
-      - vulncheck-backend
     strategy:
       fail-fast: false
       matrix:

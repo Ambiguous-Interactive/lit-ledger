@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/labstack/echo/v4"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
@@ -280,6 +281,91 @@ func TestListBookLoansReturnsOnlyLoansForBook(t *testing.T) {
 	}
 }
 
+func TestLoanSurfacesAreMembershipScoped(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	ctx := context.Background()
+
+	libraryA := seedBookAuthzLibrary(t, database, "Loan Authz A")
+	libraryB := seedBookAuthzLibrary(t, database, "Loan Authz B")
+	reader := seedBookAuthzPrincipal(t, database, "loan-authz-reader@example.test")
+	contributor := seedBookAuthzPrincipal(t, database, "loan-authz-contributor@example.test")
+	seedBookAuthzMembership(t, database, libraryA.ID, reader.UserID, models.InvitationRoleReader)
+	seedBookAuthzMembership(t, database, libraryA.ID, contributor.UserID, models.InvitationRoleContributor)
+
+	contactID, err := db.NewContactRepository(database).Create(ctx, &models.Contact{Name: "Loan Authz Contact"})
+	if err != nil {
+		t.Fatalf("create contact: %v", err)
+	}
+	bookA, instanceA := createBookInstanceForLoanTestInLibrary(t, ctx, database, libraryA.ID)
+	bookB, instanceB := createBookInstanceForLoanTestInLibrary(t, ctx, database, libraryB.ID)
+
+	loanRepo := db.NewLoanRepository(database)
+	loanAID, err := loanRepo.Create(ctx, &models.Loan{
+		BookInstanceID: instanceA,
+		ContactID:      contactID,
+		Type:           "lend",
+		DateOut:        models.UnixTime{Time: time.Now().UTC()},
+	})
+	if err != nil {
+		t.Fatalf("create visible loan: %v", err)
+	}
+	loanBID, err := loanRepo.Create(ctx, &models.Loan{
+		BookInstanceID: instanceB,
+		ContactID:      contactID,
+		Type:           "lend",
+		DateOut:        models.UnixTime{Time: time.Now().Add(time.Minute).UTC()},
+	})
+	if err != nil {
+		t.Fatalf("create hidden loan: %v", err)
+	}
+
+	assertLoanAuthzInstanceList(t, e, "/api/loans?limit=10", bearer(reader.Token), []int64{instanceA})
+	assertLoanAuthzInstanceList(t, e, fmt.Sprintf("/api/contacts/%d/loans", contactID), bearer(reader.Token), []int64{instanceA})
+	assertLoanAuthzInstanceList(t, e, fmt.Sprintf("/api/books/%d/loans", bookA), bearer(reader.Token), []int64{instanceA})
+
+	rec := doRequestWithHeaders(t, e, http.MethodGet, fmt.Sprintf("/api/loans/%d", loanAID), "", bearer(reader.Token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reader visible loan detail status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodGet, fmt.Sprintf("/api/loans/%d", loanBID), "", bearer(reader.Token))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("reader hidden loan detail status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	}
+
+	createBody := fmt.Sprintf(`{"bookInstanceId":%d,"contactId":%d,"type":"lend"}`, instanceA, contactID)
+	rec = doRequestWithHeaders(t, e, http.MethodPost, "/api/loans", createBody, bearer(reader.Token))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("reader create loan status = %d, want 403. body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodPost, "/api/loans", createBody, bearer(contributor.Token))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("contributor create loan status = %d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+	createHiddenBody := fmt.Sprintf(`{"bookInstanceId":%d,"contactId":%d,"type":"lend"}`, instanceB, contactID)
+	rec = doRequestWithHeaders(t, e, http.MethodPost, "/api/loans", createHiddenBody, bearer(contributor.Token))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("contributor hidden create loan status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = doRequestWithHeaders(t, e, http.MethodPost, fmt.Sprintf("/api/loans/%d/return", loanAID), "", bearer(reader.Token))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("reader return loan status = %d, want 403. body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodPost, fmt.Sprintf("/api/loans/%d/return", loanBID), "", bearer(contributor.Token))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("contributor hidden return loan status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodPost, fmt.Sprintf("/api/loans/%d/return", loanAID), "", bearer(contributor.Token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("contributor return loan status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Default test admin is an instance admin and retains global loan visibility.
+	assertLoanAuthzInstanceList(t, e, fmt.Sprintf("/api/books/%d/loans", bookB), nil, []int64{instanceB})
+}
+
 // seedActiveLoans inserts n active loans with monotonically increasing
 // date_out values so the handler's ORDER BY date_out DESC produces a
 // deterministic page order. Returns the resulting loan IDs in seed order
@@ -379,4 +465,72 @@ func createBookInstanceForLoanTestWithBookID(t *testing.T, ctx context.Context, 
 		t.Fatalf("get instance id: %v", err)
 	}
 	return bookID, instanceID
+}
+
+func createBookInstanceForLoanTestInLibrary(t *testing.T, ctx context.Context, database *db.DB, libraryID int64) (int64, int64) {
+	t.Helper()
+
+	bookRepo := db.NewBookRepository(database)
+	bookID, err := bookRepo.Create(ctx, &models.Book{
+		LibraryID: libraryID,
+		Title:     fmt.Sprintf("Loan Authz Book %d", time.Now().UnixNano()),
+	})
+	if err != nil {
+		t.Fatalf("create authz book: %v", err)
+	}
+
+	if _, err := database.Writer().ExecContext(ctx,
+		`INSERT INTO editions (book_id, format, is_physical) VALUES (?, ?, ?)`,
+		bookID, "hardcover", 1); err != nil {
+		t.Fatalf("create authz edition: %v", err)
+	}
+	var editionID int64
+	if err := database.Writer().QueryRowContext(ctx, `SELECT last_insert_rowid()`).Scan(&editionID); err != nil {
+		t.Fatalf("get authz edition id: %v", err)
+	}
+
+	if _, err := database.Writer().ExecContext(ctx,
+		`INSERT INTO book_instances (edition_id, is_active) VALUES (?, ?)`,
+		editionID, 1); err != nil {
+		t.Fatalf("create authz book instance: %v", err)
+	}
+	var instanceID int64
+	if err := database.Writer().QueryRowContext(ctx, `SELECT last_insert_rowid()`).Scan(&instanceID); err != nil {
+		t.Fatalf("get authz instance id: %v", err)
+	}
+	return bookID, instanceID
+}
+
+func assertLoanAuthzInstanceList(t *testing.T, e *echo.Echo, path string, headers map[string]string, want []int64) {
+	t.Helper()
+	rec := doRequestWithHeaders(t, e, http.MethodGet, path, "", headers)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s status = %d, want 200. body=%s", path, rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data []struct {
+			BookInstanceID int64 `json:"bookInstanceId"`
+		} `json:"data"`
+		Meta struct {
+			Total int `json:"total"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode %s: %v body=%s", path, err, rec.Body.String())
+	}
+	if resp.Meta.Total != len(want) {
+		t.Fatalf("GET %s total = %d, want %d; body=%s", path, resp.Meta.Total, len(want), rec.Body.String())
+	}
+	got := make([]int64, 0, len(resp.Data))
+	for _, row := range resp.Data {
+		got = append(got, row.BookInstanceID)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("GET %s bookInstanceIds = %v, want %v", path, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("GET %s bookInstanceIds = %v, want %v", path, got, want)
+		}
+	}
 }

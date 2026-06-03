@@ -4,6 +4,7 @@ import { useState } from "react";
 import { renderWithProviders, screen, userEvent } from "@/test/test-utils";
 import { ResetConfirmDialog } from "@/components/ResetConfirmDialog";
 import type { Setting } from "@/lib/settings-registry";
+import { requireElement } from "@/test/dom-assertions";
 
 // -----------------------------------------------------------------------------
 // ResetConfirmDialog vitest coverage — Fix 4 (credentials persist by default).
@@ -196,10 +197,11 @@ describe("ResetConfirmDialog (Fix 4 — credentials persist by default)", () => 
     expect(
       screen.getByText(/No settings differ from their defaults/i),
     ).toBeInTheDocument();
-    const confirm = screen.queryByTestId(
-      "reset-confirm-confirm",
-    ) as HTMLButtonElement | null;
-    expect(confirm?.disabled).toBe(true);
+    const confirm = requireElement(
+      screen.queryByTestId("reset-confirm-confirm"),
+      "reset confirmation button",
+    ) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
   });
 
   it("renders an inline errorMessage with role=alert when provided", () => {

@@ -416,7 +416,9 @@ interface CalibreLibraryDraft {
   backupCron: string;
 }
 
-function newDraft(defaults: Partial<CalibreLibraryDraft> = {}): CalibreLibraryDraft {
+function newDraft(
+  defaults: Partial<CalibreLibraryDraft> = {},
+): CalibreLibraryDraft {
   return {
     key:
       typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -634,10 +636,7 @@ function CalibreStep({
           triggerCalibreSync(match.id).catch((syncErr: unknown) => {
             const sm =
               syncErr instanceof Error ? syncErr.message : String(syncErr);
-            console.warn(
-              "Calibre auto-sync failed to start (409 path):",
-              sm,
-            );
+            console.warn("Calibre auto-sync failed to start (409 path):", sm);
             pushWizardWarning(
               `calibre-sync-failed-${draft.key}`,
               `Library "${nm}" already registered; background sync could not be started (${sm}). You can run it from Settings later.`,
@@ -869,10 +868,7 @@ function CalibreStep({
                   single-library flows (tests, deep links) stay compatible. */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
-                  <label
-                    className="text-sm font-medium"
-                    htmlFor="calibre-name"
-                  >
+                  <label className="text-sm font-medium" htmlFor="calibre-name">
                     Library Name
                   </label>
                   {statusBadgeFor(firstDraft.key)}
@@ -1190,8 +1186,8 @@ function CalibreStep({
                   .length
               }{" "}
               of {Object.keys(draftStatuses).length} libraries could not be
-              registered. You can continue anyway, or stay on this step and
-              fix the failed entries.
+              registered. You can continue anyway, or stay on this step and fix
+              the failed entries.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1570,8 +1566,7 @@ function LLMSetupStep({
     retry: false,
   });
   const persistedOllamaMode =
-    (ollamaModeConfig?.data.value as "auto" | "external" | undefined) ??
-    "auto";
+    (ollamaModeConfig?.data.value as "auto" | "external" | undefined) ?? "auto";
   const [ollamaModeDraft, setOllamaModeDraft] = useState<
     "auto" | "external" | null
   >(null);
@@ -1817,22 +1812,6 @@ function ThemeStep({
     applyTheme(theme.colors);
   };
 
-  // Color preview swatch helpers
-  const themeIcon = (name: string) => {
-    switch (name) {
-      case "Autumn":
-        return "🍂";
-      case "Ocean":
-        return "🌊";
-      case "Forest":
-        return "🌲";
-      case "Midnight":
-        return "🌙";
-      default:
-        return "🎨";
-    }
-  };
-
   return (
     <div className="flex flex-col items-center gap-6">
       <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
@@ -1861,7 +1840,13 @@ function ThemeStep({
             >
               <CardContent className="p-4">
                 <div className="flex items-center gap-3">
-                  <span className="text-2xl">{themeIcon(theme.name)}</span>
+                  <span
+                    className="h-9 w-9 rounded-md border border-border shadow-sm"
+                    style={{
+                      background: `linear-gradient(135deg, ${theme.colors.background} 0%, ${theme.colors.background} 48%, ${theme.colors.primary} 48%, ${theme.colors.primary} 100%)`,
+                    }}
+                    aria-hidden="true"
+                  />
                   <div className="flex-1">
                     <div className="flex items-center gap-2">
                       <h3 className="font-semibold">{theme.name}</h3>

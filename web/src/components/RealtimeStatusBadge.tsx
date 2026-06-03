@@ -2,10 +2,11 @@ import type { ReactElement } from "react";
 
 import { useRealtimeStatus } from "@/hooks/useRealtimeStatus";
 import { cn } from "@/lib/utils";
+import { Pill, type PillProps } from "@/components/ui/pill";
 
 /**
  * Small status pill that mirrors the realtime bus connection state.
- * Green = open, amber = connecting / reconnecting, red = closed.
+ * Uses design-system semantic tones rather than raw status colors.
  *
  * The badge is purely presentational — it does NOT call `connect()`. A page
  * that wants the bus alive must subscribe via `useRealtimeInvalidate`; this
@@ -17,32 +18,32 @@ export interface RealtimeStatusBadgeProps {
   className?: string;
 }
 
-const TONES = {
+type RealtimeTone = {
+  label: string;
+  tone: NonNullable<PillProps["tone"]>;
+  pulse?: boolean;
+};
+
+const TONES: Record<ReturnType<typeof useRealtimeStatus>, RealtimeTone> = {
   open: {
     label: "Live",
-    dot: "bg-green-500",
-    text: "text-green-700 dark:text-green-300",
-    ring: "ring-green-500/20",
+    tone: "ok",
   },
   connecting: {
     label: "Connecting",
-    dot: "bg-amber-500 animate-pulse",
-    text: "text-amber-700 dark:text-amber-300",
-    ring: "ring-amber-500/20",
+    tone: "warn",
+    pulse: true,
   },
   reconnecting: {
     label: "Reconnecting",
-    dot: "bg-amber-500 animate-pulse",
-    text: "text-amber-700 dark:text-amber-300",
-    ring: "ring-amber-500/20",
+    tone: "warn",
+    pulse: true,
   },
   closed: {
     label: "Offline",
-    dot: "bg-red-500",
-    text: "text-red-700 dark:text-red-300",
-    ring: "ring-red-500/20",
+    tone: "error",
   },
-} as const;
+};
 
 export function RealtimeStatusBadge({
   className,
@@ -50,19 +51,19 @@ export function RealtimeStatusBadge({
   const status = useRealtimeStatus();
   const tone = TONES[status];
   return (
-    <span
+    <Pill
       role="status"
       aria-live="polite"
       title={`Realtime status: ${tone.label}`}
+      tone={tone.tone}
+      size="sm"
+      dot
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
-        tone.text,
-        tone.ring,
+        tone.pulse && "[&>span:first-child]:animate-pulse",
         className,
       )}
     >
-      <span className={cn("h-1.5 w-1.5 rounded-full", tone.dot)} />
       {tone.label}
-    </span>
+    </Pill>
   );
 }
