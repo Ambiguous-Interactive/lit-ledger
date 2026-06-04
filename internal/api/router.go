@@ -816,7 +816,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 
 	// Notification routes
 	notificationRepo := db.NewNotificationRepository(database)
-	notificationSvc := services.NewNotificationService(notificationRepo, webPushSvc, snsSvc, commonOpts...)
+	notificationSvc := services.NewNotificationService(notificationRepo, libraryMembershipRepo, webPushSvc, snsSvc, commonOpts...)
 	notifications := NewNotificationHandler(notificationSvc)
 
 	e.GET("/api/notifications", notifications.List)

@@ -781,6 +781,9 @@ export interface Notification {
   body?: string;
   category: string;
   isRead: boolean;
+  // null/undefined = SYSTEM notification (instance-admin-only); a number scopes
+  // the notification to that library's active members.
+  libraryId?: number | null;
   metadata?: string;
   createdAt: string;
 }

@@ -1,15 +1,12 @@
 package contracts
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +14,7 @@ import (
 
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // TestEventsEnvelopeContract is a runtime contract over the
@@ -56,16 +54,8 @@ func TestEventsEnvelopeContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("http.NewRequest: %v", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("http.Get: %v", err)
-	}
+	resp, frames := testutil.OpenSSEStream(t, http.DefaultClient, req)
 	t.Cleanup(func() { _ = resp.Body.Close() })
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("status = %d, want 200; body = %s", resp.StatusCode, string(body))
-	}
 
 	// Header contract.
 	headerExpectations := map[string]string{
@@ -79,8 +69,6 @@ func TestEventsEnvelopeContract(t *testing.T) {
 			t.Errorf("response header %q = %q, want %q", name, got, want)
 		}
 	}
-
-	frames := streamFrames(t, resp.Body)
 
 	// Drain the initial keepalive frame so the subscription is
 	// definitively live before we publish.
@@ -181,49 +169,5 @@ func assertFrameForTopic(t *testing.T, frame, topic string, beforePublish time.T
 				t.Errorf("SSE id = %d, envelope seq = %d", seq, evt.Sequence)
 			}
 		}
-	}
-}
-
-// streamFrames spawns a reader goroutine that emits one SSE frame at a
-// time on the returned channel. The reader exits cleanly on body close.
-func streamFrames(t *testing.T, body io.ReadCloser) <-chan string {
-	t.Helper()
-	frames := make(chan string, 32)
-	var once sync.Once
-	closeFrames := func() { once.Do(func() { close(frames) }) }
-	go func() {
-		defer closeFrames()
-		reader := bufio.NewReader(body)
-		for {
-			frame, err := readEnvelopeSSEFrame(reader)
-			if err != nil {
-				return
-			}
-			frames <- frame
-		}
-	}()
-	return frames
-}
-
-// readEnvelopeSSEFrame reads one SSE frame (bytes up to the terminating
-// blank line) from r. EOF on a fresh frame surfaces as io.EOF so the
-// reader goroutine can shut down cleanly.
-func readEnvelopeSSEFrame(r *bufio.Reader) (string, error) {
-	var b strings.Builder
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			if b.Len() > 0 && err == io.EOF {
-				return b.String(), nil
-			}
-			return "", err
-		}
-		if line == "\n" || line == "\r\n" {
-			if b.Len() == 0 {
-				continue
-			}
-			return b.String(), nil
-		}
-		b.WriteString(line)
 	}
 }

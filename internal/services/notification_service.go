@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"strconv"
@@ -38,12 +39,13 @@ var validNotificationTypes = map[string]bool{
 
 // NotificationService manages notifications and SSE client subscriptions.
 type NotificationService struct {
-	repo         *db.NotificationRepository
-	webPush      *notifications.WebPushService
-	snsPush      *notifications.SNSService
-	mu           sync.RWMutex
-	clients      map[int64]chan *models.Notification
-	nextClientID atomic.Int64
+	repo           *db.NotificationRepository
+	membershipRepo *db.LibraryMembershipRepository
+	webPush        *notifications.WebPushService
+	snsPush        *notifications.SNSService
+	mu             sync.RWMutex
+	clients        map[int64]chan *models.Notification
+	nextClientID   atomic.Int64
 	// bus is optional; when non-nil, broadcast also publishes a generic
 	// event on [eventbus.TopicNotifications] so the universal /api/events
 	// SSE endpoint and the realtime invalidation hooks pick the change up
@@ -74,22 +76,58 @@ func (s *NotificationService) setLogger(logger *slog.Logger) {
 	s.logger = logger
 }
 
-// NewNotificationService returns a NotificationService backed by the given repository.
-// The optional webPush and snsPush parameters, when non-nil, cause newly created
-// notifications to also be delivered via Web Push and AWS SNS respectively.
-func NewNotificationService(repo *db.NotificationRepository, webPush *notifications.WebPushService, snsPush *notifications.SNSService, opts ...Option) *NotificationService {
+// NewNotificationService returns a NotificationService backed by the given
+// repository. membershipRepo is REQUIRED: it backs the Stream visibility set so
+// SSE delivery can be membership-filtered. The optional webPush and snsPush
+// parameters, when non-nil, cause newly created notifications to also be
+// delivered via Web Push and AWS SNS respectively.
+func NewNotificationService(repo *db.NotificationRepository, membershipRepo *db.LibraryMembershipRepository, webPush *notifications.WebPushService, snsPush *notifications.SNSService, opts ...Option) *NotificationService {
+	if repo == nil {
+		panic("NewNotificationService: NotificationRepository must not be nil")
+	}
+	if membershipRepo == nil {
+		panic("NewNotificationService: LibraryMembershipRepository must not be nil")
+	}
 	svc := &NotificationService{
-		repo:    repo,
-		webPush: webPush,
-		snsPush: snsPush,
-		clients: make(map[int64]chan *models.Notification),
-		logger:  discardLogger(),
+		repo:           repo,
+		membershipRepo: membershipRepo,
+		webPush:        webPush,
+		snsPush:        snsPush,
+		clients:        make(map[int64]chan *models.Notification),
+		logger:         discardLogger(),
 	}
 	applyOptions(svc, opts)
 	return svc
 }
 
-// Create validates and persists a notification, then broadcasts it to all SSE clients.
+// Create validates and persists a notification (now including its LibraryID:
+// nil = SYSTEM/instance-admin-only, non-nil = scoped to that library's active
+// members), then broadcasts it.
+//
+// HONEST NOTE on the fan-out for this slice — two of the fan-out paths are NOT
+// library-filtered, so they DO cross library boundaries:
+//
+//   - /api/events bus frame: publishToBus emits {id,type,category} only (no
+//     title/body), but EventsHandler.Stream does no per-user/library filtering,
+//     so ANY authenticated /api/events subscriber learns the notification's
+//     existence and its category — and category is itself semantic (e.g.
+//     "loan_overdue", "backup_failed"), so this is a real, if narrow, leak of a
+//     library-scoped/SYSTEM notification's existence + kind across libraries.
+//   - Web Push (internal/notifications/webpush.go) and SNS
+//     (internal/notifications/sns.go): these currently fan out the FULL
+//     title+body to ALL devices across ALL users, with no per-recipient
+//     audience filtering. Per-recipient scoping is deferred to a later slice.
+//
+// Both are acceptable ONLY because there is no production producer of Create yet
+// (no creation site threads a library id through, so this whole path runs only
+// in tests). The TestNoUnscopedNotificationProducerUntilFanoutFiltered source
+// tripwire (internal/services/notification_producer_guard_contract_test.go)
+// fails the build if any production .go file becomes a Create producer before
+// these paths are made membership-aware, so the leak cannot be silently
+// activated.
+//
+// The legacy in-process Stream channel, by contrast, IS membership-filtered at
+// the delivery boundary (see Stream / notificationVisibleToStreamScope).
 func (s *NotificationService) Create(ctx context.Context, notification *models.Notification) (int64, error) {
 	if notification.Title == "" {
 		return 0, &ValidationError{Field: "title", Message: "is required"}
@@ -123,48 +161,157 @@ func (s *NotificationService) Create(ctx context.Context, notification *models.N
 	return id, nil
 }
 
-// GetByID retrieves a notification by its ID, computing the IsRead flag for the
-// given user.
-func (s *NotificationService) GetByID(ctx context.Context, userID, id int64) (*models.Notification, error) {
-	return s.repo.GetByID(ctx, userID, id)
+// GetByIDForPrincipal retrieves a notification by its ID, computing the IsRead
+// flag for the principal. Instance admins see every notification; other users
+// see only notifications scoped to a library they are an active member of (a
+// SYSTEM/other-library notification behaves as ErrNotFound).
+func (s *NotificationService) GetByIDForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) (*models.Notification, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.GetByID(ctx, userID, unrestricted, id)
 }
 
-// List returns paginated notifications for the given user, optionally filtered
-// to unread only. The unread flag is computed per user.
-func (s *NotificationService) List(ctx context.Context, userID int64, limit, offset int, unreadOnly bool) ([]models.Notification, int, error) {
-	return s.repo.List(ctx, userID, limit, offset, unreadOnly)
+// ListForPrincipal returns paginated notifications visible to the principal,
+// optionally filtered to unread only. The unread flag is computed per user and
+// the result set is membership-scoped (instance admins see all notifications).
+func (s *NotificationService) ListForPrincipal(ctx context.Context, principal *AuthPrincipal, limit, offset int, unreadOnly bool) ([]models.Notification, int, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.repo.List(ctx, userID, unrestricted, limit, offset, unreadOnly)
 }
 
-// UnreadCount returns the number of notifications the given user has not read.
-func (s *NotificationService) UnreadCount(ctx context.Context, userID int64) (int, error) {
-	return s.repo.UnreadCount(ctx, userID)
+// UnreadCountForPrincipal returns the number of notifications visible to the
+// principal that they have not read (instance admins count all notifications).
+func (s *NotificationService) UnreadCountForPrincipal(ctx context.Context, principal *AuthPrincipal) (int, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return 0, err
+	}
+	return s.repo.UnreadCount(ctx, userID, unrestricted)
 }
 
-// MarkAsRead marks a single notification as read for the given user.
-func (s *NotificationService) MarkAsRead(ctx context.Context, userID, id int64) error {
-	if err := s.repo.MarkAsRead(ctx, userID, id); err != nil {
+// MarkAsReadForPrincipal marks a single visible notification as read for the
+// principal. A notification the principal cannot see behaves as ErrNotFound.
+func (s *NotificationService) MarkAsReadForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) error {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.MarkAsRead(ctx, userID, unrestricted, id); err != nil {
 		return err
 	}
 	s.publishNotificationLifecycle(ctx, eventbus.ActionUpdated, &id, nil)
 	return nil
 }
 
-// MarkAllAsRead marks all of the given user's unread notifications as read.
-func (s *NotificationService) MarkAllAsRead(ctx context.Context, userID int64) error {
-	if err := s.repo.MarkAllAsRead(ctx, userID); err != nil {
+// MarkAllAsReadForPrincipal marks all of the principal's unread visible
+// notifications as read (membership-scoped; instance admins mark all).
+func (s *NotificationService) MarkAllAsReadForPrincipal(ctx context.Context, principal *AuthPrincipal) error {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.MarkAllAsRead(ctx, userID, unrestricted); err != nil {
 		return err
 	}
 	s.publishNotificationLifecycle(ctx, eventbus.ActionUpdated, nil, nil)
 	return nil
 }
 
-// Delete hides a notification from the given user's notification views.
-func (s *NotificationService) Delete(ctx context.Context, userID, id int64) error {
-	if err := s.repo.HideForUser(ctx, userID, id); err != nil {
+// DeleteForPrincipal hides a visible notification from the principal's
+// notification views. A notification the principal cannot see behaves as
+// ErrNotFound.
+func (s *NotificationService) DeleteForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) error {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.HideForUser(ctx, userID, unrestricted, id); err != nil {
 		return err
 	}
 	s.publishNotificationLifecycle(ctx, eventbus.ActionDeleted, &id, nil)
 	return nil
+}
+
+// StreamVisibilityForPrincipal computes the notification visibility scope for an
+// SSE stream connection. Instance admins are unrestricted (set is nil); other
+// principals get a set of the library ids they are active members of, matching
+// the role/revocation predicate used by bookVisibleToUserCondition (so SSE
+// delivery agrees with the List/GetByID membership filter). It is evaluated once
+// at connect; mid-connection membership changes are not reflected until the
+// client reconnects, which is acceptable because every delivered frame also
+// nudges a refetch of the membership-filtered List.
+func (s *NotificationService) StreamVisibilityForPrincipal(ctx context.Context, principal *AuthPrincipal) (map[int64]struct{}, bool, error) {
+	if principal == nil || principal.User.ID <= 0 {
+		return nil, false, ErrUnauthenticated
+	}
+	if principal.InstanceAdmin {
+		return nil, true, nil
+	}
+	memberships, err := s.membershipRepo.ListByUser(ctx, principal.User.ID)
+	if err != nil {
+		return nil, false, fmt.Errorf("loading notification stream visibility for user %d: %w", principal.User.ID, err)
+	}
+	set := make(map[int64]struct{}, len(memberships))
+	for _, m := range memberships {
+		if membershipGrantsStreamVisibility(m) {
+			set[m.LibraryID] = struct{}{}
+		}
+	}
+	return set, false, nil
+}
+
+// membershipGrantsStreamVisibility reports whether a single membership puts its
+// library into the SSE stream visibility set. It mirrors
+// bookVisibleToUserCondition: the membership must NOT be revoked (RevokedAt is
+// nil) AND carry a visibility-granting role (library admin, contributor, or
+// reader). The two conditions are deliberately ANDed and pinned independently —
+// the RevokedAt guard must exclude a revoked membership even if a future schema
+// change ever let a revoked row keep a visibility-granting role string (today
+// the library_memberships CHECK constraint couples role='revoked' with a
+// non-nil revoked_at, so this guard is belt-and-suspenders, but the predicate
+// keeps it enforced in code regardless of the storage invariant).
+func membershipGrantsStreamVisibility(m models.LibraryMembership) bool {
+	if m.RevokedAt != nil {
+		return false
+	}
+	switch m.Role {
+	case models.InvitationRoleLibraryAdmin,
+		models.InvitationRoleContributor,
+		models.InvitationRoleReader:
+		return true
+	default:
+		return false
+	}
+}
+
+// NotificationVisibleToStreamScope reports whether a notification should be
+// delivered to a stream with the given visibility scope (as returned by
+// StreamVisibilityForPrincipal). unrestricted (instance admin) sees everything;
+// a SYSTEM notification (nil LibraryID) is never visible to a non-admin;
+// otherwise the notification's library must be in the member set. This mirrors
+// bookVisibleToUserCondition: a nil/NULL library never matches a non-admin's
+// membership set.
+func (s *NotificationService) NotificationVisibleToStreamScope(n *models.Notification, set map[int64]struct{}, unrestricted bool) bool {
+	return notificationVisibleToStreamScope(n, set, unrestricted)
+}
+
+// notificationVisibleToStreamScope is the pure predicate behind
+// NotificationVisibleToStreamScope, kept package-private for unit testing and
+// reuse without a service receiver.
+func notificationVisibleToStreamScope(n *models.Notification, set map[int64]struct{}, unrestricted bool) bool {
+	if unrestricted {
+		return true
+	}
+	if n == nil || n.LibraryID == nil {
+		return false
+	}
+	_, ok := set[*n.LibraryID]
+	return ok
 }
 
 // DeleteOlderThan removes notifications created before the given time.

@@ -39,6 +39,7 @@ var principalMutatorPrefixes = []string{
 	"Dismiss",
 	"Generate",
 	"Invite",
+	"Mark",
 	"Recommend",
 	"Redeem",
 	"Refresh",
@@ -274,7 +275,7 @@ func TestPrincipalMutatorClassificationIncludesEveryForPrincipalVerb(t *testing.
 				continue
 			}
 			switch verb {
-			case "Count", "Get", "List", "Reading", "Require", "Search":
+			case "Count", "Get", "List", "Reading", "Require", "Search", "Stream", "Unread":
 				continue
 			default:
 				unknown[fn.Name.Name] = fset.Position(fn.Name.Pos())

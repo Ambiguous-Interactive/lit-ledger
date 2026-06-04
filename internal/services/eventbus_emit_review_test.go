@@ -247,7 +247,8 @@ func TestNotificationService_Lifecycle_PublishesEvents(t *testing.T) {
 
 	database := newTestDB(t)
 	notifRepo := db.NewNotificationRepository(database)
-	svc := NewNotificationService(notifRepo, nil, nil, WithBus(bus))
+	membershipRepo := db.NewLibraryMembershipRepository(database)
+	svc := NewNotificationService(notifRepo, membershipRepo, nil, nil, WithBus(bus))
 
 	// Per-user read state writes a notification_read_state row keyed by a real
 	// user via FK, so seed a genuine user for MarkAsRead/MarkAllAsRead.
@@ -274,22 +275,26 @@ func TestNotificationService_Lifecycle_PublishesEvents(t *testing.T) {
 	// Drain the create frame so subsequent assertions see lifecycle frames.
 	_, _ = drainTopic(t, ch, eventbus.TopicNotifications, eventbus.ActionCreated, 2*time.Second)
 
-	if err := svc.MarkAsRead(context.Background(), userID, id); err != nil {
-		t.Fatalf("MarkAsRead: %v", err)
+	// The seeded notifications are SYSTEM (nil LibraryID); only an instance-admin
+	// principal can mark/hide them, so act as an admin for that user id.
+	principal := &AuthPrincipal{User: UserView{ID: userID}, InstanceAdmin: true}
+
+	if err := svc.MarkAsReadForPrincipal(context.Background(), principal, id); err != nil {
+		t.Fatalf("MarkAsReadForPrincipal: %v", err)
 	}
 	if _, ok := drainTopic(t, ch, eventbus.TopicNotifications, eventbus.ActionUpdated, 2*time.Second); !ok {
 		t.Error("MarkAsRead: missing ActionUpdated frame")
 	}
 
-	if err := svc.MarkAllAsRead(context.Background(), userID); err != nil {
-		t.Fatalf("MarkAllAsRead: %v", err)
+	if err := svc.MarkAllAsReadForPrincipal(context.Background(), principal); err != nil {
+		t.Fatalf("MarkAllAsReadForPrincipal: %v", err)
 	}
 	if _, ok := drainTopic(t, ch, eventbus.TopicNotifications, eventbus.ActionUpdated, 2*time.Second); !ok {
 		t.Error("MarkAllAsRead: missing ActionUpdated frame")
 	}
 
-	if err := svc.Delete(context.Background(), userID, id); err != nil {
-		t.Fatalf("Delete: %v", err)
+	if err := svc.DeleteForPrincipal(context.Background(), principal, id); err != nil {
+		t.Fatalf("DeleteForPrincipal: %v", err)
 	}
 	if _, ok := drainTopic(t, ch, eventbus.TopicNotifications, eventbus.ActionDeleted, 2*time.Second); !ok {
 		t.Error("Delete: missing ActionDeleted frame")

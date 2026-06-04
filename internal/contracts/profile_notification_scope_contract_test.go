@@ -36,17 +36,20 @@ func TestNotificationPublicDeleteIsUserScopedContract(t *testing.T) {
 	if !functionCalls(apiDelete, "requireAuthenticatedPrincipal") {
 		t.Fatalf("NotificationHandler.Delete must authenticate the caller before deleting/hiding notifications")
 	}
-	if !methodCallsSelector(apiDelete, "svc", "Delete") {
-		t.Fatalf("NotificationHandler.Delete must delegate through NotificationService.Delete with the authenticated user id")
+	// Phase 6: public delete is principal-aware (library-scoped). The handler
+	// must delegate through the principal-aware service method so the per-user
+	// hide is membership-scoped, never a global purge.
+	if !methodCallsSelector(apiDelete, "svc", "DeleteForPrincipal") {
+		t.Fatalf("NotificationHandler.Delete must delegate through NotificationService.DeleteForPrincipal with the authenticated principal")
 	}
 
 	serviceFile := parseRepoGoFile(t, "internal/services/notification_service.go")
-	serviceDelete := requireMethod(t, serviceFile, "NotificationService", "Delete")
+	serviceDelete := requireMethod(t, serviceFile, "NotificationService", "DeleteForPrincipal")
 	if !methodCallsSelector(serviceDelete, "repo", "HideForUser") {
-		t.Fatalf("NotificationService.Delete must call NotificationRepository.HideForUser, not a global notification delete")
+		t.Fatalf("NotificationService.DeleteForPrincipal must call NotificationRepository.HideForUser, not a global notification delete")
 	}
 	if methodCallsSelector(serviceDelete, "repo", "DeleteGlobal") {
-		t.Fatalf("NotificationService.Delete calls DeleteGlobal; public notification delete must be per-user")
+		t.Fatalf("NotificationService.DeleteForPrincipal calls DeleteGlobal; public notification delete must be per-user")
 	}
 
 	repoFile := parseRepoGoFile(t, "internal/db/notifications.go")

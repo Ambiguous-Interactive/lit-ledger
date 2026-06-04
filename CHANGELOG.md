@@ -21,6 +21,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   imports, Calibre sync, and dedupe lookups preserve the target library; source
   config labels are unique per library.
 
+- Add a nullable `libraryId` to the notification schema (API + web types) so
+  notifications can be scoped to a single library.
+
 - Add native/mobile OIDC authorization-code handoff support via an exact-match
   `OIDC_NATIVE_REDIRECT_URLS` allowlist plus a one-use native handoff verifier,
   generated native start client support for `POST /api/auth/oidc/start`, and an
@@ -53,6 +56,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   live router, including book/search/count/media/feed visibility, book-scoped
   metadata/recommendation/Calibre checks, user-content visibility checks, and
   loan read scoping. Router source contracts now pin this wiring.
+
+- Scope notifications to libraries: a notification with a `libraryId` is visible
+  only to that library's active members, a notification without one is a SYSTEM
+  notification visible only to instance admins, and instance admins see every
+  notification. The notification list, detail, unread-count, mark-read,
+  mark-all-read, delete, and SSE stream endpoints now enforce this membership
+  scope, returning 404 for notifications the caller cannot see.
 
 - Simplify membership-aware feed, recommendation, loan, and user-content write
   paths by removing stale handler dependencies and redundant admin-path reads

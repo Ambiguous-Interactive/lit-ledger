@@ -12,25 +12,30 @@ import (
 )
 
 // TestNotificationReadStateIsUserScoped proves the Phase 5 per-user notification
-// read-state behavior end-to-end: notifications are global broadcast rows (both
-// users see all of them), but read state is per-user. One user marking a
-// notification read does not change another user's unread count / list, and
-// unauthenticated calls are rejected with 401.
+// read-state behavior end-to-end on Phase 6 library-scoped notifications: the
+// notifications are scoped to a library the second user is an active member of,
+// so both the instance admin (who sees all) and the member see them, but read
+// state is per-user. One user marking a notification read does not change the
+// other's unread count / list, and unauthenticated calls are rejected with 401.
 func TestNotificationReadStateIsUserScoped(t *testing.T) {
 	t.Parallel()
 
 	e, database := setupTestServer(t)
-	secondToken := seedSecondUserSession(t, database, "notif-scope-second@example.test")
+	second := seedBookAuthzPrincipal(t, database, "notif-scope-second@example.test")
+	secondToken := second.Token
+	library := seedBookAuthzLibrary(t, database, "Notif Read State Scope Library")
+	seedBookAuthzMembership(t, database, library.ID, second.UserID, models.InvitationRoleReader)
 
-	// Seed two global notifications via the repository (notifications are created
-	// by the system, not via a public POST endpoint).
+	// Seed two library-scoped notifications via the repository (notifications are
+	// created by the system, not via a public POST endpoint). Both the admin and
+	// the library member can see them.
 	notifRepo := db.NewNotificationRepository(database)
 	ctx := context.Background()
-	id1, err := notifRepo.Create(ctx, &models.Notification{Type: "info", Title: "Global One", Category: "book_saved"})
+	id1, err := notifRepo.Create(ctx, &models.Notification{Type: "info", Title: "Scoped One", Category: "book_saved", LibraryID: &library.ID})
 	if err != nil {
 		t.Fatalf("seeding notification 1: %v", err)
 	}
-	id2, err := notifRepo.Create(ctx, &models.Notification{Type: "info", Title: "Global Two", Category: "book_saved"})
+	id2, err := notifRepo.Create(ctx, &models.Notification{Type: "info", Title: "Scoped Two", Category: "book_saved", LibraryID: &library.ID})
 	if err != nil {
 		t.Fatalf("seeding notification 2: %v", err)
 	}

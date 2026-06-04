@@ -20,9 +20,13 @@ import (
 //
 //   - Hardcodes a /var/lib/lit-ledger/* path as the Source of a
 //     mount.Mount composite literal in the supervisor packages, OR
-//   - Sources defaultServiceSpecs's bind Source from an os.Getenv whose
-//     key does NOT end in _HOST_PATH (the env-name suffix is the
-//     operator-facing contract that "this is a HOST filesystem path").
+//   - Validates a bind path via validateHostBindPath(envName, …) whose
+//     envName does NOT end in _HOST_PATH (the env-name suffix is the
+//     operator-facing contract that "this is a HOST filesystem path"). The
+//     scan covers every validateHostBindPath call across the supervisor
+//     packages — not one located function's body — so a bind read in a callee
+//     (e.g. the ollama read in ollamaSpecFromEnv, which a single-function scan
+//     of defaultServiceSpecs would miss) is covered too.
 //
 // Source-level scan via go/parser per CLAUDE.md rule 17.
 // Walk via testutil.WalkGoSourceFiles per CLAUDE.md rule 23.
@@ -103,102 +107,66 @@ func TestHostBindSourceContract(t *testing.T) {
 		}
 	})
 
-	t.Run("defaultServiceSpecs bind Source originates from *_HOST_PATH env", func(t *testing.T) {
+	t.Run("every validateHostBindPath env name is a *_HOST_PATH literal", func(t *testing.T) {
 		t.Parallel()
 
-		// We scan defaultServiceSpecs in dockerspecs.go for every os.Getenv
-		// call, and assert that every key argument is a string literal
-		// ending in "_HOST_PATH". Anything else (a non-literal computed
-		// key, or a literal with a different suffix) is flagged because
-		// it violates the operator-facing contract.
-		var dockerspecsPath string
-		for _, p := range files {
-			if filepath.Base(p) == "dockerspecs.go" {
-				dockerspecsPath = p
-				break
-			}
-		}
-		if dockerspecsPath == "" {
-			t.Fatal("could not locate dockerspecs.go in supervisor package")
-		}
-		fset := token.NewFileSet()
-		fileAST, err := parser.ParseFile(fset, dockerspecsPath, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parser.ParseFile(%q): %v", dockerspecsPath, err)
-		}
-
-		osNames, _, imported := testutil.ImportLocalNames(fileAST, "os")
-		if !imported {
-			t.Fatalf("dockerspecs.go does not import \"os\"; cannot validate env-source contract")
-		}
-
-		var fn *ast.FuncDecl
-		for _, decl := range fileAST.Decls {
-			f, ok := decl.(*ast.FuncDecl)
-			if !ok || f.Name == nil {
-				continue
-			}
-			if f.Name.Name == "defaultServiceSpecs" {
-				fn = f
-				break
-			}
-		}
-		if fn == nil || fn.Body == nil {
-			t.Fatal("defaultServiceSpecs not found in dockerspecs.go")
-		}
-
+		// Every bind-source env read becomes a mount Source only after passing
+		// through validateHostBindPath(envName, value). Scanning the
+		// validateHostBindPath call sites across the WHOLE supervisor package —
+		// rather than a single located function's body — is what closes the
+		// call-graph gap: the calibre read lives in defaultServiceSpecs, but the
+		// ollama read lives in its callee ollamaSpecFromEnv, which a
+		// single-function body scan would never see. Each env-name argument must
+		// be a string literal ending in "_HOST_PATH" so the operator-facing name
+		// signals "host filesystem path"; a non-literal name is flagged too
+		// because it cannot be audited at parse time.
 		var violations []string
 		var found int
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			pkgIdent, ok := sel.X.(*ast.Ident)
-			if !ok {
-				return true
-			}
-			if _, isOS := osNames[pkgIdent.Name]; !isOS {
-				return true
-			}
-			if sel.Sel == nil || sel.Sel.Name != "Getenv" {
-				return true
-			}
-			if len(call.Args) != 1 {
-				return true
-			}
-			lit, ok := call.Args[0].(*ast.BasicLit)
-			if !ok || lit.Kind != token.STRING {
-				pos := fset.Position(call.Pos())
-				violations = append(violations,
-					pos.String()+": defaultServiceSpecs has an os.Getenv call whose key is not a string literal; the contract requires *_HOST_PATH literal keys.",
-				)
-				return true
-			}
-			key, err := strconv.Unquote(lit.Value)
+		for _, path := range files {
+			fset := token.NewFileSet()
+			fileAST, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 			if err != nil {
+				t.Fatalf("parser.ParseFile(%q): %v", path, err)
+			}
+			ast.Inspect(fileAST, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				ident, ok := call.Fun.(*ast.Ident)
+				if !ok || ident.Name != "validateHostBindPath" || len(call.Args) == 0 {
+					return true
+				}
+				found++
+				lit, ok := call.Args[0].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					pos := fset.Position(call.Pos())
+					violations = append(violations,
+						pos.String()+": validateHostBindPath called with a non-literal env name; "+
+							"the contract requires a *_HOST_PATH string literal so the bind-source env is auditable at parse time.",
+					)
+					return true
+				}
+				key, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					return true
+				}
+				if !strings.HasSuffix(key, "_HOST_PATH") {
+					pos := fset.Position(call.Pos())
+					violations = append(violations,
+						pos.String()+": validateHostBindPath env name "+strconv.Quote(key)+
+							" does not end in _HOST_PATH; the bind-source env contract requires that suffix "+
+							"so the operator-facing name signals \"host filesystem path\".",
+					)
+				}
 				return true
-			}
-			found++
-			if !strings.HasSuffix(key, "_HOST_PATH") {
-				pos := fset.Position(call.Pos())
-				violations = append(violations,
-					pos.String()+": defaultServiceSpecs reads "+strconv.Quote(key)+
-						" via os.Getenv; the bind-source env contract requires keys ending in _HOST_PATH "+
-						"so the operator-facing name signals \"host filesystem path\".",
-				)
-			}
-			return true
-		})
+			})
+		}
 		if found == 0 {
-			t.Fatal("defaultServiceSpecs has zero os.Getenv calls; the contract expects at least the calibre + ollama HOST_PATH reads")
+			t.Fatal("no validateHostBindPath calls found in the supervisor packages; the bind-source env-name contract is silently unenforced (did the validation seam move or get renamed?)")
 		}
 		if len(violations) > 0 {
-			t.Fatalf("defaultServiceSpecs env-source contract violated:\n  - %s", strings.Join(violations, "\n  - "))
+			t.Fatalf("validateHostBindPath env-name contract violated:\n  - %s", strings.Join(violations, "\n  - "))
 		}
 	})
 

@@ -1412,6 +1412,10 @@ func TestAdminScopedRoutesRejectNonAdminBearer(t *testing.T) {
 		{name: "deps detail", method: http.MethodGet, path: "/api/deps/calibre"},
 		{name: "source configs", method: http.MethodGet, path: "/api/source-configs"},
 		{name: "sync configs", method: http.MethodGet, path: "/api/sync/configs"},
+		{name: "filesystem roots", method: http.MethodGet, path: "/api/fs/roots"},
+		{name: "filesystem browse", method: http.MethodGet, path: "/api/fs/browse"},
+		{name: "backups list", method: http.MethodGet, path: "/api/backups"},
+		{name: "backup detail", method: http.MethodGet, path: "/api/backups/1"},
 	}
 
 	for _, tc := range tests {

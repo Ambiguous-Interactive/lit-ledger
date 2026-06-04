@@ -31,7 +31,7 @@ func (h *NotificationHandler) List(c echo.Context) error {
 	limit, offset := parsePagination(c)
 	unreadOnly := c.QueryParam("unread") == "true"
 
-	notifications, total, err := h.svc.List(c.Request().Context(), principal.User.ID, limit, offset, unreadOnly)
+	notifications, total, err := h.svc.ListForPrincipal(c.Request().Context(), principal, limit, offset, unreadOnly)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -59,7 +59,7 @@ func (h *NotificationHandler) GetByID(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	notification, err := h.svc.GetByID(c.Request().Context(), principal.User.ID, id)
+	notification, err := h.svc.GetByIDForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -68,7 +68,27 @@ func (h *NotificationHandler) GetByID(c echo.Context) error {
 }
 
 // Stream handles the SSE endpoint for real-time notification delivery.
+//
+// The visibility scope is computed once at connect from the authenticated
+// principal: instance admins receive every notification; other principals
+// receive only notifications scoped to a library they are an active member of.
+// SYSTEM (NULL library) notifications are delivered only to instance admins.
+// Keepalive frames are always sent regardless of scope.
 func (h *NotificationHandler) Stream(c echo.Context) error {
+	// The route is classified `authenticated`, so routeAuthenticationMiddleware
+	// has already authenticated it before this handler runs; read the principal
+	// it attached and fail closed defensively if it is somehow absent.
+	principal, ok := AuthenticatedPrincipal(c)
+	if !ok {
+		return handleError(c, services.ErrUnauthenticated)
+	}
+
+	ctx := c.Request().Context()
+	visibilitySet, unrestricted, err := h.svc.StreamVisibilityForPrincipal(ctx, principal)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	c.Response().Header().Set("Content-Type", "text/event-stream")
 	c.Response().Header().Set("Cache-Control", "no-cache")
 	c.Response().Header().Set("Connection", "keep-alive")
@@ -77,7 +97,6 @@ func (h *NotificationHandler) Stream(c echo.Context) error {
 	clientID, ch := h.svc.Subscribe()
 	defer h.svc.Unsubscribe(clientID)
 
-	ctx := c.Request().Context()
 	flusher, ok := c.Response().Writer.(http.Flusher)
 	if !ok {
 		return echo.NewHTTPError(http.StatusInternalServerError, "streaming not supported")
@@ -108,6 +127,9 @@ func (h *NotificationHandler) Stream(c echo.Context) error {
 			if !ok {
 				return nil
 			}
+			if !h.svc.NotificationVisibleToStreamScope(notification, visibilitySet, unrestricted) {
+				continue
+			}
 			data, err := json.Marshal(notification)
 			if err != nil {
 				c.Logger().Errorf("notifications stream: marshal notification %d failed: %v", notification.ID, err)
@@ -137,7 +159,7 @@ func (h *NotificationHandler) MarkAsRead(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.MarkAsRead(c.Request().Context(), principal.User.ID, id); err != nil {
+	if err := h.svc.MarkAsReadForPrincipal(c.Request().Context(), principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -150,7 +172,7 @@ func (h *NotificationHandler) MarkAllAsRead(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	if err := h.svc.MarkAllAsRead(c.Request().Context(), principal.User.ID); err != nil {
+	if err := h.svc.MarkAllAsReadForPrincipal(c.Request().Context(), principal); err != nil {
 		return handleError(c, err)
 	}
 
@@ -168,7 +190,7 @@ func (h *NotificationHandler) Delete(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.Delete(c.Request().Context(), principal.User.ID, id); err != nil {
+	if err := h.svc.DeleteForPrincipal(c.Request().Context(), principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -181,7 +203,7 @@ func (h *NotificationHandler) UnreadCount(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	count, err := h.svc.UnreadCount(c.Request().Context(), principal.User.ID)
+	count, err := h.svc.UnreadCountForPrincipal(c.Request().Context(), principal)
 	if err != nil {
 		return handleError(c, err)
 	}

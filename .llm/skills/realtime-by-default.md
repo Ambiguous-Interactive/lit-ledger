@@ -83,6 +83,15 @@ an explicit allowlist with rationale.
 - `seq` — monotonic per-process; the SSE `id:` line. Used by clients
   to resume after a reconnect via `Last-Event-ID`.
 
+## SSE Test Readiness
+
+API/contract stream tests must not sleep to let subscriptions register.
+Open the real `httptest.Server` stream, read the initial `: keepalive`
+frame emitted after `Subscribe`, then publish. Use `internal/testutil`
+SSE helpers. Relevant service subscription relay tests are covered too.
+Enforced by
+`internal/api/sse_sleep_contract_test.go`.
+
 ## Topics
 
 `internal/services/eventbus/topics.go` defines the canonical list:

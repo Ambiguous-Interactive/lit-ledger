@@ -9,11 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 
 	"github.com/labstack/echo/v4"
+	"github.com/wallstop/lit-ledger/internal/httpheader"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -314,9 +314,5 @@ func extractWebhookConfigID(body []byte) (int64, error) {
 }
 
 func isJSONContentType(contentType string) bool {
-	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(contentType))
-	if err != nil {
-		return false
-	}
-	return mediaType == echo.MIMEApplicationJSON
+	return httpheader.MediaTypeEqual(contentType, echo.MIMEApplicationJSON)
 }

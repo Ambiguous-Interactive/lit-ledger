@@ -2299,7 +2299,7 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       work-key/ISBN/title-author dedupe now keep ownership scoped to the target
       library; source config labels are unique per library rather than
       instance-wide.
-- [ ] Add membership-aware query filters for:
+- [x] Add membership-aware query filters for:
   - [x] Book lists, search, detail, relationships reads, source/media counts,
         recent feed, covers, formats, and downloads. ✅ BookService now exposes
         principal-aware list/search/detail/count methods backed by SQL-level
@@ -2318,24 +2318,54 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   - [x] Contacts/loans where applicable. ✅ Active, by-contact, by-book, detail,
         create, and return loan routes now use membership-aware loan reads and
         book edit gates.
-  - [ ] Notifications.
-- [ ] Gate admin/operator surfaces:
-  - source configs.
-  - imports.
-  - filesystem browser.
-  - backups.
-  - dependency management.
-  - observability exports.
-  - unsafe admin endpoints.
+  - [x] Notifications. ✅ Notifications carry a nullable `library_id`
+        (SQLite migration `041`, Postgres `045`): a library-scoped notification
+        is visible only to active members of that library, a SYSTEM (NULL
+        library) notification only to instance admins, and instance admins see
+        all. `NotificationService` exposes principal-aware
+        list/detail/unread-count/mark/hide methods backed by SQL-level
+        `library_memberships` filters (reusing `bookVisibleToUserCondition`),
+        and the SSE `/api/notifications/stream` filters each frame to the
+        caller's active memberships. Per-user read/hide state is preserved.
+- [x] Gate admin/operator surfaces. ✅ Every operator surface requires an
+      admin-scoped session via `adminScopedRoutes`
+      (`route-classification.yaml` classification `admin-scoped`), enforced by
+      `routeAuthenticationMiddleware`, kept in sync with the fixture by
+      `TestRouteAuthenticationMiddlewareMatchesClassificationFixture`, proven
+      for every admin-scoped route by
+      `TestRouteAuthenticationMiddlewareRejectsNonAdminForEveryAdminScopedRoute`,
+      and exercised end-to-end (401/403/allow) by
+      `TestAdminScopedRoutesRejectNonAdminBearer`:
+  - source configs — admin-scoped.
+  - imports — admin-scoped (write/delete); per-library history reads are
+    library-scoped.
+  - filesystem browser — admin-scoped (instance).
+  - backups — admin-scoped (instance).
+  - dependency management — admin-scoped (instance).
+  - observability exports — admin-scoped (instance).
+  - unsafe admin endpoints — `unsafeAdmin` token/loopback middleware.
+  Library-admin refinement (so the two `admin_scope: library` surfaces —
+  source configs and imports — gate by library_admin instead of failing closed
+  to instance_admin) is deferred until LibraryAdmin principals exist; tracked
+  in the follow-ups below.
 - [ ] Make authorization service-level, not only handler-level. ✅ Book,
-      user-content, recommendation-list, and loan services now have
-      principal-aware methods for the completed catalog slice; enrichment and
-      some projection services still rely on handler preflights and should stay
-      open.
+      user-content, recommendation-list, loan, and notification services now
+      have principal-aware methods for the completed slices; enrichment and
+      some projection services still rely on handler/middleware preflights
+      (admin-scoped by design) and stay open.
 - [ ] Ensure list endpoints never fetch all rows then filter in memory for
       security-sensitive resources. ✅ Completed catalog, user-content,
-      recommendation, and loan list endpoints use SQL-level membership filters;
-      remaining Phase 6 surfaces stay open.
+      recommendation, loan, and notification list/count endpoints use SQL-level
+      membership filters; remaining Phase 6 surfaces stay open.
+- [ ] Membership-filter the notification Create-time fan-out (Web Push, SNS,
+      and the `/api/events` bus frame) before wiring any production notification
+      producer. The read/list/stream paths are membership-filtered, but the
+      fan-out is not yet audience-targeted; this is safe today only because
+      there is no production notification producer, enforced by the
+      `TestNoUnscopedNotificationProducerUntilFanoutFiltered` source tripwire.
+- [ ] Wire LibraryAdmin principals so `admin_scope: library` routes
+      (source configs, imports) gate by library_admin instead of failing closed
+      to instance_admin.
 
 ### Public Interfaces
 
@@ -2361,12 +2391,19 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   - library admin.
   - instance admin.
   - revoked member.
-- Search/list leakage tests.
+- Search/list leakage tests. ✅ Book list/search and notification
+  list/detail/unread-count/stream leakage tests assert a non-member sees no
+  rows from another library (and SYSTEM notifications stay admin-only).
 - Download and cover authorization tests. ✅
 - Book mutation role tests. ✅
 - User-content, recent recommendation, Calibre presence/version, and loan
   membership-scope tests. ✅
-- Admin surface access tests.
+- Notification membership-scope tests (repo contract, service, end-to-end HTTP,
+  and live SSE frame filtering). ✅
+- Admin surface access tests. ✅ Parametrized non-admin 403 over every
+  admin-scoped route, the unsafe-admin token/loopback guard suite, and the
+  end-to-end `TestAdminScopedRoutesRejectNonAdminBearer` 401/403/allow matrix
+  across config, deps, source configs, sync, filesystem, and backups surfaces.
 
 ## Phase 6.5: Product UX And Design System Foundation
 

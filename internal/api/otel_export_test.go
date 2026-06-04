@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/wallstop/lit-ledger/internal/api"
+	"github.com/wallstop/lit-ledger/internal/httpheader"
 	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
 )
 
@@ -77,7 +78,7 @@ func TestExportLogs_JSONShape(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	resp := mustGet(t, srv.URL+"/api/otel/logs/export?format=json")
-	if got := resp.Header.Get("Content-Type"); !strings.Contains(got, "application/json") {
+	if got := resp.Header.Get("Content-Type"); !httpheader.MediaTypeEqual(got, "application/json") {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
 	if got := resp.Header.Get("Content-Disposition"); got != "" {
@@ -109,7 +110,7 @@ func TestExportEvents_JSONShape(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	resp := mustGet(t, srv.URL+"/api/otel/events/export")
-	if got := resp.Header.Get("Content-Type"); !strings.Contains(got, "application/json") {
+	if got := resp.Header.Get("Content-Type"); !httpheader.MediaTypeEqual(got, "application/json") {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
 	if resp.Header.Get("Content-Disposition") != "" {
@@ -133,7 +134,7 @@ func TestExportSpans_JSONShape(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	resp := mustGet(t, srv.URL+"/api/otel/spans/export")
-	if got := resp.Header.Get("Content-Type"); !strings.Contains(got, "application/json") {
+	if got := resp.Header.Get("Content-Type"); !httpheader.MediaTypeEqual(got, "application/json") {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
 	if resp.Header.Get("Content-Disposition") != "" {
@@ -156,7 +157,7 @@ func TestExportMetrics_JSONShape(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	resp := mustGet(t, srv.URL+"/api/otel/metrics/export")
-	if got := resp.Header.Get("Content-Type"); !strings.Contains(got, "application/json") {
+	if got := resp.Header.Get("Content-Type"); !httpheader.MediaTypeEqual(got, "application/json") {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
 	if resp.Header.Get("Content-Disposition") != "" {

@@ -21,18 +21,21 @@ func NewNotificationRepository(db *DB) *NotificationRepository {
 
 // Create inserts a new notification and returns its ID.
 //
-// Notifications are global broadcast rows: a single notification is delivered to
-// every account. Per-user read and hidden state live in join tables, not on the
-// notification row. The is_read column is still written (at its zero/default
-// value) for old-binary rolling-deploy compatibility, but it is vestigial for
-// new reads — the per-user read paths derive IsRead via a LEFT JOIN and ignore
-// the global column.
+// Notifications are library-scoped broadcast rows: notification.LibraryID nil
+// persists a SYSTEM notification (instance-admin-only); a non-nil value scopes
+// the notification to that library's active members. Per-user read and hidden
+// state live in join tables, not on the notification row. The is_read column is
+// still written (at its zero/default value) for old-binary rolling-deploy
+// compatibility, but it is vestigial for new reads — the per-user read paths
+// derive IsRead via a LEFT JOIN and ignore the global column. Create persists
+// whatever LibraryID is on the model; there are no production producers yet, so
+// there is no creation site to thread a library id through here.
 func (r *NotificationRepository) Create(ctx context.Context, notification *models.Notification) (int64, error) {
 	notification.CreatedAt = models.Now()
 
 	query := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO notifications (type, title, body, category, is_read, metadata, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO notifications (type, title, body, category, is_read, library_id, metadata, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
@@ -44,6 +47,7 @@ func (r *NotificationRepository) Create(ctx context.Context, notification *model
 		nullString(notification.Body),
 		notification.Category,
 		boolToInt(notification.IsRead),
+		nullInt64Ptr(notification.LibraryID),
 		nullString(notification.Metadata),
 		notification.CreatedAt,
 	).Scan(&id)
@@ -58,27 +62,38 @@ func (r *NotificationRepository) Create(ctx context.Context, notification *model
 // GetByID retrieves a single notification by ID with the IsRead flag computed
 // for the given user via a LEFT JOIN on notification_read_state. The global
 // is_read column is ignored for this per-user read.
-func (r *NotificationRepository) GetByID(ctx context.Context, userID, id int64) (*models.Notification, error) {
+//
+// When unrestricted is false the caller only sees a notification scoped to a
+// library they are an active member of; SYSTEM notifications (NULL library_id)
+// and other libraries' notifications behave as ErrNotFound. When unrestricted
+// is true (instance admin) every notification is visible.
+func (r *NotificationRepository) GetByID(ctx context.Context, userID int64, unrestricted bool, id int64) (*models.Notification, error) {
 	if err := requirePositiveUserID("NotificationRepository.GetByID", userID); err != nil {
 		return nil, err
 	}
 
 	var n models.Notification
 	var body, metadata sql.NullString
-	var readState sql.NullInt64
+	var libraryID, readState sql.NullInt64
 
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT n.id, n.type, n.title, n.body, n.category, n.metadata, n.created_at, nrs.user_id
+	query := `
+		SELECT n.id, n.type, n.title, n.body, n.category, n.library_id, n.metadata, n.created_at, nrs.user_id
 		FROM notifications n
 		LEFT JOIN notification_read_state nrs
 			ON nrs.notification_id = n.id AND nrs.user_id = ?
 		LEFT JOIN notification_hidden_state nhs
 			ON nhs.notification_id = n.id AND nhs.user_id = ?
-		WHERE n.id = ? AND nhs.user_id IS NULL`)
+		WHERE n.id = ? AND nhs.user_id IS NULL`
+	args := []any{userID, userID, id}
+	if !unrestricted {
+		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
+		args = appendBookVisibleToUserArgs(args, userID)
+	}
+	query = r.db.Dialect().RewritePlaceholders(query)
 
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and id are still bound as parameters
-	err := r.db.Reader().QueryRowContext(ctx, query, userID, userID, id).Scan(
-		&n.ID, &n.Type, &n.Title, &body, &n.Category, &metadata, &n.CreatedAt, &readState,
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id, id and membership roles are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, args...).Scan(
+		&n.ID, &n.Type, &n.Title, &body, &n.Category, &libraryID, &metadata, &n.CreatedAt, &readState,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -88,6 +103,7 @@ func (r *NotificationRepository) GetByID(ctx context.Context, userID, id int64) 
 	}
 
 	n.Body = body.String
+	n.LibraryID = toInt64Ptr(libraryID)
 	n.Metadata = metadata.String
 	n.IsRead = readState.Valid
 	return &n, nil
@@ -98,7 +114,12 @@ func (r *NotificationRepository) GetByID(ctx context.Context, userID, id int64) 
 // notifications are excluded for the given user. If unreadOnly is true, only
 // visible notifications the given user has not read are returned (no read-state
 // row for that user).
-func (r *NotificationRepository) List(ctx context.Context, userID int64, limit, offset int, unreadOnly bool) ([]models.Notification, int, error) {
+//
+// When unrestricted is false the result is restricted to notifications scoped
+// to a library the user is an active member of (SYSTEM/NULL and other
+// libraries' notifications are excluded by the membership EXISTS); when
+// unrestricted is true (instance admin) every notification is in scope.
+func (r *NotificationRepository) List(ctx context.Context, userID int64, unrestricted bool, limit, offset int, unreadOnly bool) ([]models.Notification, int, error) {
 	if err := requirePositiveUserID("NotificationRepository.List", userID); err != nil {
 		return nil, 0, err
 	}
@@ -111,7 +132,7 @@ func (r *NotificationRepository) List(ctx context.Context, userID int64, limit, 
 		LEFT JOIN notification_hidden_state nhs
 			ON nhs.notification_id = n.id AND nhs.user_id = ?
 		WHERE nhs.user_id IS NULL`
-	query := `SELECT n.id, n.type, n.title, n.body, n.category, n.metadata, n.created_at, nrs.user_id
+	query := `SELECT n.id, n.type, n.title, n.body, n.category, n.library_id, n.metadata, n.created_at, nrs.user_id
 		FROM notifications n
 		LEFT JOIN notification_read_state nrs
 			ON nrs.notification_id = n.id AND nrs.user_id = ?
@@ -126,9 +147,17 @@ func (r *NotificationRepository) List(ctx context.Context, userID int64, limit, 
 		query += ` AND nrs.user_id IS NULL`
 	}
 
+	if !unrestricted {
+		visibility := ` AND ` + bookVisibleToUserCondition("n.library_id")
+		countQuery += visibility
+		query += visibility
+		countArgs = appendBookVisibleToUserArgs(countArgs, userID)
+		listArgs = appendBookVisibleToUserArgs(listArgs, userID)
+	}
+
 	countQuery = r.db.Dialect().RewritePlaceholders(countQuery)
 	var total int
-	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and membership roles are still bound as parameters
 	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting notifications for list (userID=%d limit=%d offset=%d unreadOnly=%t): %w", userID, limit, offset, unreadOnly, err)
 	}
@@ -137,7 +166,7 @@ func (r *NotificationRepository) List(ctx context.Context, userID int64, limit, 
 	listArgs = append(listArgs, limit, offset)
 	query = r.db.Dialect().RewritePlaceholders(query)
 
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values and user id are still bound as parameters
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values, user id and membership roles are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, query, listArgs...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing notifications (userID=%d limit=%d offset=%d unreadOnly=%t): %w", userID, limit, offset, unreadOnly, err)
@@ -148,15 +177,16 @@ func (r *NotificationRepository) List(ctx context.Context, userID int64, limit, 
 	for rows.Next() {
 		var n models.Notification
 		var body, metadata sql.NullString
-		var readState sql.NullInt64
+		var libraryID, readState sql.NullInt64
 
 		if err := rows.Scan(
-			&n.ID, &n.Type, &n.Title, &body, &n.Category, &metadata, &n.CreatedAt, &readState,
+			&n.ID, &n.Type, &n.Title, &body, &n.Category, &libraryID, &metadata, &n.CreatedAt, &readState,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scanning notification row: %w", err)
 		}
 
 		n.Body = body.String
+		n.LibraryID = toInt64Ptr(libraryID)
 		n.Metadata = metadata.String
 		n.IsRead = readState.Valid
 		notifications = append(notifications, n)
@@ -168,22 +198,30 @@ func (r *NotificationRepository) List(ctx context.Context, userID int64, limit, 
 }
 
 // UnreadCount returns the number of visible notifications the given user has
-// not read (no notification_read_state row for that user).
-func (r *NotificationRepository) UnreadCount(ctx context.Context, userID int64) (int, error) {
+// not read (no notification_read_state row for that user). When unrestricted is
+// false the count is restricted to notifications scoped to a library the user
+// is an active member of; when true (instance admin) every notification counts.
+func (r *NotificationRepository) UnreadCount(ctx context.Context, userID int64, unrestricted bool) (int, error) {
 	if err := requirePositiveUserID("NotificationRepository.UnreadCount", userID); err != nil {
 		return 0, err
 	}
 	var count int
-	query := r.db.Dialect().RewritePlaceholders(`
+	query := `
 		SELECT COUNT(*)
 		FROM notifications n
 		LEFT JOIN notification_read_state nrs
 			ON nrs.notification_id = n.id AND nrs.user_id = ?
 		LEFT JOIN notification_hidden_state nhs
 			ON nhs.notification_id = n.id AND nhs.user_id = ?
-		WHERE nrs.user_id IS NULL AND nhs.user_id IS NULL`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id is still bound as a parameter
-	err := r.db.Reader().QueryRowContext(ctx, query, userID, userID).Scan(&count)
+		WHERE nrs.user_id IS NULL AND nhs.user_id IS NULL`
+	args := []any{userID, userID}
+	if !unrestricted {
+		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
+		args = appendBookVisibleToUserArgs(args, userID)
+	}
+	query = r.db.Dialect().RewritePlaceholders(query)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and membership roles are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, args...).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("counting unread notifications for user %d: %w", userID, err)
 	}
@@ -191,25 +229,35 @@ func (r *NotificationRepository) UnreadCount(ctx context.Context, userID int64) 
 }
 
 // MarkAsRead records that the given user has read the notification with the
-// given ID. It verifies the notification exists (returning ErrNotFound wrapped
-// with the id otherwise, preserving the prior behavior), then idempotently
+// given ID. It verifies the notification exists AND is visible to the user
+// (returning ErrNotFound wrapped with the id otherwise), then idempotently
 // inserts a notification_read_state row (ON CONFLICT DO NOTHING), so calling it
-// twice is a no-op rather than an error.
-func (r *NotificationRepository) MarkAsRead(ctx context.Context, userID, id int64) error {
+// twice is a no-op rather than an error. When unrestricted is false a
+// notification the user cannot see behaves as ErrNotFound — the INSERT...SELECT
+// membership EXISTS prevents creating read state for (or probing the existence
+// of) an invisible notification.
+func (r *NotificationRepository) MarkAsRead(ctx context.Context, userID int64, unrestricted bool, id int64) error {
 	if err := requirePositiveUserID("NotificationRepository.MarkAsRead", userID); err != nil {
 		return err
 	}
 
-	query := r.db.Dialect().RewritePlaceholders(`
+	query := `
 		INSERT INTO notification_read_state (notification_id, user_id, read_at)
 		SELECT n.id, ?, ?
 		FROM notifications n
 		LEFT JOIN notification_hidden_state nhs
 			ON nhs.notification_id = n.id AND nhs.user_id = ?
-		WHERE n.id = ? AND nhs.user_id IS NULL
-		ON CONFLICT DO NOTHING`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id, user id and timestamp are still bound as parameters
-	result, err := r.db.Writer().ExecContext(ctx, query, userID, models.Now(), userID, id)
+		WHERE n.id = ? AND nhs.user_id IS NULL`
+	args := []any{userID, models.Now(), userID, id}
+	if !unrestricted {
+		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
+		args = appendBookVisibleToUserArgs(args, userID)
+	}
+	query += `
+		ON CONFLICT DO NOTHING`
+	query = r.db.Dialect().RewritePlaceholders(query)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id, user id, timestamp and membership roles are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("marking notification %d as read for user %d: %w", id, userID, err)
 	}
@@ -218,7 +266,7 @@ func (r *NotificationRepository) MarkAsRead(ctx context.Context, userID, id int6
 		return fmt.Errorf("getting rows affected: %w", err)
 	}
 	if affected == 0 {
-		if err := r.notificationVisibleForUser(ctx, userID, id); err != nil {
+		if err := r.notificationVisibleForUser(ctx, userID, unrestricted, id); err != nil {
 			return err
 		}
 	}
@@ -228,13 +276,15 @@ func (r *NotificationRepository) MarkAsRead(ctx context.Context, userID, id int6
 // MarkAllAsRead records that the given user has read every notification they
 // have not yet read. Each insert is idempotent (ON CONFLICT DO NOTHING) and the
 // INSERT...SELECT only targets notifications without an existing read_state row
-// for the user, so already-read rows keep their original read_at.
-func (r *NotificationRepository) MarkAllAsRead(ctx context.Context, userID int64) error {
+// for the user, so already-read rows keep their original read_at. When
+// unrestricted is false only notifications scoped to a library the user is an
+// active member of are marked; SYSTEM/other-library notifications are skipped.
+func (r *NotificationRepository) MarkAllAsRead(ctx context.Context, userID int64, unrestricted bool) error {
 	if err := requirePositiveUserID("NotificationRepository.MarkAllAsRead", userID); err != nil {
 		return err
 	}
 
-	query := r.db.Dialect().RewritePlaceholders(`
+	query := `
 		INSERT INTO notification_read_state (notification_id, user_id, read_at)
 		SELECT n.id, ?, ?
 		FROM notifications n
@@ -243,30 +293,47 @@ func (r *NotificationRepository) MarkAllAsRead(ctx context.Context, userID int64
 		WHERE NOT EXISTS (
 			SELECT 1 FROM notification_read_state nrs
 			WHERE nrs.notification_id = n.id AND nrs.user_id = ?
-		) AND nhs.user_id IS NULL
-		ON CONFLICT DO NOTHING`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and timestamp are still bound as parameters
-	if _, err := r.db.Writer().ExecContext(ctx, query, userID, models.Now(), userID, userID); err != nil {
+		) AND nhs.user_id IS NULL`
+	args := []any{userID, models.Now(), userID, userID}
+	if !unrestricted {
+		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
+		args = appendBookVisibleToUserArgs(args, userID)
+	}
+	query += `
+		ON CONFLICT DO NOTHING`
+	query = r.db.Dialect().RewritePlaceholders(query)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id, timestamp and membership roles are still bound as parameters
+	if _, err := r.db.Writer().ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("marking all notifications as read for user %d: %w", userID, err)
 	}
 	return nil
 }
 
 // notificationVisibleForUser returns ErrNotFound (wrapped with the id) when no
-// notification row has the given id or when the given user has hidden it.
-func (r *NotificationRepository) notificationVisibleForUser(ctx context.Context, userID, id int64) error {
+// notification row has the given id, when the given user has hidden it, or
+// (when unrestricted is false) when the notification is not scoped to a library
+// the user is an active member of. The membership EXISTS makes the existence
+// probe return ErrNotFound for SYSTEM/other-library notifications so a
+// non-member cannot distinguish "does not exist" from "not visible to me".
+func (r *NotificationRepository) notificationVisibleForUser(ctx context.Context, userID int64, unrestricted bool, id int64) error {
 	if err := requirePositiveUserID("NotificationRepository.notificationVisibleForUser", userID); err != nil {
 		return err
 	}
-	query := r.db.Dialect().RewritePlaceholders(`
+	query := `
 		SELECT 1
 		FROM notifications n
 		LEFT JOIN notification_hidden_state nhs
 			ON nhs.notification_id = n.id AND nhs.user_id = ?
-		WHERE n.id = ? AND nhs.user_id IS NULL`)
+		WHERE n.id = ? AND nhs.user_id IS NULL`
+	args := []any{userID, id}
+	if !unrestricted {
+		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
+		args = appendBookVisibleToUserArgs(args, userID)
+	}
+	query = r.db.Dialect().RewritePlaceholders(query)
 	var exists int
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
-	err := r.db.Reader().QueryRowContext(ctx, query, userID, id).Scan(&exists)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id, user id and membership roles are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, args...).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("notification %d: %w", id, ErrNotFound)
 	}
@@ -277,21 +344,31 @@ func (r *NotificationRepository) notificationVisibleForUser(ctx context.Context,
 }
 
 // HideForUser hides a notification from the given user's notification views
-// without deleting the shared broadcast row or any other user's state.
-func (r *NotificationRepository) HideForUser(ctx context.Context, userID, id int64) error {
+// without deleting the shared broadcast row or any other user's state. When
+// unrestricted is false a notification the user cannot see behaves as
+// ErrNotFound — the membership EXISTS prevents creating hide state for (or
+// probing the existence of) an invisible notification.
+func (r *NotificationRepository) HideForUser(ctx context.Context, userID int64, unrestricted bool, id int64) error {
 	if err := requirePositiveUserID("NotificationRepository.HideForUser", userID); err != nil {
 		return err
 	}
-	query := r.db.Dialect().RewritePlaceholders(`
+	query := `
 		INSERT INTO notification_hidden_state (notification_id, user_id, hidden_at)
 		SELECT n.id, ?, ?
 		FROM notifications n
 		LEFT JOIN notification_hidden_state nhs
 			ON nhs.notification_id = n.id AND nhs.user_id = ?
-		WHERE n.id = ? AND nhs.user_id IS NULL
-		ON CONFLICT DO NOTHING`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id, user id and timestamp are still bound as parameters
-	result, err := r.db.Writer().ExecContext(ctx, query, userID, models.Now(), userID, id)
+		WHERE n.id = ? AND nhs.user_id IS NULL`
+	args := []any{userID, models.Now(), userID, id}
+	if !unrestricted {
+		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
+		args = appendBookVisibleToUserArgs(args, userID)
+	}
+	query += `
+		ON CONFLICT DO NOTHING`
+	query = r.db.Dialect().RewritePlaceholders(query)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id, user id, timestamp and membership roles are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("hiding notification %d for user %d: %w", id, userID, err)
 	}
@@ -300,7 +377,7 @@ func (r *NotificationRepository) HideForUser(ctx context.Context, userID, id int
 		return fmt.Errorf("getting rows affected: %w", err)
 	}
 	if affected == 0 {
-		if err := r.notificationVisibleForUser(ctx, userID, id); err != nil {
+		if err := r.notificationVisibleForUser(ctx, userID, unrestricted, id); err != nil {
 			return err
 		}
 	}
@@ -308,7 +385,7 @@ func (r *NotificationRepository) HideForUser(ctx context.Context, userID, id int
 }
 
 // DeleteGlobal removes a notification by ID for every user. Notifications are
-// global broadcast rows; this deletes the row for everyone and the per-user
+// broadcast rows; this deletes the row for everyone and the per-user
 // notification_read_state / notification_hidden_state rows cascade via the FK.
 // Public user-facing delete flows must call HideForUser instead.
 func (r *NotificationRepository) DeleteGlobal(ctx context.Context, id int64) error {

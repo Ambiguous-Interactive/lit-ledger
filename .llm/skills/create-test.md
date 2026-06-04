@@ -74,6 +74,31 @@ See [go-testing-patterns](./go-testing-patterns.md) for the canonical test struc
 6. **Check errors explicitly** — never ignore returned errors
 7. **Use `t.Parallel()`** where safe for faster test runs
 
+## Source-Level Contract Tests (Narrow Exemptions Only)
+
+Contract tests that scan Go source MUST use AST + token positions (rule 17),
+resolve package names via `testutil.ImportLocalNames` (rule 19), and walk via
+`testutil.WalkGoSourceFiles` (rule 23).
+
+When a real false positive needs exempting, exempt the **narrow shape**, never
+a whole file. A whole-file skip hides every *future* violation added to that
+file — the contract quietly stops protecting it (rule 59).
+
+- ❌ `if filepath.Base(path) == "foo.go" { continue }` — whole-file skip; banned
+  by `TestContractTestsDoNotWholeFileSkip`. The `!=` only-this-file and bare
+  `path == "foo.go"` forms are equally banned.
+- ✅ Function-level `(path,func)` map — new functions in the same file stay
+  covered. See `stat_before_open_contract_test.go`.
+- ✅ Token-position range — exempt only `[fn.Pos(), fn.End())` of the one
+  sanctioned helper. See `serializable_tx_contract_test.go`.
+- ✅ Snippet allowlist with **stale-entry detection** — fail when any entry
+  matches nothing. See `sql_limit_order_contract_test.go`.
+
+Don't scope a scan to one located function's body either: anchor to a stable
+call seam scanned across the whole package (e.g. `validateHostBindPath`), so a
+read in a callee is still covered. Carry a detector unit test (in-memory source,
+exact violation counts) so a refactor can't silently disarm the contract.
+
 ## After Creating
 
 ```bash

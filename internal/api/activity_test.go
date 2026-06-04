@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // fakeActivityEnrich serves up an active enrichment job for the
@@ -118,14 +120,12 @@ func TestActivityStream_DeliversBusEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("Do: %v", err)
-	}
+	resp, frames := testutil.OpenSSEStream(t, http.DefaultClient, req)
 	t.Cleanup(func() { _ = resp.Body.Close() })
 
-	// Allow the subscriber to register.
-	time.Sleep(80 * time.Millisecond)
+	// ActivityHandler.Stream writes the initial keepalive after Subscribe, so
+	// receiving it proves the bus subscriber is registered before publishing.
+	testutil.WaitForSSEFrameContaining(t, frames, time.Second, "keepalive", "initial keepalive frame")
 
 	bus.Publish(context.Background(), eventbus.MustNewEvent(
 		eventbus.TopicJobs,
@@ -133,39 +133,10 @@ func TestActivityStream_DeliversBusEvents(t *testing.T) {
 		eventbus.WithResource("enrichment_job", "7"),
 	))
 
-	// Drain frames until we either see an activity frame or hit the
-	// deadline. Each Read returns one chunk; the activity stream emits
-	// the initial keepalive, an empty snapshot (no active job), then
-	// the published progress event.
-	deadline := time.Now().Add(2 * time.Second)
-	gotActivity := false
-	for time.Now().Before(deadline) {
-		buf := make([]byte, 4096)
-		n, err := resp.Body.Read(buf)
-		if n > 0 && contains(string(buf[:n]), "event: activity") {
-			gotActivity = true
-			break
-		}
-		if err != nil {
-			break
-		}
+	frame := testutil.WaitForSSEFrameContaining(t, frames, 2*time.Second, `"id":"7"`, "activity event frame for job 7")
+	if !strings.Contains(frame, "event: activity") {
+		t.Fatalf("activity frame = %q, want event: activity", frame)
 	}
-	if !gotActivity {
-		t.Fatalf("did not receive activity frame within deadline")
-	}
-}
-
-func contains(haystack, needle string) bool {
-	return len(needle) > 0 && len(haystack) >= len(needle) && indexOf(haystack, needle) >= 0
-}
-
-func indexOf(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }
 
 // newActivityTestServer wraps an httptest.Server with a real Echo

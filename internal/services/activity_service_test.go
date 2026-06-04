@@ -88,9 +88,6 @@ func TestActivityService_SubscribeRelaysProgressEvents(t *testing.T) {
 	}
 	defer unsub()
 
-	// give the subscriber goroutine a chance to register
-	time.Sleep(20 * time.Millisecond)
-
 	bus.Publish(context.Background(), eventbus.MustNewEvent(
 		eventbus.TopicJobs,
 		eventbus.ActionProgress,

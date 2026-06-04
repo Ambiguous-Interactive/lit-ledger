@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 // TestEventsHandlerStreamDeliversPublishedEvent verifies that an event
@@ -35,10 +35,9 @@ func TestEventsHandlerStreamDeliversPublishedEvent(t *testing.T) {
 	resp, frames := openEventsStream(t, server.URL+"/api/events?topics=books")
 	t.Cleanup(func() { _ = resp.Body.Close() })
 
-	// Allow the subscriber to register before publishing. The subscribe
-	// path is synchronous on the server, but the SSE response only flushes
-	// headers after Subscribe returns, so reading the first keepalive
-	// proves the subscription is live.
+	// Wait for the initial keepalive before publishing. The subscribe path is
+	// synchronous on the server, but the SSE response only flushes headers after
+	// Subscribe returns, so reading the keepalive proves the subscription is live.
 	select {
 	case frame := <-frames:
 		if !strings.Contains(frame, "keepalive") {
@@ -168,7 +167,7 @@ func TestEventsHandlerStreamCancellationClosesStream(t *testing.T) {
 	// Read the initial keepalive then cancel; the body read must EOF
 	// promptly once the server-side handler observes the cancellation.
 	reader := bufio.NewReader(resp.Body)
-	if _, err := readSSEFrame(reader); err != nil {
+	if _, err := testutil.ReadSSEFrame(reader); err != nil {
 		_ = resp.Body.Close()
 		t.Fatalf("read initial keepalive: %v", err)
 	}
@@ -206,57 +205,9 @@ func newEventsTestServer(t *testing.T, bus *eventbus.Bus) *httptest.Server {
 // between two blank lines (the SSE record separator).
 func openEventsStream(t *testing.T, url string) (*http.Response, <-chan string) {
 	t.Helper()
-	resp, err := http.Get(url) //nolint:gosec // test fixture; URL controlled by test
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		t.Fatalf("GET %s: %v", url, err)
+		t.Fatalf("NewRequest: %v", err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		t.Fatalf("GET %s: status = %d, body = %s", url, resp.StatusCode, string(body))
-	}
-	if got := resp.Header.Get("Content-Type"); got != "text/event-stream" {
-		body, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		t.Fatalf("Content-Type = %q, want text/event-stream; body = %s", got, string(body))
-	}
-
-	frames := make(chan string, 8)
-	var once sync.Once
-	closeFrames := func() { once.Do(func() { close(frames) }) }
-
-	go func() {
-		defer closeFrames()
-		reader := bufio.NewReader(resp.Body)
-		for {
-			frame, err := readSSEFrame(reader)
-			if err != nil {
-				return
-			}
-			frames <- frame
-		}
-	}()
-	return resp, frames
-}
-
-// readSSEFrame reads one SSE frame (the bytes up to and including the
-// terminating blank line) from r. EOF on a fresh frame returns io.EOF.
-func readSSEFrame(r *bufio.Reader) (string, error) {
-	var b strings.Builder
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			if b.Len() > 0 && err == io.EOF {
-				return b.String(), nil
-			}
-			return "", err
-		}
-		if line == "\n" || line == "\r\n" {
-			if b.Len() == 0 {
-				continue
-			}
-			return b.String(), nil
-		}
-		b.WriteString(line)
-	}
+	return testutil.OpenSSEStream(t, http.DefaultClient, req)
 }

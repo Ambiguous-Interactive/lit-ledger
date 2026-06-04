@@ -1021,38 +1021,54 @@ classifications:
     rationale: SNS test push. Gated by unsafeAdmin middleware.
 
   # ---------------------------------------------------------------
-  # Notifications (per-user)
+  # Notifications (per-user read/hide state + per-library visibility)
   # ---------------------------------------------------------------
   - method: GET
     path: /api/notifications
     classification: authenticated
     rationale: >-
-      List caller's notifications. Service-layer scopes by user ID
-      (per-user, not per-library).
+      List caller's notifications. Service-layer scopes by user id for
+      read/hide state AND by library membership for visibility: a
+      library-scoped notification is visible only to active members of that
+      library, a SYSTEM (NULL library) notification only to instance admins;
+      instance admins see all.
   - method: GET
     path: /api/notifications/stream
     classification: authenticated
-    rationale: SSE stream of caller's notifications.
+    rationale: >-
+      SSE stream of the caller's visible notifications; each frame is filtered
+      to the caller's active library memberships (instance admins see all,
+      SYSTEM notifications are admin-only).
   - method: GET
     path: /api/notifications/unread-count
     classification: authenticated
-    rationale: Caller's unread notification count.
+    rationale: >-
+      Caller's unread notification count, restricted to library-visible
+      notifications (SYSTEM/NULL excluded for non-admins).
   - method: GET
     path: /api/notifications/:id
     classification: authenticated
-    rationale: Caller's own notification detail; service-layer ownership check.
+    rationale: >-
+      Caller's own notification detail; service-layer ownership AND library
+      membership check (invisible notifications return 404).
   - method: PUT
     path: /api/notifications/:id/read
     classification: authenticated
-    rationale: Mark caller's notification as read.
+    rationale: >-
+      Mark caller's notification as read; library-membership scoped (marking an
+      invisible notification returns 404).
   - method: PUT
     path: /api/notifications/read-all
     classification: authenticated
-    rationale: Mark all caller's notifications as read.
+    rationale: >-
+      Mark all caller's visible notifications as read (library-membership
+      scoped; SYSTEM/other-library rows untouched for non-admins).
   - method: DELETE
     path: /api/notifications/:id
     classification: authenticated
-    rationale: Delete a caller's notification.
+    rationale: >-
+      Hide a caller's notification (per-user hide state); library-membership
+      scoped, never a global purge.
 
   # ---------------------------------------------------------------
   # Realtime + activity (conditional on bus wiring)

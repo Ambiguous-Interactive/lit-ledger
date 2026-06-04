@@ -29,12 +29,35 @@ func TestDBRepositoriesUseSharedPaginationNormalization(t *testing.T) {
 	}
 	dbRoot := filepath.Dir(thisFile)
 
+	// paginationNormalizerExemptions are the canonical shared normalizers whose
+	// bodies legitimately contain the inline clamp shapes this contract forbids
+	// everywhere else. They are exempted by (file, function) — NOT by skipping
+	// the whole pagination.go file — so every OTHER function in pagination.go
+	// (today or future) stays subject to the rule. A rename of either normalizer
+	// is self-correcting: the renamed body is no longer exempt, so its clamps
+	// trip the contract until the key here is updated. Mirrors the function-level
+	// exemption in stat_before_open_contract_test.go.
+	//
+	// Keyed by forward-slash path relative to dbRoot (not the bare base name):
+	// WalkGoSourceFiles recurses into internal/db/dialect and
+	// internal/db/migrations, so a future <subdir>/pagination.go must NOT inherit
+	// this carve-out. The same full-path keying is why stat_before_open keys on
+	// "internal/db/db.go" rather than "db.go".
+	paginationNormalizerExemptions := map[string]map[string]bool{
+		"pagination.go": {
+			"normalizePagination":          true,
+			"normalizeUnboundedPagination": true,
+		},
+	}
+
 	files := testutil.WalkGoSourceFiles(t, []string{dbRoot}, testutil.WalkOptions{})
 	var violations []string
 	for _, path := range files {
-		if filepath.Base(path) == "pagination.go" {
-			continue
+		rel, err := filepath.Rel(dbRoot, path)
+		if err != nil {
+			t.Fatalf("filepath.Rel(%q, %q): %v", dbRoot, path, err)
 		}
+		relSlash := filepath.ToSlash(rel)
 
 		fset := token.NewFileSet()
 		fileAST, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
@@ -42,19 +65,8 @@ func TestDBRepositoriesUseSharedPaginationNormalization(t *testing.T) {
 			t.Errorf("parser.ParseFile(%q): %v", path, err)
 			continue
 		}
-
-		ast.Inspect(fileAST, func(n ast.Node) bool {
-			ifStmt, ok := n.(*ast.IfStmt)
-			if !ok {
-				return true
-			}
-			if !isInlinePaginationNormalization(ifStmt) {
-				return true
-			}
-			pos := fset.Position(ifStmt.Pos())
-			violations = append(violations, pos.String())
-			return true
-		})
+		violations = append(violations,
+			inlinePaginationNormalizationViolations(fset, fileAST, paginationNormalizerExemptions[relSlash])...)
 	}
 
 	if len(violations) > 0 {
@@ -63,6 +75,77 @@ func TestDBRepositoriesUseSharedPaginationNormalization(t *testing.T) {
 			"inline DB pagination normalization detected:\n%s\n\nFix: call normalizePagination or normalizeUnboundedPagination so repository defaults, caps, and offset clamping cannot drift.",
 			strings.Join(violations, "\n"),
 		)
+	}
+}
+
+// inlinePaginationNormalizationViolations is the per-file detection seam for
+// TestDBRepositoriesUseSharedPaginationNormalization. It reports every inline
+// limit/offset clamp `if` in fileAST EXCEPT those inside a function named in
+// exempt (the (file,func) carve-out for the shared normalizers). Keeping it a
+// standalone helper lets the exemption be unit-tested directly, so a refactor
+// cannot silently widen the carve-out back to a whole-file skip.
+func inlinePaginationNormalizationViolations(fset *token.FileSet, fileAST *ast.File, exempt map[string]bool) []string {
+	var violations []string
+	for _, decl := range fileAST.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || exempt[fn.Name.Name] {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			ifStmt, ok := n.(*ast.IfStmt)
+			if !ok {
+				return true
+			}
+			if !isInlinePaginationNormalization(ifStmt) {
+				return true
+			}
+			violations = append(violations, fset.Position(ifStmt.Pos()).String())
+			return true
+		})
+	}
+	return violations
+}
+
+// TestInlinePaginationExemptionIsFunctionScoped proves the carve-out replacing
+// the old whole-file pagination.go skip is function-scoped: an exempt normalizer
+// is not flagged, but a NON-normalizer function carrying the same inline clamp —
+// living in the very same file — still trips the contract. This is the
+// regression guard for the narrowed exemption.
+func TestInlinePaginationExemptionIsFunctionScoped(t *testing.T) {
+	t.Parallel()
+
+	const src = `package db
+
+func normalizePagination(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = defaultPaginationLimit
+	}
+	return limit, offset
+}
+
+func ListThings(limit, offset int) {
+	if limit <= 0 {
+		limit = defaultPaginationLimit
+	}
+	_ = offset
+}
+`
+	fset := token.NewFileSet()
+	fileAST, err := parser.ParseFile(fset, "pagination.go", src, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parser.ParseFile() returned unexpected error: %v", err)
+	}
+
+	exempt := map[string]bool{
+		"normalizePagination":          true,
+		"normalizeUnboundedPagination": true,
+	}
+	got := inlinePaginationNormalizationViolations(fset, fileAST, exempt)
+	if len(got) != 1 {
+		t.Fatalf("inlinePaginationNormalizationViolations() = %d violations, want 1 (ListThings only): %#v", len(got), got)
+	}
+	if !strings.Contains(got[0], "pagination.go") {
+		t.Fatalf("violation should reference pagination.go, got %q", got[0])
 	}
 }
 
@@ -75,13 +158,14 @@ func TestDBLimitOffsetSQLRequiresSharedPaginationNormalization(t *testing.T) {
 	}
 	dbRoot := filepath.Dir(thisFile)
 
+	// pagination.go is scanned, not skipped: the SQL-use detector
+	// (paginationSQLNormalizationViolations) only flags a limit/offset function
+	// that actually builds or passes pagination SQL before normalizing, and the
+	// shared normalizers do neither (they clamp and return), so they are
+	// correctly not flagged without a file- or function-level carve-out.
 	files := testutil.WalkGoSourceFiles(t, []string{dbRoot}, testutil.WalkOptions{})
 	var violations []string
 	for _, path := range files {
-		if filepath.Base(path) == "pagination.go" {
-			continue
-		}
-
 		fset := token.NewFileSet()
 		fileAST, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {

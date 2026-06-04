@@ -60,7 +60,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			t.Error("notification.CreatedAt should not be zero")
 		}
 
-		got, err := repo.GetByID(ctx, userID, id)
+		got, err := repo.GetByID(ctx, userID, true, id)
 		if err != nil {
 			t.Fatalf("GetByID() returned unexpected error: %v", err)
 		}
@@ -87,7 +87,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 	t.Run("get not found", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := repo.GetByID(ctx, userID, 99999)
+		_, err := repo.GetByID(ctx, userID, true, 99999)
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("GetByID() error = %v, want ErrNotFound", err)
 		}
@@ -111,7 +111,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			}
 		}
 
-		notifications, total, err := listRepo.List(ctx, listUser, 10, 0, false)
+		notifications, total, err := listRepo.List(ctx, listUser, true, 10, 0, false)
 		if err != nil {
 			t.Fatalf("List() returned unexpected error: %v", err)
 		}
@@ -160,7 +160,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 
-				records, total, err := pagRepo.List(ctx, pagUser, tc.limit, tc.offset, false)
+				records, total, err := pagRepo.List(ctx, pagUser, true, tc.limit, tc.offset, false)
 				if err != nil {
 					t.Fatalf("List(%d, %d) returned unexpected error: %v", tc.limit, tc.offset, err)
 				}
@@ -192,15 +192,15 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			}
 		}
 
-		notifications, _, err := unreadRepo.List(ctx, unreadUser, 10, 0, false)
+		notifications, _, err := unreadRepo.List(ctx, unreadUser, true, 10, 0, false)
 		if err != nil {
 			t.Fatalf("List() returned unexpected error: %v", err)
 		}
-		if err := unreadRepo.MarkAsRead(ctx, unreadUser, notifications[0].ID); err != nil {
+		if err := unreadRepo.MarkAsRead(ctx, unreadUser, true, notifications[0].ID); err != nil {
 			t.Fatalf("MarkAsRead() returned unexpected error: %v", err)
 		}
 
-		unread, total, err := unreadRepo.List(ctx, unreadUser, 10, 0, true)
+		unread, total, err := unreadRepo.List(ctx, unreadUser, true, 10, 0, true)
 		if err != nil {
 			t.Fatalf("List(unreadOnly) returned unexpected error: %v", err)
 		}
@@ -230,7 +230,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			}
 		}
 
-		count, err := countRepo.UnreadCount(ctx, countUser)
+		count, err := countRepo.UnreadCount(ctx, countUser, true)
 		if err != nil {
 			t.Fatalf("UnreadCount() returned unexpected error: %v", err)
 		}
@@ -238,12 +238,12 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			t.Errorf("UnreadCount() = %d, want 4", count)
 		}
 
-		notifications, _, _ := countRepo.List(ctx, countUser, 10, 0, false)
-		if err := countRepo.MarkAsRead(ctx, countUser, notifications[0].ID); err != nil {
+		notifications, _, _ := countRepo.List(ctx, countUser, true, 10, 0, false)
+		if err := countRepo.MarkAsRead(ctx, countUser, true, notifications[0].ID); err != nil {
 			t.Fatalf("MarkAsRead() returned unexpected error: %v", err)
 		}
 
-		count, err = countRepo.UnreadCount(ctx, countUser)
+		count, err = countRepo.UnreadCount(ctx, countUser, true)
 		if err != nil {
 			t.Fatalf("UnreadCount() returned unexpected error: %v", err)
 		}
@@ -265,15 +265,15 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			t.Fatalf("Create() returned unexpected error: %v", err)
 		}
 
-		if err := repo.MarkAsRead(ctx, userID, id); err != nil {
+		if err := repo.MarkAsRead(ctx, userID, true, id); err != nil {
 			t.Fatalf("MarkAsRead() returned unexpected error: %v", err)
 		}
 		// Idempotent second call.
-		if err := repo.MarkAsRead(ctx, userID, id); err != nil {
+		if err := repo.MarkAsRead(ctx, userID, true, id); err != nil {
 			t.Fatalf("MarkAsRead() repeated returned unexpected error: %v", err)
 		}
 
-		got, err := repo.GetByID(ctx, userID, id)
+		got, err := repo.GetByID(ctx, userID, true, id)
 		if err != nil {
 			t.Fatalf("GetByID() returned unexpected error: %v", err)
 		}
@@ -285,7 +285,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 	t.Run("mark as read not found", func(t *testing.T) {
 		t.Parallel()
 
-		err := repo.MarkAsRead(ctx, userID, 99999)
+		err := repo.MarkAsRead(ctx, userID, true, 99999)
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("MarkAsRead() error = %v, want ErrNotFound", err)
 		}
@@ -309,11 +309,11 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			}
 		}
 
-		if err := markAllRepo.MarkAllAsRead(ctx, markAllUser); err != nil {
+		if err := markAllRepo.MarkAllAsRead(ctx, markAllUser, true); err != nil {
 			t.Fatalf("MarkAllAsRead() returned unexpected error: %v", err)
 		}
 
-		count, err := markAllRepo.UnreadCount(ctx, markAllUser)
+		count, err := markAllRepo.UnreadCount(ctx, markAllUser, true)
 		if err != nil {
 			t.Fatalf("UnreadCount() returned unexpected error: %v", err)
 		}
@@ -340,15 +340,15 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			t.Fatalf("Create() returned unexpected error: %v", err)
 		}
 
-		if err := delRepo.HideForUser(ctx, delUser, id); err != nil {
+		if err := delRepo.HideForUser(ctx, delUser, true, id); err != nil {
 			t.Fatalf("HideForUser() returned unexpected error: %v", err)
 		}
 
-		_, err = delRepo.GetByID(ctx, delUser, id)
+		_, err = delRepo.GetByID(ctx, delUser, true, id)
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("GetByID() after HideForUser error = %v, want ErrNotFound", err)
 		}
-		if _, err := delRepo.GetByID(ctx, otherUser, id); err != nil {
+		if _, err := delRepo.GetByID(ctx, otherUser, true, id); err != nil {
 			t.Fatalf("GetByID(other user) after HideForUser returned error: %v", err)
 		}
 	})
@@ -356,7 +356,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 	t.Run("hide for user not found", func(t *testing.T) {
 		t.Parallel()
 
-		err := repo.HideForUser(ctx, userID, 99999)
+		err := repo.HideForUser(ctx, userID, true, 99999)
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("HideForUser() error = %v, want ErrNotFound", err)
 		}
@@ -376,7 +376,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 		if err := delRepo.DeleteGlobal(ctx, id); err != nil {
 			t.Fatalf("DeleteGlobal() returned unexpected error: %v", err)
 		}
-		_, err = delRepo.GetByID(ctx, delUser, id)
+		_, err = delRepo.GetByID(ctx, delUser, true, id)
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("GetByID() after DeleteGlobal error = %v, want ErrNotFound", err)
 		}
@@ -419,7 +419,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			t.Errorf("DeleteOlderThan() deleted = %d, want 1", deleted)
 		}
 
-		notifications, total, err := olderRepo.List(ctx, olderUser, 10, 0, false)
+		notifications, total, err := olderRepo.List(ctx, olderUser, true, 10, 0, false)
 		if err != nil {
 			t.Fatalf("List() returned unexpected error: %v", err)
 		}
@@ -445,7 +445,7 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 			t.Fatalf("Create() returned unexpected error: %v", err)
 		}
 
-		got, err := repo.GetByID(ctx, userID, id)
+		got, err := repo.GetByID(ctx, userID, true, id)
 		if err != nil {
 			t.Fatalf("GetByID() returned unexpected error: %v", err)
 		}
@@ -454,6 +454,87 @@ func TestNotificationRepositoryCRUD(t *testing.T) {
 		}
 		if got.Metadata != "" {
 			t.Errorf("got.Metadata = %q, want empty", got.Metadata)
+		}
+	})
+}
+
+func TestNotificationRepositoryLibraryScopeVisibility(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	repo := NewNotificationRepository(database)
+	ctx := context.Background()
+
+	libraryA := &models.Library{Name: "Notif Scope Library A"}
+	if _, err := NewLibraryRepository(database).Create(ctx, libraryA); err != nil {
+		t.Fatalf("creating library A: %v", err)
+	}
+	libraryB := &models.Library{Name: "Notif Scope Library B"}
+	if _, err := NewLibraryRepository(database).Create(ctx, libraryB); err != nil {
+		t.Fatalf("creating library B: %v", err)
+	}
+	memberID := seedNotificationTestUser(t, database, "Scope Member")
+	if err := NewLibraryMembershipRepository(database).Upsert(ctx, &models.LibraryMembership{
+		LibraryID: libraryA.ID,
+		UserID:    memberID,
+		Role:      models.InvitationRoleReader,
+	}); err != nil {
+		t.Fatalf("upserting membership: %v", err)
+	}
+
+	scopedA := &models.Notification{Type: "info", Title: "Scoped A", Category: "book_saved", LibraryID: &libraryA.ID}
+	scopedB := &models.Notification{Type: "info", Title: "Scoped B", Category: "book_saved", LibraryID: &libraryB.ID}
+	system := &models.Notification{Type: "info", Title: "System", Category: "backup_failed"}
+	for _, n := range []*models.Notification{scopedA, scopedB, system} {
+		if _, err := repo.Create(ctx, n); err != nil {
+			t.Fatalf("creating notification %q: %v", n.Title, err)
+		}
+	}
+
+	t.Run("member sees only own library", func(t *testing.T) {
+		t.Parallel()
+		listed, total, err := repo.List(ctx, memberID, false, 100, 0, false)
+		if err != nil {
+			t.Fatalf("List(member): %v", err)
+		}
+		if total != 1 || len(listed) != 1 || listed[0].ID != scopedA.ID {
+			t.Fatalf("member list = %+v total=%d, want only scopedA id=%d", listed, total, scopedA.ID)
+		}
+		if listed[0].LibraryID == nil || *listed[0].LibraryID != libraryA.ID {
+			t.Fatalf("member list[0].LibraryID = %v, want %d", listed[0].LibraryID, libraryA.ID)
+		}
+		if got, err := repo.UnreadCount(ctx, memberID, false); err != nil || got != 1 {
+			t.Fatalf("UnreadCount(member) = %d, %v; want 1, nil", got, err)
+		}
+	})
+
+	t.Run("member cannot see other library or system", func(t *testing.T) {
+		t.Parallel()
+		if _, err := repo.GetByID(ctx, memberID, false, scopedB.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("member GetByID(scopedB) err = %v, want ErrNotFound", err)
+		}
+		if _, err := repo.GetByID(ctx, memberID, false, system.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("member GetByID(system) err = %v, want ErrNotFound", err)
+		}
+		if err := repo.MarkAsRead(ctx, memberID, false, scopedB.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("member MarkAsRead(scopedB) err = %v, want ErrNotFound", err)
+		}
+		if err := repo.HideForUser(ctx, memberID, false, system.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("member HideForUser(system) err = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("admin sees all", func(t *testing.T) {
+		t.Parallel()
+		_, total, err := repo.List(ctx, memberID, true, 100, 0, false)
+		if err != nil {
+			t.Fatalf("List(admin): %v", err)
+		}
+		if total != 3 {
+			t.Fatalf("admin list total = %d, want 3", total)
+		}
+		if got, err := repo.GetByID(ctx, memberID, true, system.ID); err != nil || got.LibraryID != nil {
+			t.Fatalf("admin GetByID(system) = %+v, %v; want SYSTEM (nil LibraryID), nil", got, err)
 		}
 	})
 }

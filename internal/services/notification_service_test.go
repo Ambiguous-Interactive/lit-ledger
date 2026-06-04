@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -10,8 +11,10 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
-// newTestNotificationService creates a NotificationService backed by a fresh test DB.
-func newTestNotificationService(t *testing.T) *NotificationService {
+// newTestNotificationService creates a NotificationService backed by a fresh
+// test DB and returns the service plus the database so callers can seed users,
+// libraries, and memberships for the principal-aware paths.
+func newTestNotificationService(t *testing.T) (*NotificationService, *db.DB) {
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "notification-svc-test.db")
@@ -30,13 +33,59 @@ func newTestNotificationService(t *testing.T) *NotificationService {
 	}
 
 	repo := db.NewNotificationRepository(database)
-	return NewNotificationService(repo, nil, nil)
+	membershipRepo := db.NewLibraryMembershipRepository(database)
+	return NewNotificationService(repo, membershipRepo, nil, nil), database
+}
+
+// adminNotificationPrincipal returns an instance-admin principal (unrestricted
+// notification visibility) for the given user id.
+func adminNotificationPrincipal(userID int64) *AuthPrincipal {
+	return &AuthPrincipal{User: UserView{ID: userID}, InstanceAdmin: true}
+}
+
+// memberNotificationPrincipal returns a non-admin principal (membership-scoped
+// notification visibility) for the given user id.
+func memberNotificationPrincipal(userID int64) *AuthPrincipal {
+	return &AuthPrincipal{User: UserView{ID: userID}, InstanceAdmin: false}
+}
+
+func seedNotificationServiceUser(t *testing.T, database *db.DB, email string) int64 {
+	t.Helper()
+	userID, err := db.NewUserRepository(database).Create(context.Background(), &models.User{
+		DisplayName: "Notification Service " + email,
+		Email:       email,
+		Status:      models.UserStatusActive,
+	})
+	if err != nil {
+		t.Fatalf("creating notification service user %q: %v", email, err)
+	}
+	return userID
+}
+
+func seedNotificationServiceLibrary(t *testing.T, database *db.DB, name string) int64 {
+	t.Helper()
+	library := &models.Library{Name: name}
+	if _, err := db.NewLibraryRepository(database).Create(context.Background(), library); err != nil {
+		t.Fatalf("creating notification service library %q: %v", name, err)
+	}
+	return library.ID
+}
+
+func seedNotificationServiceMembership(t *testing.T, database *db.DB, libraryID, userID int64, role string) {
+	t.Helper()
+	if err := db.NewLibraryMembershipRepository(database).Upsert(context.Background(), &models.LibraryMembership{
+		LibraryID: libraryID,
+		UserID:    userID,
+		Role:      role,
+	}); err != nil {
+		t.Fatalf("upserting notification service membership lib=%d user=%d role=%q: %v", libraryID, userID, role, err)
+	}
 }
 
 func TestNotificationServiceValidation(t *testing.T) {
 	t.Parallel()
 
-	svc := newTestNotificationService(t)
+	svc, _ := newTestNotificationService(t)
 	ctx := context.Background()
 
 	t.Run("empty title", func(t *testing.T) {
@@ -109,7 +158,7 @@ func TestNotificationServiceValidation(t *testing.T) {
 func TestNotificationServiceCreate(t *testing.T) {
 	t.Parallel()
 
-	svc := newTestNotificationService(t)
+	svc, _ := newTestNotificationService(t)
 	ctx := context.Background()
 
 	n := &models.Notification{
@@ -127,9 +176,11 @@ func TestNotificationServiceCreate(t *testing.T) {
 		t.Errorf("Create() returned id = %d, want > 0", id)
 	}
 
-	got, err := svc.GetByID(ctx, int64(1), id)
+	// Create persists a SYSTEM notification (nil LibraryID) here; only an
+	// instance-admin principal can read it back.
+	got, err := svc.GetByIDForPrincipal(ctx, adminNotificationPrincipal(1), id)
 	if err != nil {
-		t.Fatalf("GetByID() returned unexpected error: %v", err)
+		t.Fatalf("GetByIDForPrincipal() returned unexpected error: %v", err)
 	}
 	if got.Title != "Import complete" {
 		t.Errorf("got.Title = %q, want %q", got.Title, "Import complete")
@@ -139,7 +190,7 @@ func TestNotificationServiceCreate(t *testing.T) {
 func TestNotificationServiceSubscribeUnsubscribe(t *testing.T) {
 	t.Parallel()
 
-	svc := newTestNotificationService(t)
+	svc, _ := newTestNotificationService(t)
 
 	clientID, ch := svc.Subscribe()
 	if clientID <= 0 {
@@ -166,7 +217,7 @@ func TestNotificationServiceSubscribeUnsubscribe(t *testing.T) {
 func TestNotificationServiceBroadcast(t *testing.T) {
 	t.Parallel()
 
-	svc := newTestNotificationService(t)
+	svc, _ := newTestNotificationService(t)
 	ctx := context.Background()
 
 	clientID1, ch1 := svc.Subscribe()
@@ -211,7 +262,7 @@ func TestNotificationServiceBroadcast(t *testing.T) {
 func TestNotificationServiceBroadcastSlowClient(t *testing.T) {
 	t.Parallel()
 
-	svc := newTestNotificationService(t)
+	svc, _ := newTestNotificationService(t)
 	ctx := context.Background()
 
 	clientID, ch := svc.Subscribe()
@@ -282,5 +333,242 @@ func TestRunAsyncNotificationSendRecoversPanic(t *testing.T) {
 		// If panic recovery is removed, this test process crashes.
 	case <-time.After(2 * time.Second):
 		t.Fatal("async send function was not invoked")
+	}
+}
+
+// TestNotificationServicePrincipalVisibility proves the principal-aware service
+// methods enforce library-scoped visibility: a member of library A sees only
+// library A's notification, an instance admin sees A's + the SYSTEM one, and a
+// non-member's read/mutate of an invisible notification is ErrNotFound while a
+// member's succeeds.
+func TestNotificationServicePrincipalVisibility(t *testing.T) {
+	t.Parallel()
+
+	svc, database := newTestNotificationService(t)
+	ctx := context.Background()
+
+	libraryA := seedNotificationServiceLibrary(t, database, "Svc Library A")
+	libraryB := seedNotificationServiceLibrary(t, database, "Svc Library B")
+	memberAID := seedNotificationServiceUser(t, database, "svc-member-a@example.test")
+	seedNotificationServiceMembership(t, database, libraryA, memberAID, models.InvitationRoleReader)
+	memberA := memberNotificationPrincipal(memberAID)
+	adminID := seedNotificationServiceUser(t, database, "svc-admin@example.test")
+	admin := adminNotificationPrincipal(adminID)
+
+	repo := db.NewNotificationRepository(database)
+	notifA := &models.Notification{Type: "info", Title: "A", Category: "book_saved", LibraryID: &libraryA}
+	notifB := &models.Notification{Type: "info", Title: "B", Category: "book_saved", LibraryID: &libraryB}
+	system := &models.Notification{Type: "info", Title: "System", Category: "backup_failed"}
+	for _, n := range []*models.Notification{notifA, notifB, system} {
+		if _, err := repo.Create(ctx, n); err != nil {
+			t.Fatalf("seeding notification %q: %v", n.Title, err)
+		}
+	}
+
+	// Member of A: List/UnreadCount/GetByID see only notifA.
+	listed, total, err := svc.ListForPrincipal(ctx, memberA, 100, 0, false)
+	if err != nil {
+		t.Fatalf("ListForPrincipal(memberA): %v", err)
+	}
+	if total != 1 || len(listed) != 1 || listed[0].ID != notifA.ID {
+		t.Fatalf("member A list = %+v total=%d, want only notifA id=%d", listed, total, notifA.ID)
+	}
+	if listed[0].LibraryID == nil || *listed[0].LibraryID != libraryA {
+		t.Fatalf("member A list[0].LibraryID = %v, want %d", listed[0].LibraryID, libraryA)
+	}
+	if got, err := svc.UnreadCountForPrincipal(ctx, memberA); err != nil || got != 1 {
+		t.Fatalf("UnreadCountForPrincipal(memberA) = %d, %v; want 1, nil", got, err)
+	}
+	if _, err := svc.GetByIDForPrincipal(ctx, memberA, notifB.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("member A GetByID(notifB) err = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.GetByIDForPrincipal(ctx, memberA, system.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("member A GetByID(system) err = %v, want ErrNotFound", err)
+	}
+
+	// Instance admin: sees all three (A + B + SYSTEM).
+	_, adminTotal, err := svc.ListForPrincipal(ctx, admin, 100, 0, false)
+	if err != nil {
+		t.Fatalf("ListForPrincipal(admin): %v", err)
+	}
+	if adminTotal != 3 {
+		t.Fatalf("admin list total = %d, want 3", adminTotal)
+	}
+	if got, err := svc.GetByIDForPrincipal(ctx, admin, system.ID); err != nil || got.LibraryID != nil {
+		t.Fatalf("admin GetByID(system) = %+v, %v; want SYSTEM (nil LibraryID), nil", got, err)
+	}
+
+	// Non-member mutate of invisible notification → ErrNotFound; member → ok.
+	if err := svc.MarkAsReadForPrincipal(ctx, memberA, notifB.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("member A MarkAsRead(notifB) err = %v, want ErrNotFound", err)
+	}
+	if err := svc.DeleteForPrincipal(ctx, memberA, system.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("member A Delete(system) err = %v, want ErrNotFound", err)
+	}
+	if err := svc.MarkAsReadForPrincipal(ctx, memberA, notifA.ID); err != nil {
+		t.Fatalf("member A MarkAsRead(notifA) err = %v, want nil", err)
+	}
+	if got, err := svc.UnreadCountForPrincipal(ctx, memberA); err != nil || got != 0 {
+		t.Fatalf("UnreadCountForPrincipal(memberA after read) = %d, %v; want 0, nil", got, err)
+	}
+
+	// Admin MarkAllAsRead clears all visible; admin can mark/delete the SYSTEM one.
+	if err := svc.MarkAllAsReadForPrincipal(ctx, admin); err != nil {
+		t.Fatalf("admin MarkAllAsRead: %v", err)
+	}
+	if got, err := svc.UnreadCountForPrincipal(ctx, admin); err != nil || got != 0 {
+		t.Fatalf("admin UnreadCount after MarkAllAsRead = %d, %v; want 0, nil", got, err)
+	}
+	if err := svc.DeleteForPrincipal(ctx, admin, system.ID); err != nil {
+		t.Fatalf("admin Delete(system): %v", err)
+	}
+
+	// Unauthenticated principal is rejected.
+	if _, _, err := svc.ListForPrincipal(ctx, nil, 100, 0, false); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("ListForPrincipal(nil) err = %v, want ErrUnauthenticated", err)
+	}
+}
+
+func TestNotificationStreamVisibilityForPrincipal(t *testing.T) {
+	t.Parallel()
+
+	svc, database := newTestNotificationService(t)
+	ctx := context.Background()
+
+	libraryA := seedNotificationServiceLibrary(t, database, "Stream Library A")
+	libraryB := seedNotificationServiceLibrary(t, database, "Stream Library B")
+	userID := seedNotificationServiceUser(t, database, "stream-user@example.test")
+	seedNotificationServiceMembership(t, database, libraryA, userID, models.InvitationRoleContributor)
+	seedNotificationServiceMembership(t, database, libraryB, userID, models.InvitationRoleRevoked)
+	member := memberNotificationPrincipal(userID)
+
+	set, unrestricted, err := svc.StreamVisibilityForPrincipal(ctx, member)
+	if err != nil {
+		t.Fatalf("StreamVisibilityForPrincipal(member): %v", err)
+	}
+	if unrestricted {
+		t.Fatal("member StreamVisibility unrestricted = true, want false")
+	}
+	if _, ok := set[libraryA]; !ok {
+		t.Fatalf("member visibility set missing active library A %d: %v", libraryA, set)
+	}
+	if _, ok := set[libraryB]; ok {
+		t.Fatalf("member visibility set must exclude revoked library B %d: %v", libraryB, set)
+	}
+
+	adminID := seedNotificationServiceUser(t, database, "stream-admin@example.test")
+	_, adminUnrestricted, err := svc.StreamVisibilityForPrincipal(ctx, adminNotificationPrincipal(adminID))
+	if err != nil {
+		t.Fatalf("StreamVisibilityForPrincipal(admin): %v", err)
+	}
+	if !adminUnrestricted {
+		t.Fatal("admin StreamVisibility unrestricted = false, want true")
+	}
+
+	if _, _, err := svc.StreamVisibilityForPrincipal(ctx, nil); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("StreamVisibilityForPrincipal(nil) err = %v, want ErrUnauthenticated", err)
+	}
+}
+
+// TestMembershipGrantsStreamVisibilityRevokedGuardIsIndependent pins the
+// `RevokedAt != nil` guard in StreamVisibilityForPrincipal SEPARATELY from the
+// role filter. The DB-backed TestNotificationStreamVisibilityForPrincipal can
+// only seed a revoked membership through Upsert, which couples role='revoked'
+// with a non-nil revoked_at (the library_memberships CHECK constraint forbids a
+// visibility-granting role carrying revoked_at), so on its own it cannot tell
+// whether the role check or the revoked check did the excluding. This pure-unit
+// case feeds the predicate a membership with a VISIBILITY-GRANTING role
+// (reader/contributor) BUT a non-nil RevokedAt and asserts it is excluded — so a
+// future refactor that drops the revoked guard (relying only on the role) is
+// caught here even though no such row can be persisted.
+func TestMembershipGrantsStreamVisibilityRevokedGuardIsIndependent(t *testing.T) {
+	t.Parallel()
+
+	revokedAt := models.Now()
+	cases := []struct {
+		name string
+		m    models.LibraryMembership
+		want bool
+	}{
+		{
+			name: "active reader is visible",
+			m:    models.LibraryMembership{LibraryID: 1, Role: models.InvitationRoleReader},
+			want: true,
+		},
+		{
+			name: "active contributor is visible",
+			m:    models.LibraryMembership{LibraryID: 1, Role: models.InvitationRoleContributor},
+			want: true,
+		},
+		{
+			name: "active library admin is visible",
+			m:    models.LibraryMembership{LibraryID: 1, Role: models.InvitationRoleLibraryAdmin},
+			want: true,
+		},
+		{
+			name: "revoked role is excluded",
+			m:    models.LibraryMembership{LibraryID: 1, Role: models.InvitationRoleRevoked, RevokedAt: &revokedAt},
+			want: false,
+		},
+		{
+			// The independence pin: a visibility-granting role string with
+			// revoked_at set must STILL be excluded by the RevokedAt guard.
+			name: "reader role with RevokedAt set is excluded by the revoked guard",
+			m:    models.LibraryMembership{LibraryID: 1, Role: models.InvitationRoleReader, RevokedAt: &revokedAt},
+			want: false,
+		},
+		{
+			name: "contributor role with RevokedAt set is excluded by the revoked guard",
+			m:    models.LibraryMembership{LibraryID: 1, Role: models.InvitationRoleContributor, RevokedAt: &revokedAt},
+			want: false,
+		},
+		{
+			name: "unknown role is excluded",
+			m:    models.LibraryMembership{LibraryID: 1, Role: "instance_admin"},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := membershipGrantsStreamVisibility(tc.m); got != tc.want {
+				t.Fatalf("membershipGrantsStreamVisibility(%+v) = %v, want %v", tc.m, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNotificationVisibleToStreamScope(t *testing.T) {
+	t.Parallel()
+
+	libraryA := int64(7)
+	libraryB := int64(8)
+	scopedA := &models.Notification{LibraryID: &libraryA}
+	scopedB := &models.Notification{LibraryID: &libraryB}
+	system := &models.Notification{LibraryID: nil}
+	set := map[int64]struct{}{libraryA: {}}
+
+	cases := []struct {
+		name         string
+		n            *models.Notification
+		set          map[int64]struct{}
+		unrestricted bool
+		want         bool
+	}{
+		{name: "admin sees scoped", n: scopedA, set: nil, unrestricted: true, want: true},
+		{name: "admin sees system", n: system, set: nil, unrestricted: true, want: true},
+		{name: "member sees own library", n: scopedA, set: set, unrestricted: false, want: true},
+		{name: "member excluded other library", n: scopedB, set: set, unrestricted: false, want: false},
+		{name: "member excluded system", n: system, set: set, unrestricted: false, want: false},
+		{name: "nil notification excluded for member", n: nil, set: set, unrestricted: false, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := notificationVisibleToStreamScope(tc.n, tc.set, tc.unrestricted); got != tc.want {
+				t.Fatalf("notificationVisibleToStreamScope = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

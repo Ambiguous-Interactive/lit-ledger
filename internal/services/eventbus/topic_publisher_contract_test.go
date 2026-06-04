@@ -37,12 +37,10 @@ func TestEveryKnownTopicHasProductionPublisher(t *testing.T) {
 		filepath.Join("..", "..", "..", "cmd"),
 	}
 
-	files := testutil.WalkGoSourceFiles(t, roots, testutil.WalkOptions{
-		IncludeTests: false,
-		// Exclude this package's own .go files because the constants
-		// themselves appear here as the canonical declaration site.
-		ExtraSkipDirs: nil,
-	})
+	// The eventbus definition package is excluded naturally by the per-file
+	// import check below (its files do not import themselves), so no directory
+	// skip is needed here.
+	files := testutil.WalkGoSourceFiles(t, roots, testutil.WalkOptions{IncludeTests: false})
 
 	// publishedTopics accumulates every string literal observed as the
 	// FIRST argument to a NewEvent / MustNewEvent / Bus.Publish call.
@@ -78,18 +76,17 @@ func TestEveryKnownTopicHasProductionPublisher(t *testing.T) {
 	}
 
 	for _, path := range files {
-		// Skip the eventbus package itself: the constants are declared
-		// here and the package's own tests would otherwise count as
-		// publishers.
-		if strings.Contains(path, "/internal/services/eventbus/") {
-			continue
-		}
-
 		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
 		}
 
+		// A file that does not import the eventbus package cannot name a
+		// qualified eventbus.TopicXxx producer, so it is skipped. This also
+		// excludes the eventbus package's own definition files (which reference
+		// the constants unqualified and never import themselves) WITHOUT a
+		// hard-coded directory skip — so a future eventbus SUB-package that does
+		// import eventbus and legitimately produces a topic still counts.
 		localNames, _, imported := testutil.ImportLocalNames(file, eventbusPath)
 		if !imported {
 			continue
