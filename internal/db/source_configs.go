@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
@@ -46,6 +48,24 @@ func NewSourceConfigRepository(db *DB) *SourceConfigRepository {
 // the column DEFAULT, and is one of the layouts parseSQLiteTime accepts
 // on the read path.
 const sourceConfigTimestampFormat = "2006-01-02 15:04:05"
+
+// sourceConfigTextOrderExpr pins text ordering to bytewise collation so
+// ListByLibraryIDs can merge batch results with Go's string comparator and
+// still match List's SQL ORDER BY across SQLite and Postgres locales.
+func sourceConfigTextOrderExpr(column string, d dialect.Dialect) string {
+	if d != nil && d.Name() == dialect.NamePostgres {
+		return column + ` COLLATE "C"`
+	}
+	return column + ` COLLATE BINARY`
+}
+
+func sourceConfigListOrderBy(d dialect.Dialect) string {
+	return sourceConfigTextOrderExpr("source_id", d) + ", " + sourceConfigTextOrderExpr("label", d) + ", library_id, id"
+}
+
+func sourceConfigBySourceOrderBy(d dialect.Dialect) string {
+	return sourceConfigTextOrderExpr("label", d) + ", library_id, id"
+}
 
 // sqliteDatetimeLayouts enumerates the formats SQLite's CURRENT_TIMESTAMP
 // and user-supplied DATETIME literals may use. The driver returns a plain
@@ -184,7 +204,7 @@ func (r *SourceConfigRepository) Get(ctx context.Context, id int64) (*models.Sou
 func (r *SourceConfigRepository) List(ctx context.Context) ([]models.SourceConfig, error) {
 	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, library_id, source_id, label, settings, enabled, created_at, updated_at
-		   FROM source_configs ORDER BY source_id, label, library_id, id`)
+		   FROM source_configs ORDER BY ` + sourceConfigListOrderBy(r.db.Dialect()))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
 	rows, err := r.db.Reader().QueryContext(ctx, query)
 	if err != nil {
@@ -206,11 +226,68 @@ func (r *SourceConfigRepository) List(ctx context.Context) ([]models.SourceConfi
 	return out, nil
 }
 
+// ListByLibraryIDs returns every source config row whose library_id is in the
+// supplied set, ordered identically to List. It is the membership-scoped read
+// used when a non-instance-admin library_admin lists source configs: passing
+// only the library ids they administer keeps the filter at the SQL layer
+// rather than fetching every row and discarding the unauthorized ones in
+// memory. An empty/nil id set returns an empty slice without touching the
+// database (a library_admin of zero libraries can see nothing).
+func (r *SourceConfigRepository) ListByLibraryIDs(ctx context.Context, libraryIDs []int64) ([]models.SourceConfig, error) {
+	libraryIDs = sortedUniqueInt64s(libraryIDs)
+	if len(libraryIDs) == 0 {
+		return []models.SourceConfig{}, nil
+	}
+
+	out := []models.SourceConfig{}
+	if err := forEachInt64Batch(libraryIDs, func(batch []int64) error {
+		placeholders, args := int64InClauseArgs(batch)
+		query := r.db.Dialect().RewritePlaceholders(
+			`SELECT id, library_id, source_id, label, settings, enabled, created_at, updated_at
+			   FROM source_configs
+			  WHERE library_id IN (` + placeholders + `)
+			  ORDER BY ` + sourceConfigListOrderBy(r.db.Dialect()))
+		//#nosec G701 -- placeholders are a fixed count of "?" tokens built from len(batch); every library id is bound as a parameter, never interpolated
+		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("listing source configs by libraries: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			cfg, err := scanSourceConfig(rows)
+			if err != nil {
+				return fmt.Errorf("scanning source config row: %w", err)
+			}
+			out = append(out, *cfg)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating source configs: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SourceID != out[j].SourceID {
+			return out[i].SourceID < out[j].SourceID
+		}
+		if out[i].Label != out[j].Label {
+			return out[i].Label < out[j].Label
+		}
+		if out[i].LibraryID != out[j].LibraryID {
+			return out[i].LibraryID < out[j].LibraryID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
 // ListBySource returns every source config row for a specific source ID.
 func (r *SourceConfigRepository) ListBySource(ctx context.Context, sourceID string) ([]models.SourceConfig, error) {
 	query := r.db.Dialect().RewritePlaceholders(
 		`SELECT id, library_id, source_id, label, settings, enabled, created_at, updated_at
-		   FROM source_configs WHERE source_id = ? ORDER BY label, library_id, id`)
+		   FROM source_configs WHERE source_id = ? ORDER BY ` + sourceConfigBySourceOrderBy(r.db.Dialect()))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; source id is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, sourceID)
 	if err != nil {

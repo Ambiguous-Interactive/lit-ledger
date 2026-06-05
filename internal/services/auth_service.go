@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"sort"
 	"strings"
 	"time"
 
@@ -62,6 +63,82 @@ type AuthPrincipal struct {
 	User          UserView
 	Session       SessionView
 	InstanceAdmin bool
+	// LibraryRoles maps library_id → the user's active (non-revoked) role in
+	// that library. Revoked memberships are excluded at load time, so a key's
+	// presence implies an active grant. nil/empty when the user has no active
+	// memberships. Populated by AuthenticateBearerToken when the membership
+	// repository is wired (WithMemberships); a nil map degrades safely to
+	// "no library memberships" so the principal still authenticates and
+	// instance-admin behavior is unaffected.
+	LibraryRoles map[int64]string
+}
+
+// LibraryRole returns the principal's active role in libraryID and whether an
+// active membership exists. Instance-admin status is intentionally NOT folded
+// in here: callers that want the "may administer" decision should use
+// IsLibraryAdminOf, which treats instance admins as administrators of every
+// library.
+func (p *AuthPrincipal) LibraryRole(libraryID int64) (string, bool) {
+	if p == nil || p.LibraryRoles == nil {
+		return "", false
+	}
+	role, ok := p.LibraryRoles[libraryID]
+	return role, ok
+}
+
+// IsLibraryAdminOf reports whether the principal may act as an administrator of
+// libraryID. Instance admins always may; otherwise the user must hold an active
+// library_admin membership in that specific library. This is the per-resource
+// enforcement gate handlers call after the coarse middleware admits the
+// request.
+func (p *AuthPrincipal) IsLibraryAdminOf(libraryID int64) bool {
+	if p == nil {
+		return false
+	}
+	if p.InstanceAdmin {
+		return true
+	}
+	role, ok := p.LibraryRole(libraryID)
+	return ok && role == models.InvitationRoleLibraryAdmin
+}
+
+// IsLibraryAdminOfAny reports whether the principal can administer at least one
+// library: an instance admin, or a library_admin of some library. The route
+// middleware uses this as the coarse gate for admin_scope:library routes before
+// handler-level per-library enforcement narrows access to the specific target
+// library.
+func (p *AuthPrincipal) IsLibraryAdminOfAny() bool {
+	if p == nil {
+		return false
+	}
+	if p.InstanceAdmin {
+		return true
+	}
+	for _, role := range p.LibraryRoles {
+		if role == models.InvitationRoleLibraryAdmin {
+			return true
+		}
+	}
+	return false
+}
+
+// AdminLibraryIDs returns the sorted set of library ids the principal holds an
+// active library_admin membership in. Instance admins are deliberately NOT
+// represented here — their administrative scope is "every library", which has
+// no finite id list — so list/filter callers must branch on InstanceAdmin
+// before falling back to this set.
+func (p *AuthPrincipal) AdminLibraryIDs() []int64 {
+	if p == nil || len(p.LibraryRoles) == 0 {
+		return nil
+	}
+	var ids []int64
+	for libraryID, role := range p.LibraryRoles {
+		if role == models.InvitationRoleLibraryAdmin {
+			ids = append(ids, libraryID)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }
 
 // UserView is a user representation safe for service callers.
@@ -208,6 +285,7 @@ type IdentityService struct {
 	adminRepo      *db.InstanceAdminRepository
 	invitationRepo *db.InvitationRepository
 	libraryRepo    *db.LibraryRepository
+	membershipRepo *db.LibraryMembershipRepository
 	identityRepo   *db.ExternalIdentityRepository
 	oidcStateRepo  *db.OIDCAuthStateRepository
 	oidcProvider   OIDCProvider
@@ -252,6 +330,44 @@ func (s *IdentityService) WithOIDC(identityRepo *db.ExternalIdentityRepository, 
 func (s *IdentityService) WithLibraries(libraryRepo *db.LibraryRepository) *IdentityService {
 	s.libraryRepo = libraryRepo
 	return s
+}
+
+// WithMemberships enables per-library role resolution on authenticated
+// principals. When wired, AuthenticateBearerToken eager-loads the user's active
+// (non-revoked) library memberships into AuthPrincipal.LibraryRoles so route
+// middleware and handlers can authorize admin_scope:library surfaces by
+// library_admin role. It returns s for constructor chaining at router setup.
+func (s *IdentityService) WithMemberships(membershipRepo *db.LibraryMembershipRepository) *IdentityService {
+	s.membershipRepo = membershipRepo
+	return s
+}
+
+// loadLibraryRoles returns the user's active (non-revoked) library role map.
+// It returns nil when no membership repository is wired or the user holds no
+// active memberships. A revoked membership is excluded so a revoked user is
+// treated identically to a non-member by every IsLibraryAdmin* helper.
+func (s *IdentityService) loadLibraryRoles(ctx context.Context, userID int64) (map[int64]string, error) {
+	if s.membershipRepo == nil {
+		return nil, nil
+	}
+	memberships, err := s.membershipRepo.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("loading library memberships for user %d: %w", userID, err)
+	}
+	if len(memberships) == 0 {
+		return nil, nil
+	}
+	roles := make(map[int64]string, len(memberships))
+	for _, m := range memberships {
+		if m.RevokedAt != nil || m.Role == models.InvitationRoleRevoked {
+			continue
+		}
+		roles[m.LibraryID] = m.Role
+	}
+	if len(roles) == 0 {
+		return nil, nil
+	}
+	return roles, nil
 }
 
 // BootstrapStatus reports whether first-admin bootstrap has already completed.
@@ -368,15 +484,7 @@ func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken 
 		return nil, err
 	}
 
-	_, adminErr := s.adminRepo.GetByUserID(ctx, user.ID)
-	if adminErr != nil && !errors.Is(adminErr, db.ErrNotFound) {
-		return nil, adminErr
-	}
-	return &AuthPrincipal{
-		User:          userView(*user),
-		Session:       sessionView(*session),
-		InstanceAdmin: adminErr == nil,
-	}, nil
+	return s.principalForUserSession(ctx, user, session)
 }
 
 // CreateRecoverySession issues a short-lived bearer session for an existing
@@ -718,10 +826,15 @@ func (s *IdentityService) principalForUserSession(ctx context.Context, user *mod
 	if adminErr != nil && !errors.Is(adminErr, db.ErrNotFound) {
 		return nil, adminErr
 	}
+	libraryRoles, err := s.loadLibraryRoles(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &AuthPrincipal{
 		User:          userView(*user),
 		Session:       sessionView(*session),
 		InstanceAdmin: adminErr == nil,
+		LibraryRoles:  libraryRoles,
 	}, nil
 }
 

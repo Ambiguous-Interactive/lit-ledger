@@ -266,6 +266,46 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if err := books.SetBookCategories(ctx, gammaID, []int64{categoryID}); err != nil {
 		t.Fatalf("SetBookCategories(gamma) returned error: %v", err)
 	}
+	if got, err := books.GetBookAuthorsByBookIDs(ctx, nil); err != nil {
+		t.Fatalf("GetBookAuthorsByBookIDs(nil) returned error: %v", err)
+	} else if got == nil || len(got) != 0 {
+		t.Fatalf("GetBookAuthorsByBookIDs(nil) = %+v, want non-nil empty map", got)
+	}
+	if got, err := books.GetBookCategoriesByBookIDs(ctx, nil); err != nil {
+		t.Fatalf("GetBookCategoriesByBookIDs(nil) returned error: %v", err)
+	} else if got == nil || len(got) != 0 {
+		t.Fatalf("GetBookCategoriesByBookIDs(nil) = %+v, want non-nil empty map", got)
+	}
+	if got, err := books.GetBookTagsByBookIDs(ctx, nil); err != nil {
+		t.Fatalf("GetBookTagsByBookIDs(nil) returned error: %v", err)
+	} else if got == nil || len(got) != 0 {
+		t.Fatalf("GetBookTagsByBookIDs(nil) = %+v, want non-nil empty map", got)
+	}
+	batchBookIDs := []int64{gammaID, alphaID, betaID, alphaID, -1}
+	authorsByBook, err := books.GetBookAuthorsByBookIDs(ctx, batchBookIDs)
+	if err != nil {
+		t.Fatalf("GetBookAuthorsByBookIDs(unsorted with duplicate and missing) returned error: %v", err)
+	}
+	assertBookAuthorIDMap(t, authorsByBook, alphaID, []int64{authorAID, authorBID})
+	assertBookAuthorIDMap(t, authorsByBook, betaID, []int64{authorAID})
+	assertBookAuthorIDMap(t, authorsByBook, gammaID, nil)
+	assertBookAuthorIDMap(t, authorsByBook, -1, nil)
+	categoriesByBook, err := books.GetBookCategoriesByBookIDs(ctx, batchBookIDs)
+	if err != nil {
+		t.Fatalf("GetBookCategoriesByBookIDs(unsorted with duplicate and missing) returned error: %v", err)
+	}
+	assertBookIDMap(t, categoriesByBook, alphaID, []int64{categoryID})
+	assertBookIDMap(t, categoriesByBook, betaID, []int64{categoryID})
+	assertBookIDMap(t, categoriesByBook, gammaID, []int64{categoryID})
+	assertBookIDMap(t, categoriesByBook, -1, nil)
+	tagsByBook, err := books.GetBookTagsByBookIDs(ctx, batchBookIDs)
+	if err != nil {
+		t.Fatalf("GetBookTagsByBookIDs(unsorted with duplicate and missing) returned error: %v", err)
+	}
+	assertBookIDMap(t, tagsByBook, alphaID, []int64{tagAID, tagBID})
+	assertBookIDMap(t, tagsByBook, betaID, []int64{tagAID})
+	assertBookIDMap(t, tagsByBook, gammaID, nil)
+	assertBookIDMap(t, tagsByBook, -1, nil)
 	if err := readingStatus.Upsert(ctx, readingStatusOwnerID, &models.ReadingStatus{BookID: betaID, Status: "reading"}); err != nil {
 		t.Fatalf("ReadingStatus.Upsert(beta) returned error: %v", err)
 	}
@@ -901,6 +941,30 @@ func assertBookTagIDs(t *testing.T, repo *BookRepository, bookID int64, want []i
 		t.Fatalf("GetBookTags(%d) returned error: %v", bookID, err)
 	}
 	assertInt64Set(t, got, want)
+}
+
+func assertBookAuthorIDMap(t *testing.T, got map[int64][]models.BookAuthor, bookID int64, want []int64) {
+	t.Helper()
+
+	authors, ok := got[bookID]
+	if !ok {
+		t.Fatalf("author map missing book %d in %+v", bookID, got)
+	}
+	ids := make([]int64, 0, len(authors))
+	for _, author := range authors {
+		ids = append(ids, author.AuthorID)
+	}
+	assertInt64Set(t, ids, want)
+}
+
+func assertBookIDMap(t *testing.T, got map[int64][]int64, bookID int64, want []int64) {
+	t.Helper()
+
+	ids, ok := got[bookID]
+	if !ok {
+		t.Fatalf("id map missing book %d in %+v", bookID, got)
+	}
+	assertInt64Set(t, ids, want)
 }
 
 func assertInt64Set(t *testing.T, got, want []int64) {

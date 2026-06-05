@@ -65,6 +65,48 @@ func (r *CategoryRepository) GetByID(ctx context.Context, id int64) (*models.Cat
 	return &c, nil
 }
 
+// ListByIDs retrieves categories matching the supplied IDs, ordered by ID.
+func (r *CategoryRepository) ListByIDs(ctx context.Context, ids []int64) ([]models.Category, error) {
+	ids = sortedUniqueInt64s(ids)
+	if len(ids) == 0 {
+		return []models.Category{}, nil
+	}
+	categories := []models.Category{}
+	if err := forEachInt64Batch(ids, func(batch []int64) error {
+		placeholders, args := int64InClauseArgs(batch)
+		query := r.db.Dialect().RewritePlaceholders(`
+			SELECT id, name, parent_id, slug
+			FROM categories
+			WHERE id IN (` + placeholders + `)
+			ORDER BY id`)
+
+		//#nosec G701 -- placeholders are a fixed count of "?" tokens built from len(batch); every category id is bound as a parameter, never interpolated
+		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("listing categories by ids: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var c models.Category
+			var parentID sql.NullInt64
+
+			if err := rows.Scan(&c.ID, &c.Name, &parentID, &c.Slug); err != nil {
+				return fmt.Errorf("scanning category row by ids: %w", err)
+			}
+			c.ParentID = toInt64Ptr(parentID)
+			categories = append(categories, c)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating category rows by ids: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return categories, nil
+}
+
 // List retrieves all categories.
 func (r *CategoryRepository) List(ctx context.Context) ([]models.Category, error) {
 	query := r.db.Dialect().RewritePlaceholders(`

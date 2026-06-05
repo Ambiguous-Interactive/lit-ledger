@@ -5,12 +5,34 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
+
+// resolveImportTargetLibrary reads the optional "libraryId" query parameter,
+// defaulting to the shared DefaultLibraryID when absent (mirroring the import
+// service's *ToLibrary defaults), and authorizes the caller as a library_admin
+// (or instance admin) of that library. The target is deliberately not read from
+// multipart form fields: Echo's form helpers parse the upload body, so target
+// authorization must finish before any FormFile/FormValue access.
+func resolveImportTargetLibrary(c echo.Context) (int64, error) {
+	libraryID := models.DefaultLibraryID
+	if raw := c.QueryParam("libraryId"); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed <= 0 {
+			return 0, &services.ValidationError{Field: "libraryId", Message: "must be a positive library id"}
+		}
+		libraryID = parsed
+	}
+	if _, err := requireLibraryAdmin(c, libraryID); err != nil {
+		return 0, err
+	}
+	return libraryID, nil
+}
 
 var maxImportFileSizeLimitMessage = fmt.Sprintf("file exceeds %d MiB limit", MaxImportFileSizeMiB)
 
@@ -27,6 +49,11 @@ func NewImportExportHandler(svc *services.ImportService) *ImportExportHandler {
 
 // ImportCSV handles POST /api/import/csv — multipart file upload with column mapping.
 func (h *ImportExportHandler) ImportCSV(c echo.Context) error {
+	libraryID, err := resolveImportTargetLibrary(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	file, err := c.FormFile("file")
 	if err != nil {
 		return handleError(c, &services.ValidationError{Field: "file", Message: "file is required"})
@@ -34,12 +61,6 @@ func (h *ImportExportHandler) ImportCSV(c echo.Context) error {
 	if file.Size > MaxImportFileSizeBytes {
 		return handleError(c, &services.ValidationError{Field: "file", Message: maxImportFileSizeLimitMessage})
 	}
-
-	src, err := file.Open()
-	if err != nil {
-		return handleError(c, fmt.Errorf("opening uploaded file: %w", err))
-	}
-	defer src.Close()
 
 	// Parse column mapping from form value.
 	mappingStr := c.FormValue("mapping")
@@ -50,7 +71,13 @@ func (h *ImportExportHandler) ImportCSV(c echo.Context) error {
 		}
 	}
 
-	record, err := h.svc.ImportCSV(c.Request().Context(), file.Filename, src, mapping)
+	src, err := file.Open()
+	if err != nil {
+		return handleError(c, fmt.Errorf("opening uploaded file: %w", err))
+	}
+	defer src.Close()
+
+	record, err := h.svc.ImportCSVToLibrary(c.Request().Context(), libraryID, file.Filename, src, mapping)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -60,6 +87,11 @@ func (h *ImportExportHandler) ImportCSV(c echo.Context) error {
 
 // ImportLibraryThing handles POST /api/import/librarything — multipart file upload.
 func (h *ImportExportHandler) ImportLibraryThing(c echo.Context) error {
+	libraryID, err := resolveImportTargetLibrary(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	file, err := c.FormFile("file")
 	if err != nil {
 		return handleError(c, &services.ValidationError{Field: "file", Message: "file is required"})
@@ -74,7 +106,7 @@ func (h *ImportExportHandler) ImportLibraryThing(c echo.Context) error {
 	}
 	defer src.Close()
 
-	record, err := h.svc.ImportLibraryThingTSV(c.Request().Context(), file.Filename, src)
+	record, err := h.svc.ImportLibraryThingTSVToLibrary(c.Request().Context(), libraryID, file.Filename, src)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -84,6 +116,11 @@ func (h *ImportExportHandler) ImportLibraryThing(c echo.Context) error {
 
 // ImportJSON handles POST /api/import/json — multipart file upload.
 func (h *ImportExportHandler) ImportJSON(c echo.Context) error {
+	libraryID, err := resolveImportTargetLibrary(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	file, err := c.FormFile("file")
 	if err != nil {
 		return handleError(c, &services.ValidationError{Field: "file", Message: "file is required"})
@@ -98,7 +135,7 @@ func (h *ImportExportHandler) ImportJSON(c echo.Context) error {
 	}
 	defer src.Close()
 
-	record, err := h.svc.ImportJSON(c.Request().Context(), file.Filename, src)
+	record, err := h.svc.ImportJSONToLibrary(c.Request().Context(), libraryID, file.Filename, src)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -110,7 +147,12 @@ func (h *ImportExportHandler) ImportJSON(c echo.Context) error {
 func (h *ImportExportHandler) ListHistory(c echo.Context) error {
 	limit, offset := parsePagination(c)
 
-	records, total, err := h.svc.ListImportHistory(c.Request().Context(), limit, offset)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	records, total, err := h.svc.ListImportHistoryForPrincipal(c.Request().Context(), principal, limit, offset)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -135,7 +177,12 @@ func (h *ImportExportHandler) GetHistory(c echo.Context) error {
 		return handleError(c, err)
 	}
 
-	record, err := h.svc.GetImportHistory(c.Request().Context(), id)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	record, err := h.svc.GetImportHistoryForPrincipal(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -143,14 +190,20 @@ func (h *ImportExportHandler) GetHistory(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[models.ImportHistory]{Data: *record})
 }
 
-// DeleteHistory handles DELETE /api/import/history/:id — delete import history record.
+// DeleteHistory handles DELETE /api/import/history/:id — delete import history
+// record visible to the authenticated principal.
 func (h *ImportExportHandler) DeleteHistory(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	if err := h.svc.DeleteImportHistory(c.Request().Context(), id); err != nil {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
+	if err := h.svc.DeleteImportHistoryForPrincipal(c.Request().Context(), principal, id); err != nil {
 		return handleError(c, err)
 	}
 
@@ -159,8 +212,13 @@ func (h *ImportExportHandler) DeleteHistory(c echo.Context) error {
 
 // ExportJSON handles GET /api/export/json — download JSON export.
 func (h *ImportExportHandler) ExportJSON(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	var buf bytes.Buffer
-	if err := h.svc.ExportJSON(c.Request().Context(), &buf); err != nil {
+	if err := h.svc.ExportJSONForPrincipal(c.Request().Context(), principal, &buf); err != nil {
 		return handleError(c, fmt.Errorf("exporting JSON: %w", err))
 	}
 
@@ -171,8 +229,13 @@ func (h *ImportExportHandler) ExportJSON(c echo.Context) error {
 
 // ExportCSV handles GET /api/export/csv — download CSV export.
 func (h *ImportExportHandler) ExportCSV(c echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+
 	var buf bytes.Buffer
-	if err := h.svc.ExportCSV(c.Request().Context(), &buf); err != nil {
+	if err := h.svc.ExportCSVForPrincipal(c.Request().Context(), principal, &buf); err != nil {
 		return handleError(c, fmt.Errorf("exporting CSV: %w", err))
 	}
 

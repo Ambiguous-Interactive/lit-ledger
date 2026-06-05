@@ -854,7 +854,10 @@ function Test-DevPs1BuildBackendPrecedesHealthWait {
     # cannot trip the readiness timeout.
     $repoRoot = Split-Path -Parent $PSScriptRoot
     $devScript = Join-Path $repoRoot 'scripts/dev.ps1'
+    # Get-Content -Raw yields AutomationNull/no content for an empty file, which
+    # compares equal to $null; normalize to '' before method calls.
     $contents = Get-Content -Path $devScript -Raw
+    if ($null -eq $contents) { $contents = '' }
 
     # Use the precise invocation token (unique to the real build call) to avoid
     # matching the build-failure throw text "go build exit=...". This proves the
@@ -1062,7 +1065,7 @@ exit 73
         # Poll up to ~10s for non-empty marker content. On Windows a batch
         # redirect can create the marker before the echo payload is visible;
         # treating existence alone as readiness made this test flaky under
-        # CI when Get-Content -Raw briefly returned $null.
+        # CI when Get-Content -Raw briefly yielded AutomationNull/no content.
         $markerDeadline = (Get-Date).AddSeconds(10)
         $markerText = Wait-ForTrimmedFileContent -Path $markerFile -Deadline $markerDeadline
         if ([string]::IsNullOrWhiteSpace($markerText)) {
@@ -1982,7 +1985,10 @@ function Test-DevPs1InstallFrontendDepsContractAndOrdering {
     # Linux-runnable across all OSes (pure source-grep).
     $repoRoot = Split-Path -Parent $PSScriptRoot
     $devScript = Join-Path $repoRoot 'scripts/dev.ps1'
+    # Get-Content -Raw yields AutomationNull/no content for an empty file, which
+    # compares equal to $null; normalize to '' before method calls.
     $contents = Get-Content -Path $devScript -Raw
+    if ($null -eq $contents) { $contents = '' }
 
     foreach ($symbol in @('Test-FrontendDepsInstalled', 'Assert-FrontendDepsUsable', 'Install-FrontendDeps', 'Test-SkipFrontendInstallRequested')) {
         if ($contents -notmatch [Regex]::Escape($symbol)) {

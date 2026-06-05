@@ -113,7 +113,6 @@ type enrichmentRepoIface interface {
 // uses to resolve filters into book-id lists.
 type enrichmentBookFilterRepo interface {
 	ResolveEnrichmentFilter(ctx context.Context, filter models.EnrichmentFilter) ([]int64, error)
-	GetByID(ctx context.Context, id int64) (*models.Book, error)
 }
 
 // EnrichmentJobService owns the persistent bulk enrichment pipeline.
@@ -647,29 +646,10 @@ func shapeValidationError(err error) *ValidationError {
 	}
 }
 
-// resolveFilter returns the deduplicated, sorted set of book ids matched by
-// filter. When filter.BookIDs is non-empty it short-circuits to those ids
-// (filtered to those that actually exist).
+// resolveFilter returns the deduplicated, sorted set of existing book ids
+// matched by filter. Explicit BookIDs still flow through the repository so
+// large caller-provided sets use the same batched SQL path as other filters.
 func (s *EnrichmentJobService) resolveFilter(ctx context.Context, filter models.EnrichmentFilter) ([]int64, error) {
-	if len(filter.BookIDs) > 0 {
-		seen := make(map[int64]struct{}, len(filter.BookIDs))
-		out := make([]int64, 0, len(filter.BookIDs))
-		for _, id := range filter.BookIDs {
-			if _, dup := seen[id]; dup {
-				continue
-			}
-			// Verify existence so a stale UI list doesn't enqueue ghost ids.
-			if _, err := s.booksRepo.GetByID(ctx, id); err != nil {
-				if errors.Is(err, db.ErrNotFound) {
-					continue
-				}
-				return nil, fmt.Errorf("enrichment job service: resolve book %d: %w", id, err)
-			}
-			seen[id] = struct{}{}
-			out = append(out, id)
-		}
-		return out, nil
-	}
 	return s.booksRepo.ResolveEnrichmentFilter(ctx, filter)
 }
 
@@ -1023,12 +1003,4 @@ func (a *enrichmentBookFilterRepoAdapter) ResolveEnrichmentFilter(ctx context.Co
 		return nil, errors.New("enrichment job service: book repo unset")
 	}
 	return a.repo.ListBookIDsForEnrichmentFilter(ctx, filter)
-}
-
-// GetByID delegates to the underlying repo.
-func (a *enrichmentBookFilterRepoAdapter) GetByID(ctx context.Context, id int64) (*models.Book, error) {
-	if a == nil || a.repo == nil {
-		return nil, errors.New("enrichment job service: book repo unset")
-	}
-	return a.repo.GetByID(ctx, id)
 }

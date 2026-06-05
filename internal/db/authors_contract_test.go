@@ -93,6 +93,21 @@ func runAuthorRepositoryContract(t *testing.T, database *DB) {
 			t.Fatalf("Create(%q) returned error: %v", author.Name, err)
 		}
 	}
+	if got, err := repo.ListByIDs(ctx, nil); err != nil {
+		t.Fatalf("ListByIDs(nil) returned error: %v", err)
+	} else if got == nil || len(got) != 0 {
+		t.Fatalf("ListByIDs(nil) = %+v, want non-nil empty slice", got)
+	}
+	byIDs, err := repo.ListByIDs(ctx, []int64{third.ID, first.ID, second.ID, first.ID, -1})
+	if err != nil {
+		t.Fatalf("ListByIDs(unsorted with duplicate and missing) returned error: %v", err)
+	}
+	if len(byIDs) != 3 {
+		t.Fatalf("ListByIDs(unsorted with duplicate and missing) len = %d, want 3 (rows=%+v)", len(byIDs), byIDs)
+	}
+	for i, want := range []*models.Author{first, second, third} {
+		assertAuthorFields(t, &byIDs[i], want)
+	}
 
 	page, total, err := repo.List(ctx, 2, baselineTotal)
 	if err != nil {

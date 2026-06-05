@@ -2363,9 +2363,51 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       fan-out is not yet audience-targeted; this is safe today only because
       there is no production notification producer, enforced by the
       `TestNoUnscopedNotificationProducerUntilFanoutFiltered` source tripwire.
-- [ ] Wire LibraryAdmin principals so `admin_scope: library` routes
+- [x] Wire LibraryAdmin principals so `admin_scope: library` routes
       (source configs, imports) gate by library_admin instead of failing closed
-      to instance_admin.
+      to instance_admin. ✅ `AuthPrincipal` now carries a `LibraryRoles`
+      map of active (non-revoked) per-library roles, eager-loaded in
+      `principalForUserSession`/`AuthenticateBearerToken` via the new
+      `IdentityService.WithMemberships(libraryMembershipRepo)` wiring, with
+      nil-safe helpers `IsLibraryAdminOf` / `IsLibraryAdminOfAny` /
+      `AdminLibraryIDs` / `LibraryRole`. The route middleware now applies a
+      dual-layer gate (ADR 0002 §D7): a `libraryAdminScopedRoutes` subset
+      (the 10 source-config routes + the 3 POST imports + DELETE import
+      history) admits any principal who can administer at least one library
+      (`IsLibraryAdminOfAny`), and every handler narrows the grant to the
+      resource's own library via `requireLibraryAdmin` — source-config
+      create/get/update/delete/test/sync/import/schedule (the dispatch
+      endpoints inherit the check from `loadConnector`), `ListConfigs`
+      SQL-filtered to the caller's admin libraries via the new
+      `SourceConfigRepository.ListByLibraryIDs`, and the import
+      csv/librarything/json handlers resolving + authorizing a `libraryId`
+      form field (defaulting to `DefaultLibraryID`) before routing through the
+      `*ToLibrary` service variants, with `DeleteHistory` re-fetching the
+      record to check its own library. Cross-library lookups of an existing
+      resource by id hide existence (`authorizeExistingLibraryResource` →
+      404, matching the catalog read convention) while caller-named target
+      writes (create, import-to-library) return 403. Every other admin-scoped
+      route remains gated to a full instance admin. Covered by `AuthPrincipal` helper unit
+      tests, an `AuthenticateBearerToken` membership-load/revoked-exclusion
+      test, the `ListByLibraryIDs` dual-DB contract slice, the
+      `TestRouteAuthenticationMiddlewareLibraryAdminGate` admit/deny matrix
+      over every admin-scoped route, the per-library handler enforcement
+      matrices for source configs and imports, and the
+      `TestLibraryAdminScopedRoutesAreLibraryClassified` /
+      `TestLibraryClassifiedRoutesArePartitioned` fixture-partition guards.
+      Deferred (no `library_id` dimension yet, so no per-library grant to
+      enforce): the other `admin_scope: library` routes — sync configs and
+      enrichment jobs — remain instance_admin-only at the middleware until a
+      `library_id` column is added to `ebook_sync_configs` and the enrichment
+      job model. This interim state is pinned by
+      `TestLibraryClassifiedRoutesArePartitioned` and noted in
+      `route-classification.yaml`.
+- [ ] Give sync configs (`ebook_sync_configs`) and enrichment jobs a
+      `library_id` dimension (expand/contract migration + backfill to
+      `DefaultLibraryID`), then move their `admin_scope: library` routes from
+      instance-admin-only into `libraryAdminScopedRoutes` with per-library
+      `requireLibraryAdmin` handler enforcement, completing the library-admin
+      gating for every `admin_scope: library` route.
 
 ### Public Interfaces
 

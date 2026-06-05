@@ -275,7 +275,7 @@ func TestPrincipalMutatorClassificationIncludesEveryForPrincipalVerb(t *testing.
 				continue
 			}
 			switch verb {
-			case "Count", "Get", "List", "Reading", "Require", "Search", "Stream", "Unread":
+			case "Count", "Export", "Get", "List", "Reading", "Require", "Search", "Stream", "Unread":
 				continue
 			default:
 				unknown[fn.Name.Name] = fset.Position(fn.Name.Pos())

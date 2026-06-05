@@ -52,6 +52,7 @@ func runImportHistoryRepositoryContract(t *testing.T, database *DB) {
 	ctx := context.Background()
 	repo := NewImportHistoryRepository(database)
 	libraryRepo := NewLibraryRepository(database)
+	membershipRepo := NewLibraryMembershipRepository(database)
 
 	assertImportHistoryNotFound(t, repo, -1)
 
@@ -135,6 +136,111 @@ func runImportHistoryRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("GetByID(third) returned error: %v", err)
 	}
 	assertImportHistoryFields(t, gotThird, third)
+
+	adminUserID := createUserContentContractUser(t, database, "Import History Contract Admin")
+	otherAdminUserID := createUserContentContractUser(t, database, "Import History Contract Other Admin")
+	readerUserID := createUserContentContractUser(t, database, "Import History Contract Reader")
+	revokedUserID := createUserContentContractUser(t, database, "Import History Contract Revoked")
+	noMemberUserID := createUserContentContractUser(t, database, "Import History Contract No Member")
+	otherLibrary := &models.Library{Name: "Import History Contract Other Library"}
+	if _, err := libraryRepo.Create(ctx, otherLibrary); err != nil {
+		t.Fatalf("Create(other library) returned error: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: contractLibrary.ID,
+		UserID:    adminUserID,
+		Role:      models.InvitationRoleLibraryAdmin,
+	}); err != nil {
+		t.Fatalf("Upsert(admin import history membership) returned error: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: otherLibrary.ID,
+		UserID:    otherAdminUserID,
+		Role:      models.InvitationRoleLibraryAdmin,
+	}); err != nil {
+		t.Fatalf("Upsert(other admin import history membership) returned error: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: contractLibrary.ID,
+		UserID:    readerUserID,
+		Role:      models.InvitationRoleReader,
+	}); err != nil {
+		t.Fatalf("Upsert(reader import history membership) returned error: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: contractLibrary.ID,
+		UserID:    revokedUserID,
+		Role:      models.InvitationRoleRevoked,
+	}); err != nil {
+		t.Fatalf("Upsert(revoked import history membership) returned error: %v", err)
+	}
+	gotVisible, err := repo.GetByIDAdminVisibleToUser(ctx, firstID, adminUserID)
+	if err != nil {
+		t.Fatalf("GetByIDAdminVisibleToUser(admin) returned error: %v", err)
+	}
+	assertImportHistoryFields(t, gotVisible, first)
+	for _, tc := range []struct {
+		name   string
+		userID int64
+	}{
+		{name: "reader", userID: readerUserID},
+		{name: "revoked", userID: revokedUserID},
+		{name: "no member", userID: noMemberUserID},
+	} {
+		if got, err := repo.GetByIDAdminVisibleToUser(ctx, firstID, tc.userID); !errors.Is(err, ErrNotFound) || got != nil {
+			t.Fatalf("GetByIDAdminVisibleToUser(%s) = (%+v, %v), want nil ErrNotFound", tc.name, got, err)
+		}
+	}
+	visiblePage, visibleTotal, err := repo.ListAdminVisibleToUser(ctx, adminUserID, 2, 0)
+	if err != nil {
+		t.Fatalf("ListAdminVisibleToUser(admin first page) returned error: %v", err)
+	}
+	if visibleTotal != 3 {
+		t.Fatalf("ListAdminVisibleToUser(admin) total = %d, want 3", visibleTotal)
+	}
+	if len(visiblePage) != 2 || visiblePage[0].ID != first.ID || visiblePage[1].ID != second.ID {
+		t.Fatalf("ListAdminVisibleToUser(admin) ids = %+v, want first two contract records", visiblePage)
+	}
+	hiddenPage, hiddenTotal, err := repo.ListAdminVisibleToUser(ctx, readerUserID, 10, 0)
+	if err != nil {
+		t.Fatalf("ListAdminVisibleToUser(reader) returned error: %v", err)
+	}
+	if hiddenTotal != 0 || len(hiddenPage) != 0 {
+		t.Fatalf("ListAdminVisibleToUser(reader) = total %d records %+v, want empty", hiddenTotal, hiddenPage)
+	}
+
+	deleteHidden := &models.ImportHistory{
+		LibraryID:  contractLibrary.ID,
+		Source:     importHistoryContractSourcePrefix + "delete-hidden",
+		ImportedAt: models.FromUnixMilli(thirdImportedAt - 1),
+		Status:     "completed",
+	}
+	if _, err := repo.Create(ctx, deleteHidden); err != nil {
+		t.Fatalf("Create(deleteHidden) returned error: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		userID int64
+	}{
+		{name: "zero", userID: 0},
+		{name: "other admin", userID: otherAdminUserID},
+		{name: "reader", userID: readerUserID},
+		{name: "revoked", userID: revokedUserID},
+		{name: "no member", userID: noMemberUserID},
+	} {
+		if err := repo.DeleteAdminVisibleToUser(ctx, deleteHidden.ID, tc.userID); !errors.Is(err, ErrNotFound) && tc.userID > 0 {
+			t.Fatalf("DeleteAdminVisibleToUser(%s) error = %v, want ErrNotFound", tc.name, err)
+		} else if tc.userID <= 0 && err == nil {
+			t.Fatalf("DeleteAdminVisibleToUser(%s) error = nil, want positive-userID guard", tc.name)
+		}
+	}
+	if _, err := repo.GetByID(ctx, deleteHidden.ID); err != nil {
+		t.Fatalf("DeleteAdminVisibleToUser unauthorized attempt deleted record: %v", err)
+	}
+	if err := repo.DeleteAdminVisibleToUser(ctx, deleteHidden.ID, adminUserID); err != nil {
+		t.Fatalf("DeleteAdminVisibleToUser(admin) returned error: %v", err)
+	}
+	assertImportHistoryNotFound(t, repo, deleteHidden.ID)
 
 	second.Status = "completed"
 	second.RecordCount = 99

@@ -97,6 +97,8 @@ go install github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2\.11\.4|ci 
 golangci-lint run --timeout=5m|ci workflow must run golangci-lint in backend lint job
 GOLANGCI_LINT_CACHE=.*\.cache/golangci-lint|ci workflow backend lint must pin golangci-lint cache path for deterministic runner behavior
 go install honnef\.co/go/tools/cmd/staticcheck@v0\.7\.0|ci workflow must install staticcheck v0.7.0 for Go 1.26 support
+go install golang\.org/x/tools/cmd/goimports@v0\.44\.0|ci workflow must install goimports via pinned go install
+go install golang\.org/x/vuln/cmd/govulncheck@0782b76014f15f24e22a438f30f308df42899ba1|ci workflow must install govulncheck pinned to its immutable commit SHA
 XDG_CACHE_HOME=.*\.cache/staticcheck|ci workflow backend lint must pin staticcheck cache path for deterministic runner behavior
 pipestatus=\("\$\{PIPESTATUS\[@\]\}"\)|ci workflow must snapshot PIPESTATUS in one statement before reading individual indices (covers staticcheck + npm ci sites)
 staticcheck_rc=\$\{pipestatus\[0\]\}|staticcheck step must read its rc from the local pipestatus snapshot
@@ -110,9 +112,9 @@ changelog-gate\.result=\$\{\{ needs\.changelog-gate\.result \}\}|backend matrix 
 Frontend matrix diagnostics: matrix\.os=\$\{\{ matrix\.os \}\}|frontend matrix tests must emit matrix diagnostics
 needs\.lint-backend\.result|backend tests must gate on lint-backend result diagnostics
 needs\.lint-frontend\.result|frontend tests must gate on lint-frontend result diagnostics
-lint-backend was skipped; inspect lint-workflows/changelog-gate|backend matrix gate must explain skipped-lint upstream dependency failures
-^[[:space:]]*echo "-[[:space:]]lint-workflows\.result=\$\{\{ needs\.lint-workflows\.result \}\}"[[:space:]]*$|backend gate summary must include lint-workflows result
-^[[:space:]]*echo "-[[:space:]]changelog-gate\.result=\$\{\{ needs\.changelog-gate\.result \}\}"[[:space:]]*$|backend gate summary must include changelog-gate result
+lint_backend_result="\$\{\{ needs\.lint-backend\.result \}\}"|backend matrix gate must store lint-backend result before diagnostic branching
+inspect lint-workflows/changelog-gate for the upstream skip|backend matrix gate must explain skipped-lint upstream dependency failures
+inspect the Lint Backend job logs/artifacts|backend matrix gate must direct real lint failures to lint-backend diagnostics
 ^[[:space:]]*if:[[:space:]]*\$\{\{ always\(\) \}\}[[:space:]]*$|matrix test jobs must use the exact always() guard so prerequisite diagnostics run when needs fail
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
 npm run guard:eslint-major --workspace web|frontend lint must execute eslint major guard command from the root workspace
@@ -144,6 +146,8 @@ assert_absent_pattern_in_file 'curl.*[|].*(bash|sh)' \
     "workflow must not pipe curl output to bash or sh" "$CI_WORKFLOW"
 assert_absent_pattern_in_file 'curl.*(&&|;).*(bash|sh)' \
     "workflow must not chain curl downloads into shell execution" "$CI_WORKFLOW"
+assert_absent_pattern_in_file 'lint-backend was skipped' \
+    "backend lint prerequisite diagnostics must not assert lint-backend was skipped when it may have failed" "$CI_WORKFLOW"
 assert_absent_pattern_in_file '^[[:space:]]*PATH:[[:space:]]*\$\{\{[[:space:]]*env\.PATH[[:space:]]*\}\}:' \
     "workflow must not prepend undefined env.PATH when setting PATH" "$CI_WORKFLOW"
 
@@ -382,6 +386,63 @@ extract_ci_job_block() {
         }
     ' "$CI_WORKFLOW"
 }
+
+assert_pattern_in_text() {
+    local pattern="$1"
+    local description="$2"
+    local text="$3"
+    local failure_key="$4"
+    local rc=0
+    grep -Eq -- "$pattern" <<< "$text" || rc=$?
+    case "$rc" in
+        0)
+            ;;
+        1)
+            contract_record_failure "$description" "$CI_WORKFLOW" "$failure_key" "$pattern"
+            ;;
+        *)
+            contract_record_failure \
+                "${description} (grep error while evaluating pattern)" \
+                "$CI_WORKFLOW" \
+                "$failure_key-grep-error" \
+                "$pattern"
+            ;;
+    esac
+}
+
+assert_backend_lint_guard_block() {
+    local job_name="$1"
+    local run_label="$2"
+    local block
+    block="$(extract_ci_job_block "$job_name")"
+    if [[ -z "$block" ]]; then
+        contract_record_failure \
+            "ci workflow must include ${job_name} job for lint prerequisite diagnostics" \
+            "$CI_WORKFLOW" \
+            "backend-lint-guard-${job_name}-missing-job" \
+            "$job_name"
+        return
+    fi
+    assert_pattern_in_text '^[[:space:]]*-[[:space:]]*name:[[:space:]]+Verify lint prerequisite[[:space:]]*$' \
+        "${job_name} must define a Verify lint prerequisite step" "$block" "backend-lint-guard-${job_name}-step"
+    assert_pattern_in_text 'lint_backend_result="\$\{\{ needs\.lint-backend\.result \}\}"' \
+        "${job_name} guard must snapshot lint-backend result for conditional diagnostics" "$block" "backend-lint-guard-${job_name}-result"
+    assert_pattern_in_text 'lint_backend_guidance="inspect the Lint Backend job logs/artifacts"' \
+        "${job_name} guard must direct real lint failures to lint-backend logs/artifacts" "$block" "backend-lint-guard-${job_name}-failed-guidance"
+    assert_pattern_in_text "if \\[\\[ \"\\\$lint_backend_result\" == \"skipped\" \\]\\]; then" \
+        "${job_name} guard must branch only skipped results to upstream guidance" "$block" "backend-lint-guard-${job_name}-skip-branch"
+    assert_pattern_in_text 'lint_backend_guidance="inspect lint-workflows/changelog-gate for the upstream skip"' \
+        "${job_name} guard must explain skipped lint-backend via upstream needs" "$block" "backend-lint-guard-${job_name}-skipped-guidance"
+    assert_pattern_in_text "lint-backend must pass before ${run_label} can run" \
+        "${job_name} guard must name the blocked backend job surface" "$block" "backend-lint-guard-${job_name}-surface"
+    assert_pattern_in_text 'lint-backend\.result=\$\{lint_backend_result\}' \
+        "${job_name} guard must report the actual lint-backend result" "$block" "backend-lint-guard-${job_name}-reported-result"
+    assert_pattern_in_text '\$\{lint_backend_guidance\}' \
+        "${job_name} guard must emit the conditional guidance string" "$block" "backend-lint-guard-${job_name}-guidance-emit"
+}
+
+assert_backend_lint_guard_block "test-backend" "backend tests"
+assert_backend_lint_guard_block "test-backend-coverage" "backend coverage"
 
 postgres_migrations_block="$(extract_ci_job_block "postgres-migrations")"
 if [[ -z "$postgres_migrations_block" ]]; then
@@ -2245,9 +2306,173 @@ if [[ -f "$CI_WORKFLOW" ]]; then
     fi
 fi
 
-# Both matrix gate steps (`Verify lint prerequisite`) use bash-specific
-# syntax (`[[ ... ]]` and grouped redirection). Pin shell: bash for each
-# instance so failure-path diagnostics stay portable on windows-latest.
+# Cache-key <-> install-version drift fence. Each lint/vuln tool is
+# installed via a pinned `go install <module>@<version>` AND its version
+# (or commit SHA, for govulncheck) is embedded in an `actions/cache`
+# `key:` so a version bump invalidates the cache (new key) and a stale
+# binary can never be served for a newer pin under the `command -v`
+# install guards. That safety property holds ONLY while the two stay in
+# lockstep. The data-driven table above pins the install literals, but a
+# future bump that edits a `go install` line and forgets the adjacent
+# `key:` line (or vice-versa) would otherwise produce an exact-match
+# cache HIT on the stale key, restore the OLD binary, and let the job
+# silently run the wrong tool version. This scanner cross-checks, for all
+# four tools, that the version captured from the `go install` literal is
+# the SAME version embedded in that tool's cache key.
+#
+# Mechanics: one awk pass over ci.yml emits the install version captured
+# after `<module>@` for each tool (`INSTALL:<tool>=<version>`) and the
+# value of each `actions/cache` key (the lint-tools key, keyed by the
+# `go-lint-tools-` marker, carries staticcheck+golangci-lint+goimports;
+# the `go-govulncheck-` key carries the govulncheck SHA). bash then
+# asserts the per-tool `<key-segment>-<install-version>` pair appears in
+# the matching key. Because the assertion is DERIVED from the install
+# version, drift in EITHER direction fails: bumping the install but not
+# the key means the new `<tool>-<newversion>` pair is absent from the
+# (stale) key; bumping the key but not the install means the key no
+# longer contains the `<tool>-<oldversion>` pair still derived from the
+# unchanged install line. The govulncheck SHA is matched verbatim.
+# Module-path/key-segment pairs are passed via ENVIRON (not `-v`) per the
+# awk-regex convention; the SHA/version capture uses index()/substr() (no
+# regex operand) so `-v` would also be safe, but ENVIRON keeps the call
+# uniform. Fails CLOSED: a missing install line or missing key line is
+# recorded as drift rather than silently passing.
+if [[ -f "$CI_WORKFLOW" ]]; then
+    cache_drift_output="$(
+        __CACHE_DRIFT_STATICCHECK_MODULE='honnef.co/go/tools/cmd/staticcheck' \
+        __CACHE_DRIFT_GOLANGCI_MODULE='github.com/golangci/golangci-lint/v2/cmd/golangci-lint' \
+        __CACHE_DRIFT_GOIMPORTS_MODULE='golang.org/x/tools/cmd/goimports' \
+        __CACHE_DRIFT_GOVULNCHECK_MODULE='golang.org/x/vuln/cmd/govulncheck' \
+        awk '
+        function trim(s) {
+            sub(/^[[:space:]]+/, "", s)
+            sub(/[[:space:]]+$/, "", s)
+            return s
+        }
+        # Capture the @<version> token that immediately follows <module>
+        # on a `go install <module>@<version>` line. The version token is
+        # every non-whitespace char after the first "@" past the module
+        # path; a trailing inline comment is dropped on whitespace.
+        function install_version_for(line, module,    pos, tail, sp) {
+            pos = index(line, module "@")
+            if (pos == 0) {
+                return ""
+            }
+            tail = substr(line, pos + length(module) + 1)
+            sp = match(tail, /[[:space:]]/)
+            if (sp > 0) {
+                tail = substr(tail, 1, sp - 1)
+            }
+            return tail
+        }
+        function emit_install(line, tool, module,    v) {
+            v = install_version_for(line, module)
+            if (v != "") {
+                printf "INSTALL:%s=%s\n", tool, v
+            }
+        }
+        BEGIN {
+            staticcheck_module = ENVIRON["__CACHE_DRIFT_STATICCHECK_MODULE"]
+            golangci_module    = ENVIRON["__CACHE_DRIFT_GOLANGCI_MODULE"]
+            goimports_module   = ENVIRON["__CACHE_DRIFT_GOIMPORTS_MODULE"]
+            govulncheck_module = ENVIRON["__CACHE_DRIFT_GOVULNCHECK_MODULE"]
+        }
+        {
+            sub(/\r$/, "", $0)
+            # Skip comment lines so a "# ... go install <module>@<oldver>" banner
+            # cannot poison the last-write-wins install-version capture below
+            # (the guard can only over-report and fails closed, but ignoring
+            # comments keeps it from spuriously tripping on documentation prose).
+            if (substr(trim($0), 1, 1) == "#") {
+                next
+            }
+            if (index($0, "go install ") > 0) {
+                emit_install($0, "staticcheck", staticcheck_module)
+                emit_install($0, "golangci-lint", golangci_module)
+                emit_install($0, "goimports", goimports_module)
+                emit_install($0, "govulncheck", govulncheck_module)
+            }
+            # actions/cache key lines. Match by key body marker so the two
+            # distinct caches are disambiguated regardless of ordering.
+            if ($0 ~ /^[[:space:]]*key:[[:space:]]*/) {
+                colon = index($0, ":")
+                keyval = trim(substr($0, colon + 1))
+                if (index(keyval, "go-lint-tools-") > 0) {
+                    printf "KEY:lint-tools=%s\n", keyval
+                }
+                if (index(keyval, "go-govulncheck-") > 0) {
+                    printf "KEY:govulncheck=%s\n", keyval
+                }
+            }
+        }
+    ' "$CI_WORKFLOW")"
+
+    cache_drift_install_staticcheck=""
+    cache_drift_install_golangci=""
+    cache_drift_install_goimports=""
+    cache_drift_install_govulncheck=""
+    cache_drift_key_lint_tools=""
+    cache_drift_key_govulncheck=""
+    while IFS= read -r cache_drift_line; do
+        case "$cache_drift_line" in
+            INSTALL:staticcheck=*) cache_drift_install_staticcheck="${cache_drift_line#INSTALL:staticcheck=}" ;;
+            INSTALL:golangci-lint=*) cache_drift_install_golangci="${cache_drift_line#INSTALL:golangci-lint=}" ;;
+            INSTALL:goimports=*) cache_drift_install_goimports="${cache_drift_line#INSTALL:goimports=}" ;;
+            INSTALL:govulncheck=*) cache_drift_install_govulncheck="${cache_drift_line#INSTALL:govulncheck=}" ;;
+            KEY:lint-tools=*) cache_drift_key_lint_tools="${cache_drift_line#KEY:lint-tools=}" ;;
+            KEY:govulncheck=*) cache_drift_key_govulncheck="${cache_drift_line#KEY:govulncheck=}" ;;
+        esac
+    done <<< "$cache_drift_output"
+
+    # cross_check_cache_drift verifies the version captured from a tool's
+    # `go install` literal also appears (as the `<segment>-<version>` pair
+    # for lint tools, or verbatim for the govulncheck SHA) in that tool's
+    # cache key. Fails CLOSED when either the install version or the key
+    # value is empty (a structural change that drops one side must not let
+    # the cross-check pass vacuously).
+    cross_check_cache_drift() {
+        local tool="$1"
+        local install_version="$2"
+        local key_value="$3"
+        local expected_in_key="$4"
+        if [[ -z "$install_version" ]]; then
+            contract_record_failure \
+                "ci workflow ${tool} cache-key/install drift guard could not find the pinned 'go install ...@<version>' literal" \
+                "$CI_WORKFLOW" \
+                "cache-key-install-drift" \
+                "missing go install literal for ${tool}"
+            return
+        fi
+        if [[ -z "$key_value" ]]; then
+            contract_record_failure \
+                "ci workflow ${tool} cache-key/install drift guard could not find the matching actions/cache key:" \
+                "$CI_WORKFLOW" \
+                "cache-key-install-drift" \
+                "missing cache key for ${tool}"
+            return
+        fi
+        if [[ "$key_value" != *"$expected_in_key"* ]]; then
+            contract_record_failure \
+                "ci workflow ${tool} cache key must embed the SAME version pinned in its 'go install ...@${install_version}' (bump both together; a stale key serves an exact-match cache HIT of the OLD binary under the command -v guard)" \
+                "$CI_WORKFLOW" \
+                "cache-key-install-drift" \
+                "expected '${expected_in_key}' in key '${key_value}'"
+        fi
+    }
+
+    cross_check_cache_drift "staticcheck" "$cache_drift_install_staticcheck" \
+        "$cache_drift_key_lint_tools" "staticcheck-$cache_drift_install_staticcheck"
+    cross_check_cache_drift "golangci-lint" "$cache_drift_install_golangci" \
+        "$cache_drift_key_lint_tools" "golangci-lint-$cache_drift_install_golangci"
+    cross_check_cache_drift "goimports" "$cache_drift_install_goimports" \
+        "$cache_drift_key_lint_tools" "goimports-$cache_drift_install_goimports"
+    cross_check_cache_drift "govulncheck" "$cache_drift_install_govulncheck" \
+        "$cache_drift_key_govulncheck" "$cache_drift_install_govulncheck"
+fi
+
+# Backend lint prerequisite guard steps (`Verify lint prerequisite`) use
+# bash-specific syntax (`[[ ... ]]` and grouped redirection). Pin shell: bash
+# for each instance so failure-path diagnostics stay portable on windows-latest.
 if [[ -f "$CI_WORKFLOW" ]]; then
     lint_gate_shell_status="$(awk '
         BEGIN { in_step=0; seen_shell=0; saw_step=0; missing_shell=0 }

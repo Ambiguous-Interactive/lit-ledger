@@ -216,6 +216,75 @@ func TestImportCSV(t *testing.T) {
 	})
 }
 
+func TestFindOrCreateCategoryUsesCache(t *testing.T) {
+	t.Parallel()
+
+	t.Run("created category", func(t *testing.T) {
+		t.Parallel()
+
+		svc, database := newTestImportService(t)
+		ctx := context.Background()
+		cache := make(map[string]int64)
+
+		id, err := svc.findOrCreateCategory(ctx, "CSV Cache Created Category", cache)
+		if err != nil {
+			t.Fatalf("findOrCreateCategory(create) returned unexpected error: %v", err)
+		}
+		if got := cache["csv-cache-created-category"]; got != id {
+			t.Fatalf("cache entry after create = %d, want %d", got, id)
+		}
+		if err := database.Close(); err != nil {
+			t.Fatalf("Close() returned unexpected error: %v", err)
+		}
+
+		gotID, err := svc.findOrCreateCategory(ctx, " csv cache created category ", cache)
+		if err != nil {
+			t.Fatalf("findOrCreateCategory(cache hit after close) returned unexpected error: %v", err)
+		}
+		if gotID != id {
+			t.Fatalf("cached category ID = %d, want %d", gotID, id)
+		}
+	})
+
+	t.Run("existing category", func(t *testing.T) {
+		t.Parallel()
+
+		svc, database := newTestImportService(t)
+		ctx := context.Background()
+		categoryRepo := db.NewCategoryRepository(database)
+		id, err := categoryRepo.Create(ctx, &models.Category{
+			Name: "CSV Cache Existing Category",
+			Slug: "csv-cache-existing-category",
+		})
+		if err != nil {
+			t.Fatalf("Create(category) returned unexpected error: %v", err)
+		}
+		cache := make(map[string]int64)
+
+		gotID, err := svc.findOrCreateCategory(ctx, "csv cache existing category", cache)
+		if err != nil {
+			t.Fatalf("findOrCreateCategory(lookup) returned unexpected error: %v", err)
+		}
+		if gotID != id {
+			t.Fatalf("existing category ID = %d, want %d", gotID, id)
+		}
+		if got := cache["csv-cache-existing-category"]; got != id {
+			t.Fatalf("cache entry after lookup = %d, want %d", got, id)
+		}
+		if err := database.Close(); err != nil {
+			t.Fatalf("Close() returned unexpected error: %v", err)
+		}
+
+		gotID, err = svc.findOrCreateCategory(ctx, " CSV Cache Existing Category ", cache)
+		if err != nil {
+			t.Fatalf("findOrCreateCategory(cache hit after close) returned unexpected error: %v", err)
+		}
+		if gotID != id {
+			t.Fatalf("cached existing category ID = %d, want %d", gotID, id)
+		}
+	})
+}
+
 func TestImportLibraryThingTSV(t *testing.T) {
 	t.Parallel()
 
@@ -542,6 +611,142 @@ func TestExportCSV(t *testing.T) {
 	})
 }
 
+func TestExportForPrincipalScopesBooksAndRelations(t *testing.T) {
+	t.Parallel()
+
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	libraryRepo := db.NewLibraryRepository(database)
+	userRepo := db.NewUserRepository(database)
+	membershipRepo := db.NewLibraryMembershipRepository(database)
+	bookRepo := db.NewBookRepository(database)
+	authorRepo := db.NewAuthorRepository(database)
+	tagRepo := db.NewTagRepository(database)
+	categoryRepo := db.NewCategoryRepository(database)
+
+	visibleLibrary := &models.Library{Name: "Visible Export Library"}
+	if _, err := libraryRepo.Create(ctx, visibleLibrary); err != nil {
+		t.Fatalf("creating visible library: %v", err)
+	}
+	hiddenLibrary := &models.Library{Name: "Hidden Export Library"}
+	if _, err := libraryRepo.Create(ctx, hiddenLibrary); err != nil {
+		t.Fatalf("creating hidden library: %v", err)
+	}
+	user := &models.User{DisplayName: "Export Member", Email: "export-member@example.test"}
+	if _, err := userRepo.Create(ctx, user); err != nil {
+		t.Fatalf("creating export member: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: visibleLibrary.ID,
+		UserID:    user.ID,
+		Role:      models.InvitationRoleReader,
+	}); err != nil {
+		t.Fatalf("granting visible export membership: %v", err)
+	}
+
+	visibleAuthor := &models.Author{Name: "Visible Author"}
+	visibleAuthorID, err := authorRepo.Create(ctx, visibleAuthor)
+	if err != nil {
+		t.Fatalf("creating visible author: %v", err)
+	}
+	hiddenAuthor := &models.Author{Name: "Hidden Author"}
+	hiddenAuthorID, err := authorRepo.Create(ctx, hiddenAuthor)
+	if err != nil {
+		t.Fatalf("creating hidden author: %v", err)
+	}
+	visibleTag := &models.Tag{Name: "visible-export-tag"}
+	visibleTagID, err := tagRepo.Create(ctx, visibleTag)
+	if err != nil {
+		t.Fatalf("creating visible tag: %v", err)
+	}
+	hiddenTag := &models.Tag{Name: "hidden-export-tag"}
+	hiddenTagID, err := tagRepo.Create(ctx, hiddenTag)
+	if err != nil {
+		t.Fatalf("creating hidden tag: %v", err)
+	}
+	visibleCategory := &models.Category{Name: "Visible Export Category", Slug: "visible-export-category"}
+	visibleCategoryID, err := categoryRepo.Create(ctx, visibleCategory)
+	if err != nil {
+		t.Fatalf("creating visible category: %v", err)
+	}
+	hiddenCategory := &models.Category{Name: "Hidden Export Category", Slug: "hidden-export-category"}
+	hiddenCategoryID, err := categoryRepo.Create(ctx, hiddenCategory)
+	if err != nil {
+		t.Fatalf("creating hidden category: %v", err)
+	}
+
+	visibleBook := &models.Book{LibraryID: visibleLibrary.ID, Title: "Visible Export Book"}
+	visibleBookID, err := bookRepo.Create(ctx, visibleBook)
+	if err != nil {
+		t.Fatalf("creating visible book: %v", err)
+	}
+	if err := bookRepo.SetBookRelationships(ctx, visibleBookID, []int64{visibleAuthorID}, []int64{visibleCategoryID}, []int64{visibleTagID}); err != nil {
+		t.Fatalf("setting visible book relationships: %v", err)
+	}
+	hiddenBook := &models.Book{LibraryID: hiddenLibrary.ID, Title: "Hidden Export Book"}
+	hiddenBookID, err := bookRepo.Create(ctx, hiddenBook)
+	if err != nil {
+		t.Fatalf("creating hidden book: %v", err)
+	}
+	if err := bookRepo.SetBookRelationships(ctx, hiddenBookID, []int64{hiddenAuthorID}, []int64{hiddenCategoryID}, []int64{hiddenTagID}); err != nil {
+		t.Fatalf("setting hidden book relationships: %v", err)
+	}
+
+	principal := &AuthPrincipal{User: UserView{ID: user.ID}}
+	var jsonBuf bytes.Buffer
+	if err := svc.ExportJSONForPrincipal(ctx, principal, &jsonBuf); err != nil {
+		t.Fatalf("ExportJSONForPrincipal(member) returned error: %v", err)
+	}
+	var export struct {
+		Books      []models.Book     `json:"books"`
+		Authors    []models.Author   `json:"authors"`
+		Tags       []models.Tag      `json:"tags"`
+		Categories []models.Category `json:"categories"`
+	}
+	if err := json.Unmarshal(jsonBuf.Bytes(), &export); err != nil {
+		t.Fatalf("unmarshalling principal export: %v", err)
+	}
+	if len(export.Books) != 1 || export.Books[0].ID != visibleBookID {
+		t.Fatalf("principal export books = %+v, want only visible book %d", export.Books, visibleBookID)
+	}
+	if len(export.Authors) != 1 || export.Authors[0].ID != visibleAuthorID {
+		t.Fatalf("principal export authors = %+v, want only visible author %d", export.Authors, visibleAuthorID)
+	}
+	if len(export.Tags) != 1 || export.Tags[0].ID != visibleTagID {
+		t.Fatalf("principal export tags = %+v, want only visible tag %d", export.Tags, visibleTagID)
+	}
+	if len(export.Categories) != 1 || export.Categories[0].ID != visibleCategoryID {
+		t.Fatalf("principal export categories = %+v, want only visible category %d", export.Categories, visibleCategoryID)
+	}
+
+	var csvBuf bytes.Buffer
+	if err := svc.ExportCSVForPrincipal(ctx, principal, &csvBuf); err != nil {
+		t.Fatalf("ExportCSVForPrincipal(member) returned error: %v", err)
+	}
+	csvText := csvBuf.String()
+	if !strings.Contains(csvText, "Visible Export Book") {
+		t.Fatalf("principal CSV export missing visible book: %s", csvText)
+	}
+	if strings.Contains(csvText, "Hidden Export Book") || strings.Contains(csvText, "Hidden Author") || strings.Contains(csvText, "hidden-export-tag") {
+		t.Fatalf("principal CSV export leaked hidden library data: %s", csvText)
+	}
+
+	var adminBuf bytes.Buffer
+	if err := svc.ExportJSONForPrincipal(ctx, &AuthPrincipal{User: UserView{ID: user.ID}, InstanceAdmin: true}, &adminBuf); err != nil {
+		t.Fatalf("ExportJSONForPrincipal(instance admin) returned error: %v", err)
+	}
+	var adminExport struct {
+		Books []models.Book `json:"books"`
+	}
+	if err := json.Unmarshal(adminBuf.Bytes(), &adminExport); err != nil {
+		t.Fatalf("unmarshalling admin export: %v", err)
+	}
+	if len(adminExport.Books) != 2 {
+		t.Fatalf("instance admin export books = %+v, want both visible and hidden", adminExport.Books)
+	}
+}
+
 func TestJSONRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -741,6 +946,98 @@ func TestJSONRoundTrip(t *testing.T) {
 				t.Errorf("identifier value = %q, want %q", idents[0].Value, "9780451524935")
 			}
 		}
+	}
+}
+
+func TestImportHistoryForPrincipalScopesAdministration(t *testing.T) {
+	t.Parallel()
+
+	svc, database := newTestImportService(t)
+	ctx := context.Background()
+
+	libraryRepo := db.NewLibraryRepository(database)
+	userRepo := db.NewUserRepository(database)
+	membershipRepo := db.NewLibraryMembershipRepository(database)
+	importRepo := db.NewImportHistoryRepository(database)
+
+	libraryA := &models.Library{Name: "Import History Visible Library"}
+	if _, err := libraryRepo.Create(ctx, libraryA); err != nil {
+		t.Fatalf("creating visible library: %v", err)
+	}
+	libraryB := &models.Library{Name: "Import History Hidden Library"}
+	if _, err := libraryRepo.Create(ctx, libraryB); err != nil {
+		t.Fatalf("creating hidden library: %v", err)
+	}
+	user := &models.User{DisplayName: "History Admin", Email: "history-admin@example.test"}
+	if _, err := userRepo.Create(ctx, user); err != nil {
+		t.Fatalf("creating history admin: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: libraryA.ID,
+		UserID:    user.ID,
+		Role:      models.InvitationRoleLibraryAdmin,
+	}); err != nil {
+		t.Fatalf("granting history admin membership: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: libraryB.ID,
+		UserID:    user.ID,
+		Role:      models.InvitationRoleReader,
+	}); err != nil {
+		t.Fatalf("granting reader-only hidden history membership: %v", err)
+	}
+
+	historyA := &models.ImportHistory{LibraryID: libraryA.ID, Source: "csv", Filename: "visible.csv", Status: "completed", ImportedAt: models.FromUnixMilli(1_700_000_001_000)}
+	if _, err := importRepo.Create(ctx, historyA); err != nil {
+		t.Fatalf("creating visible history: %v", err)
+	}
+	historyB := &models.ImportHistory{LibraryID: libraryB.ID, Source: "json", Filename: "hidden.json", Status: "completed", ImportedAt: models.FromUnixMilli(1_700_000_002_000)}
+	if _, err := importRepo.Create(ctx, historyB); err != nil {
+		t.Fatalf("creating hidden history: %v", err)
+	}
+
+	principal := &AuthPrincipal{User: UserView{ID: user.ID}}
+	got, err := svc.GetImportHistoryForPrincipal(ctx, principal, historyA.ID)
+	if err != nil {
+		t.Fatalf("GetImportHistoryForPrincipal(visible) returned error: %v", err)
+	}
+	if got.ID != historyA.ID {
+		t.Fatalf("GetImportHistoryForPrincipal(visible) ID = %d, want %d", got.ID, historyA.ID)
+	}
+	if got, err := svc.GetImportHistoryForPrincipal(ctx, principal, historyB.ID); !errors.Is(err, db.ErrNotFound) || got != nil {
+		t.Fatalf("GetImportHistoryForPrincipal(hidden) = (%+v, %v), want nil ErrNotFound", got, err)
+	}
+
+	records, total, err := svc.ListImportHistoryForPrincipal(ctx, principal, 10, 0)
+	if err != nil {
+		t.Fatalf("ListImportHistoryForPrincipal(admin) returned error: %v", err)
+	}
+	if total != 1 || len(records) != 1 || records[0].ID != historyA.ID {
+		t.Fatalf("ListImportHistoryForPrincipal(admin) = total %d records %+v, want only administrable history %d", total, records, historyA.ID)
+	}
+
+	adminRecords, adminTotal, err := svc.ListImportHistoryForPrincipal(ctx, &AuthPrincipal{User: UserView{ID: user.ID}, InstanceAdmin: true}, 10, 0)
+	if err != nil {
+		t.Fatalf("ListImportHistoryForPrincipal(admin) returned error: %v", err)
+	}
+	if adminTotal != 2 || len(adminRecords) != 2 {
+		t.Fatalf("ListImportHistoryForPrincipal(admin) = total %d records %+v, want both histories", adminTotal, adminRecords)
+	}
+
+	if err := svc.DeleteImportHistoryForPrincipal(ctx, nil, historyA.ID); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("DeleteImportHistoryForPrincipal(nil) err = %v, want ErrUnauthenticated", err)
+	}
+	if err := svc.DeleteImportHistoryForPrincipal(ctx, principal, historyB.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("DeleteImportHistoryForPrincipal(hidden) err = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.GetImportHistory(ctx, historyB.ID); err != nil {
+		t.Fatalf("hidden history was deleted by forbidden principal: %v", err)
+	}
+	if err := svc.DeleteImportHistoryForPrincipal(ctx, principal, historyA.ID); err != nil {
+		t.Fatalf("DeleteImportHistoryForPrincipal(visible) returned error: %v", err)
+	}
+	if _, err := svc.GetImportHistory(ctx, historyA.ID); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("GetImportHistory(deleted visible) err = %v, want ErrNotFound", err)
 	}
 }
 

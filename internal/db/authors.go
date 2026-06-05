@@ -68,6 +68,50 @@ func (r *AuthorRepository) GetByID(ctx context.Context, id int64) (*models.Autho
 	return &a, nil
 }
 
+// ListByIDs retrieves authors matching the supplied IDs, ordered by ID.
+func (r *AuthorRepository) ListByIDs(ctx context.Context, ids []int64) ([]models.Author, error) {
+	ids = sortedUniqueInt64s(ids)
+	if len(ids) == 0 {
+		return []models.Author{}, nil
+	}
+	authors := []models.Author{}
+	if err := forEachInt64Batch(ids, func(batch []int64) error {
+		placeholders, args := int64InClauseArgs(batch)
+		query := r.db.Dialect().RewritePlaceholders(`
+			SELECT id, name, sort_name, bio, external_ids
+			FROM authors
+			WHERE id IN (` + placeholders + `)
+			ORDER BY id`)
+
+		//#nosec G701 -- placeholders are a fixed count of "?" tokens built from len(batch); every author id is bound as a parameter, never interpolated
+		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("listing authors by ids: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var a models.Author
+			var sortName, bio, externalIDs sql.NullString
+
+			if err := rows.Scan(&a.ID, &a.Name, &sortName, &bio, &externalIDs); err != nil {
+				return fmt.Errorf("scanning author row by ids: %w", err)
+			}
+			a.SortName = sortName.String
+			a.Bio = bio.String
+			a.ExternalIDs = externalIDs.String
+			authors = append(authors, a)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating author rows by ids: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return authors, nil
+}
+
 // List retrieves authors with pagination (limit/offset). Returns the authors and total count.
 func (r *AuthorRepository) List(ctx context.Context, limit, offset int) ([]models.Author, int, error) {
 	limit, offset = normalizePagination(limit, offset)

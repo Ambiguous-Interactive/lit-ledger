@@ -113,18 +113,51 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Cache Go lint tool binaries
+        # setup-go@v6's cache is keyed on go.sum and covers the module/build
+        # cache for the project's own deps, but NOT the standalone lint tools
+        # below (`go install <tool>@<version>` writes compiled binaries to
+        # $(go env GOPATH)/bin = ~/go/bin, outside that cache). CI logs showed
+        # ~80-120s per run re-downloading + recompiling staticcheck +
+        # golangci-lint + goimports. Caching ~/go/bin (which setup-go already
+        # adds to PATH) lets the install steps below skip the recompile on a
+        # warm run via their `command -v` guards.
+        #
+        # SINGLE SOURCE OF TRUTH: the pinned versions live in the `go install`
+        # commands below; this key MUST list the same version strings. The
+        # workflow-contracts data-driven guard pins each install literal
+        # (`staticcheck@v0.7.0`, `golangci-lint@v2.11.4`), so a version bump
+        # that forgets to update this key stays localized and visible. Bumping
+        # any tool version invalidates the cache (new key), so a stale binary
+        # can never be served for a newer pin.
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-go-lint-tools-staticcheck-v0.7.0-golangci-lint-v2.11.4-goimports-v0.44.0
+
       - name: Install staticcheck
-        run: go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+        # Skip the recompile when the cache restored a working binary onto PATH
+        # (setup-go adds ~/go/bin); on a cache miss this installs exactly as
+        # before and repopulates ~/go/bin for the next run.
+        run: |
+          if ! command -v staticcheck >/dev/null 2>&1; then
+            go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+          fi
 
       - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
+        run: |
+          if ! command -v golangci-lint >/dev/null 2>&1; then
+            go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
+          fi
 
       - name: Check formatting
         run: bash scripts/check-go-format.sh
 
       - name: Check goimports
         run: |
-          go install golang.org/x/tools/cmd/goimports@v0.44.0
+          if ! command -v goimports >/dev/null 2>&1; then
+            go install golang.org/x/tools/cmd/goimports@v0.44.0
+          fi
           bash scripts/check-go-imports.sh
 
       - name: Run go vet
@@ -291,27 +324,27 @@ jobs:
           - windows-latest
     steps:
       - name: Verify lint prerequisite
+        # The ::error:: annotation already carries per-job attribution (it
+        # surfaces against this job in the GitHub UI and the run's annotations
+        # list), so the upstream results are inlined here as key=value pairs
+        # and the previously duplicated $GITHUB_STEP_SUMMARY block was dropped.
+        # If lint-backend is "skipped", inspect upstream needs
+        # (lint-workflows/changelog-gate); otherwise inspect Lint Backend logs
+        # and artifacts for the actual lint failure.
         if: ${{ needs.lint-backend.result != 'success' }}
         shell: bash
         run: |
-          echo "::error::lint-backend must pass before backend tests can run"
-          echo "Backend matrix diagnostics: matrix.os=${{ matrix.os }} \
+          lint_backend_result="${{ needs.lint-backend.result }}"
+          lint_backend_guidance="inspect the Lint Backend job logs/artifacts"
+          if [[ "$lint_backend_result" == "skipped" ]]; then
+            lint_backend_guidance="inspect lint-workflows/changelog-gate for the upstream skip"
+          fi
+          echo "::error::lint-backend must pass before backend tests can run \
+            (Backend matrix diagnostics: matrix.os=${{ matrix.os }} \
             lint-workflows.result=${{ needs.lint-workflows.result }} \
             changelog-gate.result=${{ needs.changelog-gate.result }} \
-            lint-backend.result=${{ needs.lint-backend.result }}"
-          if [[ "${{ needs.lint-backend.result }}" == "skipped" ]]; then
-            echo "::notice::lint-backend was skipped; inspect lint-workflows/changelog-gate for the first upstream failure"
-          fi
-          echo "::notice::Inspect the Lint Backend job summary and backend-staticcheck-report artifact for root cause details"
-          {
-            echo "### Backend test gate"
-            echo ""
-            echo "- matrix.os=${{ matrix.os }}"
-            echo "- lint-workflows.result=${{ needs.lint-workflows.result }}"
-            echo "- changelog-gate.result=${{ needs.changelog-gate.result }}"
-            echo "- lint-backend.result=${{ needs.lint-backend.result }}"
-            echo "- next_step=Inspect Lint Backend summary and backend-staticcheck-report artifact"
-          } >> "$GITHUB_STEP_SUMMARY"
+            lint-backend.result=${lint_backend_result}); \
+            ${lint_backend_guidance}"
           exit 1
 
       - name: Checkout
@@ -389,26 +422,24 @@ jobs:
       - lint-backend
     steps:
       - name: Verify lint prerequisite
+        # ::error:: provides the per-job attribution; upstream results are
+        # inlined as key=value pairs. The duplicated $GITHUB_STEP_SUMMARY block
+        # was dropped (it restated the annotation). See the matching note on
+        # test-backend's guard.
         if: ${{ needs.lint-backend.result != 'success' }}
         shell: bash
         run: |
-          echo "::error::lint-backend must pass before backend coverage can run"
-          echo "Backend coverage diagnostics: \
+          lint_backend_result="${{ needs.lint-backend.result }}"
+          lint_backend_guidance="inspect the Lint Backend job logs/artifacts"
+          if [[ "$lint_backend_result" == "skipped" ]]; then
+            lint_backend_guidance="inspect lint-workflows/changelog-gate for the upstream skip"
+          fi
+          echo "::error::lint-backend must pass before backend coverage can run \
+            (Backend coverage diagnostics: \
             lint-workflows.result=${{ needs.lint-workflows.result }} \
             changelog-gate.result=${{ needs.changelog-gate.result }} \
-            lint-backend.result=${{ needs.lint-backend.result }}"
-          if [[ "${{ needs.lint-backend.result }}" == "skipped" ]]; then
-            echo "::notice::lint-backend was skipped; inspect lint-workflows/changelog-gate for the first upstream failure"
-          fi
-          echo "::notice::Inspect the Lint Backend job summary and backend-staticcheck-report artifact for root cause details"
-          {
-            echo "### Backend coverage gate"
-            echo ""
-            echo "- lint-workflows.result=${{ needs.lint-workflows.result }}"
-            echo "- changelog-gate.result=${{ needs.changelog-gate.result }}"
-            echo "- lint-backend.result=${{ needs.lint-backend.result }}"
-            echo "- next_step=Inspect Lint Backend summary and backend-staticcheck-report artifact"
-          } >> "$GITHUB_STEP_SUMMARY"
+            lint-backend.result=${lint_backend_result}); \
+            ${lint_backend_guidance}"
           exit 1
 
       - name: Checkout
@@ -521,7 +552,7 @@ jobs:
           host_port="${{ job.services.postgres.ports['5432'] }}"
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
-          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestBackupRepositoryContract|TestBookFormatRepositoryContract|TestBookRepositoryContract|TestBookRepository_ListBookIDsForEnrichmentFilterContract|TestCalibreRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestContactRepositoryContract|TestDeactivateGuardAndSessionRevokeAllContract|TestDeviceRegistrationRepositoryContract|TestEditionsRepositoryContract|TestEmbeddingRepositoryContract|TestEnrichmentJobsRepositoryContract|TestIdentityBootstrapBackfillContract|TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency|TestIdentityRepositoryContract|TestImportHistoryRepositoryContract|TestLegacyUserlessPushDeviceRowsClaimedByScopedRepositories|TestLibraryMembershipRepositoryContract|TestLoanRepositoryContract|TestMegaBackupRepositoryContract|TestMetadataRepositoryContract|TestNotificationDeliveryPreferencesContract|TestNotificationRepositoryContract|TestPersonalRecommendationRepositoryContract|TestPurgeAndTombstoneAccountContract|TestPushSubscriptionRepositoryContract|TestReadingStatusRepositoryContract|TestRecommendationCacheRepositoryContract|TestRecommendationRepositoryContract|TestRollingDeployLegacyBookInsertDefaultsAddedColumns|TestRollingDeployLegacyEditionInsertDefaultsAddedColumns|TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns|TestRollingDeployLegacyPushDeviceInsertOwnershipRecovery|TestSessionRefreshRepositoryContract|TestSourceConfigRepositoryContract|TestSyncRepositoryContract|TestTagRepositoryContract|TestUserContentListAllByUserContract|TestUserPreferenceRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract)$'
+          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestBackupRepositoryContract|TestBatchRepositoryReadsCrossQueryParameterChunks|TestBookFormatRepositoryContract|TestBookRepositoryContract|TestBookRepository_ListBookIDsForEnrichmentFilterContract|TestCalibreRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestContactRepositoryContract|TestDeactivateGuardAndSessionRevokeAllContract|TestDeviceRegistrationRepositoryContract|TestEditionsRepositoryContract|TestEmbeddingRepositoryContract|TestEnrichmentJobsRepositoryContract|TestIdentityBootstrapBackfillContract|TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency|TestIdentityRepositoryContract|TestImportHistoryRepositoryContract|TestLegacyUserlessPushDeviceRowsClaimedByScopedRepositories|TestLibraryMembershipRepositoryContract|TestLoanRepositoryContract|TestMegaBackupRepositoryContract|TestMetadataRepositoryContract|TestNotificationDeliveryPreferencesContract|TestNotificationRepositoryContract|TestPersonalRecommendationRepositoryContract|TestPurgeAndTombstoneAccountContract|TestPushSubscriptionRepositoryContract|TestReadingStatusRepositoryContract|TestRecommendationCacheRepositoryContract|TestRecommendationRepositoryContract|TestRollingDeployLegacyBookInsertDefaultsAddedColumns|TestRollingDeployLegacyEditionInsertDefaultsAddedColumns|TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns|TestRollingDeployLegacyPushDeviceInsertOwnershipRecovery|TestSessionRefreshRepositoryContract|TestSourceConfigRepositoryContract|TestSyncRepositoryContract|TestTagRepositoryContract|TestUserContentListAllByUserContract|TestUserPreferenceRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract)$'
           go test -tags fts5 ./internal/db \
             -run "$repository_contracts" \
             -count=1
@@ -651,19 +682,16 @@ jobs:
           - windows-latest
     steps:
       - name: Verify lint prerequisite
+        # ::error:: provides the per-job attribution; the matrix + upstream
+        # result are inlined. The duplicated $GITHUB_STEP_SUMMARY block was
+        # dropped. See the matching note on test-backend's guard.
         if: ${{ needs.lint-frontend.result != 'success' }}
         shell: bash
         run: |
-          echo "::error::lint-frontend must pass before frontend tests can run"
-          echo "Frontend matrix diagnostics: matrix.os=${{ matrix.os }} lint-frontend.result=${{ needs.lint-frontend.result }}"
-          echo "::notice::Inspect the Lint Frontend job and frontend-eslint-report artifact for root cause details"
-          {
-            echo "### Frontend test gate"
-            echo ""
-            echo "- matrix.os=${{ matrix.os }}"
-            echo "- lint-frontend.result=${{ needs.lint-frontend.result }}"
-            echo "- next_step=Inspect Lint Frontend diagnostics and frontend-eslint-report artifact"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::lint-frontend must pass before frontend tests can run \
+            (Frontend matrix diagnostics: matrix.os=${{ matrix.os }} \
+            lint-frontend.result=${{ needs.lint-frontend.result }}); \
+            inspect the Lint Frontend job and frontend-eslint-report artifact"
           exit 1
 
       - name: Checkout
@@ -855,20 +883,17 @@ jobs:
       - changelog-gate
     steps:
       - name: Verify lint prerequisite
+        # ::error:: provides the per-job attribution; upstream results are
+        # inlined. The duplicated $GITHUB_STEP_SUMMARY block was dropped. See
+        # the matching note on test-backend's guard.
         if: ${{ needs.lint-workflows.result != 'success' || needs.changelog-gate.result != 'success' }}
         shell: bash
         run: |
-          echo "::error::lint-workflows and changelog-gate must pass before the Windows dev-script reliability tests can run"
-          echo "Windows dev-script diagnostics: \
+          echo "::error::lint-workflows and changelog-gate must pass before the Windows dev-script reliability tests can run \
+            (Windows dev-script diagnostics: \
             lint-workflows.result=${{ needs.lint-workflows.result }} \
-            changelog-gate.result=${{ needs.changelog-gate.result }}"
-          {
-            echo "### Windows dev-script reliability gate"
-            echo ""
-            echo "- lint-workflows.result=${{ needs.lint-workflows.result }}"
-            echo "- changelog-gate.result=${{ needs.changelog-gate.result }}"
-            echo "- next_step=Inspect the Lint Workflows and Changelog Gate jobs for the first upstream failure"
-          } >> "$GITHUB_STEP_SUMMARY"
+            changelog-gate.result=${{ needs.changelog-gate.result }}); \
+            inspect the Lint Workflows and Changelog Gate jobs for the first upstream failure"
           exit 1
 
       - name: Checkout
@@ -1004,6 +1029,19 @@ jobs:
       - name: Install PyYAML (suppression file parser)
         run: python3 -m pip install --user "PyYAML==6.0.3"
 
+      - name: Cache govulncheck binary
+        # govulncheck is a standalone `go install`'d binary in ~/go/bin (which
+        # setup-go adds to PATH), outside setup-go's go.sum-keyed cache, so it
+        # is recompiled every run. The cache key is pinned to the SAME immutable
+        # commit SHA as the install below — the SHA IS the security contract, so
+        # keying on it means a bump (new SHA) invalidates the cache and a stale
+        # binary can never be served for a different pin. The install step's
+        # `command -v` guard skips the recompile on a warm restore.
+        uses: actions/cache@v4
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-go-govulncheck-0782b76014f15f24e22a438f30f308df42899ba1
+
       - name: Install govulncheck
         # Pinned to the immutable commit SHA underlying the v1.3.0 tag of
         # github.com/golang/vuln so a moved tag (or a hostile module-proxy
@@ -1014,8 +1052,15 @@ jobs:
         # tag's underlying commit (gh api repos/golang/vuln/git/refs/tags/<tag>).
         # The Go module checksum DB (sum.golang.org) is the secondary
         # backstop on top of the SHA pin. Current tag: v1.3.0.
-        run: go install
-          golang.org/x/vuln/cmd/govulncheck@0782b76014f15f24e22a438f30f308df42899ba1
+        #
+        # The `command -v` guard skips the recompile when the cache above
+        # restored the binary onto PATH; on a miss this installs exactly as
+        # before. The cache key is bound to the SHA, so the restored binary is
+        # always the SHA-pinned build.
+        run: |
+          if ! command -v govulncheck >/dev/null 2>&1; then
+            go install golang.org/x/vuln/cmd/govulncheck@0782b76014f15f24e22a438f30f308df42899ba1
+          fi
 
       - name: Diagnostics (vuln scanner toolchain)
         run: |

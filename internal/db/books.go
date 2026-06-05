@@ -1005,24 +1005,47 @@ func libraryFilterSQL(column string, libraryID int64) (string, []any) {
 	return " AND " + column + " = ?", []any{libraryID}
 }
 
-func bookVisibleToUserCondition(libraryColumn string) string {
+func libraryVisibleToUserCondition(libraryColumn string) string {
 	return `EXISTS (
-					SELECT 1
-					FROM library_memberships lm
-					WHERE lm.library_id = ` + libraryColumn + `
+						SELECT 1
+						FROM library_memberships lm
+						WHERE lm.library_id = ` + libraryColumn + `
 						AND lm.user_id = ?
 						AND lm.role IN (?, ?, ?)
 						AND lm.revoked_at IS NULL
-				)`
+					)`
 }
 
-func appendBookVisibleToUserArgs(args []any, userID int64) []any {
+func libraryAdminVisibleToUserCondition(libraryColumn string) string {
+	return `EXISTS (
+						SELECT 1
+						FROM library_memberships lm
+						WHERE lm.library_id = ` + libraryColumn + `
+						AND lm.user_id = ?
+						AND lm.role = ?
+						AND lm.revoked_at IS NULL
+					)`
+}
+
+func bookVisibleToUserCondition(libraryColumn string) string {
+	return libraryVisibleToUserCondition(libraryColumn)
+}
+
+func appendLibraryVisibleToUserArgs(args []any, userID int64) []any {
 	return append(args,
 		userID,
 		models.InvitationRoleLibraryAdmin,
 		models.InvitationRoleContributor,
 		models.InvitationRoleReader,
 	)
+}
+
+func appendLibraryAdminVisibleToUserArgs(args []any, userID int64) []any {
+	return append(args, userID, models.InvitationRoleLibraryAdmin)
+}
+
+func appendBookVisibleToUserArgs(args []any, userID int64) []any {
+	return appendLibraryVisibleToUserArgs(args, userID)
 }
 
 // FindByWorkKey returns the book whose `work_key` column exactly matches the
@@ -2032,6 +2055,49 @@ func (r *BookRepository) GetBookAuthors(ctx context.Context, bookID int64) ([]mo
 	return authors, nil
 }
 
+// GetBookAuthorsByBookIDs returns author links for the supplied books, grouped
+// by book ID.
+func (r *BookRepository) GetBookAuthorsByBookIDs(ctx context.Context, bookIDs []int64) (map[int64][]models.BookAuthor, error) {
+	out := make(map[int64][]models.BookAuthor, len(bookIDs))
+	for _, bookID := range bookIDs {
+		out[bookID] = []models.BookAuthor{}
+	}
+	bookIDs = uniqueInt64s(bookIDs)
+	if len(bookIDs) == 0 {
+		return out, nil
+	}
+	if err := forEachInt64Batch(bookIDs, func(batch []int64) error {
+		placeholders, args := int64InClauseArgs(batch)
+		query := r.rewrite(`
+			SELECT book_id, author_id, role
+			FROM book_authors
+			WHERE book_id IN (` + placeholders + `)
+			ORDER BY book_id, role, author_id`)
+
+		//#nosec G701 -- placeholders are a fixed count of "?" tokens built from len(batch); every book id is bound as a parameter, never interpolated
+		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("listing book authors by book ids: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var ba models.BookAuthor
+			if err := rows.Scan(&ba.BookID, &ba.AuthorID, &ba.Role); err != nil {
+				return fmt.Errorf("scanning book author row by book ids: %w", err)
+			}
+			out[ba.BookID] = append(out[ba.BookID], ba)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating book author rows by book ids: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SetBookAuthors replaces all author links for a book.
 func (r *BookRepository) SetBookAuthors(ctx context.Context, bookID int64, authorIDs []int64) error {
 	tx, err := r.db.Writer().BeginTx(ctx, nil)
@@ -2091,6 +2157,49 @@ func (r *BookRepository) GetBookCategories(ctx context.Context, bookID int64) ([
 	return ids, nil
 }
 
+// GetBookCategoriesByBookIDs returns category IDs for the supplied books,
+// grouped by book ID.
+func (r *BookRepository) GetBookCategoriesByBookIDs(ctx context.Context, bookIDs []int64) (map[int64][]int64, error) {
+	out := make(map[int64][]int64, len(bookIDs))
+	for _, bookID := range bookIDs {
+		out[bookID] = []int64{}
+	}
+	bookIDs = uniqueInt64s(bookIDs)
+	if len(bookIDs) == 0 {
+		return out, nil
+	}
+	if err := forEachInt64Batch(bookIDs, func(batch []int64) error {
+		placeholders, args := int64InClauseArgs(batch)
+		query := r.rewrite(`
+			SELECT book_id, category_id
+			FROM book_categories
+			WHERE book_id IN (` + placeholders + `)
+			ORDER BY book_id, category_id`)
+
+		//#nosec G701 -- placeholders are a fixed count of "?" tokens built from len(batch); every book id is bound as a parameter, never interpolated
+		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("listing book categories by book ids: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var bookID, categoryID int64
+			if err := rows.Scan(&bookID, &categoryID); err != nil {
+				return fmt.Errorf("scanning book category row by book ids: %w", err)
+			}
+			out[bookID] = append(out[bookID], categoryID)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating book category rows by book ids: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // SetBookCategories replaces all category links for a book.
 func (r *BookRepository) SetBookCategories(ctx context.Context, bookID int64, categoryIDs []int64) error {
 	tx, err := r.db.Writer().BeginTx(ctx, nil)
@@ -2148,6 +2257,49 @@ func (r *BookRepository) GetBookTags(ctx context.Context, bookID int64) ([]int64
 		return nil, fmt.Errorf("iterating book tag rows: %w", err)
 	}
 	return ids, nil
+}
+
+// GetBookTagsByBookIDs returns tag IDs for the supplied books, grouped by book
+// ID.
+func (r *BookRepository) GetBookTagsByBookIDs(ctx context.Context, bookIDs []int64) (map[int64][]int64, error) {
+	out := make(map[int64][]int64, len(bookIDs))
+	for _, bookID := range bookIDs {
+		out[bookID] = []int64{}
+	}
+	bookIDs = uniqueInt64s(bookIDs)
+	if len(bookIDs) == 0 {
+		return out, nil
+	}
+	if err := forEachInt64Batch(bookIDs, func(batch []int64) error {
+		placeholders, args := int64InClauseArgs(batch)
+		query := r.rewrite(`
+			SELECT book_id, tag_id
+			FROM book_tags
+			WHERE book_id IN (` + placeholders + `)
+			ORDER BY book_id, tag_id`)
+
+		//#nosec G701 -- placeholders are a fixed count of "?" tokens built from len(batch); every book id is bound as a parameter, never interpolated
+		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("listing book tags by book ids: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var bookID, tagID int64
+			if err := rows.Scan(&bookID, &tagID); err != nil {
+				return fmt.Errorf("scanning book tag row by book ids: %w", err)
+			}
+			out[bookID] = append(out[bookID], tagID)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating book tag rows by book ids: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // SetBookTags replaces all tag links for a book.

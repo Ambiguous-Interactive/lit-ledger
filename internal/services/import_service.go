@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -273,6 +274,20 @@ type exportBook struct {
 	Identifiers []models.Identifier `json:"identifiers,omitempty"`
 }
 
+type exportRelationIDs struct {
+	authorIDs   map[int64]struct{}
+	tagIDs      map[int64]struct{}
+	categoryIDs map[int64]struct{}
+}
+
+func newExportRelationIDs() exportRelationIDs {
+	return exportRelationIDs{
+		authorIDs:   map[int64]struct{}{},
+		tagIDs:      map[int64]struct{}{},
+		categoryIDs: map[int64]struct{}{},
+	}
+}
+
 // ImportCSV imports books from a CSV file with the given column mapping.
 func (s *ImportService) ImportCSV(ctx context.Context, filename string, reader io.Reader, columnMapping map[string]string) (*models.ImportHistory, error) {
 	return s.ImportCSVToLibrary(ctx, models.DefaultLibraryID, filename, reader, columnMapping)
@@ -328,9 +343,10 @@ func (s *ImportService) ImportCSVToLibrary(ctx context.Context, libraryID int64,
 	var count int
 	var rowNum int
 
-	// Caches to avoid repeated DB lookups for authors and tags.
+	// Caches avoid repeated DB lookups for relation values reused across rows.
 	authorCache := make(map[string]int64)
 	tagCache := make(map[string]int64)
+	categoryCache := make(map[string]int64)
 
 	for {
 		row, err := csvReader.Read()
@@ -343,7 +359,7 @@ func (s *ImportService) ImportCSVToLibrary(ctx context.Context, libraryID int64,
 			continue
 		}
 
-		if rowErr := s.importCSVRow(ctx, libraryID, row, colMap, authorCache, tagCache); rowErr != nil {
+		if rowErr := s.importCSVRow(ctx, libraryID, row, colMap, authorCache, tagCache, categoryCache); rowErr != nil {
 			importErrors = append(importErrors, fmt.Sprintf("row %d: %v", rowNum+1, rowErr))
 		} else {
 			count++
@@ -378,6 +394,18 @@ func (s *ImportService) ImportLibraryThingTSV(ctx context.Context, filename stri
 	return nil, err
 }
 
+// ImportLibraryThingTSVToLibrary imports a LibraryThing TSV into the specified
+// target library and returns just the ImportHistory row (the skip-count detail
+// is discarded). It is the library-targeted analogue of ImportLibraryThingTSV
+// used by the HTTP import handler once the caller's target library is known.
+func (s *ImportService) ImportLibraryThingTSVToLibrary(ctx context.Context, libraryID int64, filename string, reader io.Reader) (*models.ImportHistory, error) {
+	res, err := s.ImportLibraryThingTSVDetailedToLibrary(ctx, libraryID, filename, reader)
+	if res != nil {
+		return res.History, err
+	}
+	return nil, err
+}
+
 // ImportLibraryThingTSVDetailed is the dedupe-aware variant used by the
 // LibraryThing SourceConnector. It returns the ImportHistory row plus a
 // "skipped" count so the connector can surface it in connector.SyncReport.
@@ -392,7 +420,7 @@ func (s *ImportService) ImportLibraryThingTSVDetailed(ctx context.Context, filen
 	return s.ImportLibraryThingTSVDetailedToLibrary(ctx, models.DefaultLibraryID, filename, reader)
 }
 
-// ImportLibraryThingTSVDetailedToLibrary imports a LibraryThing TSV into the given shared library.
+// ImportLibraryThingTSVDetailedToLibrary imports a LibraryThing TSV into the specified target library.
 func (s *ImportService) ImportLibraryThingTSVDetailedToLibrary(ctx context.Context, libraryID int64, filename string, reader io.Reader) (*LibraryThingImportResult, error) {
 	libraryID, err := normalizeImportLibraryID(libraryID)
 	if err != nil {
@@ -621,88 +649,103 @@ func (s *ImportService) ImportJSONToLibrary(ctx context.Context, libraryID int64
 	return s.completeImport(ctx, hist, count, importErrors)
 }
 
+func exportBookFilterForPrincipal(principal *AuthPrincipal) (db.BookFilter, bool, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return db.BookFilter{}, false, err
+	}
+	if unrestricted {
+		return db.BookFilter{}, false, nil
+	}
+	return db.BookFilter{VisibleToUserID: userID}, true, nil
+}
+
 // ExportJSON exports the full library as JSON to the given writer.
 func (s *ImportService) ExportJSON(ctx context.Context, writer io.Writer) error {
+	return s.exportJSON(ctx, writer, db.BookFilter{}, false)
+}
+
+// ExportJSONForPrincipal exports only books visible to the principal. Instance
+// admins retain the global export; other users are filtered to active membership
+// libraries and only referenced authors/tags/categories are included.
+func (s *ImportService) ExportJSONForPrincipal(ctx context.Context, principal *AuthPrincipal, writer io.Writer) error {
+	filter, scopedRelations, err := exportBookFilterForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	return s.exportJSON(ctx, writer, filter, scopedRelations)
+}
+
+func (s *ImportService) exportJSON(ctx context.Context, writer io.Writer, filter db.BookFilter, scopedRelations bool) error {
 	data := exportData{
 		ExportedAt: models.Now().Time.Format("2006-01-02T15:04:05Z07:00"),
+	}
+	var relations *exportRelationIDs
+	if scopedRelations {
+		r := newExportRelationIDs()
+		relations = &r
 	}
 
 	// Fetch all books (paginate through all).
 	offset := 0
 	const pageSize = 500
 	for {
-		books, total, err := s.bookRepo.List(ctx, pageSize, offset, db.BookFilter{})
+		books, total, err := s.bookRepo.List(ctx, pageSize, offset, filter)
 		if err != nil {
 			return fmt.Errorf("listing books: %w", err)
 		}
-		for _, book := range books {
-			eb := exportBook{Book: book}
-
-			// Fetch author relationships.
-			bookAuthors, err := s.bookRepo.GetBookAuthors(ctx, book.ID)
-			if err != nil {
-				return fmt.Errorf("fetching authors for book %d: %w", book.ID, err)
-			}
-			for _, ba := range bookAuthors {
-				eb.AuthorIDs = append(eb.AuthorIDs, ba.AuthorID)
-			}
-
-			// Fetch tag relationships.
-			tagIDs, err := s.bookRepo.GetBookTags(ctx, book.ID)
-			if err != nil {
-				return fmt.Errorf("fetching tags for book %d: %w", book.ID, err)
-			}
-			eb.TagIDs = tagIDs
-
-			// Fetch category relationships.
-			categoryIDs, err := s.bookRepo.GetBookCategories(ctx, book.ID)
-			if err != nil {
-				return fmt.Errorf("fetching categories for book %d: %w", book.ID, err)
-			}
-			eb.CategoryIDs = categoryIDs
-
-			// Fetch identifiers.
-			identifiers, err := s.metadataRepo.GetIdentifiersByBookID(ctx, book.ID)
-			if err != nil {
-				return fmt.Errorf("fetching identifiers for book %d: %w", book.ID, err)
-			}
-			eb.Identifiers = identifiers
-
-			data.Books = append(data.Books, eb)
+		exportedBooks, err := s.exportBooks(ctx, books, relations)
+		if err != nil {
+			return err
 		}
+		data.Books = append(data.Books, exportedBooks...)
 		offset += pageSize
 		if offset >= total {
 			break
 		}
 	}
 
-	// Fetch all authors.
-	authOffset := 0
-	for {
-		authors, total, err := s.authorRepo.List(ctx, pageSize, authOffset)
+	if scopedRelations {
+		authors, err := s.exportAuthorsByID(ctx, relations.authorIDs)
 		if err != nil {
-			return fmt.Errorf("listing authors: %w", err)
+			return err
 		}
-		data.Authors = append(data.Authors, authors...)
-		authOffset += pageSize
-		if authOffset >= total {
-			break
+		tags, err := s.exportTagsByID(ctx, relations.tagIDs)
+		if err != nil {
+			return err
 		}
-	}
+		categories, err := s.exportCategoriesByID(ctx, relations.categoryIDs)
+		if err != nil {
+			return err
+		}
+		data.Authors = authors
+		data.Tags = tags
+		data.Categories = categories
+	} else {
+		authOffset := 0
+		for {
+			authors, total, err := s.authorRepo.List(ctx, pageSize, authOffset)
+			if err != nil {
+				return fmt.Errorf("listing authors: %w", err)
+			}
+			data.Authors = append(data.Authors, authors...)
+			authOffset += pageSize
+			if authOffset >= total {
+				break
+			}
+		}
 
-	// Fetch all tags.
-	tags, err := s.tagRepo.List(ctx)
-	if err != nil {
-		return fmt.Errorf("listing tags: %w", err)
+		tags, err := s.tagRepo.List(ctx)
+		if err != nil {
+			return fmt.Errorf("listing tags: %w", err)
+		}
+		categories, err := s.categoryRepo.List(ctx)
+		if err != nil {
+			return fmt.Errorf("listing categories: %w", err)
+		}
+		data.Tags = tags
+		data.Categories = categories
 	}
-	data.Tags = tags
-
-	// Fetch all categories.
-	categories, err := s.categoryRepo.List(ctx)
-	if err != nil {
-		return fmt.Errorf("listing categories: %w", err)
-	}
-	data.Categories = categories
 
 	// Ensure non-nil slices for clean JSON output.
 	if data.Books == nil {
@@ -723,8 +766,170 @@ func (s *ImportService) ExportJSON(ctx context.Context, writer io.Writer) error 
 	return encoder.Encode(data)
 }
 
+func (s *ImportService) exportBooks(ctx context.Context, books []models.Book, relations *exportRelationIDs) ([]exportBook, error) {
+	if len(books) == 0 {
+		return []exportBook{}, nil
+	}
+	bookIDs := exportBookIDs(books)
+	bookAuthors, err := s.bookRepo.GetBookAuthorsByBookIDs(ctx, bookIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching authors for export books: %w", err)
+	}
+	bookTags, err := s.bookRepo.GetBookTagsByBookIDs(ctx, bookIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching tags for export books: %w", err)
+	}
+	bookCategories, err := s.bookRepo.GetBookCategoriesByBookIDs(ctx, bookIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching categories for export books: %w", err)
+	}
+	identifiers, err := s.metadataRepo.GetIdentifiersByBookIDs(ctx, bookIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching identifiers for export books: %w", err)
+	}
+
+	exported := make([]exportBook, 0, len(books))
+	for _, book := range books {
+		eb := exportBook{Book: book}
+		for _, ba := range bookAuthors[book.ID] {
+			eb.AuthorIDs = append(eb.AuthorIDs, ba.AuthorID)
+			if relations != nil {
+				relations.authorIDs[ba.AuthorID] = struct{}{}
+			}
+		}
+		eb.TagIDs = append(eb.TagIDs, bookTags[book.ID]...)
+		if relations != nil {
+			for _, id := range eb.TagIDs {
+				relations.tagIDs[id] = struct{}{}
+			}
+		}
+		eb.CategoryIDs = append(eb.CategoryIDs, bookCategories[book.ID]...)
+		if relations != nil {
+			for _, id := range eb.CategoryIDs {
+				relations.categoryIDs[id] = struct{}{}
+			}
+		}
+		eb.Identifiers = append(eb.Identifiers, identifiers[book.ID]...)
+		exported = append(exported, eb)
+	}
+
+	return exported, nil
+}
+
+func exportBookIDs(books []models.Book) []int64 {
+	ids := make([]int64, 0, len(books))
+	for _, book := range books {
+		ids = append(ids, book.ID)
+	}
+	return ids
+}
+
+func sortedExportIDs(ids map[int64]struct{}) []int64 {
+	sorted := make([]int64, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	return sorted
+}
+
+func (s *ImportService) exportAuthorsByID(ctx context.Context, ids map[int64]struct{}) ([]models.Author, error) {
+	sortedIDs := sortedExportIDs(ids)
+	authors, err := s.authorRepo.ListByIDs(ctx, sortedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching export authors: %w", err)
+	}
+	present := make(map[int64]struct{}, len(authors))
+	for _, author := range authors {
+		present[author.ID] = struct{}{}
+	}
+	if missing := missingExportIDs(sortedIDs, present); len(missing) > 0 {
+		return nil, fmt.Errorf("fetching export authors %v: %w", missing, db.ErrNotFound)
+	}
+	return authors, nil
+}
+
+func (s *ImportService) exportTagsByID(ctx context.Context, ids map[int64]struct{}) ([]models.Tag, error) {
+	sortedIDs := sortedExportIDs(ids)
+	tags, err := s.tagRepo.ListByIDs(ctx, sortedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching export tags: %w", err)
+	}
+	present := make(map[int64]struct{}, len(tags))
+	for _, tag := range tags {
+		present[tag.ID] = struct{}{}
+	}
+	if missing := missingExportIDs(sortedIDs, present); len(missing) > 0 {
+		return nil, fmt.Errorf("fetching export tags %v: %w", missing, db.ErrNotFound)
+	}
+	return tags, nil
+}
+
+func (s *ImportService) exportCategoriesByID(ctx context.Context, ids map[int64]struct{}) ([]models.Category, error) {
+	sortedIDs := sortedExportIDs(ids)
+	categories, err := s.categoryRepo.ListByIDs(ctx, sortedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("fetching export categories: %w", err)
+	}
+	present := make(map[int64]struct{}, len(categories))
+	for _, category := range categories {
+		present[category.ID] = struct{}{}
+	}
+	if missing := missingExportIDs(sortedIDs, present); len(missing) > 0 {
+		return nil, fmt.Errorf("fetching export categories %v: %w", missing, db.ErrNotFound)
+	}
+	return categories, nil
+}
+
+func exportAuthorsMap(authors []models.Author) map[int64]models.Author {
+	out := make(map[int64]models.Author, len(authors))
+	for _, author := range authors {
+		out[author.ID] = author
+	}
+	return out
+}
+
+func exportTagsMap(tags []models.Tag) map[int64]models.Tag {
+	out := make(map[int64]models.Tag, len(tags))
+	for _, tag := range tags {
+		out[tag.ID] = tag
+	}
+	return out
+}
+
+func exportCategoriesMap(categories []models.Category) map[int64]models.Category {
+	out := make(map[int64]models.Category, len(categories))
+	for _, category := range categories {
+		out[category.ID] = category
+	}
+	return out
+}
+
+func missingExportIDs(want []int64, present map[int64]struct{}) []int64 {
+	missing := make([]int64, 0)
+	for _, id := range want {
+		if _, ok := present[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing
+}
+
 // ExportCSV exports books as CSV to the given writer.
 func (s *ImportService) ExportCSV(ctx context.Context, writer io.Writer) error {
+	return s.exportCSV(ctx, writer, db.BookFilter{})
+}
+
+// ExportCSVForPrincipal exports CSV rows only for books visible to the principal.
+func (s *ImportService) ExportCSVForPrincipal(ctx context.Context, principal *AuthPrincipal, writer io.Writer) error {
+	filter, _, err := exportBookFilterForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	return s.exportCSV(ctx, writer, filter)
+}
+
+func (s *ImportService) exportCSV(ctx context.Context, writer io.Writer, filter db.BookFilter) error {
 	csvWriter := csv.NewWriter(writer)
 
 	// Write header.
@@ -739,79 +944,80 @@ func (s *ImportService) ExportCSV(ctx context.Context, writer io.Writer) error {
 	offset := 0
 	const pageSize = 500
 	for {
-		books, total, err := s.bookRepo.List(ctx, pageSize, offset, db.BookFilter{})
+		books, total, err := s.bookRepo.List(ctx, pageSize, offset, filter)
 		if err != nil {
 			return fmt.Errorf("listing books: %w", err)
 		}
 
-		for _, book := range books {
-			// Gather authors.
-			bookAuthors, err := s.bookRepo.GetBookAuthors(ctx, book.ID)
-			if err != nil {
-				return fmt.Errorf("fetching authors for book %d: %w", book.ID, err)
-			}
-			authorNames := make([]string, 0, len(bookAuthors))
-			for _, ba := range bookAuthors {
-				author, err := s.authorRepo.GetByID(ctx, ba.AuthorID)
-				if err != nil {
-					return fmt.Errorf("fetching author %d: %w", ba.AuthorID, err)
+		pageRelations := newExportRelationIDs()
+		exportedBooks, err := s.exportBooks(ctx, books, &pageRelations)
+		if err != nil {
+			return err
+		}
+		authors, err := s.exportAuthorsByID(ctx, pageRelations.authorIDs)
+		if err != nil {
+			return err
+		}
+		tags, err := s.exportTagsByID(ctx, pageRelations.tagIDs)
+		if err != nil {
+			return err
+		}
+		categories, err := s.exportCategoriesByID(ctx, pageRelations.categoryIDs)
+		if err != nil {
+			return err
+		}
+		authorsByID := exportAuthorsMap(authors)
+		tagsByID := exportTagsMap(tags)
+		categoriesByID := exportCategoriesMap(categories)
+
+		for _, eb := range exportedBooks {
+			authorNames := make([]string, 0, len(eb.AuthorIDs))
+			for _, authorID := range eb.AuthorIDs {
+				author, ok := authorsByID[authorID]
+				if !ok {
+					return fmt.Errorf("fetching author %d: %w", authorID, db.ErrNotFound)
 				}
 				authorNames = append(authorNames, author.Name)
 			}
 
-			// Gather ISBN.
 			var isbn string
-			identifiers, err := s.metadataRepo.GetIdentifiersByBookID(ctx, book.ID)
-			if err != nil {
-				return fmt.Errorf("fetching identifiers for book %d: %w", book.ID, err)
-			}
-			for _, ident := range identifiers {
+			for _, ident := range eb.Identifiers {
 				if ident.Type == "isbn13" || ident.Type == "isbn10" {
 					isbn = ident.Value
 					break
 				}
 			}
 
-			// Gather tags.
-			tagIDs, err := s.bookRepo.GetBookTags(ctx, book.ID)
-			if err != nil {
-				return fmt.Errorf("fetching tags for book %d: %w", book.ID, err)
-			}
-			tagNames := make([]string, 0, len(tagIDs))
-			for _, tagID := range tagIDs {
-				tag, err := s.tagRepo.GetByID(ctx, tagID)
-				if err != nil {
-					return fmt.Errorf("fetching tag %d: %w", tagID, err)
+			tagNames := make([]string, 0, len(eb.TagIDs))
+			for _, tagID := range eb.TagIDs {
+				tag, ok := tagsByID[tagID]
+				if !ok {
+					return fmt.Errorf("fetching tag %d: %w", tagID, db.ErrNotFound)
 				}
 				tagNames = append(tagNames, tag.Name)
 			}
 
-			// Gather categories.
-			categoryIDs, err := s.bookRepo.GetBookCategories(ctx, book.ID)
-			if err != nil {
-				return fmt.Errorf("fetching categories for book %d: %w", book.ID, err)
-			}
-			categoryNames := make([]string, 0, len(categoryIDs))
-			for _, catID := range categoryIDs {
-				cat, err := s.categoryRepo.GetByID(ctx, catID)
-				if err != nil {
-					return fmt.Errorf("fetching category %d: %w", catID, err)
+			categoryNames := make([]string, 0, len(eb.CategoryIDs))
+			for _, catID := range eb.CategoryIDs {
+				cat, ok := categoriesByID[catID]
+				if !ok {
+					return fmt.Errorf("fetching category %d: %w", catID, db.ErrNotFound)
 				}
 				categoryNames = append(categoryNames, cat.Name)
 			}
 
 			pageCount := ""
-			if book.PageCount > 0 {
-				pageCount = strconv.Itoa(book.PageCount)
+			if eb.Book.PageCount > 0 {
+				pageCount = strconv.Itoa(eb.Book.PageCount)
 			}
 
 			if err := csvWriter.Write([]string{
-				book.Title,
+				eb.Book.Title,
 				strings.Join(authorNames, "; "),
 				isbn,
-				book.Description,
-				book.Language,
-				book.PublicationDate,
+				eb.Book.Description,
+				eb.Book.Language,
+				eb.Book.PublicationDate,
 				pageCount,
 				strings.Join(tagNames, ", "),
 				strings.Join(categoryNames, ", "),
@@ -835,14 +1041,60 @@ func (s *ImportService) GetImportHistory(ctx context.Context, id int64) (*models
 	return s.importRepo.GetByID(ctx, id)
 }
 
+// GetImportHistoryForPrincipal retrieves an import history record administrable
+// by the principal. Instance admins retain global visibility; other users must
+// hold an active library_admin membership in the record's library.
+func (s *ImportService) GetImportHistoryForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) (*models.ImportHistory, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, err
+	}
+	if unrestricted {
+		return s.GetImportHistory(ctx, id)
+	}
+	return s.importRepo.GetByIDAdminVisibleToUser(ctx, id, userID)
+}
+
 // ListImportHistory retrieves import history records with pagination.
 func (s *ImportService) ListImportHistory(ctx context.Context, limit, offset int) ([]models.ImportHistory, int, error) {
 	return s.importRepo.List(ctx, limit, offset)
 }
 
+// ListImportHistoryForPrincipal retrieves import history records administrable
+// by the principal. Instance admins retain the global list; other users are
+// filtered to active library_admin memberships.
+func (s *ImportService) ListImportHistoryForPrincipal(ctx context.Context, principal *AuthPrincipal, limit, offset int) ([]models.ImportHistory, int, error) {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return nil, 0, err
+	}
+	if unrestricted {
+		return s.ListImportHistory(ctx, limit, offset)
+	}
+	return s.importRepo.ListAdminVisibleToUser(ctx, userID, limit, offset)
+}
+
 // DeleteImportHistory removes an import history record by ID.
 func (s *ImportService) DeleteImportHistory(ctx context.Context, id int64) error {
+	return s.deleteImportHistory(ctx, id)
+}
+
+func (s *ImportService) deleteImportHistory(ctx context.Context, id int64) error {
 	return s.importRepo.Delete(ctx, id)
+}
+
+// DeleteImportHistoryForPrincipal removes an import history record only when
+// the principal can administer the record's library. Hidden records surface as
+// ErrNotFound so import-history IDs cannot be probed across library boundaries.
+func (s *ImportService) DeleteImportHistoryForPrincipal(ctx context.Context, principal *AuthPrincipal, id int64) error {
+	userID, unrestricted, err := catalogScopeForPrincipal(principal)
+	if err != nil {
+		return err
+	}
+	if unrestricted {
+		return s.deleteImportHistory(ctx, id)
+	}
+	return s.importRepo.DeleteAdminVisibleToUser(ctx, id, userID)
 }
 
 // findOrCreateAuthor finds an author by name or creates one if not found.
@@ -890,13 +1142,17 @@ func (s *ImportService) findOrCreateTag(ctx context.Context, name string, cache 
 		return 0, &ValidationError{Field: "tag", Message: "name must not be empty"}
 	}
 
-	if id, ok := cache[key]; ok {
-		return id, nil
+	if cache != nil {
+		if id, ok := cache[key]; ok {
+			return id, nil
+		}
 	}
 
 	existing, err := s.tagRepo.GetByName(ctx, strings.TrimSpace(name))
 	if err == nil {
-		cache[key] = existing.ID
+		if cache != nil {
+			cache[key] = existing.ID
+		}
 		return existing.ID, nil
 	}
 	if !errors.Is(err, db.ErrNotFound) {
@@ -908,21 +1164,32 @@ func (s *ImportService) findOrCreateTag(ctx context.Context, name string, cache 
 	if createErr != nil {
 		return 0, fmt.Errorf("creating tag %q: %w", name, createErr)
 	}
-	cache[key] = id
+	if cache != nil {
+		cache[key] = id
+	}
 	return id, nil
 }
 
 // findOrCreateCategory finds a category by name or creates one if not found.
-func (s *ImportService) findOrCreateCategory(ctx context.Context, name string) (int64, error) {
+// If cache is non-nil, it is checked first and populated on creation/lookup.
+func (s *ImportService) findOrCreateCategory(ctx context.Context, name string, cache map[string]int64) (int64, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return 0, &ValidationError{Field: "category", Message: "name must not be empty"}
 	}
 
 	slug := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	if cache != nil {
+		if id, ok := cache[slug]; ok {
+			return id, nil
+		}
+	}
 
 	cat, err := s.categoryRepo.GetBySlug(ctx, slug)
 	if err == nil {
+		if cache != nil {
+			cache[slug] = cat.ID
+		}
 		return cat.ID, nil
 	}
 	if !errors.Is(err, db.ErrNotFound) {
@@ -933,6 +1200,9 @@ func (s *ImportService) findOrCreateCategory(ctx context.Context, name string) (
 	id, err := s.categoryRepo.Create(ctx, newCat)
 	if err != nil {
 		return 0, fmt.Errorf("creating category %q: %w", name, err)
+	}
+	if cache != nil {
+		cache[slug] = id
 	}
 	return id, nil
 }
@@ -990,7 +1260,7 @@ func (s *ImportService) completeImport(ctx context.Context, hist *models.ImportH
 }
 
 // importCSVRow imports a single CSV row using the column mapping.
-func (s *ImportService) importCSVRow(ctx context.Context, libraryID int64, row []string, colMap map[int]string, authorCache map[string]int64, tagCache map[string]int64) error {
+func (s *ImportService) importCSVRow(ctx context.Context, libraryID int64, row []string, colMap map[int]string, authorCache map[string]int64, tagCache map[string]int64, categoryCache map[string]int64) error {
 	book := &models.Book{LibraryID: libraryID, Source: "csv"}
 	var authorName, isbn, tagsStr, categoriesStr string
 
@@ -1097,7 +1367,7 @@ func (s *ImportService) importCSVRow(ctx context.Context, libraryID int64, row [
 			if name == "" {
 				continue
 			}
-			catID, err := s.findOrCreateCategory(ctx, name)
+			catID, err := s.findOrCreateCategory(ctx, name, categoryCache)
 			if err != nil {
 				return fmt.Errorf("finding/creating category %q: %w", name, err)
 			}

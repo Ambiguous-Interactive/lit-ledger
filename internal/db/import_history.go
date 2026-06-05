@@ -14,6 +14,10 @@ type ImportHistoryRepository struct {
 	db *DB
 }
 
+const importHistorySelectColumns = `id, library_id, source, filename, record_count, imported_at, status, errors`
+
+var importHistorySelectColumnsAliased = deriveAliasedColumns(importHistorySelectColumns, "ih")
+
 // NewImportHistoryRepository returns an ImportHistoryRepository backed by the given DB.
 func NewImportHistoryRepository(db *DB) *ImportHistoryRepository {
 	return &ImportHistoryRepository{db: db}
@@ -133,17 +137,132 @@ func (r *ImportHistoryRepository) currentImportHistoryPreservedFields(ctx contex
 
 // GetByID retrieves an import history record by ID.
 func (r *ImportHistoryRepository) GetByID(ctx context.Context, id int64) (*models.ImportHistory, error) {
+	query := r.db.Dialect().RewritePlaceholders(
+		"SELECT " + importHistorySelectColumns + " FROM import_history WHERE id = ?",
+	)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	return scanImportHistoryRecord(r.db.Reader().QueryRowContext(ctx, query, id))
+}
+
+// GetByIDAdminVisibleToUser retrieves an import history record only when
+// userID has an active library_admin membership in the record's library.
+func (r *ImportHistoryRepository) GetByIDAdminVisibleToUser(ctx context.Context, id, userID int64) (*models.ImportHistory, error) {
+	if err := requirePositiveUserID("import history repository admin visibility", userID); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(
+		"SELECT " + importHistorySelectColumnsAliased +
+			" FROM import_history ih WHERE ih.id = ? AND " + libraryAdminVisibleToUserCondition("ih.library_id"),
+	)
+	args := appendLibraryAdminVisibleToUserArgs([]any{id}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ids/roles are still bound as parameters
+	return scanImportHistoryRecord(r.db.Reader().QueryRowContext(ctx, query, args...))
+}
+
+// List retrieves import history records with pagination, newest first.
+func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) ([]models.ImportHistory, int, error) {
+	return r.list(ctx, limit, offset, 0)
+}
+
+// ListAdminVisibleToUser retrieves import history records for libraries where
+// userID has an active library_admin membership.
+func (r *ImportHistoryRepository) ListAdminVisibleToUser(ctx context.Context, userID int64, limit, offset int) ([]models.ImportHistory, int, error) {
+	if err := requirePositiveUserID("import history repository admin visibility list", userID); err != nil {
+		return nil, 0, err
+	}
+	return r.list(ctx, limit, offset, userID)
+}
+
+func (r *ImportHistoryRepository) list(ctx context.Context, limit, offset int, visibilityScope int64) ([]models.ImportHistory, int, error) {
+	limit, offset = normalizePagination(limit, offset)
+
+	fromClause := "FROM import_history ih"
+	whereClause := ""
+	var args []any
+	if visibilityScope > 0 {
+		whereClause = " WHERE " + libraryAdminVisibleToUserCondition("ih.library_id")
+		args = appendLibraryAdminVisibleToUserArgs(args, visibilityScope)
+	}
+
+	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) " + fromClause + whereClause)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting import history records for list (limit=%d offset=%d): %w", limit, offset, err)
+	}
+
+	query := r.db.Dialect().RewritePlaceholders(
+		"SELECT " + importHistorySelectColumnsAliased + " " + fromClause + whereClause +
+			" ORDER BY imported_at DESC, id DESC LIMIT ? OFFSET ?",
+	)
+	listArgs := append([]any{}, args...)
+	listArgs = append(listArgs, limit, offset)
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, listArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing import history records (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+
+	var records []models.ImportHistory
+	for rows.Next() {
+		rec, err := scanImportHistoryRecord(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		records = append(records, *rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating import history record rows: %w", err)
+	}
+	return records, total, nil
+}
+
+// DeleteAdminVisibleToUser removes an import history record only when userID
+// has an active library_admin membership in the record's library.
+func (r *ImportHistoryRepository) DeleteAdminVisibleToUser(ctx context.Context, id, userID int64) error {
+	if err := requirePositiveUserID("import history repository admin visibility delete", userID); err != nil {
+		return err
+	}
+	query := r.db.Dialect().RewritePlaceholders(
+		"DELETE FROM import_history WHERE id = ? AND " + libraryAdminVisibleToUserCondition("import_history.library_id"),
+	)
+	args := appendLibraryAdminVisibleToUserArgs([]any{id}, userID)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ids/roles are still bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("deleting admin-visible import history record: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("getting rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("import history record %d: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+type importHistoryScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanImportHistoryRecord(scanner importHistoryScanner) (*models.ImportHistory, error) {
 	var rec models.ImportHistory
 	var filename, errors sql.NullString
 	var recordCount sql.NullInt64
 
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, library_id, source, filename, record_count, imported_at, status, errors
-		FROM import_history WHERE id = ?`)
-
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
-	err := r.db.Reader().QueryRowContext(ctx, query, id).Scan(
-		&rec.ID, &rec.LibraryID, &rec.Source, &filename, &recordCount, &rec.ImportedAt, &rec.Status, &errors,
+	err := scanner.Scan(
+		&rec.ID,
+		&rec.LibraryID,
+		&rec.Source,
+		&filename,
+		&recordCount,
+		&rec.ImportedAt,
+		&rec.Status,
+		&errors,
 	)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
@@ -158,59 +277,7 @@ func (r *ImportHistoryRepository) GetByID(ctx context.Context, id int64) (*model
 		rec.RecordCount = int(recordCount.Int64)
 	}
 	rec.Errors = errors.String
-
 	return &rec, nil
-}
-
-// List retrieves import history records with pagination, newest first.
-func (r *ImportHistoryRepository) List(ctx context.Context, limit, offset int) ([]models.ImportHistory, int, error) {
-	limit, offset = normalizePagination(limit, offset)
-
-	countQuery := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM import_history")
-	var total int
-	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter and contains no caller-controlled text
-	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("counting import history records for list (limit=%d offset=%d): %w", limit, offset, err)
-	}
-
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, library_id, source, filename, record_count, imported_at, status, errors
-		FROM import_history
-		ORDER BY imported_at DESC, id DESC
-		LIMIT ? OFFSET ?`)
-
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
-	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
-	if err != nil {
-		return nil, 0, fmt.Errorf("listing import history records (limit=%d offset=%d): %w", limit, offset, err)
-	}
-	defer rows.Close()
-
-	var records []models.ImportHistory
-	for rows.Next() {
-		var rec models.ImportHistory
-		var filename, errors sql.NullString
-		var recordCount sql.NullInt64
-
-		if err := rows.Scan(
-			&rec.ID, &rec.LibraryID, &rec.Source, &filename, &recordCount, &rec.ImportedAt, &rec.Status, &errors,
-		); err != nil {
-			return nil, 0, fmt.Errorf("scanning import history record row: %w", err)
-		}
-
-		rec.Filename = filename.String
-		rec.RecordCount = 0
-		if recordCount.Valid {
-			rec.RecordCount = int(recordCount.Int64)
-		}
-		rec.Errors = errors.String
-
-		records = append(records, rec)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("iterating import history record rows: %w", err)
-	}
-	return records, total, nil
 }
 
 // Delete removes an import history record by ID.

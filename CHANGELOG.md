@@ -37,6 +37,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Add `scripts/clean-node-modules.{sh,ps1}` recovery helper for cross-platform
   `node_modules` state (and `make clean-node-modules` Makefile target).
 
+- Add library-admin authorization for the `admin_scope: library` routes (source
+  configurations and imports): a user with an active `library_admin` membership
+  can now manage source configs and run imports for the libraries they
+  administer, instead of those routes requiring an instance admin. A coarse
+  "administers some library" gate at the route middleware is paired with
+  per-resource "administers _this_ library" enforcement at every handler, so a
+  library admin of one library cannot read, modify, import to, or enumerate
+  another library's source configs or import history; cross-library resource
+  lookups return 404 (existence hidden) and caller-named target writes return 403. Source-config listings are SQL-filtered to the caller's administered
+  libraries. Folder-watch sync configs and enrichment jobs stay
+  instance-admin-only pending a `library_id` data-model dimension.
+
 ### Changed
 
 - Start the Claude Design UI overhaul in the web app by adding the production
@@ -63,6 +75,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   notification. The notification list, detail, unread-count, mark-read,
   mark-all-read, delete, and SSE stream endpoints now enforce this membership
   scope, returning 404 for notifications the caller cannot see.
+
+- Scope import-history reads and deletes to libraries the caller administers and
+  JSON/CSV exports to the caller's active library memberships, with instance
+  admins retaining global visibility. Import-history detail/delete now returns
+  404 for inaccessible records, list totals reflect only administrable records,
+  imports take cross-library `libraryId` from the query string before multipart
+  parsing, and exports include only visible books plus their referenced authors,
+  tags, and categories.
+
+- Batch JSON/CSV export relation hydration and cache CSV category imports so
+  scoped exports/imports avoid per-relation repository lookups while preserving
+  deterministic output ordering and missing-relation diagnostics.
 
 - Simplify membership-aware feed, recommendation, loan, and user-content write
   paths by removing stale handler dependencies and redundant admin-path reads
@@ -377,6 +401,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Library-admin source-config listings and explicit bulk-enrichment book-id
+  filters now batch caller-sized ID sets, avoiding database parameter-limit
+  failures while preserving deterministic ordering.
 - Book, source-config, import-history, and Calibre-library update paths now
   preserve existing library ownership when an in-memory update model leaves the
   ownership field unset, import-history updates preserve the current source

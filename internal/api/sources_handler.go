@@ -188,12 +188,24 @@ func validateSettings(raw json.RawMessage) error {
 	return nil
 }
 
-// ListConfigs returns every source config row.
+// ListConfigs returns source config rows the caller may administer. Instance
+// admins see every row; a library_admin sees only the configs in the libraries
+// they administer, filtered at the SQL layer (ListByLibraryIDs) rather than
+// fetching all rows and discarding the unauthorized ones in memory.
 func (h *SourcesHandlerV2) ListConfigs(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
-	configs, err := h.repo.List(c.Request().Context())
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var configs []models.SourceConfig
+	if principal.InstanceAdmin {
+		configs, err = h.repo.List(c.Request().Context())
+	} else {
+		configs, err = h.repo.ListByLibraryIDs(c.Request().Context(), principal.AdminLibraryIDs())
+	}
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -206,7 +218,8 @@ func (h *SourcesHandlerV2) ListConfigs(c echo.Context) error {
 	})
 }
 
-// GetConfig returns a single source config row.
+// GetConfig returns a single source config row, scoped to a library the caller
+// administers.
 func (h *SourcesHandlerV2) GetConfig(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
@@ -214,6 +227,9 @@ func (h *SourcesHandlerV2) GetConfig(c echo.Context) error {
 	}
 	cfg, err := h.repo.Get(c.Request().Context(), id)
 	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusOK, ItemResponse[models.SourceConfig]{Data: *cfg})
@@ -226,6 +242,23 @@ func (h *SourcesHandlerV2) CreateConfig(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
+
+	// Resolve and authorize the target library before any body validation so a
+	// caller cannot probe connector registration or settings parsing against a
+	// library they do not administer. An omitted libraryId defaults to the
+	// shared DefaultLibraryID (mirroring the repository's
+	// defaultLibraryIDWhenUnset).
+	libraryID := req.LibraryID
+	if libraryID == 0 {
+		libraryID = models.DefaultLibraryID
+	}
+	if libraryID <= 0 {
+		return handleError(c, &services.ValidationError{Field: "libraryId", Message: "must be a positive library id"})
+	}
+	if _, err := requireLibraryAdmin(c, libraryID); err != nil {
+		return handleError(c, err)
+	}
+
 	if req.SourceID == "" {
 		return handleError(c, &services.ValidationError{Field: "sourceId", Message: "is required"})
 	}
@@ -249,7 +282,7 @@ func (h *SourcesHandlerV2) CreateConfig(c echo.Context) error {
 		enabled = *req.Enabled
 	}
 	cfg := &models.SourceConfig{
-		LibraryID: req.LibraryID,
+		LibraryID: libraryID,
 		SourceID:  req.SourceID,
 		Label:     req.Label,
 		Settings:  req.Settings,
@@ -269,6 +302,9 @@ func (h *SourcesHandlerV2) UpdateConfig(c echo.Context) error {
 	}
 	cfg, err := h.repo.Get(c.Request().Context(), id)
 	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -294,10 +330,19 @@ func (h *SourcesHandlerV2) UpdateConfig(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[models.SourceConfig]{Data: *cfg})
 }
 
-// DeleteConfig removes a row by ID; schedules cascade via the FK.
+// DeleteConfig removes a row by ID; schedules cascade via the FK. The row is
+// fetched first so the caller's library_admin grant can be checked against the
+// config's own library before deletion.
 func (h *SourcesHandlerV2) DeleteConfig(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+	cfg, err := h.repo.Get(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 	if err := h.repo.Delete(c.Request().Context(), id); err != nil {
@@ -306,10 +351,17 @@ func (h *SourcesHandlerV2) DeleteConfig(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-// loadConnector resolves the connector for a config or returns an error.
+// loadConnector resolves the connector for a config or returns an error. It
+// also enforces that the caller is a library_admin (or instance admin) of the
+// config's own library before any connector state is revealed, so the dispatch
+// endpoints (test/sync/import/schedule) inherit per-library authorization from
+// one place.
 func (h *SourcesHandlerV2) loadConnector(ctx echo.Context, id int64) (*models.SourceConfig, connector.Connector, error) {
 	cfg, err := h.repo.Get(ctx.Request().Context(), id)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := authorizeExistingLibraryResource(ctx, cfg.LibraryID); err != nil {
 		return nil, nil, err
 	}
 	conn, ok := h.registry.Get(cfg.SourceID)
@@ -497,10 +549,19 @@ func (h *SourcesHandlerV2) SetSchedule(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[models.SourceConfigSchedule]{Data: *sched})
 }
 
-// ClearSchedule removes the schedule row for a config.
+// ClearSchedule removes the schedule row for a config. The parent config is
+// fetched first so the caller's library_admin grant is checked against its
+// library before the schedule is removed.
 func (h *SourcesHandlerV2) ClearSchedule(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+	cfg, err := h.repo.Get(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 	if err := h.repo.ClearSchedule(c.Request().Context(), id); err != nil {

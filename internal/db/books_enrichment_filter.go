@@ -32,31 +32,33 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 			return []int64{}, nil
 		}
 
-		args := make([]any, 0, len(explicitIDs))
-		for _, id := range explicitIDs {
-			args = append(args, id)
-		}
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(explicitIDs)), ",")
-		query := r.rewrite("SELECT b.id FROM books b WHERE b.id IN (" + placeholders + ") ORDER BY b.id ASC")
-
-		//#nosec G701 -- query is built from a normalized placeholder list and routed through the fixed dialect rewriter; IDs are still bound as parameters
-		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
-		if err != nil {
-			return nil, fmt.Errorf("enrichment filter: list explicit ids: %w", err)
-		}
-		defer rows.Close()
-
 		ids := make([]int64, 0, len(explicitIDs))
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return nil, fmt.Errorf("enrichment filter: scan explicit id: %w", err)
+		if err := forEachInt64Batch(explicitIDs, func(batch []int64) error {
+			placeholders, args := int64InClauseArgs(batch)
+			query := r.rewrite("SELECT b.id FROM books b WHERE b.id IN (" + placeholders + ") ORDER BY b.id ASC")
+
+			//#nosec G701 -- query is built from a normalized placeholder list and routed through the fixed dialect rewriter; IDs are still bound as parameters
+			rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf("enrichment filter: list explicit ids: %w", err)
 			}
-			ids = append(ids, id)
+			defer rows.Close()
+
+			for rows.Next() {
+				var id int64
+				if err := rows.Scan(&id); err != nil {
+					return fmt.Errorf("enrichment filter: scan explicit id: %w", err)
+				}
+				ids = append(ids, id)
+			}
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("enrichment filter: iterate explicit ids: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("enrichment filter: iterate explicit ids: %w", err)
-		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 		return ids, nil
 	}
 

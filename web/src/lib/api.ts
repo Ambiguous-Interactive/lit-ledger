@@ -886,37 +886,62 @@ export async function deleteCalibreSchedule(
 
 // Import/Export
 
+interface ImportOptions {
+  libraryId?: number;
+}
+
+function importEndpoint(path: string, options?: ImportOptions): string {
+  if (options?.libraryId == null) {
+    return path;
+  }
+  return `${path}?libraryId=${encodeURIComponent(String(options.libraryId))}`;
+}
+
 export function importCSV(
   file: File,
   mapping: Record<string, string>,
+  options?: ImportOptions,
 ): Promise<ItemResponse<ImportHistory>> {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("mapping", JSON.stringify(mapping));
-  return fetchApi<ItemResponse<ImportHistory>>("/import/csv", {
-    method: "POST",
-    body: formData,
-  });
+  return fetchApi<ItemResponse<ImportHistory>>(
+    importEndpoint("/import/csv", options),
+    {
+      method: "POST",
+      body: formData,
+    },
+  );
 }
 
 export function importLibraryThing(
   file: File,
+  options?: ImportOptions,
 ): Promise<ItemResponse<ImportHistory>> {
   const formData = new FormData();
   formData.append("file", file);
-  return fetchApi<ItemResponse<ImportHistory>>("/import/librarything", {
-    method: "POST",
-    body: formData,
-  });
+  return fetchApi<ItemResponse<ImportHistory>>(
+    importEndpoint("/import/librarything", options),
+    {
+      method: "POST",
+      body: formData,
+    },
+  );
 }
 
-export function importJSON(file: File): Promise<ItemResponse<ImportHistory>> {
+export function importJSON(
+  file: File,
+  options?: ImportOptions,
+): Promise<ItemResponse<ImportHistory>> {
   const formData = new FormData();
   formData.append("file", file);
-  return fetchApi<ItemResponse<ImportHistory>>("/import/json", {
-    method: "POST",
-    body: formData,
-  });
+  return fetchApi<ItemResponse<ImportHistory>>(
+    importEndpoint("/import/json", options),
+    {
+      method: "POST",
+      body: formData,
+    },
+  );
 }
 
 export function getImportHistory(params?: {

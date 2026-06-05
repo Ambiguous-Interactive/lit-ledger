@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -295,20 +296,33 @@ func (f *fakeEnrichmentRepo) RepairOrphans(_ context.Context) (int, error) {
 
 // fakeBookFilterRepo serves up a static set of book ids and rejects unknown ones.
 type fakeBookFilterRepo struct {
-	ids   []int64
-	known map[int64]bool
+	ids          []int64
+	known        map[int64]bool
+	resolveCalls int
+	lastFilter   models.EnrichmentFilter
 }
 
-func (f *fakeBookFilterRepo) ResolveEnrichmentFilter(_ context.Context, _ models.EnrichmentFilter) ([]int64, error) {
+func (f *fakeBookFilterRepo) ResolveEnrichmentFilter(_ context.Context, filter models.EnrichmentFilter) ([]int64, error) {
+	f.resolveCalls++
+	f.lastFilter = filter
+	if len(filter.BookIDs) > 0 {
+		seen := make(map[int64]struct{}, len(filter.BookIDs))
+		out := make([]int64, 0, len(filter.BookIDs))
+		for _, id := range filter.BookIDs {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			if !f.known[id] {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+		return out, nil
+	}
 	out := append([]int64{}, f.ids...)
 	return out, nil
-}
-
-func (f *fakeBookFilterRepo) GetByID(_ context.Context, id int64) (*models.Book, error) {
-	if f.known[id] {
-		return &models.Book{ID: id}, nil
-	}
-	return nil, db.ErrNotFound
 }
 
 // fakeBookEnricher records each EnrichAndApplyBook call and returns
@@ -623,6 +637,44 @@ func TestEnrichmentJobService_FilterValidation(t *testing.T) {
 		Filter: models.EnrichmentFilter{Missing: []string{"bogus"}},
 	}); err == nil {
 		t.Fatal("expected validation error for unknown missing field")
+	}
+}
+
+func TestEnrichmentJobService_ExplicitBookIDsUseBatchedResolver(t *testing.T) {
+	t.Parallel()
+
+	bookRepo := &fakeBookFilterRepo{
+		ids:   []int64{100},
+		known: map[int64]bool{1: true, 2: true, 3: true},
+	}
+	svc := newEnrichmentJobServiceInternal(
+		newFakeEnrichmentRepo(),
+		&fakeBookEnricher{},
+		bookRepo,
+		discardLogger(),
+		EnrichmentJobConfig{},
+	)
+
+	got, err := svc.resolveFilter(context.Background(), models.EnrichmentFilter{
+		BookIDs: []int64{3, 999, 1, 3, 2},
+	})
+	if err != nil {
+		t.Fatalf("resolveFilter(explicit BookIDs) returned error: %v", err)
+	}
+	want := []int64{1, 2, 3}
+	if len(got) != len(want) {
+		t.Fatalf("resolveFilter(explicit BookIDs) = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("resolveFilter(explicit BookIDs) = %v, want %v", got, want)
+		}
+	}
+	if bookRepo.resolveCalls != 1 {
+		t.Fatalf("ResolveEnrichmentFilter calls = %d, want 1", bookRepo.resolveCalls)
+	}
+	if len(bookRepo.lastFilter.BookIDs) != 5 {
+		t.Fatalf("ResolveEnrichmentFilter saw BookIDs = %v, want original explicit selection", bookRepo.lastFilter.BookIDs)
 	}
 }
 

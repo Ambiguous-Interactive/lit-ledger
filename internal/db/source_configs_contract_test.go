@@ -266,6 +266,20 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 	if err := repo.Create(ctx, listD); err != nil {
 		t.Fatalf("Create(listD) returned error: %v", err)
 	}
+	listE := &models.SourceConfig{
+		SourceID: sourceConfigsContractSourcePrefix + "manual",
+		Label:    "alpha",
+	}
+	if err := repo.Create(ctx, listE); err != nil {
+		t.Fatalf("Create(listE) returned error: %v", err)
+	}
+	listF := &models.SourceConfig{
+		SourceID: sourceConfigsContractSourcePrefix + "manual",
+		Label:    "\u00c9clair",
+	}
+	if err := repo.Create(ctx, listF); err != nil {
+		t.Fatalf("Create(listF) returned error: %v", err)
+	}
 
 	all, err := repo.List(ctx)
 	if err != nil {
@@ -282,6 +296,8 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 		{SourceID: sourceConfigsContractSourcePrefix + "librarything", Label: "Primary", LibraryID: contractLibrary.ID},
 		{SourceID: sourceConfigsContractSourcePrefix + "manual", Label: "Alpha", LibraryID: models.DefaultLibraryID},
 		{SourceID: sourceConfigsContractSourcePrefix + "manual", Label: "Beta", LibraryID: models.DefaultLibraryID},
+		{SourceID: sourceConfigsContractSourcePrefix + "manual", Label: "alpha", LibraryID: models.DefaultLibraryID},
+		{SourceID: sourceConfigsContractSourcePrefix + "manual", Label: "\u00c9clair", LibraryID: models.DefaultLibraryID},
 	}
 	if len(contractList) != len(wantOrder) {
 		t.Fatalf("List() contract rows len = %d, want %d (rows=%+v)", len(contractList), len(wantOrder), contractList)
@@ -303,16 +319,66 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 		}
 	}
 
+	// --- ListByLibraryIDs: SQL-level membership filter used when a
+	// non-instance-admin library_admin lists configs. Empty id set short-
+	// circuits to an empty (non-nil) slice without a query; a single id
+	// returns only that library's rows; the full id set matches List's
+	// contract rows. The dynamic `IN (?, ?, ...)` placeholders must route
+	// through the dialect rewriter, so running this inside the dual-DB
+	// contract proves it on Postgres too.
+	if empty, err := repo.ListByLibraryIDs(ctx, nil); err != nil {
+		t.Fatalf("ListByLibraryIDs(nil) returned error: %v", err)
+	} else if empty == nil || len(empty) != 0 {
+		t.Fatalf("ListByLibraryIDs(nil) = %+v, want non-nil empty slice", empty)
+	}
+
+	onlyContractLib, err := repo.ListByLibraryIDs(ctx, []int64{contractLibrary.ID})
+	if err != nil {
+		t.Fatalf("ListByLibraryIDs([contractLibrary]) returned error: %v", err)
+	}
+	contractOnlyLib := filterSourceConfigsContractRows(onlyContractLib)
+	if len(contractOnlyLib) != 1 {
+		t.Fatalf("ListByLibraryIDs([contractLibrary]) contract rows = %d, want 1 (rows=%+v)", len(contractOnlyLib), contractOnlyLib)
+	}
+	if contractOnlyLib[0].LibraryID != contractLibrary.ID || contractOnlyLib[0].Label != "Primary" {
+		t.Fatalf("ListByLibraryIDs([contractLibrary])[0] = (lib %d, %q), want (lib %d, Primary)", contractOnlyLib[0].LibraryID, contractOnlyLib[0].Label, contractLibrary.ID)
+	}
+	for _, c := range onlyContractLib {
+		if c.LibraryID != contractLibrary.ID {
+			t.Fatalf("ListByLibraryIDs([contractLibrary]) leaked a row from library %d: %+v", c.LibraryID, c)
+		}
+	}
+
+	defaultLibRows, err := repo.ListByLibraryIDs(ctx, []int64{models.DefaultLibraryID})
+	if err != nil {
+		t.Fatalf("ListByLibraryIDs([default]) returned error: %v", err)
+	}
+	if got := len(filterSourceConfigsContractRows(defaultLibRows)); got != 6 {
+		t.Fatalf("ListByLibraryIDs([default]) contract rows = %d, want 6", got)
+	}
+	if !sourceConfigsListContainsSource(defaultLibRows, sourceConfigsContractDecoySource) {
+		t.Fatalf("ListByLibraryIDs([default]) missing decoy in DefaultLibraryID; filter would be a no-op")
+	}
+
+	bothLibs, err := repo.ListByLibraryIDs(ctx, []int64{contractLibrary.ID, models.DefaultLibraryID})
+	if err != nil {
+		t.Fatalf("ListByLibraryIDs([both]) returned error: %v", err)
+	}
+	if got := len(filterSourceConfigsContractRows(bothLibs)); got != len(wantOrder) {
+		t.Fatalf("ListByLibraryIDs([both]) contract rows = %d, want %d", got, len(wantOrder))
+	}
+
 	// --- ListBySource: only the matching source's rows, ordered by label ASC. ---
 	manualList, err := repo.ListBySource(ctx, sourceConfigsContractSourcePrefix+"manual")
 	if err != nil {
 		t.Fatalf("ListBySource(manual) returned error: %v", err)
 	}
-	if len(manualList) != 2 {
-		t.Fatalf("ListBySource(manual) len = %d, want 2 (rows=%+v)", len(manualList), manualList)
+	if len(manualList) != 4 {
+		t.Fatalf("ListBySource(manual) len = %d, want 4 (rows=%+v)", len(manualList), manualList)
 	}
-	if manualList[0].Label != "Alpha" || manualList[1].Label != "Beta" {
-		t.Fatalf("ListBySource(manual) labels = [%q, %q], want [Alpha, Beta]", manualList[0].Label, manualList[1].Label)
+	gotLabels := []string{manualList[0].Label, manualList[1].Label, manualList[2].Label, manualList[3].Label}
+	if gotLabels[0] != "Alpha" || gotLabels[1] != "Beta" || gotLabels[2] != "alpha" || gotLabels[3] != "\u00c9clair" {
+		t.Fatalf("ListBySource(manual) labels = %q, want [Alpha Beta alpha \\u00c9clair]", gotLabels)
 	}
 	for _, c := range manualList {
 		if c.SourceID != sourceConfigsContractSourcePrefix+"manual" {
@@ -502,8 +568,8 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("ListWithSchedules returned error: %v", err)
 	}
 	contractPairs := filterSourceConfigsContractPairs(pairs)
-	if len(contractPairs) != 5 {
-		t.Fatalf("ListWithSchedules contract pairs len = %d, want 5 (got=%+v)", len(contractPairs), contractPairs)
+	if len(contractPairs) != 7 {
+		t.Fatalf("ListWithSchedules contract pairs len = %d, want 7 (got=%+v)", len(contractPairs), contractPairs)
 	}
 	var scheduledFor int64
 	var withScheduleCount, withoutScheduleCount int
@@ -515,8 +581,8 @@ func runSourceConfigsRepositoryContract(t *testing.T, database *DB) {
 			withoutScheduleCount++
 		}
 	}
-	if withScheduleCount != 1 || withoutScheduleCount != 4 {
-		t.Fatalf("ListWithSchedules schedule counts: scheduled=%d unscheduled=%d, want 1 scheduled and 4 unscheduled", withScheduleCount, withoutScheduleCount)
+	if withScheduleCount != 1 || withoutScheduleCount != 6 {
+		t.Fatalf("ListWithSchedules schedule counts: scheduled=%d unscheduled=%d, want 1 scheduled and 6 unscheduled", withScheduleCount, withoutScheduleCount)
 	}
 	if scheduledFor != enabled.ID {
 		t.Fatalf("ListWithSchedules scheduled config = %d, want %d", scheduledFor, enabled.ID)

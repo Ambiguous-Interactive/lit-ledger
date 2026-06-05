@@ -53,6 +53,12 @@ func newSourcesTestRigWithDB(t *testing.T) (*echo.Echo, *db.DB, *db.SourceConfig
 
 	e := echo.New()
 	e.HTTPErrorHandler = ErrorHandler
+	// The handlers now require an authenticated principal and authorize per
+	// library. Inject an instance-admin principal by default so the existing
+	// behavioral tests (which predate library-admin scoping) exercise handler
+	// logic unchanged; authz-specific tests construct their own echo via
+	// newSourcesAuthzRig with a chosen principal.
+	e.Use(injectPrincipalMiddleware(instanceAdminTestPrincipal))
 	h := NewSourcesHandlerV2(registry, repo)
 	e.GET("/api/source-connectors", h.ListConnectors)
 	e.GET("/api/source-configs", h.ListConfigs)
@@ -416,6 +422,7 @@ func TestSourcesHandler_SetScheduleReloadsScheduler(t *testing.T) {
 
 	e := echo.New()
 	e.HTTPErrorHandler = ErrorHandler
+	e.Use(injectPrincipalMiddleware(instanceAdminTestPrincipal))
 	h := NewSourcesHandlerV2(registry, repo)
 	reloader := &fakeReloader{}
 	h.SetReloader(reloader)

@@ -60,7 +60,8 @@ var busHavingMethodAllow = map[allowKey]string{
 	// bookkeeping for the import wizard; the wizard invalidates its own
 	// query keys on success. No bus subscriber today. ImportService DOES
 	// hold a bus field, so this stays a per-method exemption.
-	{file: "import_service.go", method: "DeleteImportHistory"}: "internal bookkeeping; no realtime subscriber",
+	{file: "import_service.go", method: "DeleteImportHistory"}:             "internal bookkeeping; no realtime subscriber",
+	{file: "import_service.go", method: "DeleteImportHistoryForPrincipal"}: "authorization wrapper for import-history bookkeeping delete; no realtime subscriber",
 	// Principal-aware book wrappers only perform authorization before
 	// delegating to Create/Update/Delete, which already publish exactly
 	// one event. A direct publish here would double-emit.

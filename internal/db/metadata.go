@@ -151,6 +151,48 @@ func (r *MetadataRepository) GetIdentifiersByBookID(ctx context.Context, bookID 
 	return identifiers, nil
 }
 
+// GetIdentifiersByBookIDs retrieves identifiers for the supplied books, grouped
+// by book ID.
+func (r *MetadataRepository) GetIdentifiersByBookIDs(ctx context.Context, bookIDs []int64) (map[int64][]models.Identifier, error) {
+	out := make(map[int64][]models.Identifier, len(bookIDs))
+	for _, bookID := range bookIDs {
+		out[bookID] = []models.Identifier{}
+	}
+	bookIDs = uniqueInt64s(bookIDs)
+	if len(bookIDs) == 0 {
+		return out, nil
+	}
+	if err := forEachInt64Batch(bookIDs, func(batch []int64) error {
+		placeholders, args := int64InClauseArgs(batch)
+		query := r.db.Dialect().RewritePlaceholders(
+			`SELECT id, book_id, type, value
+			   FROM identifiers
+			  WHERE book_id IN (` + placeholders + `)
+			  ORDER BY book_id, id`)
+		//#nosec G701 -- placeholders are a fixed count of "?" tokens built from len(batch); every book id is bound as a parameter, never interpolated
+		rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("listing identifiers by book ids: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var ident models.Identifier
+			if err := rows.Scan(&ident.ID, &ident.BookID, &ident.Type, &ident.Value); err != nil {
+				return fmt.Errorf("scanning identifier row by book ids: %w", err)
+			}
+			out[ident.BookID] = append(out[ident.BookID], ident)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating identifier rows by book ids: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // CreateIdentifier inserts a new identifier and returns its ID.
 func (r *MetadataRepository) CreateIdentifier(ctx context.Context, ident *models.Identifier) (int64, error) {
 	query := r.db.Dialect().RewritePlaceholders(

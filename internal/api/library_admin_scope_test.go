@@ -1,0 +1,736 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/labstack/echo/v4"
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/wallstop/lit-ledger/internal/sources/connector"
+)
+
+// instanceAdminTestPrincipal is the default principal injected by handler test
+// rigs that predate library-admin scoping: an instance admin can do everything,
+// so those behavioral tests keep exercising handler logic unchanged.
+var instanceAdminTestPrincipal = &services.AuthPrincipal{
+	User:          services.UserView{ID: 1, DisplayName: "Instance Admin", Status: models.UserStatusActive},
+	InstanceAdmin: true,
+}
+
+// injectPrincipalMiddleware attaches a fixed principal to every request so a
+// handler under test can call requireAuthenticatedPrincipal / requireLibraryAdmin
+// without standing up the full bearer-auth middleware. A nil principal attaches
+// nothing, which exercises the unauthenticated (401) branch.
+func injectPrincipalMiddleware(p *services.AuthPrincipal) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if p != nil {
+				c.Set(authPrincipalContextKey, p)
+			}
+			return next(c)
+		}
+	}
+}
+
+// libraryAdminPrincipal builds a non-instance-admin principal that administers
+// exactly the supplied library ids.
+func libraryAdminPrincipal(userID int64, adminLibraryIDs ...int64) *services.AuthPrincipal {
+	roles := make(map[int64]string, len(adminLibraryIDs))
+	for _, id := range adminLibraryIDs {
+		roles[id] = models.InvitationRoleLibraryAdmin
+	}
+	return &services.AuthPrincipal{
+		User:         services.UserView{ID: userID, DisplayName: "Library Admin", Status: models.UserStatusActive},
+		LibraryRoles: roles,
+	}
+}
+
+// TestLibraryAdminScopedRoutesAreLibraryClassified pins two invariants: every
+// route the middleware admits a library_admin to is (a) also a registered
+// admin-scoped route, and (b) classified admin_scope:library in the canonical
+// route-classification fixture. A regression that adds an instance-only route
+// to libraryAdminScopedRoutes (downgrading its gate) is caught here.
+func TestLibraryAdminScopedRoutesAreLibraryClassified(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := repositoryRoot(t)
+	fixture := loadRouteClassificationFixture(t, filepath.Join(repoRoot, "docs", "permissions", "route-classification.yaml"))
+
+	classified := make(map[routeAuthKey]routeClassificationEntry, len(fixture.Classifications))
+	for _, entry := range fixture.Classifications {
+		classified[routeAuthKey{Method: entry.Method, Path: entry.Path}] = entry
+	}
+
+	for route := range libraryAdminScopedRoutes {
+		if _, ok := adminScopedRoutes[route]; !ok {
+			t.Errorf("%s %s is in libraryAdminScopedRoutes but not adminScopedRoutes (must be a strict subset)", route.Method, route.Path)
+		}
+		entry, ok := classified[route]
+		if !ok {
+			t.Errorf("%s %s is in libraryAdminScopedRoutes but absent from route-classification.yaml", route.Method, route.Path)
+			continue
+		}
+		if entry.Classification != "admin-scoped" || entry.AdminScope != "library" {
+			t.Errorf("%s %s classified (%q, admin_scope=%q), want (admin-scoped, library)", route.Method, route.Path, entry.Classification, entry.AdminScope)
+		}
+	}
+}
+
+// TestLibraryClassifiedRoutesArePartitioned proves the intentional split of the
+// fixture's admin_scope:library routes: each is EITHER wired for handler-level
+// per-library enforcement (libraryAdminScopedRoutes) OR explicitly deferred to
+// instance-admin enforcement because its resource has no library_id dimension
+// yet (sync configs, enrichment jobs). The union must exactly cover the fixture
+// set so a newly added library-classified route cannot be silently dropped from
+// both buckets.
+func TestLibraryClassifiedRoutesArePartitioned(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := repositoryRoot(t)
+	fixture := loadRouteClassificationFixture(t, filepath.Join(repoRoot, "docs", "permissions", "route-classification.yaml"))
+
+	// Routes classified admin_scope:library that remain instance-admin-only
+	// because their resources are not yet library-scoped in the data model.
+	// Tracked as PLAN Phase 6 follow-up; adding a library_id column to these
+	// resources is the prerequisite to moving them into libraryAdminScopedRoutes.
+	pendingInstanceEnforcement := map[routeAuthKey]struct{}{
+		{Method: http.MethodPost, Path: "/api/enrichment/jobs"}:            {},
+		{Method: http.MethodGet, Path: "/api/enrichment/jobs"}:             {},
+		{Method: http.MethodGet, Path: "/api/enrichment/jobs/active"}:      {},
+		{Method: http.MethodPost, Path: "/api/enrichment/jobs/preview"}:    {},
+		{Method: http.MethodGet, Path: "/api/enrichment/jobs/:id"}:         {},
+		{Method: http.MethodPost, Path: "/api/enrichment/jobs/:id/cancel"}: {},
+		{Method: http.MethodGet, Path: "/api/sync/configs"}:                {},
+		{Method: http.MethodPost, Path: "/api/sync/configs"}:               {},
+		{Method: http.MethodGet, Path: "/api/sync/configs/:id"}:            {},
+		{Method: http.MethodPut, Path: "/api/sync/configs/:id"}:            {},
+		{Method: http.MethodDelete, Path: "/api/sync/configs/:id"}:         {},
+		{Method: http.MethodPost, Path: "/api/sync/configs/:id/start"}:     {},
+		{Method: http.MethodPost, Path: "/api/sync/configs/:id/stop"}:      {},
+		{Method: http.MethodGet, Path: "/api/sync/events"}:                 {},
+		{Method: http.MethodGet, Path: "/api/sync/events/:id"}:             {},
+	}
+
+	fixtureLibrary := map[routeAuthKey]struct{}{}
+	for _, entry := range fixture.Classifications {
+		if entry.Classification == "admin-scoped" && entry.AdminScope == "library" {
+			fixtureLibrary[routeAuthKey{Method: entry.Method, Path: entry.Path}] = struct{}{}
+		}
+	}
+
+	// Every fixture library route lands in exactly one bucket.
+	for route := range fixtureLibrary {
+		_, enforced := libraryAdminScopedRoutes[route]
+		_, pending := pendingInstanceEnforcement[route]
+		switch {
+		case enforced && pending:
+			t.Errorf("%s %s is in BOTH libraryAdminScopedRoutes and pendingInstanceEnforcement", route.Method, route.Path)
+		case !enforced && !pending:
+			t.Errorf("%s %s is admin_scope:library in the fixture but in NEITHER bucket (would be silently dropped)", route.Method, route.Path)
+		}
+	}
+	// Neither bucket may reference a route absent from the fixture set.
+	for route := range pendingInstanceEnforcement {
+		if _, ok := fixtureLibrary[route]; !ok {
+			t.Errorf("pendingInstanceEnforcement lists %s %s which is not admin_scope:library in the fixture", route.Method, route.Path)
+		}
+	}
+	for route := range libraryAdminScopedRoutes {
+		if _, ok := fixtureLibrary[route]; !ok {
+			t.Errorf("libraryAdminScopedRoutes lists %s %s which is not admin_scope:library in the fixture", route.Method, route.Path)
+		}
+	}
+}
+
+// newLibraryAdminMiddlewareRig builds an IdentityService that authenticates a
+// bearer token belonging to a non-instance-admin user who is library_admin of
+// exactly one library, with WithMemberships wired so the principal carries the
+// role. Returns the service and the raw token.
+func newLibraryAdminMiddlewareRig(t *testing.T) (*services.IdentityService, string) {
+	t.Helper()
+	ctx := context.Background()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "library-admin-mw.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(ctx, database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	userRepo := db.NewUserRepository(database)
+	sessionRepo := db.NewSessionRepository(database)
+	libraryRepo := db.NewLibraryRepository(database)
+	membershipRepo := db.NewLibraryMembershipRepository(database)
+
+	user := &models.User{DisplayName: "MW Library Admin", Status: models.UserStatusActive}
+	if _, err := userRepo.Create(ctx, user); err != nil {
+		t.Fatalf("creating user: %v", err)
+	}
+	library := &models.Library{Name: "MW Library"}
+	if _, err := libraryRepo.Create(ctx, library); err != nil {
+		t.Fatalf("creating library: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: library.ID,
+		UserID:    user.ID,
+		Role:      models.InvitationRoleLibraryAdmin,
+	}); err != nil {
+		t.Fatalf("granting library_admin: %v", err)
+	}
+
+	rawToken := "mw-library-admin-token"
+	tokenHash, err := models.HashSessionToken(rawToken)
+	if err != nil {
+		t.Fatalf("HashSessionToken: %v", err)
+	}
+	if _, err := sessionRepo.Create(ctx, &models.Session{
+		TokenHash: tokenHash,
+		UserID:    user.ID,
+		ExpiresAt: models.FromUnixMilli(4_102_444_800_000),
+	}); err != nil {
+		t.Fatalf("creating session: %v", err)
+	}
+
+	svc := services.NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		userRepo,
+		sessionRepo,
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithMemberships(membershipRepo)
+
+	return svc, rawToken
+}
+
+// TestRouteAuthenticationMiddlewareLibraryAdminGate proves the coarse gate: a
+// library_admin (of some library) is admitted to every admin_scope:library
+// route wired for handler enforcement, and rejected (403) from every other
+// admin-scoped route, which still demands a full instance admin.
+func TestRouteAuthenticationMiddlewareLibraryAdminGate(t *testing.T) {
+	t.Parallel()
+
+	identitySvc, token := newLibraryAdminMiddlewareRig(t)
+
+	for route := range adminScopedRoutes {
+		route := route
+		_, libraryScoped := libraryAdminScopedRoutes[route]
+		t.Run(route.Method+" "+route.Path, func(t *testing.T) {
+			t.Parallel()
+
+			e := echo.New()
+			e.Use(routeAuthenticationMiddleware(identitySvc))
+			handlerReached := false
+			e.Add(route.Method, route.Path, func(c echo.Context) error {
+				handlerReached = true
+				return c.NoContent(http.StatusNoContent)
+			})
+
+			req := httptest.NewRequest(route.Method, sampleRouteRequestPath(route.Path), nil)
+			req.Header.Set(echo.HeaderAuthorization, "Bearer "+token)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+
+			if libraryScoped {
+				if rec.Code != http.StatusNoContent || !handlerReached {
+					t.Fatalf("library_admin on library-scoped route: status=%d handlerReached=%v, want 204/true. body=%s", rec.Code, handlerReached, rec.Body.String())
+				}
+				return
+			}
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("library_admin on instance-only route: status=%d, want 403. body=%s", rec.Code, rec.Body.String())
+			}
+			if handlerReached {
+				t.Fatal("instance-only admin route handler ran for a library_admin bearer")
+			}
+		})
+	}
+}
+
+// newSourcesAuthzEcho builds a source-config handler over a single DB seeded
+// with two libraries (one config each), then wires the echo to the principal
+// returned by principalFor — which receives the freshly-created library ids so
+// a caller can scope a library_admin to exactly one of them without relying on
+// autoincrement determinism across separate databases.
+func newSourcesAuthzEcho(t *testing.T, principalFor func(libA, libB int64) *services.AuthPrincipal) (e *echo.Echo, libA, libB, cfgA, cfgB int64) {
+	t.Helper()
+	ctx := context.Background()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "sources-authz.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(ctx, database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	repo := db.NewSourceConfigRepository(database)
+	libraryRepo := db.NewLibraryRepository(database)
+
+	registry := connector.NewRegistry()
+	fake := &connector.Fake{
+		SourceIDValue: "librarything",
+		CapsValue: []connector.Capability{
+			connector.CapOneShotImport,
+			connector.CapTestConnection,
+			connector.CapContinuousSync,
+		},
+		SchemaValue: json.RawMessage(`{"type":"object"}`),
+	}
+	if err := registry.Register(fake); err != nil {
+		t.Fatalf("registering fake: %v", err)
+	}
+
+	libraryA := &models.Library{Name: "Authz Library A"}
+	if _, err := libraryRepo.Create(ctx, libraryA); err != nil {
+		t.Fatalf("creating library A: %v", err)
+	}
+	libraryB := &models.Library{Name: "Authz Library B"}
+	if _, err := libraryRepo.Create(ctx, libraryB); err != nil {
+		t.Fatalf("creating library B: %v", err)
+	}
+
+	configA := &models.SourceConfig{LibraryID: libraryA.ID, SourceID: "librarything", Label: "A-config"}
+	if err := repo.Create(ctx, configA); err != nil {
+		t.Fatalf("creating config A: %v", err)
+	}
+	configB := &models.SourceConfig{LibraryID: libraryB.ID, SourceID: "librarything", Label: "B-config"}
+	if err := repo.Create(ctx, configB); err != nil {
+		t.Fatalf("creating config B: %v", err)
+	}
+
+	e = echo.New()
+	e.HTTPErrorHandler = ErrorHandler
+	e.Use(injectPrincipalMiddleware(principalFor(libraryA.ID, libraryB.ID)))
+	h := NewSourcesHandlerV2(registry, repo)
+	e.GET("/api/source-configs", h.ListConfigs)
+	e.POST("/api/source-configs", h.CreateConfig)
+	e.GET("/api/source-configs/:id", h.GetConfig)
+	e.PUT("/api/source-configs/:id", h.UpdateConfig)
+	e.DELETE("/api/source-configs/:id", h.DeleteConfig)
+	e.POST("/api/source-configs/:id/test", h.TestConfig)
+	e.POST("/api/source-configs/:id/sync", h.SyncConfig)
+	e.POST("/api/source-configs/:id/import", h.ImportConfig)
+	e.PUT("/api/source-configs/:id/schedule", h.SetSchedule)
+	e.DELETE("/api/source-configs/:id/schedule", h.ClearSchedule)
+	return e, libraryA.ID, libraryB.ID, configA.ID, configB.ID
+}
+
+// TestSourcesHandler_LibraryAdminPerLibraryEnforcement proves the handler-level
+// half of the dual-layer model: a library_admin of library A may read, edit,
+// and delete A's source configs but is 403 on B's; create is gated on the
+// target library; and list is SQL-filtered to A only.
+func TestSourcesHandler_LibraryAdminPerLibraryEnforcement(t *testing.T) {
+	t.Parallel()
+
+	// Scope the principal to library A, resolved from the same DB the
+	// assertions run against (no cross-DB id assumption).
+	e, libA, libB, cfgA, cfgB := newSourcesAuthzEcho(t, func(a, _ int64) *services.AuthPrincipal {
+		return libraryAdminPrincipal(42, a)
+	})
+	if libA == libB {
+		t.Fatalf("expected distinct library ids, got A=B=%d", libA)
+	}
+
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		}
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// GET: A allowed; B's existence is HIDDEN (404, not 403) so a library_admin
+	// of A cannot enumerate which config ids belong to libraries they do not
+	// administer — matching the catalog read convention.
+	if rec := do(http.MethodGet, fmt.Sprintf("/api/source-configs/%d", cfgA), ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET config A: status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, fmt.Sprintf("/api/source-configs/%d", cfgB), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET config B: status=%d, want 404 (existence hidden). body=%s", rec.Code, rec.Body.String())
+	}
+
+	// UPDATE: B hidden (404).
+	if rec := do(http.MethodPut, fmt.Sprintf("/api/source-configs/%d", cfgB), `{"label":"hijack"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("PUT config B: status=%d, want 404 (existence hidden)", rec.Code)
+	}
+
+	// Dispatch + import endpoints inherit the existence-hiding check via loadConnector.
+	for _, action := range []string{"test", "sync", "import"} {
+		if rec := do(http.MethodPost, fmt.Sprintf("/api/source-configs/%d/%s", cfgB, action), ""); rec.Code != http.StatusNotFound {
+			t.Fatalf("POST config B /%s: status=%d, want 404 (existence hidden)", action, rec.Code)
+		}
+	}
+	// Schedule mutation routes also gate on the config's own library (hidden → 404).
+	if rec := do(http.MethodPut, fmt.Sprintf("/api/source-configs/%d/schedule", cfgB), `{"cron":"0 * * * *"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("PUT config B /schedule: status=%d, want 404 (existence hidden)", rec.Code)
+	}
+	if rec := do(http.MethodDelete, fmt.Sprintf("/api/source-configs/%d/schedule", cfgB), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("DELETE config B /schedule: status=%d, want 404 (existence hidden)", rec.Code)
+	}
+
+	// CREATE: the caller names the target library, so a forbidden target is a
+	// deliberate 403 (no pre-existing resource's existence is revealed). Target
+	// library B forbidden, target library A allowed.
+	if rec := do(http.MethodPost, "/api/source-configs", fmt.Sprintf(`{"libraryId":%d,"sourceId":"librarything","label":"new-in-B"}`, libB)); rec.Code != http.StatusForbidden {
+		t.Fatalf("CREATE into B: status=%d, want 403. body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodPost, "/api/source-configs", fmt.Sprintf(`{"libraryId":%d,"sourceId":"librarything","label":"new-in-A"}`, libA)); rec.Code != http.StatusCreated {
+		t.Fatalf("CREATE into A: status=%d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+
+	// LIST: filtered to library A only (A-config + the just-created new-in-A),
+	// never B's config.
+	rec := do(http.MethodGet, "/api/source-configs", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LIST: status=%d, want 200", rec.Code)
+	}
+	var list ListResponse[models.SourceConfig]
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decoding list: %v", err)
+	}
+	for _, cfg := range list.Data {
+		if cfg.LibraryID != libA {
+			t.Fatalf("LIST leaked config from library %d (id=%d); library_admin must see only library %d", cfg.LibraryID, cfg.ID, libA)
+		}
+	}
+	if len(list.Data) != 2 {
+		t.Fatalf("LIST returned %d configs for library A, want 2 (seeded + created)", len(list.Data))
+	}
+
+	// DELETE: B hidden (404, and survives), A allowed.
+	if rec := do(http.MethodDelete, fmt.Sprintf("/api/source-configs/%d", cfgB), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("DELETE config B: status=%d, want 404 (existence hidden)", rec.Code)
+	}
+	if rec := do(http.MethodDelete, fmt.Sprintf("/api/source-configs/%d", cfgA), ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE config A: status=%d, want 204. body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestImportHandler_DeleteHistoryPerLibraryEnforcement proves the import
+// DELETE-history route checks the record's own library before deletion, and the
+// POST import resolver authorizes the target library.
+func TestImportHandler_DeleteHistoryPerLibraryEnforcement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "import-authz.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(ctx, database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	importRepo := db.NewImportHistoryRepository(database)
+	libraryRepo := db.NewLibraryRepository(database)
+	userRepo := db.NewUserRepository(database)
+	membershipRepo := db.NewLibraryMembershipRepository(database)
+	svc := services.NewImportService(
+		importRepo,
+		db.NewBookRepository(database),
+		db.NewAuthorRepository(database),
+		db.NewTagRepository(database),
+		db.NewCategoryRepository(database),
+		db.NewMetadataRepository(database),
+	)
+
+	libraryB := &models.Library{Name: "Import Library B"}
+	if _, err := libraryRepo.Create(ctx, libraryB); err != nil {
+		t.Fatalf("creating library B: %v", err)
+	}
+	historyB := &models.ImportHistory{LibraryID: libraryB.ID, Source: "csv", Filename: "b.csv", Status: "completed", ImportedAt: models.Now()}
+	if _, err := importRepo.Create(ctx, historyB); err != nil {
+		t.Fatalf("creating import history in B: %v", err)
+	}
+	adminUser := &models.User{DisplayName: "Import Delete Admin", Email: "import-delete-admin@example.test"}
+	if _, err := userRepo.Create(ctx, adminUser); err != nil {
+		t.Fatalf("creating import delete admin: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: libraryB.ID,
+		UserID:    adminUser.ID,
+		Role:      models.InvitationRoleLibraryAdmin,
+	}); err != nil {
+		t.Fatalf("granting import delete admin membership: %v", err)
+	}
+
+	buildEcho := func(principal *services.AuthPrincipal) *echo.Echo {
+		e := echo.New()
+		e.HTTPErrorHandler = ErrorHandler
+		e.Use(injectPrincipalMiddleware(principal))
+		h := NewImportExportHandler(svc)
+		e.POST("/api/import/csv", h.ImportCSV)
+		e.POST("/api/import/librarything", h.ImportLibraryThing)
+		e.POST("/api/import/json", h.ImportJSON)
+		e.DELETE("/api/import/history/:id", h.DeleteHistory)
+		return e
+	}
+
+	// A library_admin of some OTHER library (id far from B) cannot delete B's
+	// history record; its existence is HIDDEN (404, not 403) so the record id
+	// cannot be probed across the library boundary.
+	otherAdmin := buildEcho(libraryAdminPrincipal(7, libraryB.ID+1000))
+	req := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/import/history/%d", historyB.ID), nil)
+	rec := httptest.NewRecorder()
+	otherAdmin.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("DELETE B's history as non-admin-of-B: status=%d, want 404 (existence hidden). body=%s", rec.Code, rec.Body.String())
+	}
+	// The record must survive the rejected delete.
+	if _, err := svc.GetImportHistory(ctx, historyB.ID); err != nil {
+		t.Fatalf("import history B disappeared after a forbidden delete: %v", err)
+	}
+	// Missing records still require authentication before lookup, so an
+	// unauthenticated caller cannot distinguish missing from unauthorized IDs.
+	unauthenticated := buildEcho(nil)
+	req = httptest.NewRequest(http.MethodDelete, "/api/import/history/999999999", nil)
+	rec = httptest.NewRecorder()
+	unauthenticated.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("DELETE missing history without auth: status=%d, want 401 before lookup. body=%s", rec.Code, rec.Body.String())
+	}
+
+	// The library_admin of B may delete it.
+	adminOfB := buildEcho(libraryAdminPrincipal(adminUser.ID, libraryB.ID))
+	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/import/history/%d", historyB.ID), nil)
+	rec = httptest.NewRecorder()
+	adminOfB.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE B's history as admin-of-B: status=%d, want 204. body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Every POST import route targeting B is forbidden for a non-admin-of-B
+	// before multipart parsing. The target library is carried in the query
+	// string rather than the multipart body so authorization can happen before
+	// FormFile/FormValue can parse or open upload parts.
+	importEcho := buildEcho(libraryAdminPrincipal(7, libraryB.ID+1000))
+	for _, route := range []string{"/api/import/csv", "/api/import/librarything", "/api/import/json"} {
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("%s?libraryId=%d", route, libraryB.ID), strings.NewReader("not multipart"))
+		req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=broken")
+		rec := httptest.NewRecorder()
+		importEcho.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("POST %s into B with malformed multipart as non-admin-of-B: status=%d, want 403 before multipart parsing. body=%s", route, rec.Code, rec.Body.String())
+		}
+
+		body := &bytes.Buffer{}
+		mw := multipart.NewWriter(body)
+		fw, err := mw.CreateFormFile("file", "rows.dat")
+		if err != nil {
+			t.Fatalf("%s: creating form file: %v", route, err)
+		}
+		if _, err := fw.Write([]byte("title,author\nDune,Herbert\n")); err != nil {
+			t.Fatalf("%s: writing payload: %v", route, err)
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatalf("%s: closing multipart writer: %v", route, err)
+		}
+		req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("%s?libraryId=%d", route, libraryB.ID), bytes.NewReader(body.Bytes()))
+		req.Header.Set(echo.HeaderContentType, mw.FormDataContentType())
+		rec = httptest.NewRecorder()
+		importEcho.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("POST %s into B as non-admin-of-B: status=%d, want 403. body=%s", route, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestImportExportHandler_LibraryScopedReadsAndExports(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "import-export-read-scope.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(ctx, database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	importRepo := db.NewImportHistoryRepository(database)
+	libraryRepo := db.NewLibraryRepository(database)
+	userRepo := db.NewUserRepository(database)
+	membershipRepo := db.NewLibraryMembershipRepository(database)
+	bookRepo := db.NewBookRepository(database)
+	authorRepo := db.NewAuthorRepository(database)
+	tagRepo := db.NewTagRepository(database)
+	categoryRepo := db.NewCategoryRepository(database)
+	metadataRepo := db.NewMetadataRepository(database)
+	svc := services.NewImportService(importRepo, bookRepo, authorRepo, tagRepo, categoryRepo, metadataRepo)
+
+	libraryA := &models.Library{Name: "Import Export Visible Library"}
+	if _, err := libraryRepo.Create(ctx, libraryA); err != nil {
+		t.Fatalf("creating library A: %v", err)
+	}
+	libraryB := &models.Library{Name: "Import Export Hidden Library"}
+	if _, err := libraryRepo.Create(ctx, libraryB); err != nil {
+		t.Fatalf("creating library B: %v", err)
+	}
+	user := &models.User{DisplayName: "Import Export Admin", Email: "import-export-admin@example.test"}
+	if _, err := userRepo.Create(ctx, user); err != nil {
+		t.Fatalf("creating admin user: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: libraryA.ID,
+		UserID:    user.ID,
+		Role:      models.InvitationRoleLibraryAdmin,
+	}); err != nil {
+		t.Fatalf("granting library A admin membership: %v", err)
+	}
+	historyA := &models.ImportHistory{LibraryID: libraryA.ID, Source: "csv", Filename: "visible.csv", Status: "completed", ImportedAt: models.FromUnixMilli(1_700_000_001_000)}
+	if _, err := importRepo.Create(ctx, historyA); err != nil {
+		t.Fatalf("creating history A: %v", err)
+	}
+	historyB := &models.ImportHistory{LibraryID: libraryB.ID, Source: "json", Filename: "hidden.json", Status: "completed", ImportedAt: models.FromUnixMilli(1_700_000_002_000)}
+	if _, err := importRepo.Create(ctx, historyB); err != nil {
+		t.Fatalf("creating history B: %v", err)
+	}
+
+	authorA := &models.Author{Name: "Visible API Author"}
+	authorAID, err := authorRepo.Create(ctx, authorA)
+	if err != nil {
+		t.Fatalf("creating author A: %v", err)
+	}
+	authorB := &models.Author{Name: "Hidden API Author"}
+	authorBID, err := authorRepo.Create(ctx, authorB)
+	if err != nil {
+		t.Fatalf("creating author B: %v", err)
+	}
+	tagA := &models.Tag{Name: "visible-api-tag"}
+	tagAID, err := tagRepo.Create(ctx, tagA)
+	if err != nil {
+		t.Fatalf("creating tag A: %v", err)
+	}
+	tagB := &models.Tag{Name: "hidden-api-tag"}
+	tagBID, err := tagRepo.Create(ctx, tagB)
+	if err != nil {
+		t.Fatalf("creating tag B: %v", err)
+	}
+	categoryA := &models.Category{Name: "Visible API Category", Slug: "visible-api-category"}
+	categoryAID, err := categoryRepo.Create(ctx, categoryA)
+	if err != nil {
+		t.Fatalf("creating category A: %v", err)
+	}
+	categoryB := &models.Category{Name: "Hidden API Category", Slug: "hidden-api-category"}
+	categoryBID, err := categoryRepo.Create(ctx, categoryB)
+	if err != nil {
+		t.Fatalf("creating category B: %v", err)
+	}
+	bookA := &models.Book{LibraryID: libraryA.ID, Title: "Visible API Export Book"}
+	bookAID, err := bookRepo.Create(ctx, bookA)
+	if err != nil {
+		t.Fatalf("creating book A: %v", err)
+	}
+	if err := bookRepo.SetBookRelationships(ctx, bookAID, []int64{authorAID}, []int64{categoryAID}, []int64{tagAID}); err != nil {
+		t.Fatalf("setting book A relationships: %v", err)
+	}
+	bookB := &models.Book{LibraryID: libraryB.ID, Title: "Hidden API Export Book"}
+	bookBID, err := bookRepo.Create(ctx, bookB)
+	if err != nil {
+		t.Fatalf("creating book B: %v", err)
+	}
+	if err := bookRepo.SetBookRelationships(ctx, bookBID, []int64{authorBID}, []int64{categoryBID}, []int64{tagBID}); err != nil {
+		t.Fatalf("setting book B relationships: %v", err)
+	}
+
+	e := echo.New()
+	e.HTTPErrorHandler = ErrorHandler
+	e.Use(injectPrincipalMiddleware(&services.AuthPrincipal{
+		User: services.UserView{ID: user.ID, DisplayName: user.DisplayName, Status: models.UserStatusActive},
+	}))
+	h := NewImportExportHandler(svc)
+	e.GET("/api/import/history", h.ListHistory)
+	e.GET("/api/import/history/:id", h.GetHistory)
+	e.GET("/api/export/json", h.ExportJSON)
+	e.GET("/api/export/csv", h.ExportCSV)
+
+	do := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := do(http.MethodGet, fmt.Sprintf("/api/import/history/%d", historyA.ID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET visible history status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	var detail ItemResponse[models.ImportHistory]
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decoding visible history: %v", err)
+	}
+	if detail.Data.ID != historyA.ID {
+		t.Fatalf("visible history ID = %d, want %d", detail.Data.ID, historyA.ID)
+	}
+	rec = do(http.MethodGet, fmt.Sprintf("/api/import/history/%d", historyB.ID))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET hidden history status=%d, want 404. body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = do(http.MethodGet, "/api/import/history")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LIST history status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	var list ListResponse[models.ImportHistory]
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decoding history list: %v", err)
+	}
+	if list.Meta.Total != 1 || len(list.Data) != 1 || list.Data[0].ID != historyA.ID {
+		t.Fatalf("history list = total %d data %+v, want only visible history %d", list.Meta.Total, list.Data, historyA.ID)
+	}
+
+	rec = do(http.MethodGet, "/api/export/json")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("JSON export status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	var export struct {
+		Books      []models.Book     `json:"books"`
+		Authors    []models.Author   `json:"authors"`
+		Tags       []models.Tag      `json:"tags"`
+		Categories []models.Category `json:"categories"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &export); err != nil {
+		t.Fatalf("decoding JSON export: %v", err)
+	}
+	if len(export.Books) != 1 || export.Books[0].ID != bookAID {
+		t.Fatalf("JSON export books = %+v, want only visible book %d", export.Books, bookAID)
+	}
+	if len(export.Authors) != 1 || export.Authors[0].ID != authorAID {
+		t.Fatalf("JSON export authors = %+v, want only visible author %d", export.Authors, authorAID)
+	}
+	if len(export.Tags) != 1 || export.Tags[0].ID != tagAID {
+		t.Fatalf("JSON export tags = %+v, want only visible tag %d", export.Tags, tagAID)
+	}
+	if len(export.Categories) != 1 || export.Categories[0].ID != categoryAID {
+		t.Fatalf("JSON export categories = %+v, want only visible category %d", export.Categories, categoryAID)
+	}
+
+	rec = do(http.MethodGet, "/api/export/csv")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("CSV export status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	csvBody := rec.Body.String()
+	if !strings.Contains(csvBody, "Visible API Export Book") {
+		t.Fatalf("CSV export missing visible book: %s", csvBody)
+	}
+	if strings.Contains(csvBody, "Hidden API Export Book") || strings.Contains(csvBody, "Hidden API Author") || strings.Contains(csvBody, "hidden-api-tag") {
+		t.Fatalf("CSV export leaked hidden library data: %s", csvBody)
+	}
+}

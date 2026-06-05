@@ -2,8 +2,6 @@
 
 Procedural skills are in the [skills/](./skills/) directory.
 
----
-
 ## Repository Overview
 
 **Project**: `lit-ledger`
@@ -14,8 +12,6 @@ Procedural skills are in the [skills/](./skills/) directory.
 **Description**: Library management software — manages books, digital media, and physical collections.
 
 **Design Principles**: Clean architecture, comprehensive testing, minimal dependencies, self-documenting code (descriptive names over comments), DRY patterns.
-
----
 
 ## Project Structure
 
@@ -31,19 +27,13 @@ scripts/                   # Build, lint, and automation scripts
 
 **Frontend**: Tailwind CSS-based web UI (skills: ui-ux-patterns, ui-empty-error-states, web-design-systems, web-accessibility)
 
----
-
 ## Skills Reference
 
 Invoke skills for specific tasks. See [skills-index.md](./skills-index.md) (regenerate via `make generate-skills-index`).
 
----
-
 ## File Size Limits
 
 All `.llm/skills/*.md` and `.llm/context.md` files have a **300-line hard limit** enforced by pre-commit hooks. Target ≤200 lines; split at 280. Run `make lint-skill-sizes` to check. See [manage-skills](./skills/manage-skills.md) for splitting guidance.
-
----
 
 ## Principles
 
@@ -59,8 +49,6 @@ Check existing solutions before writing new code. Search the codebase, the Go st
 
 AI recommends, humans approve directional changes. For any change that alters architecture, removes functionality, modifies security boundaries, or changes user-facing behavior, present the options and let the user choose. See [Agent-Specific Rules](#agent-specific-rules).
 
----
-
 ## Quality Gates
 
 All code must pass mandatory quality gates before landing. Gates are tiered (pre-commit, pre-push, pre-merge, post-deploy) and non-negotiable. See [mandatory-gates](./skills/mandatory-gates.md) for the full gate definitions and commands.
@@ -73,15 +61,11 @@ Before full reliability checks, run `make check-dev-reliability-deps`.
 
 Reliability-sensitive paths: any `scripts/*.sh`, `.devcontainer/*`, `scripts/dev.ps1`, `scripts/dev.ps1.test.ps1`, `web/vite.config.ts`, `.githooks/pre-commit`, `.githooks/pre-push`, `Makefile`, `package.json`, `.github/workflows/ci.yml`. If the preflight fails, stop and fix the environment before continuing.
 
-For dev launcher / dependency-stack changes, also apply
-[dev-launcher-contracts](./skills/dev-launcher-contracts.md): run
-`npm run preflight:all-early` before staging so the focused
-`scripts/dev-deps-otel-required.test.sh` path runs before hook time.
+For dev launcher / dependency-stack changes, also apply [dev-launcher-contracts](./skills/dev-launcher-contracts.md): run `npm run preflight:all-early` before staging so the focused `scripts/dev-deps-otel-required.test.sh` path runs before hook time.
 
 Devcontainer reliability invariant: keep `.devcontainer/Dockerfile` on an MCR Go tag whose Go segment is major.minor (example: `2-1.26-bookworm`, not `2-1.26.2-bookworm`) and keep both Claude + Codex npm CLI installs in `.devcontainer/on-create.sh`. Enforced by `scripts/devcontainer-contracts.test.sh` and preflight dispatch in `scripts/preflight-agent-contracts.sh`.
 
-For agent-authored guardrail changes (`.llm/`, `.githooks/`, `Makefile`,
-and reliability/lint scripts), run this before completion:
+For agent-authored guardrail changes (`.llm/`, `.githooks/`, `Makefile`, and reliability/lint scripts), run this before completion:
 
 ```bash
 make check-agent-workflow-preflights
@@ -101,13 +85,9 @@ make agent-workflow-checks
 - **Cross-platform tool resolution**: `yamllint` and `actionlint` are resolved hermetically via `scripts/tools/tool-dispatch.sh` (Bash by default on POSIX; PowerShell only on Windows shell hosts; SHA256-verified pinned-binary download to `.cache/tools/`). Run `make doctor` (or `npm run doctor`) to warm the cache end-to-end. See [cross-platform-tools](./skills/cross-platform-tools.md).
 - CI workflows force JS actions onto Node 24 via `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24=true`
 
----
-
 ## Testing Philosophy
 
-Tests are not optional. Every behavior change needs a corresponding
-test. The testing strategy covers 7 tiers: positive, negative, error
-paths, edge cases, concurrency, fuzz, and property-based testing.
+Tests are not optional. Every behavior change needs a corresponding test. The testing strategy covers 7 tiers: positive, negative, error paths, edge cases, concurrency, fuzz, and property-based testing.
 See [comprehensive-testing](./skills/comprehensive-testing.md) and
 [go-testing-patterns](./skills/go-testing-patterns.md).
 
@@ -165,7 +145,7 @@ Significant changes go through multi-stage review:
 31. The release Dockerfile's first `RUN npm ci` MUST be preceded by `COPY` entries for the root npm manifests and every workspace package manifest derived from root `package.json` workspaces plus `package-lock.json` package entries. Adding a workspace under `web`, `packages/*`, or `apps/*` requires updating `docker/Dockerfile` in the same change. Enforced by `scripts/docker-workspace-manifests.test.sh` and preflight dispatch in `scripts/preflight-agent-contracts.sh`.
 32. DB repository contract tests in `internal/db` that assert against a `List()` result MUST isolate contract-created rows from seed data and other rows — filter by a contract-specific prefix for unpaginated lists, or capture a pre-insert baseline total and offset positional page assertions by that baseline for paginated lists/counts. Each contract test inserts a non-contract decoy row before its `List()` assertions so the isolation logic stays exercised even when no migration seeds that table. Hardcoded positive repository-wide total/count assertions and positional hardcoded page offsets are enforced by `internal/db/repository_contract_list_isolation_contract_test.go`.
 33. Postgres connection-string parameter keys MUST be matched case-insensitively (libpq keyword/value and URL query forms) — GUC names like `search_path` are case-insensitive and pgx forwards unrecognised keys as startup RuntimeParams, so an exact-case guard is bypassable via `Options=` / `SEARCH_PATH=`. Use `strings.EqualFold`. Enforced by `TestRepositoryContractPostgresDSNWithSearchPathGuard`.
-34. DB repository list/search pagination MUST use `internal/db` shared helpers (`normalizePagination` or `normalizeUnboundedPagination`) instead of inline default/cap/offset clamps. Any SQL `LIMIT` with `ORDER BY` MUST include a unique tie-breaker (`id`/qualified `id`, or `book_id` where parent filtering makes it unique); FTS examples MUST preserve deterministic tie-breakers. Enforced by `TestDBRepositoriesUseSharedPaginationNormalization`, `TestDBLimitOffsetSQLRequiresSharedPaginationNormalization`, `TestSQLLimitOrderByIncludesUniqueTieBreaker`, and `TestLibraryDataModelFTSExampleIncludesSQLiteTieBreaker`.
+34. DB repository list/search pagination MUST use `internal/db` shared helpers (`normalizePagination` or `normalizeUnboundedPagination`) instead of inline default/cap/offset clamps. Any SQL `LIMIT` with `ORDER BY` MUST include a unique tie-breaker (`id`/qualified `id`, or `book_id` where parent filtering makes it unique); FTS examples MUST preserve deterministic tie-breakers. Caller-sized integer `IN` reads MUST chunk through `forEachInt64Batch` + `int64InClauseArgs`; merge/sort slice results to preserve the method's documented order. Enforced by `TestDBRepositoriesUseSharedPaginationNormalization`, `TestDBLimitOffsetSQLRequiresSharedPaginationNormalization`, `TestSQLLimitOrderByIncludesUniqueTieBreaker`, `TestLibraryDataModelFTSExampleIncludesSQLiteTieBreaker`, and `TestBatchRepositoryMethodsUseSharedBatchHelper`.
 35. Identity verifier hashes (`Session.TokenHash`, `Invitation.TokenHash`) are repository-only secrets. Service/API outputs must use explicit DTO/view types or equivalent sanitization so token hashes never cross caller-facing boundaries.
 36. Rate-limit bucket identifiers MUST come from `requestRateLimitIdentifier` (which routes through `rateLimitBucketKey`: loopback families collapse to `"loopback"`, IPv6 is bucketed by `/64`). Passing `requestRemoteIdentifier(...)` or a raw `.RemoteAddr` value to a limiter `.allow(...)` lets attackers alternate equivalent address representations to multiply the cooldown budget. Enforced by `internal/api/rate_limit_identifier_contract_test.go`. Audit-log IP fields keep using `requestRemoteIdentifier` so admin observers see the real address.
 37. API `IsLoopback()` checks MUST be written through the canonical loopback helper, which calls `addr.Unmap().IsLoopback()` so IPv4-mapped IPv6 loopback (`::ffff:127.0.0.1`) is handled consistently. API routes classified `admin-scoped` in `docs/permissions/route-classification.yaml` MUST be present in `adminScopedRoutes` and require an admin-scoped session; until library-admin principals are implemented, that gate fails closed to `InstanceAdmin`. Enforced by `internal/api/route_classification_contract_test.go` and API loopback canonicalization contract tests.
@@ -186,7 +166,7 @@ Significant changes go through multi-stage review:
 52. SERIALIZABLE transactions (`sql.LevelSerializable`) MUST run through the shared `internal/db` `withSerializableTx` retry helper (begin→fn→commit wrapped in a `maxSerializableAttempts` loop retrying Postgres SQLSTATE 40001 via `isSerializationFailureErr`), never a raw `BeginTx(..., LevelSerializable)`. The serialization failure usually surfaces at COMMIT, so the retry wraps the whole begin/commit cycle; the closure must be idempotent (each attempt is a fresh tx). SQLite never returns 40001. Call sites: `SessionRepository.Rotate`, `IdentityBootstrapRepository.BootstrapFirstAdmin`, `UserRepository.DeactivateAndRevokeSessionsGuardingLastActiveAdmin`, `UserRepository.PurgeAndTombstoneAccountGuardingLastActiveAdmin`. Enforced by `internal/db/serializable_tx_contract_test.go` (bars `LevelSerializable` outside `runSerializableTxAttempt`).
 53. CI test cadence MUST split race + coverage off the PR/push/merge_group hot path: the required `test-backend` job in `.github/workflows/ci.yml` MUST NOT pass `-race` or `-coverprofile` to `go test`; race detection lives in `.github/workflows/ci-nightly-race.yml` (schedule + workflow_dispatch, ubuntu + macos matrix with `-race`); coverage lives in the sibling `test-backend-coverage` job (ubuntu-latest, no `-race`, `-coverprofile` + `scripts/check-coverage.sh`). Rationale: race detector adds ~10x CPU + per-goroutine memory tax, atomic-mode coverage compounds it; together they drove the Ubuntu `test-backend` leg to ~25m on baseline run 26410873805 (internal/db 908s + internal/api 876s + internal/services 418s). Industry standard separates race to a nightly cadence so PR feedback stays fast (see kubernetes/kubernetes, prometheus/prometheus, grafana/grafana, hashicorp/terraform). Comments and `echo` diagnostics in the PR-path run-blocks may legitimately mention these flag names to document the policy; only the actual `go test` invocation is policy-bearing. Enforced by `scripts/check-ci-workflow-guards.mjs` (`validateTestBackendShape`, `validateTestBackendCoverageShape`, `checkCiNightlyRaceWorkflow`) and `scripts/check-ci-workflow-guards.test.mjs`.
 54. Any byte-equal/mirror contract between a generated artifact (a file or a file-region) and a canonical source MUST be backed by a Go generator with `-write`/`-check` modes (never a second hand-copied literal living in another file), registered in `scripts/mirror-contracts.json`, and wired into explicit full gates plus `scripts/preflight-agent-contracts.sh` (shift-left). The CI Postgres migration-up/repository-contracts step is the canonical example: `cmd/generate-postgres-contract-step` derives the `repository_contracts` regex from the `internal/db` test set via go/parser AST (Rule 17), rewrites only that step's `run: |` body in `.github/workflows/ci.yml` (`make generate-postgres-contract-step`), and `scripts/workflow-contracts.test.sh` derives its expected body from `-print`. `make lint-postgres-contract-step-mirror` is the `-check`; default hooks only print full-gate guidance. Registry entries must pin the Makefile gate target plus preflight dispatch metadata so `make test-mirror-contracts` verifies actual target dependencies/invocations, not just incidental text references. The seed registry covers settings-registry, skills-index, and postgres-contract-step; `make test-mirror-contracts` fails if any registered contract lacks generate/check targets or explicit-gate/preflight wiring.
-55. Dev launchers MUST run frontend npm commands from the repo root (`npm run dev --workspace web -- ...`), define frontend readiness as `node_modules/vite/package.json` + the platform Vite bin shim + `npm exec --no --workspace web -- vite --version`, auto-heal with `npm install --workspaces --include-workspace-root --include=dev --include=optional` unless `LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL` is truthy (falsey only empty/`0`/`false`, case-insensitive), and keep npm policy in root `.npmrc` only. The PowerShell launcher MUST route Windows `.cmd`/`.bat`/extensionless launches through `Resolve-LaunchInvocation` → `cmd.exe /d /c`; no bare `Start-Process -FilePath npm`. Backend compile remains a bounded `build_backend` step (`go build -tags fts5`) before the timed health wait in both launchers. CI MUST keep `dev-script-reliability-windows` in `ci-success.needs` and run it on `windows-11-arm` with `actions/setup-node`, `npm ci`, the Vite smoke check, and `./scripts/dev.ps1.test.ps1`. After `install_frontend_deps` and before `wait_backend_healthy` / frontend start, launchers MUST verify `@lit-ledger/{api-client,domain}` resolve from `web/` and one-shot auto-heal on probe failure, else fail-fast with a diagnostic. Workspace dep specs in `web/package.json` and `packages/*/package.json` MUST be `"*"`. Mechanics (state names, sentinel, helper paths, diagnostic strings) live in `.llm/skills/dev-launcher-contracts.md` + `.llm/skills/quick-launch-dev-troubleshooting.md`. Enforced by `scripts/dev.ps1.test.ps1`, `scripts/dev.test.sh`, `scripts/npmrc-workspace-contracts.test.sh`, `scripts/dev-launcher-workspace-resolution-contracts.test.sh`, `scripts/workspace-dep-spec-contracts.test.sh`, `scripts/clean-node-modules-contracts.test.sh`, and `scripts/check-ci-workflow-guards.mjs`.
+55. Dev launchers MUST run frontend npm commands from the repo root (`npm run dev --workspace web -- ...`), define frontend readiness as `node_modules/vite/package.json` + platform Vite shim + `npm exec --no --workspace web -- vite --version`, auto-heal with `npm install --workspaces --include-workspace-root --include=dev --include=optional` unless `LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL` is truthy (falsey only empty/`0`/`false`, case-insensitive), and keep npm policy in root `.npmrc` only. The PowerShell launcher MUST route Windows `.cmd`/`.bat`/extensionless launches through `Resolve-LaunchInvocation` → `cmd.exe /d /c`; no bare `Start-Process -FilePath npm`. PowerShell `Get-Content -Raw` on empty files yields AutomationNull/no content: guard before method calls or use `[string]@(Get-Content ...)`. Backend compile remains a bounded `build_backend` step (`go build -tags fts5`) before the timed health wait in both launchers. CI MUST keep `dev-script-reliability-windows` in `ci-success.needs` and run it on `windows-11-arm` with `actions/setup-node`, `npm ci`, the Vite smoke check, and `./scripts/dev.ps1.test.ps1`. After `install_frontend_deps` and before `wait_backend_healthy` / frontend start, launchers MUST verify `@lit-ledger/{api-client,domain}` resolve from `web/` and one-shot auto-heal on probe failure, else fail-fast with a diagnostic. Workspace dep specs in `web/package.json` and `packages/*/package.json` MUST be `"*"`. Mechanics live in `.llm/skills/dev-launcher-contracts.md` + `.llm/skills/quick-launch-dev-troubleshooting.md`. Enforced by `scripts/dev.ps1.test.ps1`, `scripts/dev.test.sh`, `scripts/npmrc-workspace-contracts.test.sh`, `scripts/dev-launcher-workspace-resolution-contracts.test.sh`, `scripts/workspace-dep-spec-contracts.test.sh`, `scripts/clean-node-modules-contracts.test.sh`, and `scripts/check-ci-workflow-guards.mjs`.
 56. DB update paths MUST NOT apply create-time defaults to ownership/scope
     fields. Zero/empty `library_id`/`owner_library_id`/`source`/`media_type`
     on an update model means preserve the current row unless the caller passes
@@ -195,7 +175,7 @@ Significant changes go through multi-stage review:
     Principal-aware service helpers/mutators that validate/authorize must use
     private prevalidated helpers and must fail closed with `ErrForbidden` before
     repository/parent lookups when optional auth wiring is nil. Pin with
-    admin/non-admin/sentinel tests and services principal-mutator contracts.
+    admin/non-admin/sentinel tests and services principal-mutator contracts. Import/export scoped reads/exports/deletes must call `ForPrincipal` services before record lookup/mutation; JSON/CSV export hydration must stay page-batched through `exportBooks`/`ListByIDs`, not per-book/per-relation `GetByID`; upload handlers must resolve target-library auth before multipart `FormFile`/`FormValue`/`Open`; pinned by API import/export scope contracts.
 58. Content-Type comparisons MUST use `internal/httpheader.MediaTypeEqual` (parameter/case/whitespace-tolerant, so `application/json; charset=utf-8` is not rejected), not raw `==`/`!=`. The contract catches direct, hoisted-variable, and named-constant Content-Type equality shapes (`""` presence checks stay allowed). Enforced by `internal/contracts/mediatype_usage_contract_test.go` (`TestNoRawContentTypeMediaTypeComparison`).
 59. Source-level contract tests MUST NOT skip an ENTIRE file in a scan loop — `if filepath.Base(path) == "foo.go" { continue }` (the `!=` only-this-file, bare `path == "foo.go"`, stdlib `path.Base`, and path-anchored `strings.HasSuffix(path, "/foo.go")` / `strings.Contains(path, "/foo.go")` spellings included) — which silently exempts every FUTURE violation in that file from the contract. Narrow the exemption instead: a function-level `(relpath,func)` map (`stat_before_open_contract_test.go`, `pagination_normalization_contract_test.go`), a token-position range around the one sanctioned function (`serializable_tx_contract_test.go`), or a value/snippet allowlist with stale-entry detection (`sql_limit_order_contract_test.go`). A reviewed-acceptable broad skip goes in `wholeFileSkipAllowList` keyed by `file:line` + reason, itself stale-detected. Detection is AST-shape (rule 17), `path`/`filepath`/`strings` resolved via `testutil.ImportLocalNames` (rule 19); it requires a single bare-`continue` body and a `.go` literal/const naming a SPECIFIC file (the strings arm requires a leading `/`), so centralization checks (`driver_registration`/`auth_principal`), self-exclusion (`== filepath.Base(thisFile)`), `break`/locate loops, and category filters (`_service.go`/`_test.go`) are not flagged. Directory skips (`strings.Contains(path, "/dir/")`) and unanchored no-slash strings forms stay review-enforced. The same discipline covers scoping a scan to one located function: anchor to a stable call seam (`validateHostBindPath`) scanned across the whole package. Enforced by `internal/testutil/contract_wholefile_skip_contract_test.go` (`TestContractTestsDoNotWholeFileSkip`).
 

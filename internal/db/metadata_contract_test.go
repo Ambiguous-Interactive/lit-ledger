@@ -578,6 +578,18 @@ func runMetadataRepositoryContract(t *testing.T, database *DB) {
 	wantAlphaIdent1 := *identAlphaSameValue
 	assertIdentifierFields(t, &alphaIdents[0], &wantAlphaIdent0)
 	assertIdentifierFields(t, &alphaIdents[1], &wantAlphaIdent1)
+	if got, err := repo.GetIdentifiersByBookIDs(ctx, nil); err != nil {
+		t.Fatalf("GetIdentifiersByBookIDs(nil) returned error: %v", err)
+	} else if got == nil || len(got) != 0 {
+		t.Fatalf("GetIdentifiersByBookIDs(nil) = %+v, want non-nil empty map", got)
+	}
+	identsByBook, err := repo.GetIdentifiersByBookIDs(ctx, []int64{beta, alpha, beta, missingBookID})
+	if err != nil {
+		t.Fatalf("GetIdentifiersByBookIDs(unsorted with duplicate and missing) returned error: %v", err)
+	}
+	assertIdentifierMap(t, identsByBook, alpha, []*models.Identifier{identAlpha, identAlphaSameValue})
+	assertIdentifierMap(t, identsByBook, beta, []*models.Identifier{identBeta, identBetaSameValue})
+	assertIdentifierMap(t, identsByBook, missingBookID, nil)
 
 	// --- ON DELETE CASCADE behavior on book delete --------------------
 	//
@@ -708,6 +720,21 @@ func assertIdentifierFields(t *testing.T, got, want *models.Identifier) {
 	}
 	if got.Value != want.Value {
 		t.Fatalf("identifier.Value = %q, want %q", got.Value, want.Value)
+	}
+}
+
+func assertIdentifierMap(t *testing.T, got map[int64][]models.Identifier, bookID int64, want []*models.Identifier) {
+	t.Helper()
+
+	idents, ok := got[bookID]
+	if !ok {
+		t.Fatalf("identifier map missing book %d in %+v", bookID, got)
+	}
+	if len(idents) != len(want) {
+		t.Fatalf("identifier map book %d len = %d, want %d (rows=%+v)", bookID, len(idents), len(want), idents)
+	}
+	for i := range want {
+		assertIdentifierFields(t, &idents[i], want[i])
 	}
 }
 

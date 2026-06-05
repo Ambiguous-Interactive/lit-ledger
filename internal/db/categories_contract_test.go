@@ -96,6 +96,21 @@ func runCategoryRepositoryContract(t *testing.T, database *DB) {
 	if child.ID != childID {
 		t.Fatalf("Create(child) category.ID = %d, want %d", child.ID, childID)
 	}
+	if got, err := repo.ListByIDs(ctx, nil); err != nil {
+		t.Fatalf("ListByIDs(nil) returned error: %v", err)
+	} else if got == nil || len(got) != 0 {
+		t.Fatalf("ListByIDs(nil) = %+v, want non-nil empty slice", got)
+	}
+	byIDs, err := repo.ListByIDs(ctx, []int64{child.ID, first.ID, second.ID, first.ID, -1})
+	if err != nil {
+		t.Fatalf("ListByIDs(unsorted with duplicate and missing) returned error: %v", err)
+	}
+	if len(byIDs) != 3 {
+		t.Fatalf("ListByIDs(unsorted with duplicate and missing) len = %d, want 3 (rows=%+v)", len(byIDs), byIDs)
+	}
+	for i, want := range []*models.Category{first, second, child} {
+		assertCategoryFields(t, &byIDs[i], want)
+	}
 
 	got, err = repo.GetByID(ctx, childID)
 	if err != nil {

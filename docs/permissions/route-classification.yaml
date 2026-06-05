@@ -438,6 +438,12 @@ classifications:
 
   # ---------------------------------------------------------------
   # Bulk metadata enrichment jobs
+  #
+  # admin_scope:library is the target model, but enrichment jobs carry no
+  # library_id dimension yet, so there is no per-library grant to enforce.
+  # Until that column exists these routes are gated to instance_admin at the
+  # middleware (TestLibraryClassifiedRoutesArePartitioned tracks this interim
+  # state); see PLAN.md Phase 6 follow-ups.
   # ---------------------------------------------------------------
   - method: POST
     path: /api/enrichment/jobs
@@ -526,12 +532,14 @@ classifications:
     rationale: JSON bulk import; library_admin.
   - method: GET
     path: /api/import/history
-    classification: library-scoped
-    rationale: Import history; library membership.
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Import history; library_admin.
   - method: GET
     path: /api/import/history/:id
-    classification: library-scoped
-    rationale: Import history detail; library membership.
+    classification: admin-scoped
+    admin_scope: library
+    rationale: Import history detail; library_admin.
   - method: DELETE
     path: /api/import/history/:id
     classification: admin-scoped
@@ -869,6 +877,12 @@ classifications:
     admin_scope: instance
     rationale: Deprecated alias for /api/backup/calibre/config (PUT).
 
+  # ---------------------------------------------------------------
+  # admin_scope:library is the target model, but ebook_sync_configs carry no
+  # library_id dimension yet, so these routes are gated to instance_admin at
+  # the middleware until that column exists
+  # (TestLibraryClassifiedRoutesArePartitioned tracks this interim state); see
+  # PLAN.md Phase 6 follow-ups.
   # ---------------------------------------------------------------
   # Folder-watch sync (eBook ingest)
   # ---------------------------------------------------------------
