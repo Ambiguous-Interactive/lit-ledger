@@ -51,6 +51,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Bump pinned dependency images to `linuxserver/calibre:9.9.0` and
+  `ollama/ollama:0.30.6`, and keep supervisor defaults + compose deploy paths
+  in lockstep so manual and auto-hosted dependency modes resolve the same tags.
+
 - Start the Claude Design UI overhaul in the web app by adding the production
   design contract, warm/paper/dusk token bridge, updated shared UI primitives,
   revised admin shell chrome, tokenized status pills, and designer book-cover

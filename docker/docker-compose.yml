@@ -162,8 +162,8 @@ services:
       # Image-tag overrides. Defaults match Dockerfile.supervisor / the
       # Go-side defaults in internal/supervisor/dockerspecs.go; bumping
       # any of these is a deliberate operator action.
-      SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:9.8.0}
-      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.24.0}
+      SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:9.9.0}
+      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.30.6}
       # Calibre persists on a repo-backed host bind so operators can inspect
       # the LinuxServer /config tree directly. Ollama defaults to a Docker
       # named volume so mutable model/runtime state stays out of git. The
@@ -267,7 +267,7 @@ services:
     # under the `llm` profile for backward compat with operators who pull
     # the model up manually; the auto-host path through the supervisor
     # uses container_name lit-ledger-ollama from docker/docker-compose.dependencies.yml.
-    image: ollama/ollama:0.24.0
+    image: ollama/ollama:0.30.6
     container_name: lit-ledger-ollama-standalone
     labels:
       managed-by: operator

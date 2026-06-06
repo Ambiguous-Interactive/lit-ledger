@@ -128,8 +128,8 @@ COPY --from=builder /out/lit-ledger-supervisor /usr/local/bin/lit-ledger-supervi
 # is the right answer when the operator does not configure compose).
 ENV SUPERVISOR_SOCKET_PATH=/run/lit-ledger/supervisor.sock \
     SUPERVISOR_NETWORK_NAME=lit-ledger-deps \
-    SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:9.8.0 \
-    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.24.0
+    SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:9.9.0 \
+    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.30.6
 
 USER supervisor
 

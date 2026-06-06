@@ -166,8 +166,8 @@ func (d *DockerDriver) lockFor(depID string) *depLock {
 // Required environment variables (production docker-compose.yml /
 // docker-compose.dev-deps.yml set these on the supervisor container):
 //
-//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.8.0)
-//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.24.0)
+//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.9.0)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.30.6)
 //   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path
 //     bind-mounted into /config on the Calibre container; the
 //     supervisor forwards this to the host docker daemon, never reads it
@@ -293,7 +293,7 @@ func (d *DockerDriver) Ensure(ctx context.Context, depID string) (bool, string, 
 
 // prePullImage ensures the image is present in the local docker store
 // before ContainerCreate runs. imageRef is a Docker image reference
-// (e.g. "linuxserver/calibre:9.8.0") — same shape ImagePull's refStr
+// (e.g. "linuxserver/calibre:9.9.0") — same shape ImagePull's refStr
 // expects. A successful ImageInspect short-circuits (image already
 // cached); a not-found error triggers a streaming ImagePull whose
 // progress body is fully drained before return so the daemon finishes
