@@ -966,12 +966,17 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 		}
 		return nil, err
 	}
+	libraryRoles, err := s.loadLibraryRoles(ctx, user.ID)
+	if err != nil {
+		return nil, err
+	}
 
 	return &RedeemInvitationResult{
 		Principal: AuthPrincipal{
 			User:          userView(*user),
 			Session:       sessionView(*session),
 			InstanceAdmin: grantInstanceAdmin && admin != nil,
+			LibraryRoles:  libraryRoles,
 		},
 		SessionToken: rawSessionToken,
 	}, nil

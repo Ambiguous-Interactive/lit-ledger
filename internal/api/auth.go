@@ -105,6 +105,7 @@ type authPrincipalPayload struct {
 	User          authUserPayload    `json:"user"`
 	Session       authSessionPayload `json:"session"`
 	InstanceAdmin bool               `json:"instanceAdmin"`
+	LibraryRoles  map[int64]string   `json:"libraryRoles"`
 }
 
 type bootstrapAdminPayload struct {
@@ -887,6 +888,10 @@ func bearerToken(c echo.Context) string {
 }
 
 func principalPayload(principal services.AuthPrincipal) authPrincipalPayload {
+	libraryRoles := principal.LibraryRoles
+	if libraryRoles == nil {
+		libraryRoles = map[int64]string{}
+	}
 	return authPrincipalPayload{
 		User: authUserPayload{
 			ID:             principal.User.ID,
@@ -910,6 +915,7 @@ func principalPayload(principal services.AuthPrincipal) authPrincipalPayload {
 			UpdatedAt:         principal.Session.UpdatedAt,
 		},
 		InstanceAdmin: principal.InstanceAdmin,
+		LibraryRoles:  libraryRoles,
 	}
 }
 

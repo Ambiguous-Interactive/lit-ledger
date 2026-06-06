@@ -1611,6 +1611,66 @@ func TestAuthRedeemInvitationHappyLibrary(t *testing.T) {
 	}
 }
 
+func TestAuthMeIncludesLibraryRoles(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	adminToken := bootstrapAdminSessionToken(t, e, "Role Payload Admin")
+
+	library := &models.Library{Name: "Role Payload Library"}
+	if _, err := db.NewLibraryRepository(database).Create(context.Background(), library); err != nil {
+		t.Fatalf("Create(role payload library) returned error: %v", err)
+	}
+	scope := models.FormatLibraryScope(library.ID)
+	rawInvite, _ := createInvitationAsAdmin(t, e, database, adminToken,
+		fmt.Sprintf(`{"targetEmail":"role-payload@example.test","label":"Role Payload User","libraryScope":%q,"role":"library_admin"}`, scope))
+
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations/redeem",
+		`{"invitationToken":"`+rawInvite+`","displayName":"Role Payload User","email":"role-payload@example.test"}`,
+		map[string]string{"User-Agent": "role-payload-test-agent"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("redeem status = %d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+	key := strconv.FormatInt(library.ID, 10)
+	var redeemResp struct {
+		Data struct {
+			SessionToken  string            `json:"sessionToken"`
+			InstanceAdmin bool              `json:"instanceAdmin"`
+			LibraryRoles  map[string]string `json:"libraryRoles"`
+		} `json:"data"`
+	}
+	parseJSON(t, rec.Body, &redeemResp)
+	if redeemResp.Data.SessionToken == "" {
+		t.Fatal("redeem response sessionToken is empty")
+	}
+	if redeemResp.Data.InstanceAdmin {
+		t.Fatal("redeem InstanceAdmin = true, want false for library_admin invitation")
+	}
+	if got := redeemResp.Data.LibraryRoles[key]; got != models.InvitationRoleLibraryAdmin {
+		t.Fatalf("redeem libraryRoles[%q] = %q, want %q (body=%s)", key, got, models.InvitationRoleLibraryAdmin, rec.Body.String())
+	}
+
+	me := doRequestWithHeaders(t, e, http.MethodGet, "/api/auth/me", "", map[string]string{
+		echo.HeaderAuthorization: "Bearer " + redeemResp.Data.SessionToken,
+	})
+	if me.Code != http.StatusOK {
+		t.Fatalf("me with redeemed session status = %d, want 200. body=%s", me.Code, me.Body.String())
+	}
+	var meResp struct {
+		Data struct {
+			InstanceAdmin bool              `json:"instanceAdmin"`
+			LibraryRoles  map[string]string `json:"libraryRoles"`
+		} `json:"data"`
+	}
+	parseJSON(t, me.Body, &meResp)
+	if meResp.Data.InstanceAdmin {
+		t.Fatal("me InstanceAdmin = true, want false for library_admin invitation")
+	}
+	if got := meResp.Data.LibraryRoles[key]; got != models.InvitationRoleLibraryAdmin {
+		t.Fatalf("me libraryRoles[%q] = %q, want %q (body=%s)", key, got, models.InvitationRoleLibraryAdmin, me.Body.String())
+	}
+}
+
 func TestAuthRedeemInvitationHappyInstanceAdmin(t *testing.T) {
 	t.Parallel()
 

@@ -55,6 +55,7 @@ const TEST_PRINCIPAL = {
     updatedAt: "2026-01-01T00:00:00Z",
   },
   instanceAdmin: true,
+  libraryRoles: {},
 } as const;
 
 /** Stable principal fixture for tests that need to assert on auth state. */

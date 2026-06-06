@@ -151,6 +151,7 @@ export function MobileAuthProvider({
         user: payload.user,
         session: payload.session,
         instanceAdmin: payload.instanceAdmin,
+        libraryRoles: payload.libraryRoles ?? {},
       });
       setToken(payload.sessionToken);
       setStatus("authenticated");

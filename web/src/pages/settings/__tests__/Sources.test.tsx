@@ -10,6 +10,7 @@ import {
   waitFor,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import { testPrincipal } from "@/test/msw-handlers";
 import Sources from "@/pages/settings/Sources";
 
 describe("Sources page", () => {
@@ -171,6 +172,111 @@ describe("Sources page", () => {
     // row (the mutation's onSuccess invalidates the configs query).
     await waitFor(() => {
       expect(listRefetchCount).toBeGreaterThan(initialRefetchCount);
+    });
+  });
+
+  it("library admins submit source configs for the selected administered library", async () => {
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            libraryRoles: {
+              "7": "library_admin",
+              "11": "library_admin",
+              "13": "reader",
+            },
+          },
+        }),
+      ),
+      http.get("/api/source-connectors", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: "librarything",
+              displayName: "LibraryThing",
+              icon: "library",
+              capabilities: ["one_shot_import", "test_connection"],
+              settingsSchema: {
+                type: "object",
+                properties: {
+                  username: { type: "string" },
+                },
+              },
+            },
+          ],
+          meta: { total: 1, limit: 1, offset: 0 },
+        }),
+      ),
+    );
+
+    let capturedBody: {
+      libraryId?: number;
+      sourceId?: string;
+      label?: string;
+      settings?: Record<string, unknown>;
+      enabled?: boolean;
+    } | null = null;
+    server.use(
+      http.post("/api/source-configs", async ({ request }) => {
+        capturedBody = (await request.json()) as {
+          libraryId?: number;
+          sourceId?: string;
+          label?: string;
+          settings?: Record<string, unknown>;
+          enabled?: boolean;
+        };
+        return HttpResponse.json(
+          {
+            data: {
+              id: 42,
+              libraryId: capturedBody?.libraryId ?? 0,
+              sourceId: capturedBody?.sourceId,
+              label: capturedBody?.label,
+              settings: capturedBody?.settings ?? {},
+              enabled: capturedBody?.enabled !== false,
+              createdAt: "2025-01-01T00:00:00Z",
+              updatedAt: "2025-01-01T00:00:00Z",
+            },
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderWithProviders(<Sources />);
+    await screen.findByText(/no sources configured/i);
+
+    await user.click(screen.getByRole("button", { name: /add source/i }));
+    await user.click(
+      await screen.findByRole("button", { name: /librarything/i }),
+    );
+
+    const librarySelect = (await screen.findByLabelText(
+      /^library$/i,
+    )) as HTMLSelectElement;
+    await user.selectOptions(librarySelect, "11");
+    expect(librarySelect.value).toBe("11");
+
+    await typeInto(user, await screen.findByLabelText(/^label$/i), "Shared LT");
+    await typeInto(user, await screen.findByLabelText(/username/i), "shared");
+    await clickWhenEnabled(
+      user,
+      await screen.findByRole("button", { name: /create/i }),
+    );
+
+    await waitFor(() => {
+      expect(capturedBody).toEqual(
+        expect.objectContaining({
+          libraryId: 11,
+          sourceId: "librarything",
+          label: "Shared LT",
+          enabled: true,
+          settings: expect.objectContaining({ username: "shared" }),
+        }),
+      );
     });
   });
 

@@ -15,11 +15,11 @@ to prevent the whole class, plus CI speed + de-duplication work.
 
 ## Failures investigated + classification
 
-| Red job(s) | Run | Root cause | Type | Status on HEAD |
-|---|---|---|---|---|
-| `changelog-gate` → cascades to `test-backend ×3`, `test-backend-coverage`, `postgres-migrations`, `dev-script-reliability-windows` | 72413101679 (latest) | The branch's user-visible changes (8 `internal/*` files from the library-admin work) had no `CHANGELOG.md` entry | **Config / process** | 🔴 LIVE — the only real current failure |
-| `dev-script-reliability-windows` | 71568449089 | `(Get-Content -Path $markerFile -Raw).Trim()` → "cannot call a method on a null-valued expression" (empty file → `Get-Content -Raw` returns `[AutomationNull]`) at `dev.ps1.test.ps1:931` | **Test bug** (fragile test) | ✅ Already fixed (null-safe `Read-FileRawOrEmpty` helpers + data-driven `Test-ReadFileHelpersHandleEmptyAndMissingFiles`) |
-| `lint-backend` (staticcheck) → cascades | 71574807168 | `ImportService.newImportRecord` unused (U1000 dead code) | **Production** (dead code) | ✅ Already fixed (renamed `newImportRecordForLibrary`, now used) |
+| Red job(s)                                                                                                                         | Run                  | Root cause                                                                                                                                                                                | Type                        | Status on HEAD                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `changelog-gate` → cascades to `test-backend ×3`, `test-backend-coverage`, `postgres-migrations`, `dev-script-reliability-windows` | 72413101679 (latest) | The branch's user-visible changes (8 `internal/*` files from the library-admin work) had no `CHANGELOG.md` entry                                                                          | **Config / process**        | 🔴 LIVE — the only real current failure                                                                                   |
+| `dev-script-reliability-windows`                                                                                                   | 71568449089          | `(Get-Content -Path $markerFile -Raw).Trim()` → "cannot call a method on a null-valued expression" (empty file → `Get-Content -Raw` returns `[AutomationNull]`) at `dev.ps1.test.ps1:931` | **Test bug** (fragile test) | ✅ Already fixed (null-safe `Read-FileRawOrEmpty` helpers + data-driven `Test-ReadFileHelpersHandleEmptyAndMissingFiles`) |
+| `lint-backend` (staticcheck) → cascades                                                                                            | 71574807168          | `ImportService.newImportRecord` unused (U1000 dead code)                                                                                                                                  | **Production** (dead code)  | ✅ Already fixed (renamed `newImportRecordForLibrary`, now used)                                                          |
 
 Key conclusions:
 
@@ -41,10 +41,12 @@ Added an `[Unreleased] → Added` entry for the library-admin authorization work
 (commit `fa49907`, the Session-083 `admin_scope: library` wiring): library
 admins can now manage source configs + run imports for libraries they
 administer; per-resource enforcement (404 existence-hiding on cross-library
-lookups, 403 on caller-named target writes); SQL-filtered listings; sync
-configs + enrichment jobs stay instance-admin-only pending a `library_id`
-dimension. Verified the gate passes via a non-destructive `git stash create`
-dangling commit (`origin/main...<dangling>`).
+lookups, 403 on caller-named target writes); SQL-filtered listings. At the
+time, the remaining route families without a `library_id` dimension stayed
+instance-admin-only; Session 085 later completed the sync config/event slice,
+leaving enrichment jobs as the deferred family. Verified the gate passes via a
+non-destructive `git stash create` dangling commit
+(`origin/main...<dangling>`).
 
 ### W2 — `Get-Content` null-safety class (prevent the whole class)
 
@@ -103,16 +105,16 @@ bar (mirrors `.llm/skills/agentic-retrospective-loop.md`). Highlights:
   empirical pwsh testing (with **0-byte files, inside functions**) exposed:
   1. Round 1 BLOCKER: the scanner exempted `[string](Get-Content…)`, which
      provably crashes (`[AutomationNull]` is not coerced by `[string]`), and the
-     diagnostic *recommended that broken fix*.
+     diagnostic _recommended that broken fix_.
   2. Round 2 BLOCKER: `[string]$x = Get-Content…` coerces to `''` only at script
      top level — inside a function/scriptblock (the dominant context) it throws;
      plus a same-line `;`-joined assign-then-method false-negative.
   3. Round 3: a string-literal false-positive (`"$raw.Trim()"`).
   4. Round 4: a backtick-escaped-quote (`` `" ``) fail-open + an inaccurate
      "can only fail-closed" doc invariant.
-  Each was fixed and re-verified; severity converged BLOCKER → HIGH → MEDIUM →
-  doc-nit. **Final: CONSENSUS, zero must-fix** — all 40 fixtures confirmed to
-  match pwsh 7.6.2 runtime reality.
+     Each was fixed and re-verified; severity converged BLOCKER → HIGH → MEDIUM →
+     doc-nit. **Final: CONSENSUS, zero must-fix** — all 40 fixtures confirmed to
+     match pwsh 7.6.2 runtime reality.
 
 ## Verification
 

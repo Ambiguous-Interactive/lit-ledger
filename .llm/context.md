@@ -178,6 +178,20 @@ Significant changes go through multi-stage review:
     admin/non-admin/sentinel tests and services principal-mutator contracts. Import/export scoped reads/exports/deletes must call `ForPrincipal` services before record lookup/mutation; JSON/CSV export hydration must stay page-batched through `exportBooks`/`ListByIDs`, not per-book/per-relation `GetByID`; upload handlers must resolve target-library auth before multipart `FormFile`/`FormValue`/`Open`; pinned by API import/export scope contracts.
 58. Content-Type comparisons MUST use `internal/httpheader.MediaTypeEqual` (parameter/case/whitespace-tolerant, so `application/json; charset=utf-8` is not rejected), not raw `==`/`!=`. The contract catches direct, hoisted-variable, and named-constant Content-Type equality shapes (`""` presence checks stay allowed). Enforced by `internal/contracts/mediatype_usage_contract_test.go` (`TestNoRawContentTypeMediaTypeComparison`).
 59. Source-level contract tests MUST NOT skip an ENTIRE file in a scan loop — `if filepath.Base(path) == "foo.go" { continue }` (the `!=` only-this-file, bare `path == "foo.go"`, stdlib `path.Base`, and path-anchored `strings.HasSuffix(path, "/foo.go")` / `strings.Contains(path, "/foo.go")` spellings included) — which silently exempts every FUTURE violation in that file from the contract. Narrow the exemption instead: a function-level `(relpath,func)` map (`stat_before_open_contract_test.go`, `pagination_normalization_contract_test.go`), a token-position range around the one sanctioned function (`serializable_tx_contract_test.go`), or a value/snippet allowlist with stale-entry detection (`sql_limit_order_contract_test.go`). A reviewed-acceptable broad skip goes in `wholeFileSkipAllowList` keyed by `file:line` + reason, itself stale-detected. Detection is AST-shape (rule 17), `path`/`filepath`/`strings` resolved via `testutil.ImportLocalNames` (rule 19); it requires a single bare-`continue` body and a `.go` literal/const naming a SPECIFIC file (the strings arm requires a leading `/`), so centralization checks (`driver_registration`/`auth_principal`), self-exclusion (`== filepath.Base(thisFile)`), `break`/locate loops, and category filters (`_service.go`/`_test.go`) are not flagged. Directory skips (`strings.Contains(path, "/dir/")`) and unanchored no-slash strings forms stay review-enforced. The same discipline covers scoping a scan to one located function: anchor to a stable call seam (`validateHostBindPath`) scanned across the whole package. Enforced by `internal/testutil/contract_wholefile_skip_contract_test.go` (`TestContractTestsDoNotWholeFileSkip`).
+60. Ebook-sync ingestion MUST create the linked `books` row in the same library
+    as the `ebook_sync_events` row. `SyncRepository.CreateEvent` must derive
+    event `library_id` from non-null `config_id` and reject explicit mismatches;
+    `IngestService.ingestBook` must carry `EbookSyncEvent.LibraryID` into
+    `models.Book.LibraryID`; default-library fallback belongs to the repository
+    only when no config library exists. Rollout migrations must repair linked
+    `ebook_sync` book ownership both when `book_id` is present on event insert
+    and when a legacy ingest attaches `book_id` later.
+61. Auth principal API payloads MUST carry `libraryRoles` end-to-end
+    (backend DTO, OpenAPI/domain types, frontend auth context). Library-targeted
+    admin create forms (source configs, ebook-sync configs, imports, uploads)
+    must derive finite library-admin targets from that map and include
+    `libraryId` for scoped library-admin users instead of relying on
+    default-library omission.
 
 ### Python Code Rules
 

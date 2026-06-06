@@ -46,8 +46,23 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   library admin of one library cannot read, modify, import to, or enumerate
   another library's source configs or import history; cross-library resource
   lookups return 404 (existence hidden) and caller-named target writes return 403. Source-config listings are SQL-filtered to the caller's administered
-  libraries. Folder-watch sync configs and enrichment jobs stay
+  libraries. Library-admin create forms now carry the selected administered
+  `libraryId` instead of relying on the default library. Enrichment jobs stay
   instance-admin-only pending a `library_id` data-model dimension.
+
+- Add a `library_id` dimension to the ebook-sync feature: `ebook_sync_configs`
+  and `ebook_sync_events` now carry an owning library (default-library backed
+  for legacy and old-binary rows), and their nine routes move from
+  instance-admin-only into per-library `library_admin` enforcement. A coarse
+  "administers some library" gate at the route middleware is paired with
+  per-resource "administers _this_ library" enforcement at every handler:
+  cross-library config/event lookups return 404 (existence hidden),
+  caller-named create targets return 403, and config/event listings are
+  SQL-filtered to the caller's administered libraries. Ingested events and
+  their linked catalog books inherit their triggering config's library, and
+  library-admin create forms now carry the selected administered `libraryId`.
+  Enrichment jobs remain instance-admin-only pending their own `library_id`
+  dimension.
 
 ### Changed
 
@@ -405,6 +420,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Ebook-sync webhook and folder-watch ingests now create the linked catalog book
+  in the same library as the sync event, so non-default library ingests no
+  longer show completed events in one library while the new title appears in
+  the default catalog.
 - Library-admin source-config listings and explicit bulk-enrichment book-id
   filters now batch caller-sized ID sets, avoiding database parameter-limit
   failures while preserving deterministic ordering.

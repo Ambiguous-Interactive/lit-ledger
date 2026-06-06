@@ -878,11 +878,14 @@ classifications:
     rationale: Deprecated alias for /api/backup/calibre/config (PUT).
 
   # ---------------------------------------------------------------
-  # admin_scope:library is the target model, but ebook_sync_configs carry no
-  # library_id dimension yet, so these routes are gated to instance_admin at
-  # the middleware until that column exists
-  # (TestLibraryClassifiedRoutesArePartitioned tracks this interim state); see
-  # PLAN.md Phase 6 follow-ups.
+  # ebook_sync_configs and ebook_sync_events now carry a library_id dimension,
+  # so these routes are per-library library-admin enforced at the handler
+  # (404 existence-hiding on cross-library lookups, 403 on caller-named create
+  # targets, SQL-filtered listings); the middleware admits any library_admin and
+  # the handler narrows the grant to the resource's own library
+  # (TestLibraryClassifiedRoutesArePartitioned pins them in
+  # libraryAdminScopedRoutes). Only enrichment jobs remain instance_admin-only,
+  # pending their own library_id dimension; see PLAN.md Phase 6 follow-ups.
   # ---------------------------------------------------------------
   # Folder-watch sync (eBook ingest)
   # ---------------------------------------------------------------

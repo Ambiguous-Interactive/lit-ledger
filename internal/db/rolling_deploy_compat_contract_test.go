@@ -284,6 +284,30 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		snippet:    "CREATE TRIGGER calibre_libraries_owner_library_id_default_ai",
 		reason:     "Phase 6 ownership rollout: additive old-binary repair trigger for omitted calibre_libraries.owner_library_id values.",
 	},
+	{
+		pathSuffix: "internal/db/migrations/042_sync_library_scope.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER ebook_sync_configs_library_id_default_ai",
+		reason:     "Phase 6 sync library scope rollout: additive old-binary repair trigger for omitted ebook_sync_configs.library_id values.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/042_sync_library_scope.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER ebook_sync_events_library_id_default_ai",
+		reason:     "Phase 6 sync library scope rollout: additive old-binary repair trigger for omitted ebook_sync_events.library_id values.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/042_sync_library_scope.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER ebook_sync_events_library_id_config_ai",
+		reason:     "Phase 6 sync library scope rollout: additive old-binary repair trigger that makes config-backed ebook_sync_events inherit the config library.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/042_sync_library_scope.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER ebook_sync_events_book_library_id_au",
+		reason:     "Phase 6 sync library scope rollout: additive old-binary repair trigger that keeps ebook_sync book library ownership aligned when a legacy ingest attaches book_id after inserting the event.",
+	},
 }
 
 type rollingDeployMigrationFinding struct {

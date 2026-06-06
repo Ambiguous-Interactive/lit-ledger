@@ -15,6 +15,7 @@ import (
 )
 
 type createSyncConfigRequest struct {
+	LibraryID     int64  `json:"libraryId"`
 	Name          string `json:"name"`
 	Method        string `json:"method"`
 	FolderPath    string `json:"folderPath"`
@@ -34,6 +35,7 @@ type updateSyncConfigRequest struct {
 // syncConfigResponse wraps a sync config with runtime watcher state.
 type syncConfigResponse struct {
 	ID                      int64           `json:"id"`
+	LibraryID               int64           `json:"libraryId"`
 	Name                    string          `json:"name"`
 	Method                  string          `json:"method"`
 	FolderPath              string          `json:"folderPath,omitempty"`
@@ -48,6 +50,7 @@ type syncConfigResponse struct {
 func toSyncConfigResponse(cfg models.EbookSyncConfig, isRunning bool) syncConfigResponse {
 	return syncConfigResponse{
 		ID:                      cfg.ID,
+		LibraryID:               cfg.LibraryID,
 		Name:                    cfg.Name,
 		Method:                  cfg.Method,
 		FolderPath:              cfg.FolderPath,
@@ -138,12 +141,24 @@ func (h *SyncHandler) AutoStartWatchers() {
 	}
 }
 
-// ListConfigs returns all sync configurations.
+// ListConfigs returns the sync configurations the caller may administer.
+// Instance admins see every row; a library_admin sees only the configs in the
+// libraries they administer, filtered at the SQL layer (ListConfigsByLibraryIDs)
+// rather than fetching all rows and discarding the unauthorized ones in memory.
 func (h *SyncHandler) ListConfigs(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
-	configs, err := h.syncSvc.ListConfigs(c.Request().Context())
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var configs []models.EbookSyncConfig
+	if principal.InstanceAdmin {
+		configs, err = h.syncSvc.ListConfigs(c.Request().Context())
+	} else {
+		configs, err = h.syncSvc.ListConfigsByLibraryIDs(c.Request().Context(), principal.AdminLibraryIDs())
+	}
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -172,12 +187,30 @@ func (h *SyncHandler) CreateConfig(c echo.Context) error {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
 
+	// Resolve and authorize the target library before building the config so a
+	// caller cannot create rows in a library they do not administer. An omitted
+	// libraryId defaults to the shared DefaultLibraryID (mirroring the
+	// repository default). The caller names the target library, so a forbidden
+	// target is a deliberate 403 (no pre-existing resource's existence is
+	// revealed) — mirroring SourcesHandlerV2.CreateConfig ordering.
+	libraryID := req.LibraryID
+	if libraryID == 0 {
+		libraryID = models.DefaultLibraryID
+	}
+	if libraryID <= 0 {
+		return handleError(c, &services.ValidationError{Field: "libraryId", Message: "must be a positive library id"})
+	}
+	if _, err := requireLibraryAdmin(c, libraryID); err != nil {
+		return handleError(c, err)
+	}
+
 	filePatterns := req.FilePatterns
 	if filePatterns == "" {
 		filePatterns = "*.epub,*.pdf,*.mobi,*.cbz,*.azw3,*.fb2,*.djvu"
 	}
 
 	cfg := &models.EbookSyncConfig{
+		LibraryID:     libraryID,
 		Name:          req.Name,
 		Method:        req.Method,
 		FolderPath:    req.FolderPath,
@@ -214,6 +247,9 @@ func (h *SyncHandler) GetConfig(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
+		return handleError(c, err)
+	}
 
 	h.mu.Lock()
 	_, running := h.watchers[id]
@@ -238,7 +274,13 @@ func (h *SyncHandler) UpdateConfig(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
+		return handleError(c, err)
+	}
 
+	// A config's library is immutable post-create: the update body carries no
+	// libraryId, and cfg.LibraryID (loaded above) is preserved through to the
+	// repository, which leaves library_id untouched on UPDATE.
 	cfg.Name = req.Name
 	cfg.Method = req.Method
 	cfg.FolderPath = req.FolderPath
@@ -266,10 +308,20 @@ func (h *SyncHandler) UpdateConfig(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[syncConfigResponse]{Data: toSyncConfigResponse(*updated, running)})
 }
 
-// DeleteConfig removes a sync configuration by ID.
+// DeleteConfig removes a sync configuration by ID. The config is fetched first
+// so the caller's library_admin grant can be checked against its own library
+// before deletion (a config in another library is hidden as a 404).
 func (h *SyncHandler) DeleteConfig(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+
+	cfg, err := h.syncSvc.GetConfig(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -300,6 +352,9 @@ func (h *SyncHandler) StartWatcher(c echo.Context) error {
 
 	cfg, err := h.syncSvc.GetConfig(c.Request().Context(), id)
 	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -352,10 +407,21 @@ func (h *SyncHandler) StartWatcher(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[syncConfigResponse]{Data: toSyncConfigResponse(*cfg, true)})
 }
 
-// StopWatcher stops a running folder watcher for the given config.
+// StopWatcher stops a running folder watcher for the given config. The config
+// is fetched and authorized first so a caller cannot probe (or stop) watchers
+// for a library they do not administer (a config in another library is hidden
+// as a 404).
 func (h *SyncHandler) StopWatcher(c echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
+		return handleError(c, err)
+	}
+
+	cfg, err := h.syncSvc.GetConfig(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, cfg.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 
@@ -372,17 +438,21 @@ func (h *SyncHandler) StopWatcher(c echo.Context) error {
 	}
 	delete(h.watchers, id)
 
-	cfg, err := h.syncSvc.GetConfig(c.Request().Context(), id)
-	if err != nil {
-		return handleError(c, err)
-	}
-
 	return c.JSON(http.StatusOK, ItemResponse[syncConfigResponse]{Data: toSyncConfigResponse(*cfg, false)})
 }
 
-// ListEvents returns sync events with optional config_id filter.
+// ListEvents returns the sync events the caller may administer, with optional
+// config_id filter. Instance admins see every row; a library_admin sees only
+// events in the libraries they administer, filtered at the SQL layer. A
+// library_admin requesting a config in another library simply gets no rows
+// (correct existence-hiding).
 func (h *SyncHandler) ListEvents(c echo.Context) error {
 	limit, offset := parsePagination(c)
+
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 
 	var configID int64
 	if v := c.QueryParam("config_id"); v != "" {
@@ -393,7 +463,15 @@ func (h *SyncHandler) ListEvents(c echo.Context) error {
 		configID = parsed
 	}
 
-	events, total, err := h.syncSvc.ListEvents(c.Request().Context(), configID, limit, offset)
+	var (
+		events []models.EbookSyncEvent
+		total  int
+	)
+	if principal.InstanceAdmin {
+		events, total, err = h.syncSvc.ListEvents(c.Request().Context(), configID, limit, offset)
+	} else {
+		events, total, err = h.syncSvc.ListEventsByLibraryIDs(c.Request().Context(), configID, principal.AdminLibraryIDs(), limit, offset)
+	}
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -420,6 +498,9 @@ func (h *SyncHandler) GetEvent(c echo.Context) error {
 
 	evt, err := h.syncSvc.GetEvent(c.Request().Context(), id)
 	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, evt.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 

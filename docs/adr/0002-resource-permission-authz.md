@@ -217,9 +217,10 @@ fails the test.
   `/api/calibre/books/:bookId/versions`, `/api/notifications`,
   `/api/activity`, `/api/ratings`, `/api/reviews`,
   `/api/reading-status`, `/api/personal-recommendations/*`,
-  `/api/recommendations`, `/api/source-configs`,
-  `/api/sync/configs`, `/api/sync/events`, `/api/enrichment/jobs`,
-  `/api/backups`.
+  `/api/recommendations`, `/api/source-configs`, `/api/enrichment/jobs`,
+  `/api/backups`. Ebook-sync config/event scoping is complete: those rows now
+  carry `library_id`, list endpoints filter at the repository layer, and event
+  creation derives its library from the referenced sync config.
 
 - Operator-grade surfaces become admin-only by default: filesystem
   browser (`/api/fs/*`), source-config CRUD

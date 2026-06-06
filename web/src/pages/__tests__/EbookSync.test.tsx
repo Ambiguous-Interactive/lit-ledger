@@ -10,6 +10,7 @@ import {
   waitFor,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import { testPrincipal } from "@/test/msw-handlers";
 import EbookSync from "@/pages/EbookSync";
 
 describe("EbookSync", () => {
@@ -116,6 +117,91 @@ describe("EbookSync", () => {
       name: "My Watcher",
       method: "folder_watch",
       folderPath: "/ebooks/inbox",
+    });
+  });
+
+  it("library admins submit folder_watch configs for the selected administered library", async () => {
+    const user = userEvent.setup();
+    let postBody: {
+      libraryId?: number;
+      name?: string;
+      method?: string;
+      folderPath?: string;
+    } | null = null;
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            libraryRoles: {
+              "7": "library_admin",
+              "11": "library_admin",
+              "13": "reader",
+            },
+          },
+        }),
+      ),
+      http.post("/api/sync/configs", async ({ request }) => {
+        postBody = (await request.json()) as {
+          libraryId?: number;
+          name?: string;
+          method?: string;
+          folderPath?: string;
+        };
+        return HttpResponse.json(
+          {
+            data: {
+              id: 1,
+              libraryId: postBody?.libraryId ?? 0,
+              name: postBody?.name ?? "",
+              method: postBody?.method ?? "folder_watch",
+              folderPath: postBody?.folderPath ?? "",
+              filePatterns: "*.epub",
+              isActive: true,
+              isRunning: false,
+              createdAt: "2024-01-01T00:00:00Z",
+              updatedAt: "2024-01-01T00:00:00Z",
+            },
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderWithProviders(<EbookSync />);
+    await user.click(
+      await screen.findByRole("button", { name: /add sync config/i }),
+    );
+
+    const librarySelect = (await screen.findByLabelText(
+      /^library$/i,
+    )) as HTMLSelectElement;
+    await user.selectOptions(librarySelect, "11");
+    expect(librarySelect.value).toBe("11");
+
+    const nameInput = screen.getAllByRole("textbox")[0] as HTMLInputElement;
+    await typeInto(user, nameInput, "Shared Watcher");
+
+    const folder = (await screen.findByLabelText(
+      /folder path/i,
+    )) as HTMLInputElement;
+    await typeInto(user, folder, "/shared/ebooks");
+
+    await clickWhenEnabled(
+      user,
+      screen.getByRole("button", { name: /^create$/i }),
+    );
+
+    await waitFor(() => {
+      expect(postBody).toEqual(
+        expect.objectContaining({
+          libraryId: 11,
+          name: "Shared Watcher",
+          method: "folder_watch",
+          folderPath: "/shared/ebooks",
+        }),
+      );
     });
   });
 

@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   RefreshCw,
@@ -47,6 +47,8 @@ import {
 import { formatDate } from "@/lib/format";
 import type { EbookSyncConfig, CreateSyncConfigRequest } from "@/lib/types";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
+import { useAuth } from "@/lib/auth-context";
+import { adminLibraryTargets } from "@/lib/library-targets";
 
 function generateSecret(): string {
   const array = new Uint8Array(32);
@@ -86,7 +88,13 @@ function statusColor(status: string): string {
 
 function CreateConfigSection() {
   const queryClient = useQueryClient();
+  const { principal } = useAuth();
+  const libraryTargets = useMemo(
+    () => adminLibraryTargets(principal),
+    [principal],
+  );
   const [showForm, setShowForm] = useState(false);
+  const [libraryID, setLibraryID] = useState<number | undefined>();
   const [name, setName] = useState("");
   const [method, setMethod] = useState("folder_watch");
   const [folderPath, setFolderPath] = useState("");
@@ -104,11 +112,22 @@ function CreateConfigSection() {
     },
   });
 
+  const selectedLibraryID =
+    libraryID !== undefined &&
+    libraryTargets.some((target) => target.id === libraryID)
+      ? libraryID
+      : libraryTargets[0]?.id;
+  const targetLibraryID =
+    principal?.instanceAdmin === true ? undefined : selectedLibraryID;
+
   const handleSubmit = useCallback(() => {
     const data: CreateSyncConfigRequest = {
       name,
       method,
     };
+    if (targetLibraryID !== undefined) {
+      data.libraryId = targetLibraryID;
+    }
     if (method === "folder_watch") {
       data.folderPath = folderPath;
     }
@@ -116,7 +135,7 @@ function CreateConfigSection() {
       data.webhookSecret = webhookSecret || generateSecret();
     }
     mutation.mutate(data);
-  }, [name, method, folderPath, webhookSecret, mutation]);
+  }, [name, method, folderPath, webhookSecret, targetLibraryID, mutation]);
 
   if (!showForm) {
     return (
@@ -142,6 +161,25 @@ function CreateConfigSection() {
             placeholder="My ebook folder"
           />
         </div>
+
+        {libraryTargets.length > 0 && (
+          <div className="space-y-2">
+            <label className="text-sm font-medium" htmlFor="ebook-sync-library">
+              Library
+            </label>
+            <Select
+              id="ebook-sync-library"
+              value={String(selectedLibraryID)}
+              onChange={(e) => setLibraryID(Number(e.target.value))}
+            >
+              {libraryTargets.map((target) => (
+                <option key={target.id} value={target.id}>
+                  {target.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
 
         <div className="space-y-2">
           <label className="text-sm font-medium">Method</label>

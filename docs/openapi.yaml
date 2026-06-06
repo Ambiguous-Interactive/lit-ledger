@@ -601,6 +601,7 @@ components:
         - user
         - session
         - instanceAdmin
+        - libraryRoles
       properties:
         user:
           $ref: "#/components/schemas/AuthUserPayload"
@@ -608,6 +609,14 @@ components:
           $ref: "#/components/schemas/AuthSessionPayload"
         instanceAdmin:
           type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
     AuthMeResponse:
       type: object
       additionalProperties: false
@@ -623,6 +632,7 @@ components:
         - user
         - session
         - instanceAdmin
+        - libraryRoles
         - sessionToken
       properties:
         user:
@@ -631,6 +641,14 @@ components:
           $ref: "#/components/schemas/AuthSessionPayload"
         instanceAdmin:
           type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
         sessionToken:
           type: string
     BootstrapAdminResponse:
@@ -648,6 +666,7 @@ components:
         - user
         - session
         - instanceAdmin
+        - libraryRoles
         - sessionToken
       properties:
         user:
@@ -656,6 +675,14 @@ components:
           $ref: "#/components/schemas/AuthSessionPayload"
         instanceAdmin:
           type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
         sessionToken:
           type: string
     RecoverySessionResponse:
@@ -743,6 +770,7 @@ components:
         - user
         - session
         - instanceAdmin
+        - libraryRoles
         - sessionToken
       properties:
         user:
@@ -751,6 +779,14 @@ components:
           $ref: "#/components/schemas/AuthSessionPayload"
         instanceAdmin:
           type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
         sessionToken:
           type: string
     OidcCallbackResponse:
@@ -768,6 +804,7 @@ components:
         - user
         - session
         - instanceAdmin
+        - libraryRoles
         - sessionToken
       properties:
         user:
@@ -776,6 +813,14 @@ components:
           $ref: "#/components/schemas/AuthSessionPayload"
         instanceAdmin:
           type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
         sessionToken:
           type: string
     RefreshSessionResponse:
@@ -973,6 +1018,7 @@ components:
         - user
         - session
         - instanceAdmin
+        - libraryRoles
         - sessionToken
       properties:
         user:
@@ -981,6 +1027,14 @@ components:
           $ref: "#/components/schemas/AuthSessionPayload"
         instanceAdmin:
           type: boolean
+        libraryRoles:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - library_admin
+              - contributor
+              - reader
         sessionToken:
           type: string
     RedeemInvitationResponse:

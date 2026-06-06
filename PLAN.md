@@ -32,21 +32,22 @@ sounds like public media redistribution or app-store-hostile content sharing.
 
 ## Locked Decisions
 
-| Area                | Decision                                                                                                  |
-| ------------------- | --------------------------------------------------------------------------------------------------------- |
-| Monorepo            | Keep backend, web, mobile apps, shared TypeScript packages, docs, and IaC in this repository.             |
-| Mobile framework    | Expo / React Native, located at `apps/mobile`.                                                            |
-| Shared API client   | Generate TypeScript clients from `docs/openapi.yaml` into `packages/api-client`.                          |
-| Shared domain types | Add `packages/domain` for TypeScript roles, enums, DTO helpers, feature flags, and client-safe constants. |
-| Authentication      | OIDC account login with invite-based membership. Native/mobile auth uses authorization code with PKCE.    |
-| Identity key        | Store OIDC issuer + subject as the stable identity. Email is mutable profile/contact metadata.            |
-| Sharing model       | Libraries are the root shareable resource. Collections are optional groupings inside libraries.           |
-| Access model        | Membership roles: instance admin, library admin, contributor, reader, revoked.                            |
-| Production DB       | Postgres on AWS. SQLite can remain local/single-node only if parity tests stay green.                     |
-| Production storage  | S3 for media and backups on AWS; local filesystem provider for development/self-hosted single-node mode.  |
-| Deployment          | AWS ALB + ECS service + RDS Postgres + S3 + Secrets Manager/SSM + Route53/ACM + CloudWatch/OTEL.          |
-| Upload safety       | Uploaded files must pass background validation/scanning before appearing anywhere user-visible.           |
-| Ereader interop     | OPDS for catalog/download; separate progress-sync/plugin APIs for reader integrations.                    |
+| Area                   | Decision                                                                                                                   |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Monorepo               | Keep backend, web, mobile apps, shared TypeScript packages, docs, and IaC in this repository.                              |
+| Mobile framework       | Expo / React Native, located at `apps/mobile`.                                                                             |
+| Shared API client      | Generate TypeScript clients from `docs/openapi.yaml` into `packages/api-client`.                                           |
+| Shared domain types    | Add `packages/domain` for TypeScript roles, enums, DTO helpers, feature flags, and client-safe constants.                  |
+| Authentication         | OIDC account login with invite-based membership. Native/mobile auth uses authorization code with PKCE.                     |
+| Identity key           | Store OIDC issuer + subject as the stable identity. Email is mutable profile/contact metadata.                             |
+| Sharing model          | Libraries are the root shareable resource. Collections are optional groupings inside libraries.                            |
+| Access model           | Membership roles: instance admin, library admin, contributor, reader, revoked.                                             |
+| Production DB          | Postgres on AWS RDS. SQLite can remain local/single-node only if parity tests stay green.                                  |
+| Production storage     | S3 for media and backups on AWS; local filesystem provider for development/self-hosted single-node mode.                   |
+| Production persistence | ECS tasks are stateless: durable records live in RDS and durable blobs/backups live in S3, not task-local disk or volumes. |
+| Deployment             | AWS ALB + ECS service + RDS Postgres + S3 + Secrets Manager/SSM + Route53/ACM + CloudWatch/OTEL.                           |
+| Upload safety          | Uploaded files must pass background validation/scanning before appearing anywhere user-visible.                            |
+| Ereader interop        | OPDS for catalog/download; separate progress-sync/plugin APIs for reader integrations.                                     |
 
 ## Current Baseline
 
@@ -82,7 +83,8 @@ The major gaps are:
 - No complete visual regression gate exists for the canonical design system
   across web desktop, web mobile widths, and the Expo app.
 - No monorepo mobile app.
-- No AWS production infrastructure or Postgres path.
+- No complete AWS production infrastructure, RDS operational runbook, or
+  S3-backed media/backup runtime.
 
 ## Priority Order
 
@@ -2395,19 +2397,50 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       matrices for source configs and imports, and the
       `TestLibraryAdminScopedRoutesAreLibraryClassified` /
       `TestLibraryClassifiedRoutesArePartitioned` fixture-partition guards.
-      Deferred (no `library_id` dimension yet, so no per-library grant to
-      enforce): the other `admin_scope: library` routes — sync configs and
-      enrichment jobs — remain instance_admin-only at the middleware until a
-      `library_id` column is added to `ebook_sync_configs` and the enrichment
-      job model. This interim state is pinned by
+      Sync configs joined this gate in a later slice (migration
+      `042`/`046`); the remaining deferred `admin_scope: library` routes are
+      enrichment jobs, which stay instance_admin-only at the middleware until a
+      `library_id` column is added to the enrichment job model (the job filter
+      mutates book metadata, so it must be library-constrained first). This
+      interim state is pinned by
       `TestLibraryClassifiedRoutesArePartitioned` and noted in
       `route-classification.yaml`.
-- [ ] Give sync configs (`ebook_sync_configs`) and enrichment jobs a
-      `library_id` dimension (expand/contract migration + backfill to
-      `DefaultLibraryID`), then move their `admin_scope: library` routes from
-      instance-admin-only into `libraryAdminScopedRoutes` with per-library
-      `requireLibraryAdmin` handler enforcement, completing the library-admin
-      gating for every `admin_scope: library` route.
+- [x] Give sync configs (`ebook_sync_configs`) a `library_id` dimension and
+      move their `admin_scope: library` routes into per-library library-admin
+      enforcement. ✅ SQLite migration `042_sync_library_scope.sql` / Postgres
+      `046_sync_library_scope.sql` add a nullable `library_id` to BOTH
+      `ebook_sync_configs` and `ebook_sync_events` (backfilled to
+      `DefaultLibraryID`, with an SQLite `AFTER INSERT` repair trigger /
+      Postgres `DEFAULT 1` so old binaries that do not bind the column keep
+      working during rolling deploys). The 9 `/api/sync/*` routes now apply the
+      ADR-0002 §D7 dual-layer gate: the middleware admits any
+      `IsLibraryAdminOfAny` principal (`libraryAdminScopedRoutes`), and every
+      handler narrows the grant to the resource's own library —
+      `requireLibraryAdmin` (403) for the caller-named create target,
+      `authorizeExistingLibraryResource` (404 existence-hiding) for
+      config-by-id reads/updates/deletes and start/stop, and SQL-level filtering
+      via `SyncRepository.ListConfigsByLibraryIDs` /
+      `ListEventsByLibraryIDs` for the list/events surfaces. Ingested sync
+      events inherit the triggering config's library. Covered by the
+      `TestSyncHandler_LibraryAdminPerLibraryEnforcement` per-library matrix,
+      the dual-DB `TestSyncRepositoryContract` library-scope slices (raw
+      on-disk `library_id` probes for the default/explicit branches on both
+      tables), and the `TestLibraryClassifiedRoutesArePartitioned` guard (sync
+      routes moved out of the pending bucket).
+- [ ] Give enrichment jobs (`enrichment_jobs`) a `library_id` dimension and move
+      their `admin_scope: library` routes into `libraryAdminScopedRoutes` with
+      per-library `requireLibraryAdmin` handler enforcement, completing the
+      library-admin gating for the LAST `admin_scope: library` route group.
+      Distinct from the sync slice because enrichment jobs MUTATE book metadata:
+      the job's filter (`ListBookIDsForEnrichmentFilter`) must be constrained to
+      the authorized library so a library admin cannot enrich books in other
+      libraries, the per-job global single-active-job index stays unchanged (one
+      active job server-wide — decided 2026-06-06), and the `Enqueue` 409
+      conflict / `GetActiveJob` / list paths must existence-hide other
+      libraries' jobs. Until shipped, the 6 `/api/enrichment/jobs/*` routes
+      remain instance-admin-only at the middleware, pinned by
+      `TestLibraryClassifiedRoutesArePartitioned`'s `pendingInstanceEnforcement`
+      bucket and noted in `route-classification.yaml`.
 
 ### Public Interfaces
 
@@ -2568,8 +2601,23 @@ S3 storage.
   - `AbortMultipartUpload`
   - `PresignUploadPart`
   - `PresignDownload` where appropriate.
+- Add storage configuration and environment contracts:
+  - explicit `local` vs. `s3` provider selection.
+  - S3 bucket, region, prefix, endpoint override for tests, optional KMS key,
+    and presign TTL settings.
+  - production/AWS mode must reject `local` storage unless an operator enables
+    an explicit single-node escape hatch outside the managed AWS deployment.
+  - credentials come from AWS task roles/instance identity, not persisted
+    access keys in app config.
 - Implement local provider for dev/single-node.
-- Implement S3 provider for AWS.
+- Implement S3 provider for AWS:
+  - private buckets with public access blocked.
+  - least-privilege IAM for object read/write/delete/list by configured prefix.
+  - server-side encryption through SSE-S3 or SSE-KMS.
+  - multipart upload with presigned part URLs so large uploads bypass the Go
+    server data path.
+  - lifecycle cleanup for orphaned multipart uploads, quarantined objects, and
+    failed-session scratch keys.
 - Add upload sessions with states:
   - `uploading`
   - `uploaded`
@@ -2590,6 +2638,20 @@ S3 storage.
   - library ID.
   - scan status.
   - created/updated timestamps.
+- Keep durable asset metadata in the database and durable bytes in the storage
+  provider:
+  - RDS/Postgres stores upload sessions, asset rows, ownership, authorization,
+    scan state, checksums, sizes, and provider keys.
+  - S3/local stores only blob bytes and derived blob objects.
+  - user-facing APIs never depend on absolute filesystem paths for uploaded
+    assets.
+- Add a legacy local-file migration/backfill plan:
+  - discover existing `digital_files.file_path` and Calibre-oriented rows.
+  - dry-run copy to the selected storage provider.
+  - verify size/hash before committing `storage_assets` links.
+  - resume safely after interruption.
+  - keep original local paths hidden from non-admin users during and after
+    migration.
 - Ensure only clean, authorized assets appear in:
   - web UI.
   - mobile app.
@@ -2622,6 +2684,13 @@ S3 storage.
 - Failed/infected/quarantined files cannot be downloaded or indexed.
 - S3 uploads do not proxy large file bodies through the Go server.
 - Local provider works in development.
+- AWS production refuses to boot with task-local persistent storage for media,
+  backups, upload sessions, or asset metadata; RDS and S3 are the durable
+  stores.
+- A stopped/replaced ECS task loses no uploaded asset bytes, scan state,
+  library ownership, or backup history.
+- Legacy local-path digital files can be migrated to the configured storage
+  provider with a dry run, resumable execution, and hash verification.
 - Web and mobile upload lifecycle UI uses the design-system status/progress
   patterns for `uploading`, `scanning`, `clean`, `failed`, `quarantined`, and
   `rejected` states.
@@ -2629,10 +2698,15 @@ S3 storage.
 ### Tests
 
 - Storage conformance suite for local and S3.
+- Storage config contract tests rejecting local persistence in AWS production
+  mode.
+- S3 integration tests against an S3-compatible test endpoint plus an opt-in
+  real AWS smoke test for IAM/presign/encryption behavior.
 - Multipart upload cleanup tests.
 - Hash verification tests.
 - Range read tests.
 - Key/path traversal resistance tests.
+- Legacy local-file migration dry-run/resume/hash-verification tests.
 - Quarantine visibility tests.
 - Failed scanner/metadata extractor tests.
 - Authorization tests for every upload/download state.
@@ -2793,6 +2867,20 @@ operational constraints before feature breadth is complete.
   - Promote to production.
   - Roll back automatically on failed health checks.
 - Use health-checked rolling or blue/green deploys.
+- Treat ECS task filesystems as ephemeral:
+  - no durable media, backup, database, upload-session, or scan-state writes to
+    task-local disk.
+  - temporary scratch space is bounded, cleaned, and safe to lose on task
+    replacement.
+  - network filesystems such as EFS are not the default durability layer for
+    media/backups; add one only for a future explicitly justified feature.
+- Wire runtime persistence to managed remote services:
+  - RDS Postgres DSN/TLS/secrets from Secrets Manager or SSM.
+  - S3 media bucket/prefix and S3 backup bucket/prefix in config.
+  - app task role IAM scoped to the configured S3 prefixes and required KMS
+    keys.
+  - migration job targets RDS and uses the same dialect compatibility gates as
+    Phase 3.
 - Ensure migration flow is compatible with zero downtime:
   - additive migration before app rollout.
   - app supports old and new schema during rollout.
@@ -2804,6 +2892,8 @@ operational constraints before feature breadth is complete.
 - Add backup/restore:
   - RDS snapshots/PITR.
   - S3 versioning/lifecycle.
+  - optional logical Postgres dumps stored in the backup bucket/prefix for
+    operator-controlled restore drills.
   - restore drill documentation.
   - tested reconstruction of library membership and asset metadata.
 
@@ -2818,6 +2908,9 @@ operational constraints before feature breadth is complete.
 - Authenticated health/smoke test passes behind ALB/TLS.
 - Failed deploy rolls back.
 - Restore drill can recover DB and assets into a test environment.
+- Replacing every ECS task preserves books, memberships, upload sessions,
+  assets, scans, backup history, and object bytes through RDS/S3 only.
+- AWS production config fails closed if media or backups point at local disk.
 - Public deployment exposes no filesystem browser, observability export, backup,
   source config, or admin surface without proper authz.
 
@@ -2828,6 +2921,8 @@ operational constraints before feature breadth is complete.
 - Migration compatibility tests.
 - Rollback tests.
 - Restore drill tests.
+- Stateless task replacement test proving RDS/S3 durability.
+- Production config validation tests for RDS/S3 required settings.
 - Trusted proxy/header tests behind ALB.
 
 ## Phase 11: Mobile App V1

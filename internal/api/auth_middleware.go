@@ -35,13 +35,13 @@ func routeAuthenticationMiddleware(svc *services.IdentityService) echo.Middlewar
 					return handleError(c, services.ErrUnauthenticated)
 				}
 				// admin_scope:library routes with handler-level per-library
-				// enforcement (source configs, imports) admit any principal who
-				// can administer SOME library — instance admin or a
-				// library_admin — and the handler narrows the grant to the
-				// resource's own library. Every other admin-scoped route
+				// enforcement (source configs, imports, sync configs/events)
+				// admit any principal who can administer SOME library — instance
+				// admin or a library_admin — and the handler narrows the grant
+				// to the resource's own library. Every other admin-scoped route
 				// (including admin_scope:library surfaces that do NOT yet carry
-				// a library_id dimension, e.g. sync configs and enrichment
-				// jobs) still requires a full instance admin.
+				// a library_id dimension, e.g. enrichment jobs) still requires a
+				// full instance admin.
 				var permitted bool
 				if routeRequiresLibraryAdminScopedSession(c.Request().Method, c.Path(), c.Request().URL.Path) {
 					permitted = principal.IsLibraryAdminOfAny()
@@ -79,10 +79,10 @@ type routeAuthKey struct {
 // be classified admin_scope:library in route-classification.yaml — both
 // invariants are pinned by TestLibraryAdminScopedRoutesAreLibraryClassified.
 //
-// The other admin_scope:library routes (sync configs, enrichment jobs) are
-// deliberately ABSENT: their resources have no library_id column yet, so there
-// is no per-library grant to enforce and they remain instance_admin-only until
-// that dimension is added. That intentional partition is pinned by
+// The remaining admin_scope:library routes (enrichment jobs) are deliberately
+// ABSENT: their resources have no library_id column yet, so there is no
+// per-library grant to enforce and they remain instance_admin-only until that
+// dimension is added. That intentional partition is pinned by
 // TestLibraryClassifiedRoutesArePartitioned.
 var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/source-configs"}:                 {},
@@ -101,6 +101,15 @@ var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/import/history"}:                 {},
 	{Method: http.MethodGet, Path: "/api/import/history/:id"}:             {},
 	{Method: http.MethodDelete, Path: "/api/import/history/:id"}:          {},
+	{Method: http.MethodGet, Path: "/api/sync/configs"}:                   {},
+	{Method: http.MethodPost, Path: "/api/sync/configs"}:                  {},
+	{Method: http.MethodGet, Path: "/api/sync/configs/:id"}:               {},
+	{Method: http.MethodPut, Path: "/api/sync/configs/:id"}:               {},
+	{Method: http.MethodDelete, Path: "/api/sync/configs/:id"}:            {},
+	{Method: http.MethodPost, Path: "/api/sync/configs/:id/start"}:        {},
+	{Method: http.MethodPost, Path: "/api/sync/configs/:id/stop"}:         {},
+	{Method: http.MethodGet, Path: "/api/sync/events"}:                    {},
+	{Method: http.MethodGet, Path: "/api/sync/events/:id"}:                {},
 }
 
 // adminScopedRoutes mirrors every docs/permissions/route-classification.yaml

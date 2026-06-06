@@ -93,6 +93,13 @@ func (s *SyncService) ListConfigs(ctx context.Context) ([]models.EbookSyncConfig
 	return s.repo.ListConfigs(ctx)
 }
 
+// ListConfigsByLibraryIDs retrieves the sync configurations owned by the
+// supplied libraries, filtered at the SQL layer. It backs the membership-scoped
+// list path used by a non-instance-admin library_admin.
+func (s *SyncService) ListConfigsByLibraryIDs(ctx context.Context, libraryIDs []int64) ([]models.EbookSyncConfig, error) {
+	return s.repo.ListConfigsByLibraryIDs(ctx, libraryIDs)
+}
+
 // UpdateConfig validates and modifies an existing sync configuration.
 func (s *SyncService) UpdateConfig(ctx context.Context, cfg *models.EbookSyncConfig) error {
 	if err := s.validateConfig(cfg); err != nil {
@@ -132,6 +139,14 @@ func (s *SyncService) GetEvent(ctx context.Context, id int64) (*models.EbookSync
 // ListEvents retrieves sync events with optional config_id filter and pagination.
 func (s *SyncService) ListEvents(ctx context.Context, configID int64, limit, offset int) ([]models.EbookSyncEvent, int, error) {
 	return s.repo.ListEvents(ctx, configID, limit, offset)
+}
+
+// ListEventsByLibraryIDs retrieves sync events owned by the supplied libraries,
+// with the same optional config_id filter and pagination as ListEvents. It
+// backs the membership-scoped event list used by a non-instance-admin
+// library_admin.
+func (s *SyncService) ListEventsByLibraryIDs(ctx context.Context, configID int64, libraryIDs []int64, limit, offset int) ([]models.EbookSyncEvent, int, error) {
+	return s.repo.ListEventsByLibraryIDs(ctx, configID, libraryIDs, limit, offset)
 }
 
 // UpdateEvent modifies an existing sync event.

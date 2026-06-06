@@ -12,6 +12,10 @@ export const LIBRARY_ROLES = [
   "revoked",
 ] as const;
 export type LibraryRole = (typeof LIBRARY_ROLES)[number];
+export type ActiveLibraryMembershipRole = Extract<
+  LibraryRole,
+  "library_admin" | "contributor" | "reader"
+>;
 
 /**
  * Permission vocabulary used by Phase 6 authz middleware + service
@@ -215,6 +219,7 @@ export interface AuthPrincipalPayload {
   user: AuthUserPayload;
   session: AuthSessionPayload;
   instanceAdmin: boolean;
+  libraryRoles: Record<string, ActiveLibraryMembershipRole>;
 }
 
 export type AuthMeResponse = ItemResponse<AuthPrincipalPayload>;
@@ -310,6 +315,7 @@ export interface RedeemInvitationPayload {
   user: AuthUserPayload;
   session: AuthSessionPayload;
   instanceAdmin: boolean;
+  libraryRoles: Record<string, ActiveLibraryMembershipRole>;
   sessionToken: string;
 }
 
@@ -319,6 +325,7 @@ export interface RefreshSessionPayload {
   user: AuthUserPayload;
   session: AuthSessionPayload;
   instanceAdmin: boolean;
+  libraryRoles: Record<string, ActiveLibraryMembershipRole>;
   sessionToken: string;
 }
 

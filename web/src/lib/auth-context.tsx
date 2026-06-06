@@ -211,6 +211,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user: payload.user,
         session: payload.session,
         instanceAdmin: payload.instanceAdmin,
+        libraryRoles: payload.libraryRoles ?? {},
       });
       setStatus("authenticated");
       scheduleRefresh(stored);

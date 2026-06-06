@@ -14,7 +14,7 @@
  * Every other connector (LibraryThing today) renders a generic form
  * driven by the connector's SettingsSchema.
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -36,16 +36,14 @@ import {
   syncSourceConfig,
   importToSourceConfig,
 } from "@/lib/api";
-import type {
-  SourceConnectorDescriptor,
-  SourceCapability,
-} from "@/lib/types";
+import type { SourceConnectorDescriptor, SourceCapability } from "@/lib/types";
 
 import { Button } from "@/components/ui/button";
 import FileUploadButton from "@/components/ui/FileUploadButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Select } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -53,6 +51,8 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { useAuth } from "@/lib/auth-context";
+import { adminLibraryTargets } from "@/lib/library-targets";
 import SourceConfigForm from "./SourceConfigForm";
 
 const CALIBRE_SOURCE_ID = "calibre";
@@ -67,9 +67,15 @@ function hasCap(
 export default function Sources() {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const { principal } = useAuth();
+  const libraryTargets = useMemo(
+    () => adminLibraryTargets(principal),
+    [principal],
+  );
   const [addDialog, setAddDialog] = useState(false);
   const [selectedConnector, setSelectedConnector] =
     useState<SourceConnectorDescriptor | null>(null);
+  const [libraryID, setLibraryID] = useState<number | undefined>();
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const connectors = useQuery({
@@ -124,6 +130,14 @@ export default function Sources() {
     }
     setSelectedConnector(conn);
   }
+
+  const selectedLibraryID =
+    libraryID !== undefined &&
+    libraryTargets.some((target) => target.id === libraryID)
+      ? libraryID
+      : libraryTargets[0]?.id;
+  const targetLibraryID =
+    principal?.instanceAdmin === true ? undefined : selectedLibraryID;
 
   return (
     <div className="container mx-auto max-w-4xl space-y-6 py-6">
@@ -213,10 +227,7 @@ export default function Sources() {
                             span adds per-config context so screen-reader
                             users navigating by button can tell the N
                             Import buttons apart. */}
-                        <span className="sr-only">
-                          {" "}
-                          file for {cfg.label}
-                        </span>
+                        <span className="sr-only"> file for {cfg.label}</span>
                       </FileUploadButton>
                     )}
                     <Button
@@ -287,11 +298,35 @@ export default function Sources() {
                 New {selectedConnector.displayName} source
               </DialogTitle>
             </DialogHeader>
+            {libraryTargets.length > 0 && (
+              <div className="space-y-1">
+                <label
+                  htmlFor="source-config-library"
+                  className="text-sm font-medium"
+                >
+                  Library
+                </label>
+                <Select
+                  id="source-config-library"
+                  value={String(selectedLibraryID)}
+                  onChange={(e) => setLibraryID(Number(e.target.value))}
+                >
+                  {libraryTargets.map((target) => (
+                    <option key={target.id} value={target.id}>
+                      {target.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
             <SourceConfigForm
               connector={selectedConnector}
               onCancel={() => setSelectedConnector(null)}
               onSubmit={async (label, settings) => {
                 await createSourceConfig({
+                  ...(targetLibraryID !== undefined
+                    ? { libraryId: targetLibraryID }
+                    : {}),
                   sourceId: selectedConnector.id,
                   label,
                   settings,

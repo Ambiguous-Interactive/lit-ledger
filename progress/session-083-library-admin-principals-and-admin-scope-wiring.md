@@ -6,16 +6,17 @@ Completed the highest-priority open Phase 6 follow-up: **wire LibraryAdmin
 principals so `admin_scope: library` routes (source configs, imports) gate by
 `library_admin` instead of failing closed to `instance_admin`.** This is the
 dual-layer enforcement model from ADR 0002 §D7 — a coarse "administers some
-library" gate at the route middleware, and resource-specific "administers *this*
+library" gate at the route middleware, and resource-specific "administers _this_
 library" enforcement at every handler.
 
-The user opted into **full wiring this session**. Full wiring is feasible for
-the two families the PLAN item names (source configs, imports) because their
-resources already carry a `library_id` column. The other `admin_scope: library`
-routes — sync configs and enrichment jobs — have **no `library_id` dimension**
-in their data model, so there is no per-library grant to enforce; they remain
-instance-admin-only at the middleware, documented and pinned by a partition
-test, with a new deferred PLAN follow-up to add the column and finish them.
+The user opted into **full wiring this session**. Full wiring was feasible for
+the two families the PLAN item named (source configs, imports) because their
+resources already carried a `library_id` column. At the time, the other
+`admin_scope: library` route families lacked that dimension, so there was no
+per-library grant to enforce; they remained instance-admin-only at the
+middleware, documented and pinned by a partition test, with a new deferred PLAN
+follow-up to add the column and finish them. Session 085 later completed the
+sync-config/event slice; enrichment jobs remain the deferred family.
 
 ## PLAN items advanced / completed
 
@@ -28,6 +29,7 @@ test, with a new deferred PLAN follow-up to add the column and finish them.
 ## What changed
 
 ### Principal model (`internal/services/auth_service.go`)
+
 - `AuthPrincipal` gained `LibraryRoles map[int64]string` (active, non-revoked
   per-library roles) plus nil-safe helpers:
   - `LibraryRole(id) (string, bool)`
@@ -43,6 +45,7 @@ test, with a new deferred PLAN follow-up to add the column and finish them.
   unchanged).
 
 ### Middleware (`internal/api/auth_middleware.go`)
+
 - New `libraryAdminScopedRoutes` set (10 source-config routes + 3 POST imports +
   DELETE import history) — a strict subset of `adminScopedRoutes`.
 - New `routeRequiresLibraryAdminScopedSession` predicate.
@@ -50,6 +53,7 @@ test, with a new deferred PLAN follow-up to add the column and finish them.
   `IsLibraryAdminOfAny()`; everything else still requires `InstanceAdmin`.
 
 ### Handlers
+
 - `internal/api/auth.go`: new `requireLibraryAdmin(c, libraryID)` helper
   (401 when unauthenticated, 403 when not an admin of that library).
 - `internal/api/sources_handler.go`: every config route now resolves its target
@@ -67,16 +71,19 @@ test, with a new deferred PLAN follow-up to add the column and finish them.
   `LibraryID`.
 
 ### Repository / service
+
 - `SourceConfigRepository.ListByLibraryIDs(ctx, ids)` — dialect-rewritten
   `WHERE library_id IN (...)`, empty set → empty (non-nil) slice with no query.
 - `ImportService.ImportLibraryThingTSVToLibrary` — library-targeted analogue of
   the existing `ImportLibraryThingTSV`.
 
 ### Wiring (`internal/api/router.go`)
+
 - `identitySvc` now chains `.WithMemberships(libraryMembershipRepo)` (the repo
   already existed).
 
 ### Docs
+
 - `route-classification.yaml`: added interim-enforcement notes to the enrichment
   and folder-watch-sync section headers explaining they stay instance-admin-only
   pending a `library_id` column.
@@ -123,10 +130,11 @@ test, with a new deferred PLAN follow-up to add the column and finish them.
 
 ## Notes / deferred
 
-- **No `library_id` on sync configs / enrichment jobs.** This is the single
-  reason those `admin_scope: library` routes are not yet library-admin-gated.
-  The follow-up is a tracked PLAN item (expand/contract migration + backfill +
-  move into `libraryAdminScopedRoutes`).
+- **At the time: some admin-scope route families still lacked `library_id`.**
+  This was the reason those `admin_scope: library` routes were not yet
+  library-admin-gated in Session 083. Session 085 later completed the sync
+  config/event migration and route move; enrichment jobs remain a tracked PLAN
+  follow-up.
 - **Existence hidden on cross-library resource lookups.** A `library_admin` of A
   who requests a source config / import-history id belonging to B receives the
   same 404 as a genuinely missing id (`authorizeExistingLibraryResource` →

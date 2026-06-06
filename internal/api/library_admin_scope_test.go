@@ -90,7 +90,7 @@ func TestLibraryAdminScopedRoutesAreLibraryClassified(t *testing.T) {
 // fixture's admin_scope:library routes: each is EITHER wired for handler-level
 // per-library enforcement (libraryAdminScopedRoutes) OR explicitly deferred to
 // instance-admin enforcement because its resource has no library_id dimension
-// yet (sync configs, enrichment jobs). The union must exactly cover the fixture
+// yet (enrichment jobs). The union must exactly cover the fixture
 // set so a newly added library-classified route cannot be silently dropped from
 // both buckets.
 func TestLibraryClassifiedRoutesArePartitioned(t *testing.T) {
@@ -110,15 +110,6 @@ func TestLibraryClassifiedRoutesArePartitioned(t *testing.T) {
 		{Method: http.MethodPost, Path: "/api/enrichment/jobs/preview"}:    {},
 		{Method: http.MethodGet, Path: "/api/enrichment/jobs/:id"}:         {},
 		{Method: http.MethodPost, Path: "/api/enrichment/jobs/:id/cancel"}: {},
-		{Method: http.MethodGet, Path: "/api/sync/configs"}:                {},
-		{Method: http.MethodPost, Path: "/api/sync/configs"}:               {},
-		{Method: http.MethodGet, Path: "/api/sync/configs/:id"}:            {},
-		{Method: http.MethodPut, Path: "/api/sync/configs/:id"}:            {},
-		{Method: http.MethodDelete, Path: "/api/sync/configs/:id"}:         {},
-		{Method: http.MethodPost, Path: "/api/sync/configs/:id/start"}:     {},
-		{Method: http.MethodPost, Path: "/api/sync/configs/:id/stop"}:      {},
-		{Method: http.MethodGet, Path: "/api/sync/events"}:                 {},
-		{Method: http.MethodGet, Path: "/api/sync/events/:id"}:             {},
 	}
 
 	fixtureLibrary := map[routeAuthKey]struct{}{}
@@ -732,5 +723,242 @@ func TestImportExportHandler_LibraryScopedReadsAndExports(t *testing.T) {
 	}
 	if strings.Contains(csvBody, "Hidden API Export Book") || strings.Contains(csvBody, "Hidden API Author") || strings.Contains(csvBody, "hidden-api-tag") {
 		t.Fatalf("CSV export leaked hidden library data: %s", csvBody)
+	}
+}
+
+// newSyncAuthzEcho builds a sync handler over a single DB seeded with two
+// libraries (one config + one event each), then wires the echo to the principal
+// returned by principalFor — which receives the freshly-created library ids so a
+// caller can scope a library_admin to exactly one of them without relying on
+// autoincrement determinism across separate databases. Mirrors
+// newSourcesAuthzEcho.
+func newSyncAuthzEcho(t *testing.T, principalFor func(libA, libB int64) *services.AuthPrincipal) (e *echo.Echo, libA, libB, cfgA, cfgB, evtA, evtB int64) {
+	t.Helper()
+	ctx := context.Background()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "sync-authz.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(ctx, database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	libraryRepo := db.NewLibraryRepository(database)
+	syncRepo := db.NewSyncRepository(database)
+
+	libraryA := &models.Library{Name: "Sync Authz Library A"}
+	if _, err := libraryRepo.Create(ctx, libraryA); err != nil {
+		t.Fatalf("creating library A: %v", err)
+	}
+	libraryB := &models.Library{Name: "Sync Authz Library B"}
+	if _, err := libraryRepo.Create(ctx, libraryB); err != nil {
+		t.Fatalf("creating library B: %v", err)
+	}
+
+	configA := &models.EbookSyncConfig{LibraryID: libraryA.ID, Name: "A-config", Method: "webhook", FilePatterns: "*.epub", IsActive: true}
+	if _, err := syncRepo.CreateConfig(ctx, configA); err != nil {
+		t.Fatalf("creating config A: %v", err)
+	}
+	configB := &models.EbookSyncConfig{LibraryID: libraryB.ID, Name: "B-config", Method: "webhook", FilePatterns: "*.epub", IsActive: true}
+	if _, err := syncRepo.CreateConfig(ctx, configB); err != nil {
+		t.Fatalf("creating config B: %v", err)
+	}
+
+	eventA := &models.EbookSyncEvent{LibraryID: libraryA.ID, ConfigID: &configA.ID, Source: "webhook", FileName: "a.epub", Format: "epub", Status: "completed"}
+	if _, err := syncRepo.CreateEvent(ctx, eventA); err != nil {
+		t.Fatalf("creating event A: %v", err)
+	}
+	eventB := &models.EbookSyncEvent{LibraryID: libraryB.ID, ConfigID: &configB.ID, Source: "webhook", FileName: "b.epub", Format: "epub", Status: "completed"}
+	if _, err := syncRepo.CreateEvent(ctx, eventB); err != nil {
+		t.Fatalf("creating event B: %v", err)
+	}
+
+	syncSvc := services.NewSyncService(syncRepo)
+	ingestSvc := services.NewIngestService(syncRepo, db.NewBookRepository(database), db.NewAuthorRepository(database))
+
+	e = echo.New()
+	e.HTTPErrorHandler = ErrorHandler
+	e.Use(injectPrincipalMiddleware(principalFor(libraryA.ID, libraryB.ID)))
+	h := NewSyncHandler(ingestSvc, syncSvc, nil)
+	e.GET("/api/sync/configs", h.ListConfigs)
+	e.POST("/api/sync/configs", h.CreateConfig)
+	e.GET("/api/sync/configs/:id", h.GetConfig)
+	e.PUT("/api/sync/configs/:id", h.UpdateConfig)
+	e.DELETE("/api/sync/configs/:id", h.DeleteConfig)
+	e.POST("/api/sync/configs/:id/start", h.StartWatcher)
+	e.POST("/api/sync/configs/:id/stop", h.StopWatcher)
+	e.GET("/api/sync/events", h.ListEvents)
+	e.GET("/api/sync/events/:id", h.GetEvent)
+	return e, libraryA.ID, libraryB.ID, configA.ID, configB.ID, eventA.ID, eventB.ID
+}
+
+// TestSyncHandler_LibraryAdminPerLibraryEnforcement proves the handler-level
+// half of the dual-layer model for the ebook-sync routes: a library_admin of
+// library A may read, edit, delete, start, and stop A's configs but is 404 on
+// B's (existence hidden); create is gated on the target library (403 on B);
+// config and event listings are SQL-filtered to A only; and an event in B is
+// hidden as a 404. Mirrors TestSourcesHandler_LibraryAdminPerLibraryEnforcement.
+func TestSyncHandler_LibraryAdminPerLibraryEnforcement(t *testing.T) {
+	t.Parallel()
+
+	// Scope the principal to library A, resolved from the same DB the
+	// assertions run against (no cross-DB id assumption).
+	e, libA, libB, cfgA, cfgB, evtA, evtB := newSyncAuthzEcho(t, func(a, _ int64) *services.AuthPrincipal {
+		return libraryAdminPrincipal(42, a)
+	})
+	if libA == libB {
+		t.Fatalf("expected distinct library ids, got A=B=%d", libA)
+	}
+
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		}
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// GET config: A allowed; B's existence is HIDDEN (404, not 403).
+	if rec := do(http.MethodGet, fmt.Sprintf("/api/sync/configs/%d", cfgA), ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET config A: status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, fmt.Sprintf("/api/sync/configs/%d", cfgB), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET config B: status=%d, want 404 (existence hidden). body=%s", rec.Code, rec.Body.String())
+	}
+
+	// PUT/start/stop config B: hidden (404).
+	if rec := do(http.MethodPut, fmt.Sprintf("/api/sync/configs/%d", cfgB), `{"name":"hijack","method":"webhook","folderPath":"","filePatterns":"*.epub"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("PUT config B: status=%d, want 404 (existence hidden)", rec.Code)
+	}
+	if rec := do(http.MethodPost, fmt.Sprintf("/api/sync/configs/%d/start", cfgB), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("POST config B /start: status=%d, want 404 (existence hidden)", rec.Code)
+	}
+	if rec := do(http.MethodPost, fmt.Sprintf("/api/sync/configs/%d/stop", cfgB), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("POST config B /stop: status=%d, want 404 (existence hidden)", rec.Code)
+	}
+
+	// CREATE: the caller names the target library, so a forbidden target is a
+	// deliberate 403. Target library B forbidden, target library A allowed (and
+	// the created config carries LibraryID == A).
+	if rec := do(http.MethodPost, "/api/sync/configs", fmt.Sprintf(`{"libraryId":%d,"name":"new-in-B","method":"webhook","filePatterns":"*.epub"}`, libB)); rec.Code != http.StatusForbidden {
+		t.Fatalf("CREATE into B: status=%d, want 403. body=%s", rec.Code, rec.Body.String())
+	}
+	rec := do(http.MethodPost, "/api/sync/configs", fmt.Sprintf(`{"libraryId":%d,"name":"new-in-A","method":"webhook","filePatterns":"*.epub"}`, libA))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("CREATE into A: status=%d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+	var created ItemResponse[syncConfigResponse]
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decoding created config: %v", err)
+	}
+	if created.Data.LibraryID != libA {
+		t.Fatalf("CREATE into A: response LibraryID = %d, want %d", created.Data.LibraryID, libA)
+	}
+
+	// LIST configs: filtered to library A only (A-config + the just-created
+	// new-in-A), never B's config.
+	rec = do(http.MethodGet, "/api/sync/configs", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LIST configs: status=%d, want 200", rec.Code)
+	}
+	var configList ListResponse[syncConfigResponse]
+	if err := json.Unmarshal(rec.Body.Bytes(), &configList); err != nil {
+		t.Fatalf("decoding config list: %v", err)
+	}
+	for _, cfg := range configList.Data {
+		if cfg.LibraryID != libA {
+			t.Fatalf("LIST configs leaked a config from library %d (id=%d); library_admin must see only library %d", cfg.LibraryID, cfg.ID, libA)
+		}
+	}
+	if len(configList.Data) != 2 {
+		t.Fatalf("LIST configs returned %d for library A, want 2 (seeded + created)", len(configList.Data))
+	}
+
+	// GET event: A allowed; B's existence is HIDDEN (404).
+	if rec := do(http.MethodGet, fmt.Sprintf("/api/sync/events/%d", evtA), ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET event A: status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, fmt.Sprintf("/api/sync/events/%d", evtB), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET event B: status=%d, want 404 (existence hidden). body=%s", rec.Code, rec.Body.String())
+	}
+
+	// LIST events: filtered to library A only, never B's event. A library_admin
+	// requesting a config in another library gets no rows (existence-hiding).
+	rec = do(http.MethodGet, "/api/sync/events", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LIST events: status=%d, want 200", rec.Code)
+	}
+	var eventList ListResponse[models.EbookSyncEvent]
+	if err := json.Unmarshal(rec.Body.Bytes(), &eventList); err != nil {
+		t.Fatalf("decoding event list: %v", err)
+	}
+	for _, evt := range eventList.Data {
+		if evt.LibraryID != libA {
+			t.Fatalf("LIST events leaked an event from library %d (id=%d); library_admin must see only library %d", evt.LibraryID, evt.ID, libA)
+		}
+	}
+	if len(eventList.Data) != 1 || eventList.Data[0].ID != evtA {
+		t.Fatalf("LIST events = %+v, want only event A (id=%d)", eventList.Data, evtA)
+	}
+	if eventList.Meta.Total != 1 {
+		t.Fatalf("LIST events total = %d, want 1 (library A only)", eventList.Meta.Total)
+	}
+	// Filtering by B's config id surfaces nothing (existence-hiding via empty rows).
+	rec = do(http.MethodGet, fmt.Sprintf("/api/sync/events?config_id=%d", cfgB), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LIST events (config B): status=%d, want 200", rec.Code)
+	}
+	var eventListB ListResponse[models.EbookSyncEvent]
+	if err := json.Unmarshal(rec.Body.Bytes(), &eventListB); err != nil {
+		t.Fatalf("decoding event list (config B): %v", err)
+	}
+	if len(eventListB.Data) != 0 || eventListB.Meta.Total != 0 {
+		t.Fatalf("LIST events filtered to B's config = %+v (total %d), want empty", eventListB.Data, eventListB.Meta.Total)
+	}
+
+	// DELETE: B hidden (404, and survives), A allowed.
+	if rec := do(http.MethodDelete, fmt.Sprintf("/api/sync/configs/%d", cfgB), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("DELETE config B: status=%d, want 404 (existence hidden)", rec.Code)
+	}
+	if rec := do(http.MethodDelete, fmt.Sprintf("/api/sync/configs/%d", cfgA), ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE config A: status=%d, want 204. body=%s", rec.Code, rec.Body.String())
+	}
+
+	// An instance admin sees everything: both configs (minus the deleted A) and
+	// both events.
+	adminEcho, _, _, _, _, _, _ := newSyncAuthzEcho(t, func(_, _ int64) *services.AuthPrincipal {
+		return instanceAdminTestPrincipal
+	})
+	adminDo := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		rec := httptest.NewRecorder()
+		adminEcho.ServeHTTP(rec, req)
+		return rec
+	}
+	rec = adminDo(http.MethodGet, "/api/sync/configs")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("instance admin LIST configs: status=%d, want 200", rec.Code)
+	}
+	var adminConfigs ListResponse[syncConfigResponse]
+	if err := json.Unmarshal(rec.Body.Bytes(), &adminConfigs); err != nil {
+		t.Fatalf("decoding admin config list: %v", err)
+	}
+	if len(adminConfigs.Data) != 2 {
+		t.Fatalf("instance admin LIST configs = %d, want 2 (both libraries)", len(adminConfigs.Data))
+	}
+	rec = adminDo(http.MethodGet, "/api/sync/events")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("instance admin LIST events: status=%d, want 200", rec.Code)
+	}
+	var adminEvents ListResponse[models.EbookSyncEvent]
+	if err := json.Unmarshal(rec.Body.Bytes(), &adminEvents); err != nil {
+		t.Fatalf("decoding admin event list: %v", err)
+	}
+	if adminEvents.Meta.Total != 2 {
+		t.Fatalf("instance admin LIST events total = %d, want 2 (both libraries)", adminEvents.Meta.Total)
 	}
 }

@@ -145,41 +145,58 @@ components:
 	}
 }
 
-func TestOpenAPIBootstrapAdminPayloadMatchesPrincipalPlusSessionToken(t *testing.T) {
+func TestOpenAPISessionGrantPayloadsMatchPrincipalPlusSessionToken(t *testing.T) {
 	t.Parallel()
 
 	root := loadOpenAPINode(t, filepath.Join(repositoryRoot(t), "docs", "openapi.yaml"))
 	schemas := openAPIComponentSchemas(t, root)
 	principal := schemas["AuthPrincipalPayload"]
-	bootstrap := schemas["BootstrapAdminPayload"]
-	if principal == nil || bootstrap == nil {
-		t.Fatal("OpenAPI document must define AuthPrincipalPayload and BootstrapAdminPayload")
-	}
-
-	wantRequired := yamlStringSet(yamlMappingValue(principal, "required"))
-	wantRequired["sessionToken"] = struct{}{}
-	gotRequired := yamlStringSet(yamlMappingValue(bootstrap, "required"))
-	if diff := stringSetSymmetricDifference(gotRequired, wantRequired); len(diff) > 0 {
-		t.Fatalf("BootstrapAdminPayload required fields must equal AuthPrincipalPayload plus sessionToken; diff: %s", strings.Join(diff, ", "))
-	}
-
-	wantProperties := openAPIObjectProperties(principal)
-	wantProperties["sessionToken"] = struct{}{}
-	gotProperties := openAPIObjectProperties(bootstrap)
-	if diff := stringSetSymmetricDifference(gotProperties, wantProperties); len(diff) > 0 {
-		t.Fatalf("BootstrapAdminPayload properties must equal AuthPrincipalPayload plus sessionToken; diff: %s", strings.Join(diff, ", "))
+	if principal == nil {
+		t.Fatal("OpenAPI document must define AuthPrincipalPayload")
 	}
 
 	principalProperties := yamlMappingValue(principal, "properties")
-	bootstrapProperties := yamlMappingValue(bootstrap, "properties")
-	for prop := range openAPIObjectProperties(principal) {
-		if got, want := yamlNodeCanonicalString(yamlMappingValue(bootstrapProperties, prop)), yamlNodeCanonicalString(yamlMappingValue(principalProperties, prop)); got != want {
-			t.Fatalf("BootstrapAdminPayload property %q must match AuthPrincipalPayload: got %s, want %s", prop, got, want)
-		}
-	}
-	sessionToken := yamlMappingValue(bootstrapProperties, "sessionToken")
-	if got := yamlScalarValue(yamlMappingValue(sessionToken, "type")); got != "string" {
-		t.Fatalf("BootstrapAdminPayload.sessionToken type = %q, want string", got)
+	for _, schemaName := range []string{
+		"BootstrapAdminPayload",
+		"RecoverySessionPayload",
+		"OidcCallbackPayload",
+		"RefreshSessionPayload",
+		"RedeemInvitationPayload",
+	} {
+		schemaName := schemaName
+		t.Run(schemaName, func(t *testing.T) {
+			t.Parallel()
+
+			payload := schemas[schemaName]
+			if payload == nil {
+				t.Fatalf("OpenAPI document must define %s", schemaName)
+			}
+
+			wantRequired := yamlStringSet(yamlMappingValue(principal, "required"))
+			wantRequired["sessionToken"] = struct{}{}
+			gotRequired := yamlStringSet(yamlMappingValue(payload, "required"))
+			if diff := stringSetSymmetricDifference(gotRequired, wantRequired); len(diff) > 0 {
+				t.Fatalf("%s required fields must equal AuthPrincipalPayload plus sessionToken; diff: %s", schemaName, strings.Join(diff, ", "))
+			}
+
+			wantProperties := openAPIObjectProperties(principal)
+			wantProperties["sessionToken"] = struct{}{}
+			gotProperties := openAPIObjectProperties(payload)
+			if diff := stringSetSymmetricDifference(gotProperties, wantProperties); len(diff) > 0 {
+				t.Fatalf("%s properties must equal AuthPrincipalPayload plus sessionToken; diff: %s", schemaName, strings.Join(diff, ", "))
+			}
+
+			payloadProperties := yamlMappingValue(payload, "properties")
+			for prop := range openAPIObjectProperties(principal) {
+				if got, want := yamlNodeCanonicalString(yamlMappingValue(payloadProperties, prop)), yamlNodeCanonicalString(yamlMappingValue(principalProperties, prop)); got != want {
+					t.Fatalf("%s property %q must match AuthPrincipalPayload: got %s, want %s", schemaName, prop, got, want)
+				}
+			}
+			sessionToken := yamlMappingValue(payloadProperties, "sessionToken")
+			if got := yamlScalarValue(yamlMappingValue(sessionToken, "type")); got != "string" {
+				t.Fatalf("%s.sessionToken type = %q, want string", schemaName, got)
+			}
+		})
 	}
 }
 

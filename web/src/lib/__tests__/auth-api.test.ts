@@ -63,6 +63,7 @@ const principal: AuthPrincipalPayload = {
     updatedAt: "2026-01-01T00:00:00Z",
   },
   instanceAdmin: true,
+  libraryRoles: {},
 };
 
 const bootstrapPayload: BootstrapAdminPayload = {

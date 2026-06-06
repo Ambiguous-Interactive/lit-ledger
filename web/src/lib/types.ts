@@ -650,6 +650,7 @@ export interface WizardState {
 
 export interface EbookSyncConfig {
   id: number;
+  libraryId: number;
   name: string;
   method: string; // 'folder_watch' | 'webhook'
   folderPath?: string;
@@ -664,6 +665,7 @@ export interface EbookSyncConfig {
 
 export interface EbookSyncEvent {
   id: number;
+  libraryId: number;
   configId?: number;
   source: string;
   filePath?: string;
@@ -677,6 +679,7 @@ export interface EbookSyncEvent {
 }
 
 export interface CreateSyncConfigRequest {
+  libraryId?: number;
   name: string;
   method: string;
   folderPath?: string;

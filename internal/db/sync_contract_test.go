@@ -17,6 +17,8 @@ const (
 	syncContractEventFileNamePattern = syncContractEventFileNamePrefix + "%"
 	syncContractBookTitlePrefix      = "Contract Sync Book "
 	syncContractBookTitlePattern     = syncContractBookTitlePrefix + "%"
+	syncContractLibraryNamePrefix    = "Sync Contract Library "
+	syncContractLibraryNamePattern   = syncContractLibraryNamePrefix + "%"
 	syncContractDecoyConfigName      = "seed.decoy.sync.config"
 	// The decoy event keeps the contract event file-name prefix so the
 	// LIKE-based cleanup in cleanSyncContractTables scoops it up too —
@@ -70,6 +72,16 @@ func cleanSyncContractTables(t *testing.T, database *DB) {
 	if _, err := database.Writer().ExecContext(context.Background(), booksQuery, syncContractBookTitlePattern); err != nil {
 		t.Fatalf("cleaning sync contract books with %q: %v", booksQuery, err)
 	}
+
+	// Libraries are wiped LAST: the configs/events ON DELETE RESTRICT FK to
+	// libraries(id) means the dependent rows above must be gone first. Only
+	// the contract-prefixed library is matched so the migration-created
+	// default library (id = 1) is never touched.
+	librariesQuery := database.Dialect().RewritePlaceholders("DELETE FROM libraries WHERE name LIKE ?")
+	//#nosec G701 -- cleanup SQL is test-owned and only dialect placeholder rewriting changes it; the contract library-name pattern is still bound as a parameter
+	if _, err := database.Writer().ExecContext(context.Background(), librariesQuery, syncContractLibraryNamePattern); err != nil {
+		t.Fatalf("cleaning sync contract libraries with %q: %v", librariesQuery, err)
+	}
 }
 
 func runSyncRepositoryContract(t *testing.T, database *DB) {
@@ -77,8 +89,17 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 
 	ctx := context.Background()
 	repo := NewSyncRepository(database)
+	libraryRepo := NewLibraryRepository(database)
 
 	const missingID int64 = -1
+
+	// A second, contract-prefixed library exercises the non-default-library
+	// branch of the library_id scoping. The migration-created default library
+	// (id = 1) backs every row that omits a library.
+	contractLibrary := &models.Library{Name: syncContractLibraryNamePrefix + "Primary"}
+	if _, err := libraryRepo.Create(ctx, contractLibrary); err != nil {
+		t.Fatalf("Create(contract library) returned error: %v", err)
+	}
 
 	// --- Config lifecycle ------------------------------------------------
 
@@ -102,6 +123,14 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("CreateConfig(decoy) returned error: %v", err)
 	}
+	// CreateConfig defaults an unset (0) LibraryID to the default library.
+	if decoyCfg.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("CreateConfig(decoy) LibraryID = %d, want default library %d", decoyCfg.LibraryID, models.DefaultLibraryID)
+	}
+	// Raw on-disk probe pins that the default actually landed in the column
+	// (not just on the returned struct) — a 0/NULL store would be invisible
+	// to the int64 Go scan that backs the in-memory assertion above.
+	assertSyncConfigLibraryIDOnDisk(t, database, decoyCfg.ID, models.DefaultLibraryID)
 	// Register cleanup IMMEDIATELY after success — before any other
 	// assertion that could t.Fatal and leak the row. The decoy config
 	// name is not contract-prefixed so the LIKE-based safety net in
@@ -161,6 +190,7 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	// CreateConfig happy path: all fields populated, default timestamps.
 	wallBefore := time.Now()
 	full := &models.EbookSyncConfig{
+		LibraryID:     contractLibrary.ID,
 		Name:          syncContractConfigNamePrefix + "Alpha",
 		Method:        "folder_watch",
 		FolderPath:    "/srv/inbox/alpha",
@@ -176,6 +206,14 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	if fullID <= 0 {
 		t.Fatalf("CreateConfig(full) id = %d, want > 0", fullID)
 	}
+	// CreateConfig persists an explicit non-default LibraryID.
+	if full.LibraryID != contractLibrary.ID {
+		t.Fatalf("CreateConfig(full) LibraryID = %d, want %d", full.LibraryID, contractLibrary.ID)
+	}
+	// Raw on-disk probe pins the explicit (non-default) library actually
+	// reached the column, so a regression that silently coerced it to the
+	// default library would be caught here.
+	assertSyncConfigLibraryIDOnDisk(t, database, fullID, contractLibrary.ID)
 	if full.ID != fullID {
 		t.Fatalf("CreateConfig(full) cfg.ID = %d, want %d", full.ID, fullID)
 	}
@@ -281,6 +319,66 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	for _, id := range []int64{fullID, preserved.ID, emptyNulls.ID} {
 		if !syncConfigsContain(listed, id) {
 			t.Fatalf("ListConfigs() missing contract config id %d", id)
+		}
+	}
+
+	// ListConfigsByLibraryIDs: the SQL-level membership filter used when a
+	// non-instance-admin library_admin lists configs.
+	//
+	// Empty/nil id set returns a non-nil empty slice WITHOUT touching the DB.
+	if empty, err := repo.ListConfigsByLibraryIDs(ctx, nil); err != nil {
+		t.Fatalf("ListConfigsByLibraryIDs(nil) returned error: %v", err)
+	} else if empty == nil || len(empty) != 0 {
+		t.Fatalf("ListConfigsByLibraryIDs(nil) = %+v, want non-nil empty slice", empty)
+	}
+	// Filtering to the contract library surfaces only `full` (the lone config in
+	// that library) and isolates against the DefaultLibraryID decoy/contract rows.
+	contractLibConfigs, err := repo.ListConfigsByLibraryIDs(ctx, []int64{contractLibrary.ID})
+	if err != nil {
+		t.Fatalf("ListConfigsByLibraryIDs([contractLibrary]) returned error: %v", err)
+	}
+	if len(contractLibConfigs) != 1 || contractLibConfigs[0].ID != fullID {
+		t.Fatalf("ListConfigsByLibraryIDs([contractLibrary]) = %+v, want only full id %d", contractLibConfigs, fullID)
+	}
+	for _, c := range contractLibConfigs {
+		if c.LibraryID != contractLibrary.ID {
+			t.Fatalf("ListConfigsByLibraryIDs([contractLibrary]) leaked a row from library %d: %+v", c.LibraryID, c)
+		}
+	}
+	// Filtering to the default library surfaces the decoy + the two
+	// DefaultLibraryID contract configs (preserved, emptyNulls), never `full`.
+	defaultLibConfigs, err := repo.ListConfigsByLibraryIDs(ctx, []int64{models.DefaultLibraryID})
+	if err != nil {
+		t.Fatalf("ListConfigsByLibraryIDs([default]) returned error: %v", err)
+	}
+	if !syncConfigsContain(defaultLibConfigs, decoyCfgID) {
+		t.Fatalf("ListConfigsByLibraryIDs([default]) missing decoy in DefaultLibraryID; filter would be a no-op")
+	}
+	for _, id := range []int64{preserved.ID, emptyNulls.ID} {
+		if !syncConfigsContain(defaultLibConfigs, id) {
+			t.Fatalf("ListConfigsByLibraryIDs([default]) missing DefaultLibraryID contract config id %d", id)
+		}
+	}
+	if syncConfigsContain(defaultLibConfigs, fullID) {
+		t.Fatalf("ListConfigsByLibraryIDs([default]) leaked the contract-library config id %d", fullID)
+	}
+	for _, c := range defaultLibConfigs {
+		if c.LibraryID != models.DefaultLibraryID {
+			t.Fatalf("ListConfigsByLibraryIDs([default]) leaked a row from library %d: %+v", c.LibraryID, c)
+		}
+	}
+	// Combined set returns the union in ascending id order.
+	bothLibConfigs, err := repo.ListConfigsByLibraryIDs(ctx, []int64{contractLibrary.ID, models.DefaultLibraryID})
+	if err != nil {
+		t.Fatalf("ListConfigsByLibraryIDs([both]) returned error: %v", err)
+	}
+	if !syncConfigsContain(bothLibConfigs, fullID) {
+		t.Fatalf("ListConfigsByLibraryIDs([both]) missing the contract-library config id %d", fullID)
+	}
+	for i := 1; i < len(bothLibConfigs); i++ {
+		if bothLibConfigs[i-1].ID >= bothLibConfigs[i].ID {
+			t.Fatalf("ListConfigsByLibraryIDs([both]) ids not strictly ascending at index %d: %d >= %d",
+				i, bothLibConfigs[i-1].ID, bothLibConfigs[i].ID)
 		}
 	}
 
@@ -397,6 +495,41 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("CreateEvent overwrote explicit CreatedAt: got=%d want=%d",
 			evtFull.CreatedAt.Time.UnixMilli(), pinnedEventCreated.Time.UnixMilli())
 	}
+	// CreateEvent derives an unset LibraryID from the non-null config_id's
+	// config library, so event/config ownership cannot split across libraries.
+	if evtFull.LibraryID != contractLibrary.ID {
+		t.Fatalf("CreateEvent(evtFull) LibraryID = %d, want config library %d", evtFull.LibraryID, contractLibrary.ID)
+	}
+	gotEvtFull, err := repo.GetEvent(ctx, evtFullID)
+	if err != nil {
+		t.Fatalf("GetEvent(evtFull) returned error: %v", err)
+	}
+	assertSyncEventLibraryIDOnDisk(t, database, evtFullID, contractLibrary.ID)
+	if gotEvtFull.LibraryID != contractLibrary.ID {
+		t.Fatalf("GetEvent(evtFull).LibraryID = %d, want %d", gotEvtFull.LibraryID, contractLibrary.ID)
+	}
+	mismatchedEvent := &models.EbookSyncEvent{
+		LibraryID: models.DefaultLibraryID,
+		ConfigID:  &fullID,
+		Source:    "folder_watch",
+		FileName:  syncContractEventFileNamePrefix + "wrong-library",
+		Format:    "epub",
+		Status:    "pending",
+	}
+	if _, err := repo.CreateEvent(ctx, mismatchedEvent); err == nil {
+		t.Fatal("CreateEvent(mismatched library/config) returned nil error, want mismatch rejection")
+	}
+	missingConfigID := int64(999_999_998)
+	missingConfigEvent := &models.EbookSyncEvent{
+		ConfigID: &missingConfigID,
+		Source:   "folder_watch",
+		FileName: syncContractEventFileNamePrefix + "missing-config",
+		Format:   "epub",
+		Status:   "pending",
+	}
+	if _, err := repo.CreateEvent(ctx, missingConfigEvent); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CreateEvent(missing config) error = %v, want ErrNotFound", err)
+	}
 
 	// CreateEvent default-clock branch: zero CreatedAt is populated
 	// within 1s of the wall clock.
@@ -428,6 +561,10 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	if _, err := repo.CreateEvent(ctx, manualEvt); err != nil {
 		t.Fatalf("CreateEvent(manual) returned error: %v", err)
 	}
+	if manualEvt.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("CreateEvent(manual) LibraryID = %d, want default library %d", manualEvt.LibraryID, models.DefaultLibraryID)
+	}
+	assertSyncEventLibraryIDOnDisk(t, database, manualEvt.ID, models.DefaultLibraryID)
 	assertSyncEventColumnIsNull(t, database, manualEvt.ID, "config_id")
 	assertSyncEventColumnIsNull(t, database, manualEvt.ID, "book_id")
 	assertSyncEventColumnIsNull(t, database, manualEvt.ID, "file_path")
@@ -454,7 +591,7 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 
 	// CreateEvent with non-nil ConfigID AND BookID — exercise the
 	// populated branches of nullInt64Ptr/nullString.
-	bookA := createSyncContractBook(t, database, "Alpha")
+	bookA := createSyncContractBook(t, database, contractLibrary.ID, "Alpha")
 	completedTs := models.FromUnixMilli(1_700_000_010_000)
 	populatedEvt := &models.EbookSyncEvent{
 		ConfigID:     &fullID,
@@ -476,6 +613,20 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	assertSyncEventColumnIsNotNull(t, database, populatedEvt.ID, "file_path")
 	assertSyncEventColumnIsNotNull(t, database, populatedEvt.ID, "error_message")
 	assertSyncEventColumnIsNotNull(t, database, populatedEvt.ID, "completed_at")
+
+	defaultLibraryBook := createSyncContractBook(t, database, models.DefaultLibraryID, "Default Library Mismatch")
+	mismatchedBookEvt := &models.EbookSyncEvent{
+		ConfigID:  &fullID,
+		Source:    "folder_watch",
+		FileName:  syncContractEventFileNamePrefix + "wrong-book-library",
+		Format:    "epub",
+		Status:    "completed",
+		BookID:    &defaultLibraryBook,
+		CreatedAt: models.FromUnixMilli(1_700_000_010_500),
+	}
+	if _, err := repo.CreateEvent(ctx, mismatchedBookEvt); err == nil {
+		t.Fatal("CreateEvent(mismatched book library) returned nil error, want mismatch rejection")
+	}
 
 	// Verify ON DELETE SET NULL for book_id: delete the book and re-fetch
 	// the event. The event must survive with BookID == nil. A regression
@@ -536,7 +687,7 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	// CompletedAt. Use a fresh book whose id we then keep alive for the
 	// duration of the update verification (the second update below
 	// clears it back to NULL deterministically).
-	bookB := createSyncContractBook(t, database, "Beta")
+	bookB := createSyncContractBook(t, database, contractLibrary.ID, "Beta")
 	completed2 := models.FromUnixMilli(1_700_000_020_000)
 	evtDefault.Status = "completed"
 	evtDefault.BookID = &bookB
@@ -565,6 +716,12 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	assertSyncEventColumnIsNotNull(t, database, evtDefault.ID, "book_id")
 	assertSyncEventColumnIsNotNull(t, database, evtDefault.ID, "error_message")
 	assertSyncEventColumnIsNotNull(t, database, evtDefault.ID, "completed_at")
+
+	evtDefault.BookID = &defaultLibraryBook
+	if err := repo.UpdateEvent(ctx, evtDefault); err == nil {
+		t.Fatal("UpdateEvent(mismatched book library) returned nil error, want mismatch rejection")
+	}
+	evtDefault.BookID = &bookB
 
 	// UpdateEvent CLEAR: nullable columns back to NULL.
 	evtDefault.BookID = nil
@@ -826,6 +983,117 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("ListEvents(page2) ids = [%d, %d], want [%d, %d]",
 			page2[0].ID, page2[1].ID, manualEvt.ID, emptyStatusEvt.ID)
 	}
+
+	// --- ListEventsByLibraryIDs membership filter -----------------------
+	//
+	// Created last so the precise event-count assertions above are not
+	// perturbed. CreateEvent accepts an explicit non-default LibraryID when it
+	// matches the config library, and GetEvent round-trips it.
+	contractLibEvt := &models.EbookSyncEvent{
+		LibraryID: contractLibrary.ID,
+		ConfigID:  &fullID,
+		Source:    "folder_watch",
+		FileName:  syncContractEventFileNamePrefix + "contract-lib",
+		Format:    "epub",
+		Status:    "pending",
+		CreatedAt: models.FromUnixMilli(1_700_000_300_000),
+	}
+	if _, err := repo.CreateEvent(ctx, contractLibEvt); err != nil {
+		t.Fatalf("CreateEvent(contractLibEvt) returned error: %v", err)
+	}
+	if contractLibEvt.LibraryID != contractLibrary.ID {
+		t.Fatalf("CreateEvent(contractLibEvt) LibraryID = %d, want %d", contractLibEvt.LibraryID, contractLibrary.ID)
+	}
+	// Raw on-disk probe pins the explicit (non-default) library on the event
+	// row, mirroring the config-side explicit-library probe.
+	assertSyncEventLibraryIDOnDisk(t, database, contractLibEvt.ID, contractLibrary.ID)
+	gotContractLibEvt, err := repo.GetEvent(ctx, contractLibEvt.ID)
+	if err != nil {
+		t.Fatalf("GetEvent(contractLibEvt) returned error: %v", err)
+	}
+	if gotContractLibEvt.LibraryID != contractLibrary.ID {
+		t.Fatalf("GetEvent(contractLibEvt).LibraryID = %d, want %d", gotContractLibEvt.LibraryID, contractLibrary.ID)
+	}
+
+	// Empty/nil library set returns (empty, 0, nil) WITHOUT touching the DB.
+	if rows, total, err := repo.ListEventsByLibraryIDs(ctx, 0, nil, 1000, 0); err != nil {
+		t.Fatalf("ListEventsByLibraryIDs(nil) returned error: %v", err)
+	} else if rows == nil || len(rows) != 0 || total != 0 {
+		t.Fatalf("ListEventsByLibraryIDs(nil) = (rows=%+v, total=%d), want (empty, 0)", rows, total)
+	}
+	// Filtering to the contract library surfaces every event under fullID (whose
+	// config owns contractLibrary) plus contractLibEvt; DefaultLibraryID events
+	// and the decoy must not appear.
+	libEvents, libTotal, err := repo.ListEventsByLibraryIDs(ctx, 0, []int64{contractLibrary.ID}, 1000, 0)
+	if err != nil {
+		t.Fatalf("ListEventsByLibraryIDs([contractLibrary]) returned error: %v", err)
+	}
+	wantContractLibEvents := map[int64]bool{
+		contractLibEvt.ID: true,
+		evtFull.ID:        true,
+		evtDefault.ID:     true,
+		emptyStatusEvt.ID: true,
+		populatedEvt.ID:   true,
+	}
+	if libTotal != len(wantContractLibEvents) || len(libEvents) != len(wantContractLibEvents) {
+		t.Fatalf("ListEventsByLibraryIDs([contractLibrary]) = (rows=%+v, total=%d), want ids %v", libEvents, libTotal, syncContractMapKeys(wantContractLibEvents))
+	}
+	for _, evt := range libEvents {
+		if evt.LibraryID != contractLibrary.ID {
+			t.Fatalf("ListEventsByLibraryIDs([contractLibrary]) leaked a row from library %d: %+v", evt.LibraryID, evt)
+		}
+		if !wantContractLibEvents[evt.ID] {
+			t.Fatalf("ListEventsByLibraryIDs([contractLibrary]) returned unexpected event id %d", evt.ID)
+		}
+	}
+	// The optional configID filter ANDs with the library filter: the fullID
+	// events live under the contract library, so filtering by fullID surfaces
+	// exactly those rows; a foreign config id yields nothing.
+	if rows, total, err := repo.ListEventsByLibraryIDs(ctx, fullID, []int64{contractLibrary.ID}, 1000, 0); err != nil {
+		t.Fatalf("ListEventsByLibraryIDs([contractLibrary], cfg=fullID) returned error: %v", err)
+	} else if total != len(wantContractLibEvents) || len(rows) != len(wantContractLibEvents) {
+		t.Fatalf("ListEventsByLibraryIDs([contractLibrary], cfg=fullID) = (rows=%+v, total=%d), want ids %v", rows, total, syncContractMapKeys(wantContractLibEvents))
+	} else {
+		for _, evt := range rows {
+			if !wantContractLibEvents[evt.ID] {
+				t.Fatalf("ListEventsByLibraryIDs([contractLibrary], cfg=fullID) returned unexpected event id %d", evt.ID)
+			}
+		}
+	}
+	if rows, total, err := repo.ListEventsByLibraryIDs(ctx, 999_999_999, []int64{contractLibrary.ID}, 1000, 0); err != nil {
+		t.Fatalf("ListEventsByLibraryIDs([contractLibrary], cfg=missing) returned error: %v", err)
+	} else if total != 0 || len(rows) != 0 {
+		t.Fatalf("ListEventsByLibraryIDs([contractLibrary], cfg=missing) = (rows=%+v, total=%d), want empty", rows, total)
+	}
+	// The DefaultLibraryID filter surfaces default-owned manual/config rows but
+	// never the contract-library events derived from fullID.
+	defaultLibEvents, _, err := repo.ListEventsByLibraryIDs(ctx, 0, []int64{models.DefaultLibraryID}, 1000, 0)
+	if err != nil {
+		t.Fatalf("ListEventsByLibraryIDs([default]) returned error: %v", err)
+	}
+	sawManualEvt := false
+	for _, evt := range defaultLibEvents {
+		if evt.LibraryID != models.DefaultLibraryID {
+			t.Fatalf("ListEventsByLibraryIDs([default]) leaked a row from library %d: %+v", evt.LibraryID, evt)
+		}
+		if evt.ID == manualEvt.ID {
+			sawManualEvt = true
+		}
+		if wantContractLibEvents[evt.ID] {
+			t.Fatalf("ListEventsByLibraryIDs([default]) leaked contract-library event id %d", evt.ID)
+		}
+	}
+	if !sawManualEvt {
+		t.Fatalf("ListEventsByLibraryIDs([default]) missing DefaultLibraryID manual event id %d", manualEvt.ID)
+	}
+}
+
+func syncContractMapKeys(m map[int64]bool) []int64 {
+	out := make([]int64, 0, len(m))
+	for id := range m {
+		out = append(out, id)
+	}
+	return out
 }
 
 // assertSyncConfigFields pins every round-tripped field on an
@@ -839,6 +1107,9 @@ func assertSyncConfigFields(t *testing.T, got, want *models.EbookSyncConfig) {
 	}
 	if got.ID != want.ID {
 		t.Fatalf("sync config.ID = %d, want %d", got.ID, want.ID)
+	}
+	if got.LibraryID != want.LibraryID {
+		t.Fatalf("sync config.LibraryID = %d, want %d", got.LibraryID, want.LibraryID)
 	}
 	if got.Name != want.Name {
 		t.Fatalf("sync config.Name = %q, want %q", got.Name, want.Name)
@@ -927,6 +1198,29 @@ func assertSyncConfigIsActiveOnDisk(t *testing.T, database *DB, id, want int64) 
 	}
 }
 
+// assertSyncConfigLibraryIDOnDisk pins the raw integer stored in
+// ebook_sync_configs.library_id. The Go read path scans the column into a
+// plain int64, so a regression that wrote 0 (instead of defaulting to
+// DefaultLibraryID via the rollout repair trigger / repository fallback) or the
+// wrong library would still scan cleanly; only this probe makes the actual
+// stored value observable. A NULL on disk would surface as a scan error here,
+// pinning the application-level defaulting invariant even though the rollout
+// migrations intentionally leave the column nullable.
+func assertSyncConfigLibraryIDOnDisk(t *testing.T, database *DB, id, want int64) {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(
+		"SELECT library_id FROM ebook_sync_configs WHERE id = ?")
+	var got int64
+	//#nosec G701 -- probe SQL is test-owned and contains no caller-controlled text; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&got); err != nil {
+		t.Fatalf("probing ebook_sync_configs.library_id for id %d: %v", id, err)
+	}
+	if got != want {
+		t.Fatalf("ebook_sync_configs.library_id for id %d = %d, want %d", id, got, want)
+	}
+}
+
 // assertSyncEventColumnIsNull is the raw NULL probe for nullable columns
 // on ebook_sync_events.
 func assertSyncEventColumnIsNull(t *testing.T, database *DB, id int64, column string) {
@@ -985,6 +1279,27 @@ func assertSyncEventStatusOnDisk(t *testing.T, database *DB, id int64, want stri
 	}
 }
 
+// assertSyncEventLibraryIDOnDisk pins the raw integer stored in
+// ebook_sync_events.library_id, mirroring assertSyncConfigLibraryIDOnDisk.
+// The Go read path scans into a plain int64, so a 0/wrong-library regression
+// is invisible without this probe; a NULL on disk surfaces as a scan error,
+// pinning the application-level defaulting invariant even though the rollout
+// migrations intentionally leave the column nullable.
+func assertSyncEventLibraryIDOnDisk(t *testing.T, database *DB, id, want int64) {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(
+		"SELECT library_id FROM ebook_sync_events WHERE id = ?")
+	var got int64
+	//#nosec G701 -- probe SQL is test-owned and contains no caller-controlled text; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&got); err != nil {
+		t.Fatalf("probing ebook_sync_events.library_id for id %d: %v", id, err)
+	}
+	if got != want {
+		t.Fatalf("ebook_sync_events.library_id for id %d = %d, want %d", id, got, want)
+	}
+}
+
 // forceSyncConfigUpdatedAt deterministically pins ebook_sync_configs.updated_at
 // to a known past millisecond timestamp. The post-Update wall-clock
 // assertion would otherwise race the storage clock when Create and
@@ -1015,18 +1330,18 @@ func forceSyncEventCreatedAt(t *testing.T, database *DB, id, millis int64) {
 	}
 }
 
-// createSyncContractBook inserts a book whose title is tagged with the
-// sync contract prefix so cleanSyncContractTables can scoop it up via
-// the title-LIKE filter. Books are written via a dialect-routed
-// `INSERT ... RETURNING id` so the contract works on both SQLite and
-// Postgres without depending on LastInsertId (which lib/pq does not
-// implement).
-func createSyncContractBook(t *testing.T, database *DB, suffix string) int64 {
+// createSyncContractBook inserts a book whose title is tagged with the sync
+// contract prefix so cleanSyncContractTables can scoop it up via the title-LIKE
+// filter. The library is explicit because sync events may link only to books in
+// the same library. Books are written via a dialect-routed `INSERT ... RETURNING
+// id` so the contract works on both SQLite and Postgres without depending on
+// LastInsertId (which lib/pq does not implement).
+func createSyncContractBook(t *testing.T, database *DB, libraryID int64, suffix string) int64 {
 	t.Helper()
 
 	query := database.Dialect().RewritePlaceholders(`
-		INSERT INTO books (title, source, media_type, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO books (library_id, title, source, media_type, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
@@ -1034,6 +1349,7 @@ func createSyncContractBook(t *testing.T, database *DB, suffix string) int64 {
 	err := database.Writer().QueryRowContext(
 		context.Background(),
 		query,
+		libraryID,
 		syncContractBookTitlePrefix+suffix,
 		"manual",
 		models.MediaTypeUnknown,
