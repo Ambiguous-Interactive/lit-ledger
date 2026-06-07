@@ -35,13 +35,11 @@ func routeAuthenticationMiddleware(svc *services.IdentityService) echo.Middlewar
 					return handleError(c, services.ErrUnauthenticated)
 				}
 				// admin_scope:library routes with handler-level per-library
-				// enforcement (source configs, imports, sync configs/events)
-				// admit any principal who can administer SOME library — instance
-				// admin or a library_admin — and the handler narrows the grant
-				// to the resource's own library. Every other admin-scoped route
-				// (including admin_scope:library surfaces that do NOT yet carry
-				// a library_id dimension, e.g. enrichment jobs) still requires a
-				// full instance admin.
+				// enforcement (source configs, imports, sync configs/events,
+				// enrichment jobs) admit any principal who can administer SOME
+				// library — instance admin or a library_admin — and the handler
+				// narrows the grant to the resource's own library. Every other
+				// admin-scoped route still requires a full instance admin.
 				var permitted bool
 				if routeRequiresLibraryAdminScopedSession(c.Request().Method, c.Path(), c.Request().URL.Path) {
 					permitted = principal.IsLibraryAdminOfAny()
@@ -79,11 +77,11 @@ type routeAuthKey struct {
 // be classified admin_scope:library in route-classification.yaml — both
 // invariants are pinned by TestLibraryAdminScopedRoutesAreLibraryClassified.
 //
-// The remaining admin_scope:library routes (enrichment jobs) are deliberately
-// ABSENT: their resources have no library_id column yet, so there is no
-// per-library grant to enforce and they remain instance_admin-only until that
-// dimension is added. That intentional partition is pinned by
-// TestLibraryClassifiedRoutesArePartitioned.
+// This set now covers EVERY admin_scope:library route: source configs, imports,
+// ebook-sync configs/events, and enrichment jobs all carry a library_id
+// dimension and per-library handler enforcement. The
+// TestLibraryClassifiedRoutesArePartitioned guard confirms no library-classified
+// route is left in an instance-admin-only fallback bucket.
 var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/source-configs"}:                 {},
 	{Method: http.MethodPost, Path: "/api/source-configs"}:                {},
@@ -110,6 +108,12 @@ var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodPost, Path: "/api/sync/configs/:id/stop"}:         {},
 	{Method: http.MethodGet, Path: "/api/sync/events"}:                    {},
 	{Method: http.MethodGet, Path: "/api/sync/events/:id"}:                {},
+	{Method: http.MethodPost, Path: "/api/enrichment/jobs"}:               {},
+	{Method: http.MethodGet, Path: "/api/enrichment/jobs"}:                {},
+	{Method: http.MethodGet, Path: "/api/enrichment/jobs/active"}:         {},
+	{Method: http.MethodPost, Path: "/api/enrichment/jobs/preview"}:       {},
+	{Method: http.MethodGet, Path: "/api/enrichment/jobs/:id"}:            {},
+	{Method: http.MethodPost, Path: "/api/enrichment/jobs/:id/cancel"}:    {},
 }
 
 // adminScopedRoutes mirrors every docs/permissions/route-classification.yaml

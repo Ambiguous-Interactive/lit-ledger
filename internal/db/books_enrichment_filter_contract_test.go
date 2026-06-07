@@ -88,12 +88,14 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 		t.Fatalf("set gamma authors: %v", err)
 	}
 
-	// MediaType filter narrows to the contract physical row, while the
-	// non-contract physical decoy is excluded by the contract title marker.
+	// Every book above defaults to the shared default library, so the filter
+	// assertions below scope to it. MediaType filter narrows to the contract
+	// physical row, while the non-contract physical decoy is excluded by the
+	// contract title marker.
 	ids, err := repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
 		TitleContains: enrichmentFilterContractTitlePrefix,
 		MediaType:     models.MediaTypePhysical,
-	})
+	}, models.DefaultLibraryID)
 	if err != nil {
 		t.Fatalf("filter media: %v", err)
 	}
@@ -104,7 +106,7 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
 		TitleContains: enrichmentFilterContractTitlePrefix,
 		Missing:       []string{models.EnrichmentMissingDescription},
-	})
+	}, models.DefaultLibraryID)
 	if err != nil {
 		t.Fatalf("filter missing: %v", err)
 	}
@@ -113,7 +115,7 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 	// Title substring (case-insensitive), using a contract-specific title.
 	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
 		TitleContains: "CONTRACT ENRICHMENT FILTER BOOK BETA",
-	})
+	}, models.DefaultLibraryID)
 	if err != nil {
 		t.Fatalf("filter title: %v", err)
 	}
@@ -123,7 +125,7 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 	// book IDs when more than one linked contract author matches.
 	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
 		AuthorContains: enrichmentFilterContractAuthorSearchNeedle,
-	})
+	}, models.DefaultLibraryID)
 	if err != nil {
 		t.Fatalf("filter author: %v", err)
 	}
@@ -133,7 +135,7 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
 		Source:         "calibre",
 		AuthorContains: enrichmentFilterContractAuthorSearchNeedle,
-	})
+	}, models.DefaultLibraryID)
 	if err != nil {
 		t.Fatalf("filter source+author: %v", err)
 	}
@@ -145,11 +147,63 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 		BookIDs:   []int64{betaID, alphaID, betaID, 999999},
 		MediaType: models.MediaTypePhysical,
 		Source:    "does-not-matter",
-	})
+	}, models.DefaultLibraryID)
 	if err != nil {
 		t.Fatalf("filter explicit book ids: %v", err)
 	}
 	assertEnrichmentFilterContractIDs(t, ids, alphaID, betaID)
+
+	// --- Library scope -----------------------------------------------------
+	// A book in a SECOND library with the same contract title prefix + missing
+	// description must be invisible to a default-library filter and the only
+	// match for a second-library filter — proving the library_id constraint on
+	// both the composite and explicit-id paths.
+	libraries := NewLibraryRepository(database)
+	secondLibrary := &models.Library{Name: enrichmentFilterContractTitlePrefix + "Second Library"}
+	if _, err := libraries.Create(ctx, secondLibrary); err != nil {
+		t.Fatalf("create second library: %v", err)
+	}
+	otherLibBookID, err := repo.Create(ctx, &models.Book{
+		LibraryID: secondLibrary.ID,
+		Title:     enrichmentFilterContractTitlePrefix + "Delta Other Library Missing Description",
+		Source:    "manual",
+		MediaType: models.MediaTypePhysical,
+	})
+	if err != nil {
+		t.Fatalf("create other-library book: %v", err)
+	}
+
+	// Default-library composite filter does NOT include the second-library book
+	// (re-run AFTER it exists to prove isolation, not just absence).
+	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
+		TitleContains: enrichmentFilterContractTitlePrefix,
+		Missing:       []string{models.EnrichmentMissingDescription},
+	}, models.DefaultLibraryID)
+	if err != nil {
+		t.Fatalf("filter default-library scope: %v", err)
+	}
+	assertEnrichmentFilterContractIDs(t, ids, alphaID)
+
+	// Second-library composite filter returns ONLY the second-library book,
+	// never the default-library alpha/beta/gamma rows.
+	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
+		TitleContains: enrichmentFilterContractTitlePrefix,
+	}, secondLibrary.ID)
+	if err != nil {
+		t.Fatalf("filter second-library scope: %v", err)
+	}
+	assertEnrichmentFilterContractIDs(t, ids, otherLibBookID)
+
+	// Explicit BookIDs are intersected with the library: scoped to the second
+	// library, the default-library alpha id is dropped and only the
+	// second-library book survives.
+	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
+		BookIDs: []int64{alphaID, otherLibBookID},
+	}, secondLibrary.ID)
+	if err != nil {
+		t.Fatalf("filter explicit cross-library: %v", err)
+	}
+	assertEnrichmentFilterContractIDs(t, ids, otherLibBookID)
 }
 
 func assertEnrichmentFilterContractIDs(t *testing.T, got []int64, want ...int64) {

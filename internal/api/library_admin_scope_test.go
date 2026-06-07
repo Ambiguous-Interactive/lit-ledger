@@ -101,16 +101,14 @@ func TestLibraryClassifiedRoutesArePartitioned(t *testing.T) {
 
 	// Routes classified admin_scope:library that remain instance-admin-only
 	// because their resources are not yet library-scoped in the data model.
-	// Tracked as PLAN Phase 6 follow-up; adding a library_id column to these
-	// resources is the prerequisite to moving them into libraryAdminScopedRoutes.
-	pendingInstanceEnforcement := map[routeAuthKey]struct{}{
-		{Method: http.MethodPost, Path: "/api/enrichment/jobs"}:            {},
-		{Method: http.MethodGet, Path: "/api/enrichment/jobs"}:             {},
-		{Method: http.MethodGet, Path: "/api/enrichment/jobs/active"}:      {},
-		{Method: http.MethodPost, Path: "/api/enrichment/jobs/preview"}:    {},
-		{Method: http.MethodGet, Path: "/api/enrichment/jobs/:id"}:         {},
-		{Method: http.MethodPost, Path: "/api/enrichment/jobs/:id/cancel"}: {},
-	}
+	// This bucket is now EMPTY: every admin_scope:library route group (source
+	// configs, imports, ebook-sync configs/events, and — as of migration
+	// 043/047 — enrichment jobs) carries a library_id dimension and per-library
+	// handler enforcement, so all of them live in libraryAdminScopedRoutes. A
+	// newly added library-classified route with no per-library enforcement yet
+	// would be parked here (and the union check below proves nothing is silently
+	// dropped from both buckets).
+	pendingInstanceEnforcement := map[routeAuthKey]struct{}{}
 
 	fixtureLibrary := map[routeAuthKey]struct{}{}
 	for _, entry := range fixture.Classifications {
@@ -960,5 +958,305 @@ func TestSyncHandler_LibraryAdminPerLibraryEnforcement(t *testing.T) {
 	}
 	if adminEvents.Meta.Total != 2 {
 		t.Fatalf("instance admin LIST events total = %d, want 2 (both libraries)", adminEvents.Meta.Total)
+	}
+}
+
+// enrichmentAuthzEnv holds a single DB seeded with two libraries (a book + one
+// completed job each) plus the shared EnrichmentJobService, and a buildEcho
+// factory that wires the enrichment routes to an arbitrary principal over that
+// DB. A single shared DB (unlike newSyncAuthzEcho's per-call DB) is required
+// because the single-active-job invariant is server-wide: the instance-admin
+// assertions must observe the SAME active job the library_admin flow created.
+type enrichmentAuthzEnv struct {
+	database  *db.DB
+	svc       *services.EnrichmentJobService
+	libA      int64
+	libB      int64
+	jobADone  int64 // completed job in library A
+	jobBDone  int64 // completed job in library B
+	buildEcho func(principal *services.AuthPrincipal) *echo.Echo
+}
+
+// newEnrichmentAuthzEnv builds the shared environment. The EnrichmentJobService
+// is constructed WITHOUT a real enricher and is never Start()ed, so the worker
+// never runs — enqueued jobs sit as 'queued' and the HTTP authorization surface
+// is exercised in isolation.
+func newEnrichmentAuthzEnv(t *testing.T) *enrichmentAuthzEnv {
+	t.Helper()
+	ctx := context.Background()
+
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "enrichment-authz.db"), 1)
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	if err := db.RunMigrations(ctx, database.Writer()); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+
+	libraryRepo := db.NewLibraryRepository(database)
+	enrichmentRepo := db.NewEnrichmentJobsRepository(database)
+	bookRepo := db.NewBookRepository(database)
+
+	libraryA := &models.Library{Name: "Enrichment Authz Library A"}
+	if _, err := libraryRepo.Create(ctx, libraryA); err != nil {
+		t.Fatalf("creating library A: %v", err)
+	}
+	libraryB := &models.Library{Name: "Enrichment Authz Library B"}
+	if _, err := libraryRepo.Create(ctx, libraryB); err != nil {
+		t.Fatalf("creating library B: %v", err)
+	}
+
+	// A book in library A so an (empty) filter resolves to a non-empty set when
+	// enqueuing into A. Library B intentionally has no book — a library_admin of
+	// A never reaches B's filter anyway (403 before resolution).
+	bookA := &models.Book{LibraryID: libraryA.ID, Title: "Enrichment Authz Book A", Source: "manual"}
+	if _, err := bookRepo.Create(ctx, bookA); err != nil {
+		t.Fatalf("creating book A: %v", err)
+	}
+
+	// Seed one COMPLETED job in each library (for GetJob/List existence-hiding).
+	// Created + transitioned sequentially so the single-active-job index is
+	// never violated. The enrichment_job_books.book_id column has no FK, so a
+	// placeholder id is sufficient for a seed job.
+	completeSeedJob := func(libraryID int64, label string) int64 {
+		job := &models.EnrichmentJob{
+			LibraryID: libraryID,
+			Filter:    models.EnrichmentFilter{TitleContains: label},
+		}
+		if err := enrichmentRepo.CreateJob(ctx, job, []int64{1}); err != nil {
+			t.Fatalf("seeding job %q: %v", label, err)
+		}
+		if err := enrichmentRepo.MarkRunning(ctx, job.ID); err != nil {
+			t.Fatalf("MarkRunning seed %q: %v", label, err)
+		}
+		if err := enrichmentRepo.MarkJobCompleted(ctx, job.ID, models.EnrichmentJobStatusCompleted, nil); err != nil {
+			t.Fatalf("MarkJobCompleted seed %q: %v", label, err)
+		}
+		return job.ID
+	}
+	jobADone := completeSeedJob(libraryA.ID, "seed-job-A")
+	jobBDone := completeSeedJob(libraryB.ID, "seed-job-B")
+
+	svc := services.NewEnrichmentJobService(enrichmentRepo, nil, bookRepo, nil)
+
+	buildEcho := func(principal *services.AuthPrincipal) *echo.Echo {
+		e := echo.New()
+		e.HTTPErrorHandler = ErrorHandler
+		e.Use(injectPrincipalMiddleware(principal))
+		h := NewEnrichmentJobsHandler(svc, false, nil)
+		e.POST("/api/enrichment/jobs", h.Enqueue)
+		e.GET("/api/enrichment/jobs", h.List)
+		e.GET("/api/enrichment/jobs/active", h.GetActive)
+		e.POST("/api/enrichment/jobs/preview", h.Preview)
+		e.GET("/api/enrichment/jobs/:id", h.GetJob)
+		e.POST("/api/enrichment/jobs/:id/cancel", h.CancelJob)
+		return e
+	}
+
+	return &enrichmentAuthzEnv{
+		database:  database,
+		svc:       svc,
+		libA:      libraryA.ID,
+		libB:      libraryB.ID,
+		jobADone:  jobADone,
+		jobBDone:  jobBDone,
+		buildEcho: buildEcho,
+	}
+}
+
+// TestEnrichmentHandler_LibraryAdminPerLibraryEnforcement proves the
+// handler-level half of the dual-layer model for the bulk-enrichment routes: a
+// library_admin of library A may preview/enqueue into A and read/cancel A's
+// jobs, but is 403 on B's caller-named targets and 404 on B's job ids
+// (existence hidden); GetActive and List are SQL-filtered to A; the global
+// single-active-job conflict (409) never leaks a cross-library job id; and an
+// instance admin sees everything. Mirrors
+// TestSyncHandler_LibraryAdminPerLibraryEnforcement, adapted to the global
+// single-active-job invariant.
+func TestEnrichmentHandler_LibraryAdminPerLibraryEnforcement(t *testing.T) {
+	t.Parallel()
+
+	env := newEnrichmentAuthzEnv(t)
+	if env.libA == env.libB {
+		t.Fatalf("expected distinct library ids, got A=B=%d", env.libA)
+	}
+
+	aEcho := env.buildEcho(libraryAdminPrincipal(42, env.libA))
+
+	// Each rate-limited call (Enqueue, Cancel) uses a unique RemoteAddr so the
+	// shared per-IP cooldown never interferes with the authz matrix. GET/preview
+	// are not rate-limited but get a unique addr anyway for uniformity.
+	ipCounter := 0
+	do := func(e *echo.Echo, method, path, body string) *httptest.ResponseRecorder {
+		ipCounter++
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		}
+		req.RemoteAddr = fmt.Sprintf("10.30.0.%d:1234", ipCounter)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec
+	}
+	enqueueJobID := func(rec *httptest.ResponseRecorder) int64 {
+		var resp ItemResponse[enqueueResponse]
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decoding enqueue response: %v (body=%s)", err, rec.Body.String())
+		}
+		return resp.Data.JobID
+	}
+	activeJob := func(rec *httptest.ResponseRecorder) *models.EnrichmentJob {
+		var resp struct {
+			Data *models.EnrichmentJob `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decoding active response: %v (body=%s)", err, rec.Body.String())
+		}
+		return resp.Data
+	}
+
+	// --- Phase 1: no active job (both seed jobs are completed) --------------
+
+	// PREVIEW: caller-named target B forbidden (403); target A allowed.
+	if rec := do(aEcho, http.MethodPost, "/api/enrichment/jobs/preview", fmt.Sprintf(`{"libraryId":%d,"filter":{}}`, env.libB)); rec.Code != http.StatusForbidden {
+		t.Fatalf("PREVIEW into B: status=%d, want 403. body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := do(aEcho, http.MethodPost, "/api/enrichment/jobs/preview", fmt.Sprintf(`{"libraryId":%d,"filter":{}}`, env.libA)); rec.Code != http.StatusOK {
+		t.Fatalf("PREVIEW into A: status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	} else {
+		var resp ItemResponse[previewResponse]
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decoding preview: %v", err)
+		}
+		if resp.Data.Count != 1 {
+			t.Fatalf("PREVIEW into A count = %d, want 1 (only book A)", resp.Data.Count)
+		}
+	}
+
+	// ENQUEUE: caller-named target B forbidden (403), no job created.
+	if rec := do(aEcho, http.MethodPost, "/api/enrichment/jobs", fmt.Sprintf(`{"libraryId":%d,"filter":{}}`, env.libB)); rec.Code != http.StatusForbidden {
+		t.Fatalf("ENQUEUE into B: status=%d, want 403. body=%s", rec.Code, rec.Body.String())
+	}
+
+	// GET job: A allowed; B's existence is HIDDEN (404).
+	if rec := do(aEcho, http.MethodGet, fmt.Sprintf("/api/enrichment/jobs/%d", env.jobADone), ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET job A: status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := do(aEcho, http.MethodGet, fmt.Sprintf("/api/enrichment/jobs/%d", env.jobBDone), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET job B: status=%d, want 404 (existence hidden). body=%s", rec.Code, rec.Body.String())
+	}
+	// CANCEL job B: hidden (404, authz fires before the cancel); B survives.
+	if rec := do(aEcho, http.MethodPost, fmt.Sprintf("/api/enrichment/jobs/%d/cancel", env.jobBDone), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("CANCEL job B: status=%d, want 404 (existence hidden). body=%s", rec.Code, rec.Body.String())
+	}
+
+	// LIST: filtered to library A only (the completed seed job A), never B's.
+	if rec := do(aEcho, http.MethodGet, "/api/enrichment/jobs", ""); rec.Code != http.StatusOK {
+		t.Fatalf("LIST: status=%d, want 200", rec.Code)
+	} else {
+		var list ListResponse[models.EnrichmentJob]
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("decoding list: %v", err)
+		}
+		sawA := false
+		for _, j := range list.Data {
+			if j.LibraryID != env.libA {
+				t.Fatalf("LIST leaked job from library %d (id=%d); library_admin must see only library %d", j.LibraryID, j.ID, env.libA)
+			}
+			if j.ID == env.jobADone {
+				sawA = true
+			}
+		}
+		if !sawA {
+			t.Fatalf("LIST did not include library A's completed job %d", env.jobADone)
+		}
+	}
+
+	// GETACTIVE: no active job → null.
+	if rec := do(aEcho, http.MethodGet, "/api/enrichment/jobs/active", ""); rec.Code != http.StatusOK || activeJob(rec) != nil {
+		t.Fatalf("GETACTIVE (idle): status=%d job=%v, want 200/null. body=%s", rec.Code, activeJob(rec), rec.Body.String())
+	}
+
+	// --- Phase 2: enqueue into A creates the active job --------------------
+
+	rec := do(aEcho, http.MethodPost, "/api/enrichment/jobs", fmt.Sprintf(`{"libraryId":%d,"filter":{}}`, env.libA))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("ENQUEUE into A: status=%d, want 202. body=%s", rec.Code, rec.Body.String())
+	}
+	jAActive := enqueueJobID(rec)
+	if jAActive <= 0 {
+		t.Fatalf("ENQUEUE into A returned jobId %d, want > 0", jAActive)
+	}
+	if rec := do(aEcho, http.MethodGet, fmt.Sprintf("/api/enrichment/jobs/%d", jAActive), ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET enqueued job A: status=%d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := do(aEcho, http.MethodGet, "/api/enrichment/jobs/active", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GETACTIVE (A active): status=%d, want 200", rec.Code)
+	} else if job := activeJob(rec); job == nil || job.ID != jAActive || job.LibraryID != env.libA {
+		t.Fatalf("GETACTIVE (A active) = %+v, want job %d in library %d", job, jAActive, env.libA)
+	}
+
+	// --- Phase 3: free the slot, seed an active job in B, prove hiding -----
+
+	if rec := do(aEcho, http.MethodPost, fmt.Sprintf("/api/enrichment/jobs/%d/cancel", jAActive), ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("CANCEL job A: status=%d, want 204. body=%s", rec.Code, rec.Body.String())
+	}
+	jBActive := &models.EnrichmentJob{LibraryID: env.libB, Filter: models.EnrichmentFilter{TitleContains: "active-job-B"}}
+	if err := db.NewEnrichmentJobsRepository(env.database).CreateJob(context.Background(), jBActive, []int64{1}); err != nil {
+		t.Fatalf("seeding active job B: %v", err)
+	}
+
+	// A-admin cannot see B's active job: GetActive hides it, GetJob/Cancel 404.
+	if rec := do(aEcho, http.MethodGet, "/api/enrichment/jobs/active", ""); rec.Code != http.StatusOK || activeJob(rec) != nil {
+		t.Fatalf("GETACTIVE (B active, A-admin): status=%d job=%v, want 200/null (hidden). body=%s", rec.Code, activeJob(rec), rec.Body.String())
+	}
+	if rec := do(aEcho, http.MethodGet, fmt.Sprintf("/api/enrichment/jobs/%d", jBActive.ID), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET active job B (A-admin): status=%d, want 404 (hidden)", rec.Code)
+	}
+	if rec := do(aEcho, http.MethodPost, fmt.Sprintf("/api/enrichment/jobs/%d/cancel", jBActive.ID), ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("CANCEL active job B (A-admin): status=%d, want 404 (hidden)", rec.Code)
+	}
+
+	// The KEY leak assertion: A-admin enqueuing into A while B holds the global
+	// active slot gets a 409 whose body does NOT carry B's job id (hidden → 0).
+	rec = do(aEcho, http.MethodPost, "/api/enrichment/jobs", fmt.Sprintf(`{"libraryId":%d,"filter":{}}`, env.libA))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("ENQUEUE into A (B active): status=%d, want 409. body=%s", rec.Code, rec.Body.String())
+	}
+	if leaked := enqueueJobID(rec); leaked != 0 {
+		t.Fatalf("ENQUEUE 409 leaked cross-library active job id %d, want 0 (hidden)", leaked)
+	}
+
+	// --- Phase 4: instance admin sees everything over the same DB ----------
+
+	adminEcho := env.buildEcho(instanceAdminTestPrincipal)
+	if rec := do(adminEcho, http.MethodGet, "/api/enrichment/jobs/active", ""); rec.Code != http.StatusOK {
+		t.Fatalf("instance admin GETACTIVE: status=%d, want 200", rec.Code)
+	} else if job := activeJob(rec); job == nil || job.ID != jBActive.ID {
+		t.Fatalf("instance admin GETACTIVE = %+v, want B's active job %d", job, jBActive.ID)
+	}
+	if rec := do(adminEcho, http.MethodGet, "/api/enrichment/jobs", ""); rec.Code != http.StatusOK {
+		t.Fatalf("instance admin LIST: status=%d, want 200", rec.Code)
+	} else {
+		var list ListResponse[models.EnrichmentJob]
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("decoding admin list: %v", err)
+		}
+		sawB := false
+		for _, j := range list.Data {
+			if j.LibraryID == env.libB {
+				sawB = true
+			}
+		}
+		if !sawB {
+			t.Fatalf("instance admin LIST did not include any library B job; admin must see all libraries")
+		}
+	}
+	// Instance admin's 409 DOES carry the active job id (they may administer it).
+	if rec := do(adminEcho, http.MethodPost, "/api/enrichment/jobs", fmt.Sprintf(`{"libraryId":%d,"filter":{}}`, env.libA)); rec.Code != http.StatusConflict {
+		t.Fatalf("instance admin ENQUEUE (B active): status=%d, want 409. body=%s", rec.Code, rec.Body.String())
+	} else if shown := enqueueJobID(rec); shown != jBActive.ID {
+		t.Fatalf("instance admin ENQUEUE 409 jobId = %d, want %d (admin may see the active job)", shown, jBActive.ID)
 	}
 }

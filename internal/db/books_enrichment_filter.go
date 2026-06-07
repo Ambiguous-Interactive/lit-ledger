@@ -10,9 +10,18 @@ import (
 )
 
 // ListBookIDsForEnrichmentFilter resolves a bulk-enrichment filter to a
-// stable, sorted list of book ids that match. The filter is the wire shape
-// from the API and is resolved here (not in the worker) so a book added
-// AFTER enqueue cannot be surprise-included.
+// stable, sorted list of book ids that match, CONSTRAINED to libraryID. The
+// filter is the wire shape from the API and is resolved here (not in the
+// worker) so a book added AFTER enqueue cannot be surprise-included.
+//
+// libraryID scopes every path (explicit BookIDs AND composite filter) to a
+// single library via `b.library_id = ?`. This is the security boundary that
+// keeps a bulk job — which MUTATES book metadata — from reaching books outside
+// the caller's authorized library: an explicit id from another library is
+// silently dropped (intersection), and the composite filter never matches
+// out-of-library rows. libraryID must be positive; the service resolves the
+// caller's authorized target (defaulting to the shared default library) before
+// calling.
 //
 // Filter semantics:
 //   - MediaType / Source are exact-match filters (single value, not list);
@@ -25,7 +34,10 @@ import (
 //
 // Lives in books_enrichment_filter.go (not books.go) so the bulk-job
 // concern stays out of the per-book CRUD surface.
-func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, filter models.EnrichmentFilter) ([]int64, error) {
+func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, filter models.EnrichmentFilter, libraryID int64) ([]int64, error) {
+	if err := requirePositiveLibraryID("enrichment filter", libraryID); err != nil {
+		return nil, err
+	}
 	if len(filter.BookIDs) > 0 {
 		explicitIDs := normalizedEnrichmentBookIDs(filter.BookIDs)
 		if len(explicitIDs) == 0 {
@@ -35,7 +47,16 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 		ids := make([]int64, 0, len(explicitIDs))
 		if err := forEachInt64Batch(explicitIDs, func(batch []int64) error {
 			placeholders, args := int64InClauseArgs(batch)
-			query := r.rewrite("SELECT b.id FROM books b WHERE b.id IN (" + placeholders + ") ORDER BY b.id ASC")
+			// The library constraint is applied in Go (filtering the scanned
+			// rows) rather than as an extra bound parameter so the
+			// int64InClauseArgs output flows UNMODIFIED into QueryContext — the
+			// batch-helper contract requires the placeholders/args pair to reach
+			// the query in lockstep (TestBatchRepositoryMethodsUseSharedBatchHelper).
+			// This is not a fetch-all-then-filter scan: the result set is bounded
+			// by the caller's explicit id list (and the per-chunk IN clause), and
+			// an id outside the library is dropped, so a caller cannot enrich a
+			// book in a library they are not authorized for.
+			query := r.rewrite("SELECT b.id, b.library_id FROM books b WHERE b.id IN (" + placeholders + ") ORDER BY b.id ASC")
 
 			//#nosec G701 -- query is built from a normalized placeholder list and routed through the fixed dialect rewriter; IDs are still bound as parameters
 			rows, err := r.db.Reader().QueryContext(ctx, query, args...)
@@ -45,9 +66,12 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 			defer rows.Close()
 
 			for rows.Next() {
-				var id int64
-				if err := rows.Scan(&id); err != nil {
+				var id, rowLibraryID int64
+				if err := rows.Scan(&id, &rowLibraryID); err != nil {
 					return fmt.Errorf("enrichment filter: scan explicit id: %w", err)
+				}
+				if rowLibraryID != libraryID {
+					continue
 				}
 				ids = append(ids, id)
 			}
@@ -62,8 +86,13 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 		return ids, nil
 	}
 
-	var conditions []string
-	var args []any
+	// The library constraint is always the first condition, so even an
+	// otherwise-empty filter resolves to "every book in THIS library" rather
+	// than every book server-wide. conditions and args are kept in lockstep
+	// (positional binding), so the library arg is prepended here alongside its
+	// condition.
+	conditions := []string{"b.library_id = ?"}
+	args := []any{libraryID}
 	var fromClause strings.Builder
 	fromClause.WriteString(" FROM books b")
 

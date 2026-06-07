@@ -163,6 +163,27 @@ func (f *fakeEnrichmentRepo) GetActiveJob(_ context.Context) (*models.Enrichment
 	return nil, nil
 }
 
+func (f *fakeEnrichmentRepo) GetActiveJobForLibraries(_ context.Context, libraryIDs []int64) (*models.EnrichmentJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	allowed := make(map[int64]struct{}, len(libraryIDs))
+	for _, id := range libraryIDs {
+		allowed[id] = struct{}{}
+	}
+	for _, j := range f.jobs {
+		if j.Status != models.EnrichmentJobStatusQueued && j.Status != models.EnrichmentJobStatusRunning {
+			continue
+		}
+		if _, ok := allowed[j.LibraryID]; !ok {
+			continue
+		}
+		cp := *j
+		cp.ComputeProgress()
+		return &cp, nil
+	}
+	return nil, nil
+}
+
 func (f *fakeEnrichmentRepo) GetJob(_ context.Context, jobID int64) (*models.EnrichmentJob, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -180,6 +201,33 @@ func (f *fakeEnrichmentRepo) ListJobs(_ context.Context, limit, offset int) ([]m
 	defer f.mu.Unlock()
 	all := make([]models.EnrichmentJob, 0, len(f.jobs))
 	for _, j := range f.jobs {
+		cp := *j
+		cp.ComputeProgress()
+		all = append(all, cp)
+	}
+	total := len(all)
+	if offset >= total {
+		return []models.EnrichmentJob{}, total, nil
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return all[offset:end], total, nil
+}
+
+func (f *fakeEnrichmentRepo) ListJobsByLibraryIDs(_ context.Context, libraryIDs []int64, limit, offset int) ([]models.EnrichmentJob, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	allowed := make(map[int64]struct{}, len(libraryIDs))
+	for _, id := range libraryIDs {
+		allowed[id] = struct{}{}
+	}
+	all := make([]models.EnrichmentJob, 0, len(f.jobs))
+	for _, j := range f.jobs {
+		if _, ok := allowed[j.LibraryID]; !ok {
+			continue
+		}
 		cp := *j
 		cp.ComputeProgress()
 		all = append(all, cp)
@@ -296,15 +344,17 @@ func (f *fakeEnrichmentRepo) RepairOrphans(_ context.Context) (int, error) {
 
 // fakeBookFilterRepo serves up a static set of book ids and rejects unknown ones.
 type fakeBookFilterRepo struct {
-	ids          []int64
-	known        map[int64]bool
-	resolveCalls int
-	lastFilter   models.EnrichmentFilter
+	ids           []int64
+	known         map[int64]bool
+	resolveCalls  int
+	lastFilter    models.EnrichmentFilter
+	lastLibraryID int64
 }
 
-func (f *fakeBookFilterRepo) ResolveEnrichmentFilter(_ context.Context, filter models.EnrichmentFilter) ([]int64, error) {
+func (f *fakeBookFilterRepo) ResolveEnrichmentFilter(_ context.Context, filter models.EnrichmentFilter, libraryID int64) ([]int64, error) {
 	f.resolveCalls++
 	f.lastFilter = filter
+	f.lastLibraryID = libraryID
 	if len(filter.BookIDs) > 0 {
 		seen := make(map[int64]struct{}, len(filter.BookIDs))
 		out := make([]int64, 0, len(filter.BookIDs))
@@ -657,7 +707,7 @@ func TestEnrichmentJobService_ExplicitBookIDsUseBatchedResolver(t *testing.T) {
 
 	got, err := svc.resolveFilter(context.Background(), models.EnrichmentFilter{
 		BookIDs: []int64{3, 999, 1, 3, 2},
-	})
+	}, models.DefaultLibraryID)
 	if err != nil {
 		t.Fatalf("resolveFilter(explicit BookIDs) returned error: %v", err)
 	}

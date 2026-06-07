@@ -48,9 +48,14 @@ import (
 // persisted; rejection surfaces a structured services.ValidationError
 // (literal Message, dynamic context in Detail).
 type enqueueRequest struct {
-	Filter          models.EnrichmentFilter `json:"filter"`
-	ConfidenceFloor *float64                `json:"confidenceFloor,omitempty"`
-	MergeStrategy   *string                 `json:"mergeStrategy,omitempty"`
+	Filter models.EnrichmentFilter `json:"filter"`
+	// LibraryID names the target library the job is scoped to. Omitting it
+	// defaults to the shared DefaultLibraryID (mirroring the repository
+	// default). The caller names the target, so a forbidden target is a
+	// deliberate 403 — matching SyncHandler.CreateConfig.
+	LibraryID       int64    `json:"libraryId,omitempty"`
+	ConfidenceFloor *float64 `json:"confidenceFloor,omitempty"`
+	MergeStrategy   *string  `json:"mergeStrategy,omitempty"`
 }
 
 // enqueueResponse is returned on a successful 202 Accepted Enqueue and on
@@ -152,6 +157,52 @@ func (h *EnrichmentJobsHandler) rejectIfRateLimited(c echo.Context) bool {
 	return true
 }
 
+// authorizeTargetLibrary resolves the caller-named target library (defaulting
+// to DefaultLibraryID when omitted) and authorizes the principal as a
+// library_admin of it. The caller names the target, so a forbidden target is a
+// deliberate 403 (no pre-existing resource's existence is revealed) — mirroring
+// SyncHandler.CreateConfig / SourcesHandlerV2.CreateConfig. Used by both the
+// Enqueue and Preview entrypoints, which each resolve a filter against (and, for
+// Enqueue, mutate the metadata of) the target library's books.
+func (h *EnrichmentJobsHandler) authorizeTargetLibrary(c echo.Context, requested int64) (int64, error) {
+	libraryID := requested
+	if libraryID == 0 {
+		libraryID = models.DefaultLibraryID
+	}
+	if libraryID <= 0 {
+		return 0, &services.ValidationError{Field: "libraryId", Message: "must be a positive library id"}
+	}
+	if _, err := requireLibraryAdmin(c, libraryID); err != nil {
+		return 0, err
+	}
+	return libraryID, nil
+}
+
+// activeJobIDVisibleTo returns jobID only when the caller may administer the
+// library that owns that active job; otherwise it returns 0. This hides the id
+// of an active job in a library the caller cannot access on the Enqueue 409
+// path — the single-active-job invariant is server-wide, so a library_admin of
+// library A enqueuing while library B holds the active slot must get a generic
+// conflict, not B's job id. An instance admin (IsLibraryAdminOf always true)
+// keeps seeing the id, preserving the "switch to the running job" UI affordance.
+func (h *EnrichmentJobsHandler) activeJobIDVisibleTo(c echo.Context, jobID int64) int64 {
+	if jobID <= 0 {
+		return 0
+	}
+	principal, ok := AuthenticatedPrincipal(c)
+	if !ok {
+		return 0
+	}
+	job, err := h.svc.GetJob(c.Request().Context(), jobID)
+	if err != nil || job == nil {
+		return 0
+	}
+	if !principal.IsLibraryAdminOf(job.LibraryID) {
+		return 0
+	}
+	return jobID
+}
+
 // Enqueue handles POST /api/enrichment/jobs.
 //
 // Returns:
@@ -166,9 +217,6 @@ func (h *EnrichmentJobsHandler) rejectIfRateLimited(c echo.Context) bool {
 // worker will use, so the UI doesn't need a follow-up GetJob to render
 // "this job will run with floor=X, strategy=Y".
 func (h *EnrichmentJobsHandler) Enqueue(c echo.Context) error {
-	if h.rejectIfRateLimited(c) {
-		return nil
-	}
 	var req enqueueRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -176,15 +224,29 @@ func (h *EnrichmentJobsHandler) Enqueue(c echo.Context) error {
 	if err := validateEnqueuePolicyOverrides(req); err != nil {
 		return handleError(c, err)
 	}
+	// Authorize the caller-named target library BEFORE the rate-limit side
+	// effect and the enqueue work, so a caller forbidden for the target neither
+	// consumes the shared cooldown nor reaches the service.
+	libraryID, err := h.authorizeTargetLibrary(c, req.LibraryID)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if h.rejectIfRateLimited(c) {
+		return nil
+	}
 	jobID, resolved, err := h.svc.Enqueue(c.Request().Context(), services.EnqueueRequest{
 		Filter:          req.Filter,
+		LibraryID:       libraryID,
 		ConfidenceFloor: req.ConfidenceFloor,
 		MergeStrategy:   req.MergeStrategy,
 	})
 	if err != nil {
 		if errors.Is(err, services.ErrJobInProgress) {
+			// Echo the active job id ONLY when the caller may administer its
+			// library; otherwise return a generic conflict so a cross-library
+			// active job's id is not leaked.
 			return c.JSON(http.StatusConflict, ItemResponse[enqueueResponse]{
-				Data: enqueueResponse{JobID: jobID},
+				Data: enqueueResponse{JobID: h.activeJobIDVisibleTo(c, jobID)},
 			})
 		}
 		return handleError(c, err)
@@ -281,7 +343,14 @@ func (h *EnrichmentJobsHandler) Preview(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
 	}
-	count, err := h.svc.Preview(c.Request().Context(), req.Filter)
+	// Preview resolves the filter against the target library's books, so it
+	// requires the same per-library authorization as Enqueue (caller-named
+	// target → 403 when forbidden).
+	libraryID, err := h.authorizeTargetLibrary(c, req.LibraryID)
+	if err != nil {
+		return handleError(c, err)
+	}
+	count, err := h.svc.Preview(c.Request().Context(), req.Filter, libraryID)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -297,7 +366,20 @@ func (h *EnrichmentJobsHandler) GetActive(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
-	job, err := h.svc.GetActiveJob(c.Request().Context())
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	// Instance admins see the server-wide active job; a library_admin sees the
+	// active job only when it belongs to a library they administer (the
+	// single-active-job invariant is server-wide, so a job active in another
+	// library is hidden as "no active job").
+	var job *models.EnrichmentJob
+	if principal.InstanceAdmin {
+		job, err = h.svc.GetActiveJob(c.Request().Context())
+	} else {
+		job, err = h.svc.GetActiveJobForLibraries(c.Request().Context(), principal.AdminLibraryIDs())
+	}
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -315,7 +397,21 @@ func (h *EnrichmentJobsHandler) GetActive(c echo.Context) error {
 // created_at DESC order.
 func (h *EnrichmentJobsHandler) List(c echo.Context) error {
 	limit, offset := parsePagination(c)
-	jobs, total, err := h.svc.ListJobs(c.Request().Context(), limit, offset)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	// Instance admins see every job; a library_admin sees only jobs in the
+	// libraries they administer, filtered at the SQL layer.
+	var (
+		jobs  []models.EnrichmentJob
+		total int
+	)
+	if principal.InstanceAdmin {
+		jobs, total, err = h.svc.ListJobs(c.Request().Context(), limit, offset)
+	} else {
+		jobs, total, err = h.svc.ListJobsByLibraryIDs(c.Request().Context(), principal.AdminLibraryIDs(), limit, offset)
+	}
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -335,6 +431,12 @@ func (h *EnrichmentJobsHandler) GetJob(c echo.Context) error {
 	}
 	job, err := h.svc.GetJob(c.Request().Context(), id)
 	if err != nil {
+		return handleError(c, err)
+	}
+	// Hide a job in a library the caller cannot administer (404, not 403) so a
+	// library_admin cannot enumerate job ids across the library boundary —
+	// matching the catalog/source-config read convention.
+	if err := authorizeExistingLibraryResource(c, job.LibraryID); err != nil {
 		return handleError(c, err)
 	}
 	limit, offset := parsePagination(c)
@@ -357,12 +459,23 @@ func (h *EnrichmentJobsHandler) GetJob(c echo.Context) error {
 // per client IP (1 / 10 s, shared with Enqueue) so a stuck loop on the
 // frontend cannot hammer the cancellation path.
 func (h *EnrichmentJobsHandler) CancelJob(c echo.Context) error {
-	if h.rejectIfRateLimited(c) {
-		return nil
-	}
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
+	}
+	// Fetch + authorize the job's own library BEFORE the rate-limit side effect
+	// and the cancel mutation: a job in a library the caller cannot administer
+	// is hidden (404), and a forbidden caller does not consume the shared
+	// cooldown.
+	job, err := h.svc.GetJob(c.Request().Context(), id)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := authorizeExistingLibraryResource(c, job.LibraryID); err != nil {
+		return handleError(c, err)
+	}
+	if h.rejectIfRateLimited(c) {
+		return nil
 	}
 	if err := h.svc.Cancel(c.Request().Context(), id); err != nil {
 		return handleError(c, err)

@@ -95,6 +95,15 @@ func (r *EnrichmentJobsRepository) CreateJob(ctx context.Context, job *models.En
 		}
 	}
 
+	// Every job belongs to exactly one library. A zero value defaults to the
+	// shared default library so old binaries (and tests) that do not bind the
+	// column keep working; a negative value is rejected.
+	libraryID, err := defaultLibraryIDWhenUnset("enrichment jobs repository", job.LibraryID)
+	if err != nil {
+		return err
+	}
+	job.LibraryID = libraryID
+
 	job.Status = models.EnrichmentJobStatusQueued
 	job.TotalBooks = len(bookIDs)
 	job.ProcessedBooks = 0
@@ -128,15 +137,16 @@ func (r *EnrichmentJobsRepository) CreateJob(ctx context.Context, job *models.En
 	}
 	insertJobQuery := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO enrichment_jobs (
-			status, filter_json, total_books,
+			library_id, status, filter_json, total_books,
 			processed_books, succeeded_books, failed_books,
 			created_at, confidence_floor, merge_strategy
-		) VALUES (?, ?, ?, 0, 0, 0, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
 		RETURNING id`)
 	var jobID int64
 	//#nosec G701 -- insertJobQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; job fields are still bound as parameters
 	err = tx.QueryRowContext(ctx,
 		insertJobQuery,
+		job.LibraryID,
 		string(job.Status),
 		string(filterJSON),
 		job.TotalBooks,
@@ -391,6 +401,37 @@ func (r *EnrichmentJobsRepository) GetActiveJob(ctx context.Context) (*models.En
 	return job, nil
 }
 
+// GetActiveJobForLibraries returns the single active (queued OR running) job
+// whose library_id is in the supplied set, or (nil, nil) when none exists. It
+// is the membership-scoped companion to GetActiveJob used by the API's
+// GetActive handler for a non-instance-admin library_admin: because the
+// single-active-job invariant is server-wide, a job active in a library the
+// caller cannot administer is correctly hidden (returns nil, indistinguishable
+// from "no active job"). An empty/nil id set returns (nil, nil) WITHOUT
+// touching the database. The internal worker keeps using the unscoped
+// GetActiveJob — it processes jobs from every library.
+func (r *EnrichmentJobsRepository) GetActiveJobForLibraries(ctx context.Context, libraryIDs []int64) (*models.EnrichmentJob, error) {
+	libraryIDs = sortedUniqueInt64s(libraryIDs)
+	if len(libraryIDs) == 0 {
+		return nil, nil
+	}
+	placeholders, args := int64InClauseArgs(libraryIDs)
+	query := r.db.Dialect().RewritePlaceholders(
+		`SELECT ` + enrichmentJobColumns + ` FROM enrichment_jobs` +
+			` WHERE status IN ('queued','running') AND library_id IN (` + placeholders + `)` +
+			` ORDER BY id ASC LIMIT 1`)
+	//#nosec G701 -- placeholders are a fixed count of "?" tokens built from len(libraryIDs); every library id is bound as a parameter, never interpolated
+	row := r.db.Reader().QueryRowContext(ctx, query, args...)
+	job, err := scanEnrichmentJob(row)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return job, nil
+}
+
 // GetJob returns the job with the given id. Returns ErrNotFound when the
 // row does not exist.
 func (r *EnrichmentJobsRepository) GetJob(ctx context.Context, jobID int64) (*models.EnrichmentJob, error) {
@@ -436,6 +477,62 @@ func (r *EnrichmentJobsRepository) ListJobs(ctx context.Context, limit, offset i
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("enrichment repo: iterate job rows: %w", err)
+	}
+	if out == nil {
+		out = []models.EnrichmentJob{}
+	}
+	return out, total, nil
+}
+
+// ListJobsByLibraryIDs returns a page of jobs whose library_id is in the
+// supplied set, ordered identically to ListJobs (created_at DESC, id DESC), and
+// the total count for that filtered set. It is the membership-scoped read used
+// when a non-instance-admin library_admin lists jobs: the library filter lives
+// at the SQL layer so jobs in libraries the caller does not administer are never
+// fetched. An empty/nil id set returns (empty slice, 0, nil) WITHOUT touching
+// the database. A library admin administers a small number of libraries, so a
+// single IN clause is sufficient — there is no cross-batch pagination here.
+// Mirrors SyncRepository.ListEventsByLibraryIDs.
+func (r *EnrichmentJobsRepository) ListJobsByLibraryIDs(ctx context.Context, libraryIDs []int64, limit, offset int) ([]models.EnrichmentJob, int, error) {
+	libraryIDs = sortedUniqueInt64s(libraryIDs)
+	if len(libraryIDs) == 0 {
+		return []models.EnrichmentJob{}, 0, nil
+	}
+	limit, offset = normalizeUnboundedPagination(limit, offset, defaultPaginationLimit)
+
+	placeholders, libArgs := int64InClauseArgs(libraryIDs)
+	whereClause := ` WHERE library_id IN (` + placeholders + `)`
+	countArgs := append([]any{}, libArgs...)
+	queryArgs := append([]any{}, libArgs...)
+
+	countQuery := r.db.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM enrichment_jobs` + whereClause)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; library ids are still bound as parameters
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: count jobs by libraries: %w", err)
+	}
+
+	listQuery := r.db.Dialect().RewritePlaceholders(
+		`SELECT ` + enrichmentJobColumns + ` FROM enrichment_jobs` + whereClause +
+			` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+	queryArgs = append(queryArgs, limit, offset)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; library ids and pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, queryArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: list jobs by libraries: %w", err)
+	}
+	defer rows.Close()
+
+	var out []models.EnrichmentJob
+	for rows.Next() {
+		job, err := scanEnrichmentJobRows(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, *job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("enrichment repo: iterate job-by-library rows: %w", err)
 	}
 	if out == nil {
 		out = []models.EnrichmentJob{}
@@ -669,7 +766,7 @@ func (r *EnrichmentJobsRepository) statusOf(ctx context.Context, jobID int64) (m
 // path that materializes a *models.EnrichmentJob. Adding a column is a
 // three-touchpoint change: this constant, scanEnrichmentJob, and the
 // Create/MarkBook/MarkJob INSERT/UPDATE statements above.
-const enrichmentJobColumns = `id, status, filter_json,
+const enrichmentJobColumns = `id, library_id, status, filter_json,
 		total_books, processed_books, succeeded_books, failed_books,
 		created_at, started_at, finished_at, last_error,
 		confidence_floor, merge_strategy`
@@ -709,6 +806,7 @@ func scanEnrichmentJobRows(scanner enrichmentScannable) (*models.EnrichmentJob, 
 	)
 	if err := scanner.Scan(
 		&job.ID,
+		&job.LibraryID,
 		&statusStr,
 		&filterJSON,
 		&job.TotalBooks,

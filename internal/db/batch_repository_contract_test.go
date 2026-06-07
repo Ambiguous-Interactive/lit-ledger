@@ -232,7 +232,7 @@ func TestBatchRepositoryReadsCrossQueryParameterChunks(t *testing.T) {
 
 		enrichmentIDs, err := books.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
 			BookIDs: append([]int64{bookIDs[len(bookIDs)-1]}, bookIDs...),
-		})
+		}, models.DefaultLibraryID)
 		if err != nil {
 			t.Fatalf("ListBookIDsForEnrichmentFilter(cross-chunk explicit ids) returned error: %v", err)
 		}

@@ -101,8 +101,10 @@ type enrichmentRepoIface interface {
 	MarkJobCompleted(ctx context.Context, jobID int64, status models.EnrichmentJobStatus, lastErr *string) error
 	MarkRemainingSkipped(ctx context.Context, jobID int64) (int, error)
 	GetActiveJob(ctx context.Context) (*models.EnrichmentJob, error)
+	GetActiveJobForLibraries(ctx context.Context, libraryIDs []int64) (*models.EnrichmentJob, error)
 	GetJob(ctx context.Context, jobID int64) (*models.EnrichmentJob, error)
 	ListJobs(ctx context.Context, limit, offset int) ([]models.EnrichmentJob, int, error)
+	ListJobsByLibraryIDs(ctx context.Context, libraryIDs []int64, limit, offset int) ([]models.EnrichmentJob, int, error)
 	ListJobBooks(ctx context.Context, jobID int64, limit, offset int) ([]models.EnrichmentJobBook, int, error)
 	ListPendingBookIDs(ctx context.Context, jobID int64) ([]int64, error)
 	CancelJob(ctx context.Context, jobID int64) error
@@ -110,9 +112,11 @@ type enrichmentRepoIface interface {
 }
 
 // enrichmentBookFilterRepo is the subset of *db.BookRepository the service
-// uses to resolve filters into book-id lists.
+// uses to resolve filters into book-id lists. The libraryID argument scopes
+// resolution to a single library so a bulk job cannot reach books the caller
+// is not authorized to mutate.
 type enrichmentBookFilterRepo interface {
-	ResolveEnrichmentFilter(ctx context.Context, filter models.EnrichmentFilter) ([]int64, error)
+	ResolveEnrichmentFilter(ctx context.Context, filter models.EnrichmentFilter, libraryID int64) ([]int64, error)
 }
 
 // EnrichmentJobService owns the persistent bulk enrichment pipeline.
@@ -298,7 +302,13 @@ func (s *EnrichmentJobService) Stop(ctx context.Context) error {
 // ultimately the package defaults). API callers validate the values
 // before populating the request.
 type EnqueueRequest struct {
-	Filter          models.EnrichmentFilter
+	Filter models.EnrichmentFilter
+	// LibraryID is the library the job is scoped to. The API handler resolves
+	// and authorizes this target (defaulting to the shared default library when
+	// omitted) before calling; a zero value here defaults to the default
+	// library so direct callers and tests keep working. Filter resolution and
+	// the persisted job row are both constrained to it.
+	LibraryID       int64
 	ConfidenceFloor *float64
 	MergeStrategy   *string
 }
@@ -329,7 +339,14 @@ func (s *EnrichmentJobService) Enqueue(ctx context.Context, req EnqueueRequest) 
 	if err := s.validateFilter(&filter); err != nil {
 		return 0, resolved, err
 	}
-	// Single-active-job guard. MUST be the first statement after filter
+	// Resolve the target library. This is a PURE computation (no I/O), so it
+	// does not violate the single-active-job contract that GetActiveJob be the
+	// first repository call after filter validation.
+	libraryID := req.LibraryID
+	if libraryID == 0 {
+		libraryID = models.DefaultLibraryID
+	}
+	// Single-active-job guard. MUST be the first repository call after filter
 	// validation — locked in by enrichment_job_single_active_contract_test.go.
 	active, err := s.repo.GetActiveJob(ctx)
 	if err != nil {
@@ -339,7 +356,7 @@ func (s *EnrichmentJobService) Enqueue(ctx context.Context, req EnqueueRequest) 
 		return active.ID, resolved, ErrJobInProgress
 	}
 
-	bookIDs, err := s.resolveFilter(ctx, filter)
+	bookIDs, err := s.resolveFilter(ctx, filter, libraryID)
 	if err != nil {
 		return 0, resolved, err
 	}
@@ -351,6 +368,7 @@ func (s *EnrichmentJobService) Enqueue(ctx context.Context, req EnqueueRequest) 
 	}
 
 	job := &models.EnrichmentJob{
+		LibraryID:       libraryID,
 		Status:          models.EnrichmentJobStatusQueued,
 		Filter:          filter,
 		CreatedAt:       models.Now(),
@@ -545,13 +563,18 @@ func (s *EnrichmentJobService) Cancel(ctx context.Context, jobID int64) error {
 	return nil
 }
 
-// Preview resolves a filter to a count without enqueuing a job. Used by the
-// filter dialog's live "Will enrich N books" counter.
-func (s *EnrichmentJobService) Preview(ctx context.Context, filter models.EnrichmentFilter) (int, error) {
+// Preview resolves a filter to a count without enqueuing a job, scoped to
+// libraryID (the caller's authorized target, defaulting to the shared default
+// library when zero). Used by the filter dialog's live "Will enrich N books"
+// counter.
+func (s *EnrichmentJobService) Preview(ctx context.Context, filter models.EnrichmentFilter, libraryID int64) (int, error) {
 	if err := s.validateFilter(&filter); err != nil {
 		return 0, err
 	}
-	bookIDs, err := s.resolveFilter(ctx, filter)
+	if libraryID == 0 {
+		libraryID = models.DefaultLibraryID
+	}
+	bookIDs, err := s.resolveFilter(ctx, filter, libraryID)
 	if err != nil {
 		return 0, err
 	}
@@ -560,9 +583,18 @@ func (s *EnrichmentJobService) Preview(ctx context.Context, filter models.Enrich
 
 // GetActiveJob returns the currently-active job (queued or running), or nil
 // when none exists. Exposed on the service so the API layer doesn't need
-// direct repo access.
+// direct repo access. This is the UNSCOPED read used for the instance-admin
+// view; library admins use GetActiveJobForLibraries.
 func (s *EnrichmentJobService) GetActiveJob(ctx context.Context) (*models.EnrichmentJob, error) {
 	return s.repo.GetActiveJob(ctx)
+}
+
+// GetActiveJobForLibraries returns the active job only when it belongs to one
+// of the supplied libraries, else nil. Used by the API GetActive handler for a
+// non-instance-admin library_admin so an active job in another library is
+// hidden (nil, indistinguishable from "no active job").
+func (s *EnrichmentJobService) GetActiveJobForLibraries(ctx context.Context, libraryIDs []int64) (*models.EnrichmentJob, error) {
+	return s.repo.GetActiveJobForLibraries(ctx, libraryIDs)
 }
 
 // GetJob returns the job with the given id.
@@ -570,9 +602,18 @@ func (s *EnrichmentJobService) GetJob(ctx context.Context, jobID int64) (*models
 	return s.repo.GetJob(ctx, jobID)
 }
 
-// ListJobs returns a page of jobs and the total count.
+// ListJobs returns a page of jobs and the total count. This is the UNSCOPED
+// read used for the instance-admin view; library admins use
+// ListJobsByLibraryIDs.
 func (s *EnrichmentJobService) ListJobs(ctx context.Context, limit, offset int) ([]models.EnrichmentJob, int, error) {
 	return s.repo.ListJobs(ctx, limit, offset)
+}
+
+// ListJobsByLibraryIDs returns a page of jobs in the supplied libraries and the
+// total for that filtered set. Used by the API List handler for a
+// non-instance-admin library_admin so jobs in other libraries never surface.
+func (s *EnrichmentJobService) ListJobsByLibraryIDs(ctx context.Context, libraryIDs []int64, limit, offset int) ([]models.EnrichmentJob, int, error) {
+	return s.repo.ListJobsByLibraryIDs(ctx, libraryIDs, limit, offset)
 }
 
 // ListJobBooks returns a page of per-book outcome rows for the job.
@@ -647,10 +688,12 @@ func shapeValidationError(err error) *ValidationError {
 }
 
 // resolveFilter returns the deduplicated, sorted set of existing book ids
-// matched by filter. Explicit BookIDs still flow through the repository so
-// large caller-provided sets use the same batched SQL path as other filters.
-func (s *EnrichmentJobService) resolveFilter(ctx context.Context, filter models.EnrichmentFilter) ([]int64, error) {
-	return s.booksRepo.ResolveEnrichmentFilter(ctx, filter)
+// matched by filter, scoped to libraryID. Explicit BookIDs still flow through
+// the repository so large caller-provided sets use the same batched SQL path as
+// other filters (and are intersected with the library, dropping ids the caller
+// is not authorized to mutate).
+func (s *EnrichmentJobService) resolveFilter(ctx context.Context, filter models.EnrichmentFilter, libraryID int64) ([]int64, error) {
+	return s.booksRepo.ResolveEnrichmentFilter(ctx, filter, libraryID)
 }
 
 // signal wakes the worker without blocking. Buffered channel of size 1.
@@ -996,11 +1039,11 @@ type enrichmentBookFilterRepoAdapter struct {
 	repo *db.BookRepository
 }
 
-// ResolveEnrichmentFilter executes the SQL filter against the books table
-// and returns the matched id list.
-func (a *enrichmentBookFilterRepoAdapter) ResolveEnrichmentFilter(ctx context.Context, filter models.EnrichmentFilter) ([]int64, error) {
+// ResolveEnrichmentFilter executes the SQL filter against the books table,
+// scoped to libraryID, and returns the matched id list.
+func (a *enrichmentBookFilterRepoAdapter) ResolveEnrichmentFilter(ctx context.Context, filter models.EnrichmentFilter, libraryID int64) ([]int64, error) {
 	if a == nil || a.repo == nil {
 		return nil, errors.New("enrichment job service: book repo unset")
 	}
-	return a.repo.ListBookIDsForEnrichmentFilter(ctx, filter)
+	return a.repo.ListBookIDsForEnrichmentFilter(ctx, filter, libraryID)
 }

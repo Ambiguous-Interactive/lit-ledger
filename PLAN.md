@@ -2351,14 +2351,17 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   to instance_admin) is deferred until LibraryAdmin principals exist; tracked
   in the follow-ups below.
 - [ ] Make authorization service-level, not only handler-level. ✅ Book,
-      user-content, recommendation-list, loan, and notification services now
-      have principal-aware methods for the completed slices; enrichment and
-      some projection services still rely on handler/middleware preflights
-      (admin-scoped by design) and stay open.
+      user-content, recommendation-list, loan, notification, and enrichment-job
+      services now have principal-aware methods for the completed slices. The
+      remaining open surface is the `ActivityService` aggregation (`/api/activity`
+      + its SSE stream), which still reads the unscoped `GetActiveJob` and is
+      classified `authenticated`, so it exposes the active enrichment job's id +
+      progress cross-library — tracked in the follow-ups below.
 - [ ] Ensure list endpoints never fetch all rows then filter in memory for
       security-sensitive resources. ✅ Completed catalog, user-content,
-      recommendation, loan, and notification list/count endpoints use SQL-level
-      membership filters; remaining Phase 6 surfaces stay open.
+      recommendation, loan, notification, and enrichment-job list/count
+      endpoints use SQL-level membership filters; the `ActivityService`
+      aggregation remains the open surface (tracked below).
 - [ ] Membership-filter the notification Create-time fan-out (Web Push, SNS,
       and the `/api/events` bus frame) before wiring any production notification
       producer. The read/list/stream paths are membership-filtered, but the
@@ -2398,13 +2401,11 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       `TestLibraryAdminScopedRoutesAreLibraryClassified` /
       `TestLibraryClassifiedRoutesArePartitioned` fixture-partition guards.
       Sync configs joined this gate in a later slice (migration
-      `042`/`046`); the remaining deferred `admin_scope: library` routes are
-      enrichment jobs, which stay instance_admin-only at the middleware until a
-      `library_id` column is added to the enrichment job model (the job filter
-      mutates book metadata, so it must be library-constrained first). This
-      interim state is pinned by
-      `TestLibraryClassifiedRoutesArePartitioned` and noted in
-      `route-classification.yaml`.
+      `042`/`046`), and enrichment jobs joined in a further slice (migration
+      `043`/`047`), so EVERY `admin_scope: library` route group is now
+      per-library library-admin enforced. The
+      `TestLibraryClassifiedRoutesArePartitioned` `pendingInstanceEnforcement`
+      bucket is now empty.
 - [x] Give sync configs (`ebook_sync_configs`) a `library_id` dimension and
       move their `admin_scope: library` routes into per-library library-admin
       enforcement. ✅ SQLite migration `042_sync_library_scope.sql` / Postgres
@@ -2427,20 +2428,69 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       on-disk `library_id` probes for the default/explicit branches on both
       tables), and the `TestLibraryClassifiedRoutesArePartitioned` guard (sync
       routes moved out of the pending bucket).
-- [ ] Give enrichment jobs (`enrichment_jobs`) a `library_id` dimension and move
+- [x] Give enrichment jobs (`enrichment_jobs`) a `library_id` dimension and move
       their `admin_scope: library` routes into `libraryAdminScopedRoutes` with
       per-library `requireLibraryAdmin` handler enforcement, completing the
-      library-admin gating for the LAST `admin_scope: library` route group.
+      library-admin gating for the LAST `admin_scope: library` route group. ✅
+      SQLite migration `043_enrichment_library_scope.sql` / Postgres
+      `047_enrichment_library_scope.sql` add a nullable `library_id` to
+      `enrichment_jobs` (backfilled to `DefaultLibraryID`, with an SQLite
+      `AFTER INSERT` repair trigger / Postgres `DEFAULT 1` for old-binary
+      rolling-deploy compatibility). Every job belongs to exactly one library.
       Distinct from the sync slice because enrichment jobs MUTATE book metadata:
-      the job's filter (`ListBookIDsForEnrichmentFilter`) must be constrained to
-      the authorized library so a library admin cannot enrich books in other
-      libraries, the per-job global single-active-job index stays unchanged (one
-      active job server-wide — decided 2026-06-06), and the `Enqueue` 409
-      conflict / `GetActiveJob` / list paths must existence-hide other
-      libraries' jobs. Until shipped, the 6 `/api/enrichment/jobs/*` routes
-      remain instance-admin-only at the middleware, pinned by
-      `TestLibraryClassifiedRoutesArePartitioned`'s `pendingInstanceEnforcement`
-      bucket and noted in `route-classification.yaml`.
+      `ListBookIDsForEnrichmentFilter` is now constrained to the authorized
+      library on BOTH paths — the composite filter seeds `b.library_id = ?` as
+      its first condition, and the explicit-`bookIds` path intersects the
+      scanned rows with the library in Go (preserving the batch-helper AST
+      contract by leaving `int64InClauseArgs` output unmodified) — so a library
+      admin cannot enrich books in other libraries. The per-job global
+      single-active-job index stays unchanged (one active job server-wide —
+      decided 2026-06-06; the migrations leave `idx_enrichment_jobs_one_active`
+      untouched). The 6 `/api/enrichment/jobs/*` routes now apply the ADR-0002
+      §D7 dual-layer gate: the middleware admits any `IsLibraryAdminOfAny`
+      principal, and every handler narrows the grant — `Enqueue`/`Preview`
+      resolve+authorize the caller-named target (`requireLibraryAdmin`, 403);
+      `GetJob`/`CancelJob` fetch then `authorizeExistingLibraryResource` (404
+      existence-hiding); `List`/`GetActive` branch on `principal.InstanceAdmin`
+      vs the SQL-filtered `ListJobsByLibraryIDs` / `GetActiveJobForLibraries`.
+      The `Enqueue` 409 conflict echoes the active job id ONLY when the caller
+      may administer that job's library (`activeJobIDVisibleTo`), else 0, so a
+      cross-library active job id never leaks. The worker keeps using the
+      GLOBAL `GetActiveJob` and processes the pre-resolved, already-scoped
+      `enrichment_job_books` set. Covered by the dual-DB
+      `TestEnrichmentJobsRepositoryContract` library-scope slices (on-disk
+      `library_id` probe, scoped active/list reads), the
+      `TestBookRepository_ListBookIDsForEnrichmentFilterContract` cross-library
+      isolation cases, the `TestEnrichmentHandler_LibraryAdminPerLibraryEnforcement`
+      per-library matrix (incl. the 409 id-hiding), the rolling-deploy
+      legacy-insert backfill + trigger×one-active-index assertion, and the
+      drained `TestLibraryClassifiedRoutesArePartitioned` bucket (now empty —
+      every `admin_scope: library` route group is per-library enforced).
+- [ ] Membership-filter the `ActivityService` aggregation (`/api/activity` and
+      its SSE stream). It is the remaining cross-library existence-hiding gap:
+      `activity_service.go::fetchEnrichment` reads the UNSCOPED `GetActiveJob`
+      and the routes are classified `authenticated`, so any signed-in user can
+      see the active enrichment job's id + book counts regardless of library —
+      undercutting the 409/`GetActive` existence-hiding shipped for the six
+      `/api/enrichment/jobs/*` routes. Thread the principal through
+      `ActivityService.List`/`Subscribe`, drop or anonymize the enrichment entry
+      when `!principal.IsLibraryAdminOf(job.LibraryID)`, and apply the same
+      audience filter to the `TopicJobs` stream frames. Decide the policy for the
+      instance-scoped activity kinds (calibre sync, mega backup, deps) at the
+      same time — they should be instance-admin-only. (Pre-existing gap predating
+      the enrichment slice; `route-classification.yaml` already flags the
+      service-layer filter as required.)
+- [ ] Add enrichment-dialog library-target parity (CLAUDE.md rule 61). The
+      backend now per-library-gates enqueue/preview, but the web
+      `EnrichmentFilterDialog` still omits `libraryId`, so a scoped library_admin
+      of a non-default library cannot enqueue from the UI (the omitted target
+      defaults to the default library → 403). Mirror the Sources / EbookSync
+      forms: derive finite library-admin targets from the auth context's
+      `libraryRoles` via `web/src/lib/library-targets.ts`, render a target
+      selector, and send `libraryId` on `enqueueEnrichmentJob`. Also add the
+      additive `libraryId` field to the `EnrichmentJob` TS type for wire
+      accuracy. Not a regression (enrichment was instance-admin-only before this
+      slice); instance admins and default-library admins are unaffected.
 
 ### Public Interfaces
 

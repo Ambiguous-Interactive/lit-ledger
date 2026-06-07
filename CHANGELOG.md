@@ -61,8 +61,25 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   SQL-filtered to the caller's administered libraries. Ingested events and
   their linked catalog books inherit their triggering config's library, and
   library-admin create forms now carry the selected administered `libraryId`.
-  Enrichment jobs remain instance-admin-only pending their own `library_id`
-  dimension.
+
+- Add a `library_id` dimension to bulk metadata enrichment jobs
+  (`enrichment_jobs`, default-library backed for legacy and old-binary rows),
+  completing per-library `library_admin` enforcement for the last
+  `admin_scope: library` route group — all six `/api/enrichment/jobs/*` routes
+  move from instance-admin-only into the coarse "administers some library" gate
+  plus per-resource "administers _this_ library" enforcement at every handler.
+  Every job now belongs to exactly one library: enqueue and preview resolve the
+  filter against (and a running job mutates the metadata of) only the target
+  library's books — including explicit `bookIds`, which are intersected with the
+  library — so a library admin cannot enrich books elsewhere. Job listings and
+  the active-job summary are SQL-filtered to the caller's administered libraries;
+  job-by-id reads and cancels return 404 for cross-library jobs (existence
+  hidden); enqueue and preview return 403 for a forbidden target library. The
+  single-active-job invariant stays server-wide, and the resulting `409 Conflict`
+  no longer echoes the active job's id when it belongs to a library the caller
+  cannot administer. Operator note: an enqueue that omits `libraryId` now targets
+  the default library rather than the entire instance, so a multi-library
+  instance admin enriches one library per job.
 
 ### Changed
 

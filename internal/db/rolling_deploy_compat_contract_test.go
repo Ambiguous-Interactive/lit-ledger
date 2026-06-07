@@ -308,6 +308,12 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		snippet:    "CREATE TRIGGER ebook_sync_events_book_library_id_au",
 		reason:     "Phase 6 sync library scope rollout: additive old-binary repair trigger that keeps ebook_sync book library ownership aligned when a legacy ingest attaches book_id after inserting the event.",
 	},
+	{
+		pathSuffix: "internal/db/migrations/043_enrichment_library_scope.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER enrichment_jobs_library_id_default_ai",
+		reason:     "Phase 6 enrichment library scope rollout: additive old-binary repair trigger for omitted enrichment_jobs.library_id values.",
+	},
 }
 
 type rollingDeployMigrationFinding struct {
@@ -510,6 +516,29 @@ func runRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumnsContract(t *te
 	if !confidenceFloorNull || !mergeStrategyNull {
 		t.Fatalf("legacy enrichment job added-column NULL state = confidence_floor:%v merge_strategy:%v; want both true",
 			confidenceFloorNull, mergeStrategyNull)
+	}
+
+	// library_id is the actual subject of migration 043/047: an old binary that
+	// omits it must still land a valid row whose library_id is backfilled to the
+	// default library — by the SQLite AFTER INSERT trigger / the Postgres
+	// DEFAULT 1. This is the one novel risk of the slice, because enrichment_jobs
+	// (unlike the sync tables) carries the global single-active partial unique
+	// index: the trigger's UPDATE fires on a row already in
+	// idx_enrichment_jobs_one_active. Assert both that library_id landed on disk
+	// AND that the status is untouched (still 'queued'), proving the backfill
+	// does not disturb the active-job key. (This is also the only rolling-deploy
+	// coverage of the trigger/DEFAULT path on an active-status row on Postgres.)
+	assertEnrichmentJobLibraryIDOnDisk(t, database, jobID, models.DefaultLibraryID)
+	var statusAfterBackfill string
+	statusQuery := database.Dialect().RewritePlaceholders(
+		`SELECT status FROM enrichment_jobs WHERE id = ?`)
+	//#nosec G701 -- test-owned SQL template passed through the dialect placeholder rewriter; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(ctx, statusQuery, jobID).Scan(&statusAfterBackfill); err != nil {
+		t.Fatalf("read status after library_id backfill: %v", err)
+	}
+	if statusAfterBackfill != string(models.EnrichmentJobStatusQueued) {
+		t.Fatalf("legacy enrichment job status after library_id backfill = %q, want %q (trigger must not disturb the active-job key)",
+			statusAfterBackfill, string(models.EnrichmentJobStatusQueued))
 	}
 
 	repo := NewEnrichmentJobsRepository(database)

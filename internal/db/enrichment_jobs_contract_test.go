@@ -243,6 +243,14 @@ func runEnrichmentJobsRepositoryContract(t *testing.T, database *DB) {
 	assertEnrichmentJobColumnIsNull(t, database, preservedJob.ID, "last_error")
 	assertEnrichmentJobColumnIsNotNull(t, database, preservedJob.ID, "confidence_floor")
 	assertEnrichmentJobColumnIsNotNull(t, database, preservedJob.ID, "merge_strategy")
+	// preservedJob supplied no LibraryID (zero), so CreateJob defaults it to the
+	// shared default library on BOTH the in-memory struct and on disk. The Go
+	// read path scans library_id into a plain int64, so only a raw probe catches
+	// a 0/wrong-library regression.
+	if preservedJob.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("CreateJob(preserved) LibraryID = %d, want %d (default-library backfill)", preservedJob.LibraryID, models.DefaultLibraryID)
+	}
+	assertEnrichmentJobLibraryIDOnDisk(t, database, preservedJob.ID, models.DefaultLibraryID)
 	// ListJobs delta: exactly +1.
 	_, postCreateTotal, err := repo.ListJobs(ctx, 1, 0)
 	if err != nil {
@@ -267,6 +275,9 @@ func runEnrichmentJobsRepositoryContract(t *testing.T, database *DB) {
 	if gotPreserved.MergeStrategy == nil || *gotPreserved.MergeStrategy != strategyVal {
 		t.Fatalf("GetJob(preserved).MergeStrategy = %v, want %v", gotPreserved.MergeStrategy, strategyVal)
 	}
+	if gotPreserved.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("GetJob(preserved).LibraryID = %d, want %d", gotPreserved.LibraryID, models.DefaultLibraryID)
+	}
 
 	// Transition preservedJob to completed so subsequent contract jobs can
 	// be inserted without tripping the single-active-job partial unique
@@ -277,6 +288,90 @@ func runEnrichmentJobsRepositoryContract(t *testing.T, database *DB) {
 	}
 	if err := repo.MarkJobCompleted(ctx, preservedJob.ID, models.EnrichmentJobStatusCompleted, nil); err != nil {
 		t.Fatalf("MarkJobCompleted(preserved) returned error: %v", err)
+	}
+
+	// --- Library scope: explicit library + scoped reads -----------------
+	// No job is active here (preservedJob + decoy are completed), so a job in a
+	// SECOND library can be created and exercised against the new library-scoped
+	// reads before the rest of the matrix resumes.
+	secondLibrary := &models.Library{Name: enrichmentJobsContractMarker + " second library"}
+	if _, err := NewLibraryRepository(database).Create(ctx, secondLibrary); err != nil {
+		t.Fatalf("create second library: %v", err)
+	}
+	scopedJob := &models.EnrichmentJob{
+		LibraryID: secondLibrary.ID,
+		Filter:    models.EnrichmentFilter{TitleContains: enrichmentJobsContractMarker + " scoped"},
+	}
+	if err := repo.CreateJob(ctx, scopedJob, []int64{201, 202}); err != nil {
+		t.Fatalf("CreateJob(scoped) returned error: %v", err)
+	}
+	if scopedJob.LibraryID != secondLibrary.ID {
+		t.Fatalf("CreateJob(scoped) LibraryID = %d, want %d (explicit library not preserved)", scopedJob.LibraryID, secondLibrary.ID)
+	}
+	assertEnrichmentJobLibraryIDOnDisk(t, database, scopedJob.ID, secondLibrary.ID)
+	if gotScoped, err := repo.GetJob(ctx, scopedJob.ID); err != nil {
+		t.Fatalf("GetJob(scoped) returned error: %v", err)
+	} else if gotScoped.LibraryID != secondLibrary.ID {
+		t.Fatalf("GetJob(scoped).LibraryID = %d, want %d", gotScoped.LibraryID, secondLibrary.ID)
+	}
+
+	// scopedJob is the single active (queued) job now. GetActiveJobForLibraries
+	// surfaces it to its own library, hides it from others, and the empty set
+	// touches no rows — while the unscoped GetActiveJob (worker path) still sees
+	// it server-wide.
+	if got, err := repo.GetActiveJobForLibraries(ctx, []int64{secondLibrary.ID}); err != nil {
+		t.Fatalf("GetActiveJobForLibraries(second) error: %v", err)
+	} else if got == nil || got.ID != scopedJob.ID {
+		t.Fatalf("GetActiveJobForLibraries(second) = %+v, want job %d", got, scopedJob.ID)
+	}
+	if got, err := repo.GetActiveJobForLibraries(ctx, []int64{models.DefaultLibraryID}); err != nil {
+		t.Fatalf("GetActiveJobForLibraries(default) error: %v", err)
+	} else if got != nil {
+		t.Fatalf("GetActiveJobForLibraries(default) = %+v, want nil (active job is in another library)", got)
+	}
+	if got, err := repo.GetActiveJobForLibraries(ctx, nil); err != nil {
+		t.Fatalf("GetActiveJobForLibraries(nil) error: %v", err)
+	} else if got != nil {
+		t.Fatalf("GetActiveJobForLibraries(nil) = %+v, want nil (empty set touches no rows)", got)
+	}
+	if got, err := repo.GetActiveJob(ctx); err != nil {
+		t.Fatalf("GetActiveJob(global) error: %v", err)
+	} else if got == nil || got.ID != scopedJob.ID {
+		t.Fatalf("GetActiveJob(global) = %+v, want job %d (worker path stays server-wide)", got, scopedJob.ID)
+	}
+
+	// ListJobsByLibraryIDs: the second library sees only scopedJob; the default
+	// library sees default-library jobs but NOT scopedJob; the empty set returns
+	// nothing without touching the database.
+	if secondList, secondTotal, err := repo.ListJobsByLibraryIDs(ctx, []int64{secondLibrary.ID}, 50, 0); err != nil {
+		t.Fatalf("ListJobsByLibraryIDs(second) error: %v", err)
+	} else if secondTotal != 1 || len(secondList) != 1 || secondList[0].ID != scopedJob.ID {
+		t.Fatalf("ListJobsByLibraryIDs(second) = %+v (total %d), want only job %d", secondList, secondTotal, scopedJob.ID)
+	}
+	defaultList, _, err := repo.ListJobsByLibraryIDs(ctx, []int64{models.DefaultLibraryID}, 50, 0)
+	if err != nil {
+		t.Fatalf("ListJobsByLibraryIDs(default) error: %v", err)
+	}
+	for _, j := range defaultList {
+		if j.ID == scopedJob.ID {
+			t.Fatalf("ListJobsByLibraryIDs(default) leaked second-library job %d", scopedJob.ID)
+		}
+		if j.LibraryID != models.DefaultLibraryID {
+			t.Fatalf("ListJobsByLibraryIDs(default) returned job %d in library %d, want only default library", j.ID, j.LibraryID)
+		}
+	}
+	if emptyList, emptyTotal, err := repo.ListJobsByLibraryIDs(ctx, nil, 50, 0); err != nil {
+		t.Fatalf("ListJobsByLibraryIDs(nil) error: %v", err)
+	} else if emptyTotal != 0 || len(emptyList) != 0 {
+		t.Fatalf("ListJobsByLibraryIDs(nil) = %+v (total %d), want empty (empty set touches no rows)", emptyList, emptyTotal)
+	}
+
+	// Free the active slot for the rest of the contract matrix.
+	if err := repo.MarkRunning(ctx, scopedJob.ID); err != nil {
+		t.Fatalf("MarkRunning(scoped) returned error: %v", err)
+	}
+	if err := repo.MarkJobCompleted(ctx, scopedJob.ID, models.EnrichmentJobStatusCompleted, nil); err != nil {
+		t.Fatalf("MarkJobCompleted(scoped) returned error: %v", err)
 	}
 
 	// --- CreateJob default-clock branch + nil pointer branches ----------
@@ -1493,6 +1588,26 @@ func runEnrichmentJobsRepositoryContract(t *testing.T, database *DB) {
 // contract assertions need a *string.
 func strPtr(s string) *string {
 	return &s
+}
+
+// assertEnrichmentJobLibraryIDOnDisk pins the raw on-disk library_id for a job.
+// The Go read path scans library_id into a plain int64, so a regression that
+// wrote 0 / the wrong library would still satisfy a struct comparison if the
+// scan position drifted; this raw probe reads the column directly. Mirrors
+// assertSyncConfigLibraryIDOnDisk.
+func assertEnrichmentJobLibraryIDOnDisk(t *testing.T, database *DB, id, want int64) {
+	t.Helper()
+
+	query := database.Dialect().RewritePlaceholders(
+		"SELECT library_id FROM enrichment_jobs WHERE id = ?")
+	var got int64
+	//#nosec G701 -- probe SQL is test-owned and contains no caller-controlled text; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&got); err != nil {
+		t.Fatalf("probing enrichment_jobs.library_id for id %d: %v", id, err)
+	}
+	if got != want {
+		t.Fatalf("enrichment_jobs.library_id for id %d = %d, want %d", id, got, want)
+	}
 }
 
 // assertEnrichmentJobColumnIsNull is the raw on-disk NULL probe for a

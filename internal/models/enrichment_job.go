@@ -173,7 +173,14 @@ func (f *EnrichmentFilter) MarshalJSON() ([]byte, error) {
 // rounded to two decimal places by the JSON layer (operators see one
 // decimal place of precision in the UI).
 type EnrichmentJob struct {
-	ID             int64               `json:"id"`
+	ID int64 `json:"id"`
+	// LibraryID is the library the job is scoped to. Every job belongs to
+	// exactly one library: the filter is resolved against only this library's
+	// books at enqueue time, and the routes are per-library library-admin
+	// enforced. Mirrors the library_id column added by migration
+	// 043_enrichment_library_scope.sql (Postgres 047). Zero is treated as the
+	// default library by the repository on write.
+	LibraryID      int64               `json:"libraryId"`
 	Status         EnrichmentJobStatus `json:"status"`
 	Filter         EnrichmentFilter    `json:"filter"`
 	TotalBooks     int                 `json:"totalBooks"`

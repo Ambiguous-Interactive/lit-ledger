@@ -439,11 +439,15 @@ classifications:
   # ---------------------------------------------------------------
   # Bulk metadata enrichment jobs
   #
-  # admin_scope:library is the target model, but enrichment jobs carry no
-  # library_id dimension yet, so there is no per-library grant to enforce.
-  # Until that column exists these routes are gated to instance_admin at the
-  # middleware (TestLibraryClassifiedRoutesArePartitioned tracks this interim
-  # state); see PLAN.md Phase 6 follow-ups.
+  # enrichment_jobs now carries a library_id dimension (migration 043, Postgres
+  # 047), so these routes are per-library library-admin enforced at the handler:
+  # the filter is resolved against (and mutates) only the target library's
+  # books, GetActive/list are SQL-filtered to the caller's admin libraries,
+  # job-by-id reads/cancels 404-existence-hide cross-library jobs, and the
+  # caller-named enqueue/preview target returns 403 when forbidden. The
+  # single-active-job invariant stays server-wide. The middleware admits any
+  # library_admin and the handler narrows the grant (pinned in
+  # libraryAdminScopedRoutes by TestLibraryClassifiedRoutesArePartitioned).
   # ---------------------------------------------------------------
   - method: POST
     path: /api/enrichment/jobs
@@ -884,8 +888,9 @@ classifications:
   # targets, SQL-filtered listings); the middleware admits any library_admin and
   # the handler narrows the grant to the resource's own library
   # (TestLibraryClassifiedRoutesArePartitioned pins them in
-  # libraryAdminScopedRoutes). Only enrichment jobs remain instance_admin-only,
-  # pending their own library_id dimension; see PLAN.md Phase 6 follow-ups.
+  # libraryAdminScopedRoutes). Enrichment jobs joined this model in a later
+  # slice (migration 043/047), so every admin_scope:library route group is now
+  # per-library enforced.
   # ---------------------------------------------------------------
   # Folder-watch sync (eBook ingest)
   # ---------------------------------------------------------------
