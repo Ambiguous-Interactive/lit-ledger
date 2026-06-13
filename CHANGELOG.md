@@ -98,9 +98,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Normalize Calibre and folder watcher queued-event drain loops to conventional
   counted iteration and add boundary coverage for non-positive drain limits.
 
-- Bump pinned dependency images to `linuxserver/calibre:9.9.0` and
-  `ollama/ollama:0.30.6`, and keep supervisor defaults + compose deploy paths
-  in lockstep so manual and auto-hosted dependency modes resolve the same tags.
+- Bump the `dep-state-init` image to `alpine:3.24` and align Ollama dependency
+  tags to `ollama/ollama:0.30.8` across supervisor defaults and compose deploy
+  paths so manual and auto-hosted dependency modes resolve the same tags.
 
 - Start the Claude Design UI overhaul in the web app by adding the production
   design contract, warm/paper/dusk token bridge, updated shared UI primitives,

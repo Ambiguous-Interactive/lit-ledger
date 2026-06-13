@@ -29,7 +29,7 @@
 
 services:
   dep-state-init:
-    image: alpine:3.23
+    image: alpine:3.24
     container_name: lit-ledger-dep-state-init-standalone
     command: ["/bin/sh", "/host-repo/scripts/dep-state-init.sh"]
     environment:
@@ -84,9 +84,9 @@ services:
     restart: unless-stopped
 
   ollama:
-    # ollama/ollama 0.30.6 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
+    # ollama/ollama 0.30.8 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
     # default in internal/supervisor/dockerspecs.go.
-    image: ollama/ollama:0.30.6
+    image: ollama/ollama:0.30.8
     container_name: lit-ledger-ollama
     labels:
       managed-by: lit-ledger-supervisor

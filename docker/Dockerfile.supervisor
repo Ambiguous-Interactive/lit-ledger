@@ -129,7 +129,7 @@ COPY --from=builder /out/lit-ledger-supervisor /usr/local/bin/lit-ledger-supervi
 ENV SUPERVISOR_SOCKET_PATH=/run/lit-ledger/supervisor.sock \
     SUPERVISOR_NETWORK_NAME=lit-ledger-deps \
     SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:9.9.0 \
-    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.30.6
+    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.30.8
 
 USER supervisor
 
