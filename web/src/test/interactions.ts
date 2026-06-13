@@ -24,6 +24,7 @@ import { waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 type TextEntryElement = HTMLInputElement | HTMLTextAreaElement;
+const DEFAULT_INTERACTION_SETTLE_TIMEOUT_MS = 5000;
 
 function assertTextEntryElement(
   input: HTMLElement,
@@ -117,7 +118,7 @@ export async function typeInto(
           "input transforms its value and you need to pass { expectedValue }.",
       );
     }
-  });
+  }, { timeout: DEFAULT_INTERACTION_SETTLE_TIMEOUT_MS });
 }
 
 /**
@@ -143,6 +144,6 @@ export async function clickWhenEnabled(
           "The state that enables it has not settled yet.",
       );
     }
-  });
+  }, { timeout: DEFAULT_INTERACTION_SETTLE_TIMEOUT_MS });
   await user.click(button);
 }

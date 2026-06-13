@@ -188,7 +188,13 @@ is_user_visible_file() {
     local file="$1"
 
     case "$file" in
-        *_test.go|*.test.sh|*.test.ps1|web/src/*.test.*)
+        *_test.go|*.test.sh|*.test.ps1|*.test.*)
+            return 1
+            ;;
+        web/src/test/*|*__tests__/*)
+            return 1
+            ;;
+        */testdata/*|*/fixtures/*|*/mocks/*|*/testutil/*)
             return 1
             ;;
         .goreleaser.yml|docker/*|docker-compose.yml|.github/workflows/release.yml)

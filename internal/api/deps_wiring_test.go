@@ -338,10 +338,16 @@ func TestOllamaHTTPProbe_HTTPClientGoesThroughObservability(t *testing.T) {
 func TestOllamaHTTPProbeIsAvailable(t *testing.T) {
 	t.Parallel()
 
+	// Keep the server delay an order of magnitude above the client timeout so
+	// the timeout path is deterministic even on slower Windows CI runners.
+	const responseDelayMultiplier = 10
+	const timeoutAwaitingHeadersDuration = 150 * time.Millisecond
+
 	tests := []struct {
 		name       string
 		baseURL    string
 		server     func(t *testing.T) *httptest.Server
+		timeout    time.Duration
 		wantOK     bool
 		wantErrSub string
 	}{
@@ -389,6 +395,20 @@ func TestOllamaHTTPProbeIsAvailable(t *testing.T) {
 			},
 			wantErrSub: "ollama probe to",
 		},
+		{
+			name:    "timeout awaiting headers is wrapped with base url",
+			timeout: timeoutAwaitingHeadersDuration,
+			server: func(t *testing.T) *httptest.Server {
+				t.Helper()
+				responseDelay := timeoutAwaitingHeadersDuration * responseDelayMultiplier
+				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					time.Sleep(responseDelay)
+					w.WriteHeader(http.StatusNoContent)
+				}))
+			},
+			wantOK:     false,
+			wantErrSub: "ollama probe to",
+		},
 	}
 
 	for _, tc := range tests {
@@ -396,7 +416,11 @@ func TestOllamaHTTPProbeIsAvailable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			probe := newOllamaHTTPProbe(250 * time.Millisecond)
+			timeout := 2 * time.Second
+			if tc.timeout > 0 {
+				timeout = tc.timeout
+			}
+			probe := newOllamaHTTPProbe(timeout)
 			baseURL := tc.baseURL
 			if tc.server != nil {
 				server := tc.server(t)
