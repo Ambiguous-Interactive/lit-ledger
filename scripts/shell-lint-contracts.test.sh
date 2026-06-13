@@ -20,6 +20,24 @@ fail() {
     exit 1
 }
 
+assign_shell_lint_temp_file() {
+    local out_var="$1"
+    local description="$2"
+    local template="${3:-}"
+    if ! contract_assign_temp_file "$out_var" "$description" "$0" "tempfile" "$template"; then
+        contract_finish
+    fi
+}
+
+assign_shell_lint_temp_dir() {
+    local out_var="$1"
+    local description="$2"
+    local template="${3:-}"
+    if ! contract_assign_temp_dir "$out_var" "$description" "$0" "tempdir" "$template"; then
+        contract_finish
+    fi
+}
+
 contract_init "shell lint contracts"
 
 contract_assert_file_exists "$PRE_COMMIT" "pre-commit hook must exist"
@@ -28,6 +46,25 @@ contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
 contract_assert_file_exists "$LINT_HELPER" "lint-shell-files helper must exist"
 contract_assert_file_exists "$PREFLIGHT_SHELL_LINT" "preflight-shell-lint script must exist"
 contract_assert_file_exists "$SOURCE_DIRECTIVE_FIXTURE" "source-directive fixture must exist"
+
+make_lint_log=""
+bad_file=""
+glob_dir=""
+missing_file=""
+volatile_missing_log=""
+glob_log=""
+subdir_log=""
+untracked_shell=""
+untracked_shell_dir=""
+untracked_dir_log=""
+directive_contract_dir=""
+adjacency_skipped_log=""
+paired_directive_log=""
+paired_with_others_log=""
+inline_trap_log=""
+tmp_repo=""
+preflight_log=""
+vanishing_log=""
 
 assert_pattern_in_file 'shellcheck -x --' "shared shell lint helper must run shellcheck with -x" "$LINT_HELPER"
 assert_pattern_in_file 'SC2317.*SC2329|SC2329.*SC2317' "shared shell lint helper must enforce paired SC2317/SC2329 suppressions" "$LINT_HELPER"
@@ -108,13 +145,38 @@ while IFS= read -r -d '' _awkv_target; do
         "$_awkv_target"
 done < <(git ls-files -z -- 'scripts/*.sh' 'scripts/**/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
 
+# Contract helper mutation invariant: contract helpers that mutate
+# CONTRACT_FAILURES must not be called inside subshell contexts because the
+# mutation is lost to the parent contract suite.
+while IFS= read -r -d '' _contract_subshell_target; do
+    assert_no_contract_helpers_in_command_substitution \
+        "contract failure-recording helpers must not run inside command/process substitutions or explicit subshells: $_contract_subshell_target" \
+        "$_contract_subshell_target"
+done < <(git ls-files -z -- 'scripts/*.sh' 'scripts/**/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
+
+# Contract temp-allocation invariant: contract suites that source the
+# assertion library must allocate temp files through contract_assign_temp_* so
+# mktemp failures become structured contract diagnostics. Exclude the helper
+# library itself and its self-test bootstrap, where raw mktemp is the subject
+# under test rather than a contract-suite allocation pattern.
+while IFS= read -r -d '' _raw_mktemp_target; do
+    case "$_raw_mktemp_target" in
+        scripts/lib/contract-assertions.sh|scripts/contract-assertions-lib.test.sh)
+            continue
+            ;;
+    esac
+    assert_no_raw_mktemp_in_contract_script \
+        "contract suites must use contract_assign_temp_file/dir instead of raw mktemp: $_raw_mktemp_target" \
+        "$_raw_mktemp_target"
+done < <(git ls-files -z -- 'scripts/*.sh' 'scripts/**/*.sh' '.githooks/pre-commit' '.githooks/pre-push' '.devcontainer/*.sh')
+
 # Surface declarative contract violations before running the expensive
 # functional fixtures below.
 if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
     contract_finish
 fi
 
-make_lint_log="$(mktemp)"
+assign_shell_lint_temp_file make_lint_log "make lint-dev-scripts output temp file must be creatable"
 if ! make lint-dev-scripts >"$make_lint_log" 2>&1; then
     echo "--- make lint-dev-scripts output ---" >&2
     sed 's/^/    /' "$make_lint_log" >&2
@@ -131,11 +193,9 @@ if printf '%s\n' "$lint_output" | grep -F 'SC1091' >/dev/null; then
     fail "source-aware shell lint helper must not emit SC1091 for $SOURCE_DIRECTIVE_FIXTURE"
 fi
 
-bad_file="$(mktemp)"
-glob_dir="$(mktemp -d "$PWD/.tmp-shell-lint-XXXXXX")"
-untracked_shell=""
-directive_contract_dir=""
-trap 'rm -f "$bad_file"; rm -rf "$glob_dir"; [[ -n "$directive_contract_dir" ]] && rm -rf "$directive_contract_dir"; [[ -n "$untracked_shell" ]] && rm -f "$untracked_shell"' EXIT INT TERM
+assign_shell_lint_temp_file bad_file "bad shell fixture temp file must be creatable"
+assign_shell_lint_temp_dir glob_dir "glob fixture temp dir must be creatable" "$PWD/.tmp-shell-lint-XXXXXX"
+trap 'rm -f "$bad_file"; rm -rf "$glob_dir" "$untracked_shell_dir"; [[ -n "$directive_contract_dir" ]] && rm -rf "$directive_contract_dir"; [[ -n "$untracked_shell" ]] && rm -f "$untracked_shell"' EXIT INT TERM
 cat > "$bad_file" <<'EOF'
 #!/usr/bin/env bash
 if true
@@ -149,7 +209,8 @@ if bash "$LINT_HELPER" "$bad_file" >/dev/null 2>&1; then
     fail "shared shell lint helper must fail when shellcheck detects syntax errors"
 fi
 
-missing_file="$(mktemp -u)"
+assign_shell_lint_temp_file missing_file "missing-file fixture temp path must be creatable"
+rm -f "$missing_file"
 # Expected-failure assertion: see above.
 if bash "$LINT_HELPER" "$missing_file" >/dev/null 2>&1; then
     fail "shared shell lint helper must fail when input files are missing"
@@ -168,7 +229,7 @@ if ! printf '%s\n' "$missing_parent_output" | grep -F 'missing file or pattern' 
 fi
 
 volatile_missing_path="$PWD/.tmp-shell-lint-volatile-missing/does-not-exist.sh"
-volatile_missing_log="$(mktemp)"
+assign_shell_lint_temp_file volatile_missing_log "volatile missing log temp file must be creatable"
 if ! LINT_SHELL_FILES_SKIP_MISSING=1 bash "$LINT_HELPER" "$volatile_missing_path" >"$volatile_missing_log" 2>&1; then
     echo "--- lint helper output (volatile missing file) ---" >&2
     sed 's/^/    /' "$volatile_missing_log" >&2
@@ -188,7 +249,7 @@ echo "ok"
 EOF
 
 glob_pattern="${glob_dir#"$PWD/"}/*.sh"
-glob_log="$(mktemp)"
+assign_shell_lint_temp_file glob_log "glob pattern log temp file must be creatable"
 if ! bash "$LINT_HELPER" "$glob_pattern" >"$glob_log" 2>&1; then
     echo "--- lint helper output (glob pattern) ---" >&2
     sed 's/^/    /' "$glob_log" >&2
@@ -198,9 +259,9 @@ if ! bash "$LINT_HELPER" "$glob_pattern" >"$glob_log" 2>&1; then
 fi
 rm -f "$glob_log"
 
+assign_shell_lint_temp_file subdir_log "cwd-relative lint log temp file must be creatable"
 (
     cd scripts
-    subdir_log="$(mktemp)"
     if ! bash ./lint-shell-files.sh ./hook-change-categories.test.sh >"$subdir_log" 2>&1; then
         echo "--- lint-shell-files output (cwd-relative) ---" >&2
         sed 's/^/    /' "$subdir_log" >&2
@@ -211,14 +272,15 @@ rm -f "$glob_log"
     rm -f "$subdir_log"
 )
 
-untracked_shell="$(mktemp "$PWD/scripts/.tmp-shell-lint-untracked-XXXXXX.sh")"
+assign_shell_lint_temp_dir untracked_shell_dir "untracked shell fixture temp dir must be creatable" "$PWD/scripts/.tmp-shell-lint-untracked-XXXXXX"
+untracked_shell="$untracked_shell_dir/untracked.sh"
 cat > "$untracked_shell" <<'EOF'
 #!/usr/bin/env bash
 if true
     echo "broken"
 fi
 EOF
-untracked_dir_log="$(mktemp)"
+assign_shell_lint_temp_file untracked_dir_log "untracked directory lint log temp file must be creatable"
 if ! bash "$LINT_HELPER" scripts >"$untracked_dir_log" 2>&1; then
     echo "--- lint helper output (scripts directory with untracked file) ---" >&2
     sed 's/^/    /' "$untracked_dir_log" >&2
@@ -229,8 +291,10 @@ fi
 rm -f "$untracked_dir_log"
 rm -f "$untracked_shell"
 untracked_shell=""
+rm -rf "$untracked_shell_dir"
+untracked_shell_dir=""
 
-directive_contract_dir="$(mktemp -d "$PWD/.tmp-shellcheck-disable-pair-XXXXXX")"
+assign_shell_lint_temp_dir directive_contract_dir "shellcheck directive fixture temp dir must be creatable" "$PWD/.tmp-shellcheck-disable-pair-XXXXXX"
 
 cat > "$directive_contract_dir/lone-sc2317.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -322,7 +386,7 @@ cleanup() {
 trap cleanup EXIT
 echo "ok"
 EOF
-adjacency_skipped_log="$(mktemp)"
+assign_shell_lint_temp_file adjacency_skipped_log "trap adjacency log temp file must be creatable"
 if ! bash "$LINT_HELPER" "$directive_contract_dir/trap-adjacency-skipped.test.sh" >"$adjacency_skipped_log" 2>&1; then
     echo "--- lint helper output (test fixture trap adjacency skip) ---" >&2
     sed 's/^/    /' "$adjacency_skipped_log" >&2
@@ -360,7 +424,7 @@ cleanup() {
 trap cleanup EXIT
 tmp_file="$(mktemp)"
 EOF
-paired_directive_log="$(mktemp)"
+assign_shell_lint_temp_file paired_directive_log "paired directive log temp file must be creatable"
 if ! bash "$LINT_HELPER" "$directive_contract_dir/paired-sc2317-sc2329.sh" >"$paired_directive_log" 2>&1; then
     echo "--- lint helper output (paired SC2317/SC2329) ---" >&2
     sed 's/^/    /' "$paired_directive_log" >&2
@@ -382,7 +446,7 @@ cleanup() {
 trap cleanup EXIT
 tmp_file="$(mktemp)"
 EOF
-paired_with_others_log="$(mktemp)"
+assign_shell_lint_temp_file paired_with_others_log "paired directive with other codes log temp file must be creatable"
 if ! bash "$LINT_HELPER" "$directive_contract_dir/paired-with-other-codes.sh" >"$paired_with_others_log" 2>&1; then
     echo "--- lint helper output (paired SC2317/SC2329 with other codes) ---" >&2
     sed 's/^/    /' "$paired_with_others_log" >&2
@@ -400,7 +464,7 @@ tmp_file="$(mktemp)"
 trap 'rm -f "$tmp_file"' EXIT
 echo "ok"
 EOF
-inline_trap_log="$(mktemp)"
+assign_shell_lint_temp_file inline_trap_log "inline trap log temp file must be creatable"
 if ! bash "$LINT_HELPER" "$directive_contract_dir/inline-trap.sh" >"$inline_trap_log" 2>&1; then
     echo "--- lint helper output (inline trap) ---" >&2
     sed 's/^/    /' "$inline_trap_log" >&2
@@ -413,8 +477,8 @@ rm -f "$inline_trap_log"
 rm -rf "$directive_contract_dir"
 directive_contract_dir=""
 
-tmp_repo="$(mktemp -d "$PWD/.tmp-preflight-shell-lint-XXXXXX")"
-trap 'rm -f "$bad_file"; rm -rf "$glob_dir" "$tmp_repo"; [[ -n "$directive_contract_dir" ]] && rm -rf "$directive_contract_dir"; [[ -n "$untracked_shell" ]] && rm -f "$untracked_shell"' EXIT INT TERM
+assign_shell_lint_temp_dir tmp_repo "preflight shell lint fixture temp repo must be creatable" "$PWD/.tmp-preflight-shell-lint-XXXXXX"
+trap 'rm -f "$bad_file"; rm -rf "$glob_dir" "$tmp_repo" "$untracked_shell_dir"; [[ -n "$directive_contract_dir" ]] && rm -rf "$directive_contract_dir"; [[ -n "$untracked_shell" ]] && rm -f "$untracked_shell"' EXIT INT TERM
 mkdir -p "$tmp_repo/scripts" "$tmp_repo/.githooks"
 cp "$LINT_HELPER" "$tmp_repo/scripts/lint-shell-files.sh"
 cp "$PREFLIGHT_SHELL_LINT" "$tmp_repo/scripts/preflight-shell-lint.sh"
@@ -426,6 +490,9 @@ echo "ok"
 EOF
 chmod +x "$tmp_repo/.githooks/pre-commit"
 
+assign_shell_lint_temp_file preflight_log "preflight clean-tree log temp file must be creatable"
+assign_shell_lint_temp_file vanishing_log "preflight vanishing-file log temp file must be creatable"
+
 (
     cd "$tmp_repo"
     git init --initial-branch=main >/dev/null 2>&1
@@ -434,7 +501,6 @@ chmod +x "$tmp_repo/.githooks/pre-commit"
     git add .githooks/pre-commit scripts/lint-shell-files.sh scripts/preflight-shell-lint.sh
     git commit -m "baseline" >/dev/null 2>&1
 
-    preflight_log="$(mktemp)"
     if ! bash scripts/preflight-shell-lint.sh >"$preflight_log" 2>&1; then
         echo "--- preflight-shell-lint output (clean tree) ---" >&2
         sed 's/^/    /' "$preflight_log" >&2
@@ -456,7 +522,6 @@ rm -f scripts/vanishing.sh
 exec bash scripts/lint-shell-files.real "$@"
 EOF
     chmod +x scripts/lint-shell-files.sh
-    vanishing_log="$(mktemp)"
     if ! bash scripts/preflight-shell-lint.sh >"$vanishing_log" 2>&1; then
         echo "--- preflight-shell-lint output (vanishing untracked file) ---" >&2
         sed 's/^/    /' "$vanishing_log" >&2

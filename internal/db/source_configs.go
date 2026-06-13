@@ -113,6 +113,7 @@ func scanSourceConfig(scanner interface {
 	); err != nil {
 		return nil, err
 	}
+	cfg.LibraryID = models.NormalizeLibraryIDForRead(cfg.LibraryID)
 	cfg.Settings = json.RawMessage(settings)
 	cfg.Enabled = enabled != 0
 	if t, err := parseSQLiteTime(createdAt); err == nil {
@@ -234,7 +235,7 @@ func (r *SourceConfigRepository) List(ctx context.Context) ([]models.SourceConfi
 // memory. An empty/nil id set returns an empty slice without touching the
 // database (a library_admin of zero libraries can see nothing).
 func (r *SourceConfigRepository) ListByLibraryIDs(ctx context.Context, libraryIDs []int64) ([]models.SourceConfig, error) {
-	libraryIDs = sortedUniqueInt64s(libraryIDs)
+	libraryIDs = libraryIDsIncludingLegacyDefault(libraryIDs)
 	if len(libraryIDs) == 0 {
 		return []models.SourceConfig{}, nil
 	}

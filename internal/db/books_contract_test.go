@@ -420,6 +420,30 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if byWorkKeyInDefaultLibrary.ID != defaultLibraryPeerID {
 		t.Fatalf("FindByWorkKeyInLibrary(default peer) id = %d, want %d", byWorkKeyInDefaultLibrary.ID, defaultLibraryPeerID)
 	}
+	legacyDefaultBookID := insertLegacyZeroLibraryBookForContract(t, database, bookContractTitlePrefix+"Legacy Default Work Key")
+	if err := books.SetWorkKey(ctx, legacyDefaultBookID, "contract-book-work-key-legacy-default"); err != nil {
+		t.Fatalf("SetWorkKey(legacy default) returned error: %v", err)
+	}
+	byLegacyWorkKey, err := books.FindByWorkKeyInLibrary(ctx, models.DefaultLibraryID, "contract-book-work-key-legacy-default")
+	if err != nil {
+		t.Fatalf("FindByWorkKeyInLibrary(legacy default) returned error: %v", err)
+	}
+	if byLegacyWorkKey.ID != legacyDefaultBookID {
+		t.Fatalf("FindByWorkKeyInLibrary(legacy default) id = %d, want %d", byLegacyWorkKey.ID, legacyDefaultBookID)
+	}
+	if byLegacyWorkKey.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("FindByWorkKeyInLibrary(legacy default) LibraryID = %d, want normalized default %d", byLegacyWorkKey.LibraryID, models.DefaultLibraryID)
+	}
+	legacyDefaultUpdate := &models.Book{
+		ID:    legacyDefaultBookID,
+		Title: bookContractTitlePrefix + "Legacy Default Work Key Updated",
+	}
+	if err := books.Update(ctx, legacyDefaultUpdate); err != nil {
+		t.Fatalf("Update(legacy default with unset LibraryID) returned error: %v", err)
+	}
+	if legacyDefaultUpdate.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("Update(legacy default with unset LibraryID) model LibraryID = %d, want normalized default %d", legacyDefaultUpdate.LibraryID, models.DefaultLibraryID)
+	}
 	if _, err := books.FindByWorkKey(ctx, "contract-book-work-key-missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("FindByWorkKey(missing) error = %v, want ErrNotFound", err)
 	}
@@ -745,22 +769,22 @@ func assertBookContractCounts(t *testing.T, repo *BookRepository, baselineTotal 
 	if err != nil {
 		t.Fatalf("CountTotal returned error: %v", err)
 	}
-	if total != baselineTotal+5 {
-		t.Fatalf("CountTotal = %d, want %d", total, baselineTotal+5)
+	if total != baselineTotal+6 {
+		t.Fatalf("CountTotal = %d, want %d", total, baselineTotal+6)
 	}
 
 	sourceCounts, err := repo.CountBySource(ctx)
 	if err != nil {
 		t.Fatalf("CountBySource returned error: %v", err)
 	}
-	assertCountDelta(t, sourceCounts, sourceBaseline, "manual", 4)
+	assertCountDelta(t, sourceCounts, sourceBaseline, "manual", 5)
 	assertCountDelta(t, sourceCounts, sourceBaseline, "librarything", 1)
 
 	mediaCounts, err := repo.CountByMediaType(ctx)
 	if err != nil {
 		t.Fatalf("CountByMediaType returned error: %v", err)
 	}
-	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeUnknown, 2)
+	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeUnknown, 3)
 	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypeDigital, 1)
 	assertCountDelta(t, mediaCounts, mediaBaseline, models.MediaTypePhysical, 2)
 }

@@ -36,6 +36,14 @@ export const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
 export const CI_NIGHTLY_RACE_WORKFLOW_PATH =
   ".github/workflows/ci-nightly-race.yml";
 export const CI_NIGHTLY_RACE_JOB_ID = "test-backend-race";
+export const CI_NIGHTLY_RACE_REQUIRED_OS = ["ubuntu-latest", "macos-latest"];
+export const CI_NIGHTLY_RACE_RUNS_ON = "${{ matrix.os }}";
+export const CI_NIGHTLY_RACE_FORBIDDEN_COVERAGE_FLAGS = [
+  "-cover",
+  "-covermode",
+  "-coverpkg",
+  "-coverprofile",
+];
 
 // Required pull_request activity types. `edited` is intentionally absent: it
 // must never be able to trigger the required gate (see header).
@@ -1177,6 +1185,43 @@ export const checkCiNightlyRaceWorkflow = (workflow) => {
     );
     return errors;
   }
+  const timeout = job["timeout-minutes"];
+  if (typeof timeout !== "number" || !Number.isFinite(timeout)) {
+    record(
+      errors,
+      `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} must declare a numeric timeout-minutes`,
+    );
+  }
+  const matrixOS = asArray(job.strategy?.matrix?.os);
+  for (const requiredOS of CI_NIGHTLY_RACE_REQUIRED_OS) {
+    if (!matrixOS.includes(requiredOS)) {
+      record(
+        errors,
+        `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} strategy.matrix.os must include ${requiredOS}`,
+      );
+    }
+  }
+  const unexpectedOS = matrixOS.filter(
+    (os) => !CI_NIGHTLY_RACE_REQUIRED_OS.includes(os),
+  );
+  if (unexpectedOS.length > 0) {
+    record(
+      errors,
+      `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} strategy.matrix.os must not include unsupported OS value(s): ${unexpectedOS.join(", ")}; Windows is intentionally excluded from -race because CGO/GCC setup makes it slow and fragile`,
+    );
+  }
+  if (new Set(matrixOS).size !== matrixOS.length) {
+    record(
+      errors,
+      `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} strategy.matrix.os must not contain duplicate OS values`,
+    );
+  }
+  if (normalizeExpression(job["runs-on"]) !== "matrix.os") {
+    record(
+      errors,
+      `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} runs-on must be ${CI_NIGHTLY_RACE_RUNS_ON} so every required OS matrix leg actually runs on that OS`,
+    );
+  }
   const steps = asArray(job.steps);
   const raceStep = steps.find((step) => {
     if (!step || typeof step !== "object") return false;
@@ -1188,6 +1233,17 @@ export const checkCiNightlyRaceWorkflow = (workflow) => {
       errors,
       `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} job must run \`go test -race\`; without -race the whole workflow is redundant with the PR-path test-backend job`,
     );
+  }
+  const nightlyGoTestLines = steps.flatMap((step) =>
+    extractGoTestInvocations(stepRun(step)),
+  );
+  for (const flag of CI_NIGHTLY_RACE_FORBIDDEN_COVERAGE_FLAGS) {
+    if (nightlyGoTestLines.some((line) => goTestLineHasFlag(line, flag))) {
+      record(
+        errors,
+        `nightly race workflow ${CI_NIGHTLY_RACE_JOB_ID} job must not pass ${flag}; coverage thresholding lives in ${TEST_BACKEND_COVERAGE_JOB_ID}, and combining -race with coverage makes this slow and flake-prone`,
+      );
+    }
   }
   return errors;
 };
@@ -1230,15 +1286,19 @@ const main = async (args = cliArgs()) => {
     process.exit(2);
   }
 
-  const errors = checkCiWorkflowGuards(workflow);
+  const nightlyWorkflowPath = resolve(repoRoot, CI_NIGHTLY_RACE_WORKFLOW_PATH);
+  const errors =
+    absolutePath === nightlyWorkflowPath
+      ? checkCiNightlyRaceWorkflow(workflow)
+      : checkCiWorkflowGuards(workflow);
   // Only validate the nightly race workflow when the default ci.yml file is
-  // being checked (i.e. no --file override). A custom --file is for ad-hoc
-  // fixture validation in tests / debugging.
+  // being checked (i.e. no --file override). Other custom --file values are
+  // for ad-hoc ci.yml fixture validation in tests / debugging. The real
+  // nightly workflow path above is validated by the nightly checker directly.
   if (!fileArg) {
-    const nightlyAbsolute = resolve(repoRoot, CI_NIGHTLY_RACE_WORKFLOW_PATH);
     let nightlyWorkflow;
     try {
-      nightlyWorkflow = parse(await readFile(nightlyAbsolute, "utf8"));
+      nightlyWorkflow = parse(await readFile(nightlyWorkflowPath, "utf8"));
     } catch (error) {
       errors.push(
         `cannot read or parse ${CI_NIGHTLY_RACE_WORKFLOW_PATH}: ${error.message} (.llm/context.md rule 53 requires this file to exist so -race runs nightly)`,

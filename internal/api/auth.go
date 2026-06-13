@@ -835,12 +835,15 @@ func requireAuthenticatedPrincipal(c echo.Context) (*services.AuthPrincipal, err
 
 // requireLibraryAdmin returns the authenticated principal only when it may
 // administer libraryID — an instance admin, or an active library_admin of that
-// specific library. It is the handler-level half of the dual-layer
-// admin_scope:library enforcement: the route middleware admits any principal
-// who can administer SOME library (IsLibraryAdminOfAny), and this narrows the
-// grant to the resource's own library so a library_admin of library A cannot
-// touch library B's source configs or imports. Returns ErrUnauthenticated when
-// no principal is attached and ErrForbidden when the principal lacks the role.
+// specific library. Legacy read-side library id 0 is normalized by
+// AuthPrincipal.IsLibraryAdminOf, so callers should pass the resource's raw
+// owner id rather than duplicating that rule. It is the handler-level half of
+// the dual-layer admin_scope:library enforcement: the route middleware admits
+// any principal who can administer SOME library (IsLibraryAdminOfAny), and this
+// narrows the grant to the resource's own library so a library_admin of library
+// A cannot touch library B's source configs or imports. Returns
+// ErrUnauthenticated when no principal is attached and ErrForbidden when the
+// principal lacks the role.
 func requireLibraryAdmin(c echo.Context, libraryID int64) (*services.AuthPrincipal, error) {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
@@ -859,6 +862,9 @@ func requireLibraryAdmin(c echo.Context, libraryID int64) (*services.AuthPrincip
 // matches the catalog read convention (a book outside the caller's libraries is
 // a 404, not a 403) so a library_admin of one library cannot enumerate which
 // source-config / import-history ids exist in libraries they do not administer.
+// Legacy read-side library id 0 is normalized by AuthPrincipal.IsLibraryAdminOf,
+// so callers should pass the resource's raw owner id rather than duplicating
+// that rule.
 //
 // Use this for lookups of an EXISTING resource by id. For caller-named target
 // libraries (create, import-to-library) use requireLibraryAdmin, where a

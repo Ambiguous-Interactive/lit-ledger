@@ -110,8 +110,11 @@ permissions:
   - id: library.view_observability
     scope: library
     description: >-
-      View per-library activity feed, enrichment job history, and
-      sync history.
+      View per-library activity feed (library-scoped activity such as
+      enrichment jobs and source-config sync), enrichment job history, and
+      source sync history. Instance-scoped operator activity — Calibre
+      library sync, mega backups, and dependency lifecycle — is excluded
+      here and gated by instance admin (see ActivityService audience filter).
 
   - id: library.manage_loans
     scope: library

@@ -1,8 +1,8 @@
 name: CI Nightly (Race)
 
 # Nightly race detector + cross-OS test run. The race detector adds ~10x CPU
-# overhead and a per-goroutine memory tax that, combined with atomic-mode
-# coverage instrumentation, was driving the Ubuntu test-backend job to ~25
+# overhead and a per-goroutine memory tax. Combined with atomic-mode coverage
+# instrumentation, it was driving the Ubuntu test-backend job to ~25
 # minutes on every PR (see baseline run 26410873805). The PR/push/merge_group
 # `test-backend` job in ci.yml deliberately runs WITHOUT -race so PR feedback
 # stays fast; THIS workflow runs -race nightly so we still catch concurrency
@@ -34,11 +34,10 @@ jobs:
   test-backend-race:
     name: Test Backend Race (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Same 60m headroom as the historical PR-path job. The race detector +
-    # atomic-mode coverage on Ubuntu legitimately approaches the per-package
-    # 25m budget; 60m bounds a runaway hang without racing the per-package
-    # guard. Windows is excluded because -race requires CGO=1 and the runner
-    # lacks a working GCC toolchain.
+    # Same 60m headroom as the historical PR-path job. The race detector can
+    # legitimately stress the heavy packages; 60m bounds a runaway hang without
+    # racing the per-package guard. Windows is excluded because -race requires
+    # CGO=1 and the runner lacks a working GCC toolchain.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -80,17 +79,9 @@ jobs:
           fi
 
           echo "Race-testing ${#backend_packages[@]} backend packages"
-          # -timeout=25m per-package: race + atomic-coverage on Ubuntu hits
-          # the heavy packages (internal/db full-migration-per-contract,
-          # internal/services concurrent fan-out) hard. Matches the original
-          # PR-path budget from before the race/coverage split.
+          # -timeout=25m per-package: -race hits the heavy packages
+          # (internal/db full-migration-per-contract, internal/services
+          # concurrent fan-out) hard. Coverage is intentionally omitted here;
+          # the PR-path coverage job owns -coverprofile and the threshold.
           go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 \
-            -coverprofile=coverage-race-${{ matrix.os }}.out \
             "${backend_packages[@]}"
-
-      - name: Upload nightly race coverage
-        uses: actions/upload-artifact@v7
-        with:
-          name: backend-coverage-race-${{ matrix.os }}
-          path: coverage-race-${{ matrix.os }}.out
-          retention-days: 14

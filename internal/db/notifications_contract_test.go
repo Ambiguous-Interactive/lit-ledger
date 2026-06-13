@@ -527,6 +527,48 @@ func runNotificationLibraryScopeContract(t *testing.T, database *DB) {
 		t.Fatalf("admin scoped list len = %d, want 4 (A + A-read + B + SYSTEM) in %+v", len(scopedAdmin), scopedAdmin)
 	}
 
+	defaultMember := createNotificationContractUser(t, database, notificationContractUserPrefix+"DefaultMember")
+	createNotificationContractMembership(t, database, models.DefaultLibraryID, defaultMember, models.InvitationRoleReader)
+	ensureLegacyZeroLibraryForContract(t, database, notificationContractLibraryPrefix+"Legacy Default")
+	legacyLibraryID := int64(0)
+	legacyDefault := &models.Notification{
+		Type:      "info",
+		Title:     "Scoped Legacy Default",
+		Category:  notificationContractScopePrefix + "legacy-default",
+		LibraryID: &legacyLibraryID,
+	}
+	if _, err := repo.Create(ctx, legacyDefault); err != nil {
+		t.Fatalf("Create(legacy default notification) returned error: %v", err)
+	}
+	if rawNotificationLibraryID(t, database, legacyDefault.ID) != 0 {
+		t.Fatalf("notifications.library_id for legacy default notification was not persisted as 0")
+	}
+	legacyDefaultForMember, err := repo.GetByID(ctx, defaultMember, false, legacyDefault.ID)
+	if err != nil {
+		t.Fatalf("default member GetByID(legacy default) returned error: %v", err)
+	}
+	if legacyDefaultForMember.LibraryID == nil || *legacyDefaultForMember.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("default member GetByID(legacy default) LibraryID = %v, want normalized default %d", legacyDefaultForMember.LibraryID, models.DefaultLibraryID)
+	}
+	listedDefaultMember, _, err := repo.List(ctx, defaultMember, false, 100, 0, false)
+	if err != nil {
+		t.Fatalf("List(default member restricted) returned error: %v", err)
+	}
+	scopedDefaultMember := filterNotificationScopeRows(listedDefaultMember)
+	if got := notificationIDSet(scopedDefaultMember); !idSetEquals(got, legacyDefault.ID) {
+		t.Fatalf("default member scoped list ids = %v, want only legacy default id=%d", got, legacyDefault.ID)
+	}
+	if scopedDefaultMember[0].LibraryID == nil || *scopedDefaultMember[0].LibraryID != models.DefaultLibraryID {
+		t.Fatalf("default member scoped list LibraryID = %v, want normalized default %d", scopedDefaultMember[0].LibraryID, models.DefaultLibraryID)
+	}
+	legacyDefaultForAdmin, err := repo.GetByID(ctx, adminUser, true, legacyDefault.ID)
+	if err != nil {
+		t.Fatalf("admin GetByID(legacy default) returned error: %v", err)
+	}
+	if legacyDefaultForAdmin.LibraryID == nil || *legacyDefaultForAdmin.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("admin GetByID(legacy default) LibraryID = %v, want normalized default %d", legacyDefaultForAdmin.LibraryID, models.DefaultLibraryID)
+	}
+
 	// Non-member mutate of an invisible notification → ErrNotFound (no read/hide
 	// state created, existence not probable).
 	if err := repo.MarkAsRead(ctx, memberA, false, notifB.ID); !errors.Is(err, ErrNotFound) {
@@ -638,6 +680,17 @@ func rawNotificationLibraryIDIsNull(t *testing.T, database *DB, id int64) bool {
 		t.Fatalf("rawNotificationLibraryIDIsNull(%d) returned error: %v", id, err)
 	}
 	return isNull != 0
+}
+
+func rawNotificationLibraryID(t *testing.T, database *DB, id int64) int64 {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders("SELECT library_id FROM notifications WHERE id = ?")
+	var libraryID int64
+	//#nosec G701 -- probe SQL is test-owned and only dialect placeholder rewriting changes it; id is still bound as a parameter
+	if err := database.Reader().QueryRowContext(context.Background(), query, id).Scan(&libraryID); err != nil {
+		t.Fatalf("rawNotificationLibraryID(%d) returned error: %v", id, err)
+	}
+	return libraryID
 }
 
 func assertNotificationUserIDGuard(t *testing.T, repo *NotificationRepository) {

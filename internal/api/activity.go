@@ -42,7 +42,11 @@ func (h *ActivityHandler) List(c echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
-	entries, err := h.svc.List(c.Request().Context())
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	entries, err := h.svc.List(c.Request().Context(), principal)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -65,6 +69,14 @@ func (h *ActivityHandler) List(c echo.Context) error {
 // updates as the underlying bus publishes them. A 30s keepalive comment
 // defeats reverse-proxy idle timeouts.
 func (h *ActivityHandler) Stream(c echo.Context) error {
+	// Resolve the principal BEFORE any SSE header/body is written so an
+	// unauthenticated caller receives a clean JSON 401 rather than a
+	// half-opened event stream. The principal also scopes every frame the
+	// stream emits to what this caller may see (see ActivityService.Subscribe).
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
 	flusher, ok := c.Response().Writer.(http.Flusher)
 	if !ok {
 		return echo.NewHTTPError(http.StatusInternalServerError, "streaming not supported")
@@ -76,7 +88,7 @@ func (h *ActivityHandler) Stream(c echo.Context) error {
 	headers.Set("X-Accel-Buffering", "no")
 
 	ctx := c.Request().Context()
-	ch, cancel, err := h.svc.Subscribe(ctx)
+	ch, cancel, err := h.svc.Subscribe(ctx, principal)
 	if err != nil {
 		return handleError(c, err)
 	}
@@ -93,7 +105,7 @@ func (h *ActivityHandler) Stream(c echo.Context) error {
 	// initialize without a follow-up GET. The snapshot is best-effort:
 	// a fetch error is logged and the stream proceeds with bus updates
 	// only.
-	if entries, lerr := h.svc.List(ctx); lerr == nil {
+	if entries, lerr := h.svc.List(ctx, principal); lerr == nil {
 		for _, entry := range entries {
 			if werr := writeActivityFrameSafe(c, flusher, "activity", entry); werr != nil {
 				c.Logger().Warnf("activity stream: snapshot write failed: %v", werr)

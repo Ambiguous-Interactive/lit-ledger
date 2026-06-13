@@ -73,6 +73,9 @@ func TestAuthPrincipalLibraryRoleHelpers(t *testing.T) {
 		if p.IsLibraryAdminOf(999) {
 			t.Error("non-member library treated as administered")
 		}
+		if p.IsLibraryAdminOf(0) {
+			t.Error("legacy zero library treated as administered without a default-library admin role")
+		}
 		if !p.IsLibraryAdminOfAny() {
 			t.Error("IsLibraryAdminOfAny = false, want true")
 		}
@@ -82,6 +85,21 @@ func TestAuthPrincipalLibraryRoleHelpers(t *testing.T) {
 		}
 		if role, ok := p.LibraryRole(5); !ok || role != models.InvitationRoleReader {
 			t.Errorf("LibraryRole(5) = %q,%v, want reader,true", role, ok)
+		}
+	})
+
+	t.Run("legacy zero library id maps to default library on read", func(t *testing.T) {
+		t.Parallel()
+		p := &AuthPrincipal{
+			LibraryRoles: map[int64]string{
+				models.DefaultLibraryID: models.InvitationRoleLibraryAdmin,
+			},
+		}
+		if !p.IsLibraryAdminOf(0) {
+			t.Error("IsLibraryAdminOf(0) = false, want default-library admin")
+		}
+		if role, ok := p.LibraryRole(0); !ok || role != models.InvitationRoleLibraryAdmin {
+			t.Errorf("LibraryRole(0) = %q,%v, want library_admin,true", role, ok)
 		}
 	})
 

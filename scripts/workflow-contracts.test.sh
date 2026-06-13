@@ -232,29 +232,60 @@ unset _wf
 # exercises the `assert_no_path_clobbering` DETECTION path. Without these
 # in-memory fixtures a future refactor could silently neuter the matcher
 # and the suite would stay green. Each probe writes a fixture to a temp
-# file, drives the helper in a subshell (so its CONTRACT_FAILURES do not
-# pollute the outer suite), and asserts the recorded `path-clobber`
-# count. Mirrors the guard-disabled scanner self-test convention below.
+# file, snapshots the outer contract state, drives the helper in this shell
+# so failure-recording remains observable, restores the outer state, and
+# asserts the recorded `path-clobber` count. Mirrors the guard-disabled
+# scanner self-test convention below.
 path_clobber_selftest() {
     local fixture="$1"
     local expect_count="$2"
     local fixture_name="$3"
-    local tmp_yaml actual
-    tmp_yaml="$(mktemp)"
+    local tmp_yaml actual path_clobber_count failure_summary scanner_ok entry
+    local outer_name="$CONTRACT_NAME"
+    local -a outer_failures=("${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}")
+    local -a outer_missing=("${CONTRACT_MISSING_FILES[@]+"${CONTRACT_MISSING_FILES[@]}"}")
+    if ! contract_assign_temp_file \
+        tmp_yaml \
+        "path-clobber scanner self-test temp fixture must be creatable (${fixture_name})" \
+        "$CI_WORKFLOW" \
+        "tempfile"; then
+        return 0
+    fi
     printf '%s' "$fixture" >"$tmp_yaml"
-    actual="$(
-        contract_init "path-clobber-selftest"
-        assert_no_path_clobbering "path-clobber self-test (${fixture_name})" "$tmp_yaml"
-        printf '%d' "${#CONTRACT_FAILURES[@]}"
-    )"
-    rm -f "$tmp_yaml"
+    contract_init "path-clobber-selftest"
+    assert_no_path_clobbering "path-clobber self-test (${fixture_name})" "$tmp_yaml"
+    actual="${#CONTRACT_FAILURES[@]}"
+    path_clobber_count=0
+    for entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
+        if [[ "$entry" == *"path-clobber:"* ]]; then
+            path_clobber_count=$((path_clobber_count + 1))
+        fi
+    done
+    failure_summary="${CONTRACT_FAILURES[*]:-}"
+    CONTRACT_NAME="$outer_name"
+    CONTRACT_FAILURES=("${outer_failures[@]+"${outer_failures[@]}"}")
+    CONTRACT_MISSING_FILES=("${outer_missing[@]+"${outer_missing[@]}"}")
+    scanner_ok=1
     if [[ "$actual" != "$expect_count" ]]; then
         contract_record_failure \
             "path-clobber scanner self-test (${fixture_name}): expected ${expect_count} path-clobber failure(s), got ${actual}" \
-            "$CI_WORKFLOW" \
+            "$tmp_yaml" \
             "scanner-self-test" \
-            "expected=${expect_count} actual=${actual}"
+            "expected=${expect_count} actual=${actual}; recorded=${failure_summary:-<none>}; fixture retained"
+        scanner_ok=0
     fi
+    if [[ "$expect_count" != "0" && "$path_clobber_count" != "$expect_count" ]]; then
+        contract_record_failure \
+            "path-clobber scanner self-test (${fixture_name}): expected ${expect_count} path-clobber failure kind(s), got ${path_clobber_count}" \
+            "$tmp_yaml" \
+            "scanner-self-test-kind" \
+            "expected-kind-count=${expect_count} actual-kind-count=${path_clobber_count}; recorded=${failure_summary:-<none>}; fixture retained"
+        scanner_ok=0
+    fi
+    if (( scanner_ok != 1 )); then
+        return 0
+    fi
+    rm -f "$tmp_yaml"
 }
 
 # Probe 1 (failing fixture): the historical exit-127 shape — workflow-level
@@ -387,6 +418,58 @@ extract_ci_job_block() {
     ' "$CI_WORKFLOW"
 }
 
+extract_ci_named_step_run_block() {
+    local job_name="$1"
+    local step_name="$2"
+    __CONTRACT_AWK_JOB_NAME="$job_name" __CONTRACT_AWK_STEP_NAME="$step_name" awk '
+        function leading_spaces(value, copy) {
+            copy = value
+            sub(/[^ ].*$/, "", copy)
+            return length(copy)
+        }
+        BEGIN {
+            in_job = 0
+            in_step = 0
+            in_run = 0
+            job_name = ENVIRON["__CONTRACT_AWK_JOB_NAME"]
+            step_name = ENVIRON["__CONTRACT_AWK_STEP_NAME"]
+        }
+        $0 ~ "^  " job_name ":[[:space:]]*$" {
+            in_job = 1
+            next
+        }
+        in_job == 1 && $0 ~ /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+            exit
+        }
+        in_job == 0 {
+            next
+        }
+        in_run == 1 {
+            if ($0 ~ /^[[:space:]]*$/) {
+                print
+                next
+            }
+            if (leading_spaces($0) <= run_indent) {
+                exit
+            }
+            print
+            next
+        }
+        $0 ~ /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
+            line = $0
+            sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "", line)
+            sub(/[[:space:]]*$/, "", line)
+            in_step = (line == step_name)
+            next
+        }
+        in_step == 1 && $0 ~ /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ {
+            run_indent = leading_spaces($0)
+            in_run = 1
+            next
+        }
+    ' "$CI_WORKFLOW"
+}
+
 assert_pattern_in_text() {
     local pattern="$1"
     local description="$2"
@@ -413,7 +496,7 @@ assert_pattern_in_text() {
 assert_backend_lint_guard_block() {
     local job_name="$1"
     local run_label="$2"
-    local block
+    local block run_block
     block="$(extract_ci_job_block "$job_name")"
     if [[ -z "$block" ]]; then
         contract_record_failure \
@@ -425,20 +508,29 @@ assert_backend_lint_guard_block() {
     fi
     assert_pattern_in_text '^[[:space:]]*-[[:space:]]*name:[[:space:]]+Verify lint prerequisite[[:space:]]*$' \
         "${job_name} must define a Verify lint prerequisite step" "$block" "backend-lint-guard-${job_name}-step"
+    run_block="$(extract_ci_named_step_run_block "$job_name" "Verify lint prerequisite")"
+    if [[ -z "$run_block" ]]; then
+        contract_record_failure \
+            "${job_name} Verify lint prerequisite step must define a run block" \
+            "$CI_WORKFLOW" \
+            "backend-lint-guard-${job_name}-run-block" \
+            "run: |"
+        return
+    fi
     assert_pattern_in_text 'lint_backend_result="\$\{\{ needs\.lint-backend\.result \}\}"' \
-        "${job_name} guard must snapshot lint-backend result for conditional diagnostics" "$block" "backend-lint-guard-${job_name}-result"
+        "${job_name} guard must snapshot lint-backend result for conditional diagnostics" "$run_block" "backend-lint-guard-${job_name}-result"
     assert_pattern_in_text 'lint_backend_guidance="inspect the Lint Backend job logs/artifacts"' \
-        "${job_name} guard must direct real lint failures to lint-backend logs/artifacts" "$block" "backend-lint-guard-${job_name}-failed-guidance"
+        "${job_name} guard must direct real lint failures to lint-backend logs/artifacts" "$run_block" "backend-lint-guard-${job_name}-failed-guidance"
     assert_pattern_in_text "if \\[\\[ \"\\\$lint_backend_result\" == \"skipped\" \\]\\]; then" \
-        "${job_name} guard must branch only skipped results to upstream guidance" "$block" "backend-lint-guard-${job_name}-skip-branch"
+        "${job_name} guard must branch only skipped results to upstream guidance" "$run_block" "backend-lint-guard-${job_name}-skip-branch"
     assert_pattern_in_text 'lint_backend_guidance="inspect lint-workflows/changelog-gate for the upstream skip"' \
-        "${job_name} guard must explain skipped lint-backend via upstream needs" "$block" "backend-lint-guard-${job_name}-skipped-guidance"
+        "${job_name} guard must explain skipped lint-backend via upstream needs" "$run_block" "backend-lint-guard-${job_name}-skipped-guidance"
     assert_pattern_in_text "lint-backend must pass before ${run_label} can run" \
-        "${job_name} guard must name the blocked backend job surface" "$block" "backend-lint-guard-${job_name}-surface"
+        "${job_name} guard must name the blocked backend job surface" "$run_block" "backend-lint-guard-${job_name}-surface"
     assert_pattern_in_text 'lint-backend\.result=\$\{lint_backend_result\}' \
-        "${job_name} guard must report the actual lint-backend result" "$block" "backend-lint-guard-${job_name}-reported-result"
+        "${job_name} guard must report the actual lint-backend result" "$run_block" "backend-lint-guard-${job_name}-reported-result"
     assert_pattern_in_text '\$\{lint_backend_guidance\}' \
-        "${job_name} guard must emit the conditional guidance string" "$block" "backend-lint-guard-${job_name}-guidance-emit"
+        "${job_name} guard must emit the conditional guidance string" "$run_block" "backend-lint-guard-${job_name}-guidance-emit"
 }
 
 assert_backend_lint_guard_block "test-backend" "backend tests"
@@ -2915,28 +3007,36 @@ guard_disabled_selftest() {
     local expect_pattern="$2"
     local fixture_name="$3"
     local tmp_yaml
-    tmp_yaml="$(mktemp)"
+    if ! contract_assign_temp_file \
+        tmp_yaml \
+        "guard-disabled scanner self-test temp fixture must be creatable (${fixture_name})" \
+        "$CI_WORKFLOW" \
+        "tempfile"; then
+        return 0
+    fi
     printf '%s' "$fixture" >"$tmp_yaml"
     local probe_output
     probe_output="$(awk "$guard_disabled_awk" "$tmp_yaml")"
-    rm -f "$tmp_yaml"
     if [[ "$expect_pattern" == "NONE" ]]; then
         if [[ -n "$probe_output" ]]; then
             contract_record_failure \
                 "guard-disabled scanner self-test (${fixture_name}): expected NO match for non-disabled literal shape, but scanner produced output" \
-                "$CI_WORKFLOW" \
+                "$tmp_yaml" \
                 "scanner-self-test" \
-                "$probe_output"
+                "$probe_output; fixture retained"
+            return 0
         fi
     else
         if [[ "$probe_output" != *"$expect_pattern"* ]]; then
             contract_record_failure \
                 "guard-disabled scanner self-test (${fixture_name}): expected pattern '${expect_pattern}' not found in scanner output" \
-                "$CI_WORKFLOW" \
+                "$tmp_yaml" \
                 "scanner-self-test" \
-                "got: ${probe_output:-<empty>}"
+                "got: ${probe_output:-<empty>}; fixture retained"
+            return 0
         fi
     fi
+    rm -f "$tmp_yaml"
 }
 
 # Probe 1: job-level bare-`if:` + trailing inline comment, value next line.

@@ -1105,12 +1105,17 @@ classifications:
     path: /api/activity
     classification: authenticated
     rationale: >-
-      Pre-shaped activity snapshot. Service-layer must filter activity
-      entries by caller membership.
+      Pre-shaped activity snapshot. Service-layer filters entries by
+      caller audience: enrichment jobs are visible only to a library_admin
+      of the job's owning library (instance admins see all); calibre sync,
+      mega backup, and dep activity are instance-admin-only. Enforced in
+      ActivityService.List.
   - method: GET
     path: /api/activity/stream
     classification: authenticated
-    rationale: SSE activity stream; same membership filter as /api/activity.
+    rationale: >-
+      SSE activity stream; ActivityService.Subscribe applies the same
+      per-frame audience filter as /api/activity (ActivityService.entryVisibleTo).
 
   # ---------------------------------------------------------------
   # OpenTelemetry exports (admin-only)

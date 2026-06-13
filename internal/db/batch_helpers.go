@@ -3,6 +3,8 @@ package db
 import (
 	"sort"
 	"strings"
+
+	"github.com/wallstop/lit-ledger/internal/models"
 )
 
 const maxBatchQueryParams = 500
@@ -24,6 +26,26 @@ func sortedUniqueInt64s(ids []int64) []int64 {
 	unique := uniqueInt64s(ids)
 	sort.Slice(unique, func(i, j int) bool { return unique[i] < unique[j] })
 	return unique
+}
+
+// libraryIDsIncludingLegacyDefault normalizes read-side library filters and
+// includes legacy library_id=0 rows when the caller can see DefaultLibraryID.
+// Writes canonicalize zero before persistence; this helper protects SQL-level
+// scoped reads from older rows or out-of-band test data.
+func libraryIDsIncludingLegacyDefault(ids []int64) []int64 {
+	out := make([]int64, 0, len(ids)+1)
+	includeLegacyDefault := false
+	for _, id := range ids {
+		normalized := models.NormalizeLibraryIDForRead(id)
+		if normalized == models.DefaultLibraryID {
+			includeLegacyDefault = true
+		}
+		out = append(out, normalized)
+	}
+	if includeLegacyDefault {
+		out = append(out, 0)
+	}
+	return sortedUniqueInt64s(out)
 }
 
 func forEachInt64Batch(ids []int64, fn func([]int64) error) error {

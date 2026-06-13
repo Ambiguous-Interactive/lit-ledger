@@ -81,7 +81,22 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   the default library rather than the entire instance, so a multi-library
   instance admin enriches one library per job.
 
+- Membership-filter the `/api/activity` aggregation and its `/api/activity/stream`
+  SSE feed so they no longer leak in-flight job data cross-library. Both the
+  snapshot and every stream frame now pass through the same audience policy as
+  the underlying routes: an active enrichment job is visible only to a
+  `library_admin` of its owning library (instance admins see all), while
+  instance-scoped operator activity (Calibre library sync, mega backups, and
+  dependency lifecycle) is visible to instance admins only. The endpoints reject
+  unauthenticated callers and fail closed for any frame whose owning library
+  cannot be resolved. This closes the last service-layer authorization gap in
+  Phase 6 (`ActivityService` was previously classified `authenticated` and
+  exposed the active enrichment job's id and progress to any signed-in user).
+
 ### Changed
+
+- Normalize Calibre and folder watcher queued-event drain loops to conventional
+  counted iteration and add boundary coverage for non-positive drain limits.
 
 - Bump pinned dependency images to `linuxserver/calibre:9.9.0` and
   `ollama/ollama:0.30.6`, and keep supervisor defaults + compose deploy paths
@@ -437,6 +452,19 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Calibre metadata and ebook folder watchers now drain already queued file
+  events before firing debounced callbacks, preventing duplicate callbacks for
+  one rapid write burst when coverage or host load delays event handling.
+- Activity, bulk-enrichment, and shared library-admin authorization now
+  normalize legacy zero-valued library IDs to the default library on read, so
+  default-library admins do not lose visibility through direct resource checks
+  or membership-scoped SQL filters; the activity stream also has HTTP-level
+  coverage that unauthenticated callers get a clean JSON 401 before any SSE
+  bytes are written.
+- Calibre metadata and ebook folder watchers now treat a capped queued-event
+  drain as inconclusive and extend the debounce window instead of firing early,
+  preventing duplicate callbacks when a relevant filesystem event is queued
+  behind heavy unrelated noise.
 - Ebook-sync webhook and folder-watch ingests now create the linked catalog book
   in the same library as the sync event, so non-default library ingests no
   longer show completed events in one library while the new title appears in

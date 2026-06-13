@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 
 import {
   API_CONTRACTS_JOB_ID,
@@ -1284,7 +1285,8 @@ test("test-backend-coverage must include a Backend coverage gate step running ch
 // ---------------------------------------------------------------------------
 // Nightly race workflow (ci-nightly-race.yml). Race detection moved here OUT
 // of the PR-path test-backend job (.llm/context.md rule 53). The file must
-// exist, run -race in go test, and trigger on a schedule + workflow_dispatch.
+// exist, run -race without coverage, and trigger on a schedule +
+// workflow_dispatch.
 // ---------------------------------------------------------------------------
 
 const baseNightlyWorkflow = () => ({
@@ -1300,7 +1302,7 @@ const baseNightlyWorkflow = () => ({
       steps: [
         {
           name: "Run race tests",
-          run: "go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 -coverprofile=c.out ./...",
+          run: "go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 ./...",
         },
       ],
     },
@@ -1309,6 +1311,20 @@ const baseNightlyWorkflow = () => ({
 
 test("clean nightly race workflow passes", () => {
   assert.deepEqual(checkCiNightlyRaceWorkflow(baseNightlyWorkflow()), []);
+});
+
+test("CLI validates explicit nightly race workflow with the nightly checker", () => {
+  const result = spawnSync(
+    process.execPath,
+    ["scripts/check-ci-workflow-guards.mjs", "--file=.github/workflows/ci-nightly-race.yml"],
+    { encoding: "utf8" },
+  );
+  assert.equal(
+    result.status,
+    0,
+    `expected explicit nightly workflow validation to pass\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  assert.match(result.stdout, /CI workflow guard policy passed/);
 });
 
 test("nightly race workflow must define a schedule", () => {
@@ -1341,6 +1357,82 @@ test("nightly race workflow must define the test-backend-race job", () => {
   );
 });
 
+test("nightly race workflow must declare a numeric timeout", () => {
+  const cases = [
+    {
+      name: "missing timeout",
+      mutate: (workflow) => {
+        delete workflow.jobs["test-backend-race"]["timeout-minutes"];
+      },
+    },
+    {
+      name: "string timeout",
+      mutate: (workflow) => {
+        workflow.jobs["test-backend-race"]["timeout-minutes"] = "60";
+      },
+    },
+  ];
+  for (const { name, mutate } of cases) {
+    const workflow = baseNightlyWorkflow();
+    mutate(workflow);
+    const errors = checkCiNightlyRaceWorkflow(workflow);
+    assert.ok(
+      errors.some((e) =>
+        e.includes("test-backend-race must declare a numeric timeout-minutes"),
+      ),
+      `${name}: expected timeout violation, got: ${JSON.stringify(errors)}`,
+    );
+  }
+});
+
+test("nightly race workflow must keep the required OS matrix", () => {
+  const workflow = baseNightlyWorkflow();
+  workflow.jobs["test-backend-race"].strategy.matrix.os = ["ubuntu-latest"];
+  const errors = checkCiNightlyRaceWorkflow(workflow);
+  assert.ok(
+    errors.some((e) => e.includes("strategy.matrix.os must include macos-latest")),
+    `expected missing-macos violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("nightly race workflow rejects unsupported OS matrix entries", () => {
+  const workflow = baseNightlyWorkflow();
+  workflow.jobs["test-backend-race"].strategy.matrix.os = [
+    "ubuntu-latest",
+    "macos-latest",
+    "windows-latest",
+  ];
+  const errors = checkCiNightlyRaceWorkflow(workflow);
+  assert.ok(
+    errors.some((e) => e.includes("must not include unsupported OS value(s): windows-latest")),
+    `expected unsupported-windows violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("nightly race workflow rejects duplicate OS matrix entries", () => {
+  const workflow = baseNightlyWorkflow();
+  workflow.jobs["test-backend-race"].strategy.matrix.os = [
+    "ubuntu-latest",
+    "macos-latest",
+    "macos-latest",
+  ];
+  const errors = checkCiNightlyRaceWorkflow(workflow);
+  assert.ok(
+    errors.some((e) => e.includes("must not contain duplicate OS values")),
+    `expected duplicate-os violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
+test("nightly race workflow must run on matrix.os", () => {
+  const workflow = baseNightlyWorkflow();
+  workflow.jobs["test-backend-race"]["runs-on"] = "ubuntu-latest";
+  const errors = checkCiNightlyRaceWorkflow(workflow);
+  assert.ok(
+    errors.some((e) => e.includes("runs-on must be ${{ matrix.os }}")),
+    `expected runs-on-matrix violation, got: ${JSON.stringify(errors)}`,
+  );
+});
+
 test("nightly race workflow must run go test with -race", () => {
   const workflow = baseNightlyWorkflow();
   workflow.jobs["test-backend-race"].steps[0].run =
@@ -1350,6 +1442,27 @@ test("nightly race workflow must run go test with -race", () => {
     errors.some((e) => e.includes("must run `go test -race`")),
     `expected missing-race violation, got: ${JSON.stringify(errors)}`,
   );
+});
+
+test("nightly race workflow must not combine race with coverage", () => {
+  const coverageFlags = [
+    "-cover",
+    "-cover=true",
+    "-covermode=atomic",
+    "-coverpkg=./...",
+    "-coverprofile=c.out",
+  ];
+  for (const flag of coverageFlags) {
+    const workflow = baseNightlyWorkflow();
+    workflow.jobs["test-backend-race"].steps[0].run =
+      `go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 ${flag} ./...`;
+    const errors = checkCiNightlyRaceWorkflow(workflow);
+    const flagName = flag.includes("=") ? flag.slice(0, flag.indexOf("=")) : flag;
+    assert.ok(
+      errors.some((e) => e.includes(`must not pass ${flagName}`)),
+      `expected nightly coverage violation for ${flag}, got: ${JSON.stringify(errors)}`,
+    );
+  }
 });
 
 // Regression guards (adversarial review of session 074). Bypass classes that

@@ -846,6 +846,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 			healthCache,
 			depsReconciler,
 			bus,
+			services.WithLogger(routerLogger),
 		)
 		activityHandler := NewActivityHandler(activitySvc)
 		e.GET("/api/activity", activityHandler.List)

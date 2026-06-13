@@ -15,13 +15,14 @@ import (
 // worker) so a book added AFTER enqueue cannot be surprise-included.
 //
 // libraryID scopes every path (explicit BookIDs AND composite filter) to a
-// single library via `b.library_id = ?`. This is the security boundary that
-// keeps a bulk job — which MUTATES book metadata — from reaching books outside
-// the caller's authorized library: an explicit id from another library is
-// silently dropped (intersection), and the composite filter never matches
-// out-of-library rows. libraryID must be positive; the service resolves the
-// caller's authorized target (defaulting to the shared default library) before
-// calling.
+// single library. The shared default library also includes legacy rows whose
+// stored library_id is 0, matching the read-side authorization compatibility
+// boundary. This keeps a bulk job — which MUTATES book metadata — from
+// reaching books outside the caller's authorized library: an explicit id from
+// another library is silently dropped (intersection), and the composite filter
+// never matches out-of-library rows. libraryID must be positive; the service
+// resolves the caller's authorized target (defaulting to the shared default
+// library) before calling.
 //
 // Filter semantics:
 //   - MediaType / Source are exact-match filters (single value, not list);
@@ -70,7 +71,7 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 				if err := rows.Scan(&id, &rowLibraryID); err != nil {
 					return fmt.Errorf("enrichment filter: scan explicit id: %w", err)
 				}
-				if rowLibraryID != libraryID {
+				if models.NormalizeLibraryIDForRead(rowLibraryID) != libraryID {
 					continue
 				}
 				ids = append(ids, id)
@@ -91,8 +92,9 @@ func (r *BookRepository) ListBookIDsForEnrichmentFilter(ctx context.Context, fil
 	// than every book server-wide. conditions and args are kept in lockstep
 	// (positional binding), so the library arg is prepended here alongside its
 	// condition.
-	conditions := []string{"b.library_id = ?"}
-	args := []any{libraryID}
+	libraryWhere, libraryArgs := libraryFilterSQL("b.library_id", libraryID)
+	conditions := []string{strings.TrimPrefix(libraryWhere, " AND ")}
+	args := append([]any{}, libraryArgs...)
 	var fromClause strings.Builder
 	fromClause.WriteString(" FROM books b")
 

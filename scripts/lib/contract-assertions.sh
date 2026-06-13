@@ -107,6 +107,48 @@ contract_record_failure() {
     _contract_record "$description" "$file" "$kind" "$needle"
 }
 
+contract_assign_temp_file() {
+    local out_var="$1"
+    local description="$2"
+    local file="$3"
+    local kind="${4:-tempfile}"
+    local template="${5:-}"
+    local tmp_path
+    if [[ -n "$template" ]]; then
+        if ! tmp_path="$(mktemp "$template" 2>/dev/null)"; then
+            _contract_record "$description" "$file" "$kind" "mktemp failed"
+            printf -v "$out_var" '%s' ""
+            return 1
+        fi
+    elif ! tmp_path="$(mktemp 2>/dev/null)"; then
+        _contract_record "$description" "$file" "$kind" "mktemp failed"
+        printf -v "$out_var" '%s' ""
+        return 1
+    fi
+    printf -v "$out_var" '%s' "$tmp_path"
+}
+
+contract_assign_temp_dir() {
+    local out_var="$1"
+    local description="$2"
+    local file="$3"
+    local kind="${4:-tempdir}"
+    local template="${5:-}"
+    local tmp_path
+    if [[ -n "$template" ]]; then
+        if ! tmp_path="$(mktemp -d "$template" 2>/dev/null)"; then
+            _contract_record "$description" "$file" "$kind" "mktemp -d failed"
+            printf -v "$out_var" '%s' ""
+            return 1
+        fi
+    elif ! tmp_path="$(mktemp -d 2>/dev/null)"; then
+        _contract_record "$description" "$file" "$kind" "mktemp -d failed"
+        printf -v "$out_var" '%s' ""
+        return 1
+    fi
+    printf -v "$out_var" '%s' "$tmp_path"
+}
+
 contract_assert_file_exists() {
     local file="$1"
     local description="$2"
@@ -143,7 +185,9 @@ _contract_run_grep_presence() {
     local file="$3"
     local description="$4"
     local stderr_file stderr_output rc
-    stderr_file="$(mktemp)"
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 2
+    fi
     set +e
     grep "$mode_flag" -q -- "$needle" "$file" 2>"$stderr_file"
     rc=$?
@@ -301,7 +345,9 @@ assert_guard_has_nonzero_exit() {
     #   M  → pattern never matched (guard-missing)
     #   N<line>  → guard matched at <line> but no non-zero exit in body
     local output stderr_file stderr_output rc=0
-    stderr_file="$(mktemp)"
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 0
+    fi
     # The inline nesting detection
     # (`$0 ~ /(^|[[:space:]])if[[:space:]].*;[[:space:]]*then([[:space:]]|$)/`)
     # below handles the only shape the workflows this helper scans
@@ -433,7 +479,9 @@ assert_line_followed_by_pattern() {
         return 0
     fi
     local output stderr_file stderr_output rc=0
-    stderr_file="$(mktemp)"
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 0
+    fi
     # ENVIRON passes anchor/follow verbatim; gawk's `-v` strips
     # unrecognised backslash escapes (e.g. `\[`), which breaks regex
     # literals passed from bash callers. `within` stays as `-v` because
@@ -688,7 +736,9 @@ assert_no_consecutive_pipestatus_reads() {
         return 0
     fi
     local output stderr_file stderr_output rc=0 line kind lineno body
-    stderr_file="$(mktemp)"
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 0
+    fi
     set +e
     output="$(__CONTRACT_AWK_PS_PATTERN='\$\{[!#]?PIPESTATUS\[[^]]+\]' \
               __CONTRACT_AWK_PS_SNAPSHOT='=\([[:space:]]*"\$\{PIPESTATUS\[@\]\}"[[:space:]]*\)' \
@@ -949,7 +999,9 @@ assert_no_path_clobbering() {
         return 0
     fi
     local output stderr_file stderr_output rc=0 line lineno body
-    stderr_file="$(mktemp)"
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 0
+    fi
     set +e
     output="$(awk '
         function trim(s) {
@@ -1220,7 +1272,9 @@ assert_no_awk_dash_v_regex_pattern() {
         return 0
     fi
     local output stderr_file stderr_output rc=0 line lineno ident
-    stderr_file="$(mktemp)"
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 0
+    fi
     set +e
     output="$(__CONTRACT_AWK_DASHV_VNAME='(^|[^[:alnum:]_])-v[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=' \
         awk '
@@ -1627,7 +1681,9 @@ assert_pattern_in_block() {
     local file="$4"
     local needle="$5"
     local stderr_file stderr_output rc=0
-    stderr_file="$(mktemp)"
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 2
+    fi
     set +e
     grep -Eq -- "$pattern" <<< "$block" 2>"$stderr_file"
     rc=$?
@@ -1714,6 +1770,1249 @@ contract_check_pattern_in_block() {
             ;;
     esac
     return "$rc"
+}
+
+# assert_no_contract_helpers_in_command_substitution catches contract helper
+# calls whose mutations would be lost because command substitutions, process
+# substitutions, and explicit `( ... )` groups run in subshell contexts. It
+# tracks nested depth lexically so an opener that does work on the same line
+# (e.g. `out="$(cat <<EOF`) is still scanned after any heredoc body, and
+# nested substitutions do not prematurely close the outer scan.
+assert_no_contract_helpers_in_command_substitution() {
+    local description="$1"
+    local file="$2"
+    if _contract_file_missing "$file"; then
+        return 0
+    fi
+    if [[ ! -f "$file" ]]; then
+        _contract_record_missing_auto "$file"
+        _contract_record "$description" "$file" "status" "missing"
+        return 0
+    fi
+
+    local stderr_file output rc=0
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 0
+    fi
+    output="$(awk '
+        function strip_inline_comment(line,    out, i, c, prev, in_single, in_double) {
+            out = ""
+            in_single = 0
+            in_double = 0
+            prev = ""
+            for (i = 1; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (c == "'"'"'" && !in_double) {
+                    in_single = !in_single
+                } else if (c == "\"" && !in_single && prev != "\\") {
+                    in_double = !in_double
+                }
+                if (c == "#" && !in_single && !in_double && (i == 1 || substr(line, i - 1, 1) ~ /[[:space:]]/)) {
+                    break
+                }
+                out = out c
+                prev = c
+            }
+            return out
+        }
+        function enqueue_heredoc(opener) {
+            heredoc_tail++
+            heredoc_strip_tabs_queue[heredoc_tail] = (substr(opener, 1, 3) == "<<-")
+            sub(/^<<-?[[:space:]]*/, "", opener)
+            heredoc_quoted_queue[heredoc_tail] = (opener ~ /["\047\\]/)
+            gsub(/["\047\\]/, "", opener)
+            heredoc_delim_queue[heredoc_tail] = opener
+        }
+        function activate_next_heredoc() {
+            reset_heredoc_cmdsub_state()
+            if (heredoc_head < heredoc_tail) {
+                heredoc_head++
+                heredoc_delim = heredoc_delim_queue[heredoc_head]
+                heredoc_strip_tabs = heredoc_strip_tabs_queue[heredoc_head]
+                heredoc_quoted = heredoc_quoted_queue[heredoc_head]
+                delete heredoc_delim_queue[heredoc_head]
+                delete heredoc_strip_tabs_queue[heredoc_head]
+                delete heredoc_quoted_queue[heredoc_head]
+                in_heredoc = 1
+                return
+            }
+            in_heredoc = 0
+            heredoc_delim = ""
+            heredoc_strip_tabs = 0
+            heredoc_quoted = 0
+            heredoc_head = 0
+            heredoc_tail = 0
+        }
+        function detect_heredoc_open(line,    rest, opener, original_tail) {
+            original_tail = heredoc_tail
+            rest = line
+            while (match(rest, /<<-?[[:space:]]*[^[:space:];|&<>()]+/) != 0) {
+                opener = substr(rest, RSTART, RLENGTH)
+                enqueue_heredoc(opener)
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            if (heredoc_tail > original_tail && in_heredoc == 0) {
+                activate_next_heredoc()
+            }
+        }
+        function closes_current_heredoc(line,    delim_line) {
+            delim_line = line
+            if (heredoc_strip_tabs == 1) {
+                sub(/^	*/, "", delim_line)
+            }
+            if (delim_line == heredoc_delim) {
+                activate_next_heredoc()
+                return 1
+            }
+            return 0
+        }
+        function reset_inner_quote_state() {
+            cmd_in_single = 0
+            cmd_in_double = 0
+            cmd_escaped = 0
+            cmd_word = ""
+            cmd_case_depth = 0
+            in_arith = 0
+            arith_depth = 0
+        }
+        function push_nested_scan(end_marker) {
+            if (end_marker == "") {
+                end_marker = ")"
+            }
+            if (cmdsub_depth == 0) {
+                start = NR
+            } else {
+                quote_stack_single[cmdsub_depth] = cmd_in_single
+                quote_stack_double[cmdsub_depth] = cmd_in_double
+                quote_stack_escaped[cmdsub_depth] = cmd_escaped
+                case_stack_depth[cmdsub_depth] = cmd_case_depth
+                word_stack[cmdsub_depth] = cmd_word
+            }
+            cmdsub_depth++
+            scan_end_stack[cmdsub_depth] = end_marker
+            reset_inner_quote_state()
+        }
+        function pop_nested_scan() {
+            delete scan_end_stack[cmdsub_depth]
+            cmdsub_depth--
+            if (cmdsub_depth == 0) {
+                start = 0
+                reset_inner_quote_state()
+                return
+            }
+            cmd_in_single = quote_stack_single[cmdsub_depth]
+            cmd_in_double = quote_stack_double[cmdsub_depth]
+            cmd_escaped = quote_stack_escaped[cmdsub_depth]
+            cmd_case_depth = case_stack_depth[cmdsub_depth]
+            cmd_word = word_stack[cmdsub_depth]
+            delete quote_stack_single[cmdsub_depth]
+            delete quote_stack_double[cmdsub_depth]
+            delete quote_stack_escaped[cmdsub_depth]
+            delete case_stack_depth[cmdsub_depth]
+            delete word_stack[cmdsub_depth]
+            in_arith = 0
+            arith_depth = 0
+        }
+        function clear_current_cmdsub_stack(    i) {
+            for (i in scan_end_stack) delete scan_end_stack[i]
+            for (i in quote_stack_single) delete quote_stack_single[i]
+            for (i in quote_stack_double) delete quote_stack_double[i]
+            for (i in quote_stack_escaped) delete quote_stack_escaped[i]
+            for (i in case_stack_depth) delete case_stack_depth[i]
+            for (i in word_stack) delete word_stack[i]
+        }
+        function clear_saved_outer_cmdsub_stack(    i) {
+            for (i in outer_saved_scan_end_stack) delete outer_saved_scan_end_stack[i]
+            for (i in outer_saved_quote_stack_single) delete outer_saved_quote_stack_single[i]
+            for (i in outer_saved_quote_stack_double) delete outer_saved_quote_stack_double[i]
+            for (i in outer_saved_quote_stack_escaped) delete outer_saved_quote_stack_escaped[i]
+            for (i in outer_saved_case_stack_depth) delete outer_saved_case_stack_depth[i]
+            for (i in outer_saved_word_stack) delete outer_saved_word_stack[i]
+        }
+        function clear_heredoc_cmdsub_stack(    i) {
+            for (i in heredoc_scan_end_stack) delete heredoc_scan_end_stack[i]
+            for (i in heredoc_scan_quote_stack_single) delete heredoc_scan_quote_stack_single[i]
+            for (i in heredoc_scan_quote_stack_double) delete heredoc_scan_quote_stack_double[i]
+            for (i in heredoc_scan_quote_stack_escaped) delete heredoc_scan_quote_stack_escaped[i]
+            for (i in heredoc_scan_case_stack_depth) delete heredoc_scan_case_stack_depth[i]
+            for (i in heredoc_scan_word_stack) delete heredoc_scan_word_stack[i]
+        }
+        function save_outer_cmdsub_state(    i) {
+            outer_saved_cmdsub_depth = cmdsub_depth
+            outer_saved_start = start
+            outer_saved_cmd_in_single = cmd_in_single
+            outer_saved_cmd_in_double = cmd_in_double
+            outer_saved_cmd_escaped = cmd_escaped
+            outer_saved_cmd_word = cmd_word
+            outer_saved_cmd_case_depth = cmd_case_depth
+            outer_saved_in_arith = in_arith
+            outer_saved_arith_depth = arith_depth
+            clear_saved_outer_cmdsub_stack()
+            for (i in scan_end_stack) outer_saved_scan_end_stack[i] = scan_end_stack[i]
+            for (i in quote_stack_single) outer_saved_quote_stack_single[i] = quote_stack_single[i]
+            for (i in quote_stack_double) outer_saved_quote_stack_double[i] = quote_stack_double[i]
+            for (i in quote_stack_escaped) outer_saved_quote_stack_escaped[i] = quote_stack_escaped[i]
+            for (i in case_stack_depth) outer_saved_case_stack_depth[i] = case_stack_depth[i]
+            for (i in word_stack) outer_saved_word_stack[i] = word_stack[i]
+        }
+        function restore_outer_cmdsub_state(    i) {
+            cmdsub_depth = outer_saved_cmdsub_depth
+            start = outer_saved_start
+            cmd_in_single = outer_saved_cmd_in_single
+            cmd_in_double = outer_saved_cmd_in_double
+            cmd_escaped = outer_saved_cmd_escaped
+            cmd_word = outer_saved_cmd_word
+            cmd_case_depth = outer_saved_cmd_case_depth
+            in_arith = outer_saved_in_arith
+            arith_depth = outer_saved_arith_depth
+            clear_current_cmdsub_stack()
+            for (i in outer_saved_scan_end_stack) scan_end_stack[i] = outer_saved_scan_end_stack[i]
+            for (i in outer_saved_quote_stack_single) quote_stack_single[i] = outer_saved_quote_stack_single[i]
+            for (i in outer_saved_quote_stack_double) quote_stack_double[i] = outer_saved_quote_stack_double[i]
+            for (i in outer_saved_quote_stack_escaped) quote_stack_escaped[i] = outer_saved_quote_stack_escaped[i]
+            for (i in outer_saved_case_stack_depth) case_stack_depth[i] = outer_saved_case_stack_depth[i]
+            for (i in outer_saved_word_stack) word_stack[i] = outer_saved_word_stack[i]
+        }
+        function load_heredoc_cmdsub_state(    i) {
+            cmdsub_depth = heredoc_scan_cmdsub_depth
+            start = heredoc_scan_start
+            cmd_in_single = heredoc_scan_cmd_in_single
+            cmd_in_double = heredoc_scan_cmd_in_double
+            cmd_escaped = heredoc_scan_cmd_escaped
+            cmd_word = heredoc_scan_cmd_word
+            cmd_case_depth = heredoc_scan_cmd_case_depth
+            in_arith = heredoc_scan_in_arith
+            arith_depth = heredoc_scan_arith_depth
+            clear_current_cmdsub_stack()
+            for (i in heredoc_scan_end_stack) scan_end_stack[i] = heredoc_scan_end_stack[i]
+            for (i in heredoc_scan_quote_stack_single) quote_stack_single[i] = heredoc_scan_quote_stack_single[i]
+            for (i in heredoc_scan_quote_stack_double) quote_stack_double[i] = heredoc_scan_quote_stack_double[i]
+            for (i in heredoc_scan_quote_stack_escaped) quote_stack_escaped[i] = heredoc_scan_quote_stack_escaped[i]
+            for (i in heredoc_scan_case_stack_depth) case_stack_depth[i] = heredoc_scan_case_stack_depth[i]
+            for (i in heredoc_scan_word_stack) word_stack[i] = heredoc_scan_word_stack[i]
+        }
+        function store_heredoc_cmdsub_state(    i) {
+            heredoc_scan_cmdsub_depth = cmdsub_depth
+            heredoc_scan_start = start
+            heredoc_scan_cmd_in_single = cmd_in_single
+            heredoc_scan_cmd_in_double = cmd_in_double
+            heredoc_scan_cmd_escaped = cmd_escaped
+            heredoc_scan_cmd_word = cmd_word
+            heredoc_scan_cmd_case_depth = cmd_case_depth
+            heredoc_scan_in_arith = in_arith
+            heredoc_scan_arith_depth = arith_depth
+            clear_heredoc_cmdsub_stack()
+            for (i in scan_end_stack) heredoc_scan_end_stack[i] = scan_end_stack[i]
+            for (i in quote_stack_single) heredoc_scan_quote_stack_single[i] = quote_stack_single[i]
+            for (i in quote_stack_double) heredoc_scan_quote_stack_double[i] = quote_stack_double[i]
+            for (i in quote_stack_escaped) heredoc_scan_quote_stack_escaped[i] = quote_stack_escaped[i]
+            for (i in case_stack_depth) heredoc_scan_case_stack_depth[i] = case_stack_depth[i]
+            for (i in word_stack) heredoc_scan_word_stack[i] = word_stack[i]
+        }
+        function reset_heredoc_cmdsub_state() {
+            heredoc_scan_cmdsub_depth = 0
+            heredoc_scan_start = 0
+            heredoc_scan_cmd_in_single = 0
+            heredoc_scan_cmd_in_double = 0
+            heredoc_scan_cmd_escaped = 0
+            heredoc_scan_cmd_word = ""
+            heredoc_scan_cmd_case_depth = 0
+            heredoc_scan_in_arith = 0
+            heredoc_scan_arith_depth = 0
+            clear_heredoc_cmdsub_stack()
+        }
+        function scan_heredoc_expansion_line(line, raw) {
+            save_outer_cmdsub_state()
+            load_heredoc_cmdsub_state()
+            scan_cmdsub_line(line, raw, 1)
+            store_heredoc_cmdsub_state()
+            restore_outer_cmdsub_state()
+        }
+        function is_subshell_opener(prefix_sig, prefix_word) {
+            return prefix_sig == "" || prefix_sig == ";" || prefix_sig == "|" || prefix_sig == "&" || prefix_sig == "!" || \
+                prefix_sig == "{" || prefix_sig == "(" || \
+                prefix_word == "if" || prefix_word == "elif" || prefix_word == "while" || prefix_word == "until" || \
+                prefix_word == "then" || prefix_word == "else" || prefix_word == "do" || prefix_word == "time"
+        }
+        function reset_pipeline_state() {
+            top_pipeline_active = 0
+            top_helper_seen = 0
+        }
+        function is_failure_helper_call_tail(tail,    name, wrapper_pattern) {
+            if (match(tail, helper_pattern) == 1) {
+                return 1
+            }
+            for (name in contract_wrapper_names) {
+                wrapper_pattern = "(^|[^[:alnum:]_])" name "([^[:alnum:]_]|$)"
+                if (match(tail, wrapper_pattern) == 1) {
+                    return 1
+                }
+            }
+            return 0
+        }
+        function contains_base_failure_helper(line,    i) {
+            for (i = 1; i <= length(line); i++) {
+                if (match(substr(line, i), helper_pattern) == 1) {
+                    return 1
+                }
+            }
+            return 0
+        }
+        function contains_failure_helper(line,    i) {
+            for (i = 1; i <= length(line); i++) {
+                if (is_failure_helper_call_tail(substr(line, i))) {
+                    return 1
+                }
+            }
+            return 0
+        }
+        function propagate_contract_wrapper_names(    changed, name) {
+            changed = 1
+            while (changed == 1) {
+                changed = 0
+                for (name in pending_contract_wrapper_bodies) {
+                    if (contains_failure_helper(pending_contract_wrapper_bodies[name])) {
+                        contract_wrapper_names[name] = 1
+                        delete pending_contract_wrapper_bodies[name]
+                        changed = 1
+                    }
+                }
+            }
+        }
+        function reset_wrapper_brace_quote_state() {
+            wrapper_brace_in_single = 0
+            wrapper_brace_in_double = 0
+            wrapper_brace_escaped = 0
+        }
+        function brace_delta(line,    i, c, delta) {
+            delta = 0
+            for (i = 1; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (wrapper_brace_escaped == 1) {
+                    wrapper_brace_escaped = 0
+                    continue
+                }
+                if (c == "\\" && !wrapper_brace_in_single) {
+                    wrapper_brace_escaped = 1
+                    continue
+                }
+                if (c == "\047" && !wrapper_brace_in_double) {
+                    wrapper_brace_in_single = !wrapper_brace_in_single
+                    continue
+                }
+                if (c == "\"" && !wrapper_brace_in_single) {
+                    wrapper_brace_in_double = !wrapper_brace_in_double
+                    continue
+                }
+                if (wrapper_brace_in_single || wrapper_brace_in_double) {
+                    continue
+                }
+                if (c == "{") {
+                    delta++
+                } else if (c == "}") {
+                    delta--
+                }
+            }
+            return delta
+        }
+        function finish_contract_wrapper_definition() {
+            if (wrapper_func_has_helper == 1 || contains_failure_helper(wrapper_func_body)) {
+                contract_wrapper_names[wrapper_func_name] = 1
+                propagate_contract_wrapper_names()
+            } else if (wrapper_func_name != "") {
+                pending_contract_wrapper_bodies[wrapper_func_name] = wrapper_func_body
+            }
+            wrapper_func_name = ""
+            wrapper_func_depth = 0
+            wrapper_func_has_helper = 0
+            wrapper_pending_name = ""
+            wrapper_func_body = ""
+            reset_wrapper_brace_quote_state()
+        }
+        function extract_wrapper_function_name(def,    name) {
+            name = def
+            sub(/^[[:space:]]*function[[:space:]]+/, "", name)
+            sub(/^[[:space:]]*/, "", name)
+            sub(/[[:space:]]*\(\)[[:space:]]*(\{.*)?$/, "", name)
+            sub(/[[:space:]]*\{.*$/, "", name)
+            sub(/[[:space:]]+$/, "", name)
+            return name
+        }
+        function start_contract_wrapper_definition(name, line) {
+            wrapper_func_name = name
+            reset_wrapper_brace_quote_state()
+            wrapper_func_depth = brace_delta(line)
+            wrapper_func_body = line
+            wrapper_func_has_helper = contains_failure_helper(line)
+            if (wrapper_func_depth <= 0) {
+                finish_contract_wrapper_definition()
+            }
+        }
+        function track_contract_wrapper_definition(line,    def, name) {
+            if (wrapper_func_name != "") {
+                wrapper_func_body = wrapper_func_body "\n" line
+                if (contains_failure_helper(line)) {
+                    wrapper_func_has_helper = 1
+                }
+                wrapper_func_depth += brace_delta(line)
+                if (wrapper_func_depth <= 0) {
+                    finish_contract_wrapper_definition()
+                }
+                return
+            }
+            if (wrapper_pending_name != "") {
+                if (line ~ /^[[:space:]]*$/) {
+                    return
+                }
+                if (match(line, /^[[:space:]]*\{/)) {
+                    name = wrapper_pending_name
+                    wrapper_pending_name = ""
+                    start_contract_wrapper_definition(name, line)
+                    return
+                }
+                wrapper_pending_name = ""
+            }
+            if (match(line, /^[[:space:]]*([[:alpha:]_][[:alnum:]_]*)[[:space:]]*\(\)[[:space:]]*\{/) != 0 ||                 match(line, /^[[:space:]]*function[[:space:]]+([[:alpha:]_][[:alnum:]_]*)[[:space:]]*(\(\))?[[:space:]]*\{/) != 0) {
+                def = substr(line, RSTART, RLENGTH)
+                start_contract_wrapper_definition(extract_wrapper_function_name(def), line)
+                return
+            }
+            if (match(line, /^[[:space:]]*([[:alpha:]_][[:alnum:]_]*)[[:space:]]*\(\)[[:space:]]*$/) != 0 ||                 match(line, /^[[:space:]]*function[[:space:]]+([[:alpha:]_][[:alnum:]_]*)[[:space:]]*(\(\))?[[:space:]]*$/) != 0) {
+                def = substr(line, RSTART, RLENGTH)
+                wrapper_pending_name = extract_wrapper_function_name(def)
+            }
+        }
+        function flush_cmd_word() {
+            if (cmd_word == "case") {
+                cmd_case_depth++
+            } else if (cmd_word == "esac" && cmd_case_depth > 0) {
+                cmd_case_depth--
+            }
+            cmd_word = ""
+        }
+        function remember_cmd_word(c) {
+            if (c ~ /[[:alnum:]_]/) {
+                cmd_word = cmd_word c
+                return
+            }
+            if (cmd_word != "") {
+                flush_cmd_word()
+            }
+        }
+        function line_continues(line,    trimmed, i, slash_count) {
+            trimmed = line
+            sub(/[[:space:]]+$/, "", trimmed)
+            slash_count = 0
+            for (i = length(trimmed); i > 0 && substr(trimmed, i, 1) == "\\"; i--) {
+                slash_count++
+            }
+            return slash_count % 2 == 1
+        }
+        function line_ends_with_pipeline_pipe(line,    trimmed, len) {
+            trimmed = line
+            sub(/[[:space:]]+$/, "", trimmed)
+            len = length(trimmed)
+            return len > 0 && substr(trimmed, len, 1) == "|" && substr(trimmed, len - 1, 2) != "||"
+        }
+        function process_top_word(word) {
+            last_top_word = word
+            if (word == "coproc") {
+                coproc_pending = 1
+            }
+            if (word == "if" || word == "while" || word == "until" || word == "for" || word == "select" || word == "case") {
+                compound_depth++
+            } else if ((word == "fi" || word == "done" || word == "esac") && compound_depth > 0) {
+                compound_depth--
+                if (compound_depth == 0 && compound_helper_seen == 1) {
+                    compound_pending_pipe = 1
+                }
+            }
+        }
+        function scan_cmdsub_line(line, raw, heredoc_mode,    i, c, two, three, tail, reported_line, line_sig, current_word, heredoc_escaped) {
+            reported_line = 0
+            line_sig = ""
+            current_word = ""
+            last_top_word = ""
+            if (heredoc_mode != 1) {
+                reset_pipeline_state()
+                track_contract_wrapper_definition(line)
+                if (continued_pipeline_active == 1) {
+                    top_pipeline_active = 1
+                }
+                if (continued_helper_seen == 1) {
+                    top_helper_seen = 1
+                }
+                continued_pipeline_active = 0
+                continued_helper_seen = 0
+            } else {
+                heredoc_escaped = 0
+            }
+            for (i = 1; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (cmdsub_depth == 0) {
+                    if (heredoc_mode == 1) {
+                        if (heredoc_escaped == 1) {
+                            heredoc_escaped = 0
+                            continue
+                        }
+                        if (c == "\\") {
+                            heredoc_escaped = 1
+                            continue
+                        }
+                        three = substr(line, i, 3)
+                        if (three == "$((") {
+                            i += 2
+                            continue
+                        }
+                        two = substr(line, i, 2)
+                        if (two == "$(") {
+                            push_nested_scan(")")
+                            i++
+                            current_word = ""
+                            continue
+                        }
+                        if (c == "`") {
+                            push_nested_scan("`")
+                            current_word = ""
+                            continue
+                        }
+                        continue
+                    }
+                    if (outer_escaped == 1) {
+                        outer_escaped = 0
+                        continue
+                    }
+                    if (c == "\\" && !outer_in_single) {
+                        outer_escaped = 1
+                        continue
+                    }
+                    if (c == "\047" && !outer_in_double) {
+                        outer_in_single = !outer_in_single
+                        continue
+                    }
+                    if (c == "\"" && !outer_in_single) {
+                        outer_in_double = !outer_in_double
+                        continue
+                    }
+                    if (outer_in_single) {
+                        continue
+                    }
+                    three = substr(line, i, 3)
+                    if (three == "$((") {
+                        i += 2
+                        continue
+                    }
+                    two = substr(line, i, 2)
+                    if (two == "$(") {
+                        push_nested_scan(")")
+                        i++
+                        current_word = ""
+                    }
+                    if (c == "`") {
+                        push_nested_scan("`")
+                        current_word = ""
+                        continue
+                    }
+                    if (two == "<(" || two == ">(") {
+                        push_nested_scan(")")
+                        i++
+                        line_sig = "("
+                        current_word = ""
+                        continue
+                    }
+                    if (outer_in_double == 0 && c == "(" && is_subshell_opener(line_sig, (current_word != "" ? current_word : last_top_word))) {
+                        push_nested_scan(")")
+                        line_sig = "("
+                        current_word = ""
+                        continue
+                    }
+                    if (outer_in_double == 0 && c == "{" && (is_subshell_opener(line_sig, (current_word != "" ? current_word : last_top_word)) || coproc_pending == 1)) {
+                        brace_group_depth++
+                        line_sig = "{"
+                        current_word = ""
+                        continue
+                    }
+                    if (outer_in_double == 0 && c == "}" && brace_group_depth > 0) {
+                        brace_group_depth--
+                        if (brace_group_depth == 0 && brace_group_helper_seen == 1) {
+                            brace_group_pending_pipe = 1
+                        }
+                        line_sig = "}"
+                        current_word = ""
+                        continue
+                    }
+                    if (brace_group_pending_pipe == 1 && c !~ /[[:space:]]/ && c != "|" && c != "&") {
+                        brace_group_pending_pipe = 0
+                        brace_group_helper_seen = 0
+                    }
+                    if (compound_pending_pipe == 1 && c !~ /[[:space:]]/ && c != "|" && c != "&") {
+                        compound_pending_pipe = 0
+                        compound_helper_seen = 0
+                    }
+                    if (outer_in_double == 0 && reported_line == 0) {
+                        tail = substr(line, i)
+                        if (is_failure_helper_call_tail(tail)) {
+                            if (top_pipeline_active == 1 || coproc_pending == 1) {
+                                printf "%d:%d:%s\n", NR, NR, raw
+                                reported_line = 1
+                            }
+                            if (brace_group_depth > 0) {
+                                brace_group_helper_seen = 1
+                            }
+                            if (compound_depth > 0) {
+                                compound_helper_seen = 1
+                            }
+                            top_helper_seen = 1
+                        }
+                    }
+                    if (outer_in_double == 0 && c == "&" && two != "&&" && substr(line, i - 1, 1) != "&" && substr(line, i - 1, 1) != ">" && substr(line, i + 1, 1) != ">") {
+                        if ((top_helper_seen == 1 || brace_group_pending_pipe == 1 || compound_pending_pipe == 1) && reported_line == 0) {
+                            printf "%d:%d:%s\n", NR, NR, raw
+                            reported_line = 1
+                        }
+                        if (brace_group_depth == 0 && compound_depth == 0) {
+                            reset_pipeline_state()
+                            brace_group_pending_pipe = 0
+                            brace_group_helper_seen = 0
+                            compound_pending_pipe = 0
+                            compound_helper_seen = 0
+                        }
+                        current_word = ""
+                    } else if (outer_in_double == 0 && (c == ";" || c == "&")) {
+                        if (brace_group_depth == 0 && compound_depth == 0) {
+                            reset_pipeline_state()
+                            brace_group_pending_pipe = 0
+                            brace_group_helper_seen = 0
+                            compound_pending_pipe = 0
+                            compound_helper_seen = 0
+                            coproc_pending = 0
+                        }
+                        current_word = ""
+                    } else if (outer_in_double == 0 && c == "|" && two != "||" && substr(line, i - 1, 1) != "|") {
+                        if ((top_helper_seen == 1 || brace_group_pending_pipe == 1 || compound_pending_pipe == 1) && reported_line == 0) {
+                            printf "%d:%d:%s\n", NR, NR, raw
+                            reported_line = 1
+                        }
+                        top_pipeline_active = 1
+                        brace_group_pending_pipe = 0
+                        brace_group_helper_seen = 0
+                        compound_pending_pipe = 0
+                        compound_helper_seen = 0
+                        coproc_pending = 0
+                        current_word = ""
+                    } else if (outer_in_double == 0 && c ~ /[[:alnum:]_]/) {
+                        current_word = current_word c
+                    } else if (outer_in_double == 0 && c !~ /[[:space:]]/) {
+                        if (current_word != "") {
+                            process_top_word(current_word)
+                        }
+                        current_word = ""
+                    } else if (outer_in_double == 0 && c ~ /[[:space:]]/) {
+                        if (current_word != "") {
+                            process_top_word(current_word)
+                            current_word = ""
+                        }
+                    }
+                    if (outer_in_double == 0 && c !~ /[[:space:]]/) {
+                        line_sig = c
+                    }
+                    continue
+                }
+                if (in_arith == 1) {
+                    if (cmd_escaped == 1) {
+                        cmd_escaped = 0
+                        continue
+                    }
+                    if (c == "\\") {
+                        cmd_escaped = 1
+                        continue
+                    }
+                    if (c == "(") {
+                        arith_depth++
+                    } else if (c == ")") {
+                        arith_depth--
+                        if (arith_depth <= 0) {
+                            in_arith = 0
+                            arith_depth = 0
+                        }
+                    }
+                    continue
+                }
+                if (cmd_escaped == 1) {
+                    cmd_escaped = 0
+                    continue
+                }
+                if (c == "\\" && !cmd_in_single) {
+                    cmd_escaped = 1
+                    continue
+                }
+                if (c == "\047" && !cmd_in_double) {
+                    cmd_in_single = !cmd_in_single
+                    continue
+                }
+                if (c == "\"" && !cmd_in_single) {
+                    cmd_in_double = !cmd_in_double
+                    continue
+                }
+                if (cmd_in_single) {
+                    continue
+                }
+                if (scan_end_stack[cmdsub_depth] == "`" && c == "`") {
+                    pop_nested_scan()
+                    continue
+                }
+                if (scan_end_stack[cmdsub_depth] != "`" && c == "`") {
+                    push_nested_scan("`")
+                    continue
+                }
+                if (cmd_in_double == 0 && reported_line == 0) {
+                    tail = substr(line, i)
+                    if (is_failure_helper_call_tail(tail)) {
+                        printf "%d:%d:%s\n", start, NR, raw
+                        reported_line = 1
+                    }
+                }
+                remember_cmd_word(c)
+                three = substr(line, i, 3)
+                two = substr(line, i, 2)
+                if (three == "$((") {
+                    in_arith = 1
+                    arith_depth = 2
+                    i += 2
+                    continue
+                }
+                if (two == "$(") {
+                    push_nested_scan(")")
+                    i++
+                    continue
+                }
+                # Process substitutions nested inside a command substitution
+                # also consume a closing `)`. Count them while inside a scan
+                # so `>(...)` / `<(...)` cannot close the outer `$(` early.
+                if (cmdsub_depth > 0 && (two == "<(" || two == ">(")) {
+                    push_nested_scan(")")
+                    i++
+                    continue
+                }
+                if (cmdsub_depth > 0 && c == "(") {
+                    push_nested_scan(")")
+                    continue
+                }
+                if (scan_end_stack[cmdsub_depth] == "`") {
+                    continue
+                }
+                if (c == ")" && cmdsub_depth > 0 && cmd_case_depth > 0) {
+                    continue
+                }
+                if (c == ")" && cmdsub_depth > 0) {
+                    pop_nested_scan()
+                }
+            }
+            if (heredoc_mode != 1) {
+                if (cmdsub_depth == 0 && outer_in_double == 0 && current_word != "") {
+                    process_top_word(current_word)
+                    current_word = ""
+                }
+                if ((line_continues(line) || line_ends_with_pipeline_pipe(line)) && top_pipeline_active == 1 && reported_line == 0) {
+                    continued_pipeline_active = 1
+                }
+                if (line_continues(line) && top_helper_seen == 1 && reported_line == 0) {
+                    continued_helper_seen = 1
+                }
+                if (reported_line == 1) {
+                    continued_pipeline_active = 0
+                    continued_helper_seen = 0
+                    coproc_pending = 0
+                }
+                if (brace_group_depth == 0 && compound_depth == 0 && line_continues(line) == 0 && line_ends_with_pipeline_pipe(line) == 0) {
+                    brace_group_pending_pipe = 0
+                    brace_group_helper_seen = 0
+                    compound_pending_pipe = 0
+                    compound_helper_seen = 0
+                    coproc_pending = 0
+                }
+            }
+        }
+        BEGIN {
+            helper_pattern = "(^|[^[:alnum:]_])" \
+                "(contract_init|contract_finish|contract_record_failure|contract_assert_file_exists|" \
+                "contract_assign_temp_(file|dir)|contract_check_pattern_in_block|" \
+                "assert_(pattern|fixed_string|absent_pattern|absent_fixed_string)_in_file|" \
+                "assert_pattern_in_block|assert_guard_has_nonzero_exit|assert_line_followed_by_pattern|" \
+                "assert_no_(consecutive_pipestatus_reads|path_clobbering|awk_dash_v_regex_pattern|contract_helpers_in_command_substitution|raw_mktemp_in_contract_script))" \
+                "([^[:alnum:]_]|$)"
+            in_heredoc = 0
+            heredoc_delim = ""
+            heredoc_strip_tabs = 0
+            heredoc_quoted = 0
+            heredoc_head = 0
+            heredoc_tail = 0
+            cmdsub_depth = 0
+            start = 0
+            outer_in_single = 0
+            outer_in_double = 0
+            outer_escaped = 0
+            reset_inner_quote_state()
+            reset_heredoc_cmdsub_state()
+            in_arith = 0
+            arith_depth = 0
+            continued_pipeline_active = 0
+            continued_helper_seen = 0
+            brace_group_depth = 0
+            brace_group_helper_seen = 0
+            brace_group_pending_pipe = 0
+            compound_depth = 0
+            compound_helper_seen = 0
+            compound_pending_pipe = 0
+            coproc_pending = 0
+            wrapper_func_name = ""
+            wrapper_func_depth = 0
+            wrapper_func_has_helper = 0
+            reset_wrapper_brace_quote_state()
+        }
+        {
+            raw = $0
+            if (in_heredoc == 1) {
+                if (closes_current_heredoc(raw)) {
+                    next
+                }
+                if (heredoc_quoted == 0) {
+                    scan_heredoc_expansion_line(raw, raw)
+                }
+                next
+            }
+            if (outer_in_single == 1 || outer_in_double == 1 || cmdsub_depth > 0 || wrapper_brace_in_single == 1 || wrapper_brace_in_double == 1) {
+                line = raw
+            } else {
+                line = strip_inline_comment(raw)
+            }
+            scan_cmdsub_line(line, raw)
+            detect_heredoc_open(line)
+        }
+    ' "$file" 2>"$stderr_file")" || rc=$?
+    local stderr_output
+    stderr_output="$(cat "$stderr_file")"
+    rm -f "$stderr_file"
+    if (( rc != 0 )); then
+        local stderr_first_line="${stderr_output%%$'\n'*}"
+        local diag="exit=${rc}"
+        if [[ -n "$stderr_first_line" ]]; then
+            diag="${diag} stderr=${stderr_first_line}"
+        fi
+        _contract_record "$description" "$file" "awk-error" "$diag"
+        return 0
+    fi
+    if [[ -n "$output" ]]; then
+        local first_line="${output%%$'\n'*}"
+        _contract_record "$description" "$file" "contract-helper-subshell" "$first_line"
+    fi
+}
+
+# assert_no_raw_mktemp_in_contract_script catches live raw `mktemp`
+# allocations in scripts that source this contract library and initialize a
+# contract suite. Those scripts should use contract_assign_temp_file/dir so
+# low-TMPDIR or permission failures become structured contract diagnostics
+# instead of abrupt `set -e` exits. Quoted heredoc bodies are fixture data;
+# unquoted heredoc bodies are scanned only for command substitutions because
+# bare words in the body are not executed by the enclosing script.
+assert_no_raw_mktemp_in_contract_script() {
+    local description="$1"
+    local file="$2"
+    if _contract_file_missing "$file"; then
+        return 0
+    fi
+    if [[ ! -f "$file" ]]; then
+        _contract_record_missing_auto "$file"
+        _contract_record "$description" "$file" "status" "missing"
+        return 0
+    fi
+
+    local stderr_file output rc=0
+    if ! contract_assign_temp_file stderr_file "$description temporary stderr file must be creatable" "$file" "tempfile"; then
+        return 0
+    fi
+    output="$(awk '
+        function strip_inline_comment(line,    out, i, c, prev, in_single, in_double) {
+            out = ""
+            in_single = 0
+            in_double = 0
+            prev = ""
+            for (i = 1; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (c == "'"'"'" && !in_double) {
+                    in_single = !in_single
+                } else if (c == "\"" && !in_single && prev != "\\") {
+                    in_double = !in_double
+                }
+                if (c == "#" && !in_single && !in_double && (i == 1 || substr(line, i - 1, 1) ~ /[[:space:]]/)) {
+                    break
+                }
+                out = out c
+                prev = c
+            }
+            return out
+        }
+        function enqueue_heredoc(opener) {
+            heredoc_tail++
+            heredoc_strip_tabs_queue[heredoc_tail] = (substr(opener, 1, 3) == "<<-")
+            sub(/^<<-?[[:space:]]*/, "", opener)
+            heredoc_quoted_queue[heredoc_tail] = (opener ~ /["\047\\]/)
+            gsub(/["\047\\]/, "", opener)
+            heredoc_delim_queue[heredoc_tail] = opener
+        }
+        function activate_next_heredoc() {
+            reset_raw_scan_state()
+            if (heredoc_head < heredoc_tail) {
+                heredoc_head++
+                heredoc_delim = heredoc_delim_queue[heredoc_head]
+                heredoc_strip_tabs = heredoc_strip_tabs_queue[heredoc_head]
+                heredoc_quoted = heredoc_quoted_queue[heredoc_head]
+                delete heredoc_delim_queue[heredoc_head]
+                delete heredoc_strip_tabs_queue[heredoc_head]
+                delete heredoc_quoted_queue[heredoc_head]
+                in_heredoc = 1
+                return
+            }
+            in_heredoc = 0
+            heredoc_delim = ""
+            heredoc_strip_tabs = 0
+            heredoc_quoted = 0
+            heredoc_head = 0
+            heredoc_tail = 0
+        }
+        function detect_heredoc_open(line,    rest, opener, original_tail) {
+            original_tail = heredoc_tail
+            rest = line
+            while (match(rest, /<<-?[[:space:]]*[^[:space:];|&<>()]+/) != 0) {
+                opener = substr(rest, RSTART, RLENGTH)
+                enqueue_heredoc(opener)
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            if (heredoc_tail > original_tail && in_heredoc == 0) {
+                activate_next_heredoc()
+            }
+        }
+        function closes_current_heredoc(line,    delim_line) {
+            delim_line = line
+            if (heredoc_strip_tabs == 1) {
+                sub(/^	*/, "", delim_line)
+            }
+            if (delim_line == heredoc_delim) {
+                activate_next_heredoc()
+                return 1
+            }
+            return 0
+        }
+        function is_raw_mktemp_command_position(prefix_sig, prefix_word) {
+            return prefix_sig == "" || prefix_sig == ";" || prefix_sig == "|" || prefix_sig == "&" || prefix_sig == "!" || \
+                prefix_sig == "{" || prefix_sig == "(" || prefix_sig == ")" || \
+                prefix_word == "if" || prefix_word == "elif" || prefix_word == "while" || prefix_word == "until" || \
+                prefix_word == "then" || prefix_word == "else" || prefix_word == "do" || prefix_word == "time"
+        }
+        function reset_raw_command_state() {
+            raw_line_sig = ""
+            raw_current_word = ""
+            raw_previous_word = ""
+        }
+        function process_raw_word(word) {
+            if (word == "case") {
+                raw_case_depth++
+            } else if (word == "esac" && raw_case_depth > 0) {
+                raw_case_depth--
+            }
+        }
+        function remember_raw_command_word(c) {
+            if (c ~ /[[:alnum:]_]/) {
+                raw_current_word = raw_current_word c
+                return
+            }
+            if (raw_current_word != "") {
+                process_raw_word(raw_current_word)
+                raw_previous_word = raw_current_word
+                raw_current_word = ""
+            }
+            if (c == ";" || c == "|" || c == "&" || c == "!" || c == "(" || c == ")" || c == "{") {
+                raw_line_sig = c
+            } else if (c !~ /[[:space:]]/) {
+                raw_line_sig = c
+            }
+        }
+        function raw_tail_is_mktemp_command(tail) {
+            return tail ~ /^([[:alpha:]_][[:alnum:]_]*=[^[:space:];|&()]+[[:space:]]+)*((command([[:space:]]+(--|-p))*|env([[:space:]]+(--|-i|-u[[:space:]]+[^[:space:];|&()]+|[[:alpha:]_][[:alnum:]_]*=[^[:space:];|&()]+))*)[[:space:]]+)?([^[:space:];|&()]+\/)?mktemp([[:space:]>;|&\)`]|$)/
+        }
+        function push_raw_cmdsub_scan(end_marker) {
+            if (end_marker == "") {
+                end_marker = ")"
+            }
+            if (raw_cmdsub_depth > 0) {
+                raw_quote_single_stack[raw_cmdsub_depth] = raw_cmd_in_single
+                raw_quote_double_stack[raw_cmdsub_depth] = raw_cmd_in_double
+                raw_quote_escaped_stack[raw_cmdsub_depth] = raw_cmd_escaped
+                raw_line_sig_stack[raw_cmdsub_depth] = raw_line_sig
+                raw_current_word_stack[raw_cmdsub_depth] = raw_current_word
+                raw_previous_word_stack[raw_cmdsub_depth] = raw_previous_word
+                raw_case_depth_stack[raw_cmdsub_depth] = raw_case_depth
+            }
+            raw_cmdsub_depth++
+            raw_end_stack[raw_cmdsub_depth] = end_marker
+            raw_case_depth = 0
+            raw_cmd_in_single = 0
+            raw_cmd_in_double = 0
+            raw_cmd_escaped = 0
+            raw_case_depth = 0
+            escaped_dollar = 0
+            literal_paren_depth = 0
+            reset_raw_command_state()
+        }
+        function pop_raw_cmdsub_scan() {
+            delete raw_end_stack[raw_cmdsub_depth]
+            raw_cmdsub_depth--
+            if (raw_cmdsub_depth <= 0) {
+                raw_cmdsub_depth = 0
+                raw_cmd_in_single = 0
+                raw_cmd_in_double = 0
+                raw_cmd_escaped = 0
+                raw_case_depth = 0
+                reset_raw_command_state()
+                return
+            }
+            raw_cmd_in_single = raw_quote_single_stack[raw_cmdsub_depth]
+            raw_cmd_in_double = raw_quote_double_stack[raw_cmdsub_depth]
+            raw_cmd_escaped = raw_quote_escaped_stack[raw_cmdsub_depth]
+            raw_line_sig = raw_line_sig_stack[raw_cmdsub_depth]
+            raw_current_word = raw_current_word_stack[raw_cmdsub_depth]
+            raw_previous_word = raw_previous_word_stack[raw_cmdsub_depth]
+            raw_case_depth = raw_case_depth_stack[raw_cmdsub_depth]
+            delete raw_quote_single_stack[raw_cmdsub_depth]
+            delete raw_quote_double_stack[raw_cmdsub_depth]
+            delete raw_quote_escaped_stack[raw_cmdsub_depth]
+            delete raw_line_sig_stack[raw_cmdsub_depth]
+            delete raw_current_word_stack[raw_cmdsub_depth]
+            delete raw_previous_word_stack[raw_cmdsub_depth]
+            delete raw_case_depth_stack[raw_cmdsub_depth]
+        }
+        function reset_raw_scan_state() {
+            raw_outer_in_single = 0
+            raw_outer_in_double = 0
+            raw_outer_escaped = 0
+            raw_cmdsub_depth = 0
+            raw_cmd_in_single = 0
+            raw_cmd_in_double = 0
+            raw_cmd_escaped = 0
+            raw_case_depth = 0
+            escaped_dollar = 0
+            literal_paren_depth = 0
+            reset_raw_command_state()
+        }
+        function has_raw_mktemp(line, scan_bare, heredoc_mode,    i, c, two, three, tail) {
+            if (scan_bare == "") {
+                scan_bare = 1
+            }
+            escaped_dollar = 0
+            literal_paren_depth = 0
+            if (raw_cmdsub_depth == 0) {
+                raw_cmd_in_single = 0
+                raw_cmd_in_double = 0
+                raw_cmd_escaped = 0
+                raw_case_depth = 0
+                reset_raw_command_state()
+            }
+            for (i = 1; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                tail = substr(line, i)
+                two = substr(line, i, 2)
+                three = substr(line, i, 3)
+                if (literal_paren_depth > 0) {
+                    if (c == "(") {
+                        literal_paren_depth++
+                    } else if (c == ")") {
+                        literal_paren_depth--
+                    }
+                    continue
+                }
+                if (escaped_dollar == 1) {
+                    escaped_dollar = 0
+                    if (c == "(") {
+                        literal_paren_depth = 1
+                        continue
+                    }
+                }
+                if (raw_cmdsub_depth == 0) {
+                    if (raw_outer_escaped == 1) {
+                        if (c == "$") {
+                            escaped_dollar = 1
+                        }
+                        raw_outer_escaped = 0
+                        continue
+                    }
+                    if (c == "\\" && (heredoc_mode == 1 || !raw_outer_in_single)) {
+                        raw_outer_escaped = 1
+                        continue
+                    }
+                    if (heredoc_mode != 1 && c == "\047" && !raw_outer_in_double) {
+                        raw_outer_in_single = !raw_outer_in_single
+                        continue
+                    }
+                    if (heredoc_mode != 1 && raw_outer_in_single) {
+                        continue
+                    }
+                    if (c == "`") {
+                        push_raw_cmdsub_scan("`")
+                        continue
+                    }
+                    if (three == "$((") {
+                        i += 2
+                        continue
+                    }
+                    if (two == "$(") {
+                        push_raw_cmdsub_scan(")")
+                        i++
+                        continue
+                    }
+                    if (heredoc_mode != 1 && c == "\"") {
+                        raw_outer_in_double = !raw_outer_in_double
+                        continue
+                    }
+                    if (scan_bare != 0 && !raw_outer_in_double && raw_current_word == "" && raw_tail_is_mktemp_command(tail) && is_raw_mktemp_command_position(raw_line_sig, raw_previous_word)) {
+                        return 1
+                    }
+                    if (scan_bare != 0 && !raw_outer_in_double) {
+                        remember_raw_command_word(c)
+                    }
+                    continue
+                }
+                if (raw_cmd_escaped == 1) {
+                    if (c == "$") {
+                        escaped_dollar = 1
+                    }
+                    raw_cmd_escaped = 0
+                    continue
+                }
+                if (c == "\\" && !raw_cmd_in_single) {
+                    raw_cmd_escaped = 1
+                    continue
+                }
+                if (c == "\047" && !raw_cmd_in_double) {
+                    raw_cmd_in_single = !raw_cmd_in_single
+                    continue
+                }
+                if (c == "\"" && !raw_cmd_in_single) {
+                    raw_cmd_in_double = !raw_cmd_in_double
+                    continue
+                }
+                if (raw_cmd_in_single) {
+                    continue
+                }
+                if (raw_end_stack[raw_cmdsub_depth] == "`" && c == "`") {
+                    pop_raw_cmdsub_scan()
+                    continue
+                }
+                if (raw_end_stack[raw_cmdsub_depth] != "`" && c == "`") {
+                    push_raw_cmdsub_scan("`")
+                    continue
+                }
+                if (three == "$((") {
+                    i += 2
+                    continue
+                }
+                if (two == "$(") {
+                    push_raw_cmdsub_scan()
+                    i++
+                    continue
+                }
+                if (!raw_cmd_in_double && raw_current_word == "" && raw_tail_is_mktemp_command(tail) && is_raw_mktemp_command_position(raw_line_sig, raw_previous_word)) {
+                    return 1
+                }
+                if (!raw_cmd_in_double) {
+                    remember_raw_command_word(c)
+                }
+                if (!raw_cmd_in_double && c == "(") {
+                    push_raw_cmdsub_scan(")")
+                    continue
+                }
+                if (raw_end_stack[raw_cmdsub_depth] == "`") {
+                    continue
+                }
+                if (!raw_cmd_in_double && c == ")" && raw_case_depth > 0) {
+                    continue
+                }
+                if (!raw_cmd_in_double && c == ")") {
+                    pop_raw_cmdsub_scan()
+                }
+            }
+            return 0
+        }
+        BEGIN {
+            sources_contract_lib = 0
+            has_contract_init = 0
+            in_heredoc = 0
+            heredoc_delim = ""
+            heredoc_strip_tabs = 0
+            heredoc_quoted = 0
+            heredoc_head = 0
+            heredoc_tail = 0
+            violation_count = 0
+            reset_raw_scan_state()
+        }
+        {
+            raw = $0
+            if (in_heredoc == 1) {
+                if (closes_current_heredoc(raw)) {
+                    next
+                }
+                if (heredoc_quoted == 0 && has_raw_mktemp(raw, 0, 1)) {
+                    violation_count++
+                    violations[violation_count] = NR ":" raw
+                }
+                next
+            }
+            raw_preserve_line = (raw_outer_in_single == 1 || raw_outer_in_double == 1 || raw_cmdsub_depth > 0)
+            if (raw_preserve_line) {
+                line = raw
+            } else {
+                line = strip_inline_comment(raw)
+                if (line ~ /(^|[[:space:];&|])(source|[.])[[:space:]].*contract-assertions\.sh/) {
+                    sources_contract_lib = 1
+                }
+                if (line ~ /(^|[^[:alnum:]_])contract_init([^[:alnum:]_]|$)/) {
+                    has_contract_init = 1
+                }
+                if (line ~ /contract-raw-mktemp-ok/) {
+                    detect_heredoc_open(line)
+                    next
+                }
+            }
+            if (has_raw_mktemp(line, 1, 0)) {
+                violation_count++
+                violations[violation_count] = NR ":" raw
+            }
+            detect_heredoc_open(line)
+        }
+        END {
+            if (sources_contract_lib == 0 || has_contract_init == 0) {
+                exit 0
+            }
+            for (i = 1; i <= violation_count; i++) {
+                print violations[i]
+            }
+        }
+    ' "$file" 2>"$stderr_file")" || rc=$?
+    local stderr_output
+    stderr_output="$(cat "$stderr_file")"
+    rm -f "$stderr_file"
+    if (( rc != 0 )); then
+        local stderr_first_line="${stderr_output%%$'\n'*}"
+        local diag="exit=${rc}"
+        if [[ -n "$stderr_first_line" ]]; then
+            diag="${diag} stderr=${stderr_first_line}"
+        fi
+        _contract_record "$description" "$file" "awk-error" "$diag"
+        return 0
+    fi
+    if [[ -n "$output" ]]; then
+        local first_line="${output%%$'\n'*}"
+        _contract_record "$description" "$file" "raw-mktemp" "$first_line"
+    fi
 }
 
 contract_finish() {

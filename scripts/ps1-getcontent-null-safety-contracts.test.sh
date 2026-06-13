@@ -930,7 +930,13 @@ EOF
 
 run_ps1_getcontent_null_safety_scanner_selftests() {
     local tmpdir
-    tmpdir="$(mktemp -d)"
+    if ! contract_assign_temp_dir \
+        tmpdir \
+        "PowerShell Get-Content null-safety scanner self-test temp dir must be creatable" \
+        "$0" \
+        "tempdir"; then
+        contract_finish
+    fi
 
     # spec format: name:expected_violation_count:diagnostic_needle
     local cases=(

@@ -61,11 +61,19 @@ fi
 # capture stderr and, on error, record a structured `grep-error` failure
 # so an investigator sees the real cause rather than a misleading count.
 _count_pattern_hits() {
-    local pattern="$1"
-    local file="$2"
-    local description="$3"
+    local out_var="$1"
+    local pattern="$2"
+    local file="$3"
+    local description="$4"
     local stderr_file count rc=0
-    stderr_file="$(mktemp)"
+    if ! contract_assign_temp_file \
+        stderr_file \
+        "_count_pattern_hits grep stderr temp file must be creatable" \
+        "$file" \
+        "tempfile"; then
+        printf -v "$out_var" '%s' "ERROR"
+        return 1
+    fi
     # Use `grep -cE`: the patterns we count here are extended regexes
     # (anchored `^[[:space:]]*...` forms), so we match the engine used
     # by the assertion helpers above for consistency.
@@ -76,7 +84,7 @@ _count_pattern_hits() {
     case "$rc" in
         0|1)
             # rc=1 → no match; grep still writes "0" to stdout. Use it.
-            printf '%s' "$count"
+            printf -v "$out_var" '%s' "$count"
             return 0
             ;;
         *)
@@ -92,14 +100,16 @@ _count_pattern_hits() {
                 "${pattern} (${diag})"
             # Emit a sentinel value so the caller can distinguish error
             # from a legitimate count of zero.
-            printf 'ERROR'
+            printf -v "$out_var" '%s' "ERROR"
             return 1
             ;;
     esac
 }
 
 if [[ -f "$DEPENDABOT_CONFIG" ]]; then
-    ecosystem_count="$(_count_pattern_hits '^[[:space:]]*-[[:space:]]*package-ecosystem:' "$DEPENDABOT_CONFIG" "count of package-ecosystem entries in dependabot config must use a valid regex")" || ecosystem_count="ERROR"
+    if ! _count_pattern_hits ecosystem_count '^[[:space:]]*-[[:space:]]*package-ecosystem:' "$DEPENDABOT_CONFIG" "count of package-ecosystem entries in dependabot config must use a valid regex"; then
+        ecosystem_count="ERROR"
+    fi
     # Integer guard: `_count_pattern_hits` prints either a non-negative
     # integer (happy path) or the literal `ERROR` sentinel (grep error
     # already recorded). Anything else — whitespace leaked from a

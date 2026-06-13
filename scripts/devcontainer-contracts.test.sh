@@ -364,7 +364,14 @@ NODE
 
 run_devcontainer_contract_self_tests() {
 	local tmp_dir file lock_file failures
-	tmp_dir="$(mktemp -d)"
+	contract_init "devcontainer contract self-test setup"
+	if ! contract_assign_temp_dir \
+		tmp_dir \
+		"devcontainer contract self-test temp dir must be creatable" \
+		"$DEVCONTAINER_JSON" \
+		"tempdir"; then
+		contract_finish
+	fi
 	trap 'rm -rf "$tmp_dir"' RETURN
 
 	write_devcontainer_fixture() {

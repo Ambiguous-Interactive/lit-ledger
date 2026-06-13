@@ -103,6 +103,27 @@ main "$@"
     `scripts/*.sh`, `.githooks/pre-{commit,push}`, and
     `.devcontainer/*.sh`).
 
+13. **Contract-test temp paths must preserve recorded failures** — in
+    scripts that source `scripts/lib/contract-assertions.sh`, prefer
+    `contract_assign_temp_file` / `contract_assign_temp_dir` over raw
+    `mktemp` for stderr captures and synthetic fixtures; this is enforced
+    by `assert_no_raw_mktemp_in_contract_script`. Do not call
+    failure-recording helpers inside `$(...)`, `<(...)`, `>(...)`, or
+    explicit `( ... )` groups: these run in subshell contexts, so
+    mutations to `CONTRACT_FAILURES` are lost. The subshell-helper shape is enforced by
+    `assert_no_contract_helpers_in_command_substitution`.
+    In selftest helpers that write synthetic fixtures (e.g. a fake
+    Makefile), shadow the global file-path variable with `local` (e.g.
+    `local MAKEFILE`) and immediately assign it to the fixture path so
+    all callees and any `contract_record_failure` in the function see
+    the synthetic path — not the real file — without requiring an
+    explicit prefix on every subshell invocation. Fixture directories
+    must NOT be deleted before `contract_record_failure` and before the
+    comparison step; on every failure path call `contract_finish` without
+    prior cleanup (include `"fixture retained: $path"` in the diagnostic
+    so developers can inspect the fixture); clean up with
+    `rm -r -- "$tmpdir"` only at the end of the success path.
+
 ## Portable Patterns
 
 ```bash

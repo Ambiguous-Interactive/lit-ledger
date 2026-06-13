@@ -2350,18 +2350,20 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   source configs and imports — gate by library_admin instead of failing closed
   to instance_admin) is deferred until LibraryAdmin principals exist; tracked
   in the follow-ups below.
-- [ ] Make authorization service-level, not only handler-level. ✅ Book,
-      user-content, recommendation-list, loan, notification, and enrichment-job
-      services now have principal-aware methods for the completed slices. The
-      remaining open surface is the `ActivityService` aggregation (`/api/activity`
-      + its SSE stream), which still reads the unscoped `GetActiveJob` and is
-      classified `authenticated`, so it exposes the active enrichment job's id +
-      progress cross-library — tracked in the follow-ups below.
-- [ ] Ensure list endpoints never fetch all rows then filter in memory for
-      security-sensitive resources. ✅ Completed catalog, user-content,
-      recommendation, loan, notification, and enrichment-job list/count
-      endpoints use SQL-level membership filters; the `ActivityService`
-      aggregation remains the open surface (tracked below).
+- [x] Make authorization service-level, not only handler-level. ✅ Book,
+      user-content, recommendation-list, loan, notification, enrichment-job, and
+      now `ActivityService` aggregation services all expose principal-aware
+      methods. `ActivityService.List`/`Subscribe` take an `*AuthPrincipal` and
+      apply the same audience policy as the underlying routes (enrichment jobs
+      library-admin-scoped, instance-scoped kinds instance-admin-only), closing
+      the last service-layer gap.
+- [x] Ensure list endpoints never fetch all rows then filter in memory for
+      security-sensitive resources. ✅ Catalog, user-content, recommendation,
+      loan, notification, and enrichment-job list/count endpoints use SQL-level
+      membership filters. The `ActivityService` aggregation is the one
+      intentionally-in-memory exception: it is an unpaginated, bounded snapshot
+      of the handful of in-flight jobs (not a row-backed list), so its
+      per-entry audience filter runs in Go after the bounded fetch.
 - [ ] Membership-filter the notification Create-time fan-out (Web Push, SNS,
       and the `/api/events` bus frame) before wiring any production notification
       producer. The read/list/stream paths are membership-filtered, but the
@@ -2466,20 +2468,27 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       legacy-insert backfill + trigger×one-active-index assertion, and the
       drained `TestLibraryClassifiedRoutesArePartitioned` bucket (now empty —
       every `admin_scope: library` route group is per-library enforced).
-- [ ] Membership-filter the `ActivityService` aggregation (`/api/activity` and
-      its SSE stream). It is the remaining cross-library existence-hiding gap:
-      `activity_service.go::fetchEnrichment` reads the UNSCOPED `GetActiveJob`
-      and the routes are classified `authenticated`, so any signed-in user can
-      see the active enrichment job's id + book counts regardless of library —
-      undercutting the 409/`GetActive` existence-hiding shipped for the six
-      `/api/enrichment/jobs/*` routes. Thread the principal through
-      `ActivityService.List`/`Subscribe`, drop or anonymize the enrichment entry
-      when `!principal.IsLibraryAdminOf(job.LibraryID)`, and apply the same
-      audience filter to the `TopicJobs` stream frames. Decide the policy for the
-      instance-scoped activity kinds (calibre sync, mega backup, deps) at the
-      same time — they should be instance-admin-only. (Pre-existing gap predating
-      the enrichment slice; `route-classification.yaml` already flags the
-      service-layer filter as required.)
+- [x] Membership-filter the `ActivityService` aggregation (`/api/activity` and
+      its SSE stream). ✅ `ActivityService.List`/`Subscribe` now take an
+      `*AuthPrincipal` and apply a per-entry audience filter
+      (`entryVisibleTo`): the active enrichment job is surfaced only to a
+      `library_admin` of `job.LibraryID` (instance admins see all), and the
+      instance-scoped kinds (calibre sync, mega backup, deps) are
+      instance-admin-only. The `/api/activity` and `/api/activity/stream`
+      handlers resolve the principal first (401 for unauthenticated; the
+      stream's check precedes any SSE byte), and the stream's initial snapshot
+      reuses the same filtered `List`. Stream enrichment frames resolve the
+      job's library via a new `activityEnrichmentRepo.GetJob` (resolves terminal
+      jobs too, so a `completed` frame for a just-finished job still reaches its
+      owning admin), memoized per-subscriber in a goroutine-local
+      job-id→library-id cache so a burst of per-book progress frames costs at
+      most one lookup. Every resolution failure (unparseable id, missing job,
+      lookup error) and a nil principal fail closed. Covered by deterministic
+      service-level tests (`TestActivityService_List_EnrichmentLibraryAudience`,
+      `_List_InstanceScopedKindsAdminOnly`, `_Subscribe_FiltersByAudience` using
+      a publish-order sentinel so the negative paths need no timing window) and
+      HTTP-level tests (`TestActivityList_RejectsUnauthenticated`,
+      `TestActivityList_HidesCrossLibraryEnrichmentJob`).
 - [ ] Add enrichment-dialog library-target parity (CLAUDE.md rule 61). The
       backend now per-library-gates enqueue/preview, but the web
       `EnrichmentFilterDialog` still omits `libraryId`, so a scoped library_admin

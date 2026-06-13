@@ -16,10 +16,13 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
+	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/deps"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
@@ -42,9 +45,15 @@ type ActivityEntry struct {
 }
 
 // activityEnrichmentRepo is the minimal repo surface ActivityService
-// needs from the enrichment service to project the active job.
+// needs from the enrichment service to project the active job (List) and
+// to resolve a job's owning library for stream-frame audience filtering
+// (GetJob). GetJob resolves a job by id regardless of its lifecycle
+// state, so a terminal status frame for a just-finished job still
+// resolves its library — GetActiveJob alone could not, since it returns
+// nil once the job leaves the active set.
 type activityEnrichmentRepo interface {
 	GetActiveJob(ctx context.Context) (*models.EnrichmentJob, error)
+	GetJob(ctx context.Context, id int64) (*models.EnrichmentJob, error)
 }
 
 // activityCalibreRepo is the minimal repo surface for active calibre
@@ -90,6 +99,16 @@ type ActivityService struct {
 	depsCache  *deps.HealthCache
 	depsPhase  DepPhaseSource
 	bus        *eventbus.Bus
+	logger     *slog.Logger
+}
+
+// setLogger implements loggerSetter so [WithLogger] can wire activity
+// aggregation diagnostics through the same router logger as the underlying
+// long-running services.
+func (s *ActivityService) setLogger(logger *slog.Logger) {
+	if logger != nil {
+		s.logger = logger
+	}
 }
 
 // NewActivityService builds an ActivityService. Any repository may be
@@ -113,8 +132,9 @@ func NewActivityService(
 	depsCache *deps.HealthCache,
 	phaseSource DepPhaseSource,
 	bus *eventbus.Bus,
+	opts ...Option,
 ) *ActivityService {
-	return &ActivityService{
+	svc := &ActivityService{
 		enrichment: enrichment,
 		calibre:    calibre,
 		backups:    backups,
@@ -122,46 +142,77 @@ func NewActivityService(
 		depsCache:  depsCache,
 		depsPhase:  phaseSource,
 		bus:        bus,
+		logger:     discardLogger(),
 	}
+	applyOptions(svc, opts)
+	return svc
 }
 
-// List returns the union of currently-active jobs across every wired
-// service. Errors from one section do NOT abort the whole list — a
-// down-stream repo failure is logged and the section is skipped so
-// the caller still sees the rest.
-func (s *ActivityService) List(ctx context.Context) ([]ActivityEntry, error) {
+// List returns the union of currently-active jobs the principal is
+// authorized to see across every wired service. Errors from one section
+// do NOT abort the whole list — a down-stream repo failure is logged and
+// the section is skipped so the caller still sees the rest.
+//
+// Audience policy (mirrors the per-resource enforcement on the underlying
+// routes so the aggregate feed cannot leak cross-library):
+//   - Enrichment jobs are library-scoped: a job is visible only to a
+//     library_admin of its owning library (instance admins administer
+//     every library). This matches the per-library gate on the six
+//     /api/enrichment/jobs/* routes.
+//   - Calibre sync, mega backup, and dependency lifecycle are
+//     instance-scoped operator activity with no per-library dimension,
+//     so they are visible to instance admins only.
+//
+// A nil principal (unauthenticated) sees nothing. The HTTP handler
+// rejects a missing principal before reaching here, so the nil guard is
+// defence in depth.
+func (s *ActivityService) List(ctx context.Context, principal *AuthPrincipal) ([]ActivityEntry, error) {
 	if s == nil {
 		return nil, nil
+	}
+	if principal == nil {
+		return []ActivityEntry{}, nil
 	}
 	out := make([]ActivityEntry, 0, 4)
 
 	if s.enrichment != nil {
-		if entry, ok, _ := s.fetchEnrichment(ctx); ok {
+		entry, libraryID, ok, err := s.fetchEnrichment(ctx)
+		if err != nil {
+			s.logger.Warn("activity service: skipping enrichment activity", slog.Any("err", err))
+		} else if ok && principal.IsLibraryAdminOf(libraryID) {
 			out = append(out, entry)
 		}
 	}
-	if s.calibre != nil {
-		if entries, _ := s.fetchCalibreSyncs(ctx); len(entries) > 0 {
-			out = append(out, entries...)
+	if principal.InstanceAdmin {
+		if s.calibre != nil {
+			if entries, err := s.fetchCalibreSyncs(ctx); err != nil {
+				s.logger.Warn("activity service: skipping calibre activity", slog.Any("err", err))
+			} else if len(entries) > 0 {
+				out = append(out, entries...)
+			}
 		}
-	}
-	if s.backups != nil {
-		if entry, ok, _ := s.fetchActiveBackup(ctx); ok {
-			out = append(out, entry)
+		if s.backups != nil {
+			if entry, ok, err := s.fetchActiveBackup(ctx); err != nil {
+				s.logger.Warn("activity service: skipping backup activity", slog.Any("err", err))
+			} else if ok {
+				out = append(out, entry)
+			}
 		}
-	}
-	if s.depsReg != nil {
-		out = append(out, s.fetchDepEntries(ctx)...)
+		if s.depsReg != nil {
+			out = append(out, s.fetchDepEntries(ctx)...)
+		}
 	}
 	return out, nil
 }
 
 // fetchEnrichment projects the active enrichment job into an
-// ActivityEntry. The second return is false when no active job exists.
-func (s *ActivityService) fetchEnrichment(ctx context.Context) (ActivityEntry, bool, error) {
+// ActivityEntry. The returned int64 is the job's owning library id (so
+// the caller can apply the library_admin audience check); the bool is
+// false when no active job exists.
+func (s *ActivityService) fetchEnrichment(ctx context.Context) (ActivityEntry, int64, bool, error) {
 	job, err := s.enrichment.GetActiveJob(ctx)
 	if err != nil || job == nil {
-		return ActivityEntry{}, false, err
+		return ActivityEntry{}, 0, false, err
 	}
 	progress := 0.0
 	if job.TotalBooks > 0 {
@@ -185,7 +236,7 @@ func (s *ActivityService) fetchEnrichment(ctx context.Context) (ActivityEntry, b
 			"succeededBooks": job.SucceededBooks,
 			"failedBooks":    job.FailedBooks,
 		},
-	}, true, nil
+	}, models.NormalizeLibraryIDForRead(job.LibraryID), true, nil
 }
 
 // fetchCalibreSyncs scans every Calibre library for an in-flight sync
@@ -200,7 +251,16 @@ func (s *ActivityService) fetchCalibreSyncs(ctx context.Context) ([]ActivityEntr
 	for i := range libs {
 		lib := libs[i]
 		log, err := s.calibre.GetSyncStatus(ctx, lib.ID)
-		if err != nil || log == nil {
+		if err != nil {
+			if !errors.Is(err, db.ErrNotFound) {
+				s.logger.Warn("activity service: skipping calibre library sync status",
+					slog.Int64("libraryID", lib.ID),
+					slog.Any("err", err),
+				)
+			}
+			continue
+		}
+		if log == nil {
 			continue
 		}
 		if log.Status != "running" {
@@ -422,16 +482,23 @@ const activitySubscriberBuffer = 32
 
 // Subscribe returns a channel that bridges [eventbus.TopicJobs] +
 // [eventbus.TopicDeps] + [eventbus.TopicSchedules] events into
-// [ActivityEntry] values. The cancel function unregisters the
-// subscriber and closes the channel. Subscribe panics if the service
-// was constructed without a bus.
+// [ActivityEntry] values the principal is authorized to see. The cancel
+// function unregisters the subscriber and closes the channel. Subscribe
+// returns an error if the service was constructed without a bus.
+//
+// Each projected frame passes through the same audience policy as List
+// (see [ActivityService.entryVisibleTo]) before reaching the channel, so
+// the stream cannot leak an activity a non-instance-admin could not see
+// via the snapshot endpoint. A nil principal (unauthenticated) receives
+// nothing; the HTTP handler rejects a missing principal before calling
+// Subscribe, so this is defence in depth.
 //
 // The channel buffer is bounded; events that the bus dropped onto the
 // underlying subscription will skip the dropped frames in the activity
 // stream too. That is acceptable: the activity panel re-fetches via
 // List on reconnect, so a dropped event never produces a permanent
 // inconsistency.
-func (s *ActivityService) Subscribe(ctx context.Context) (<-chan ActivityEntry, func(), error) {
+func (s *ActivityService) Subscribe(ctx context.Context, principal *AuthPrincipal) (<-chan ActivityEntry, func(), error) {
 	if s == nil || s.bus == nil {
 		return nil, nil, fmt.Errorf("activity service: bus not configured")
 	}
@@ -445,6 +512,12 @@ func (s *ActivityService) Subscribe(ctx context.Context) (<-chan ActivityEntry, 
 	out := make(chan ActivityEntry, activitySubscriberBuffer)
 	go func() {
 		defer close(out)
+		// libraryByJobID memoizes the immutable enrichment job → library
+		// mapping for the lifetime of this subscriber, so a burst of
+		// per-book progress frames for one job costs at most one GetJob
+		// lookup. The cache is goroutine-local — one per connection,
+		// garbage-collected when the stream ends — so it needs no locking.
+		libraryByJobID := make(map[string]int64)
 		for {
 			select {
 			case <-ctx.Done():
@@ -457,6 +530,9 @@ func (s *ActivityService) Subscribe(ctx context.Context) (<-chan ActivityEntry, 
 				if !ok {
 					continue
 				}
+				if !s.entryVisibleTo(ctx, principal, entry, libraryByJobID) {
+					continue
+				}
 				select {
 				case out <- entry:
 				default:
@@ -466,6 +542,66 @@ func (s *ActivityService) Subscribe(ctx context.Context) (<-chan ActivityEntry, 
 		}
 	}()
 	return out, cancel, nil
+}
+
+// entryVisibleTo reports whether principal may see entry on the activity
+// stream, applying the same audience policy as List: enrichment jobs are
+// visible to a library_admin of the job's owning library (instance admins
+// see every library), and every instance-scoped kind (calibre sync, mega
+// backup, dep, schedule, or any unknown type) is instance-admin-only.
+// Fails closed for a nil principal or an enrichment frame whose library
+// cannot be resolved.
+//
+// cache memoizes job-id → library-id for the lifetime of the subscriber
+// so a stream of per-book progress frames for one job triggers at most
+// one repository lookup.
+func (s *ActivityService) entryVisibleTo(ctx context.Context, principal *AuthPrincipal, entry ActivityEntry, cache map[string]int64) bool {
+	if principal == nil {
+		return false
+	}
+	if principal.InstanceAdmin {
+		return true
+	}
+	if entry.Type == enrichmentSubResource {
+		libraryID, ok := s.resolveEnrichmentLibrary(ctx, entry.ID, cache)
+		if !ok {
+			return false
+		}
+		return principal.IsLibraryAdminOf(libraryID)
+	}
+	// calibre_sync, mega_backup, dep, schedule, and any unknown kind are
+	// instance-scoped: not visible to a non-instance-admin.
+	return false
+}
+
+// resolveEnrichmentLibrary returns the owning library id of the
+// enrichment job named by jobID (the [ActivityEntry.ID] string), reading
+// through cache so repeated frames for one job avoid repeated lookups. A
+// job's library is fixed at creation, so a cached value never goes stale.
+// Returns ok=false on an unparseable id, a missing/deleted job, or a
+// lookup error — every such case fails closed at the call site.
+func (s *ActivityService) resolveEnrichmentLibrary(ctx context.Context, jobID string, cache map[string]int64) (int64, bool) {
+	if cache != nil {
+		if libraryID, ok := cache[jobID]; ok {
+			return libraryID, true
+		}
+	}
+	if s.enrichment == nil {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(jobID, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	job, err := s.enrichment.GetJob(ctx, id)
+	if err != nil || job == nil {
+		return 0, false
+	}
+	libraryID := models.NormalizeLibraryIDForRead(job.LibraryID)
+	if cache != nil {
+		cache[jobID] = libraryID
+	}
+	return libraryID, true
 }
 
 // projectEventToActivity translates a generic [eventbus.Event] into an

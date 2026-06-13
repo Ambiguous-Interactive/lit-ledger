@@ -103,7 +103,7 @@ func (r *NotificationRepository) GetByID(ctx context.Context, userID int64, unre
 	}
 
 	n.Body = body.String
-	n.LibraryID = toInt64Ptr(libraryID)
+	n.LibraryID = notificationLibraryIDPtr(libraryID)
 	n.Metadata = metadata.String
 	n.IsRead = readState.Valid
 	return &n, nil
@@ -186,7 +186,7 @@ func (r *NotificationRepository) List(ctx context.Context, userID int64, unrestr
 		}
 
 		n.Body = body.String
-		n.LibraryID = toInt64Ptr(libraryID)
+		n.LibraryID = notificationLibraryIDPtr(libraryID)
 		n.Metadata = metadata.String
 		n.IsRead = readState.Valid
 		notifications = append(notifications, n)
@@ -195,6 +195,14 @@ func (r *NotificationRepository) List(ctx context.Context, userID int64, unrestr
 		return nil, 0, fmt.Errorf("iterating notification rows: %w", err)
 	}
 	return notifications, total, nil
+}
+
+func notificationLibraryIDPtr(libraryID sql.NullInt64) *int64 {
+	if !libraryID.Valid {
+		return nil
+	}
+	normalized := models.NormalizeLibraryIDForRead(libraryID.Int64)
+	return &normalized
 }
 
 // UnreadCount returns the number of visible notifications the given user has

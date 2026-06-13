@@ -132,7 +132,7 @@ func (r *ImportHistoryRepository) currentImportHistoryPreservedFields(ctx contex
 	if err := r.db.Writer().QueryRowContext(ctx, query, recordID).Scan(&libraryID, &source); err != nil {
 		return 0, "", fmt.Errorf("reading import history record %d preserved fields after update: %w", recordID, err)
 	}
-	return libraryID, source, nil
+	return models.NormalizeLibraryIDForRead(libraryID), source, nil
 }
 
 // GetByID retrieves an import history record by ID.
@@ -271,6 +271,7 @@ func scanImportHistoryRecord(scanner importHistoryScanner) (*models.ImportHistor
 		return nil, fmt.Errorf("scanning import history record: %w", err)
 	}
 
+	rec.LibraryID = models.NormalizeLibraryIDForRead(rec.LibraryID)
 	rec.Filename = filename.String
 	rec.RecordCount = 0
 	if recordCount.Valid {

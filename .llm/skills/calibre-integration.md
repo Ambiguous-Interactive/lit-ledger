@@ -198,6 +198,8 @@ All tables use `STRICT` mode. Timestamps are `INTEGER` (Unix milliseconds).
 
 - Watches for Write/Create/Rename events on `metadata.db` only
 - Debounces rapid events before firing the callback
+- If a queued-event drain reaches its cap, treat the queue state as
+  inconclusive and extend debounce; do not fire until a drain proves settled
 - Call `Start()` to begin watching in a background goroutine
 - Call `Stop()` to shut down (safe to call multiple times via `sync.Once`)
 

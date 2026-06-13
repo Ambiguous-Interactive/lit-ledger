@@ -293,9 +293,10 @@ func membershipGrantsStreamVisibility(m models.LibraryMembership) bool {
 // delivered to a stream with the given visibility scope (as returned by
 // StreamVisibilityForPrincipal). unrestricted (instance admin) sees everything;
 // a SYSTEM notification (nil LibraryID) is never visible to a non-admin;
-// otherwise the notification's library must be in the member set. This mirrors
-// bookVisibleToUserCondition: a nil/NULL library never matches a non-admin's
-// membership set.
+// otherwise the notification's read-normalized library must be in the member
+// set. This mirrors bookVisibleToUserCondition: a nil/NULL library never
+// matches a non-admin's membership set, while legacy library_id=0 rows map to
+// the shared default library.
 func (s *NotificationService) NotificationVisibleToStreamScope(n *models.Notification, set map[int64]struct{}, unrestricted bool) bool {
 	return notificationVisibleToStreamScope(n, set, unrestricted)
 }
@@ -310,7 +311,8 @@ func notificationVisibleToStreamScope(n *models.Notification, set map[int64]stru
 	if n == nil || n.LibraryID == nil {
 		return false
 	}
-	_, ok := set[*n.LibraryID]
+	libraryID := models.NormalizeLibraryIDForRead(*n.LibraryID)
+	_, ok := set[libraryID]
 	return ok
 }
 

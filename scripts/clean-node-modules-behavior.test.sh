@@ -46,6 +46,31 @@ contract_init "clean-node-modules behavioral smoke"
 BASH_SCRIPT="$REPO_ROOT/scripts/clean-node-modules.sh"
 contract_assert_file_exists "$BASH_SCRIPT" "clean-node-modules.sh recovery helper must exist"
 
+tmp_root=""
+output_log=""
+tmp_root_native=""
+output_log_native=""
+tmp_root_switch=""
+output_log_switch=""
+
+assign_clean_node_temp_file() {
+    local out_var="$1"
+    local description="$2"
+    local template="${3:-}"
+    if ! contract_assign_temp_file "$out_var" "$description" "$BASH_SCRIPT" "tempfile" "$template"; then
+        contract_finish
+    fi
+}
+
+assign_clean_node_temp_dir() {
+    local out_var="$1"
+    local description="$2"
+    local template="$3"
+    if ! contract_assign_temp_dir "$out_var" "$description" "$BASH_SCRIPT" "tempdir" "$template"; then
+        contract_finish
+    fi
+}
+
 # A prerequisite for the smoke run: rimraf must be resolvable from the repo
 # root via node -e. If it is not (e.g. a freshly cloned checkout without
 # `npm install`), we cannot validate the rimraf branch — record a single
@@ -96,7 +121,7 @@ fi
 # Fixture 1: rimraf resolvable -> probe selects rimraf, deletion succeeds,
 # deletion ORDER is workspaces-first / root-last, root sentinel is removed.
 # -----------------------------------------------------------------------------
-tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/clean-node-modules-behavior-XXXXXX")"
+assign_clean_node_temp_dir tmp_root "clean-node-modules rimraf fixture temp dir must be creatable" "${TMPDIR:-/tmp}/clean-node-modules-behavior-XXXXXX"
 trap 'rm -rf "$tmp_root"' EXIT INT TERM
 
 (
@@ -139,7 +164,7 @@ JSON
     git commit -q -m "fixture"
 )
 
-output_log="$(mktemp "${TMPDIR:-/tmp}/clean-node-modules-behavior-log-XXXXXX")"
+assign_clean_node_temp_file output_log "clean-node-modules rimraf output log temp file must be creatable" "${TMPDIR:-/tmp}/clean-node-modules-behavior-log-XXXXXX"
 rc=0
 ( cd "$tmp_root" && bash "$BASH_SCRIPT" ) >"$output_log" 2>&1 || rc=$?
 
@@ -215,12 +240,11 @@ rm -rf "$tmp_root"
 # succeeds via `rm -rf -- <target>`. This is the recovery scenario the
 # script exists for (user already nuked their root node_modules).
 # -----------------------------------------------------------------------------
-tmp_root_native="$(mktemp -d "${TMPDIR:-/tmp}/clean-node-modules-behavior-native-XXXXXX")"
+assign_clean_node_temp_dir tmp_root_native "clean-node-modules native fixture temp dir must be creatable" "${TMPDIR:-/tmp}/clean-node-modules-behavior-native-XXXXXX"
 trap 'rm -rf "$tmp_root_native"' EXIT INT TERM
 
-(
-    cd "$tmp_root_native"
-    git init -q
+pushd "$tmp_root_native" >/dev/null
+git init -q
     git config user.email "behavior@example.com"
     git config user.name "Clean Node Modules Behavior Native"
     cat > package.json <<'JSON'
@@ -239,11 +263,11 @@ JSON
     # `rm -rf`.
     mkdir -p pkg-a/node_modules/sentinel
     mkdir -p node_modules/sentinel
-    git add -A
-    git commit -q -m "fixture-native"
-)
+git add -A
+git commit -q -m "fixture-native"
+popd >/dev/null
 
-output_log_native="$(mktemp "${TMPDIR:-/tmp}/clean-node-modules-behavior-native-log-XXXXXX")"
+assign_clean_node_temp_file output_log_native "clean-node-modules native output log temp file must be creatable" "${TMPDIR:-/tmp}/clean-node-modules-behavior-native-log-XXXXXX"
 rc_native=0
 # IMPORTANT: prevent the launcher from resolving rimraf via the parent
 # repo's node_modules. `node` walks UP from cwd looking for node_modules,
@@ -296,12 +320,11 @@ rm -rf "$tmp_root_native"
 # practice (not just in source-grep) — the load-bearing defense-in-depth
 # invariant called out in the script header.
 # -----------------------------------------------------------------------------
-tmp_root_switch="$(mktemp -d "${TMPDIR:-/tmp}/clean-node-modules-behavior-switch-XXXXXX")"
+assign_clean_node_temp_dir tmp_root_switch "clean-node-modules mode-switch fixture temp dir must be creatable" "${TMPDIR:-/tmp}/clean-node-modules-behavior-switch-XXXXXX"
 trap 'rm -rf "$tmp_root_switch"' EXIT INT TERM
 
-(
-    cd "$tmp_root_switch"
-    git init -q
+pushd "$tmp_root_switch" >/dev/null
+git init -q
     git config user.email "behavior@example.com"
     git config user.name "Clean Node Modules Behavior Switch"
     cat > package.json <<'JSON'
@@ -334,11 +357,11 @@ JSON
     mkdir -p pkg-b/node_modules/sentinel
     mkdir -p node_modules
     ln -s "$tmp_root_switch/pkg-a/node_modules/rimraf" node_modules/rimraf
-    git add -A
-    git commit -q -m "fixture-switch"
-)
+git add -A
+git commit -q -m "fixture-switch"
+popd >/dev/null
 
-output_log_switch="$(mktemp "${TMPDIR:-/tmp}/clean-node-modules-behavior-switch-log-XXXXXX")"
+assign_clean_node_temp_file output_log_switch "clean-node-modules mode-switch output log temp file must be creatable" "${TMPDIR:-/tmp}/clean-node-modules-behavior-switch-log-XXXXXX"
 rc_switch=0
 ( cd "$tmp_root_switch" && bash "$BASH_SCRIPT" ) >"$output_log_switch" 2>&1 || rc_switch=$?
 

@@ -43,8 +43,8 @@ test-shuffle: check-backend-test-deps ## Run randomized backend tests with the r
 fuzz-smoke: ## Run a 5s smoke pass over every Go fuzz target (mirrors the weekly CI fuzz-smoke job, shorter budget)
 	bash scripts/run-fuzz-smoke.sh -fuzztime=5s
 
-check-coverage: ## Run backend tests with coverage and fail if below the ratchet threshold
-	go test -tags fts5 -coverprofile=/tmp/lit-ledger-coverage.out $$(bash scripts/list-backend-packages.sh) > /dev/null 2>&1 || true
+check-coverage: check-backend-test-deps ## Run backend tests with coverage and fail if below the ratchet threshold
+	go test -timeout=20m -shuffle=on -count=1 -tags fts5 -coverprofile=/tmp/lit-ledger-coverage.out $$(bash scripts/list-backend-packages.sh)
 	bash scripts/check-coverage.sh /tmp/lit-ledger-coverage.out
 
 test-frontend: ## Run frontend tests

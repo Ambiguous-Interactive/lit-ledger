@@ -52,7 +52,13 @@ first_line_number() {
     local file="$1"
     local pattern="$2"
     local grep_stderr grep_out rc=0
-    grep_stderr="$(mktemp)"
+    if ! contract_assign_temp_file \
+        grep_stderr \
+        "first_line_number grep stderr temp file must be creatable" \
+        "$file" \
+        "tempfile"; then
+        contract_finish
+    fi
     # Run grep explicitly (not in a pipeline that masks its exit via the
     # trailing `cut`). Distinguish exit 0 (match), exit 1 (no match), and
     # exit 2+ (error: invalid regex, I/O, etc). Conflating exit 2 with
@@ -253,7 +259,14 @@ hook_fast_make_targets=(
     lint-path-inputs
     lint-runtime-gid-shared
 )
-make_dry_run_file="$(mktemp)"
+make_dry_run_file=""
+if ! contract_assign_temp_file \
+    make_dry_run_file \
+    "hook-fast make dry-run temp file must be creatable" \
+    "Makefile" \
+    "tempfile"; then
+    contract_finish
+fi
 for hook_fast_target in "${hook_fast_make_targets[@]}"; do
     if ! make -n "$hook_fast_target" >"$make_dry_run_file" 2>&1; then
         sed 's/^/    /' "$make_dry_run_file" >&2
@@ -441,6 +454,18 @@ assert_file_equals() {
     fi
 }
 
+fixture_output_must_contain() {
+    local needle="$1"
+    local label="$2"
+    local path="$3"
+    if ! grep -Fq -- "$needle" "$path"; then
+        echo "--- output missing expected text for $label ---" >&2
+        sed 's/^/    /' "$path" >&2
+        echo "--- end ---" >&2
+        fail "$label missing expected text: $needle"
+    fi
+}
+
 commit_all_in_fixture() {
     local repo="$1"
     local message="$2"
@@ -457,7 +482,13 @@ commit_all_in_fixture() {
 
 run_real_exec_bit_budget_fixture() {
     local tmpdir fixture output_path i start_ns end_ns elapsed_ms
-    tmpdir="$(mktemp -d)"
+    if ! contract_assign_temp_dir \
+        tmpdir \
+        "real exec-bit budget fixture temp dir must be creatable" \
+        "$PRE_COMMIT" \
+        "tempdir"; then
+        contract_finish
+    fi
     fixture="$tmpdir/repo"
     mkdir -p "$fixture/.githooks" "$fixture/scripts/lib"
     trap 'rm -rf "$tmpdir"' RETURN
@@ -509,7 +540,13 @@ run_real_exec_bit_budget_fixture() {
 
 run_hook_dispatch_fixture() {
     local tmpdir
-    tmpdir="$(mktemp -d)"
+    if ! contract_assign_temp_dir \
+        tmpdir \
+        "hook dispatch fixture temp dir must be creatable" \
+        "$PRE_COMMIT" \
+        "tempdir"; then
+        contract_finish
+    fi
     local fixture="$tmpdir/repo"
     mkdir -p "$fixture/.githooks" "$fixture/scripts" "$fixture/bin" "$fixture/web/src" "$fixture/node_modules/prettier/bin"
     trap 'rm -rf "$tmpdir"' RETURN
@@ -602,7 +639,7 @@ exit 0'
             fail "pre-commit dispatch fixture must pass for Go-file changes"
         fi
         assert_file_absent_or_empty "$go_format_log" "pre-commit Go formatter dispatch"
-        assert_fixed_string_in_file "Go formatting deferred to preflight" "pre-commit Go-file formatting guidance" "$pre_commit_go_output"
+        fixture_output_must_contain "Go formatting deferred to preflight" "pre-commit Go-file formatting guidance" "$pre_commit_go_output"
         assert_file_absent_or_empty "$go_log" "pre-commit Go-file go command dispatch"
         assert_file_absent_or_empty "$make_log" "pre-commit Go-file make dispatch"
         assert_file_absent_or_empty "$npx_log" "pre-commit Go-file npx dispatch"
@@ -635,7 +672,7 @@ exit 0'
         fi
         assert_file_absent_or_empty "$make_log" "pre-commit .llm skill make dispatch"
         assert_file_absent_or_empty "$npx_log" "pre-commit .llm skill npx dispatch"
-        assert_fixed_string_in_file "[skill-size] .llm/skills/test-skill.md: 1 lines" "pre-commit .llm skill fast size check output" "$pre_commit_llm_output"
+        fixture_output_must_contain "[skill-size] .llm/skills/test-skill.md: 1 lines" "pre-commit .llm skill fast size check output" "$pre_commit_llm_output"
         commit_all_in_fixture "$fixture" "llm"
 
         : >"$make_log"
@@ -648,7 +685,7 @@ exit 0'
             sed 's/^/    /' "$pre_commit_partial_output" >&2
             fail "pre-commit must allow partially staged non-mutated docs targets"
         fi
-        assert_fixed_string_in_file "Prettier formatting deferred to preflight" "pre-commit docs formatting guidance" "$pre_commit_partial_output"
+        fixture_output_must_contain "Prettier formatting deferred to preflight" "pre-commit docs formatting guidance" "$pre_commit_partial_output"
         assert_file_absent_or_empty "$npx_log" "pre-commit partial-staging npx dispatch"
         git reset --hard HEAD >/dev/null
 
@@ -749,7 +786,7 @@ exit 0'
             fail "pre-commit must not invoke Go for workflow-only changes"
         fi
         assert_file_absent_or_empty "$make_log" "pre-commit workflow-file make dispatch"
-        assert_fixed_string_in_file "Workflow YAML and GitHub Actions lint deferred to preflight" "pre-commit workflow-file lint guidance" "$pre_commit_mirror_output"
+        fixture_output_must_contain "Workflow YAML and GitHub Actions lint deferred to preflight" "pre-commit workflow-file lint guidance" "$pre_commit_mirror_output"
         git reset --hard HEAD >/dev/null
 
         # Partially staged workflow files are allowed because the fast hook no
@@ -849,8 +886,8 @@ exit 0'
             fail "pre-push dispatch fixture must pass while failing closed for unknown push scope"
         fi
         assert_file_equals "$make_log" $'lint-path-inputs\nlint-runtime-gid-shared' "pre-push unknown-scope make dispatch"
-        assert_fixed_string_in_file "Media-source coverage guard deferred to full gates" "pre-push unknown scope should defer source coverage lint" "$pre_push_unknown_output"
-        assert_fixed_string_in_file "Settings-registry mirror guard deferred to full gates" "pre-push unknown scope should defer settings mirror lint" "$pre_push_unknown_output"
+        fixture_output_must_contain "Media-source coverage guard deferred to full gates" "pre-push unknown scope should defer source coverage lint" "$pre_push_unknown_output"
+        fixture_output_must_contain "Settings-registry mirror guard deferred to full gates" "pre-push unknown scope should defer settings mirror lint" "$pre_push_unknown_output"
     )
 }
 

@@ -24,6 +24,13 @@
 
 - **STRICT tables**: Every `CREATE TABLE` uses `STRICT` (enforces column types)
 - **Integer IDs**: All primary keys are `INTEGER PRIMARY KEY` (auto-increment)
+- **Default library fallback**: read-side authorization uses
+  `AuthPrincipal.LibraryRole`/`IsLibraryAdminOf`, `BookRepository` scans
+  normalize stored zero IDs through `models.NormalizeLibraryIDForRead`,
+  `NotificationRepository` normalizes nullable scoped library IDs on read,
+  book-scoped filters use `libraryFilterSQL`, and membership-scoped SQL filters
+  use `libraryIDsIncludingLegacyDefault` so legacy `library_id=0` rows are
+  treated as `models.DefaultLibraryID`
 - **Timestamps**: `INTEGER` storing Unix milliseconds via `models.UnixTime` (Scanner/Valuer)
 - **ISBNs are optional**: Books do NOT have an ISBN column. Use the `identifiers` table with `type` = `isbn10` or `isbn13` and a `value`
 - **Nullable strings**: Go uses `sql.NullString` for scanning; helper `nullString()` for writing

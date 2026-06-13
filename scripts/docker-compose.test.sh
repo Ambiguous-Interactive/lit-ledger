@@ -16,8 +16,16 @@ contract_assert_file_exists "$COMPOSE_FILE" "docker/docker-compose.yml must exis
 
 extract_dockerfile_var() {
   local var_name="$1"
+  local out_var="$2"
   local token grep_stderr grep_out rc=0
-  grep_stderr="$(mktemp)"
+  if ! contract_assign_temp_file \
+    grep_stderr \
+    "extract_dockerfile_var grep stderr temp file must be creatable for ${var_name}" \
+    "$DOCKERFILE" \
+    "tempfile"; then
+    printf -v "$out_var" '%s' ''
+    return 0
+  fi
   # Discriminate grep exit codes explicitly. The previous `|| true` at the
   # end of the pipeline silenced exit 2 (invalid regex, I/O), which on
   # variable-name input rarely matters but would confuse debugging.
@@ -28,7 +36,7 @@ extract_dockerfile_var() {
   case "$rc" in
     0) ;;
     1)
-      printf '\n'
+      printf -v "$out_var" '%s' ''
       return 0
       ;;
     *)
@@ -38,7 +46,7 @@ extract_dockerfile_var() {
         "$DOCKERFILE" \
         "grep-error" \
         "${var_name}=... (exit=$rc stderr=${stderr_first_line})"
-      printf '\n'
+      printf -v "$out_var" '%s' ''
       return 0
       ;;
   esac
@@ -48,12 +56,12 @@ extract_dockerfile_var() {
   token="${token#\"}"
   token="${token%\'}"
   token="${token#\'}"
-  printf '%s\n' "$token"
+  printf -v "$out_var" '%s' "$token"
 }
 
 if [[ -f "$DOCKERFILE" ]]; then
-  docker_data_dir="$(extract_dockerfile_var "DATA_DIR")"
-  docker_db_path="$(extract_dockerfile_var "DB_PATH")"
+  extract_dockerfile_var "DATA_DIR" docker_data_dir
+  extract_dockerfile_var "DB_PATH" docker_db_path
 
   if grep -Eiq '[[:space:]]go\.sum([[:space:]\\]|$)' "$DOCKERFILE"; then
     if [[ ! -f "$REPO_ROOT/go.sum" ]]; then

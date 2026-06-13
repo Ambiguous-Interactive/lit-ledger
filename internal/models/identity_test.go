@@ -5,6 +5,29 @@ import (
 	"testing"
 )
 
+func TestNormalizeLibraryIDForRead(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		id   int64
+		want int64
+	}{
+		{name: "legacy zero maps to default", id: 0, want: DefaultLibraryID},
+		{name: "positive id preserved", id: 42, want: 42},
+		{name: "negative id preserved for caller validation", id: -1, want: -1},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NormalizeLibraryIDForRead(tt.id); got != tt.want {
+				t.Fatalf("NormalizeLibraryIDForRead(%d) = %d, want %d", tt.id, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIdentityTokenHashCanonicalFormat(t *testing.T) {
 	t.Parallel()
 

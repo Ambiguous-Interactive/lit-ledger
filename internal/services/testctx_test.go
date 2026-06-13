@@ -152,10 +152,10 @@ func TestCancelOnNthErr_ConcurrentCallers(t *testing.T) {
 
 	var wg sync.WaitGroup
 	wg.Add(callers)
-	for range callers {
+	for i := 0; i < callers; i++ {
 		go func() {
 			defer wg.Done()
-			for range callsEach {
+			for j := 0; j < callsEach; j++ {
 				_ = ctx.Err()
 			}
 		}()

@@ -14,11 +14,30 @@ contract_init "Makefile build dependencies and migrate guidance"
 contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
 contract_assert_file_exists "$DEV_RELIABILITY_DEPS_SCRIPT" "dev reliability dependency preflight script must exist"
 
-extract_deps() {
-  local target="$1"
+verify_contract_temp_available() {
+  local probe_file probe_dir
+  if ! contract_assign_temp_file probe_file "Makefile contract temp file must be creatable" "$SCRIPT_DIR/makefile.test.sh" "tempfile"; then
+    contract_finish
+  fi
+  rm -f -- "$probe_file"
+
+  if ! contract_assign_temp_dir probe_dir "Makefile contract temp dir must be creatable" "$SCRIPT_DIR/makefile.test.sh" "tempdir" "${TMPDIR:-/tmp}/lit-ledger-makefile-probe-XXXXXX"; then
+    contract_finish
+  fi
+  rm -r -- "$probe_dir"
+}
+
+verify_contract_temp_available
+
+assign_deps() {
+  local out_var="$1"
+  local target="$2"
   local line deps grep_stderr grep_out rc=0
-  grep_stderr="$(mktemp)"
-  # Explicitly discriminate grep exit codes: 0 (match), 1 (no match — an
+  if ! contract_assign_temp_file grep_stderr "assign_deps grep stderr temp file must be creatable for target ${target}" "$MAKEFILE" "tempfile"; then
+    printf -v "$out_var" '%s' ""
+    return 0
+  fi
+  # Explicitly discriminate grep exit codes: 0 (match), 1 (no match -- an
   # empty `line` is the legitimate "no such target" outcome handled by
   # callers), 2+ (error: invalid regex, I/O). A bare `|| true` here would
   # silently treat a regex error as "no matching target" and mislabel the
@@ -32,18 +51,19 @@ extract_deps() {
     *)
       local stderr_first_line="${stderr_output%%$'\n'*}"
       contract_record_failure \
-        "extract_deps grep error for target ${target}" \
+        "assign_deps grep error for target ${target}" \
         "$MAKEFILE" \
         "grep-error" \
         "^${target}: (exit=$rc stderr=${stderr_first_line})"
-      printf '\n'
+      printf -v "$out_var" '%s' ""
       return 0
       ;;
   esac
   line="$(printf '%s\n' "$grep_out" | head -n1)"
   deps="${line#*:}"
   deps="${deps%%##*}"
-  printf '%s\n' "$deps" | xargs
+  deps="$(printf '%s\n' "$deps" | xargs)"
+  printf -v "$out_var" '%s' "$deps"
 }
 
 extract_target_block() {
@@ -64,9 +84,173 @@ target_recipe_body() {
   extract_target_block "$target" | sed -n '/^[[:space:]]/ { s/^[[:space:]]*//; p; }'
 }
 
-target_go_test_recipe() {
+target_recipe_commands() {
   local target="$1"
   target_recipe_body "$target" | awk '
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      sub(/^[@+-]+/, "", line)
+      if (line ~ /^($|#)/) {
+        next
+      }
+      sub(/[[:space:]]+#.*/, "", line)
+      print line
+    }
+  '
+}
+
+target_bash_script_commands() {
+  local target="$1"
+  target_recipe_commands "$target" | awk '
+    function strip_wrapping_quotes(value, first, last) {
+      first = substr(value, 1, 1)
+      last = substr(value, length(value), 1)
+      if ((first == "\"" && last == "\"") || (first == sprintf("%c", 39) && last == sprintf("%c", 39))) {
+        return substr(value, 2, length(value) - 2)
+      }
+      return value
+    }
+    function normalize_script_token(value, normalized) {
+      normalized = strip_wrapping_quotes(value)
+      sub(/^\.\//, "", normalized)
+      sub(/^\$[(]REPO_ROOT[)]\//, "", normalized)
+      sub(/^\$\{REPO_ROOT\}\//, "", normalized)
+      sub(/^\$REPO_ROOT\//, "", normalized)
+      sub(/^\$[(]CURDIR[)]\//, "", normalized)
+      if (normalized ~ /^scripts\/[^[:space:];&|]+$/) {
+        return normalized
+      }
+      return ""
+    }
+    function bash_script_arg(start_index, j, candidate) {
+      for (j = start_index; j <= n; j++) {
+        candidate = parts[j]
+        if (candidate == "" || candidate == "--") {
+          continue
+        }
+        if (candidate ~ /^-/) {
+          continue
+        }
+        return normalize_script_token(candidate)
+      }
+      return ""
+    }
+    {
+      line = $0
+      gsub(/;/, " ; ", line)
+      gsub(/&&/, " \\&\\& ", line)
+      gsub(/\|\|/, " || ", line)
+      n = split(line, parts, /[[:space:]]+/)
+      at_command_start = 1
+      env_wrapper = 0
+      for (i = 1; i <= n; i++) {
+        token = parts[i]
+        if (token == "") {
+          continue
+        }
+        if (token == ";" || token == "&&" || token == "||") {
+          at_command_start = 1
+          env_wrapper = 0
+          continue
+        }
+        if (at_command_start && token ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+          continue
+        }
+        if (at_command_start && token == "env") {
+          env_wrapper = 1
+          continue
+        }
+        if (env_wrapper && token ~ /^[A-Za-z_][A-Za-z0-9_]*=/) {
+          continue
+        }
+        if ((at_command_start || env_wrapper) && token == "bash") {
+          script = bash_script_arg(i + 1)
+          if (script != "") {
+            print script
+          }
+        }
+        at_command_start = 0
+        env_wrapper = 0
+      }
+    }
+  '
+}
+
+run_target_bash_script_commands_selftest() {
+  local tmpdir synthetic_makefile helper_stderr observed expected
+  local rc stderr_output diag
+  # Shadow the global MAKEFILE so that target_bash_script_commands and all
+  # callees (extract_target_block, target_recipe_body, target_recipe_commands)
+  # see the synthetic fixture path, and any accidental $MAKEFILE reference in
+  # this function cannot silently point at the real repo Makefile.
+  local MAKEFILE
+  if ! contract_assign_temp_dir tmpdir "target_bash_script_commands selftest temp dir must be creatable" "$SCRIPT_DIR/makefile.test.sh" "helper-selftest" "${TMPDIR:-/tmp}/lit-ledger-makefile-selftest-XXXXXX"; then
+    contract_finish
+  fi
+  synthetic_makefile="$tmpdir/Makefile"
+  MAKEFILE="$synthetic_makefile"
+  helper_stderr="$tmpdir/helper.stderr"
+  if ! cat > "$synthetic_makefile" <<'EOF'
+check-runtime-contracts-early: ## synthetic runtime target
+	# bash scripts/commented.test.sh
+	@echo "bash scripts/echo-only.test.sh"
+	@bash scripts/one.test.sh
+	@bash ./scripts/two.test.sh && bash $(REPO_ROOT)/scripts/three.test.sh
+	+bash ${REPO_ROOT}/scripts/four.test.sh; LIT_LEDGER_MODE=test bash "$REPO_ROOT/scripts/five.test.sh"
+	@env FOO=bar bash scripts/six.test.sh
+	@bash -e -- scripts/seven.test.sh
+EOF
+  then
+    contract_record_failure \
+      "target_bash_script_commands selftest fixture must be writable" \
+      "$synthetic_makefile" \
+      "helper-selftest" \
+      "temp dir retained: $tmpdir"
+    contract_finish
+  fi
+
+  rc=0
+  observed="$(target_bash_script_commands "check-runtime-contracts-early" 2>"$helper_stderr")" || rc=$?
+  if (( rc != 0 )); then
+    stderr_output="$(cat "$helper_stderr")"
+    diag="exit=$rc"
+    if [[ -n "$stderr_output" ]]; then
+      diag="$diag stderr=captured"
+    fi
+    contract_record_failure \
+      "target_bash_script_commands selftest command must complete" \
+      "$synthetic_makefile" \
+      "helper-selftest" \
+      "$diag; fixture retained: $synthetic_makefile"
+    contract_finish
+  fi
+
+  expected="$(printf '%s\n' \
+    scripts/one.test.sh \
+    scripts/two.test.sh \
+    scripts/three.test.sh \
+    scripts/four.test.sh \
+    scripts/five.test.sh \
+    scripts/six.test.sh \
+    scripts/seven.test.sh)"
+  if [[ "$observed" != "$expected" ]]; then
+    contract_record_failure \
+      "target_bash_script_commands must normalize repo-relative bash script forms" \
+      "$synthetic_makefile" \
+      "helper-selftest" \
+      "got: ${observed//$'\n'/, }; expected: ${expected//$'\n'/, }; fixture retained: $synthetic_makefile"
+    contract_finish
+  fi
+
+  rm -r -- "$tmpdir"
+}
+
+run_target_bash_script_commands_selftest
+
+target_go_test_recipe() {
+  local target="$1"
+  target_recipe_commands "$target" | awk '
     {
       line = $0
       sub(/^@/, "", line)
@@ -84,8 +268,17 @@ record_dep_failure() {
   contract_record_failure "$description" "$MAKEFILE" "deps" "got: ${got:-<none>}"
 }
 
-build_deps="$(extract_deps "build")"
-build_backend_deps="$(extract_deps "build-backend")"
+build_deps=""
+build_backend_deps=""
+lint_backend_deps=""
+test_backend_deps=""
+test_shuffle_deps=""
+check_coverage_deps=""
+agent_preflight_deps=""
+agent_workflow_deps=""
+
+assign_deps build_deps "build"
+assign_deps build_backend_deps "build-backend"
 
 if [[ -z "$build_deps" ]]; then
   record_dep_failure "could not read build dependencies from Makefile" "<empty>"
@@ -97,12 +290,12 @@ if [[ "$build_backend_deps" != "build-frontend" ]]; then
   record_dep_failure "build-backend target should depend on build-frontend" "$build_backend_deps"
 fi
 
-lint_backend_deps="$(extract_deps "lint-backend")"
+assign_deps lint_backend_deps "lint-backend"
 if [[ "$lint_backend_deps" != *"check-backend-lint-deps"* ]]; then
   record_dep_failure "lint-backend target must depend on check-backend-lint-deps" "$lint_backend_deps"
 fi
 
-test_backend_deps="$(extract_deps "test-backend")"
+assign_deps test_backend_deps "test-backend"
 if [[ "$test_backend_deps" != *"check-backend-test-deps"* ]]; then
   record_dep_failure "test-backend target must depend on check-backend-test-deps" "$test_backend_deps"
 fi
@@ -113,7 +306,7 @@ if [[ "$test_backend_recipe" != "$expected_test_backend_recipe" ]]; then
   record_dep_failure "test-backend must keep the canonical fast backend go test command" "${test_backend_recipe:-<empty>}"
 fi
 
-test_shuffle_deps="$(extract_deps "test-shuffle")"
+assign_deps test_shuffle_deps "test-shuffle"
 if [[ "$test_shuffle_deps" != *"check-backend-test-deps"* ]]; then
   record_dep_failure "test-shuffle target must depend on check-backend-test-deps" "$test_shuffle_deps"
 fi
@@ -126,6 +319,22 @@ if [[ -z "$test_backend_recipe" || -z "$test_shuffle_recipe" ]]; then
   record_dep_failure "test-backend and test-shuffle must both have recipe bodies" "test-backend=${test_backend_recipe:-<empty>} test-shuffle=${test_shuffle_recipe:-<empty>}"
 elif [[ "$test_backend_recipe" == "$test_shuffle_recipe" ]]; then
   record_dep_failure "test-backend and test-shuffle must not collapse to identical backend test commands" "$test_backend_recipe"
+fi
+
+assign_deps check_coverage_deps "check-coverage"
+if [[ "$check_coverage_deps" != *"check-backend-test-deps"* ]]; then
+  record_dep_failure "check-coverage target must depend on check-backend-test-deps" "$check_coverage_deps"
+fi
+expected_check_coverage_recipe="go test -timeout=20m -shuffle=on -count=1 -tags fts5 -coverprofile=/tmp/lit-ledger-coverage.out \$\$(bash scripts/list-backend-packages.sh)"
+check_coverage_recipe="$(target_go_test_recipe "check-coverage")"
+if [[ "$check_coverage_recipe" != "$expected_check_coverage_recipe" ]]; then
+  record_dep_failure "check-coverage must keep the canonical backend coverage go test command and fail closed on test failures" "${check_coverage_recipe:-<empty>}"
+fi
+if [[ "$check_coverage_recipe" == *"|| true"* ]]; then
+  record_dep_failure "check-coverage must not ignore go test failures with || true" "$check_coverage_recipe"
+fi
+if [[ "$check_coverage_recipe" == *"> /dev/null"* || "$check_coverage_recipe" == *">/dev/null"* ]]; then
+  record_dep_failure "check-coverage must not hide go test diagnostics by redirecting stdout to /dev/null" "$check_coverage_recipe"
 fi
 
 check_backend_lint_block="$(extract_target_block "check-backend-lint-deps")"
@@ -171,8 +380,8 @@ contract_check_pattern_in_block "$check_backend_lint_block" "$_goimports_pattern
     "$MAKEFILE" "$_goimports_needle" || true
 unset _golangci_needle _golangci_pattern _staticcheck_needle _staticcheck_pattern _goimports_needle _goimports_pattern
 
-agent_preflight_deps="$(extract_deps "check-agent-workflow-preflights")"
-agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
+assign_deps agent_preflight_deps "check-agent-workflow-preflights"
+assign_deps agent_workflow_deps "agent-workflow-checks"
 
 # Discriminate the outer grep's exit status from the trailing `sort` to
 # avoid masking a regex error as "no targets found". The previous
@@ -181,25 +390,34 @@ agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
 # ... target" diagnostic rather than the real cause (invalid regex).
 gate_dep_targets=""
 _gate_grep_error=0
-_gate_grep_stderr="$(mktemp)"
+if ! contract_assign_temp_file _gate_grep_stderr "gate_dep_targets grep stderr temp file must be creatable" "$MAKEFILE" "tempfile"; then
+  _gate_grep_error=1
+  _gate_grep_stderr=""
+fi
 _gate_grep_rc=0
-_gate_grep_out="$(grep -E -- '^(lint|test)-[a-zA-Z0-9_-]+:.*check-[a-zA-Z0-9_-]+-deps' "$MAKEFILE" 2>"$_gate_grep_stderr")" || _gate_grep_rc=$?
-_gate_grep_stderr_text="$(cat "$_gate_grep_stderr")"
-rm -f "$_gate_grep_stderr"
-case "$_gate_grep_rc" in
-  0)
-    gate_dep_targets="$(printf '%s\n' "$_gate_grep_out" | grep -oE -- 'check-[a-zA-Z0-9_-]+-deps' | sort -u)"
-    ;;
-  1)
-    gate_dep_targets=""
-    ;;
-  *)
-    _gate_first_stderr_line="${_gate_grep_stderr_text%%$'\n'*}"
-    contract_record_failure "gate_dep_targets grep must use a valid regex" \
-        "$MAKEFILE" "grep-error" "^(lint|test)-...:.*check-...-deps (exit=$_gate_grep_rc stderr=${_gate_first_stderr_line})"
-    _gate_grep_error=1
-    ;;
-esac
+_gate_grep_out=""
+_gate_grep_stderr_text=""
+if (( _gate_grep_error == 0 )); then
+  _gate_grep_out="$(grep -E -- '^(lint|test)-[a-zA-Z0-9_-]+:.*check-[a-zA-Z0-9_-]+-deps' "$MAKEFILE" 2>"$_gate_grep_stderr")" || _gate_grep_rc=$?
+  _gate_grep_stderr_text="$(cat "$_gate_grep_stderr")"
+  rm -f "$_gate_grep_stderr"
+fi
+if (( _gate_grep_error == 0 )); then
+  case "$_gate_grep_rc" in
+    0)
+      gate_dep_targets="$(printf '%s\n' "$_gate_grep_out" | grep -oE -- 'check-[a-zA-Z0-9_-]+-deps' | sort -u)"
+      ;;
+    1)
+      gate_dep_targets=""
+      ;;
+    *)
+      _gate_first_stderr_line="${_gate_grep_stderr_text%%$'\n'*}"
+      contract_record_failure "gate_dep_targets grep must use a valid regex" \
+          "$MAKEFILE" "grep-error" "^(lint|test)-...:.*check-...-deps (exit=$_gate_grep_rc stderr=${_gate_first_stderr_line})"
+      _gate_grep_error=1
+      ;;
+  esac
+fi
 if [[ -z "$gate_dep_targets" ]] && (( _gate_grep_error == 0 )); then
   # Only fire the lower-fidelity "no targets" diagnostic when grep
   # returned a legitimate no-match (exit 1). On grep error (exit ≥2)
@@ -229,7 +447,7 @@ if [[ " $agent_preflight_deps " != *" check-agent-contracts-early "* ]]; then
   record_dep_failure "check-agent-workflow-preflights must include check-agent-contracts-early" "$agent_preflight_deps"
 fi
 
-runtime_contracts_block="$(extract_target_block "check-runtime-contracts-early")"
+runtime_contracts_scripts="$(target_bash_script_commands "check-runtime-contracts-early")"
 # Canonical required list — must match the Makefile target body 1:1, in the
 # same order. Adding a `bash scripts/...` line to the Makefile target body
 # without listing it here triggers the exhaustiveness check below; removing
@@ -246,65 +464,26 @@ required_scripts=(
   scripts/pgx-driver-registration-contract.test.sh
   scripts/check-db-portability-policy.sh
 )
+required_scripts_text="$(printf '%s\n' "${required_scripts[@]}")"
 for required_script in "${required_scripts[@]}"; do
-  # Escape `.` for ERE so a script with `.` in its name matches literally
-  # rather than as a wildcard. Accept the optional Makefile recipe prefixes
-  # `@` (silence echo) and `-` (ignore errors) so a future contributor who
-  # writes `@bash scripts/foo.sh` does not silently bypass the presence
-  # check below. Either prefix may appear singly or together (`@-bash`).
-  required_script_pattern="${required_script//./\\.}"
-  contract_check_pattern_in_block "$runtime_contracts_block" "[@-]*bash[[:space:]]+$required_script_pattern" \
+  if ! grep -Fxq -- "$required_script" <<<"$runtime_contracts_scripts"; then
+    contract_record_failure \
       "check-runtime-contracts-early must run $required_script" \
-      "$MAKEFILE" "bash $required_script" || true
+      "$MAKEFILE" \
+      "runtime-contract-script" \
+      "bash $required_script"
+  fi
 done
 
-# Exhaustiveness: any `scripts/...` reference observed in the extracted
-# target block on a `bash` recipe line that is NOT in required_scripts
-# indicates the Makefile target body added a script without updating this
-# contract.
-#
-# Canonical shape requirement: each recipe line of
-# `check-runtime-contracts-early` MUST invoke a script via
-# `[@-]*bash <prefix>/scripts/<name>` (where `<prefix>/` is optional and
-# may include make variables like `$(REPO_ROOT)/`; the Makefile recipe
-# prefixes `@` (silence echo) and `-` (ignore errors) are both accepted,
-# singly or together as `@-bash`). Routing a script through `$(MAKE)`,
-# `sh`, `source`, or `bash -c '...'` is NOT supported and will silently
-# bypass this gate — keep invocations in the literal `bash ...` form so
-# the awk scan below observes them. Trailing `# ...` comments on a recipe
-# line would also emit phantom tokens from any `scripts/<name>` substring
-# they mention; today's target has no trailing comments but the
-# `sub(/[[:space:]]+#.*/, "", $0)` strip below pre-empts that hazard.
-#
-# Implementation notes: we scan lines that contain a `bash` token (with
-# any leading Makefile recipe prefix mix), then walk every `scripts/<name>`
-# token on the line and capture the trailing `scripts/<name>` portion.
-# This makes the check tolerant of `$(REPO_ROOT)/scripts/foo.sh` and
-# similar path prefixes while still pinning the `scripts/<name>` shape.
-# POSIX awk only (no gawk-only `match(..., arr)` third-arg capture), so we
-# loop with RSTART/RLENGTH + substr.
-observed_scripts="$(printf '%s\n' "$runtime_contracts_block" | awk '
-  # Skip blank and comment-only lines so a stray `# comment` cannot
-  # produce a phantom token.
-  /^[[:space:]]*(#|$)/ { next }
-  # Strip any trailing recipe comment before scanning so a `# see
-  # scripts/bar.sh for context` tail does not emit a phantom token. POSIX
-  # awk `sub` operates on $0 in place. The `[[:space:]]+#` anchor avoids
-  # matching `#` inside a quoted argument or URL fragment.
-  { sub(/[[:space:]]+#.*/, "", $0) }
-  # Only consider recipe lines that actually invoke `bash` (with a
-  # following space, so we do not pick up `bashfoo`). The optional
-  # `[@-]*` prefix matches Makefile recipe prefixes `@` (silence) and
-  # `-` (ignore-errors) in any order.
-  /[[:space:]][@-]*bash[[:space:]]/ || /^[@-]*bash[[:space:]]/ {
-    rest = $0
-    while (match(rest, /scripts\/[^[:space:];&|]+/) > 0) {
-      tok = substr(rest, RSTART, RLENGTH)
-      print tok
-      rest = substr(rest, RSTART + RLENGTH)
-    }
-  }
-')"
+if [[ "$runtime_contracts_scripts" != "$required_scripts_text" ]]; then
+  contract_record_failure \
+    "check-runtime-contracts-early must run runtime scripts in the canonical order" \
+    "$MAKEFILE" \
+    "runtime-contract-script-order" \
+    "got: ${runtime_contracts_scripts//$'\n'/, }"
+fi
+
+observed_scripts="$runtime_contracts_scripts"
 while IFS= read -r observed_script; do
   [[ -z "$observed_script" ]] && continue
   # Membership check against required_scripts.
@@ -323,9 +502,9 @@ while IFS= read -r observed_script; do
       "add $observed_script to required_scripts in scripts/makefile.test.sh"
   fi
 done <<< "$observed_scripts"
-unset required_scripts required_script required_script_pattern observed_scripts observed_script listed
+unset required_scripts required_script required_scripts_text runtime_contracts_scripts observed_scripts observed_script listed
 
-agent_workflow_deps="$(extract_deps "agent-workflow-checks")"
+assign_deps agent_workflow_deps "agent-workflow-checks"
 for required_dep in lint-backend-after-preflight test-backend-after-preflight test-live-required-check test-design-system-contracts; do
   if [[ " $agent_workflow_deps " != *" $required_dep "* ]]; then
     record_dep_failure "agent-workflow-checks must include $required_dep" "$agent_workflow_deps"

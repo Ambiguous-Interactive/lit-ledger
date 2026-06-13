@@ -571,6 +571,22 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	assertSyncEventColumnIsNull(t, database, manualEvt.ID, "error_message")
 	assertSyncEventColumnIsNull(t, database, manualEvt.ID, "completed_at")
 
+	legacyDefaultBook := insertLegacyZeroLibraryBookForContract(t, database, syncContractBookTitlePrefix+"Legacy Default")
+	legacyDefaultBookEvt := &models.EbookSyncEvent{
+		ConfigID: nil,
+		Source:   "manual",
+		FileName: syncContractEventFileNamePrefix + "legacy-default-book",
+		Format:   "epub",
+		Status:   "completed",
+		BookID:   &legacyDefaultBook,
+	}
+	if _, err := repo.CreateEvent(ctx, legacyDefaultBookEvt); err != nil {
+		t.Fatalf("CreateEvent(legacy default book) returned error: %v", err)
+	}
+	if legacyDefaultBookEvt.LibraryID != models.DefaultLibraryID {
+		t.Fatalf("CreateEvent(legacy default book) LibraryID = %d, want default library %d", legacyDefaultBookEvt.LibraryID, models.DefaultLibraryID)
+	}
+
 	// CreateEvent with EMPTY Status: the schema declares
 	// `status TEXT NOT NULL DEFAULT 'pending'`, but the repository binds
 	// evt.Status directly, which means an empty caller value bypasses the
@@ -757,6 +773,7 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 		tsFull        int64 = 1_700_000_100_000
 		tsDefault     int64 = 1_700_000_100_050
 		tsEmptyStatus int64 = 1_700_000_100_100
+		tsLegacyBook  int64 = 1_600_000_000_000
 		tsManual      int64 = 1_700_000_100_200
 		tsPopulated   int64 = 1_700_000_100_300
 		tsSetNull     int64 = 1_700_000_100_400
@@ -765,21 +782,22 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	forceSyncEventCreatedAt(t, database, evtDefault.ID, tsDefault)
 	forceSyncEventCreatedAt(t, database, emptyStatusEvt.ID, tsEmptyStatus)
 	forceSyncEventCreatedAt(t, database, manualEvt.ID, tsManual)
+	forceSyncEventCreatedAt(t, database, legacyDefaultBookEvt.ID, tsLegacyBook)
 	forceSyncEventCreatedAt(t, database, populatedEvt.ID, tsPopulated)
 	forceSyncEventCreatedAt(t, database, evtForSetNull.ID, tsSetNull)
 	forceSyncEventCreatedAt(t, database, decoyEvt.ID, tsDecoyUnder)
 
 	// ListEvents(configID=0) baseline-delta + ORDER BY created_at DESC.
 	// The decoy event was created BEFORE baselineEventTotal was
-	// captured, so it lives inside the baseline. Total adds the six
-	// new contract events created since: evtFull, evtDefault,
-	// manualEvt, emptyStatusEvt, populatedEvt, evtForSetNull.
+	// captured, so it lives inside the baseline. Total adds the seven
+	// new contract events created since: evtFull, evtDefault, manualEvt,
+	// emptyStatusEvt, legacyDefaultBookEvt, populatedEvt, evtForSetNull.
 	allEvents, allTotal, err := repo.ListEvents(ctx, 0, 1000, 0)
 	if err != nil {
 		t.Fatalf("ListEvents(all) returned error: %v", err)
 	}
-	if allTotal != baselineEventTotal+6 {
-		t.Fatalf("ListEvents(all) total = %d, want %d", allTotal, baselineEventTotal+6)
+	if allTotal != baselineEventTotal+7 {
+		t.Fatalf("ListEvents(all) total = %d, want %d", allTotal, baselineEventTotal+7)
 	}
 	if len(allEvents) != allTotal {
 		t.Fatalf("ListEvents(all) len = %d, want %d", len(allEvents), allTotal)
@@ -803,8 +821,9 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 
 	// ListEvents(configID = fullID): only events under fullID surface.
 	// evtFull, evtDefault, emptyStatusEvt, populatedEvt all live under
-	// fullID. manualEvt (NULL config), evtForSetNull (now-NULL config
-	// after delete), and decoyEvt (under decoy cfg) must NOT surface.
+	// fullID. manualEvt (NULL config), legacyDefaultBookEvt (NULL config),
+	// evtForSetNull (now-NULL config after delete), and decoyEvt (under decoy
+	// cfg) must NOT surface.
 	fullEvents, fullEventsTotal, err := repo.ListEvents(ctx, fullID, 1000, 0)
 	if err != nil {
 		t.Fatalf("ListEvents(fullID) returned error: %v", err)
@@ -815,7 +834,7 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 		emptyStatusEvt.ID: true,
 		populatedEvt.ID:   true,
 	}
-	mustNotSurface := []int64{manualEvt.ID, evtForSetNull.ID, decoyEvt.ID}
+	mustNotSurface := []int64{manualEvt.ID, legacyDefaultBookEvt.ID, evtForSetNull.ID, decoyEvt.ID}
 	if fullEventsTotal != len(wantFullCfgIDs) {
 		t.Fatalf("ListEvents(fullID) total = %d, want %d", fullEventsTotal, len(wantFullCfgIDs))
 	}
@@ -895,12 +914,12 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("ListEvents(-1, -1) returned error: %v", err)
 	}
-	if clampedTotal != baselineEventTotal+7 {
-		// baseline + 6 contract events from earlier (decoyEvt lives in
-		// baseline) + evtIso = baseline + 7.
-		t.Fatalf("ListEvents(-1, -1) total = %d, want %d", clampedTotal, baselineEventTotal+7)
+	if clampedTotal != baselineEventTotal+8 {
+		// baseline + 7 contract events from earlier (decoyEvt lives in
+		// baseline) + evtIso = baseline + 8.
+		t.Fatalf("ListEvents(-1, -1) total = %d, want %d", clampedTotal, baselineEventTotal+8)
 	}
-	// limit clamped to 20; with total = baselineEventTotal+7, page len
+	// limit clamped to 20; with total = baselineEventTotal+8, page len
 	// is min(20, total). We can't assume baselineEventTotal but we can
 	// pin len(clamped) == min(20, total).
 	wantClampedLen := clampedTotal
@@ -917,8 +936,8 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("ListEvents(5000, 0) returned error: %v", err)
 	}
-	if upperTotal != baselineEventTotal+7 {
-		t.Fatalf("ListEvents(5000, 0) total = %d, want %d", upperTotal, baselineEventTotal+7)
+	if upperTotal != baselineEventTotal+8 {
+		t.Fatalf("ListEvents(5000, 0) total = %d, want %d", upperTotal, baselineEventTotal+8)
 	}
 	if len(upperPage) > 1000 {
 		t.Fatalf("ListEvents(5000, 0) len = %d, want <= 1000 (clamp ceiling)", len(upperPage))
@@ -958,8 +977,8 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("ListEvents(page1) returned error: %v", err)
 	}
-	if page1Total != baselineEventTotal+7 {
-		t.Fatalf("ListEvents(page1) total = %d, want %d", page1Total, baselineEventTotal+7)
+	if page1Total != baselineEventTotal+8 {
+		t.Fatalf("ListEvents(page1) total = %d, want %d", page1Total, baselineEventTotal+8)
 	}
 	if len(page1) != 2 {
 		t.Fatalf("ListEvents(page1) len = %d, want 2", len(page1))
@@ -973,8 +992,8 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("ListEvents(page2) returned error: %v", err)
 	}
-	if page2Total != baselineEventTotal+7 {
-		t.Fatalf("ListEvents(page2) total = %d, want %d", page2Total, baselineEventTotal+7)
+	if page2Total != baselineEventTotal+8 {
+		t.Fatalf("ListEvents(page2) total = %d, want %d", page2Total, baselineEventTotal+8)
 	}
 	if len(page2) != 2 {
 		t.Fatalf("ListEvents(page2) len = %d, want 2", len(page2))
@@ -1072,6 +1091,7 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("ListEventsByLibraryIDs([default]) returned error: %v", err)
 	}
 	sawManualEvt := false
+	sawLegacyDefaultBookEvt := false
 	for _, evt := range defaultLibEvents {
 		if evt.LibraryID != models.DefaultLibraryID {
 			t.Fatalf("ListEventsByLibraryIDs([default]) leaked a row from library %d: %+v", evt.LibraryID, evt)
@@ -1079,12 +1099,18 @@ func runSyncRepositoryContract(t *testing.T, database *DB) {
 		if evt.ID == manualEvt.ID {
 			sawManualEvt = true
 		}
+		if evt.ID == legacyDefaultBookEvt.ID {
+			sawLegacyDefaultBookEvt = true
+		}
 		if wantContractLibEvents[evt.ID] {
 			t.Fatalf("ListEventsByLibraryIDs([default]) leaked contract-library event id %d", evt.ID)
 		}
 	}
 	if !sawManualEvt {
 		t.Fatalf("ListEventsByLibraryIDs([default]) missing DefaultLibraryID manual event id %d", manualEvt.ID)
+	}
+	if !sawLegacyDefaultBookEvt {
+		t.Fatalf("ListEventsByLibraryIDs([default]) missing legacy-default book event id %d", legacyDefaultBookEvt.ID)
 	}
 }
 

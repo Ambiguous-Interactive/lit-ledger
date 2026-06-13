@@ -80,6 +80,7 @@ fi
 checked_shebangs=0
 skipped_source_only=0
 fixed_modes=0
+repair_failed=false
 shebang_candidate_paths=()
 index_modes=()
 index_shas=()
@@ -95,6 +96,10 @@ literal_pathspec() {
 
 load_index_metadata() {
     local path pathspecs=() record meta mode_field sha_field stage_field record_path
+
+    index_modes=()
+    index_shas=()
+    index_paths=()
 
     if [[ ${#candidate_paths[@]} -eq 0 ]]; then
         return 0
@@ -138,14 +143,6 @@ lookup_index_metadata() {
     return 1
 }
 
-update_index_executable() {
-    local path="$1"
-
-    # `git update-index` accepts file paths rather than pathspecs. Prefixing
-    # with ./ keeps filenames such as `:(top)script.sh` literal.
-    git update-index --chmod=+x -- "./$path"
-}
-
 git_tracks_filemode() {
     local value
     if value="$(git config --type=bool core.filemode 2>/dev/null)"; then
@@ -155,23 +152,53 @@ git_tracks_filemode() {
     return 1
 }
 
-repair_executable_mode() {
-    local path="$1"
+repair_executable_modes() {
+    local paths=("$@")
+    local path git_mode git_sha failed=0 tracks_filemode=false index_info_tmp
 
-    if git_tracks_filemode && [[ -e "$path" ]]; then
-        chmod +x -- "$path"
+    if [[ ${#paths[@]} -eq 0 ]]; then
+        return 0
     fi
 
-    update_index_executable "$path"
-}
+    if git_tracks_filemode; then
+        tracks_filemode=true
+    fi
+    if ! contract_assign_temp_file \
+        index_info_tmp \
+        "executable mode repair index-info temp file must be creatable" \
+        "$0" \
+        "tempfile"; then
+        return 1
+    fi
+    trap 'rm -f "$index_info_tmp"' RETURN
 
-refresh_index_mode() {
-    local path="$1"
-    local out_mode_var="$2"
-    local mode_value
+    for path in "${paths[@]}"; do
+        git_mode=""
+        git_sha=""
+        if ! lookup_index_metadata "$path" git_mode git_sha || [[ -z "$git_sha" ]]; then
+            echo "cannot repair executable git mode for missing index entry: $path" >&2
+            failed=1
+            continue
+        fi
 
-    mode_value="$(git ls-files --stage -- "$(literal_pathspec "$path")" | awk 'NR == 1 {print $1}')"
-    printf -v "$out_mode_var" '%s' "$mode_value"
+        if [[ "$tracks_filemode" == true && -e "$path" ]]; then
+            if ! chmod +x -- "$path"; then
+                echo "cannot repair executable worktree mode: $path" >&2
+                failed=1
+            fi
+        fi
+
+        printf '100755 %s\t%s\0' "$git_sha" "$path" >>"$index_info_tmp"
+    done
+
+    if [[ -s "$index_info_tmp" ]] && ! git update-index -z --index-info <"$index_info_tmp"; then
+        echo "cannot repair executable git index modes" >&2
+        failed=1
+    fi
+
+    rm -f "$index_info_tmp"
+    trap - RETURN
+    return "$failed"
 }
 
 prefilter_shebang_candidates() {
@@ -185,7 +212,13 @@ prefilter_shebang_candidates() {
         pathspecs+=("$(literal_pathspec "$path")")
     done
 
-    tmp="$(mktemp)"
+    if ! contract_assign_temp_file \
+        tmp \
+        "shebang prefilter temp file must be creatable" \
+        "$0" \
+        "tempfile"; then
+        contract_finish
+    fi
     set +e
     git grep -n -z --cached -e '^#!' -- "${pathspecs[@]}" >"$tmp"
     rc=$?
@@ -212,6 +245,7 @@ prefilter_shebang_candidates() {
 load_index_metadata
 prefilter_shebang_candidates
 
+repair_paths=()
 for path in "${shebang_candidate_paths[@]+"${shebang_candidate_paths[@]}"}"; do
     [[ -z "$path" ]] && continue
     git_mode=""
@@ -227,14 +261,8 @@ for path in "${shebang_candidate_paths[@]+"${shebang_candidate_paths[@]}"}"; do
     lookup_index_metadata "$path" git_mode _unused_sha || true
     if [[ "$git_mode" != "100755" ]]; then
         if [[ "$fix_mode" == "true" ]]; then
-            if repair_executable_mode "$path"; then
-                refresh_index_mode "$path" git_mode
-                if [[ "$git_mode" == "100755" ]]; then
-                    fixed_modes=$((fixed_modes + 1))
-                    echo "Auto-repaired executable git mode: $path"
-                    continue
-                fi
-            fi
+            repair_paths+=("$path")
+            continue
         fi
         quoted_path="$(quote_shell_arg "./$path")"
         if [[ -e "$path" ]]; then
@@ -253,6 +281,48 @@ for path in "${shebang_candidate_paths[@]+"${shebang_candidate_paths[@]}"}"; do
             "git update-index --chmod=+x -- $quoted_path"
     fi
 done
+
+if [[ "$fix_mode" == "true" && ${#repair_paths[@]} -gt 0 ]]; then
+    if ! repair_executable_modes "${repair_paths[@]}"; then
+        echo "batch executable git-mode repair failed for ${#repair_paths[@]} path(s)" >&2
+        repair_failed=true
+    fi
+
+    load_index_metadata
+    for path in "${repair_paths[@]}"; do
+        git_mode=""
+        lookup_index_metadata "$path" git_mode _unused_sha || true
+        if [[ "$git_mode" == "100755" ]]; then
+            fixed_modes=$((fixed_modes + 1))
+            echo "Auto-repaired executable git mode: $path"
+            continue
+        fi
+
+        quoted_path="$(quote_shell_arg "./$path")"
+        if [[ -e "$path" ]]; then
+            if [[ -x "$path" ]]; then
+                worktree_exec="yes"
+            else
+                worktree_exec="no"
+            fi
+        else
+            worktree_exec="missing"
+        fi
+        contract_record_failure \
+            "shebang-bearing script must have git mode 100755" \
+            "$path" \
+            "git-index-mode (currently ${git_mode:-missing}; worktree-executable=$worktree_exec)" \
+            "git update-index --chmod=+x -- $quoted_path"
+    done
+fi
+
+if [[ "$repair_failed" == "true" ]]; then
+    contract_record_failure \
+        "executable mode repair must complete without worktree or index errors" \
+        "$0" \
+        "repair" \
+        "see repair diagnostics above"
+fi
 
 echo "Exec-bit diagnostics: mode=$mode fix=$fix_mode paths=${#candidate_paths[@]} prefilter=${#shebang_candidate_paths[@]} shebangs=$checked_shebangs skipped-source-only=$skipped_source_only fixed=$fixed_modes"
 

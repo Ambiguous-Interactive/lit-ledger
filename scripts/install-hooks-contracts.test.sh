@@ -17,12 +17,34 @@ fail() {
     exit 1
 }
 
+assign_install_hooks_temp_file() {
+    local out_var="$1"
+    local description="$2"
+    if ! contract_assign_temp_file "$out_var" "$description" "$0" "tempfile"; then
+        contract_finish
+    fi
+}
+
+assign_install_hooks_temp_dir() {
+    local out_var="$1"
+    local description="$2"
+    if ! contract_assign_temp_dir "$out_var" "$description" "$0" "tempdir"; then
+        contract_finish
+    fi
+}
+
 contract_init "install hooks contracts"
 contract_assert_file_exists "$INSTALL_HOOKS_SCRIPT" "install-hooks script must exist"
 contract_assert_file_exists "$INSTALL_HOOKS_PS1" \
     "install-hooks.ps1 (Windows-native installer) must exist alongside install-hooks.sh"
 contract_assert_file_exists "$INSTALL_HOOKS_DISPATCHER" \
     "install-hooks.mjs (cross-platform npm dispatcher) must exist"
+
+tmpdir=""
+install_log=""
+stage_safe_single_log=""
+stage_safe_multi_log=""
+install_log2=""
 
 assert_pattern_in_file 'HOOKS_PATH="\.githooks"' \
     "install-hooks must define a relative hooks path" "$INSTALL_HOOKS_SCRIPT"
@@ -70,7 +92,7 @@ if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
     contract_finish
 fi
 
-tmpdir="$(mktemp -d)"
+assign_install_hooks_temp_dir tmpdir "install-hooks fixture temp dir must be creatable"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
 mkdir -p "$tmpdir/scripts" "$tmpdir/.githooks" "$tmpdir/bin" "$tmpdir/internal" "$tmpdir/subdir"
@@ -131,13 +153,17 @@ exit 0
 EOF
 chmod +x "$tmpdir/bin/npm"
 
+assign_install_hooks_temp_file install_log "install-hooks fixture log temp file must be creatable"
+assign_install_hooks_temp_file stage_safe_single_log "git stage-safe single-path log temp file must be creatable"
+assign_install_hooks_temp_file stage_safe_multi_log "git stage-safe multi-path log temp file must be creatable"
+assign_install_hooks_temp_file install_log2 "install-hooks no-hooks fixture log temp file must be creatable"
+
 (
     set -euo pipefail
     cd "$tmpdir"
 
     git init --initial-branch=main >/dev/null 2>&1
 
-    install_log="$(mktemp)"
     if ! PATH="$tmpdir/bin:$PATH" bash scripts/install-hooks.sh >"$install_log" 2>&1; then
         echo "--- install-hooks output ---" >&2
         sed 's/^/    /' "$install_log" >&2
@@ -165,15 +191,14 @@ EOF
 
     (
         cd subdir
-        stage_safe_log="$(mktemp)"
-        if ! PATH="$tmpdir/bin:$PATH" git stage-safe -- internal/example.go >"$stage_safe_log" 2>&1; then
+        if ! PATH="$tmpdir/bin:$PATH" git stage-safe -- internal/example.go >"$stage_safe_single_log" 2>&1; then
             echo "--- git stage-safe output (subdir single-path) ---" >&2
-            sed 's/^/    /' "$stage_safe_log" >&2
+            sed 's/^/    /' "$stage_safe_single_log" >&2
             echo "--- end ---" >&2
-            rm -f "$stage_safe_log"
+            rm -f "$stage_safe_single_log"
             fail "git stage-safe alias must work when invoked from repository subdirectories"
         fi
-        rm -f "$stage_safe_log"
+        rm -f "$stage_safe_single_log"
     )
 
     if ! git diff --cached --name-only | grep -qx 'internal/example.go'; then
@@ -190,15 +215,14 @@ EOF
 
     (
         cd subdir
-        stage_safe_log="$(mktemp)"
-        if ! PATH="$tmpdir/bin:$PATH" git stage-safe -- internal/example.go internal/another.go >"$stage_safe_log" 2>&1; then
+        if ! PATH="$tmpdir/bin:$PATH" git stage-safe -- internal/example.go internal/another.go >"$stage_safe_multi_log" 2>&1; then
             echo "--- git stage-safe output (subdir multi-path) ---" >&2
-            sed 's/^/    /' "$stage_safe_log" >&2
+            sed 's/^/    /' "$stage_safe_multi_log" >&2
             echo "--- end ---" >&2
-            rm -f "$stage_safe_log"
+            rm -f "$stage_safe_multi_log"
             fail "git stage-safe alias must forward all provided paths"
         fi
-        rm -f "$stage_safe_log"
+        rm -f "$stage_safe_multi_log"
     )
 
     staged_paths="$(git diff --cached --name-only | sort)"
@@ -210,7 +234,6 @@ EOF
     git reset --quiet HEAD -- internal/example.go internal/another.go
     rm -f .githooks/pre-commit .githooks/pre-push
 
-    install_log2="$(mktemp)"
     if ! PATH="$tmpdir/bin:$PATH" bash scripts/install-hooks.sh >"$install_log2" 2>&1; then
         echo "--- install-hooks output (no hooks fixture) ---" >&2
         sed 's/^/    /' "$install_log2" >&2

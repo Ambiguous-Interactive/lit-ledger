@@ -386,7 +386,15 @@ fi
 # pass is available via RUN_MIRROR_CHECKS=0 (used when the toolchains the checks
 # need — go, pwsh, npx — are unavailable).
 if [[ "${RUN_MIRROR_CHECKS:-1}" == "1" ]]; then
-    mirror_check_log="$(mktemp "${TMPDIR:-/tmp}/mirror-check-XXXXXX")"
+    mirror_check_log=""
+    if ! contract_assign_temp_file \
+        mirror_check_log \
+        "mirror live-check output log temp file must be creatable" \
+        "$MAKEFILE" \
+        "tempfile" \
+        "${TMPDIR:-/tmp}/mirror-check-XXXXXX"; then
+        contract_finish
+    fi
     while IFS=$'\t' read -r name _gen check_target _rest; do
         [[ -z "$name" ]] && continue
         if ! ( cd "$REPO_ROOT" && make "$check_target" ) >"$mirror_check_log" 2>&1; then

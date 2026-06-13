@@ -27,6 +27,22 @@ fail() {
     exit 1
 }
 
+assign_changelog_temp_file() {
+    local out_var="$1"
+    local description="$2"
+    if ! contract_assign_temp_file "$out_var" "$description" "$0" "tempfile"; then
+        contract_finish
+    fi
+}
+
+assign_changelog_temp_dir() {
+    local out_var="$1"
+    local description="$2"
+    if ! contract_assign_temp_dir "$out_var" "$description" "$0" "tempdir"; then
+        contract_finish
+    fi
+}
+
 # run_script_expect runs "$@" — where the first arg is the expected rc
 # ("pass" for 0, "fail" for non-zero) and the rest is the command — and
 # captures combined output to an mktemp log. On expectation mismatch,
@@ -45,7 +61,7 @@ run_script_expect() {
     local msg="$2"
     shift 2
     local log rc=0
-    log="$(mktemp)"
+    assign_changelog_temp_file log "changelog run_script_expect log temp file must be creatable"
     "$@" >"$log" 2>&1 || rc=$?
     case "$expectation" in
         pass)
@@ -168,8 +184,10 @@ if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
 fi
 
 # Functional behavior contract: verify changelog gate modes in an isolated repo.
-tmpdir="$(mktemp -d)"
-tmpdir_stage_safe="$(mktemp -d)"
+tmpdir=""
+tmpdir_stage_safe=""
+assign_changelog_temp_dir tmpdir "changelog behavior fixture temp dir must be creatable"
+assign_changelog_temp_dir tmpdir_stage_safe "stage-safe changelog fixture temp dir must be creatable"
 trap 'rm -rf "$tmpdir" "$tmpdir_stage_safe"' EXIT
 
 mkdir -p "$tmpdir/scripts"
@@ -184,9 +202,7 @@ cat >"$tmpdir/CHANGELOG.md" <<'EOF'
 - Initial test baseline.
 EOF
 
-(
-    set -euo pipefail
-    cd "$tmpdir"
+pushd "$tmpdir" >/dev/null
 
     git init --initial-branch=main >/dev/null 2>&1
     git config user.email "contracts@example.com"
@@ -297,7 +313,7 @@ EOF
     run_script_expect pass \
         "auto mode must pass when range deletes docs-only files" \
         env CHANGELOG_DIFF_RANGE="HEAD~1...HEAD" bash scripts/check-changelog.sh
-)
+popd >/dev/null
 
 # Functional behavior contract: verify stage-safe runs preflight before staging
 # and aligns staged changelog state.
@@ -328,9 +344,7 @@ exit 0
 EOF
 chmod +x "$tmpdir_stage_safe/bin/npm"
 
-(
-    set -euo pipefail
-    cd "$tmpdir_stage_safe"
+pushd "$tmpdir_stage_safe" >/dev/null
 
     git init --initial-branch=main >/dev/null 2>&1
     git config user.email "contracts@example.com"
@@ -411,6 +425,6 @@ EOF
     if [[ "$fixed_mode" != "100755" ]]; then
         fail "stage-safe must stage shebang scripts with git mode 100755, got ${fixed_mode:-missing}"
     fi
-)
+popd >/dev/null
 
 contract_finish

@@ -544,10 +544,13 @@ func TestNotificationVisibleToStreamScope(t *testing.T) {
 
 	libraryA := int64(7)
 	libraryB := int64(8)
+	legacyDefault := int64(0)
 	scopedA := &models.Notification{LibraryID: &libraryA}
 	scopedB := &models.Notification{LibraryID: &libraryB}
+	scopedLegacyDefault := &models.Notification{LibraryID: &legacyDefault}
 	system := &models.Notification{LibraryID: nil}
 	set := map[int64]struct{}{libraryA: {}}
+	defaultSet := map[int64]struct{}{models.DefaultLibraryID: {}}
 
 	cases := []struct {
 		name         string
@@ -560,6 +563,7 @@ func TestNotificationVisibleToStreamScope(t *testing.T) {
 		{name: "admin sees system", n: system, set: nil, unrestricted: true, want: true},
 		{name: "member sees own library", n: scopedA, set: set, unrestricted: false, want: true},
 		{name: "member excluded other library", n: scopedB, set: set, unrestricted: false, want: false},
+		{name: "member sees legacy default library", n: scopedLegacyDefault, set: defaultSet, unrestricted: false, want: true},
 		{name: "member excluded system", n: system, set: set, unrestricted: false, want: false},
 		{name: "nil notification excluded for member", n: nil, set: set, unrestricted: false, want: false},
 	}

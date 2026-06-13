@@ -18,6 +18,8 @@ import (
 // DefaultDebounce is the default debounce duration for file events.
 const DefaultDebounce = 2 * time.Second
 
+const maxQueuedDebounceEvents = 1024
+
 // FileCallback is the function signature invoked when a matching ebook file is detected.
 type FileCallback func(filePath string)
 
@@ -32,7 +34,9 @@ type FolderWatcherConfig struct {
 type FolderWatcher struct {
 	config     FolderWatcherConfig
 	callback   FileCallback
-	fsWatcher  *fsnotify.Watcher
+	events     <-chan fsnotify.Event
+	errors     <-chan error
+	closeWatch func() error
 	done       chan struct{}
 	logger     *slog.Logger
 	stopOnce   sync.Once
@@ -86,11 +90,13 @@ func NewFolderWatcher(config FolderWatcherConfig, callback FileCallback, opts ..
 	}
 
 	w := &FolderWatcher{
-		config:    config,
-		callback:  callback,
-		fsWatcher: fsw,
-		done:      make(chan struct{}),
-		logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		config:     config,
+		callback:   callback,
+		events:     fsw.Events,
+		errors:     fsw.Errors,
+		closeWatch: fsw.Close,
+		done:       make(chan struct{}),
+		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -113,7 +119,7 @@ func (w *FolderWatcher) Stop() error {
 	var err error
 	w.stopOnce.Do(func() {
 		close(w.done)
-		err = w.fsWatcher.Close()
+		err = w.closeWatch()
 	})
 	w.wg.Wait()
 	w.callbackWg.Wait()
@@ -145,26 +151,13 @@ func (w *FolderWatcher) loop() {
 		case <-w.done:
 			return
 
-		case event, ok := <-w.fsWatcher.Events:
+		case event, ok := <-w.events:
 			if !ok {
 				return
 			}
 
-			if !event.Has(fsnotify.Create) {
+			if !w.recordPendingFile(event, &pendingFiles, seen) {
 				continue
-			}
-
-			if !w.matchesPattern(event.Name) {
-				continue
-			}
-
-			w.logger.Debug("folder watcher: detected new file",
-				slog.String("name", filepath.Base(event.Name)),
-			)
-
-			if !seen[event.Name] {
-				seen[event.Name] = true
-				pendingFiles = append(pendingFiles, event.Name)
 			}
 
 			// Reset debounce timer
@@ -175,24 +168,108 @@ func (w *FolderWatcher) loop() {
 			debounceCh = debounceTimer.C
 
 		case <-debounceCh:
-			for _, filePath := range pendingFiles {
-				w.logger.Debug("folder watcher: debounce elapsed, processing",
-					slog.String("name", filepath.Base(filePath)),
-				)
-				w.dispatchCallback(filePath)
+			continueDebounce, ok := w.handleDebounceElapsed(debounceTimer, &debounceCh, &pendingFiles, seen)
+			if !ok {
+				return
+			}
+			if continueDebounce {
+				continue
 			}
 			pendingFiles = nil
 			seen = make(map[string]bool)
 			debounceTimer = nil
 			debounceCh = nil
 
-		case err, ok := <-w.fsWatcher.Errors:
+		case err, ok := <-w.errors:
 			if !ok {
 				return
 			}
 			w.logger.Warn("folder watcher: error", slog.Any("err", err))
 		}
 	}
+}
+
+func (w *FolderWatcher) handleDebounceElapsed(debounceTimer *time.Timer, debounceCh *<-chan time.Time, pendingFiles *[]string, seen map[string]bool) (bool, bool) {
+	drained, ok, capped := w.drainQueuedEvents(pendingFiles, seen, maxQueuedDebounceEvents)
+	if !ok {
+		return false, false
+	}
+	if capped {
+		w.logger.Debug("folder watcher: queued event drain limit reached; extending debounce",
+			slog.Int("limit", maxQueuedDebounceEvents),
+			slog.Bool("drainedMatching", drained),
+		)
+		debounceTimer.Reset(w.config.Debounce)
+		*debounceCh = debounceTimer.C
+		return true, true
+	}
+	if drained {
+		debounceTimer.Reset(w.config.Debounce)
+		*debounceCh = debounceTimer.C
+		return true, true
+	}
+
+	for _, filePath := range *pendingFiles {
+		w.logger.Debug("folder watcher: debounce elapsed, processing",
+			slog.String("name", filepath.Base(filePath)),
+		)
+		w.dispatchCallback(filePath)
+	}
+	return false, true
+}
+
+func (w *FolderWatcher) recordPendingFile(event fsnotify.Event, pendingFiles *[]string, seen map[string]bool) bool {
+	if !event.Has(fsnotify.Create) {
+		return false
+	}
+
+	if !w.matchesPattern(event.Name) {
+		return false
+	}
+
+	w.logger.Debug("folder watcher: detected new file",
+		slog.String("name", filepath.Base(event.Name)),
+	)
+
+	if !seen[event.Name] {
+		seen[event.Name] = true
+		*pendingFiles = append(*pendingFiles, event.Name)
+	}
+	return true
+}
+
+func (w *FolderWatcher) drainQueuedEvents(pendingFiles *[]string, seen map[string]bool, limit int) (bool, bool, bool) {
+	if limit <= 0 {
+		return false, true, true
+	}
+
+	drainedMatching := false
+	for i := 0; i < limit; i++ {
+		select {
+		case event, ok := <-w.events:
+			if !ok {
+				return drainedMatching, false, false
+			}
+			if !w.recordPendingFile(event, pendingFiles, seen) {
+				continue
+			}
+			drainedMatching = true
+			w.logger.Debug("folder watcher: drained queued event before debounce callbacks",
+				slog.String("op", event.Op.String()),
+				slog.String("name", filepath.Base(event.Name)),
+			)
+
+		case err, ok := <-w.errors:
+			if !ok {
+				return drainedMatching, false, false
+			}
+			w.logger.Warn("folder watcher: error", slog.Any("err", err))
+
+		default:
+			return drainedMatching, true, false
+		}
+	}
+	return drainedMatching, true, true
 }
 
 func (w *FolderWatcher) dispatchCallback(filePath string) {

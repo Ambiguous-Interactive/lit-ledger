@@ -72,7 +72,14 @@ contract_assert_file_exists "$DEV_PS1" "scripts/dev.ps1 must exist (Layer 2 host
 # leaks artifacts into $TMPDIR.
 # ---------------------------------------------------------------------------
 
-CONTRACT_TMP_DIR="$(mktemp -d -t "wsres-contracts-XXXXXX")"
+if ! contract_assign_temp_dir \
+    CONTRACT_TMP_DIR \
+    "dev launcher workspace resolution temp dir must be creatable" \
+    "$0" \
+    "tempdir" \
+    "${TMPDIR:-/tmp}/wsres-contracts-XXXXXX"; then
+    contract_finish
+fi
 trap 'rm -rf -- "$CONTRACT_TMP_DIR"' EXIT
 
 extract_bash_function_body() {

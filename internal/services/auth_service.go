@@ -74,23 +74,26 @@ type AuthPrincipal struct {
 }
 
 // LibraryRole returns the principal's active role in libraryID and whether an
-// active membership exists. Instance-admin status is intentionally NOT folded
-// in here: callers that want the "may administer" decision should use
+// active membership exists. Legacy read-side library id 0 is normalized to the
+// shared default library before lookup; persisted memberships are still keyed by
+// canonical positive library ids. Instance-admin status is intentionally NOT
+// folded in here: callers that want the "may administer" decision should use
 // IsLibraryAdminOf, which treats instance admins as administrators of every
 // library.
 func (p *AuthPrincipal) LibraryRole(libraryID int64) (string, bool) {
 	if p == nil || p.LibraryRoles == nil {
 		return "", false
 	}
+	libraryID = models.NormalizeLibraryIDForRead(libraryID)
 	role, ok := p.LibraryRoles[libraryID]
 	return role, ok
 }
 
 // IsLibraryAdminOf reports whether the principal may act as an administrator of
-// libraryID. Instance admins always may; otherwise the user must hold an active
+// libraryID. Legacy read-side library id 0 is treated as the shared default
+// library. Instance admins always may; otherwise the user must hold an active
 // library_admin membership in that specific library. This is the per-resource
-// enforcement gate handlers call after the coarse middleware admits the
-// request.
+// enforcement gate handlers call after the coarse middleware admits the request.
 func (p *AuthPrincipal) IsLibraryAdminOf(libraryID int64) bool {
 	if p == nil {
 		return false

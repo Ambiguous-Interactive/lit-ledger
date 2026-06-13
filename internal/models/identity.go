@@ -32,6 +32,17 @@ const (
 	DefaultLibraryID int64 = 1
 )
 
+// NormalizeLibraryIDForRead maps legacy zero-valued library ids to the shared
+// default library. Repository writes should validate/default ownership before
+// persistence; this helper is for read-side authorization boundaries that may
+// still observe old rows or test doubles.
+func NormalizeLibraryIDForRead(libraryID int64) int64 {
+	if libraryID == 0 {
+		return DefaultLibraryID
+	}
+	return libraryID
+}
+
 // UserStatusActive is the normal account state.
 const UserStatusActive = "active"
 

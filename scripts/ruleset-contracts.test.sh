@@ -51,8 +51,22 @@ fi
 contexts=()
 ruleset_json_well_formed=0
 if ! _contract_file_missing "$RULESET_JSON"; then
-    contexts_file="$(mktemp)"
-    contexts_stderr="$(mktemp)"
+    contexts_file=""
+    contexts_stderr=""
+    if ! contract_assign_temp_file \
+        contexts_file \
+        "ruleset contexts temp output file must be creatable" \
+        "$RULESET_JSON" \
+        "tempfile"; then
+        contract_finish
+    fi
+    if ! contract_assign_temp_file \
+        contexts_stderr \
+        "ruleset contexts stderr temp file must be creatable" \
+        "$RULESET_JSON" \
+        "tempfile"; then
+        contract_finish
+    fi
     if ruleset_required_check_contexts "$RULESET_JSON" >"$contexts_file" 2>"$contexts_stderr"; then
         while IFS= read -r context; do
             contexts+=("$context")
@@ -87,7 +101,14 @@ fi
 # Sanity: enforcement must be active (a `disabled`/`evaluate` ruleset does
 # not actually block merges).
 if ! _contract_file_missing "$RULESET_JSON" && [[ "$ruleset_json_well_formed" -eq 1 ]]; then
-    enforcement_stderr="$(mktemp)"
+    enforcement_stderr=""
+    if ! contract_assign_temp_file \
+        enforcement_stderr \
+        "ruleset enforcement stderr temp file must be creatable" \
+        "$RULESET_JSON" \
+        "tempfile"; then
+        contract_finish
+    fi
     if enforcement="$(jq -r '.enforcement' "$RULESET_JSON" 2>"$enforcement_stderr")"; then
         if [[ "$enforcement" != "active" ]]; then
             contract_record_failure \
@@ -103,7 +124,14 @@ if ! _contract_file_missing "$RULESET_JSON" && [[ "$ruleset_json_well_formed" -e
     rm -f "$enforcement_stderr"
 
     # Sanity: the ruleset must target refs/heads/main.
-    ref_stderr="$(mktemp)"
+    ref_stderr=""
+    if ! contract_assign_temp_file \
+        ref_stderr \
+        "ruleset ref stderr temp file must be creatable" \
+        "$RULESET_JSON" \
+        "tempfile"; then
+        contract_finish
+    fi
     set +e
     jq -e '.conditions.ref_name.include | index("refs/heads/main")' \
         "$RULESET_JSON" >/dev/null 2>"$ref_stderr"
@@ -116,7 +144,14 @@ if ! _contract_file_missing "$RULESET_JSON" && [[ "$ruleset_json_well_formed" -e
                 "ruleset ref_name.include must parse from ruleset JSON" \
                 "$RULESET_JSON" "jq-error" "${ref_diag:-unknown jq failure}"
         else
-            includes_stderr="$(mktemp)"
+            includes_stderr=""
+            if ! contract_assign_temp_file \
+                includes_stderr \
+                "ruleset ref includes stderr temp file must be creatable" \
+                "$RULESET_JSON" \
+                "tempfile"; then
+                contract_finish
+            fi
             if includes="$(jq -rc '.conditions.ref_name.include' "$RULESET_JSON" 2>"$includes_stderr")"; then
                 contract_record_failure \
                     "ruleset must include refs/heads/main in conditions.ref_name.include" \

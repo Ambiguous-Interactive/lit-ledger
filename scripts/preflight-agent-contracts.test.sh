@@ -18,11 +18,34 @@ fail() {
     exit 1
 }
 
+assign_preflight_agent_temp_file() {
+    local out_var="$1"
+    local description="$2"
+    local template="${3:-}"
+    if ! contract_assign_temp_file "$out_var" "$description" "$0" "tempfile" "$template"; then
+        contract_finish
+    fi
+}
+
+assign_preflight_agent_temp_dir() {
+    local out_var="$1"
+    local description="$2"
+    local template="$3"
+    if ! contract_assign_temp_dir "$out_var" "$description" "$0" "tempdir" "$template"; then
+        contract_finish
+    fi
+}
+
 contract_init "preflight agent contracts"
 
 contract_assert_file_exists "$PREFLIGHT_SCRIPT" "preflight-agent-contracts script must exist"
 contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
 contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
+
+preflight_lint_log=""
+tmp_repo=""
+contract_log=""
+tool_dispatch_log=""
 
 assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --diff-filter=ACMRDTU' "preflight agent contracts must inspect unstaged tracked files including type and unmerged states" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'git -C "[$]REPO_ROOT" diff --name-only -z --cached --diff-filter=ACMRDTU' "preflight agent contracts must inspect staged files including type and unmerged states" "$PREFLIGHT_SCRIPT"
@@ -137,7 +160,7 @@ if (( ${#CONTRACT_FAILURES[@]} > 0 )); then
     contract_finish
 fi
 
-preflight_lint_log="$(mktemp)"
+assign_preflight_agent_temp_file preflight_lint_log "preflight script lint log temp file must be creatable"
 if ! bash scripts/lint-shell-files.sh "$PREFLIGHT_SCRIPT" >"$preflight_lint_log" 2>&1; then
     echo "--- shell lint output ($PREFLIGHT_SCRIPT) ---" >&2
     sed 's/^/    /' "$preflight_lint_log" >&2
@@ -315,7 +338,8 @@ assert_log_contains() {
 run_preflight() {
     local msg="$1"
     local log rc=0
-    log="$(mktemp)"
+    log=""
+    assign_preflight_agent_temp_file log "preflight fixture output log temp file must be creatable"
     TMP_CONTRACT_LOG="$contract_log" TOOL_DISPATCH_LOG="$tool_dispatch_log" \
         bash scripts/preflight-agent-contracts.sh >"$log" 2>&1 || rc=$?
     if [[ "$rc" -ne 0 ]]; then
@@ -337,9 +361,9 @@ assert_log_not_contains() {
     fi
 }
 
-tmp_repo="$(mktemp -d "${TMPDIR:-/tmp}/preflight-agent-contracts-XXXXXX")"
-contract_log="$(mktemp "${TMPDIR:-/tmp}/preflight-agent-contracts-log-XXXXXX")"
-tool_dispatch_log="$(mktemp "${TMPDIR:-/tmp}/preflight-agent-contracts-dispatch-XXXXXX")"
+assign_preflight_agent_temp_dir tmp_repo "preflight agent fixture repo temp dir must be creatable" "${TMPDIR:-/tmp}/preflight-agent-contracts-XXXXXX"
+assign_preflight_agent_temp_file contract_log "preflight contract dispatch log temp file must be creatable" "${TMPDIR:-/tmp}/preflight-agent-contracts-log-XXXXXX"
+assign_preflight_agent_temp_file tool_dispatch_log "preflight tool dispatch log temp file must be creatable" "${TMPDIR:-/tmp}/preflight-agent-contracts-dispatch-XXXXXX"
 trap 'rm -rf "$tmp_repo"; rm -f "$contract_log" "$tool_dispatch_log"' EXIT INT TERM
 
 mkdir -p "$tmp_repo/scripts" "$tmp_repo/.llm" "$tmp_repo/.githooks" "$tmp_repo/.github/workflows"
@@ -543,8 +567,7 @@ process.exit(0);
 EOF
 stub_preflight_npm_scripts "$tmp_repo/scripts/preflight-agent-contracts.sh" "$tmp_repo/package.json"
 
-(
-    cd "$tmp_repo"
+pushd "$tmp_repo" >/dev/null
     git init --initial-branch=main >/dev/null 2>&1
     git config user.email "contracts@example.com"
     git config user.name "Preflight Agent Contracts"
@@ -1167,6 +1190,6 @@ STUB
     assert_log_not_contains "$contract_log" "dev-launcher-workspace-resolution-contracts.test.sh" "preflight agent contracts must NOT run dev-launcher workspace resolution contracts for unrelated path changes"
     assert_log_not_contains "$contract_log" "editor-safety-contracts.test.sh" "preflight agent contracts must NOT run editor safety contracts for unrelated path changes"
     assert_log_not_contains "$contract_log" "test-esm-entrypoint-contracts" "preflight agent contracts must NOT run ESM entrypoint contracts for unrelated path changes"
-)
+popd >/dev/null
 
 contract_finish

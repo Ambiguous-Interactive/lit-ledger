@@ -172,9 +172,15 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("create other-library book: %v", err)
 	}
+	legacyDefaultBookID := insertLegacyZeroLibraryBookForContract(
+		t,
+		database,
+		enrichmentFilterContractTitlePrefix+"Legacy Default Missing Description",
+	)
 
 	// Default-library composite filter does NOT include the second-library book
-	// (re-run AFTER it exists to prove isolation, not just absence).
+	// (re-run AFTER it exists to prove isolation, not just absence) but DOES
+	// include legacy rows stored with library_id=0.
 	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
 		TitleContains: enrichmentFilterContractTitlePrefix,
 		Missing:       []string{models.EnrichmentMissingDescription},
@@ -182,7 +188,7 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 	if err != nil {
 		t.Fatalf("filter default-library scope: %v", err)
 	}
-	assertEnrichmentFilterContractIDs(t, ids, alphaID)
+	assertEnrichmentFilterContractIDs(t, ids, alphaID, legacyDefaultBookID)
 
 	// Second-library composite filter returns ONLY the second-library book,
 	// never the default-library alpha/beta/gamma rows.
@@ -204,6 +210,17 @@ func runBookIDsForEnrichmentFilterContract(t *testing.T, database *DB) {
 		t.Fatalf("filter explicit cross-library: %v", err)
 	}
 	assertEnrichmentFilterContractIDs(t, ids, otherLibBookID)
+
+	// Explicit BookIDs scoped to the shared default library include both normal
+	// default rows and legacy library_id=0 rows, while still dropping books from
+	// other real libraries.
+	ids, err = repo.ListBookIDsForEnrichmentFilter(ctx, models.EnrichmentFilter{
+		BookIDs: []int64{otherLibBookID, legacyDefaultBookID, alphaID},
+	}, models.DefaultLibraryID)
+	if err != nil {
+		t.Fatalf("filter explicit default-library legacy scope: %v", err)
+	}
+	assertEnrichmentFilterContractIDs(t, ids, alphaID, legacyDefaultBookID)
 }
 
 func assertEnrichmentFilterContractIDs(t *testing.T, got []int64, want ...int64) {

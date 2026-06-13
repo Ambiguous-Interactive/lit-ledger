@@ -669,7 +669,13 @@ EOF
 
 run_ps1_array_unrolling_scanner_selftests() {
     local tmpdir
-    tmpdir="$(mktemp -d)"
+    if ! contract_assign_temp_dir \
+        tmpdir \
+        "PowerShell array-unrolling scanner self-test temp dir must be creatable" \
+        "$0" \
+        "tempdir"; then
+        contract_finish
+    fi
 
     local cases=(
         "flags_toarray_count:1:.Count"

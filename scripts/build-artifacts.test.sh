@@ -20,17 +20,16 @@ fail() {
 line_number() {
   local pattern="$1"
   local file="$2"
-  local grep_stderr grep_out rc=0
-  grep_stderr="$(mktemp)"
+  local grep_out rc=0
   # Explicit exit-code discrimination so a grep error (invalid regex,
   # I/O) does not masquerade as "no match". A bare pipeline would mask
   # the grep exit via `cut`, and a trailing `|| true` would silently
   # swallow exit 2, producing a misleading "could not find" diagnostic
   # downstream.
-  grep_out="$(grep -nE -- "$pattern" "$file" 2>"$grep_stderr")" || rc=$?
+  : > "$line_number_grep_stderr"
+  grep_out="$(grep -nE -- "$pattern" "$file" 2>"$line_number_grep_stderr")" || rc=$?
   local stderr_output
-  stderr_output="$(cat "$grep_stderr")"
-  rm -f "$grep_stderr"
+  stderr_output="$(cat "$line_number_grep_stderr")"
   case "$rc" in
     0) ;;
     1)
@@ -46,6 +45,15 @@ line_number() {
   printf '%s\n' "$grep_out" | head -n1 | cut -d: -f1
 }
 
+line_number_grep_stderr=""
+if ! contract_assign_temp_file \
+  line_number_grep_stderr \
+  "line_number grep stderr temp file must be creatable" \
+  "$CI_WORKFLOW" \
+  "tempfile"; then
+  contract_finish
+fi
+
 # Use assert_fixed_string_in_file so a grep-error on the whole-file
 # presence check surfaces as a structured `grep-error` failure rather
 # than silently passing through `|| true`. The literal is a fixed
@@ -57,6 +65,7 @@ assert_fixed_string_in_file 'goreleaser/goreleaser-action' \
 
 ci_mkdir_line="$(line_number 'mkdir -p bin' "$CI_WORKFLOW")"
 ci_build_line="$(line_number 'go build .* -o "\$\{out\}" ./cmd/server' "$CI_WORKFLOW")"
+rm -f "$line_number_grep_stderr"
 
 if [[ -z "$ci_build_line" ]]; then
   fail "could not find CI backend go build command in $CI_WORKFLOW"
@@ -97,6 +106,15 @@ contract_check_pattern_in_block "$build_frontend_recipe" '^[[:space:]]*npm run b
 contract_check_pattern_in_block "$build_frontend_recipe" '^[[:space:]]*npm run build --workspace web$' \
     "Makefile build-frontend recipe must build web from root workspace" \
     "$MAKEFILE" 'npm run build --workspace web' || true
+
+packages_build_line="$(printf '%s\n' "$build_frontend_recipe" | grep -nE '^[[:space:]]*npm run build:packages$' | head -n1 | cut -d: -f1 || true)"
+web_build_line="$(printf '%s\n' "$build_frontend_recipe" | grep -nE '^[[:space:]]*npm run build --workspace web$' | head -n1 | cut -d: -f1 || true)"
+if [[ -n "$packages_build_line" && -n "$web_build_line" ]] && (( packages_build_line > web_build_line )); then
+  contract_record_failure \
+      "Makefile build-frontend recipe must build shared packages before web" \
+      "$MAKEFILE" "recipe-order" "npm run build:packages before npm run build --workspace web"
+fi
+unset packages_build_line web_build_line
 
 if [[ "$build_frontend_recipe" == *"cd web && npm ci"* ]]; then
   contract_record_failure \

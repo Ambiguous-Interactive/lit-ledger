@@ -17,6 +17,8 @@ import (
 // metadataDBFilename is the Calibre metadata database filename watched for changes.
 const metadataDBFilename = "metadata.db"
 
+const maxQueuedDebounceEvents = 1024
+
 // ChangeCallback is the function signature invoked when a relevant change is
 // detected in the Calibre library directory.
 type ChangeCallback func()
@@ -27,7 +29,9 @@ type Watcher struct {
 	libraryPath string
 	debounce    time.Duration
 	callback    ChangeCallback
-	fsWatcher   *fsnotify.Watcher
+	events      <-chan fsnotify.Event
+	errors      <-chan error
+	closeWatch  func() error
 	done        chan struct{}
 	logger      *slog.Logger
 	startMu     sync.Mutex
@@ -84,7 +88,9 @@ func NewWatcher(libraryPath string, debounce time.Duration, callback ChangeCallb
 		libraryPath: libraryPath,
 		debounce:    debounce,
 		callback:    callback,
-		fsWatcher:   fsw,
+		events:      fsw.Events,
+		errors:      fsw.Errors,
+		closeWatch:  fsw.Close,
 		done:        make(chan struct{}),
 		logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -124,7 +130,7 @@ func (w *Watcher) Stop() error {
 		w.stopped = true
 		w.startMu.Unlock()
 		close(w.done)
-		err = w.fsWatcher.Close()
+		err = w.closeWatch()
 	})
 	if err != nil {
 		return fmt.Errorf("calibre watcher: closing fsnotify watcher: %w", err)
@@ -149,7 +155,7 @@ func (w *Watcher) loop() {
 		case <-w.done:
 			return
 
-		case event, ok := <-w.fsWatcher.Events:
+		case event, ok := <-w.events:
 			if !ok {
 				return
 			}
@@ -177,18 +183,82 @@ func (w *Watcher) loop() {
 			}
 
 		case <-timerC:
-			w.logger.Debug("calibre watcher: debounce elapsed, firing callback")
-			w.invokeCallbackSafely()
+			continueDebounce, ok := w.handleDebounceElapsed(debounceTimer, &timerC)
+			if !ok {
+				return
+			}
+			if continueDebounce {
+				continue
+			}
 			debounceTimer = nil
 			timerC = nil
 
-		case err, ok := <-w.fsWatcher.Errors:
+		case err, ok := <-w.errors:
 			if !ok {
 				return
 			}
 			w.logger.Warn("calibre watcher: error", slog.Any("err", err))
 		}
 	}
+}
+
+func (w *Watcher) handleDebounceElapsed(debounceTimer *time.Timer, timerC *<-chan time.Time) (bool, bool) {
+	drained, ok, capped := w.drainQueuedEvents(maxQueuedDebounceEvents)
+	if !ok {
+		return false, false
+	}
+	if capped {
+		w.logger.Debug("calibre watcher: queued event drain limit reached; extending debounce",
+			slog.Int("limit", maxQueuedDebounceEvents),
+			slog.Bool("drainedRelevant", drained),
+		)
+		debounceTimer.Reset(w.debounce)
+		*timerC = debounceTimer.C
+		return true, true
+	}
+	if drained {
+		debounceTimer.Reset(w.debounce)
+		*timerC = debounceTimer.C
+		return true, true
+	}
+
+	w.logger.Debug("calibre watcher: debounce elapsed, firing callback")
+	w.invokeCallbackSafely()
+	return false, true
+}
+
+func (w *Watcher) drainQueuedEvents(limit int) (bool, bool, bool) {
+	if limit <= 0 {
+		return false, true, true
+	}
+
+	drainedRelevant := false
+	for i := 0; i < limit; i++ {
+		select {
+		case event, ok := <-w.events:
+			if !ok {
+				return drainedRelevant, false, false
+			}
+			if !isRelevantEvent(event) {
+				continue
+			}
+			drainedRelevant = true
+			w.logger.Debug("calibre watcher: drained queued event before debounce callback",
+				slog.String("op", event.Op.String()),
+				slog.String("name", filepath.Base(event.Name)),
+			)
+
+		case err, ok := <-w.errors:
+			if !ok {
+				return drainedRelevant, false, false
+			}
+			w.logger.Warn("calibre watcher: error", slog.Any("err", err))
+
+		default:
+			return drainedRelevant, true, false
+		}
+	}
+	return drainedRelevant, true, true
 }
 
 func (w *Watcher) invokeCallbackSafely() {

@@ -18,6 +18,18 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+assign_selftest_temp_dir() {
+    local out_var="$1"
+    local description="$2"
+    local template="$3"
+    local tmp_path
+    if ! tmp_path="$(mktemp -d "$template" 2>/dev/null)"; then
+        echo "SELFTEST FAIL: ${description}: mktemp -d failed" >&2
+        exit 1
+    fi
+    printf -v "$out_var" '%s' "$tmp_path"
+}
+
 # _detect_awk_and_run: when the test is invoked without a forced awk
 # flavor, detect whether both gawk and mawk are available and, if so,
 # re-exec this script once per flavor with a diagnostic banner so CI
@@ -70,7 +82,9 @@ _detect_awk_and_run() {
         # rewrites (e.g. /usr/bin/gawk → /etc/alternatives/gawk → …) do
         # not silently point the shim at a different flavor at runtime.
         resolved_path="$(readlink -f "$path" 2>/dev/null || printf '%s' "$path")"
-        shim_dir="$(mktemp -d "${TMPDIR:-/tmp}/contract-assertions-awk-XXXXXX")"
+        assign_selftest_temp_dir shim_dir \
+            "contract assertions awk shim temp dir must be creatable" \
+            "${TMPDIR:-/tmp}/contract-assertions-awk-XXXXXX"
         ln -sf "$resolved_path" "$shim_dir/awk"
         echo "SELFTEST: ===== flavor=${name} awk=${resolved_path} ====="
         flavor_rc=0
@@ -107,6 +121,37 @@ ok() {
     pass_count=$((pass_count + 1))
 }
 
+_snapshot_function() {
+    local out_var="$1"
+    local func_name="$2"
+    local snapshot
+    snapshot="$(declare -f "$func_name" 2>/dev/null || true)"
+    if [[ -n "$snapshot" ]] && env | grep -Eq "^BASH_FUNC_${func_name}(%%|\\(\\))="; then
+        snapshot=$'__CONTRACT_FUNCTION_EXPORTED__\n'"$snapshot"
+    fi
+    printf -v "$out_var" '%s' "$snapshot"
+}
+
+_restore_function() {
+    local func_name="$1"
+    local snapshot="$2"
+    if [[ -n "$snapshot" ]]; then
+        local exported=0
+        local export_marker=$'__CONTRACT_FUNCTION_EXPORTED__\n'
+        if [[ "$snapshot" == "$export_marker"* ]]; then
+            exported=1
+            snapshot="${snapshot#"$export_marker"}"
+        fi
+        unset -f "$func_name" 2>/dev/null || true
+        eval "$snapshot"
+        if (( exported == 1 )); then
+            export -f "${func_name:?}"
+        fi
+    else
+        unset -f "$func_name" 2>/dev/null || true
+    fi
+}
+
 tmp_root=""
 cleanup() {
     if [[ -n "$tmp_root" && -d "$tmp_root" ]]; then
@@ -115,13 +160,46 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/contract-assertions-lib-XXXXXX")"
+contract_init "selftest-bootstrap-temp-root"
+if ! contract_assign_temp_dir tmp_root \
+    "contract assertions self-test temp root must be creatable" \
+    "${BASH_SOURCE[0]}" \
+    "tempdir" \
+    "${TMPDIR:-/tmp}/contract-assertions-lib-XXXXXX"; then
+    printf 'SELFTEST FAIL: temp root bootstrap failed\n' >&2
+    printf '    %s\n' "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}" >&2
+    exit 1
+fi
 
 fixture_present="$tmp_root/present.txt"
 fixture_empty="$tmp_root/empty.txt"
 fixture_missing="$tmp_root/does-not-exist.txt"
 printf 'hello world\nfoo bar\n[literal brackets]\n' > "$fixture_present"
 : > "$fixture_empty"
+
+# --- Scenario 0: function shim snapshots preserve export state ---
+_restore_probe_snapshot=""
+# shellcheck disable=SC2317,SC2329
+_restore_probe() { :; }
+_snapshot_function _restore_probe_snapshot _restore_probe
+export -f _restore_probe
+_restore_function _restore_probe "$_restore_probe_snapshot"
+if env | grep -Eq '^BASH_FUNC__restore_probe(%%|\(\))='; then
+    fail "function restore must remove export state when original function was not exported"
+else
+    ok
+fi
+export -f _restore_probe
+_snapshot_function _restore_probe_snapshot _restore_probe
+unset -f _restore_probe
+_restore_function _restore_probe "$_restore_probe_snapshot"
+if env | grep -Eq '^BASH_FUNC__restore_probe(%%|\(\))='; then
+    ok
+else
+    fail "function restore must preserve export state when original function was exported"
+fi
+unset -f _restore_probe
+unset _restore_probe_snapshot
 
 # _count_grep_error_failures returns the number of currently recorded
 # failures whose `kind:` is `grep-error`. We inspect CONTRACT_FAILURES
@@ -607,41 +685,27 @@ _assert_eq 1 "$(_count_failures_by_kind grep-error)" "wrapper grep-error entry m
 # closure: without the wrapper's `else` arm, rc=127 would fall through
 # every caller's 3-branch if/elif silently, letting `command not found`
 # on stderr pass as PASS. Simulate the unresolved-helper state by
-# shimming `assert_pattern_in_block` to `return 127` in a subshell. The
+# temporarily shimming `assert_pattern_in_block` to `return 127`. The
 # wrapper MUST record a structured `helper-invariant` failure carrying
 # the observed rc AND the caller-supplied needle / description / file so
 # an investigator can pinpoint which call site observed the broken
-# invariant without re-running. We do this work in a subshell so the
-# shim does not persist beyond this scenario; CONTRACT_FAILURES is read
-# back from the subshell via a captured diagnostic string.
+# invariant without re-running.
 contract_init "selftest-check-wrapper-helper-invariant-rc127"
-# The shim lives in a subshell so the real assert_pattern_in_block is
-# restored automatically on exit. Inside the subshell we invoke the
-# wrapper, then emit a line-oriented diagnostic that the parent scope
-# inspects: `RC:<rc>` and `ENTRY:<each failure>`.
-shim_output="$(
-    assert_pattern_in_block() { return 127; }
-    _inner_rc=0
-    contract_check_pattern_in_block 'block' 'pat' \
-        "rc=127 shim must surface helper-invariant" \
-        "/fake/shim/file" 'shim-needle' || _inner_rc=$?
-    printf 'RC:%s\n' "$_inner_rc"
-    for _shim_entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
-        # Collapse multi-line entries to a single observable line so a
-        # regex match is straightforward. The real entry format has
-        # embedded newlines; we replace them with `|` for the probe.
-        printf 'ENTRY:%s\n' "${_shim_entry//$'\n'/|}"
-    done
-)"
-# Expected: RC line reports 127 AND exactly one ENTRY line tagged
-# `helper-invariant:` carries both `rc=127` and the caller-supplied
-# needle. A regression that dropped the else-arm recording would
-# produce zero ENTRY lines (silent fall-through — the exact F-1 hole).
-rc_line="$(printf '%s\n' "$shim_output" | grep '^RC:' | head -n1)"
-entry_lines="$(printf '%s\n' "$shim_output" | grep -c '^ENTRY:' || true)"
-_assert_eq "RC:127" "$rc_line" "contract_check_pattern_in_block must propagate rc=127 from inner shim"
-_assert_eq "1" "$entry_lines" "rc=127 shim must record exactly one structured failure (silent fall-through hole closed)"
-helper_invariant_entry="$(printf '%s\n' "$shim_output" | grep '^ENTRY:' | head -n1)"
+_snapshot_function _assert_pattern_in_block_original assert_pattern_in_block
+if [[ -z "$_assert_pattern_in_block_original" ]]; then
+    fail "rc=127 shim setup could not snapshot assert_pattern_in_block"
+else
+    ok
+fi
+assert_pattern_in_block() { return 127; }
+_inner_rc=0
+contract_check_pattern_in_block 'block' 'pat' \
+    "rc=127 shim must surface helper-invariant" \
+    "/fake/shim/file" 'shim-needle' || _inner_rc=$?
+_restore_function assert_pattern_in_block "$_assert_pattern_in_block_original"
+_assert_eq 127 "$_inner_rc" "contract_check_pattern_in_block must propagate rc=127 from inner shim"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "rc=127 shim must record exactly one structured failure (silent fall-through hole closed)"
+helper_invariant_entry="${CONTRACT_FAILURES[0]:-}"
 if [[ "$helper_invariant_entry" != *"helper-invariant:"* ]]; then
     fail "rc=127 shim failure must carry kind=helper-invariant (got: $helper_invariant_entry)"
 else
@@ -667,11 +731,16 @@ if [[ "$helper_invariant_entry" != *"rc=127 shim must surface helper-invariant"*
 else
     ok
 fi
-unset _check_rc check_block_fixture check_absent_entry shim_output rc_line entry_lines helper_invariant_entry
+unset _check_rc check_block_fixture check_absent_entry helper_invariant_entry \
+      _inner_rc _assert_pattern_in_block_original
 
 # --- Scenario 27: contract_finish should pass on empty CONTRACT_FAILURES ---
 contract_init "selftest-finish-clean"
-clean_output="$(contract_finish 2>&1)" || fail "contract_finish must exit 0 on clean state"
+clean_output_file="$tmp_root/contract-finish-clean.out"
+if ! contract_finish >"$clean_output_file" 2>&1; then
+    fail "contract_finish must exit 0 on clean state"
+fi
+clean_output="$(cat "$clean_output_file")"
 if [[ "$clean_output" != "PASS: selftest-finish-clean" ]]; then
     fail "contract_finish clean path must emit PASS line (got: $clean_output)"
 else
@@ -714,15 +783,15 @@ assert_line_followed_by_pattern 'anchor_line_with_brackets: \[literal\]' \
 _assert_eq 0 "${#CONTRACT_FAILURES[@]}" "escape-heavy anchor+follow patterns must match verbatim on both awk flavors"
 
 # --- Scenario 29: awk-error fails CLOSED when awk itself exits non-zero ---
-# Shim `awk` in a subshell so every invocation returns 2 with a stderr
-# line mimicking gawk's "fatal: invalid regexp" output. This directly
-# simulates the CI failure mode (gawk rejects a malformed ERE and exits
-# 2) without depending on any specific regex happening to be rejected
-# by every awk dialect — gawk and mawk diverge on runtime regex
-# strictness (gawk accepts `[z-a]` at runtime via ENVIRON, while mawk
-# silently treats it as matching every line), so an invalid-regex
-# literal is not a reliable trigger across awk flavors. The shim
-# approach targets the helper's awk-error branch directly.
+# Shim `awk` in the parent shell with scoped restore so every invocation
+# returns 2 with a stderr line mimicking gawk's "fatal: invalid regexp"
+# output. This directly simulates the CI failure mode (gawk rejects a
+# malformed ERE and exits 2) without depending on any specific regex
+# happening to be rejected by every awk dialect — gawk and mawk diverge on
+# runtime regex strictness (gawk accepts `[z-a]` at runtime via ENVIRON,
+# while mawk silently treats it as matching every line), so an
+# invalid-regex literal is not a reliable trigger across awk flavors. The
+# shim approach targets the helper's awk-error branch directly.
 #
 # Both helpers MUST record exactly one structured `awk-error` failure
 # (NOT `guard-missing`, `guard-no-exit`, `anchor-missing`, or
@@ -736,25 +805,27 @@ _assert_eq 0 "${#CONTRACT_FAILURES[@]}" "escape-heavy anchor+follow patterns mus
 # no longer silently change which helper branch the shim exercises.
 awk_error_fixture="$tmp_root/awk-error-fixture.sh"
 printf 'placeholder content for awk-error shim scenario\n' > "$awk_error_fixture"
-# shellcheck disable=SC2317,SC2329  # invoked indirectly via export -f inside subshells.
+# shellcheck disable=SC2317,SC2329  # invoked indirectly by assertion helpers after the shim is installed.
 _define_awk_error_shim() {
     awk() { printf 'fatal: invalid regexp: simulated\n' >&2; return 2; }
-    export -f awk
 }
-_guard_shim_output="$(
+_with_awk_error_shim() {
+    local _awk_function_snapshot _awk_shim_rc
+    _snapshot_function _awk_function_snapshot awk
     _define_awk_error_shim
-    contract_init "selftest-guard-awk-error-shim"
-    assert_guard_has_nonzero_exit 'anything' \
-        "guard helper must surface awk-error when awk exits non-zero" \
-        "$awk_error_fixture"
-    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
-    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
-        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
-    done
-)"
-_guard_count_line="$(printf '%s\n' "$_guard_shim_output" | grep '^COUNT:')"
-_assert_eq "COUNT:1" "$_guard_count_line" "guard awk-error shim must record exactly one failure"
-_guard_entry_line="$(printf '%s\n' "$_guard_shim_output" | grep '^ENTRY:' | head -n1)"
+    set +e
+    "$@"
+    _awk_shim_rc=$?
+    set -e
+    _restore_function awk "$_awk_function_snapshot"
+    return "$_awk_shim_rc"
+}
+contract_init "selftest-guard-awk-error-shim"
+_with_awk_error_shim assert_guard_has_nonzero_exit 'anything' \
+    "guard helper must surface awk-error when awk exits non-zero" \
+    "$awk_error_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "guard awk-error shim must record exactly one failure"
+_guard_entry_line="${CONTRACT_FAILURES[0]:-}"
 if [[ "$_guard_entry_line" != *"awk-error:"* ]]; then
     fail "guard awk-error shim must record kind=awk-error (got: $_guard_entry_line)"
 else
@@ -776,20 +847,12 @@ else
     ok
 fi
 
-_line_shim_output="$(
-    _define_awk_error_shim
-    contract_init "selftest-line-follow-awk-error-shim"
-    assert_line_followed_by_pattern 'anchor' 'follow' \
-        "line-follow helper must surface awk-error when awk exits non-zero" \
-        "$awk_error_fixture"
-    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
-    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
-        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
-    done
-)"
-_line_count_line="$(printf '%s\n' "$_line_shim_output" | grep '^COUNT:')"
-_assert_eq "COUNT:1" "$_line_count_line" "line-follow awk-error shim must record exactly one failure"
-_line_entry_line="$(printf '%s\n' "$_line_shim_output" | grep '^ENTRY:' | head -n1)"
+contract_init "selftest-line-follow-awk-error-shim"
+_with_awk_error_shim assert_line_followed_by_pattern 'anchor' 'follow' \
+    "line-follow helper must surface awk-error when awk exits non-zero" \
+    "$awk_error_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "line-follow awk-error shim must record exactly one failure"
+_line_entry_line="${CONTRACT_FAILURES[0]:-}"
 if [[ "$_line_entry_line" != *"awk-error:"* ]]; then
     fail "line-follow awk-error shim must record kind=awk-error (got: $_line_entry_line)"
 else
@@ -805,8 +868,7 @@ if [[ "$_line_entry_line" == *"anchor-missing:"* || "$_line_entry_line" == *"fol
 else
     ok
 fi
-unset _guard_shim_output _guard_count_line _guard_entry_line \
-      _line_shim_output _line_count_line _line_entry_line
+unset _guard_entry_line _line_entry_line
 
 # --- Scenario 30A: assert_no_consecutive_pipestatus_reads — broken shape flagged ---
 # Two adjacent `var=${PIPESTATUS[N]}` reads with no intervening snapshot
@@ -909,20 +971,12 @@ _assert_eq 1 "$(_count_failures_by_kind status)" "only the contract_assert_file_
 # `awk-error` failure (NOT a `consecutive-pipestatus-reads` failure).
 ps_awk_error_fixture="$tmp_root/pipestatus-awk-error-fixture.sh"
 printf 'placeholder content for pipestatus awk-error shim scenario\n' > "$ps_awk_error_fixture"
-_ps_shim_output="$(
-    _define_awk_error_shim
-    contract_init "selftest-pipestatus-awk-error-shim"
-    assert_no_consecutive_pipestatus_reads \
-        "pipestatus helper must surface awk-error when awk exits non-zero" \
-        "$ps_awk_error_fixture"
-    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
-    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
-        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
-    done
-)"
-_ps_count_line="$(printf '%s\n' "$_ps_shim_output" | grep '^COUNT:')"
-_assert_eq "COUNT:1" "$_ps_count_line" "pipestatus awk-error shim must record exactly one failure"
-_ps_entry_line="$(printf '%s\n' "$_ps_shim_output" | grep '^ENTRY:' | head -n1)"
+contract_init "selftest-pipestatus-awk-error-shim"
+_with_awk_error_shim assert_no_consecutive_pipestatus_reads \
+    "pipestatus helper must surface awk-error when awk exits non-zero" \
+    "$ps_awk_error_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "pipestatus awk-error shim must record exactly one failure"
+_ps_entry_line="${CONTRACT_FAILURES[0]:-}"
 if [[ "$_ps_entry_line" != *"awk-error:"* ]]; then
     fail "pipestatus awk-error shim must record kind=awk-error (got: $_ps_entry_line)"
 else
@@ -945,7 +999,7 @@ else
 fi
 unset ps_broken_fixture ps_snapshot_fixture ps_single_fixture \
       ps_comment_fixture ps_missing ps_awk_error_fixture \
-      _ps_shim_output _ps_count_line _ps_entry_line
+      _ps_entry_line
 
 # --- Scenario 30G: three consecutive broken reads → 2 failures recorded ---
 # Each NEW broken-shape read after the first records one violation, so
@@ -1768,20 +1822,12 @@ _assert_eq 1 "$(_count_failures_by_kind status)" \
 # `awk-error` failure (NOT a `path-clobber` failure).
 path_clobber_awk_error_fixture="$tmp_root/path-clobber-awk-error-fixture.yml"
 printf 'placeholder content for path-clobber awk-error shim scenario\n' > "$path_clobber_awk_error_fixture"
-_pc_shim_output="$(
-    _define_awk_error_shim
-    contract_init "selftest-path-clobber-awk-error-shim"
-    assert_no_path_clobbering \
-        "path-clobber helper must surface awk-error when awk exits non-zero" \
-        "$path_clobber_awk_error_fixture"
-    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
-    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
-        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
-    done
-)"
-_pc_count_line="$(printf '%s\n' "$_pc_shim_output" | grep '^COUNT:')"
-_assert_eq "COUNT:1" "$_pc_count_line" "path-clobber awk-error shim must record exactly one failure"
-_pc_entry_line="$(printf '%s\n' "$_pc_shim_output" | grep '^ENTRY:' | head -n1)"
+contract_init "selftest-path-clobber-awk-error-shim"
+_with_awk_error_shim assert_no_path_clobbering \
+    "path-clobber helper must surface awk-error when awk exits non-zero" \
+    "$path_clobber_awk_error_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "path-clobber awk-error shim must record exactly one failure"
+_pc_entry_line="${CONTRACT_FAILURES[0]:-}"
 if [[ "$_pc_entry_line" != *"awk-error:"* ]]; then
     fail "path-clobber awk-error shim must record kind=awk-error (got: $_pc_entry_line)"
 else
@@ -2316,20 +2362,12 @@ _assert_eq 1 "$(_count_failures_by_kind status)" \
 # an `awk-dash-v-regex` failure).
 _awkv_awk_error_fixture="$_awkv_fixture_dir/awk-error-fixture.sh"
 printf '%s\n' '#!/usr/bin/env bash' 'echo placeholder' > "$_awkv_awk_error_fixture"
-_awkv_shim_output="$(
-    _define_awk_error_shim
-    contract_init "selftest-awkv-awk-error-shim"
-    assert_no_awk_dash_v_regex_pattern \
-        "awk-v helper must surface awk-error when awk exits non-zero" \
-        "$_awkv_awk_error_fixture"
-    printf 'COUNT:%d\n' "${#CONTRACT_FAILURES[@]}"
-    for _entry in "${CONTRACT_FAILURES[@]+"${CONTRACT_FAILURES[@]}"}"; do
-        printf 'ENTRY:%s\n' "${_entry//$'\n'/|}"
-    done
-)"
-_awkv_count_line="$(printf '%s\n' "$_awkv_shim_output" | grep '^COUNT:')"
-_assert_eq "COUNT:1" "$_awkv_count_line" "awk-v awk-error shim must record exactly one failure"
-_awkv_entry_line="$(printf '%s\n' "$_awkv_shim_output" | grep '^ENTRY:' | head -n1)"
+contract_init "selftest-awkv-awk-error-shim"
+_with_awk_error_shim assert_no_awk_dash_v_regex_pattern \
+    "awk-v helper must surface awk-error when awk exits non-zero" \
+    "$_awkv_awk_error_fixture"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" "awk-v awk-error shim must record exactly one failure"
+_awkv_entry_line="${CONTRACT_FAILURES[0]:-}"
 if [[ "$_awkv_entry_line" != *"awk-error:"* ]]; then
     fail "awk-v awk-error shim must record kind=awk-error (got: $_awkv_entry_line)"
 else
@@ -2347,7 +2385,1178 @@ else
 fi
 
 unset _awkv_fixture_dir _awkv_name _awkv_file _awkv_expect _awkv_missing \
-      _awkv_awk_error_fixture _awkv_shim_output _awkv_count_line _awkv_entry_line
+      _awkv_awk_error_fixture _awkv_entry_line
+
+# --- Scenario 33: temp helper failures are structured and sanitized ---
+# Contract helpers use temp files to capture tool stderr. If mktemp
+# itself fails, the library must record a structured failure without
+# echoing raw TMPDIR/template/stderr text into diagnostics.
+_mktemp_function_snapshot=""
+_snapshot_function _mktemp_function_snapshot mktemp
+mktemp() {
+    echo "synthetic secret temp root" >&2
+    return 1
+}
+contract_init "selftest-temp-helper-failure"
+_temp_file_rc=0
+contract_assign_temp_file _temp_file_path \
+    "temp file helper must record sanitized failure" \
+    "/fake/file" \
+    "helper-selftest" || _temp_file_rc=$?
+_temp_dir_rc=0
+contract_assign_temp_dir _temp_dir_path \
+    "temp dir helper must record sanitized failure" \
+    "/fake/file" \
+    "helper-selftest" \
+    "/tmp/secret-template-XXXXXX" || _temp_dir_rc=$?
+_restore_function mktemp "$_mktemp_function_snapshot"
+_temp_helper_output="${CONTRACT_FAILURES[*]:-}"
+_assert_eq 1 "$_temp_file_rc" "temp file helper failure must return rc=1"
+_assert_eq 1 "$_temp_dir_rc" "temp dir helper failure must return rc=1"
+_assert_eq 2 "${#CONTRACT_FAILURES[@]}" "temp helper failures must record two structured failures"
+if [[ "$_temp_helper_output" != *"helper-selftest: mktemp failed"* ]]; then
+    fail "temp file helper failure must record sanitized mktemp failed diagnostic"
+else
+    ok
+fi
+if [[ "$_temp_helper_output" != *"helper-selftest: mktemp -d failed"* ]]; then
+    fail "temp dir helper failure must record sanitized mktemp -d failed diagnostic"
+else
+    ok
+fi
+if [[ "$_temp_helper_output" == *"synthetic secret"* || "$_temp_helper_output" == *"secret-template"* ]]; then
+    fail "temp helper failure diagnostics must not echo raw stderr or template text"
+else
+    ok
+fi
+unset _temp_helper_output _temp_file_rc _temp_file_path _temp_dir_rc _temp_dir_path \
+      _mktemp_function_snapshot
+
+# --- Scenario 34: contract helper mutations are not hidden in command substitutions ---
+contract_helper_subshell_bad="$tmp_root/contract-helper-subshell-bad.sh"
+cat > "$contract_helper_subshell_bad" <<'CONTRACT_HELPER_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(
+    contract_init "bad"
+    contract_assign_temp_file tmp "bad temp" "$0" "tempfile"
+    printf '%s\n' "$tmp"
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-subshell-bad"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag failure-recording helpers in subshells" \
+    "$contract_helper_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "contract helper command-substitution scanner must record one failure for subshell helper calls"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "contract helper command-substitution scanner failure must carry kind=contract-helper-subshell"
+
+contract_helper_subshell_assert_bad="$tmp_root/contract-helper-subshell-assert-bad.sh"
+cat > "$contract_helper_subshell_assert_bad" <<'CONTRACT_HELPER_SUBSHELL_ASSERT_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+contract_init "bad-assert"
+observed="$(
+    assert_pattern_in_file "needle" "bad assert" "$0"
+    printf done
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_SUBSHELL_ASSERT_BAD_EOF
+contract_init "selftest-contract-helper-subshell-assert-bad"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag assertion helpers in subshells" \
+    "$contract_helper_subshell_assert_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "contract helper command-substitution scanner must record one failure for assertion helper calls"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "contract helper command-substitution assertion failure must carry kind=contract-helper-subshell"
+
+contract_helper_subshell_clean="$tmp_root/contract-helper-subshell-clean.sh"
+cat > "$contract_helper_subshell_clean" <<'CONTRACT_HELPER_SUBSHELL_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+contract_init "clean"
+contract_assign_temp_file tmp "clean temp" "$0" "tempfile"
+observed="$(printf '%s\n' "$tmp")"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_SUBSHELL_CLEAN_EOF
+contract_init "selftest-contract-helper-subshell-clean"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must allow parent-shell helper calls" \
+    "$contract_helper_subshell_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "contract helper command-substitution scanner must not flag parent-shell helper calls"
+
+contract_helper_subshell_heredoc_bad="$tmp_root/contract-helper-subshell-heredoc-bad.sh"
+cat > "$contract_helper_subshell_heredoc_bad" <<'CONTRACT_HELPER_SUBSHELL_HEREDOC_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(cat <<EOF
+literal heredoc body
+EOF
+contract_record_failure "bad heredoc" "$0" "kind" "needle"
+printf done
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_SUBSHELL_HEREDOC_BAD_EOF
+contract_init "selftest-contract-helper-subshell-heredoc-opener"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must enter when opener line also starts work" \
+    "$contract_helper_subshell_heredoc_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper after heredoc opened on the same line as \$("
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "heredoc opener command-substitution failure must carry kind=contract-helper-subshell"
+
+contract_helper_subshell_nested_bad="$tmp_root/contract-helper-subshell-nested-bad.sh"
+cat > "$contract_helper_subshell_nested_bad" <<'CONTRACT_HELPER_SUBSHELL_NESTED_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(
+    nested="$(printf x)"
+    contract_record_failure "bad nested" "$0" "kind" "needle"
+    printf '%s\n' "$nested"
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_SUBSHELL_NESTED_BAD_EOF
+contract_init "selftest-contract-helper-subshell-nested"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must not close outer scan on nested substitutions" \
+    "$contract_helper_subshell_nested_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper after a nested substitution line"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "nested command-substitution failure must carry kind=contract-helper-subshell"
+
+contract_helper_subshell_unquoted_heredoc_bad="$tmp_root/contract-helper-subshell-unquoted-heredoc-bad.sh"
+cat > "$contract_helper_subshell_unquoted_heredoc_bad" <<'CONTRACT_HELPER_SUBSHELL_UNQUOTED_HEREDOC_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(cat <<EOF
+$(contract_record_failure "bad unquoted heredoc" "$0" "kind" "needle")
+EOF
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_SUBSHELL_UNQUOTED_HEREDOC_BAD_EOF
+contract_init "selftest-contract-helper-subshell-unquoted-heredoc"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers expanded from unquoted heredoc bodies" \
+    "$contract_helper_subshell_unquoted_heredoc_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper inside unquoted heredoc body"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "unquoted heredoc command-substitution failure must carry kind=contract-helper-subshell"
+
+contract_helper_unquoted_heredoc_quote_then_live_bad="$tmp_root/contract-helper-unquoted-heredoc-quote-then-live-bad.sh"
+cat > "$contract_helper_unquoted_heredoc_quote_then_live_bad" <<'CONTRACT_HELPER_UNQUOTED_HEREDOC_QUOTE_THEN_LIVE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cat <<EOF
+'
+EOF
+observed="$(contract_record_failure "bad after heredoc quote" "$0" "kind" "needle")"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_UNQUOTED_HEREDOC_QUOTE_THEN_LIVE_BAD_EOF
+contract_init "selftest-contract-helper-unquoted-heredoc-quote-then-live"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must not let heredoc text mutate outer quote state" \
+    "$contract_helper_unquoted_heredoc_quote_then_live_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag live helper after unquoted heredoc quote text"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "unquoted heredoc quote-state failure must carry kind=contract-helper-subshell"
+
+contract_helper_unquoted_heredoc_bare_pipeline_clean="$tmp_root/contract-helper-unquoted-heredoc-bare-pipeline-clean.sh"
+cat > "$contract_helper_unquoted_heredoc_bare_pipeline_clean" <<'CONTRACT_HELPER_UNQUOTED_HEREDOC_BARE_PIPELINE_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cat <<EOF
+contract_record_failure "literal helper text" "$0" "kind" "needle" | cat
+EOF
+CONTRACT_HELPER_UNQUOTED_HEREDOC_BARE_PIPELINE_CLEAN_EOF
+contract_init "selftest-contract-helper-unquoted-heredoc-bare-pipeline-clean"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must ignore bare helper text in unquoted heredocs" \
+    "$contract_helper_unquoted_heredoc_bare_pipeline_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must not flag bare helper text inside unquoted heredoc body"
+
+contract_helper_unquoted_heredoc_escaped_clean="$tmp_root/contract-helper-unquoted-heredoc-escaped-clean.sh"
+cat > "$contract_helper_unquoted_heredoc_escaped_clean" <<'CONTRACT_HELPER_UNQUOTED_HEREDOC_ESCAPED_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+cat <<EOF
+\$(contract_record_failure "escaped helper text" "$0" "kind" "needle")
+EOF
+CONTRACT_HELPER_UNQUOTED_HEREDOC_ESCAPED_CLEAN_EOF
+contract_init "selftest-contract-helper-unquoted-heredoc-escaped-clean"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must ignore escaped heredoc command substitutions" \
+    "$contract_helper_unquoted_heredoc_escaped_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must not flag escaped command substitutions inside unquoted heredoc body"
+
+contract_helper_outer_heredoc_bare_pipeline_clean="$tmp_root/contract-helper-outer-heredoc-bare-pipeline-clean.sh"
+cat > "$contract_helper_outer_heredoc_bare_pipeline_clean" <<'CONTRACT_HELPER_OUTER_HEREDOC_BARE_PIPELINE_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(cat <<EOF
+contract_record_failure "literal helper text" "$0" "kind" "needle" | cat
+EOF
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_OUTER_HEREDOC_BARE_PIPELINE_CLEAN_EOF
+contract_init "selftest-contract-helper-outer-heredoc-bare-pipeline-clean"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must ignore bare helper text in heredocs inside outer substitutions" \
+    "$contract_helper_outer_heredoc_bare_pipeline_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must not flag bare helper text inside outer-substitution heredoc body"
+
+contract_helper_outer_heredoc_escaped_clean="$tmp_root/contract-helper-outer-heredoc-escaped-clean.sh"
+cat > "$contract_helper_outer_heredoc_escaped_clean" <<'CONTRACT_HELPER_OUTER_HEREDOC_ESCAPED_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(cat <<EOF
+\$(contract_record_failure "escaped helper text" "$0" "kind" "needle")
+EOF
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_OUTER_HEREDOC_ESCAPED_CLEAN_EOF
+contract_init "selftest-contract-helper-outer-heredoc-escaped-clean"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must ignore escaped heredoc command substitutions inside outer substitutions" \
+    "$contract_helper_outer_heredoc_escaped_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must not flag escaped heredoc command substitutions inside outer substitutions"
+
+contract_helper_outer_heredoc_quote_then_live_bad="$tmp_root/contract-helper-outer-heredoc-quote-then-live-bad.sh"
+cat > "$contract_helper_outer_heredoc_quote_then_live_bad" <<'CONTRACT_HELPER_OUTER_HEREDOC_QUOTE_THEN_LIVE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(cat <<EOF
+'
+EOF
+)"
+after="$(contract_record_failure "bad after outer heredoc quote" "$0" "kind" "needle")"
+printf '%s%s\n' "$observed" "$after"
+CONTRACT_HELPER_OUTER_HEREDOC_QUOTE_THEN_LIVE_BAD_EOF
+contract_init "selftest-contract-helper-outer-heredoc-quote-then-live"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must not let heredocs inside outer substitutions mutate parser state" \
+    "$contract_helper_outer_heredoc_quote_then_live_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag live helper after outer-substitution heredoc quote text"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "outer-substitution heredoc quote-state failure must carry kind=contract-helper-subshell"
+
+contract_helper_subshell_quoted_heredoc_clean="$tmp_root/contract-helper-subshell-quoted-heredoc-clean.sh"
+cat > "$contract_helper_subshell_quoted_heredoc_clean" <<'CONTRACT_HELPER_SUBSHELL_QUOTED_HEREDOC_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(cat <<'EOF'
+$(contract_record_failure "literal quoted heredoc" "$0" "kind" "needle")
+EOF
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_SUBSHELL_QUOTED_HEREDOC_CLEAN_EOF
+contract_init "selftest-contract-helper-subshell-quoted-heredoc-clean"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must ignore literal quoted heredoc bodies" \
+    "$contract_helper_subshell_quoted_heredoc_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must not flag helper text inside quoted heredoc body"
+
+contract_helper_process_subshell_bad="$tmp_root/contract-helper-process-substitution-bad.sh"
+cat > "$contract_helper_process_subshell_bad" <<'CONTRACT_HELPER_PROCESS_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r _line; do
+    :
+done < <(
+    contract_record_failure "bad process substitution" "$0" "kind" "needle"
+    printf done
+)
+CONTRACT_HELPER_PROCESS_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-process-substitution"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers inside process substitutions" \
+    "$contract_helper_process_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper inside top-level process substitution"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "process-substitution failure must carry kind=contract-helper-subshell"
+
+contract_helper_explicit_subshell_bad="$tmp_root/contract-helper-explicit-subshell-bad.sh"
+cat > "$contract_helper_explicit_subshell_bad" <<'CONTRACT_HELPER_EXPLICIT_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+(
+    contract_record_failure "bad explicit subshell" "$0" "kind" "needle"
+)
+CONTRACT_HELPER_EXPLICIT_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-explicit-subshell"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers inside explicit subshell groups" \
+    "$contract_helper_explicit_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper inside explicit subshell group"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "explicit subshell failure must carry kind=contract-helper-subshell"
+
+contract_helper_if_subshell_bad="$tmp_root/contract-helper-if-subshell-bad.sh"
+cat > "$contract_helper_if_subshell_bad" <<'CONTRACT_HELPER_IF_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if (
+    contract_record_failure "bad if subshell" "$0" "kind" "needle"
+); then
+    :
+fi
+CONTRACT_HELPER_IF_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-if-subshell"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers inside if-condition subshells" \
+    "$contract_helper_if_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper inside if-condition subshell group"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "if-condition subshell failure must carry kind=contract-helper-subshell"
+
+contract_helper_pipeline_bad="$tmp_root/contract-helper-pipeline-bad.sh"
+cat > "$contract_helper_pipeline_bad" <<'CONTRACT_HELPER_PIPELINE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+contract_record_failure "bad pipeline" "$0" "kind" "needle" | cat >/dev/null
+printf '%s\n' "needle" | assert_pattern_in_file "needle" "bad pipeline assert" "$0"
+CONTRACT_HELPER_PIPELINE_BAD_EOF
+contract_init "selftest-contract-helper-pipeline"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers inside pipeline segments" \
+    "$contract_helper_pipeline_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must record one failure for helper pipeline segments"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "pipeline helper failure must carry kind=contract-helper-subshell"
+
+contract_helper_multiline_pipeline_bad="$tmp_root/contract-helper-multiline-pipeline-bad.sh"
+cat > "$contract_helper_multiline_pipeline_bad" <<'CONTRACT_HELPER_MULTILINE_PIPELINE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+contract_record_failure "bad multiline pipeline" "$0" "kind" "needle" \
+    | cat >/dev/null
+CONTRACT_HELPER_MULTILINE_PIPELINE_BAD_EOF
+contract_init "selftest-contract-helper-multiline-pipeline"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers piped across continued lines" \
+    "$contract_helper_multiline_pipeline_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper pipeline segments across continued lines"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "continued-line pipeline helper failure must carry kind=contract-helper-subshell"
+
+contract_helper_brace_pipeline_bad="$tmp_root/contract-helper-brace-pipeline-bad.sh"
+cat > "$contract_helper_brace_pipeline_bad" <<'CONTRACT_HELPER_BRACE_PIPELINE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+{
+    contract_record_failure "bad brace pipeline" "$0" "kind" "needle"
+} | cat >/dev/null
+CONTRACT_HELPER_BRACE_PIPELINE_BAD_EOF
+contract_init "selftest-contract-helper-brace-pipeline"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers inside brace groups used as pipeline segments" \
+    "$contract_helper_brace_pipeline_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper inside piped brace group"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "brace-group pipeline helper failure must carry kind=contract-helper-subshell"
+
+contract_helper_background_bad="$tmp_root/contract-helper-background-bad.sh"
+cat > "$contract_helper_background_bad" <<'CONTRACT_HELPER_BACKGROUND_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+contract_record_failure "bad background" "$0" "kind" "needle" &
+{
+    contract_record_failure "bad brace background" "$0" "kind" "needle"
+} &
+wait
+CONTRACT_HELPER_BACKGROUND_BAD_EOF
+contract_init "selftest-contract-helper-background"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers in background jobs" \
+    "$contract_helper_background_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper background jobs"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "background helper failure must carry kind=contract-helper-subshell"
+
+contract_helper_backtick_bad="$tmp_root/contract-helper-backtick-bad.sh"
+cat > "$contract_helper_backtick_bad" <<'CONTRACT_HELPER_BACKTICK_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed=`contract_record_failure "bad backtick" "$0" "kind" "needle"; printf done`
+printf '%s\n' "$observed"
+CONTRACT_HELPER_BACKTICK_BAD_EOF
+contract_init "selftest-contract-helper-backtick"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers inside backtick substitutions" \
+    "$contract_helper_backtick_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper inside backtick substitution"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "backtick helper failure must carry kind=contract-helper-subshell"
+
+contract_helper_control_pipeline_bad="$tmp_root/contract-helper-control-pipeline-bad.sh"
+cat > "$contract_helper_control_pipeline_bad" <<'CONTRACT_HELPER_CONTROL_PIPELINE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+while :; do contract_record_failure "bad while pipeline" "$0" "kind" "needle"; break; done | cat >/dev/null
+if true; then contract_record_failure "bad if pipeline" "$0" "kind" "needle"; fi | cat >/dev/null
+for _item in one; do contract_record_failure "bad for pipeline" "$0" "kind" "needle"; done | cat >/dev/null
+CONTRACT_HELPER_CONTROL_PIPELINE_BAD_EOF
+contract_init "selftest-contract-helper-control-pipeline"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers inside control compound commands used as pipeline segments" \
+    "$contract_helper_control_pipeline_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper inside piped control compound commands"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "control-compound pipeline helper failure must carry kind=contract-helper-subshell"
+
+contract_helper_wrapper_subshell_bad="$tmp_root/contract-helper-wrapper-subshell-bad.sh"
+cat > "$contract_helper_wrapper_subshell_bad" <<'CONTRACT_HELPER_WRAPPER_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+record_bad() { contract_record_failure "bad wrapper" "$0" "kind" "needle"; }
+observed="$(record_bad)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_WRAPPER_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-wrapper-subshell"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag local wrapper helpers in subshell contexts" \
+    "$contract_helper_wrapper_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag wrapper helper inside command substitution"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "wrapper helper subshell failure must carry kind=contract-helper-subshell"
+
+contract_helper_multiline_wrapper_subshell_bad="$tmp_root/contract-helper-multiline-wrapper-subshell-bad.sh"
+cat > "$contract_helper_multiline_wrapper_subshell_bad" <<'CONTRACT_HELPER_MULTILINE_WRAPPER_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+record_bad()
+{
+    contract_record_failure "bad multiline wrapper" "$0" "kind" "needle"
+}
+observed="$(record_bad)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_MULTILINE_WRAPPER_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-multiline-wrapper-subshell"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag multiline local wrapper helpers in subshell contexts" \
+    "$contract_helper_multiline_wrapper_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag multiline wrapper helper inside command substitution"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "multiline wrapper helper subshell failure must carry kind=contract-helper-subshell"
+
+contract_helper_transitive_wrapper_subshell_bad="$tmp_root/contract-helper-transitive-wrapper-subshell-bad.sh"
+cat > "$contract_helper_transitive_wrapper_subshell_bad" <<'CONTRACT_HELPER_TRANSITIVE_WRAPPER_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+record_bad() { contract_record_failure "bad wrapper" "$0" "kind" "needle"; }
+record_bad_outer() { record_bad "$@"; }
+observed="$(record_bad_outer)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_TRANSITIVE_WRAPPER_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-transitive-wrapper-subshell"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag transitive local wrapper helpers" \
+    "$contract_helper_transitive_wrapper_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag transitive wrapper helper inside command substitution"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "transitive wrapper helper subshell failure must carry kind=contract-helper-subshell"
+
+contract_helper_wrapper_quoted_brace_bad="$tmp_root/contract-helper-wrapper-quoted-brace-bad.sh"
+cat > "$contract_helper_wrapper_quoted_brace_bad" <<'CONTRACT_HELPER_WRAPPER_QUOTED_BRACE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+record_bad() { printf '%s\n' "}"; contract_record_failure "bad quoted brace wrapper" "$0" "kind" "needle"; }
+observed="$(record_bad)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_WRAPPER_QUOTED_BRACE_BAD_EOF
+contract_init "selftest-contract-helper-wrapper-quoted-brace"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must ignore quoted braces while tracking wrapper bodies" \
+    "$contract_helper_wrapper_quoted_brace_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag wrapper helper after quoted brace literal"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "quoted-brace wrapper helper subshell failure must carry kind=contract-helper-subshell"
+
+contract_helper_coproc_bad="$tmp_root/contract-helper-coproc-bad.sh"
+cat > "$contract_helper_coproc_bad" <<'CONTRACT_HELPER_COPROC_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+coproc contract_record_failure "bad coproc" "$0" "kind" "needle"
+CONTRACT_HELPER_COPROC_BAD_EOF
+contract_init "selftest-contract-helper-coproc"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers launched by coproc" \
+    "$contract_helper_coproc_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper launched by coproc"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "coproc helper failure must carry kind=contract-helper-subshell"
+
+contract_helper_named_coproc_bad="$tmp_root/contract-helper-named-coproc-bad.sh"
+cat > "$contract_helper_named_coproc_bad" <<'CONTRACT_HELPER_NAMED_COPROC_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+coproc WORKER {
+    contract_record_failure "bad named coproc" "$0" "kind" "needle"
+}
+CONTRACT_HELPER_NAMED_COPROC_BAD_EOF
+contract_init "selftest-contract-helper-named-coproc"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag helpers launched by named coproc brace groups" \
+    "$contract_helper_named_coproc_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper launched by named coproc brace group"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "named coproc helper failure must carry kind=contract-helper-subshell"
+
+contract_helper_raw_mktemp_assert_subshell_bad="$tmp_root/contract-helper-raw-mktemp-assert-subshell-bad.sh"
+cat > "$contract_helper_raw_mktemp_assert_subshell_bad" <<'CONTRACT_HELPER_RAW_MKTEMP_ASSERT_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(
+    assert_no_raw_mktemp_in_contract_script "bad raw scanner subshell" "$0"
+    printf done
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_RAW_MKTEMP_ASSERT_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-raw-mktemp-assert-subshell"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must flag raw-mktemp scanner calls in subshells" \
+    "$contract_helper_raw_mktemp_assert_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag raw-mktemp scanner helper inside command substitution"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "raw-mktemp scanner subshell failure must carry kind=contract-helper-subshell"
+
+contract_helper_explicit_subshell_regex_clean="$tmp_root/contract-helper-explicit-subshell-regex-clean.sh"
+cat > "$contract_helper_explicit_subshell_regex_clean" <<'CONTRACT_HELPER_EXPLICIT_SUBSHELL_REGEX_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+(
+    [[ "needle" =~ (needle) ]] || true
+    contract_record_failure "bad regex subshell" "$0" "kind" "needle"
+)
+CONTRACT_HELPER_EXPLICIT_SUBSHELL_REGEX_CLEAN_EOF
+contract_init "selftest-contract-helper-explicit-subshell-regex"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must keep explicit subshells open across regex parentheses" \
+    "$contract_helper_explicit_subshell_regex_clean"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper after regex parentheses inside explicit subshell group"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "regex-parentheses explicit subshell failure must carry kind=contract-helper-subshell"
+
+contract_helper_case_subshell_bad="$tmp_root/contract-helper-case-subshell-bad.sh"
+cat > "$contract_helper_case_subshell_bad" <<'CONTRACT_HELPER_CASE_SUBSHELL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(
+    case "needle" in
+        needle) ;;
+    esac
+    contract_record_failure "bad case subshell" "$0" "kind" "needle"
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_CASE_SUBSHELL_BAD_EOF
+contract_init "selftest-contract-helper-case-subshell"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must not close command substitutions on case patterns" \
+    "$contract_helper_case_subshell_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag helper after case pattern parentheses"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "case-pattern command-substitution failure must carry kind=contract-helper-subshell"
+
+contract_helper_quoted_heredoc_leading_space_clean="$tmp_root/contract-helper-quoted-heredoc-leading-space-clean.sh"
+cat > "$contract_helper_quoted_heredoc_leading_space_clean" <<'CONTRACT_HELPER_QUOTED_HEREDOC_LEADING_SPACE_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(cat <<'INNER_EOF'
+ INNER_EOF
+$(contract_record_failure "literal quoted heredoc after leading-space delimiter lookalike" "$0" "kind" "needle")
+INNER_EOF
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_QUOTED_HEREDOC_LEADING_SPACE_CLEAN_EOF
+contract_init "selftest-contract-helper-quoted-heredoc-leading-space-clean"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must require exact heredoc delimiters" \
+    "$contract_helper_quoted_heredoc_leading_space_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must not close quoted heredocs on leading-space delimiter lookalikes"
+
+contract_helper_multi_heredoc_quoted_clean="$tmp_root/contract-helper-multi-heredoc-quoted-clean.sh"
+cat > "$contract_helper_multi_heredoc_quoted_clean" <<'CONTRACT_HELPER_MULTI_HEREDOC_QUOTED_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+observed="$(cat <<EOF1 <<'EOF2'
+EOF1
+$(contract_record_failure "literal quoted heredoc" "$0" "kind" "needle")
+EOF2
+)"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_MULTI_HEREDOC_QUOTED_CLEAN_EOF
+contract_init "selftest-contract-helper-multi-heredoc-quoted-clean"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must track quoting for multiple heredocs" \
+    "$contract_helper_multi_heredoc_quoted_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must not flag quoted second heredoc bodies"
+
+contract_helper_hash_quote_then_live_bad="$tmp_root/contract-helper-hash-quote-then-live-bad.sh"
+cat > "$contract_helper_hash_quote_then_live_bad" <<'CONTRACT_HELPER_HASH_QUOTE_THEN_LIVE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' '
+#'
+observed="$(contract_record_failure "bad after hash quote" "$0" "kind" "needle")"
+printf '%s\n' "$observed"
+CONTRACT_HELPER_HASH_QUOTE_THEN_LIVE_BAD_EOF
+contract_init "selftest-contract-helper-hash-quote-then-live"
+assert_no_contract_helpers_in_command_substitution \
+    "contract helper command-substitution scanner must preserve hash-prefixed quote closers" \
+    "$contract_helper_hash_quote_then_live_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "command-substitution scanner must flag live helper after hash-prefixed quote closer"
+_assert_eq 1 "$(_count_failures_by_kind contract-helper-subshell)" \
+    "hash-quote helper failure must carry kind=contract-helper-subshell"
+
+unset contract_helper_subshell_bad contract_helper_subshell_assert_bad \
+      contract_helper_subshell_clean contract_helper_subshell_heredoc_bad \
+      contract_helper_subshell_nested_bad contract_helper_subshell_unquoted_heredoc_bad \
+      contract_helper_unquoted_heredoc_quote_then_live_bad \
+      contract_helper_unquoted_heredoc_bare_pipeline_clean \
+      contract_helper_unquoted_heredoc_escaped_clean \
+      contract_helper_outer_heredoc_bare_pipeline_clean \
+      contract_helper_outer_heredoc_escaped_clean \
+      contract_helper_outer_heredoc_quote_then_live_bad \
+      contract_helper_subshell_quoted_heredoc_clean contract_helper_process_subshell_bad \
+      contract_helper_explicit_subshell_bad contract_helper_if_subshell_bad \
+      contract_helper_pipeline_bad contract_helper_multiline_pipeline_bad \
+      contract_helper_brace_pipeline_bad contract_helper_background_bad \
+      contract_helper_backtick_bad contract_helper_control_pipeline_bad \
+      contract_helper_wrapper_subshell_bad contract_helper_multiline_wrapper_subshell_bad \
+      contract_helper_transitive_wrapper_subshell_bad contract_helper_wrapper_quoted_brace_bad \
+      contract_helper_coproc_bad contract_helper_named_coproc_bad \
+      contract_helper_raw_mktemp_assert_subshell_bad \
+      contract_helper_explicit_subshell_regex_clean contract_helper_case_subshell_bad \
+      contract_helper_quoted_heredoc_leading_space_clean \
+      contract_helper_multi_heredoc_quoted_clean contract_helper_hash_quote_then_live_bad
+
+# --- Scenario 35: contract suites must use structured temp helpers ---
+raw_mktemp_contract_bad="$tmp_root/raw-mktemp-contract-bad.sh"
+cat > "$raw_mktemp_contract_bad" <<'RAW_MKTEMP_CONTRACT_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp="$(mktemp)"
+rm -f "$tmp"
+RAW_MKTEMP_CONTRACT_BAD_EOF
+contract_init "selftest-raw-mktemp-contract-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag live mktemp allocation in contract suites" \
+    "$raw_mktemp_contract_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for live raw mktemp"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "raw mktemp scanner failure must carry kind=raw-mktemp"
+
+raw_mktemp_contract_dir_bad="$tmp_root/raw-mktemp-contract-dir-bad.sh"
+cat > "$raw_mktemp_contract_dir_bad" <<'RAW_MKTEMP_CONTRACT_DIR_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/raw-XXXXXX")"
+rm -rf "$tmpdir"
+RAW_MKTEMP_CONTRACT_DIR_BAD_EOF
+contract_init "selftest-raw-mktemp-contract-dir-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag live mktemp -d allocation in contract suites" \
+    "$raw_mktemp_contract_dir_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for live raw mktemp -d"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "raw mktemp -d scanner failure must carry kind=raw-mktemp"
+
+raw_mktemp_noncontract_clean="$tmp_root/raw-mktemp-noncontract-clean.sh"
+cat > "$raw_mktemp_noncontract_clean" <<'RAW_MKTEMP_NONCONTRACT_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+tmp="$(mktemp)"
+rm -f "$tmp"
+RAW_MKTEMP_NONCONTRACT_CLEAN_EOF
+contract_init "selftest-raw-mktemp-noncontract-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must ignore scripts that are not contract suites" \
+    "$raw_mktemp_noncontract_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag non-contract scripts"
+
+raw_mktemp_heredoc_clean="$tmp_root/raw-mktemp-heredoc-clean.sh"
+cat > "$raw_mktemp_heredoc_clean" <<'RAW_MKTEMP_HEREDOC_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+cat > "$tmp_fixture" <<'EOF'
+tmp="$(mktemp)"
+EOF
+RAW_MKTEMP_HEREDOC_CLEAN_EOF
+contract_init "selftest-raw-mktemp-heredoc-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must ignore heredoc fixture bodies" \
+    "$raw_mktemp_heredoc_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag heredoc fixture body"
+
+raw_mktemp_multi_heredoc_quoted_clean="$tmp_root/raw-mktemp-multi-heredoc-quoted-clean.sh"
+cat > "$raw_mktemp_multi_heredoc_quoted_clean" <<'RAW_MKTEMP_MULTI_HEREDOC_QUOTED_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+cat > "$tmp_fixture" <<EOF1 <<'EOF2'
+EOF1
+$(mktemp)
+EOF2
+RAW_MKTEMP_MULTI_HEREDOC_QUOTED_CLEAN_EOF
+contract_init "selftest-raw-mktemp-multi-heredoc-quoted-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must track quoting for multiple heredocs" \
+    "$raw_mktemp_multi_heredoc_quoted_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag quoted second heredoc bodies"
+
+raw_mktemp_unquoted_heredoc_bare_clean="$tmp_root/raw-mktemp-unquoted-heredoc-bare-clean.sh"
+cat > "$raw_mktemp_unquoted_heredoc_bare_clean" <<'RAW_MKTEMP_UNQUOTED_HEREDOC_BARE_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+cat > "$tmp_fixture" <<EOF
+mktemp
+EOF
+RAW_MKTEMP_UNQUOTED_HEREDOC_BARE_CLEAN_EOF
+contract_init "selftest-raw-mktemp-unquoted-heredoc-bare-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must ignore bare mktemp fixture text inside unquoted heredocs" \
+    "$raw_mktemp_unquoted_heredoc_bare_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag bare unquoted heredoc fixture text"
+
+raw_mktemp_command_v_clean="$tmp_root/raw-mktemp-command-v-clean.sh"
+cat > "$raw_mktemp_command_v_clean" <<'RAW_MKTEMP_COMMAND_V_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+real_mktemp="$(command -v mktemp)"
+printf '%s\n' "$real_mktemp"
+RAW_MKTEMP_COMMAND_V_CLEAN_EOF
+contract_init "selftest-raw-mktemp-command-v-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must ignore command -v mktemp probes" \
+    "$raw_mktemp_command_v_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag command -v mktemp"
+
+raw_mktemp_command_bad="$tmp_root/raw-mktemp-command-bad.sh"
+cat > "$raw_mktemp_command_bad" <<'RAW_MKTEMP_COMMAND_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp="$(command mktemp)"
+rm -f "$tmp"
+RAW_MKTEMP_COMMAND_BAD_EOF
+contract_init "selftest-raw-mktemp-command-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag command mktemp allocations in contract suites" \
+    "$raw_mktemp_command_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for command mktemp"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "command mktemp scanner failure must carry kind=raw-mktemp"
+
+raw_mktemp_nontrivial_cmdsub_bad="$tmp_root/raw-mktemp-nontrivial-cmdsub-bad.sh"
+cat > "$raw_mktemp_nontrivial_cmdsub_bad" <<'RAW_MKTEMP_NONTRIVIAL_CMDSUB_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp="$(printf '%s\n' prefix; mktemp)"
+rm -f "$tmp"
+RAW_MKTEMP_NONTRIVIAL_CMDSUB_BAD_EOF
+contract_init "selftest-raw-mktemp-nontrivial-cmdsub-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag mktemp later in command substitutions in contract suites" \
+    "$raw_mktemp_nontrivial_cmdsub_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for mktemp later in command substitution"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "nontrivial command-substitution mktemp scanner failure must carry kind=raw-mktemp"
+
+raw_mktemp_dot_source_bad="$tmp_root/raw-mktemp-dot-source-bad.sh"
+cat > "$raw_mktemp_dot_source_bad" <<'RAW_MKTEMP_DOT_SOURCE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+. "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp="$(mktemp)"
+rm -f "$tmp"
+RAW_MKTEMP_DOT_SOURCE_BAD_EOF
+contract_init "selftest-raw-mktemp-dot-source-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must treat dot-sourced contract assertion libraries as contract suites" \
+    "$raw_mktemp_dot_source_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for dot-sourced contract suites"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "dot-sourced contract suite raw mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_assignment_prefix_bad="$tmp_root/raw-mktemp-assignment-prefix-bad.sh"
+cat > "$raw_mktemp_assignment_prefix_bad" <<'RAW_MKTEMP_ASSIGNMENT_PREFIX_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+TMPDIR=/tmp mktemp >/dev/null
+RAW_MKTEMP_ASSIGNMENT_PREFIX_BAD_EOF
+contract_init "selftest-raw-mktemp-assignment-prefix-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag assignment-prefixed mktemp commands in contract suites" \
+    "$raw_mktemp_assignment_prefix_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for assignment-prefixed mktemp"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "assignment-prefixed mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_group_bad="$tmp_root/raw-mktemp-group-bad.sh"
+cat > "$raw_mktemp_group_bad" <<'RAW_MKTEMP_GROUP_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+{ mktemp >/dev/null; }
+tmp="$({ mktemp; })"
+rm -f "$tmp"
+RAW_MKTEMP_GROUP_BAD_EOF
+contract_init "selftest-raw-mktemp-group-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag mktemp inside grouped commands in contract suites" \
+    "$raw_mktemp_group_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for grouped mktemp"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "grouped mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_wrapper_path_bad="$tmp_root/raw-mktemp-wrapper-path-bad.sh"
+cat > "$raw_mktemp_wrapper_path_bad" <<'RAW_MKTEMP_WRAPPER_PATH_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp1="$(command -- mktemp)"
+tmp2="$(command -p mktemp)"
+tmp3="$(/usr/bin/mktemp)"
+tmp4="$(env -i mktemp)"
+tmp5="$(env -- mktemp)"
+tmp6="$(env -u TMPDIR mktemp)"
+rm -f "$tmp1" "$tmp2" "$tmp3" "$tmp4" "$tmp5" "$tmp6"
+RAW_MKTEMP_WRAPPER_PATH_BAD_EOF
+contract_init "selftest-raw-mktemp-wrapper-path-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag command/env/path mktemp wrappers in contract suites" \
+    "$raw_mktemp_wrapper_path_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for mktemp wrapper/path forms"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "mktemp wrapper/path failure must carry kind=raw-mktemp"
+
+raw_mktemp_backtick_nontrivial_bad="$tmp_root/raw-mktemp-backtick-nontrivial-bad.sh"
+cat > "$raw_mktemp_backtick_nontrivial_bad" <<'RAW_MKTEMP_BACKTICK_NONTRIVIAL_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp=`printf '%s\n' prefix; mktemp`
+rm -f "$tmp"
+RAW_MKTEMP_BACKTICK_NONTRIVIAL_BAD_EOF
+contract_init "selftest-raw-mktemp-backtick-nontrivial-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag mktemp later in backtick substitutions in contract suites" \
+    "$raw_mktemp_backtick_nontrivial_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for mktemp later in backtick substitution"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "nontrivial backtick mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_case_cmdsub_bad="$tmp_root/raw-mktemp-case-cmdsub-bad.sh"
+cat > "$raw_mktemp_case_cmdsub_bad" <<'RAW_MKTEMP_CASE_CMDSUB_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp="$(case x in x) ;; esac; mktemp)"
+rm -f "$tmp"
+RAW_MKTEMP_CASE_CMDSUB_BAD_EOF
+contract_init "selftest-raw-mktemp-case-cmdsub-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must not close command substitutions on case patterns" \
+    "$raw_mktemp_case_cmdsub_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for mktemp after case pattern parentheses"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "case-pattern command-substitution mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_case_arm_bad="$tmp_root/raw-mktemp-case-arm-bad.sh"
+cat > "$raw_mktemp_case_arm_bad" <<'RAW_MKTEMP_CASE_ARM_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+case "${value:-}" in
+    *) mktemp >/dev/null ;;
+esac
+RAW_MKTEMP_CASE_ARM_BAD_EOF
+contract_init "selftest-raw-mktemp-case-arm-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag mktemp commands in case arms" \
+    "$raw_mktemp_case_arm_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for top-level case-arm mktemp"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "case-arm raw mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_case_arm_cmdsub_bad="$tmp_root/raw-mktemp-case-arm-cmdsub-bad.sh"
+cat > "$raw_mktemp_case_arm_cmdsub_bad" <<'RAW_MKTEMP_CASE_ARM_CMDSUB_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp="$(case "${value:-}" in *) mktemp ;; esac)"
+rm -f "$tmp"
+RAW_MKTEMP_CASE_ARM_CMDSUB_BAD_EOF
+contract_init "selftest-raw-mktemp-case-arm-cmdsub-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag mktemp commands in case arms inside command substitutions" \
+    "$raw_mktemp_case_arm_cmdsub_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for command-substitution case-arm mktemp"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "case-arm command-substitution raw mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_backtick_bad="$tmp_root/raw-mktemp-backtick-bad.sh"
+cat > "$raw_mktemp_backtick_bad" <<'RAW_MKTEMP_BACKTICK_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+tmp=`mktemp`
+rm -f "$tmp"
+RAW_MKTEMP_BACKTICK_BAD_EOF
+contract_init "selftest-raw-mktemp-backtick-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag backtick mktemp allocations in contract suites" \
+    "$raw_mktemp_backtick_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for backtick mktemp"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "backtick mktemp scanner failure must carry kind=raw-mktemp"
+
+raw_mktemp_if_bad="$tmp_root/raw-mktemp-if-bad.sh"
+cat > "$raw_mktemp_if_bad" <<'RAW_MKTEMP_IF_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+if mktemp >/dev/null; then
+    :
+fi
+RAW_MKTEMP_IF_BAD_EOF
+contract_init "selftest-raw-mktemp-if-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag mktemp used as a command condition in contract suites" \
+    "$raw_mktemp_if_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for if mktemp"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "if mktemp scanner failure must carry kind=raw-mktemp"
+
+raw_mktemp_single_quote_clean="$tmp_root/raw-mktemp-single-quote-clean.sh"
+cat > "$raw_mktemp_single_quote_clean" <<'RAW_MKTEMP_SINGLE_QUOTE_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+assert_pattern_in_file 'tmp="$(mktemp)"' "literal fixture pattern" "$0"
+RAW_MKTEMP_SINGLE_QUOTE_CLEAN_EOF
+contract_init "selftest-raw-mktemp-single-quote-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must ignore single-quoted fixture text" \
+    "$raw_mktemp_single_quote_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag single-quoted fixture text"
+
+raw_mktemp_multiline_quote_clean="$tmp_root/raw-mktemp-multiline-quote-clean.sh"
+cat > "$raw_mktemp_multiline_quote_clean" <<'RAW_MKTEMP_MULTILINE_QUOTE_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+printf '%s\n' '
+mktemp
+'
+RAW_MKTEMP_MULTILINE_QUOTE_CLEAN_EOF
+contract_init "selftest-raw-mktemp-multiline-quote-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must ignore mktemp text inside multiline single-quoted literals" \
+    "$raw_mktemp_multiline_quote_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag multiline single-quoted literal text"
+
+raw_mktemp_hash_quote_then_live_bad="$tmp_root/raw-mktemp-hash-quote-then-live-bad.sh"
+cat > "$raw_mktemp_hash_quote_then_live_bad" <<'RAW_MKTEMP_HASH_QUOTE_THEN_LIVE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+printf '%s\n' '
+#'
+mktemp >/dev/null
+RAW_MKTEMP_HASH_QUOTE_THEN_LIVE_BAD_EOF
+contract_init "selftest-raw-mktemp-hash-quote-then-live"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must preserve hash-prefixed quote closers" \
+    "$raw_mktemp_hash_quote_then_live_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure after hash-prefixed quote closer"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "hash-quote raw mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_escaped_literal_clean="$tmp_root/raw-mktemp-escaped-literal-clean.sh"
+cat > "$raw_mktemp_escaped_literal_clean" <<'RAW_MKTEMP_ESCAPED_LITERAL_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+printf '%s\n' \$(mktemp)
+RAW_MKTEMP_ESCAPED_LITERAL_CLEAN_EOF
+contract_init "selftest-raw-mktemp-escaped-literal-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must ignore escaped literal command-substitution text" \
+    "$raw_mktemp_escaped_literal_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag escaped literal command-substitution text"
+
+raw_mktemp_escaped_state_next_line_bad="$tmp_root/raw-mktemp-escaped-state-next-line-bad.sh"
+cat > "$raw_mktemp_escaped_state_next_line_bad" <<'RAW_MKTEMP_ESCAPED_STATE_NEXT_LINE_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+printf '%s\n' \$
+( mktemp >/dev/null )
+RAW_MKTEMP_ESCAPED_STATE_NEXT_LINE_BAD_EOF
+contract_init "selftest-raw-mktemp-escaped-state-next-line-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must reset escaped literal state between physical lines" \
+    "$raw_mktemp_escaped_state_next_line_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure after escaped literal on previous line"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "escaped-state raw mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_heredoc_leading_space_clean="$tmp_root/raw-mktemp-heredoc-leading-space-clean.sh"
+cat > "$raw_mktemp_heredoc_leading_space_clean" <<'RAW_MKTEMP_HEREDOC_LEADING_SPACE_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+cat > "$tmp_fixture" <<'INNER_EOF'
+ INNER_EOF
+tmp="$(mktemp)"
+INNER_EOF
+RAW_MKTEMP_HEREDOC_LEADING_SPACE_CLEAN_EOF
+contract_init "selftest-raw-mktemp-heredoc-leading-space-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must require exact heredoc delimiters" \
+    "$raw_mktemp_heredoc_leading_space_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not close heredocs on leading-space delimiter lookalikes"
+
+raw_mktemp_unquoted_heredoc_bad="$tmp_root/raw-mktemp-unquoted-heredoc-bad.sh"
+cat > "$raw_mktemp_unquoted_heredoc_bad" <<'RAW_MKTEMP_UNQUOTED_HEREDOC_BAD_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+cat > "$tmp_fixture" <<INNER_EOF
+$(mktemp)
+INNER_EOF
+RAW_MKTEMP_UNQUOTED_HEREDOC_BAD_EOF
+contract_init "selftest-raw-mktemp-unquoted-heredoc-bad"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must flag mktemp expansions inside unquoted heredoc bodies in contract suites" \
+    "$raw_mktemp_unquoted_heredoc_bad"
+_assert_eq 1 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must record one failure for unquoted heredoc mktemp expansion"
+_assert_eq 1 "$(_count_failures_by_kind raw-mktemp)" \
+    "unquoted heredoc mktemp failure must carry kind=raw-mktemp"
+
+raw_mktemp_escaped_heredoc_clean="$tmp_root/raw-mktemp-escaped-heredoc-clean.sh"
+cat > "$raw_mktemp_escaped_heredoc_clean" <<'RAW_MKTEMP_ESCAPED_HEREDOC_CLEAN_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/lib/contract-assertions.sh"
+contract_init "raw"
+cat > "$tmp_fixture" <<INNER_EOF
+\$(mktemp)
+INNER_EOF
+RAW_MKTEMP_ESCAPED_HEREDOC_CLEAN_EOF
+contract_init "selftest-raw-mktemp-escaped-heredoc-clean"
+assert_no_raw_mktemp_in_contract_script \
+    "raw mktemp scanner must ignore escaped literal command-substitution text in heredocs" \
+    "$raw_mktemp_escaped_heredoc_clean"
+_assert_eq 0 "${#CONTRACT_FAILURES[@]}" \
+    "raw mktemp scanner must not flag escaped literal command-substitution text in heredocs"
+
+unset raw_mktemp_contract_bad raw_mktemp_contract_dir_bad raw_mktemp_noncontract_clean \
+      raw_mktemp_heredoc_clean raw_mktemp_multi_heredoc_quoted_clean \
+      raw_mktemp_command_v_clean raw_mktemp_command_bad \
+      raw_mktemp_nontrivial_cmdsub_bad raw_mktemp_dot_source_bad \
+      raw_mktemp_assignment_prefix_bad raw_mktemp_group_bad raw_mktemp_wrapper_path_bad \
+      raw_mktemp_backtick_nontrivial_bad raw_mktemp_case_cmdsub_bad \
+      raw_mktemp_case_arm_bad raw_mktemp_case_arm_cmdsub_bad \
+      raw_mktemp_backtick_bad raw_mktemp_if_bad raw_mktemp_single_quote_clean \
+      raw_mktemp_multiline_quote_clean raw_mktemp_hash_quote_then_live_bad \
+      raw_mktemp_escaped_literal_clean \
+      raw_mktemp_escaped_state_next_line_bad raw_mktemp_heredoc_leading_space_clean \
+      raw_mktemp_unquoted_heredoc_bare_clean \
+      raw_mktemp_unquoted_heredoc_bad raw_mktemp_escaped_heredoc_clean
 
 # --- Summary ---
 _selftest_flavor_tag="${__CONTRACT_SELFTEST_AWK_FLAVOR:-single}"

@@ -671,6 +671,7 @@ func (r *BookRepository) currentBookPreservedFields(ctx context.Context, ex exec
 	if err := ex.QueryRowContext(ctx, query, bookID).Scan(&libraryID, &source, &mediaType); err != nil {
 		return 0, "", "", fmt.Errorf("reading book %d preserved fields after update: %w", bookID, err)
 	}
+	libraryID = models.NormalizeLibraryIDForRead(libraryID)
 	return libraryID, source, mediaType, nil
 }
 
@@ -1002,14 +1003,22 @@ func libraryFilterSQL(column string, libraryID int64) (string, []any) {
 	if libraryID <= 0 {
 		return "", nil
 	}
+	if libraryID == models.DefaultLibraryID {
+		return " AND (" + column + " = ? OR " + column + " = 0)", []any{libraryID}
+	}
 	return " AND " + column + " = ?", []any{libraryID}
 }
 
+func normalizedLibraryColumnSQL(column string) string {
+	return "(CASE WHEN " + column + " = 0 THEN " + fmt.Sprint(models.DefaultLibraryID) + " ELSE " + column + " END)"
+}
+
 func libraryVisibleToUserCondition(libraryColumn string) string {
+	libraryColumn = normalizedLibraryColumnSQL(libraryColumn)
 	return `EXISTS (
-						SELECT 1
-						FROM library_memberships lm
-						WHERE lm.library_id = ` + libraryColumn + `
+							SELECT 1
+							FROM library_memberships lm
+							WHERE lm.library_id = ` + libraryColumn + `
 						AND lm.user_id = ?
 						AND lm.role IN (?, ?, ?)
 						AND lm.revoked_at IS NULL
@@ -1017,9 +1026,10 @@ func libraryVisibleToUserCondition(libraryColumn string) string {
 }
 
 func libraryAdminVisibleToUserCondition(libraryColumn string) string {
+	libraryColumn = normalizedLibraryColumnSQL(libraryColumn)
 	return `EXISTS (
-						SELECT 1
-						FROM library_memberships lm
+							SELECT 1
+							FROM library_memberships lm
 						WHERE lm.library_id = ` + libraryColumn + `
 						AND lm.user_id = ?
 						AND lm.role = ?
@@ -1076,10 +1086,9 @@ func (r *BookRepository) findByWorkKey(ctx context.Context, libraryID int64, wor
 	}
 	whereClause := "WHERE work_key = ?"
 	args := []any{workKey}
-	if libraryID > 0 {
-		whereClause += " AND library_id = ?"
-		args = append(args, libraryID)
-	}
+	libraryWhere, libraryArgs := libraryFilterSQL("library_id", libraryID)
+	whereClause += libraryWhere
+	args = append(args, libraryArgs...)
 	query := r.rewrite(`SELECT ` + bookSelectColumns + `
 		FROM books
 		` + whereClause + `
@@ -1976,6 +1985,7 @@ func (buf *bookScanBuffer) targets(b *models.Book) []any {
 // Pointer fields are nil when the underlying column was NULL, non-nil (and
 // preserving 0 as a legitimate value) otherwise.
 func (buf *bookScanBuffer) applyTo(b *models.Book) {
+	b.LibraryID = models.NormalizeLibraryIDForRead(b.LibraryID)
 	b.Subtitle = buf.subtitle.String
 	b.Description = buf.description.String
 	b.PageCount = 0

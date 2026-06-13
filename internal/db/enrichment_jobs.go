@@ -411,7 +411,7 @@ func (r *EnrichmentJobsRepository) GetActiveJob(ctx context.Context) (*models.En
 // touching the database. The internal worker keeps using the unscoped
 // GetActiveJob — it processes jobs from every library.
 func (r *EnrichmentJobsRepository) GetActiveJobForLibraries(ctx context.Context, libraryIDs []int64) (*models.EnrichmentJob, error) {
-	libraryIDs = sortedUniqueInt64s(libraryIDs)
+	libraryIDs = libraryIDsIncludingLegacyDefault(libraryIDs)
 	if len(libraryIDs) == 0 {
 		return nil, nil
 	}
@@ -494,7 +494,7 @@ func (r *EnrichmentJobsRepository) ListJobs(ctx context.Context, limit, offset i
 // single IN clause is sufficient — there is no cross-batch pagination here.
 // Mirrors SyncRepository.ListEventsByLibraryIDs.
 func (r *EnrichmentJobsRepository) ListJobsByLibraryIDs(ctx context.Context, libraryIDs []int64, limit, offset int) ([]models.EnrichmentJob, int, error) {
-	libraryIDs = sortedUniqueInt64s(libraryIDs)
+	libraryIDs = libraryIDsIncludingLegacyDefault(libraryIDs)
 	if len(libraryIDs) == 0 {
 		return []models.EnrichmentJob{}, 0, nil
 	}
@@ -822,6 +822,7 @@ func scanEnrichmentJobRows(scanner enrichmentScannable) (*models.EnrichmentJob, 
 	); err != nil {
 		return nil, fmt.Errorf("enrichment repo: scan job row: %w", err)
 	}
+	job.LibraryID = models.NormalizeLibraryIDForRead(job.LibraryID)
 	job.Status = models.EnrichmentJobStatus(statusStr)
 	if startedAt.Valid {
 		ut := models.UnixTime{}

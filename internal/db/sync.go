@@ -115,6 +115,7 @@ func (r *SyncRepository) ListConfigs(ctx context.Context) ([]models.EbookSyncCon
 			return nil, fmt.Errorf("scanning sync config row: %w", err)
 		}
 
+		cfg.LibraryID = models.NormalizeLibraryIDForRead(cfg.LibraryID)
 		cfg.FolderPath = folderPath.String
 		cfg.WebhookSecret = webhookSecret.String
 		cfg.IsActive = isActive != 0
@@ -135,7 +136,7 @@ func (r *SyncRepository) ListConfigs(ctx context.Context) ([]models.EbookSyncCon
 // without touching the database (a library_admin of zero libraries can see
 // nothing). Mirrors SourceConfigRepository.ListByLibraryIDs.
 func (r *SyncRepository) ListConfigsByLibraryIDs(ctx context.Context, libraryIDs []int64) ([]models.EbookSyncConfig, error) {
-	libraryIDs = sortedUniqueInt64s(libraryIDs)
+	libraryIDs = libraryIDsIncludingLegacyDefault(libraryIDs)
 	if len(libraryIDs) == 0 {
 		return []models.EbookSyncConfig{}, nil
 	}
@@ -168,6 +169,7 @@ func (r *SyncRepository) ListConfigsByLibraryIDs(ctx context.Context, libraryIDs
 				return fmt.Errorf("scanning sync config row: %w", err)
 			}
 
+			cfg.LibraryID = models.NormalizeLibraryIDForRead(cfg.LibraryID)
 			cfg.FolderPath = folderPath.String
 			cfg.WebhookSecret = webhookSecret.String
 			cfg.IsActive = isActive != 0
@@ -313,6 +315,7 @@ func (r *SyncRepository) configLibraryID(ctx context.Context, configID int64) (i
 		}
 		return 0, fmt.Errorf("reading sync config %d library: %w", configID, err)
 	}
+	libraryID = models.NormalizeLibraryIDForRead(libraryID)
 	if err := requirePositiveLibraryID("sync event repository config", libraryID); err != nil {
 		return 0, err
 	}
@@ -335,6 +338,7 @@ func (r *SyncRepository) requireEventBookLibrary(ctx context.Context, eventLibra
 		}
 		return fmt.Errorf("reading book %d library for sync event: %w", *bookID, err)
 	}
+	bookLibraryID = models.NormalizeLibraryIDForRead(bookLibraryID)
 	if bookLibraryID != eventLibraryID {
 		return fmt.Errorf("sync event library %d does not match book %d library %d", eventLibraryID, *bookID, bookLibraryID)
 	}
@@ -354,6 +358,7 @@ func (r *SyncRepository) eventLibraryID(ctx context.Context, eventID int64) (int
 		}
 		return 0, fmt.Errorf("reading sync event %d library: %w", eventID, err)
 	}
+	libraryID = models.NormalizeLibraryIDForRead(libraryID)
 	if err := requirePositiveLibraryID("sync event repository", libraryID); err != nil {
 		return 0, err
 	}
@@ -458,6 +463,7 @@ func (r *SyncRepository) ListEvents(ctx context.Context, configID int64, limit, 
 			return nil, 0, fmt.Errorf("scanning sync event row: %w", err)
 		}
 
+		evt.LibraryID = models.NormalizeLibraryIDForRead(evt.LibraryID)
 		evt.ConfigID = toInt64Ptr(configIDNull)
 		evt.BookID = toInt64Ptr(bookIDNull)
 		evt.FilePath = filePath.String
@@ -484,7 +490,7 @@ func (r *SyncRepository) ListEvents(ctx context.Context, configID int64, limit, 
 // of libraries, so a single IN clause is sufficient — there is no cross-batch
 // pagination here.
 func (r *SyncRepository) ListEventsByLibraryIDs(ctx context.Context, configID int64, libraryIDs []int64, limit, offset int) ([]models.EbookSyncEvent, int, error) {
-	libraryIDs = sortedUniqueInt64s(libraryIDs)
+	libraryIDs = libraryIDsIncludingLegacyDefault(libraryIDs)
 	if len(libraryIDs) == 0 {
 		return []models.EbookSyncEvent{}, 0, nil
 	}
@@ -532,6 +538,7 @@ func (r *SyncRepository) ListEventsByLibraryIDs(ctx context.Context, configID in
 			return nil, 0, fmt.Errorf("scanning sync event row: %w", err)
 		}
 
+		evt.LibraryID = models.NormalizeLibraryIDForRead(evt.LibraryID)
 		evt.ConfigID = toInt64Ptr(configIDNull)
 		evt.BookID = toInt64Ptr(bookIDNull)
 		evt.FilePath = filePath.String
@@ -565,6 +572,7 @@ func scanSyncConfig(row *sql.Row) (*models.EbookSyncConfig, error) {
 		return nil, fmt.Errorf("scanning sync config: %w", err)
 	}
 
+	cfg.LibraryID = models.NormalizeLibraryIDForRead(cfg.LibraryID)
 	cfg.FolderPath = folderPath.String
 	cfg.WebhookSecret = webhookSecret.String
 	cfg.IsActive = isActive != 0
@@ -589,6 +597,7 @@ func scanSyncEvent(row *sql.Row) (*models.EbookSyncEvent, error) {
 		return nil, fmt.Errorf("scanning sync event: %w", err)
 	}
 
+	evt.LibraryID = models.NormalizeLibraryIDForRead(evt.LibraryID)
 	evt.ConfigID = toInt64Ptr(configIDNull)
 	evt.BookID = toInt64Ptr(bookIDNull)
 	evt.FilePath = filePath.String
