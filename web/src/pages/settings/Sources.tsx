@@ -25,6 +25,7 @@ import {
   CheckCircle2,
   XCircle,
   Upload,
+  AlertCircle,
 } from "lucide-react";
 
 import {
@@ -67,7 +68,7 @@ function hasCap(
 export default function Sources() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const { principal } = useAuth();
+  const { principal, status: authStatus } = useAuth();
   const libraryTargets = useMemo(
     () => adminLibraryTargets(principal),
     [principal],
@@ -75,7 +76,7 @@ export default function Sources() {
   const [addDialog, setAddDialog] = useState(false);
   const [selectedConnector, setSelectedConnector] =
     useState<SourceConnectorDescriptor | null>(null);
-  const [libraryID, setLibraryID] = useState<number | undefined>();
+  const [libraryId, setLibraryId] = useState<number | undefined>();
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const connectors = useQuery({
@@ -131,13 +132,20 @@ export default function Sources() {
     setSelectedConnector(conn);
   }
 
-  const selectedLibraryID =
-    libraryID !== undefined &&
-    libraryTargets.some((target) => target.id === libraryID)
-      ? libraryID
+  const selectedLibraryId =
+    libraryId !== undefined &&
+    libraryTargets.some((target) => target.id === libraryId)
+      ? libraryId
       : libraryTargets[0]?.id;
-  const targetLibraryID =
-    principal?.instanceAdmin === true ? undefined : selectedLibraryID;
+  const targetLibraryId =
+    principal?.instanceAdmin === true ? undefined : selectedLibraryId;
+  const noLibraryAdminTargets =
+    authStatus === "authenticated" &&
+    principal?.instanceAdmin !== true &&
+    libraryTargets.length === 0;
+  const targetReady =
+    authStatus === "authenticated" &&
+    (principal?.instanceAdmin === true || targetLibraryId !== undefined);
 
   return (
     <div className="container mx-auto max-w-4xl space-y-6 py-6">
@@ -308,8 +316,8 @@ export default function Sources() {
                 </label>
                 <Select
                   id="source-config-library"
-                  value={String(selectedLibraryID)}
-                  onChange={(e) => setLibraryID(Number(e.target.value))}
+                  value={String(selectedLibraryId)}
+                  onChange={(e) => setLibraryId(Number(e.target.value))}
                 >
                   {libraryTargets.map((target) => (
                     <option key={target.id} value={target.id}>
@@ -319,23 +327,42 @@ export default function Sources() {
                 </Select>
               </div>
             )}
-            <SourceConfigForm
-              connector={selectedConnector}
-              onCancel={() => setSelectedConnector(null)}
-              onSubmit={async (label, settings) => {
-                await createSourceConfig({
-                  ...(targetLibraryID !== undefined
-                    ? { libraryId: targetLibraryID }
-                    : {}),
-                  sourceId: selectedConnector.id,
-                  label,
-                  settings,
-                  enabled: true,
-                });
-                setSelectedConnector(null);
-                void qc.invalidateQueries({ queryKey: ["source-configs"] });
-              }}
-            />
+            {noLibraryAdminTargets ? (
+              <div
+                className="flex items-start gap-2 rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-warning-foreground"
+                role="status"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Library admin access is required to create source configs.
+                </span>
+              </div>
+            ) : targetReady ? (
+              <SourceConfigForm
+                connector={selectedConnector}
+                onCancel={() => setSelectedConnector(null)}
+                onSubmit={async (label, settings) => {
+                  if (!targetReady) {
+                    return;
+                  }
+                  await createSourceConfig({
+                    ...(targetLibraryId !== undefined
+                      ? { libraryId: targetLibraryId }
+                      : {}),
+                    sourceId: selectedConnector.id,
+                    label,
+                    settings,
+                    enabled: true,
+                  });
+                  setSelectedConnector(null);
+                  void qc.invalidateQueries({ queryKey: ["source-configs"] });
+                }}
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground" role="status">
+                Loading library access...
+              </p>
+            )}
           </DialogContent>
         </Dialog>
       )}

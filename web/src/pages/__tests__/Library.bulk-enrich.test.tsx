@@ -92,6 +92,7 @@ describe("Library bulk enrichment affordances", () => {
   it("disables the Enrich Library button while a job is active", async () => {
     stubLibraryBaseHandlers({
       id: 7,
+      libraryId: 1,
       status: "running",
       filter: {},
       totalBooks: 4,

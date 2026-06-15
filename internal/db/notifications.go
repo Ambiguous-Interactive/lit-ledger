@@ -86,8 +86,8 @@ func (r *NotificationRepository) GetByID(ctx context.Context, userID int64, unre
 		WHERE n.id = ? AND nhs.user_id IS NULL`
 	args := []any{userID, userID, id}
 	if !unrestricted {
-		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
-		args = appendBookVisibleToUserArgs(args, userID)
+		query += ` AND ` + libraryVisibleToUserCondition("n.library_id")
+		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query = r.db.Dialect().RewritePlaceholders(query)
 
@@ -148,11 +148,11 @@ func (r *NotificationRepository) List(ctx context.Context, userID int64, unrestr
 	}
 
 	if !unrestricted {
-		visibility := ` AND ` + bookVisibleToUserCondition("n.library_id")
+		visibility := ` AND ` + libraryVisibleToUserCondition("n.library_id")
 		countQuery += visibility
 		query += visibility
-		countArgs = appendBookVisibleToUserArgs(countArgs, userID)
-		listArgs = appendBookVisibleToUserArgs(listArgs, userID)
+		countArgs = appendLibraryVisibleToUserArgs(countArgs, userID)
+		listArgs = appendLibraryVisibleToUserArgs(listArgs, userID)
 	}
 
 	countQuery = r.db.Dialect().RewritePlaceholders(countQuery)
@@ -205,6 +205,45 @@ func notificationLibraryIDPtr(libraryID sql.NullInt64) *int64 {
 	return &normalized
 }
 
+// EventVisibleToUser reports whether a notification event naming notification
+// id may be written to a live /api/events stream for userID. Unlike the regular
+// principal read path, this delivery-time probe re-checks active user status
+// and current instance-admin/library membership from the database so a
+// long-lived SSE connection cannot keep receiving notification frames after the
+// account or grant is revoked.
+func (r *NotificationRepository) EventVisibleToUser(ctx context.Context, userID, id int64) (bool, error) {
+	if err := requirePositiveUserID("NotificationRepository.EventVisibleToUser", userID); err != nil {
+		return false, err
+	}
+	query := `
+		SELECT 1
+		FROM notifications n
+		JOIN users u ON u.id = ? AND u.status = ?
+		WHERE n.id = ?
+			AND (
+				EXISTS (
+					SELECT 1 FROM instance_admins ia
+					WHERE ia.user_id = u.id
+				)
+				OR (
+					n.library_id IS NOT NULL
+					AND ` + libraryVisibleToUserCondition("n.library_id") + `
+				)
+			)`
+	args := appendLibraryVisibleToUserArgs([]any{userID, models.UserStatusActive, id}, userID)
+	query = r.db.Dialect().RewritePlaceholders(query)
+	var exists int
+	//#nosec G701 -- query is repository-owned SQL assembled from fixed fragments and passed through the dialect placeholder rewriter; ids, status, and membership roles are still bound as parameters
+	err := r.db.Reader().QueryRowContext(ctx, query, args...).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking notification event visibility for notification %d user %d: %w", id, userID, err)
+	}
+	return true, nil
+}
+
 // UnreadCount returns the number of visible notifications the given user has
 // not read (no notification_read_state row for that user). When unrestricted is
 // false the count is restricted to notifications scoped to a library the user
@@ -224,8 +263,8 @@ func (r *NotificationRepository) UnreadCount(ctx context.Context, userID int64, 
 		WHERE nrs.user_id IS NULL AND nhs.user_id IS NULL`
 	args := []any{userID, userID}
 	if !unrestricted {
-		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
-		args = appendBookVisibleToUserArgs(args, userID)
+		query += ` AND ` + libraryVisibleToUserCondition("n.library_id")
+		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query = r.db.Dialect().RewritePlaceholders(query)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and membership roles are still bound as parameters
@@ -258,8 +297,8 @@ func (r *NotificationRepository) MarkAsRead(ctx context.Context, userID int64, u
 		WHERE n.id = ? AND nhs.user_id IS NULL`
 	args := []any{userID, models.Now(), userID, id}
 	if !unrestricted {
-		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
-		args = appendBookVisibleToUserArgs(args, userID)
+		query += ` AND ` + libraryVisibleToUserCondition("n.library_id")
+		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query += `
 		ON CONFLICT DO NOTHING`
@@ -304,8 +343,8 @@ func (r *NotificationRepository) MarkAllAsRead(ctx context.Context, userID int64
 		) AND nhs.user_id IS NULL`
 	args := []any{userID, models.Now(), userID, userID}
 	if !unrestricted {
-		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
-		args = appendBookVisibleToUserArgs(args, userID)
+		query += ` AND ` + libraryVisibleToUserCondition("n.library_id")
+		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query += `
 		ON CONFLICT DO NOTHING`
@@ -335,8 +374,8 @@ func (r *NotificationRepository) notificationVisibleForUser(ctx context.Context,
 		WHERE n.id = ? AND nhs.user_id IS NULL`
 	args := []any{userID, id}
 	if !unrestricted {
-		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
-		args = appendBookVisibleToUserArgs(args, userID)
+		query += ` AND ` + libraryVisibleToUserCondition("n.library_id")
+		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query = r.db.Dialect().RewritePlaceholders(query)
 	var exists int
@@ -369,8 +408,8 @@ func (r *NotificationRepository) HideForUser(ctx context.Context, userID int64, 
 		WHERE n.id = ? AND nhs.user_id IS NULL`
 	args := []any{userID, models.Now(), userID, id}
 	if !unrestricted {
-		query += ` AND ` + bookVisibleToUserCondition("n.library_id")
-		args = appendBookVisibleToUserArgs(args, userID)
+		query += ` AND ` + libraryVisibleToUserCondition("n.library_id")
+		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query += `
 		ON CONFLICT DO NOTHING`

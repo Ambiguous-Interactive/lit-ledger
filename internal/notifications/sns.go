@@ -122,14 +122,20 @@ type SNSPushPayload struct {
 	Category string `json:"category,omitempty"`
 }
 
-// SendNotification publishes a push notification to registered device endpoints
-// owned by active users whose push notification preference is enabled.
+// SendNotification publishes a push notification to all registered device
+// endpoints owned by active users whose push notification preference is enabled.
+// This is retained for explicit operator/test-push flows; persisted
+// Notification fan-out should use SendNotificationFromModel so library/SYSTEM
+// audience rules are applied.
 func (s *SNSService) SendNotification(ctx context.Context, payload *SNSPushPayload) error {
 	devices, err := s.deviceRepo.ListPushEnabled(ctx)
 	if err != nil {
 		return fmt.Errorf("listing push-enabled device registrations: %w", err)
 	}
+	return s.sendNotificationToDevices(ctx, payload, devices)
+}
 
+func (s *SNSService) sendNotificationToDevices(ctx context.Context, payload *SNSPushPayload, devices []models.DeviceRegistration) error {
 	if len(devices) == 0 {
 		return nil
 	}
@@ -165,14 +171,21 @@ func (s *SNSService) SendNotification(ctx context.Context, payload *SNSPushPaylo
 	return nil
 }
 
-// SendNotificationFromModel converts a Notification model to an SNS push payload and sends it.
+// SendNotificationFromModel converts a Notification model to an SNS push payload
+// and sends it only to the notification's authorized audience. SYSTEM
+// notifications (nil LibraryID) go to active instance admins; library-scoped
+// notifications go to active instance admins and active members of that library.
 func (s *SNSService) SendNotificationFromModel(ctx context.Context, n *models.Notification) error {
+	devices, err := s.deviceRepo.ListPushEnabledForNotification(ctx, n.LibraryID)
+	if err != nil {
+		return fmt.Errorf("listing push-enabled device registrations for notification: %w", err)
+	}
 	payload := &SNSPushPayload{
 		Title:    n.Title,
 		Body:     n.Body,
 		Category: n.Category,
 	}
-	return s.SendNotification(ctx, payload)
+	return s.sendNotificationToDevices(ctx, payload, devices)
 }
 
 // ListDevicesForUser returns the devices registered by the given user.

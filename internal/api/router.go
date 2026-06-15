@@ -832,7 +832,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// minimal test routers (no bus, no providers) keep booting; in
 	// production main.go always wires both.
 	if bus != nil {
-		eventsHandler := NewEventsHandler(bus)
+		eventsHandler := NewEventsHandler(bus, notificationSvc)
 		e.GET("/api/events", eventsHandler.Stream)
 
 		// Activity aggregator: pre-shaped /activity snapshot + SSE

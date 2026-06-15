@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import {
@@ -14,6 +14,8 @@ import type {
 } from "@/lib/types";
 import { CANONICAL_MEDIA_TYPES } from "@/lib/types";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { useAuth } from "@/lib/auth-context";
+import { adminLibraryTargets } from "@/lib/library-targets";
 
 // PREVIEW_DEBOUNCE_MS is the trailing-edge wait before the assembled
 // filter is allowed into the React Query key. 400ms is the same value
@@ -70,11 +72,17 @@ function EnrichmentFilterDialog({
   bookIds,
   onEnqueued,
 }: EnrichmentFilterDialogProps) {
+  const { principal, status: authStatus } = useAuth();
+  const libraryTargets = useMemo(
+    () => adminLibraryTargets(principal),
+    [principal],
+  );
   const [mediaType, setMediaType] = useState<MediaType | "">("");
   const [source, setSource] = useState("");
   const [authorContains, setAuthorContains] = useState("");
   const [titleContains, setTitleContains] = useState("");
   const [missing, setMissing] = useState<EnrichmentMissingField[]>([]);
+  const [libraryId, setLibraryId] = useState<number | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // Per-job policy overrides. The dialog seeds these from /api/config
@@ -126,6 +134,20 @@ function EnrichmentFilterDialog({
   })();
   const displayFloor = floor ?? resolvedFloor;
   const displayStrategy = strategy ?? resolvedStrategy;
+  const selectedLibraryId =
+    libraryId !== undefined &&
+    libraryTargets.some((target) => target.id === libraryId)
+      ? libraryId
+      : libraryTargets[0]?.id;
+  const targetLibraryId =
+    principal?.instanceAdmin === true ? undefined : selectedLibraryId;
+  const noLibraryAdminTargets =
+    authStatus === "authenticated" &&
+    principal?.instanceAdmin !== true &&
+    libraryTargets.length === 0;
+  const targetReady =
+    authStatus === "authenticated" &&
+    (principal?.instanceAdmin === true || targetLibraryId !== undefined);
 
   const filter: EnrichmentFilter =
     bookIds && bookIds.length > 0
@@ -150,9 +172,18 @@ function EnrichmentFilterDialog({
     debouncedFilterKey,
   ) as EnrichmentFilter;
   const previewQuery = useQuery({
-    queryKey: ["enrichment-preview", debouncedFilterKey],
-    queryFn: () => previewEnrichmentJob(debouncedFilter),
-    enabled: open,
+    queryKey: [
+      "enrichment-preview",
+      targetLibraryId ?? null,
+      debouncedFilterKey,
+    ],
+    queryFn: () =>
+      previewEnrichmentJob(debouncedFilter, {
+        ...(targetLibraryId !== undefined
+          ? { libraryId: targetLibraryId }
+          : {}),
+      }),
+    enabled: open && targetReady,
     retry: false,
   });
 
@@ -172,6 +203,9 @@ function EnrichmentFilterDialog({
   };
 
   const handleEnqueue = async () => {
+    if (!targetReady) {
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -181,9 +215,11 @@ function EnrichmentFilterDialog({
       // which is the friendlier default (an admin can move the floor
       // for everyone without touching the dialog).
       const overrides: {
+        libraryId?: number;
         confidenceFloor?: number;
         mergeStrategy?: "blank-wins" | "confident-overwrite";
       } = {};
+      if (targetLibraryId !== undefined) overrides.libraryId = targetLibraryId;
       if (floor !== null) overrides.confidenceFloor = floor;
       if (strategy !== null) overrides.mergeStrategy = strategy;
       const res = await enqueueEnrichmentJob(filter, overrides);
@@ -198,7 +234,14 @@ function EnrichmentFilterDialog({
   };
 
   const previewCount = previewQuery.data?.data.count;
-  const usingExplicitIDs = bookIds && bookIds.length > 0;
+  const usingExplicitBookIds = bookIds && bookIds.length > 0;
+  const startDisabled =
+    submitting ||
+    !targetReady ||
+    filterKey !== debouncedFilterKey ||
+    previewQuery.isFetching ||
+    previewCount === undefined ||
+    previewCount === 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -211,7 +254,7 @@ function EnrichmentFilterDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {usingExplicitIDs ? (
+        {usingExplicitBookIds ? (
           <p className="text-sm text-muted-foreground">
             Will enrich {bookIds.length} selected book(s).
           </p>
@@ -288,6 +331,31 @@ function EnrichmentFilterDialog({
           </div>
         )}
 
+        {libraryTargets.length > 0 && (
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="font-medium text-foreground">Library</span>
+            <Select
+              value={String(selectedLibraryId)}
+              onChange={(e) => setLibraryId(Number(e.target.value))}
+            >
+              {libraryTargets.map((target) => (
+                <option key={target.id} value={target.id}>
+                  {target.label}
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
+
+        {noLibraryAdminTargets && (
+          <p
+            className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning-foreground"
+            role="status"
+          >
+            Library admin access is required to run enrichment jobs.
+          </p>
+        )}
+
         <fieldset className="flex flex-col gap-3 border-t pt-4 text-sm">
           <legend className="font-medium text-foreground">Quality</legend>
           <label className="flex flex-col gap-1">
@@ -342,7 +410,9 @@ function EnrichmentFilterDialog({
           className="text-sm text-muted-foreground"
           data-testid="preview-count"
         >
-          {previewQuery.isFetching ? (
+          {noLibraryAdminTargets ? (
+            "No administered libraries available"
+          ) : previewQuery.isFetching ? (
             "Counting..."
           ) : previewCount === undefined ? (
             "Will enrich ? books"
@@ -365,12 +435,7 @@ function EnrichmentFilterDialog({
           >
             Cancel
           </Button>
-          <Button
-            onClick={handleEnqueue}
-            disabled={
-              submitting || (previewCount !== undefined && previewCount === 0)
-            }
-          >
+          <Button onClick={handleEnqueue} disabled={startDisabled}>
             {submitting ? "Submitting..." : "Start enrichment"}
           </Button>
         </DialogFooter>

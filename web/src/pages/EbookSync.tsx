@@ -88,13 +88,13 @@ function statusColor(status: string): string {
 
 function CreateConfigSection() {
   const queryClient = useQueryClient();
-  const { principal } = useAuth();
+  const { principal, status: authStatus } = useAuth();
   const libraryTargets = useMemo(
     () => adminLibraryTargets(principal),
     [principal],
   );
   const [showForm, setShowForm] = useState(false);
-  const [libraryID, setLibraryID] = useState<number | undefined>();
+  const [libraryId, setLibraryId] = useState<number | undefined>();
   const [name, setName] = useState("");
   const [method, setMethod] = useState("folder_watch");
   const [folderPath, setFolderPath] = useState("");
@@ -112,21 +112,31 @@ function CreateConfigSection() {
     },
   });
 
-  const selectedLibraryID =
-    libraryID !== undefined &&
-    libraryTargets.some((target) => target.id === libraryID)
-      ? libraryID
+  const selectedLibraryId =
+    libraryId !== undefined &&
+    libraryTargets.some((target) => target.id === libraryId)
+      ? libraryId
       : libraryTargets[0]?.id;
-  const targetLibraryID =
-    principal?.instanceAdmin === true ? undefined : selectedLibraryID;
+  const targetLibraryId =
+    principal?.instanceAdmin === true ? undefined : selectedLibraryId;
+  const noLibraryAdminTargets =
+    authStatus === "authenticated" &&
+    principal?.instanceAdmin !== true &&
+    libraryTargets.length === 0;
+  const targetReady =
+    authStatus === "authenticated" &&
+    (principal?.instanceAdmin === true || targetLibraryId !== undefined);
 
   const handleSubmit = useCallback(() => {
+    if (!targetReady) {
+      return;
+    }
     const data: CreateSyncConfigRequest = {
       name,
       method,
     };
-    if (targetLibraryID !== undefined) {
-      data.libraryId = targetLibraryID;
+    if (targetLibraryId !== undefined) {
+      data.libraryId = targetLibraryId;
     }
     if (method === "folder_watch") {
       data.folderPath = folderPath;
@@ -135,7 +145,15 @@ function CreateConfigSection() {
       data.webhookSecret = webhookSecret || generateSecret();
     }
     mutation.mutate(data);
-  }, [name, method, folderPath, webhookSecret, targetLibraryID, mutation]);
+  }, [
+    name,
+    method,
+    folderPath,
+    webhookSecret,
+    targetLibraryId,
+    targetReady,
+    mutation,
+  ]);
 
   if (!showForm) {
     return (
@@ -154,8 +172,11 @@ function CreateConfigSection() {
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-2">
-          <label className="text-sm font-medium">Name</label>
+          <label className="text-sm font-medium" htmlFor="ebook-sync-name">
+            Name
+          </label>
           <Input
+            id="ebook-sync-name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="My ebook folder"
@@ -169,8 +190,8 @@ function CreateConfigSection() {
             </label>
             <Select
               id="ebook-sync-library"
-              value={String(selectedLibraryID)}
-              onChange={(e) => setLibraryID(Number(e.target.value))}
+              value={String(selectedLibraryId)}
+              onChange={(e) => setLibraryId(Number(e.target.value))}
             >
               {libraryTargets.map((target) => (
                 <option key={target.id} value={target.id}>
@@ -182,8 +203,14 @@ function CreateConfigSection() {
         )}
 
         <div className="space-y-2">
-          <label className="text-sm font-medium">Method</label>
-          <Select value={method} onChange={(e) => setMethod(e.target.value)}>
+          <label className="text-sm font-medium" htmlFor="ebook-sync-method">
+            Method
+          </label>
+          <Select
+            id="ebook-sync-method"
+            value={method}
+            onChange={(e) => setMethod(e.target.value)}
+          >
             <option value="folder_watch">Folder Watch</option>
             <option value="webhook">Webhook</option>
           </Select>
@@ -206,9 +233,15 @@ function CreateConfigSection() {
 
         {method === "webhook" && (
           <div className="space-y-2">
-            <label className="text-sm font-medium">Webhook Secret</label>
+            <label
+              className="text-sm font-medium"
+              htmlFor="ebook-sync-webhook-secret"
+            >
+              Webhook Secret
+            </label>
             <div className="flex gap-2">
               <Input
+                id="ebook-sync-webhook-secret"
                 value={webhookSecret}
                 onChange={(e) => setWebhookSecret(e.target.value)}
                 placeholder="Auto-generated if empty"
@@ -231,8 +264,23 @@ function CreateConfigSection() {
           </div>
         )}
 
+        {noLibraryAdminTargets && (
+          <div
+            className="flex items-start gap-2 rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-warning-foreground"
+            role="status"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Library admin access is required to create sync configs.
+            </span>
+          </div>
+        )}
+
         <div className="flex gap-2">
-          <Button onClick={handleSubmit} disabled={!name || mutation.isPending}>
+          <Button
+            onClick={handleSubmit}
+            disabled={!name || !targetReady || mutation.isPending}
+          >
             {mutation.isPending ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />

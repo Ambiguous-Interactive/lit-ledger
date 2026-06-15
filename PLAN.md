@@ -2346,10 +2346,6 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   - dependency management — admin-scoped (instance).
   - observability exports — admin-scoped (instance).
   - unsafe admin endpoints — `unsafeAdmin` token/loopback middleware.
-  Library-admin refinement (so the two `admin_scope: library` surfaces —
-  source configs and imports — gate by library_admin instead of failing closed
-  to instance_admin) is deferred until LibraryAdmin principals exist; tracked
-  in the follow-ups below.
 - [x] Make authorization service-level, not only handler-level. ✅ Book,
       user-content, recommendation-list, loan, notification, enrichment-job, and
       now `ActivityService` aggregation services all expose principal-aware
@@ -2364,12 +2360,35 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       intentionally-in-memory exception: it is an unpaginated, bounded snapshot
       of the handful of in-flight jobs (not a row-backed list), so its
       per-entry audience filter runs in Go after the bounded fetch.
-- [ ] Membership-filter the notification Create-time fan-out (Web Push, SNS,
+- [x] Membership-filter the notification Create-time fan-out (Web Push, SNS,
       and the `/api/events` bus frame) before wiring any production notification
-      producer. The read/list/stream paths are membership-filtered, but the
-      fan-out is not yet audience-targeted; this is safe today only because
-      there is no production notification producer, enforced by the
-      `TestNoUnscopedNotificationProducerUntilFanoutFiltered` source tripwire.
+      producer. ✅ `NotificationService.Create` now fans persisted notifications
+      through audience-aware delivery paths: Web Push and SNS enumerate
+      recipients with SQL-level `ListPushEnabledForNotification` filters
+      (SYSTEM notifications → active instance admins only; library-scoped
+      notifications → active instance admins plus active members of the target
+      library, respecting disabled users, revoked memberships, and push
+      preferences), while `/api/events` filters every notification SSE frame
+      that names a notification resource by re-checking the live DB for active
+      user status plus current instance-admin/library membership before writing
+      bytes. Missing notification-service wiring, missing principals, malformed
+      resources, revoked access, disabled users, and invisible notifications all
+      fail closed. Async Web Push/SNS sends snapshot the persisted notification
+      model before goroutine launch so a caller cannot mutate `LibraryID` after
+      `Create` returns and redirect title/body fan-out. The old "no production
+      producers while fan-out is unsafe" tripwire was retired in favor of
+      contracts pinning the filtered fan-out seams:
+      `TestNotificationDeliveryPreferencesContract`,
+      `TestEventsHandlerStreamFiltersNotificationCreatedByPrincipalVisibility`,
+      `TestEventsHandlerStreamDeliversSystemNotificationCreatedToInstanceAdmin`,
+      `TestEventsHandlerStreamDropsNotificationCreatedWhenNotificationServiceMissing`,
+      `TestEventsHandlerStreamFiltersNotificationLifecycleResourceIDs`,
+      `TestEventsHandlerStreamRechecksSystemNotificationAudienceAfterAdminRevoked`,
+      `TestEventsHandlerStreamRechecksLibraryNotificationAudienceAfterUserDisabled`,
+      `TestRegisterRoutesWiresEventsHandlerWithNotificationService`, and
+      `TestNotificationCreateUsesAudienceScopedPushFanout`, plus
+      notification-package contracts proving `SendNotificationFromModel` uses
+      the audience-scoped repositories.
 - [x] Wire LibraryAdmin principals so `admin_scope: library` routes
       (source configs, imports) gate by library_admin instead of failing closed
       to instance_admin. ✅ `AuthPrincipal` now carries a `LibraryRoles`
@@ -2489,17 +2508,14 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       a publish-order sentinel so the negative paths need no timing window) and
       HTTP-level tests (`TestActivityList_RejectsUnauthenticated`,
       `TestActivityList_HidesCrossLibraryEnrichmentJob`).
-- [ ] Add enrichment-dialog library-target parity (CLAUDE.md rule 61). The
-      backend now per-library-gates enqueue/preview, but the web
-      `EnrichmentFilterDialog` still omits `libraryId`, so a scoped library_admin
-      of a non-default library cannot enqueue from the UI (the omitted target
-      defaults to the default library → 403). Mirror the Sources / EbookSync
-      forms: derive finite library-admin targets from the auth context's
-      `libraryRoles` via `web/src/lib/library-targets.ts`, render a target
-      selector, and send `libraryId` on `enqueueEnrichmentJob`. Also add the
-      additive `libraryId` field to the `EnrichmentJob` TS type for wire
-      accuracy. Not a regression (enrichment was instance-admin-only before this
-      slice); instance admins and default-library admins are unaffected.
+- [x] Add enrichment-dialog library-target parity (CLAUDE.md rule 61). ✅
+      `EnrichmentFilterDialog` now derives finite administered-library targets
+      from the auth context via `web/src/lib/library-targets.ts`, renders a
+      Library selector for scoped library admins, and sends top-level
+      `libraryId` on both preview and enqueue requests. Instance admins still
+      omit `libraryId`, preserving the existing default-library behavior. The
+      frontend `EnrichmentJob` type now includes the backend `libraryId` field
+      for wire accuracy.
 
 ### Public Interfaces
 

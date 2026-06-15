@@ -30,6 +30,7 @@ import type { EnrichmentJob, ItemResponse } from "@/lib/types";
 function makeJob(overrides: Partial<EnrichmentJob> = {}): EnrichmentJob {
   return {
     id: 7,
+    libraryId: 1,
     status: "running",
     filter: {},
     totalBooks: 100,

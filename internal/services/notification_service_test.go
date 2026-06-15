@@ -336,6 +336,39 @@ func TestRunAsyncNotificationSendRecoversPanic(t *testing.T) {
 	}
 }
 
+func TestCloneNotificationForFanoutSnapshotsLibraryID(t *testing.T) {
+	t.Parallel()
+
+	libraryID := int64(7)
+	wantLibraryID := libraryID
+	original := &models.Notification{
+		ID:        11,
+		Type:      "info",
+		Title:     "Snapshot",
+		Body:      "body",
+		Category:  "book_saved",
+		LibraryID: &libraryID,
+	}
+	clone := cloneNotificationForFanout(original)
+	if clone == original {
+		t.Fatal("cloneNotificationForFanout returned the original pointer")
+	}
+	if clone.LibraryID == nil || *clone.LibraryID != libraryID {
+		t.Fatalf("clone.LibraryID = %v, want %d", clone.LibraryID, libraryID)
+	}
+	if clone.LibraryID == original.LibraryID {
+		t.Fatal("cloneNotificationForFanout reused the LibraryID pointer")
+	}
+	*original.LibraryID = 99
+	original.Title = "mutated"
+	if *clone.LibraryID != wantLibraryID {
+		t.Fatalf("clone.LibraryID changed after original mutation: got %d want %d", *clone.LibraryID, wantLibraryID)
+	}
+	if clone.Title != "Snapshot" {
+		t.Fatalf("clone.Title changed after original mutation: got %q", clone.Title)
+	}
+}
+
 // TestNotificationServicePrincipalVisibility proves the principal-aware service
 // methods enforce library-scoped visibility: a member of library A sees only
 // library A's notification, an instance admin sees A's + the SYSTEM one, and a

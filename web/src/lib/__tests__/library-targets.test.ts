@@ -3,7 +3,7 @@ import type { AuthPrincipalPayload } from "@lit-ledger/domain";
 
 import {
   adminLibraryTargets,
-  defaultAdminLibraryID,
+  defaultAdminLibraryId,
 } from "@/lib/library-targets";
 import { testPrincipal } from "@/test/msw-handlers";
 
@@ -25,7 +25,7 @@ describe("library-targets", () => {
     });
 
     expect(adminLibraryTargets(p)).toEqual([]);
-    expect(defaultAdminLibraryID(p)).toBeUndefined();
+    expect(defaultAdminLibraryId(p)).toBeUndefined();
   });
 
   it("filters, validates, and sorts library-admin memberships", () => {
@@ -45,6 +45,6 @@ describe("library-targets", () => {
       { id: 3, label: "Library #3" },
       { id: 8, label: "Library #8" },
     ]);
-    expect(defaultAdminLibraryID(p)).toBe(3);
+    expect(defaultAdminLibraryId(p)).toBe(3);
   });
 });

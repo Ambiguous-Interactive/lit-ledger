@@ -13,13 +13,13 @@ export function adminLibraryTargets(
   }
 
   return Object.entries(principal.libraryRoles ?? {})
-    .flatMap(([rawID, role]) => {
-      const id = Number(rawID);
+    .flatMap(([rawId, role]) => {
+      const id = Number(rawId);
       if (
         role !== "library_admin" ||
         !Number.isSafeInteger(id) ||
         id <= 0 ||
-        String(id) !== rawID
+        String(id) !== rawId
       ) {
         return [];
       }
@@ -28,7 +28,7 @@ export function adminLibraryTargets(
     .sort((a, b) => a.id - b.id);
 }
 
-export function defaultAdminLibraryID(
+export function defaultAdminLibraryId(
   principal: AuthPrincipalPayload | null,
 ): number | undefined {
   return adminLibraryTargets(principal)[0]?.id;

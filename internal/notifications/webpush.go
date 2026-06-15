@@ -128,17 +128,22 @@ type PushPayload struct {
 	Category string `json:"category,omitempty"`
 }
 
-// SendNotification sends a web push notification to subscriptions owned by
-// active users whose push notification preference is enabled.
+// SendNotification sends a web push notification to all subscriptions owned by
+// active users whose push notification preference is enabled. This is retained
+// for explicit operator/test-push flows; persisted Notification fan-out should
+// use SendNotificationFromModel so library/SYSTEM audience rules are applied.
 func (s *WebPushService) SendNotification(ctx context.Context, payload *PushPayload) error {
-	keys, err := s.EnsureVAPIDKeys(ctx)
-	if err != nil {
-		return fmt.Errorf("getting VAPID keys: %w", err)
-	}
-
 	subs, err := s.subRepo.ListPushEnabled(ctx)
 	if err != nil {
 		return fmt.Errorf("listing push-enabled subscriptions: %w", err)
+	}
+	return s.sendNotificationToSubscriptions(ctx, payload, subs)
+}
+
+func (s *WebPushService) sendNotificationToSubscriptions(ctx context.Context, payload *PushPayload, subs []models.PushSubscription) error {
+	keys, err := s.EnsureVAPIDKeys(ctx)
+	if err != nil {
+		return fmt.Errorf("getting VAPID keys: %w", err)
 	}
 
 	if len(subs) == 0 {
@@ -192,12 +197,19 @@ func (s *WebPushService) SendNotification(ctx context.Context, payload *PushPayl
 	return nil
 }
 
-// SendNotificationFromModel converts a Notification model to a PushPayload and sends it.
+// SendNotificationFromModel converts a Notification model to a PushPayload and
+// sends it only to the notification's authorized audience. SYSTEM notifications
+// (nil LibraryID) go to active instance admins; library-scoped notifications go
+// to active instance admins and active members of that library.
 func (s *WebPushService) SendNotificationFromModel(ctx context.Context, n *models.Notification) error {
+	subs, err := s.subRepo.ListPushEnabledForNotification(ctx, n.LibraryID)
+	if err != nil {
+		return fmt.Errorf("listing push-enabled subscriptions for notification: %w", err)
+	}
 	payload := &PushPayload{
 		Title:    n.Title,
 		Body:     n.Body,
 		Category: n.Category,
 	}
-	return s.SendNotification(ctx, payload)
+	return s.sendNotificationToSubscriptions(ctx, payload, subs)
 }

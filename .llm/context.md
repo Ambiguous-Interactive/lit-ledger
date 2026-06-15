@@ -89,7 +89,7 @@ make agent-workflow-checks
 
 Tests are not optional. Every behavior change needs a corresponding test. The testing strategy covers 7 tiers: positive, negative, error paths, edge cases, concurrency, fuzz, and property-based testing.
 See [comprehensive-testing](./skills/comprehensive-testing.md) and
-[go-testing-patterns](./skills/go-testing-patterns.md).
+[go-testing-patterns](./skills/go-testing-patterns.md). Frontend Vitest setup must load `web/src/test/web-stream-polyfill.ts` before `setup.ts`; MSW interceptors require Web Streams in worker contexts.
 
 ---
 

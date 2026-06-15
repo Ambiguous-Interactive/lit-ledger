@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,14 +29,19 @@ const eventsSubscriberBuffer = 64
 // (comma-separated, validated against [eventbus.KnownTopics]); an empty
 // or absent value subscribes to every topic.
 type EventsHandler struct {
-	bus *eventbus.Bus
+	bus           *eventbus.Bus
+	notifications *services.NotificationService
 }
 
 // NewEventsHandler builds an [EventsHandler] backed by bus. Panics if bus
 // is nil so the wiring bug surfaces at boot rather than at first request.
-func NewEventsHandler(bus *eventbus.Bus) *EventsHandler {
+func NewEventsHandler(bus *eventbus.Bus, notificationSvc ...*services.NotificationService) *EventsHandler {
 	requireNonNilDependency("NewEventsHandler", "eventbus.Bus", bus)
-	return &EventsHandler{bus: bus}
+	var notifications *services.NotificationService
+	if len(notificationSvc) > 0 {
+		notifications = notificationSvc[0]
+	}
+	return &EventsHandler{bus: bus, notifications: notifications}
 }
 
 // Stream serves the SSE connection for /api/events. The handler:
@@ -91,6 +97,9 @@ func (h *EventsHandler) Stream(c echo.Context) error {
 			if !ok {
 				return nil
 			}
+			if !h.eventVisibleToPrincipal(c, evt) {
+				continue
+			}
 			if err := writeEventSSESafe(c, flusher, evt); err != nil {
 				c.Logger().Warnf("events stream: write failed for topic %q seq=%d: %v", evt.Topic, evt.Sequence, err)
 				return nil
@@ -102,6 +111,51 @@ func (h *EventsHandler) Stream(c echo.Context) error {
 			}
 		}
 	}
+}
+
+func (h *EventsHandler) eventVisibleToPrincipal(c echo.Context, evt eventbus.Event) bool {
+	if evt.Topic != eventbus.TopicNotifications {
+		return true
+	}
+	if evt.Resource == nil {
+		return true
+	}
+	if h.notifications == nil {
+		return false
+	}
+	principal, ok := AuthenticatedPrincipal(c)
+	if !ok || principal.User.ID <= 0 {
+		return false
+	}
+	id, ok := notificationEventResourceID(evt)
+	if !ok {
+		return false
+	}
+	visible, err := h.notifications.EventVisibleToUser(c.Request().Context(), principal.User.ID, id)
+	if err != nil {
+		c.Logger().Warnf(
+			"events stream: notification visibility check failed notification_id=%d user_id=%d topic=%q action=%q seq=%d err=%v",
+			id,
+			principal.User.ID,
+			evt.Topic,
+			evt.Action,
+			evt.Sequence,
+			err,
+		)
+		return false
+	}
+	return visible
+}
+
+func notificationEventResourceID(evt eventbus.Event) (int64, bool) {
+	if evt.Resource == nil || evt.Resource.Type != "notification" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(evt.Resource.ID, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
 }
 
 // writeEventSSESafe wraps [eventbus.WriteSSE] in panic recovery so a

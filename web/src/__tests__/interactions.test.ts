@@ -14,6 +14,36 @@ describe("test interaction helpers", () => {
     expect(input.value).toBe("new");
   });
 
+  it("typeInto re-resolves a replaced input by id", async () => {
+    const user = userEvent.setup();
+    const stale = document.createElement("input");
+    stale.id = "replaceable-input";
+    document.body.append(stale);
+
+    const replacement = document.createElement("input");
+    replacement.id = stale.id;
+    stale.replaceWith(replacement);
+
+    await typeInto(user, stale, "new");
+
+    expect(replacement.value).toBe("new");
+  });
+
+  it("typeInto accepts a locator callback for rerender-prone inputs", async () => {
+    const user = userEvent.setup();
+    const input = document.createElement("input");
+    input.id = "located-input";
+    document.body.append(input);
+
+    await typeInto(
+      user,
+      () => document.getElementById("located-input") as HTMLInputElement,
+      "new",
+    );
+
+    expect(input.value).toBe("new");
+  });
+
   it("typeInto fails fast for non-text-entry elements", async () => {
     const user = userEvent.setup();
     const div = document.createElement("div");
@@ -37,6 +67,23 @@ describe("test interaction helpers", () => {
     }, 10);
 
     await clickWhenEnabled(user, button);
+
+    expect(clicks).toHaveBeenCalledTimes(1);
+  });
+
+  it("clickWhenEnabled re-resolves a replaced button by id", async () => {
+    const user = userEvent.setup();
+    const stale = document.createElement("button");
+    stale.id = "replaceable-button";
+    document.body.append(stale);
+
+    const replacement = document.createElement("button");
+    replacement.id = stale.id;
+    const clicks = vi.fn();
+    replacement.addEventListener("click", clicks);
+    stale.replaceWith(replacement);
+
+    await clickWhenEnabled(user, stale);
 
     expect(clicks).toHaveBeenCalledTimes(1);
   });

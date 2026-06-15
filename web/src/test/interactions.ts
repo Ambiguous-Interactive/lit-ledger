@@ -24,6 +24,7 @@ import { waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 type TextEntryElement = HTMLInputElement | HTMLTextAreaElement;
+type ElementTarget = HTMLElement | (() => HTMLElement);
 const DEFAULT_INTERACTION_SETTLE_TIMEOUT_MS = 5000;
 
 function assertTextEntryElement(
@@ -44,6 +45,46 @@ function assertTextEntryElement(
     `typeInto: expected an <input> or <textarea>, but received ${label}. ` +
       "Check the query used to locate the editable field.",
   );
+}
+
+function resolveTarget(target: ElementTarget): HTMLElement {
+  return typeof target === "function" ? target() : target;
+}
+
+function currentElementFor(target: ElementTarget): HTMLElement {
+  const element = resolveTarget(target);
+  if (element.id) {
+    const currentByID = element.ownerDocument.getElementById(element.id);
+    if (currentByID instanceof HTMLElement) {
+      return currentByID;
+    }
+  }
+  const name = element.getAttribute("name");
+  if (name) {
+    const currentByName = Array.from(
+      element.ownerDocument.getElementsByName(name),
+    ).find(
+      (candidate): candidate is HTMLElement => candidate instanceof HTMLElement,
+    );
+    if (currentByName) {
+      return currentByName;
+    }
+  }
+  return element;
+}
+
+function describeTarget(original: HTMLElement, current: HTMLElement): string {
+  const label =
+    current.getAttribute("aria-label") ||
+    current.getAttribute("name") ||
+    current.id ||
+    current.tagName.toLowerCase();
+  return [
+    label,
+    `originalConnected=${String(original.isConnected)}`,
+    `currentConnected=${String(current.isConnected)}`,
+    original === current ? "resolved=same-node" : "resolved=replaced-node",
+  ].join(", ");
 }
 
 function isDisabled(control: HTMLElement): boolean {
@@ -99,26 +140,40 @@ function assertClickableControl(control: HTMLElement): void {
  */
 export async function typeInto(
   user: UserEvent,
-  input: HTMLElement,
+  input: ElementTarget,
   text: string,
   options?: { expectedValue?: string },
 ): Promise<void> {
-  assertTextEntryElement(input);
-  await user.clear(input);
-  await user.type(input, text);
+  const original = resolveTarget(input);
+  assertTextEntryElement(original);
+
+  const clearTarget = currentElementFor(input);
+  assertTextEntryElement(clearTarget);
+  await user.clear(clearTarget);
+
+  const typeTarget = currentElementFor(input);
+  assertTextEntryElement(typeTarget);
+  await user.type(typeTarget, text);
+
   const expected = options?.expectedValue ?? text;
-  await waitFor(() => {
-    const actual = input.value;
-    if (actual !== expected) {
-      throw new Error(
-        `typeInto: expected input value to be ${JSON.stringify(
-          expected,
-        )} but it is ${JSON.stringify(actual)}. ` +
-          "Either the controlled-state update has not flushed yet, or the " +
-          "input transforms its value and you need to pass { expectedValue }.",
-      );
-    }
-  }, { timeout: DEFAULT_INTERACTION_SETTLE_TIMEOUT_MS });
+  await waitFor(
+    () => {
+      const current = currentElementFor(input);
+      assertTextEntryElement(current);
+      const actual = current.value;
+      if (actual !== expected) {
+        throw new Error(
+          `typeInto: expected input value to be ${JSON.stringify(
+            expected,
+          )} but it is ${JSON.stringify(actual)} ` +
+            `(${describeTarget(original, current)}). ` +
+            "Either the controlled-state update has not flushed yet, or the " +
+            "input transforms its value and you need to pass { expectedValue }.",
+        );
+      }
+    },
+    { timeout: DEFAULT_INTERACTION_SETTLE_TIMEOUT_MS },
+  );
 }
 
 /**
@@ -134,16 +189,25 @@ export async function typeInto(
  */
 export async function clickWhenEnabled(
   user: UserEvent,
-  button: HTMLElement,
+  button: ElementTarget,
 ): Promise<void> {
-  assertClickableControl(button);
-  await waitFor(() => {
-    if (isDisabled(button)) {
-      throw new Error(
-        "clickWhenEnabled: control is still disabled. " +
-          "The state that enables it has not settled yet.",
-      );
-    }
-  }, { timeout: DEFAULT_INTERACTION_SETTLE_TIMEOUT_MS });
-  await user.click(button);
+  const original = resolveTarget(button);
+  assertClickableControl(original);
+  await waitFor(
+    () => {
+      const current = currentElementFor(button);
+      assertClickableControl(current);
+      if (isDisabled(current)) {
+        throw new Error(
+          "clickWhenEnabled: control is still disabled. " +
+            "The state that enables it has not settled yet " +
+            `(${describeTarget(original, current)}).`,
+        );
+      }
+    },
+    { timeout: DEFAULT_INTERACTION_SETTLE_TIMEOUT_MS },
+  );
+  const clickTarget = currentElementFor(button);
+  assertClickableControl(clickTarget);
+  await user.click(clickTarget);
 }

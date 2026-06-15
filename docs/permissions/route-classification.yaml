@@ -1099,8 +1099,13 @@ classifications:
     path: /api/events
     classification: authenticated
     rationale: >-
-      Universal SSE stream. Phase 6 must filter the stream so caller
-      only receives events for libraries / resources they can see.
+      Universal SSE stream. Notification frames that name a notification
+      resource are filtered before write by re-checking current DB audience
+      state for the connected user: SYSTEM notifications are
+      instance-admin-only, and library-scoped notifications require active
+      membership in that library. Other topics remain topic-level invalidation
+      frames whose underlying refetch paths enforce their own
+      principal/resource authorization.
   - method: GET
     path: /api/activity
     classification: authenticated

@@ -10,6 +10,7 @@ import {
   waitFor,
 } from "@/test/test-utils";
 import EnrichmentFilterDialog from "@/components/EnrichmentFilterDialog";
+import { testPrincipal } from "@/test/msw-handlers";
 
 describe("EnrichmentFilterDialog", () => {
   it("posts the assembled filter to /api/enrichment/jobs/preview", async () => {
@@ -98,6 +99,48 @@ describe("EnrichmentFilterDialog", () => {
     );
   });
 
+  it("keeps submit disabled while filter edits are waiting for debounce", async () => {
+    const enqueueBodies: unknown[] = [];
+    server.use(
+      http.post("/api/enrichment/jobs/preview", () =>
+        HttpResponse.json({ data: { count: 3 } }),
+      ),
+      http.post("/api/enrichment/jobs", async ({ request }) => {
+        enqueueBodies.push(await request.json());
+        return HttpResponse.json({ data: { jobId: 41 } });
+      }),
+    );
+
+    renderWithProviders(
+      <EnrichmentFilterDialog open onOpenChange={() => {}} />,
+    );
+    const user = userEvent.setup();
+    const startButton = screen.getByRole("button", {
+      name: /Start enrichment/i,
+    });
+    await waitFor(() => {
+      expect(startButton).toBeEnabled();
+    });
+
+    await user.type(screen.getByPlaceholderText("e.g. ring"), "ring");
+    await waitFor(() => {
+      expect(startButton).toBeDisabled();
+    });
+    await user.click(startButton);
+    expect(enqueueBodies).toHaveLength(0);
+
+    await waitFor(
+      () => {
+        expect(startButton).toBeEnabled();
+      },
+      { timeout: 2000 },
+    );
+    await user.click(startButton);
+    await waitFor(() => {
+      expect(enqueueBodies).toEqual([{ filter: { titleContains: "ring" } }]);
+    });
+  });
+
   it("invokes onEnqueued with the new job id", async () => {
     server.use(
       http.post("/api/enrichment/jobs/preview", () =>
@@ -126,6 +169,181 @@ describe("EnrichmentFilterDialog", () => {
     await waitFor(() => {
       expect(onEnqueued).toHaveBeenCalledWith(42);
     });
+  });
+
+  it("lets scoped library admins choose the enrichment target library", async () => {
+    let lastPreviewBody: unknown = null;
+    let lastEnqueueBody: unknown = null;
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            libraryRoles: {
+              "11": "library_admin",
+              "22": "library_admin",
+            },
+          },
+        }),
+      ),
+      http.post("/api/enrichment/jobs/preview", async ({ request }) => {
+        lastPreviewBody = await request.json();
+        return HttpResponse.json({ data: { count: 1 } });
+      }),
+      http.post("/api/enrichment/jobs", async ({ request }) => {
+        lastEnqueueBody = await request.json();
+        return HttpResponse.json({ data: { jobId: 42 } });
+      }),
+    );
+
+    renderWithProviders(
+      <EnrichmentFilterDialog open onOpenChange={() => {}} bookIds={[5]} />,
+    );
+    const user = userEvent.setup();
+
+    const librarySelect = await screen.findByLabelText("Library");
+    await waitFor(() => {
+      expect(lastPreviewBody).toEqual({
+        libraryId: 11,
+        filter: { bookIds: [5] },
+      });
+    });
+
+    await user.selectOptions(librarySelect, "22");
+    await waitFor(() => {
+      expect(lastPreviewBody).toEqual({
+        libraryId: 22,
+        filter: { bookIds: [5] },
+      });
+    });
+
+    await user.click(screen.getByRole("button", { name: /Start enrichment/i }));
+    await waitFor(() => {
+      expect(lastEnqueueBody).toEqual({
+        libraryId: 22,
+        filter: { bookIds: [5] },
+      });
+    });
+  });
+
+  it("keeps submit disabled until the selected library preview settles", async () => {
+    let previewCalls = 0;
+    let releaseSecondPreview: () => void = () => {};
+    const secondPreviewReady = new Promise<void>((resolve) => {
+      releaseSecondPreview = resolve;
+    });
+    const enqueueBodies: unknown[] = [];
+
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            libraryRoles: {
+              "11": "library_admin",
+              "22": "library_admin",
+            },
+          },
+        }),
+      ),
+      http.post("/api/enrichment/jobs/preview", async () => {
+        previewCalls += 1;
+        if (previewCalls === 1) {
+          return HttpResponse.json({ data: { count: 1 } });
+        }
+        await secondPreviewReady;
+        return HttpResponse.json({ data: { count: 2 } });
+      }),
+      http.post("/api/enrichment/jobs", async ({ request }) => {
+        enqueueBodies.push(await request.json());
+        return HttpResponse.json({ data: { jobId: 43 } });
+      }),
+    );
+
+    renderWithProviders(
+      <EnrichmentFilterDialog open onOpenChange={() => {}} bookIds={[5]} />,
+    );
+    const user = userEvent.setup();
+
+    const librarySelect = await screen.findByLabelText("Library");
+    const startButton = screen.getByRole("button", {
+      name: /Start enrichment/i,
+    });
+    await waitFor(() => {
+      expect(startButton).toBeEnabled();
+    });
+
+    await user.selectOptions(librarySelect, "22");
+    await waitFor(() => {
+      expect(startButton).toBeDisabled();
+    });
+    await user.click(startButton);
+    expect(enqueueBodies).toHaveLength(0);
+
+    releaseSecondPreview();
+    await waitFor(() => {
+      expect(startButton).toBeEnabled();
+    });
+    await user.click(startButton);
+    await waitFor(() => {
+      expect(enqueueBodies).toEqual([
+        { libraryId: 22, filter: { bookIds: [5] } },
+      ]);
+    });
+  });
+
+  it("explains when the principal has no administered libraries", async () => {
+    let previewCalls = 0;
+    let enqueueCalls = 0;
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            libraryRoles: {
+              "11": "reader",
+              "12": "contributor",
+              "not-a-number": "library_admin",
+              "01": "library_admin",
+            },
+          },
+        }),
+      ),
+      http.post("/api/enrichment/jobs/preview", () => {
+        previewCalls += 1;
+        return HttpResponse.json({ data: { count: 1 } });
+      }),
+      http.post("/api/enrichment/jobs", () => {
+        enqueueCalls += 1;
+        return HttpResponse.json({ data: { jobId: 44 } });
+      }),
+    );
+
+    renderWithProviders(
+      <EnrichmentFilterDialog open onOpenChange={() => {}} bookIds={[5]} />,
+    );
+    const user = userEvent.setup();
+
+    expect(
+      await screen.findByText(
+        "Library admin access is required to run enrichment jobs.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Library")).not.toBeInTheDocument();
+    expect(screen.getByTestId("preview-count")).toHaveTextContent(
+      "No administered libraries available",
+    );
+    const startButton = screen.getByRole("button", {
+      name: /Start enrichment/i,
+    });
+    expect(startButton).toBeDisabled();
+
+    await user.click(startButton);
+    expect(previewCalls).toBe(0);
+    expect(enqueueCalls).toBe(0);
   });
 
   it("renders confidence-floor stepper and merge-strategy radios", () => {

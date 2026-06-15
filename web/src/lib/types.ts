@@ -1165,6 +1165,7 @@ export interface EnrichmentFilter {
  */
 export interface EnrichmentJob {
   id: number;
+  libraryId: number;
   status: EnrichmentJobStatus;
   filter: EnrichmentFilter;
   totalBooks: number;

@@ -172,6 +172,153 @@ func runNotificationDeliveryPreferencesContract(t *testing.T, database *DB) {
 			t.Fatalf("device registration eligibility for %s = %t, want %t", user.slug, gotTokens[token], user.wantPush)
 		}
 	}
+
+	libraryA := createNotificationDeliveryPreferenceLibrary(t, database, "Notification Delivery Audience A")
+	libraryB := createNotificationDeliveryPreferenceLibrary(t, database, "Notification Delivery Audience B")
+	adminUser := createUserContentContractUser(t, database, notificationDeliveryPreferenceUserDisplayNamePrefix+"Audience Instance Admin")
+	memberA := createUserContentContractUser(t, database, notificationDeliveryPreferenceUserDisplayNamePrefix+"Audience Member A")
+	memberB := createUserContentContractUser(t, database, notificationDeliveryPreferenceUserDisplayNamePrefix+"Audience Member B")
+	revokedMember := createUserContentContractUser(t, database, notificationDeliveryPreferenceUserDisplayNamePrefix+"Audience Revoked")
+	memberPushOff := createUserContentContractUser(t, database, notificationDeliveryPreferenceUserDisplayNamePrefix+"Audience Push Off")
+	disabledMember := createUserContentContractUser(t, database, notificationDeliveryPreferenceUserDisplayNamePrefix+"Audience Disabled")
+	setNotificationDeliveryPreferenceUserStatus(t, database, disabledMember, models.UserStatusDisabled)
+	if err := preferences.Upsert(ctx, memberPushOff, &models.UserPreferences{
+		NotificationPreferences: models.NotificationPreferences{EmailEnabled: true, PushEnabled: false, RecommendationsEnabled: true},
+		ReadingPreferences:      models.DefaultReadingPreferences(),
+	}); err != nil {
+		t.Fatalf("Upsert(memberPushOff) returned error: %v", err)
+	}
+	seedNotificationDeliveryPreferenceInstanceAdmin(t, database, adminUser)
+	seedNotificationDeliveryPreferenceMembership(t, database, libraryA, memberA, models.InvitationRoleReader)
+	seedNotificationDeliveryPreferenceMembership(t, database, libraryB, memberB, models.InvitationRoleReader)
+	seedNotificationDeliveryPreferenceMembership(t, database, libraryA, revokedMember, models.InvitationRoleRevoked)
+	seedNotificationDeliveryPreferenceMembership(t, database, libraryA, memberPushOff, models.InvitationRoleReader)
+	seedNotificationDeliveryPreferenceMembership(t, database, libraryA, disabledMember, models.InvitationRoleReader)
+
+	audienceUsers := []struct {
+		userID int64
+		slug   string
+	}{
+		{userID: adminUser, slug: "audience-admin"},
+		{userID: memberA, slug: "audience-member-a"},
+		{userID: memberB, slug: "audience-member-b"},
+		{userID: revokedMember, slug: "audience-revoked"},
+		{userID: memberPushOff, slug: "audience-push-off"},
+		{userID: disabledMember, slug: "audience-disabled"},
+	}
+	for _, user := range audienceUsers {
+		if _, err := pushSubscriptions.Create(ctx, &models.PushSubscription{
+			Endpoint:  notificationDeliveryPreferenceEndpointPrefix + user.slug,
+			KeyP256dh: "contract-p256dh-" + user.slug,
+			KeyAuth:   "contract-auth-" + user.slug,
+			UserAgent: "Contract/1.0",
+		}, user.userID); err != nil {
+			t.Fatalf("Create(push audience subscription %s) returned error: %v", user.slug, err)
+		}
+		if _, err := deviceRegistrations.Create(ctx, &models.DeviceRegistration{
+			DeviceToken:    notificationDeliveryPreferenceDeviceTokenPrefix + user.slug,
+			Platform:       "android",
+			DeviceName:     "Contract " + user.slug,
+			SNSEndpointARN: notificationDeliveryPreferenceSNSEndpointARNPrefix + user.slug,
+		}, user.userID); err != nil {
+			t.Fatalf("Create(audience device registration %s) returned error: %v", user.slug, err)
+		}
+	}
+
+	audienceSubs, err := pushSubscriptions.ListPushEnabledForNotification(ctx, &libraryA)
+	if err != nil {
+		t.Fatalf("ListPushEnabledForNotification(push libraryA) returned error: %v", err)
+	}
+	audienceDevices, err := deviceRegistrations.ListPushEnabledForNotification(ctx, &libraryA)
+	if err != nil {
+		t.Fatalf("ListPushEnabledForNotification(device libraryA) returned error: %v", err)
+	}
+	assertNotificationDeliveryAudience(t, audienceSubs, audienceDevices, map[string]bool{
+		"audience-admin":    true,
+		"audience-member-a": true,
+		"audience-member-b": false,
+		"audience-revoked":  false,
+		"audience-push-off": false,
+		"audience-disabled": false,
+	})
+
+	systemSubs, err := pushSubscriptions.ListPushEnabledForNotification(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListPushEnabledForNotification(push SYSTEM) returned error: %v", err)
+	}
+	systemDevices, err := deviceRegistrations.ListPushEnabledForNotification(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListPushEnabledForNotification(device SYSTEM) returned error: %v", err)
+	}
+	assertNotificationDeliveryAudience(t, systemSubs, systemDevices, map[string]bool{
+		"audience-admin":    true,
+		"audience-member-a": false,
+		"audience-member-b": false,
+		"audience-revoked":  false,
+		"audience-push-off": false,
+		"audience-disabled": false,
+	})
+}
+
+func assertNotificationDeliveryAudience(t *testing.T, subs []models.PushSubscription, devices []models.DeviceRegistration, want map[string]bool) {
+	t.Helper()
+
+	gotEndpoints := map[string]bool{}
+	for _, sub := range subs {
+		for slug := range want {
+			if sub.Endpoint == notificationDeliveryPreferenceEndpointPrefix+slug {
+				gotEndpoints[slug] = true
+			}
+		}
+	}
+	gotTokens := map[string]bool{}
+	for _, device := range devices {
+		for slug := range want {
+			if device.DeviceToken == notificationDeliveryPreferenceDeviceTokenPrefix+slug {
+				gotTokens[slug] = true
+			}
+		}
+	}
+	for slug, wantIncluded := range want {
+		if gotEndpoints[slug] != wantIncluded {
+			t.Fatalf("push audience inclusion for %s = %t, want %t", slug, gotEndpoints[slug], wantIncluded)
+		}
+		if gotTokens[slug] != wantIncluded {
+			t.Fatalf("device audience inclusion for %s = %t, want %t", slug, gotTokens[slug], wantIncluded)
+		}
+	}
+}
+
+func createNotificationDeliveryPreferenceLibrary(t *testing.T, database *DB, name string) int64 {
+	t.Helper()
+	library := &models.Library{Name: name}
+	if _, err := NewLibraryRepository(database).Create(context.Background(), library); err != nil {
+		t.Fatalf("creating notification delivery preference library %q: %v", name, err)
+	}
+	return library.ID
+}
+
+func seedNotificationDeliveryPreferenceMembership(t *testing.T, database *DB, libraryID, userID int64, role string) {
+	t.Helper()
+	if err := NewLibraryMembershipRepository(database).Upsert(context.Background(), &models.LibraryMembership{
+		LibraryID: libraryID,
+		UserID:    userID,
+		Role:      role,
+	}); err != nil {
+		t.Fatalf("upserting notification delivery membership library=%d user=%d role=%q: %v", libraryID, userID, role, err)
+	}
+}
+
+func seedNotificationDeliveryPreferenceInstanceAdmin(t *testing.T, database *DB, userID int64) {
+	t.Helper()
+	query := database.Dialect().RewritePlaceholders(`
+		INSERT INTO instance_admins (user_id, granted_by_user_id, bootstrap, granted_at)
+		VALUES (?, NULL, 0, ?)
+		ON CONFLICT(user_id) DO NOTHING`)
+	//#nosec G701 -- test-owned SQL passed through the fixed dialect placeholder rewriter; user id and timestamp are bound parameters
+	if _, err := database.Writer().ExecContext(context.Background(), query, userID, models.Now()); err != nil {
+		t.Fatalf("seeding notification delivery instance admin user=%d: %v", userID, err)
+	}
 }
 
 func insertRawNotificationDeliveryPreference(t *testing.T, database *DB, userID int64, notificationJSON, readingJSON string) {

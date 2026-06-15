@@ -13,6 +13,13 @@ type PushSubscriptionRepository struct {
 	db *DB
 }
 
+const pushEnabledSubscriptionSelectSQL = `
+		SELECT ps.id, ps.endpoint, ps.key_p256dh, ps.key_auth, ps.user_agent, ps.created_at
+		FROM push_subscriptions ps
+		JOIN users u ON u.id = ps.user_id AND u.status = ?
+		LEFT JOIN user_preferences up ON up.user_id = ps.user_id
+		WHERE `
+
 // NewPushSubscriptionRepository returns a PushSubscriptionRepository backed by the given DB.
 func NewPushSubscriptionRepository(db *DB) *PushSubscriptionRepository {
 	return &PushSubscriptionRepository{db: db}
@@ -118,12 +125,7 @@ func (r *PushSubscriptionRepository) ListPushEnabled(ctx context.Context) ([]mod
 	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
 		return nil, err
 	}
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT ps.id, ps.endpoint, ps.key_p256dh, ps.key_auth, ps.user_agent, ps.created_at
-		FROM push_subscriptions ps
-		JOIN users u ON u.id = ps.user_id AND u.status = ?
-		LEFT JOIN user_preferences up ON up.user_id = ps.user_id
-		WHERE ` + pushEnabledPreferencePredicate(r.db.Dialect(), "up") + `
+	query := r.db.Dialect().RewritePlaceholders(pushEnabledSubscriptionSelectSQL + pushEnabledPreferencePredicate(r.db.Dialect(), "up") + `
 		ORDER BY ps.created_at DESC, ps.id DESC`)
 	//#nosec G701 -- query is repository-owned SQL assembled from fixed fragments and passed through the dialect placeholder rewriter; status is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, models.UserStatusActive)
@@ -148,6 +150,50 @@ func (r *PushSubscriptionRepository) ListPushEnabled(ctx context.Context) ([]mod
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating push-enabled subscription rows: %w", err)
+	}
+	return subs, nil
+}
+
+// ListPushEnabledForNotification retrieves subscriptions owned by active users
+// whose push notification preference is enabled and who are in the delivery
+// audience for the notification. SYSTEM notifications (nil libraryID) are sent
+// only to active instance admins; library-scoped notifications are sent to
+// active instance admins and active members of the target library.
+func (r *PushSubscriptionRepository) ListPushEnabledForNotification(ctx context.Context, libraryID *int64) ([]models.PushSubscription, error) {
+	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
+		return nil, err
+	}
+	audiencePredicate, audienceArgs, err := notificationDeliveryAudiencePredicate("u", libraryID)
+	if err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(pushEnabledSubscriptionSelectSQL + pushEnabledPreferencePredicate(r.db.Dialect(), "up") + `
+			AND ` + audiencePredicate + `
+		ORDER BY ps.created_at DESC, ps.id DESC`)
+	args := append([]any{models.UserStatusActive}, audienceArgs...)
+	//#nosec G701 -- query is repository-owned SQL assembled from fixed fragments and passed through the dialect placeholder rewriter; status and audience values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing notification-audience push subscriptions: %w", err)
+	}
+	defer rows.Close()
+
+	var subs []models.PushSubscription
+	for rows.Next() {
+		var sub models.PushSubscription
+		var userAgent sql.NullString
+
+		if err := rows.Scan(
+			&sub.ID, &sub.Endpoint, &sub.KeyP256dh, &sub.KeyAuth, &userAgent, &sub.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning notification-audience push subscription row: %w", err)
+		}
+
+		sub.UserAgent = userAgent.String
+		subs = append(subs, sub)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating notification-audience push subscription rows: %w", err)
 	}
 	return subs, nil
 }

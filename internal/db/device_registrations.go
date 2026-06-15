@@ -13,6 +13,13 @@ type DeviceRegistrationRepository struct {
 	db *DB
 }
 
+const pushEnabledDeviceRegistrationSelectSQL = `
+		SELECT dr.id, dr.device_token, dr.platform, dr.device_name, dr.sns_endpoint_arn, dr.created_at, dr.updated_at
+		FROM device_registrations dr
+		JOIN users u ON u.id = dr.user_id AND u.status = ?
+		LEFT JOIN user_preferences up ON up.user_id = dr.user_id
+		WHERE `
+
 // NewDeviceRegistrationRepository returns a DeviceRegistrationRepository backed by the given DB.
 func NewDeviceRegistrationRepository(db *DB) *DeviceRegistrationRepository {
 	return &DeviceRegistrationRepository{db: db}
@@ -182,12 +189,7 @@ func (r *DeviceRegistrationRepository) ListPushEnabled(ctx context.Context) ([]m
 	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
 		return nil, err
 	}
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT dr.id, dr.device_token, dr.platform, dr.device_name, dr.sns_endpoint_arn, dr.created_at, dr.updated_at
-		FROM device_registrations dr
-		JOIN users u ON u.id = dr.user_id AND u.status = ?
-		LEFT JOIN user_preferences up ON up.user_id = dr.user_id
-		WHERE ` + pushEnabledPreferencePredicate(r.db.Dialect(), "up") + `
+	query := r.db.Dialect().RewritePlaceholders(pushEnabledDeviceRegistrationSelectSQL + pushEnabledPreferencePredicate(r.db.Dialect(), "up") + `
 		ORDER BY dr.created_at DESC, dr.id DESC`)
 	//#nosec G701 -- query is repository-owned SQL assembled from fixed fragments and passed through the dialect placeholder rewriter; status is still bound as a parameter
 	rows, err := r.db.Reader().QueryContext(ctx, query, models.UserStatusActive)
@@ -213,6 +215,51 @@ func (r *DeviceRegistrationRepository) ListPushEnabled(ctx context.Context) ([]m
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating push-enabled device registration rows: %w", err)
+	}
+	return regs, nil
+}
+
+// ListPushEnabledForNotification retrieves device registrations owned by
+// active users whose push notification preference is enabled and who are in the
+// delivery audience for the notification. SYSTEM notifications (nil libraryID)
+// are sent only to active instance admins; library-scoped notifications are
+// sent to active instance admins and active members of the target library.
+func (r *DeviceRegistrationRepository) ListPushEnabledForNotification(ctx context.Context, libraryID *int64) ([]models.DeviceRegistration, error) {
+	if _, err := claimLegacyUserlessPushDeviceRows(ctx, r.db); err != nil {
+		return nil, err
+	}
+	audiencePredicate, audienceArgs, err := notificationDeliveryAudiencePredicate("u", libraryID)
+	if err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(pushEnabledDeviceRegistrationSelectSQL + pushEnabledPreferencePredicate(r.db.Dialect(), "up") + `
+			AND ` + audiencePredicate + `
+		ORDER BY dr.created_at DESC, dr.id DESC`)
+	args := append([]any{models.UserStatusActive}, audienceArgs...)
+	//#nosec G701 -- query is repository-owned SQL assembled from fixed fragments and passed through the dialect placeholder rewriter; status and audience values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing notification-audience device registrations: %w", err)
+	}
+	defer rows.Close()
+
+	var regs []models.DeviceRegistration
+	for rows.Next() {
+		var reg models.DeviceRegistration
+		var deviceName, snsEndpointARN sql.NullString
+
+		if err := rows.Scan(
+			&reg.ID, &reg.DeviceToken, &reg.Platform, &deviceName, &snsEndpointARN, &reg.CreatedAt, &reg.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning notification-audience device registration row: %w", err)
+		}
+
+		reg.DeviceName = deviceName.String
+		reg.SNSEndpointARN = snsEndpointARN.String
+		regs = append(regs, reg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating notification-audience device registration rows: %w", err)
 	}
 	return regs, nil
 }

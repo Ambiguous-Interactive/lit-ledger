@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { http, HttpResponse } from "msw";
 import { useEffect, type ReactNode } from "react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 
@@ -268,16 +268,15 @@ describe("Library", () => {
         }),
       ),
     );
-    const queryClient = makeTestQueryClient();
-    render(
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={["/library?mediaType=physical"]}>
-          <LocationProbe />
-          <Routes>
-            <Route path="/library" element={<Library />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
+    renderWithProviders(
+      <>
+        <LocationProbe />
+        <Library />
+      </>,
+      {
+        initialEntries: ["/library?mediaType=physical"],
+        routePath: "/library",
+      },
     );
     const user = userEvent.setup();
     const input = await screen.findByPlaceholderText(/search books/i);

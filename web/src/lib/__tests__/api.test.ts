@@ -2,7 +2,13 @@ import { describe, it, expect } from "vitest";
 import { http, HttpResponse } from "msw";
 
 import { server } from "@/test/msw-server";
-import { getBooks, getVAPIDPublicKey, resetConfigKey } from "@/lib/api";
+import {
+  enqueueEnrichmentJob,
+  getBooks,
+  getVAPIDPublicKey,
+  previewEnrichmentJob,
+  resetConfigKey,
+} from "@/lib/api";
 
 describe("getBooks", () => {
   it("serializes multi-select source filter as repeated ?source= params", async () => {
@@ -77,6 +83,49 @@ describe("getVAPIDPublicKey", () => {
     await expect(getVAPIDPublicKey()).resolves.toEqual({
       publicKey: "test-public-key",
     });
+  });
+});
+
+describe("enrichment job request helpers", () => {
+  it("serializes libraryId as a top-level preview/enqueue field", async () => {
+    const seen: Array<{ path: string; body: unknown }> = [];
+    server.use(
+      http.post("/api/enrichment/jobs/preview", async ({ request }) => {
+        seen.push({
+          path: new URL(request.url).pathname,
+          body: await request.json(),
+        });
+        return HttpResponse.json({ data: { count: 4 } });
+      }),
+      http.post("/api/enrichment/jobs", async ({ request }) => {
+        seen.push({
+          path: new URL(request.url).pathname,
+          body: await request.json(),
+        });
+        return HttpResponse.json({ data: { jobId: 17 } });
+      }),
+    );
+
+    await previewEnrichmentJob({ titleContains: "ring" }, { libraryId: 22 });
+    await enqueueEnrichmentJob(
+      { titleContains: "ring" },
+      { libraryId: 22, confidenceFloor: 0.91 },
+    );
+
+    expect(seen).toEqual([
+      {
+        path: "/api/enrichment/jobs/preview",
+        body: { libraryId: 22, filter: { titleContains: "ring" } },
+      },
+      {
+        path: "/api/enrichment/jobs",
+        body: {
+          libraryId: 22,
+          filter: { titleContains: "ring" },
+          confidenceFloor: 0.91,
+        },
+      },
+    ]);
   });
 });
 

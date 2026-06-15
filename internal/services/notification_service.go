@@ -100,34 +100,13 @@ func NewNotificationService(repo *db.NotificationRepository, membershipRepo *db.
 	return svc
 }
 
-// Create validates and persists a notification (now including its LibraryID:
+// Create validates and persists a notification (including its LibraryID:
 // nil = SYSTEM/instance-admin-only, non-nil = scoped to that library's active
-// members), then broadcasts it.
-//
-// HONEST NOTE on the fan-out for this slice — two of the fan-out paths are NOT
-// library-filtered, so they DO cross library boundaries:
-//
-//   - /api/events bus frame: publishToBus emits {id,type,category} only (no
-//     title/body), but EventsHandler.Stream does no per-user/library filtering,
-//     so ANY authenticated /api/events subscriber learns the notification's
-//     existence and its category — and category is itself semantic (e.g.
-//     "loan_overdue", "backup_failed"), so this is a real, if narrow, leak of a
-//     library-scoped/SYSTEM notification's existence + kind across libraries.
-//   - Web Push (internal/notifications/webpush.go) and SNS
-//     (internal/notifications/sns.go): these currently fan out the FULL
-//     title+body to ALL devices across ALL users, with no per-recipient
-//     audience filtering. Per-recipient scoping is deferred to a later slice.
-//
-// Both are acceptable ONLY because there is no production producer of Create yet
-// (no creation site threads a library id through, so this whole path runs only
-// in tests). The TestNoUnscopedNotificationProducerUntilFanoutFiltered source
-// tripwire (internal/services/notification_producer_guard_contract_test.go)
-// fails the build if any production .go file becomes a Create producer before
-// these paths are made membership-aware, so the leak cannot be silently
-// activated.
-//
-// The legacy in-process Stream channel, by contrast, IS membership-filtered at
-// the delivery boundary (see Stream / notificationVisibleToStreamScope).
+// members), then fans it out through every live delivery channel. Web Push and
+// SNS fan-out use repository-level audience filters; the universal /api/events
+// stream filters notification-created frames per connected principal before
+// writing SSE bytes; and the legacy in-process Stream channel filters at the
+// notification stream delivery boundary.
 func (s *NotificationService) Create(ctx context.Context, notification *models.Notification) (int64, error) {
 	if notification.Title == "" {
 		return 0, &ValidationError{Field: "title", Message: "is required"}
@@ -144,21 +123,35 @@ func (s *NotificationService) Create(ctx context.Context, notification *models.N
 		return 0, err
 	}
 
-	s.broadcast(notification)
+	s.broadcast(cloneNotificationForFanout(notification))
 
 	if s.webPush != nil {
+		notificationSnapshot := cloneNotificationForFanout(notification)
 		runAsyncNotificationSend(s.logger, "web push", func() error {
-			return s.webPush.SendNotificationFromModel(context.Background(), notification)
+			return s.webPush.SendNotificationFromModel(context.Background(), notificationSnapshot)
 		})
 	}
 
 	if s.snsPush != nil {
+		notificationSnapshot := cloneNotificationForFanout(notification)
 		runAsyncNotificationSend(s.logger, "sns push", func() error {
-			return s.snsPush.SendNotificationFromModel(context.Background(), notification)
+			return s.snsPush.SendNotificationFromModel(context.Background(), notificationSnapshot)
 		})
 	}
 
 	return id, nil
+}
+
+func cloneNotificationForFanout(notification *models.Notification) *models.Notification {
+	if notification == nil {
+		return nil
+	}
+	clone := *notification
+	if notification.LibraryID != nil {
+		libraryID := *notification.LibraryID
+		clone.LibraryID = &libraryID
+	}
+	return &clone
 }
 
 // GetByIDForPrincipal retrieves a notification by its ID, computing the IsRead
@@ -237,14 +230,24 @@ func (s *NotificationService) DeleteForPrincipal(ctx context.Context, principal 
 	return nil
 }
 
+// EventVisibleToUser reports whether a notification /api/events frame that
+// names notification id may be written for userID, re-checking current
+// active-user and membership/admin state from the database at delivery time.
+func (s *NotificationService) EventVisibleToUser(ctx context.Context, userID, id int64) (bool, error) {
+	if userID <= 0 {
+		return false, ErrUnauthenticated
+	}
+	return s.repo.EventVisibleToUser(ctx, userID, id)
+}
+
 // StreamVisibilityForPrincipal computes the notification visibility scope for an
 // SSE stream connection. Instance admins are unrestricted (set is nil); other
 // principals get a set of the library ids they are active members of, matching
-// the role/revocation predicate used by bookVisibleToUserCondition (so SSE
-// delivery agrees with the List/GetByID membership filter). It is evaluated once
-// at connect; mid-connection membership changes are not reflected until the
-// client reconnects, which is acceptable because every delivered frame also
-// nudges a refetch of the membership-filtered List.
+// the role/revocation predicate used by the repository library visibility
+// predicate (so SSE delivery agrees with the List/GetByID membership filter).
+// It is evaluated once at connect; mid-connection membership changes are not
+// reflected until the client reconnects, which is acceptable because every
+// delivered frame also nudges a refetch of the membership-filtered List.
 func (s *NotificationService) StreamVisibilityForPrincipal(ctx context.Context, principal *AuthPrincipal) (map[int64]struct{}, bool, error) {
 	if principal == nil || principal.User.ID <= 0 {
 		return nil, false, ErrUnauthenticated
@@ -266,8 +269,8 @@ func (s *NotificationService) StreamVisibilityForPrincipal(ctx context.Context, 
 }
 
 // membershipGrantsStreamVisibility reports whether a single membership puts its
-// library into the SSE stream visibility set. It mirrors
-// bookVisibleToUserCondition: the membership must NOT be revoked (RevokedAt is
+// library into the SSE stream visibility set. It mirrors the repository
+// library visibility predicate: the membership must NOT be revoked (RevokedAt is
 // nil) AND carry a visibility-granting role (library admin, contributor, or
 // reader). The two conditions are deliberately ANDed and pinned independently —
 // the RevokedAt guard must exclude a revoked membership even if a future schema
@@ -294,9 +297,9 @@ func membershipGrantsStreamVisibility(m models.LibraryMembership) bool {
 // StreamVisibilityForPrincipal). unrestricted (instance admin) sees everything;
 // a SYSTEM notification (nil LibraryID) is never visible to a non-admin;
 // otherwise the notification's read-normalized library must be in the member
-// set. This mirrors bookVisibleToUserCondition: a nil/NULL library never
-// matches a non-admin's membership set, while legacy library_id=0 rows map to
-// the shared default library.
+// set. This mirrors the repository library visibility predicate: a nil/NULL
+// library never matches a non-admin's membership set, while legacy library_id=0
+// rows map to the shared default library.
 func (s *NotificationService) NotificationVisibleToStreamScope(n *models.Notification, set map[int64]struct{}, unrestricted bool) bool {
 	return notificationVisibleToStreamScope(n, set, unrestricted)
 }
@@ -413,7 +416,10 @@ func (s *NotificationService) broadcast(notification *models.Notification) {
 // consumers (the universal /api/events stream, ring-buffer dashboard, and
 // query-cache invalidator) can react without depending on the legacy
 // per-service SSE plumbing. The payload is intentionally slim — id, kind —
-// so unbounded-size notification bodies do not bloat every fan-out frame.
+// so unbounded-size notification bodies do not bloat every fan-out frame. The
+// /api/events handler checks the notification resource against the connected
+// principal before writing created frames, so this global bus publication does
+// not become a cross-library SSE leak.
 // Read state is deliberately omitted: it is per-user (tracked in
 // notification_read_state), not a property of the broadcast row, so it cannot
 // be represented in a single global fan-out frame. Consumers refetch their own

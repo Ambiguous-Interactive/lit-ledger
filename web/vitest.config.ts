@@ -13,7 +13,7 @@ export default mergeConfig(
     test: {
       globals: true,
       environment: "jsdom",
-      setupFiles: ["./src/test/setup.ts"],
+      setupFiles: ["./src/test/web-stream-polyfill.ts", "./src/test/setup.ts"],
       // Include both the React component suite under src/ AND the
       // custom ESLint rule-tester suite under eslint-rules/__tests__.
       // The rule-tester tests are JS (no JSX, no TS) but vitest's

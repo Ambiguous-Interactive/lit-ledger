@@ -1662,6 +1662,13 @@ export interface EnrichmentJobOverrides {
   mergeStrategy?: "blank-wins" | "confident-overwrite";
 }
 
+export interface EnrichmentJobTargetOptions {
+  libraryId?: number;
+}
+
+export interface EnrichmentJobRequestOptions
+  extends EnrichmentJobTargetOptions, EnrichmentJobOverrides {}
+
 export interface PreviewEnrichmentJobResponse {
   count: number;
 }
@@ -1674,14 +1681,17 @@ export interface PreviewEnrichmentJobResponse {
  */
 export function enqueueEnrichmentJob(
   filter: EnrichmentFilter,
-  overrides: EnrichmentJobOverrides = {},
+  options: EnrichmentJobRequestOptions = {},
 ): Promise<ItemResponse<EnqueueEnrichmentJobResponse>> {
   const body: Record<string, unknown> = { filter };
-  if (overrides.confidenceFloor !== undefined) {
-    body.confidenceFloor = overrides.confidenceFloor;
+  if (options.libraryId !== undefined) {
+    body.libraryId = options.libraryId;
   }
-  if (overrides.mergeStrategy !== undefined) {
-    body.mergeStrategy = overrides.mergeStrategy;
+  if (options.confidenceFloor !== undefined) {
+    body.confidenceFloor = options.confidenceFloor;
+  }
+  if (options.mergeStrategy !== undefined) {
+    body.mergeStrategy = options.mergeStrategy;
   }
   return fetchApi<ItemResponse<EnqueueEnrichmentJobResponse>>(
     "/enrichment/jobs",
@@ -1691,15 +1701,20 @@ export function enqueueEnrichmentJob(
 
 /**
  * Preview the count of books matched by a filter without enqueuing.
- * Rate-limited identically to enqueueEnrichmentJob (1 hit / 10 s per IP),
- * so callers should debounce filter changes before re-firing.
+ * Callers should debounce filter changes before re-firing so the dialog stays
+ * responsive and does not churn through redundant DB reads.
  */
 export function previewEnrichmentJob(
   filter: EnrichmentFilter,
+  options: EnrichmentJobTargetOptions = {},
 ): Promise<ItemResponse<PreviewEnrichmentJobResponse>> {
+  const body: Record<string, unknown> = { filter };
+  if (options.libraryId !== undefined) {
+    body.libraryId = options.libraryId;
+  }
   return fetchApi<ItemResponse<PreviewEnrichmentJobResponse>>(
     "/enrichment/jobs/preview",
-    { method: "POST", body: JSON.stringify({ filter }) },
+    { method: "POST", body: JSON.stringify(body) },
   );
 }
 

@@ -90,12 +90,13 @@ func TestEventsEnvelopeContract(t *testing.T) {
 		topic := topic
 		t.Run(topic, func(t *testing.T) {
 			beforePublish := time.Now().Add(-time.Second)
-			bus.Publish(context.Background(), eventbus.MustNewEvent(
-				topic,
-				eventbus.ActionStatus,
-				eventbus.WithResource("contract-test", topic),
+			opts := []eventbus.Option{
 				eventbus.WithPayload(map[string]any{"contract": topic}),
-			))
+			}
+			if topic != eventbus.TopicNotifications {
+				opts = append(opts, eventbus.WithResource("contract-test", topic))
+			}
+			bus.Publish(context.Background(), eventbus.MustNewEvent(topic, eventbus.ActionStatus, opts...))
 
 			select {
 			case frame, ok := <-frames:

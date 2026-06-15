@@ -97,16 +97,18 @@ describe("EbookSync", () => {
     // slow runner a bare type-then-click could click a still-disabled button
     // (a no-op) and never issue the POST. `typeInto` waits for the value and
     // `clickWhenEnabled` waits for the button to enable.
-    const nameInput = screen.getAllByRole("textbox")[0] as HTMLInputElement;
-    await typeInto(user, nameInput, "My Watcher");
+    await screen.findByLabelText(/^name$/i);
+    await typeInto(user, () => screen.getByLabelText(/^name$/i), "My Watcher");
 
-    const folder = (await screen.findByLabelText(
-      /folder path/i,
-    )) as HTMLInputElement;
-    await typeInto(user, folder, "/ebooks/inbox");
-
-    await clickWhenEnabled(
+    await screen.findByLabelText(/folder path/i);
+    await typeInto(
       user,
+      () => screen.getByLabelText(/folder path/i),
+      "/ebooks/inbox",
+    );
+
+    await screen.findByRole("button", { name: /^create$/i });
+    await clickWhenEnabled(user, () =>
       screen.getByRole("button", { name: /^create$/i }),
     );
 
@@ -180,16 +182,22 @@ describe("EbookSync", () => {
     await user.selectOptions(librarySelect, "11");
     expect(librarySelect.value).toBe("11");
 
-    const nameInput = screen.getAllByRole("textbox")[0] as HTMLInputElement;
-    await typeInto(user, nameInput, "Shared Watcher");
-
-    const folder = (await screen.findByLabelText(
-      /folder path/i,
-    )) as HTMLInputElement;
-    await typeInto(user, folder, "/shared/ebooks");
-
-    await clickWhenEnabled(
+    await screen.findByLabelText(/^name$/i);
+    await typeInto(
       user,
+      () => screen.getByLabelText(/^name$/i),
+      "Shared Watcher",
+    );
+
+    await screen.findByLabelText(/folder path/i);
+    await typeInto(
+      user,
+      () => screen.getByLabelText(/folder path/i),
+      "/shared/ebooks",
+    );
+
+    await screen.findByRole("button", { name: /^create$/i });
+    await clickWhenEnabled(user, () =>
       screen.getByRole("button", { name: /^create$/i }),
     );
 
@@ -203,6 +211,34 @@ describe("EbookSync", () => {
         }),
       );
     });
+  });
+
+  it("non-admins without administered libraries cannot create sync configs", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            libraryRoles: {
+              "13": "reader",
+            },
+          },
+        }),
+      ),
+    );
+
+    renderWithProviders(<EbookSync />);
+    await user.click(
+      await screen.findByRole("button", { name: /add sync config/i }),
+    );
+
+    expect(
+      await screen.findByText(/library admin access is required/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^library$/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^create$/i })).toBeDisabled();
   });
 
   it("Create button is disabled when name is empty", async () => {

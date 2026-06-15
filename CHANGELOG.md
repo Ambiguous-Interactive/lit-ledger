@@ -93,7 +93,26 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   Phase 6 (`ActivityService` was previously classified `authenticated` and
   exposed the active enrichment job's id and progress to any signed-in user).
 
+- Membership-filter notification creation fan-out. Persisted notifications sent
+  via Web Push and SNS now enumerate only active push-enabled recipients in the
+  notification's audience: SYSTEM notifications reach active instance admins,
+  and library-scoped notifications reach active instance admins plus active
+  members of that library, using a snapshot of the persisted notification model
+  for async sends. The universal `/api/events` stream now filters every
+  notification frame that names a notification resource against live active-user
+  and current admin/membership state before writing SSE bytes, so a signed-in
+  user cannot learn another library's notification id, type, category, or
+  lifecycle timing from notification events.
+
+- Let scoped library admins choose the target library in the bulk enrichment
+  dialog. The web preview and enqueue calls now send the selected top-level
+  `libraryId`, while instance admins continue to omit it.
+
 ### Changed
+
+- Fail closed in library-targeted web create forms when a scoped user has no
+  administered libraries, showing an explicit library-admin access message
+  instead of offering a submit path without `libraryId`.
 
 - Normalize Calibre and folder watcher queued-event drain loops to conventional
   counted iteration and add boundary coverage for non-positive drain limits.

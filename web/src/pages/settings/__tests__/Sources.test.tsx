@@ -141,17 +141,19 @@ describe("Sources page", () => {
     // (macOS/Windows) the state update lags: a bare type-then-click clicks a
     // still-disabled button (a no-op) and no POST is ever issued. `typeInto`
     // waits for the value; `clickWhenEnabled` waits for the button.
-    const labelInput = await screen.findByLabelText(/^label$/i);
-    await typeInto(user, labelInput, "My LT");
+    await screen.findByLabelText(/^label$/i);
+    await typeInto(user, () => screen.getByLabelText(/^label$/i), "My LT");
     // The username field is rendered from the connector's settings schema, so
     // it only exists once the connectors query has resolved — `findByLabelText`
     // waits for that schema-driven render to complete before we type.
-    const usernameInput = await screen.findByLabelText(/username/i);
-    await typeInto(user, usernameInput, "alice");
+    await screen.findByLabelText(/username/i);
+    await typeInto(user, () => screen.getByLabelText(/username/i), "alice");
     // Re-query the submit button right before clicking (rather than holding a
     // stale reference across re-renders) and only click once it is enabled.
-    const createButton = await screen.findByRole("button", { name: /create/i });
-    await clickWhenEnabled(user, createButton);
+    await screen.findByRole("button", { name: /create/i });
+    await clickWhenEnabled(user, () =>
+      screen.getByRole("button", { name: /create/i }),
+    );
 
     // Assert the POST body carried sourceId + label + the form-collected
     // settings object. If this fails, the messages above (input value never
@@ -176,6 +178,7 @@ describe("Sources page", () => {
   });
 
   it("library admins submit source configs for the selected administered library", async () => {
+    const steps: string[] = [];
     server.use(
       http.get("/api/auth/me", () =>
         HttpResponse.json({
@@ -248,26 +251,41 @@ describe("Sources page", () => {
     const user = userEvent.setup();
     renderWithProviders(<Sources />);
     await screen.findByText(/no sources configured/i);
+    steps.push("initial configs loaded");
 
     await user.click(screen.getByRole("button", { name: /add source/i }));
+    steps.push("add source picker opened");
     await user.click(
       await screen.findByRole("button", { name: /librarything/i }),
     );
+    steps.push("librarything connector selected");
 
     const librarySelect = (await screen.findByLabelText(
       /^library$/i,
     )) as HTMLSelectElement;
     await user.selectOptions(librarySelect, "11");
     expect(librarySelect.value).toBe("11");
+    steps.push(`library selected: ${librarySelect.value}`);
 
-    await typeInto(user, await screen.findByLabelText(/^label$/i), "Shared LT");
-    await typeInto(user, await screen.findByLabelText(/username/i), "shared");
-    await clickWhenEnabled(
-      user,
-      await screen.findByRole("button", { name: /create/i }),
+    await screen.findByLabelText(/^label$/i);
+    await typeInto(user, () => screen.getByLabelText(/^label$/i), "Shared LT");
+    steps.push("label entered");
+    await screen.findByLabelText(/username/i);
+    await typeInto(user, () => screen.getByLabelText(/username/i), "shared");
+    steps.push("username entered");
+    await screen.findByRole("button", { name: /create/i });
+    await clickWhenEnabled(user, () =>
+      screen.getByRole("button", { name: /create/i }),
     );
+    steps.push("create clicked");
 
     await waitFor(() => {
+      if (capturedBody === null) {
+        throw new Error(
+          "source config POST was not captured after create click; " +
+            `completed steps: ${steps.join(" -> ")}`,
+        );
+      }
       expect(capturedBody).toEqual(
         expect.objectContaining({
           libraryId: 11,
@@ -278,6 +296,56 @@ describe("Sources page", () => {
         }),
       );
     });
+  }, 15000);
+
+  it("non-admins without administered libraries cannot create source configs", async () => {
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            libraryRoles: {
+              "13": "reader",
+            },
+          },
+        }),
+      ),
+      http.get("/api/source-connectors", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: "librarything",
+              displayName: "LibraryThing",
+              icon: "library",
+              capabilities: ["one_shot_import", "test_connection"],
+              settingsSchema: {
+                type: "object",
+                properties: {
+                  username: { type: "string" },
+                },
+              },
+            },
+          ],
+          meta: { total: 1, limit: 1, offset: 0 },
+        }),
+      ),
+    );
+
+    const user = userEvent.setup();
+    renderWithProviders(<Sources />);
+    await screen.findByText(/no sources configured/i);
+
+    await user.click(screen.getByRole("button", { name: /add source/i }));
+    await user.click(
+      await screen.findByRole("button", { name: /librarything/i }),
+    );
+
+    expect(
+      await screen.findByText(/library admin access is required/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^label$/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^library$/i)).not.toBeInTheDocument();
   });
 
   it("shows the add-source picker populated from connectors", async () => {
