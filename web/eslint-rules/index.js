@@ -26,6 +26,12 @@
  *     `data-stat-card-zero-policy`. See ./stat-card-zero-policy.js.
  *   - no-dom-query-optional-assertion: tests must assert queried DOM elements
  *     exist before reading attributes/classes/text from them.
+ *   - no-raw-tab-roles: use the shared Tabs primitive instead of hand-rolled
+ *     tab ARIA roles.
+ *   - no-reactnode-in-paragraph: ReactNode values may contain block content,
+ *     so don't render them directly inside `<p>`.
+ *   - no-reactnode-truthiness: ReactNode values may be renderable falsy
+ *     values, so optional render guards must use explicit nullish checks.
  */
 
 import noBarePathInput from "./no-bare-path-input.js";
@@ -38,6 +44,9 @@ import dashboardDensityCap from "./dashboard-density-cap.js";
 import noRawDataErrorText from "./no-raw-data-error-text.js";
 import statCardZeroPolicy from "./stat-card-zero-policy.js";
 import noDomQueryOptionalAssertion from "./no-dom-query-optional-assertion.js";
+import noRawTabRoles from "./no-raw-tab-roles.js";
+import noReactNodeInParagraph from "./no-reactnode-in-paragraph.js";
+import noReactNodeTruthiness from "./no-reactnode-truthiness.js";
 
 const plugin = {
   meta: {
@@ -54,6 +63,9 @@ const plugin = {
     "no-raw-data-error-text": noRawDataErrorText,
     "stat-card-zero-policy": statCardZeroPolicy,
     "no-dom-query-optional-assertion": noDomQueryOptionalAssertion,
+    "no-raw-tab-roles": noRawTabRoles,
+    "no-reactnode-in-paragraph": noReactNodeInParagraph,
+    "no-reactnode-truthiness": noReactNodeTruthiness,
   },
 };
 

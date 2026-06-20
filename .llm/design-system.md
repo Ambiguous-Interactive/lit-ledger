@@ -34,7 +34,11 @@ references.
 
 Status tones must use semantic tokens: `success`, `warning`, `destructive`,
 and `info`. Avoid raw `green-*`, `amber-*`, `blue-*`, and `red-*` classes in
-new code.
+new code. This is machine-enforced for production web UI by
+`web/src/__tests__/no-raw-palette-color-classes.test.ts`, which fails the build
+on any raw chromatic Tailwind palette utility class (e.g. `text-emerald-500`,
+`dark:bg-red-400`). The guard covers class syntax only; fixed hex hues in chart
+`fill`/`stroke` props still need a theme-aware categorical palette (follow-up).
 
 Primary action states must preserve WCAG AA contrast in every built-in theme.
 Dusk uses dark foreground text on primary controls; do not assume

@@ -2584,13 +2584,30 @@ UI surface area.
 - [ ] Decide the long-term role of `design-system/`: canonical reference,
       exploratory prototype, or generator input. Until then, production code
       should not import prototype globals directly.
-- [ ] Finish productionizing shared primitives:
-  - icon button.
-  - avatar.
-  - tabs/segmented controls.
-  - menus/dropdowns.
-  - toast/status banners.
-  - upload/status/progress widgets.
+- [x] Finish productionizing shared primitives. ✅ Added accessible,
+      token-driven primitives under `web/src/components/ui/`, each with red-green
+      Vitest coverage and a shared `status-tone.ts` (icon/color/role/surface) +
+      `mergeRefs` (`@/lib/utils`) seam. Adoption across existing surfaces is the
+      separate "Migrate high-value web surfaces" item below.
+  - icon button — `IconButton` (`icon-button.tsx`) reuses the `Button` visual
+    contract at square sizes and forces an accessible name via a required
+    `label`.
+  - avatar — `Avatar` (`avatar.tsx`) with an image → initials → person-icon
+    fallback chain and a `role="img"` accessible name.
+  - tabs/segmented controls — `Tabs`/`TabsList`/`TabsTrigger`/`TabsContent`
+    (`tabs.tsx`): WAI-ARIA tablist, roving tabindex, arrow/Home/End automatic
+    activation, `line`+`segmented` variants, controlled/uncontrolled value, and
+    a keyboard entry point even when no value matches a tab.
+  - menus/dropdowns — `DropdownMenu` family (`dropdown-menu.tsx`): WAI-ARIA menu
+    button with arrow/Home/End navigation, first-character type-ahead,
+    Escape/Tab close, outside-click dismissal, and focus restoration to the
+    trigger.
+  - toast/status banners — transient `ToastProvider`/`useToast` (`toast.tsx`)
+    with two always-mounted live regions (polite + assertive) for reliable
+    announcement, plus the inline `Banner` callout (`banner.tsx`).
+  - upload/status/progress widgets — accessible determinate/indeterminate
+    `Progress` (`progress.tsx`); file upload continues through the existing
+    `FileUploadButton`, and status surfaces use `Banner`/`Toast`/`Pill`.
 - [ ] Migrate high-value web surfaces to the new design system:
   - auth/login/invite/bootstrap/callback states.
   - setup and library-seed onboarding.
@@ -2600,9 +2617,20 @@ UI surface area.
   - contacts, loans, and membership management.
   - activity and observability.
   - imports/exports, ebook sync, source configuration, and Calibre screens.
-- [ ] Define the mobile token/theme module for `apps/mobile` so Expo screens
+- [x] Define the mobile token/theme module for `apps/mobile` so Expo screens
       share the same semantic palette, typography intent, spacing, and density
-      rules instead of re-creating web styles by hand.
+      rules instead of re-creating web styles by hand. ✅ Added
+      `apps/mobile/src/theme/` (`tokens.ts` + `ThemeProvider.tsx`): the
+      warm/paper/dusk palette, radius scale, density spacing, primary font
+      families, motion durations, and an RN elevation scale, all mirrored from
+      the web token bridge `web/src/index.css`. `buildTheme(name, density)`
+      returns a fully-cloned `Theme`; `ThemeProvider`/`useTheme` resolve the
+      active theme from the system color scheme (warm light / dusk dark) with
+      optional theme/density overrides. The auth/connect/callback Expo screens
+      now consume the theme instead of ad-hoc hex. `theme-parity.test.ts`
+      parses `web/src/index.css` and asserts the mobile module mirrors every
+      color/radius/density/motion/font/shadow-tint token, so the two clients
+      cannot drift.
 - [ ] Define reader-facing mobile/web screen patterns:
   - catalog browse/search.
   - book detail.
@@ -2611,8 +2639,33 @@ UI surface area.
   - loans.
   - notifications.
   - settings/profile.
-- [ ] Replace legacy raw semantic color classes in production UI with design
-      tokens or shared tone components.
+- [x] Replace legacy raw semantic color classes in production UI with design
+      tokens or shared tone components. ✅ Migrated all 20 production web
+      surfaces off raw Tailwind palette classes (`text-emerald-500`,
+      `bg-green-100`, solid `bg-green-600 text-white` status badges, `gray-*`
+      chrome, etc.) onto the semantic token vocabulary
+      (`text-success`/`bg-success-bg`, `text-warning`/`bg-warning-bg`,
+      `text-destructive`/`bg-destructive/10`, `text-info`/`bg-info-bg`, and
+      neutral `bg-card`/`border-border`/`text-foreground`/`text-muted-foreground`)
+      plus the shared `Button`/`Badge` primitives. Status surfaces follow the
+      vetted `status-tone.ts` convention (tone-tinted background + `text-foreground`
+      body + tone-colored icon). This also fixes a latent theme bug: raw `dark:`
+      variants key off `prefers-color-scheme`, never the app's selected
+      `data-theme`, so they ignored the warm/paper/dusk choice — the semantic
+      tokens are theme-aware via `applyTheme()`. Dead `coverColor` helper removed.
+      A regression guard (`web/src/__tests__/no-raw-palette-color-classes.test.ts`)
+      fails the build on any raw chromatic palette utility class across all 22
+      Tailwind hue families, with detector self-checks and a vacuous-pass guard.
+- [ ] Give the observability charts (`RequestRatePanel`, `LatencyPanel`,
+      `LogsPanel`) a theme-aware categorical color palette: they still hardcode
+      raw hex series colors (`#dc2626`, `#16a34a`, …) in `fill`/`stroke` props
+      that ignore the warm/paper/dusk themes. Out of scope for the semantic
+      color-class sweep above and not caught by the class-based guard.
+- [ ] Darken the warm/paper `warning` token (`--ll-warn-500`) a notch so amber
+      status icons/dots clear the WCAG 1.4.11 non-text 3:1 floor on light
+      surfaces (currently ~2.4–3.1:1 on canvas/tint), then re-vet
+      `status-tone-contrast.test.ts`. A directional palette tweak deferred from
+      the class sweep.
 - [ ] Add visual-regression coverage for critical routes at desktop and mobile
       widths before declaring the overhaul complete.
 
@@ -2621,7 +2674,8 @@ UI surface area.
 - `.llm/design-system.md`: canonical design-system guidance for agents and reviewers.
 - `web/src/index.css`: production web token bridge and density variables.
 - `web/src/components/ui/*`: accessible production primitives.
-- Future mobile theme module under `apps/mobile`.
+- `apps/mobile/src/theme/*`: mobile token/theme module (`buildTheme`,
+  `ThemeProvider`, `useTheme`) mirroring `web/src/index.css`. ✅
 
 ### Acceptance Criteria
 

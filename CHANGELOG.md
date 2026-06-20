@@ -10,6 +10,15 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add a shared mobile design-token/theme module (`apps/mobile/src/theme/`) so
+  Expo screens render with the same warm/paper/dusk palette, radius scale,
+  density spacing, typography intent, motion durations, and elevation as the
+  web app. `ThemeProvider`/`useTheme` follow the system color scheme (warm in
+  light mode, dusk in dark mode) with optional theme/density overrides; the
+  connect/library-access and OIDC callback screens now use semantic tokens
+  instead of ad-hoc colors. A parity test pins the module to the canonical web
+  token bridge so the two clients cannot drift.
+
 - Add the Phase 6 library-membership foundation: additive SQLite/Postgres
   `libraries` and `library_memberships` tables, dual-database repository
   contracts, and atomic library-role invitation redemption that binds canonical
@@ -108,7 +117,27 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   dialog. The web preview and enqueue calls now send the selected top-level
   `libraryId`, while instance admins continue to omit it.
 
+- Add Phase 6.5 shared web design-system primitives under
+  `web/src/components/ui/`: `IconButton`, `Avatar`, accessible `Tabs`
+  (line/segmented), `DropdownMenu` (with type-ahead and focus restoration),
+  a transient `Toast` system with persistent ARIA live regions, an inline
+  `Banner` callout, and a determinate/indeterminate `Progress` bar. All are
+  keyboard-accessible, WCAG AA-contrast tested, and theme-aware (warm/paper/
+  dusk), backed by a shared `status-tone` token map and a `mergeRefs` helper.
+
 ### Changed
+
+- Migrate the production web UI off raw Tailwind palette color classes
+  (`text-emerald-500`, `bg-green-100`, solid `bg-green-600` status badges,
+  `gray-*` chrome, etc.) onto the semantic design-token vocabulary
+  (`text-success`/`bg-success-bg`, `text-warning`, `text-destructive`,
+  `text-info`, `bg-card`, `text-muted-foreground`, …) and shared
+  `Button`/`Badge` primitives across dashboard, library, book detail, loans,
+  contacts, recommendations, settings, setup, ebook-sync, import/export,
+  notifications, and filesystem/observability surfaces. Status indicators now
+  track the selected warm/paper/dusk theme correctly — previously their `dark:`
+  color variants keyed off the OS `prefers-color-scheme` and ignored the
+  in-app theme choice. A build-time guard prevents new raw palette classes.
 
 - Fail closed in library-targeted web create forms when a scoped user has no
   administered libraries, showing an explicit library-admin access message
@@ -471,6 +500,17 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Web tabs and dialogs now keep ARIA ID references valid, tabs preserve
+  inactive panel state, menus and non-modal popovers dismiss on outside pointer
+  interactions without stealing the clicked target's focus/click, and toasts,
+  banners, and dialog descriptions avoid rendering rich React content inside
+  paragraph elements.
+- Toasts, banners, linked list rows, and filesystem dialogs now preserve
+  renderable falsy content such as `0` and explicitly empty descriptions, with
+  a frontend ESLint guard preventing future ReactNode truthiness regressions.
+- Mobile sidebar navigation now closes the drawer without refocusing the menu
+  trigger; route-changing actions move focus to the page content while explicit
+  dismissals still restore trigger focus.
 - Calibre metadata and ebook folder watchers now drain already queued file
   events before firing debounced callbacks, preventing duplicate callbacks for
   one rapid write burst when coverage or host load delays event handling.

@@ -1,13 +1,12 @@
 import { describe, it, expect } from "vitest";
 
+import { requireElement } from "@/test/dom-assertions";
 import { renderWithProviders, screen } from "@/test/test-utils";
 import { LinkedListRow } from "@/components/LinkedListRow";
 
 describe("LinkedListRow", () => {
   it("renders as a <Link> with the correct href", () => {
-    renderWithProviders(
-      <LinkedListRow to="/books/42" primary="Moby Dick" />,
-    );
+    renderWithProviders(<LinkedListRow to="/books/42" primary="Moby Dick" />);
     const link = screen.getByRole("link");
     expect(link.getAttribute("href")).toBe("/books/42");
   });
@@ -25,10 +24,22 @@ describe("LinkedListRow", () => {
   });
 
   it("renders only primary when secondary is omitted", () => {
-    renderWithProviders(
-      <LinkedListRow to="/books/1" primary="Title Only" />,
-    );
+    renderWithProviders(<LinkedListRow to="/books/1" primary="Title Only" />);
     expect(screen.getByText("Title Only")).toBeInTheDocument();
+  });
+
+  it("renders zero-valued optional ReactNode slots", () => {
+    renderWithProviders(
+      <LinkedListRow
+        to="/books/42"
+        primary="Moby Dick"
+        secondary={0}
+        badges={0}
+        trailing={0}
+      />,
+    );
+
+    expect(screen.getAllByText("0")).toHaveLength(3);
   });
 
   it("renders trailing content on the right", () => {
@@ -40,6 +51,27 @@ describe("LinkedListRow", () => {
       />,
     );
     expect(screen.getByText("2024-01-01")).toBeInTheDocument();
+  });
+
+  it("does not constrain rich trailing content to an inline wrapper", () => {
+    renderWithProviders(
+      <LinkedListRow
+        to="/books/42"
+        primary="Moby Dick"
+        trailing={
+          <div data-testid="trailing-block">
+            <p>Returned yesterday</p>
+          </div>
+        }
+      />,
+    );
+
+    expect(
+      requireElement(
+        screen.getByTestId("trailing-block").parentElement,
+        "trailing wrapper",
+      ).tagName,
+    ).toBe("DIV");
   });
 
   it("renders badges when provided", () => {
@@ -60,9 +92,7 @@ describe("LinkedListRow", () => {
   });
 
   it("is keyboard-focusable via native anchor semantics", () => {
-    renderWithProviders(
-      <LinkedListRow to="/books/42" primary="Moby Dick" />,
-    );
+    renderWithProviders(<LinkedListRow to="/books/42" primary="Moby Dick" />);
     const link = screen.getByRole("link") as HTMLAnchorElement;
     link.focus();
     expect(document.activeElement).toBe(link);

@@ -50,9 +50,9 @@ export const EntryRow = forwardRef<HTMLButtonElement, EntryRowProps>(
           className={cn(
             "h-4 w-4 shrink-0",
             entry.isDir
-              ? "text-amber-400"
+              ? "text-warning"
               : entry.isSymlink
-                ? "text-sky-400"
+                ? "text-info"
                 : "text-muted-foreground",
           )}
         />

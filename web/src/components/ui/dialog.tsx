@@ -27,6 +27,8 @@ function useDialog() {
 interface DialogTitleContextValue {
   titleId: string;
   descriptionId: string;
+  registerTitle: (id: string) => () => void;
+  registerDescription: (id: string) => () => void;
 }
 
 const DialogTitleContext = React.createContext<
@@ -128,10 +130,36 @@ function DialogContent({
   const contentRef = React.useRef<HTMLDivElement>(null);
   const autoTitleId = React.useId();
   const autoDescriptionId = React.useId();
+  const [titleIds, setTitleIds] = React.useState<string[]>([]);
+  const [descriptionIds, setDescriptionIds] = React.useState<string[]>([]);
+
+  const registerTitle = React.useCallback((id: string) => {
+    setTitleIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    return () => {
+      setTitleIds((prev) => prev.filter((current) => current !== id));
+    };
+  }, []);
+
+  const registerDescription = React.useCallback((id: string) => {
+    setDescriptionIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    return () => {
+      setDescriptionIds((prev) => prev.filter((current) => current !== id));
+    };
+  }, []);
+
   const titleContextValue = React.useMemo(
-    () => ({ titleId: autoTitleId, descriptionId: autoDescriptionId }),
-    [autoTitleId, autoDescriptionId],
+    () => ({
+      titleId: autoTitleId,
+      descriptionId: autoDescriptionId,
+      registerTitle,
+      registerDescription,
+    }),
+    [autoTitleId, autoDescriptionId, registerTitle, registerDescription],
   );
+  const labelledBy = ariaLabelledBy ?? titleIds[0];
+  const autoDescribedBy =
+    descriptionIds.length > 0 ? descriptionIds.join(" ") : undefined;
+  const describedBy = ariaDescribedBy ?? autoDescribedBy;
 
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -196,8 +224,8 @@ function DialogContent({
         ref={contentRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={ariaLabelledBy ?? autoTitleId}
-        aria-describedby={ariaDescribedBy ?? autoDescriptionId}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
         tabIndex={-1}
         className={cn(
           "fixed left-1/2 top-1/2 z-50 grid w-full max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 border border-border bg-background p-6 shadow-lg duration-200 sm:rounded-lg",
@@ -245,9 +273,15 @@ function DialogTitle({
   ...props
 }: React.ComponentPropsWithoutRef<"h2">) {
   const ctx = React.useContext(DialogTitleContext);
+  const resolvedId = id ?? ctx?.titleId;
+  React.useLayoutEffect(() => {
+    if (!ctx || !resolvedId) return;
+    return ctx.registerTitle(resolvedId);
+  }, [ctx, resolvedId]);
+
   return (
     <h2
-      id={id ?? ctx?.titleId}
+      id={resolvedId}
       className={cn(
         "text-lg font-semibold leading-none tracking-tight",
         className,
@@ -262,11 +296,17 @@ function DialogDescription({
   className,
   id,
   ...props
-}: React.ComponentPropsWithoutRef<"p">) {
+}: React.ComponentPropsWithoutRef<"div">) {
   const ctx = React.useContext(DialogTitleContext);
+  const resolvedId = id ?? ctx?.descriptionId;
+  React.useLayoutEffect(() => {
+    if (!ctx || !resolvedId) return;
+    return ctx.registerDescription(resolvedId);
+  }, [ctx, resolvedId]);
+
   return (
-    <p
-      id={id ?? ctx?.descriptionId}
+    <div
+      id={resolvedId}
       className={cn("text-sm text-muted-foreground", className)}
       {...props}
     />

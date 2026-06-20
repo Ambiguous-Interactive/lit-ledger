@@ -7,6 +7,7 @@ import {
   testPush,
   getPushSubscriptions,
 } from "../lib/api";
+import { Button } from "@/components/ui/button";
 
 // urlBase64ToUint8Array converts a base64url-encoded string to a Uint8Array,
 // which is required by the PushManager.subscribe() applicationServerKey option.
@@ -113,13 +114,13 @@ export default function PushNotificationSettings() {
   const pushSupported = "serviceWorker" in navigator && "PushManager" in window;
 
   return (
-    <div className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800">
-      <h3 className="mb-3 text-lg font-semibold text-gray-900 dark:text-gray-100">
+    <div className="rounded-lg border border-border bg-card p-4">
+      <h3 className="mb-3 text-lg font-semibold text-foreground">
         Push Notifications
       </h3>
 
       {!pushSupported && (
-        <p className="text-sm text-gray-500 dark:text-gray-400">
+        <p className="text-sm text-muted-foreground">
           Push notifications are not supported in this browser.
         </p>
       )}
@@ -128,16 +129,18 @@ export default function PushNotificationSettings() {
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm font-medium text-gray-700 dark:text-gray-300">
+              <p className="text-sm font-medium text-foreground">
                 Browser Push Notifications
               </p>
-              <p className="text-xs text-gray-500 dark:text-gray-400">
+              <p className="text-xs text-muted-foreground">
                 {isSubscribed
                   ? `Subscribed (${subscriptions?.data.length ?? 0} device${(subscriptions?.data.length ?? 0) !== 1 ? "s" : ""})`
                   : "Not subscribed"}
               </p>
             </div>
-            <button
+            <Button
+              variant={isSubscribed ? "destructive" : "default"}
+              size="sm"
               onClick={() =>
                 isSubscribed
                   ? unsubscribeMutation.mutate()
@@ -148,11 +151,6 @@ export default function PushNotificationSettings() {
                 subscribeMutation.isPending ||
                 unsubscribeMutation.isPending
               }
-              className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-                isSubscribed
-                  ? "bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-900/30 dark:text-red-400"
-                  : "bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/30 dark:text-blue-400"
-              } disabled:opacity-50`}
             >
               {subscribeMutation.isPending || isSubscribing
                 ? "Subscribing..."
@@ -161,21 +159,24 @@ export default function PushNotificationSettings() {
                   : isSubscribed
                     ? "Unsubscribe"
                     : "Enable Push"}
-            </button>
+            </Button>
           </div>
 
           {isSubscribed && (
-            <button
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => testMutation.mutate()}
               disabled={testMutation.isPending}
-              className="rounded-md bg-gray-100 px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-200 disabled:opacity-50 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600"
             >
               {testMutation.isPending ? "Sending..." : "Send Test Notification"}
-            </button>
+            </Button>
           )}
 
           {error && (
-            <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
           )}
         </div>
       )}

@@ -12,6 +12,7 @@ import {
   userEvent,
   waitFor,
 } from "@/test/test-utils";
+import { expectAriaReferencesToExist } from "@/test/dom-assertions";
 import { server } from "@/test/msw-server";
 import ActivityDetail from "@/pages/ActivityDetail";
 
@@ -77,6 +78,9 @@ describe("ActivityDetail page", () => {
     await waitFor(() => {
       expect(logsCapture.length).toBeGreaterThan(0);
     });
+    expectAriaReferencesToExist();
+    expect(spansCapture).toHaveLength(0);
+    expect(eventsCapture).toHaveLength(0);
 
     expect(logsCapture[0].searchParams.get("activityKind")).toBe(
       "enrichment_job",
@@ -89,16 +93,19 @@ describe("ActivityDetail page", () => {
     await waitFor(() => {
       expect(spansCapture.length).toBeGreaterThan(0);
     });
+    expectAriaReferencesToExist();
     expect(spansCapture[0].searchParams.get("activityKind")).toBe(
       "enrichment_job",
     );
     expect(spansCapture[0].searchParams.get("activityId")).toBe("42");
+    expect(eventsCapture).toHaveLength(0);
 
     // Switch to Events.
     await user.click(screen.getByTestId("activity-detail-tab-events"));
     await waitFor(() => {
       expect(eventsCapture.length).toBeGreaterThan(0);
     });
+    expectAriaReferencesToExist();
     expect(eventsCapture[0].searchParams.get("activityKind")).toBe(
       "enrichment_job",
     );

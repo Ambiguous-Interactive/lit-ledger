@@ -144,11 +144,11 @@ function statusBadgeVariant(
 function statusColor(status: string): string {
   switch (status) {
     case "completed":
-      return "bg-green-600 text-white hover:bg-green-600/80";
+      return "bg-success-bg text-foreground hover:bg-success-bg";
     case "running":
-      return "bg-yellow-500 text-white hover:bg-yellow-500/80";
+      return "bg-warning-bg text-foreground hover:bg-warning-bg";
     case "failed":
-      return "bg-red-600 text-white hover:bg-red-600/80";
+      return "bg-destructive/10 text-foreground hover:bg-destructive/10";
     default:
       return "";
   }
@@ -515,8 +515,8 @@ function JSONImportCard() {
 function ImportOutcome({ outcome }: { outcome: ImportCardResult }) {
   if (outcome.error) {
     return (
-      <div className="flex items-start gap-2 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-foreground">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
         <span>{outcome.error}</span>
       </div>
     );
@@ -525,8 +525,8 @@ function ImportOutcome({ outcome }: { outcome: ImportCardResult }) {
   if (outcome.result) {
     const r = outcome.result;
     return (
-      <div className="flex items-start gap-2 rounded-lg border border-green-600/50 bg-green-600/10 p-3 text-sm text-green-700 dark:text-green-400">
-        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="flex items-start gap-2 rounded-lg border border-success/30 bg-success-bg p-3 text-sm text-foreground">
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
         <div>
           <p className="font-medium">Import {r.status}</p>
           <p className="text-xs opacity-80">

@@ -11,6 +11,7 @@ import {
   within,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import { expectAriaReferencesToExist } from "@/test/dom-assertions";
 import { DirectoryBrowser } from "@/components/filesystem/DirectoryBrowser";
 import type { BrowseResponse, FSEntry } from "@/lib/fs-api";
 
@@ -83,6 +84,30 @@ describe("DirectoryBrowser", () => {
     );
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("Pick a folder")).toBeInTheDocument();
+    expectAriaReferencesToExist();
+  });
+
+  it("keeps an explicitly empty description wired to the dialog", async () => {
+    installRoots();
+    installBrowse(() => ({ path: "/home/user", parent: "", entries: [] }));
+    installStatOk();
+    renderWithProviders(
+      <DirectoryBrowser
+        open
+        onOpenChange={() => {}}
+        onSelect={() => {}}
+        title="Pick a folder"
+        description=""
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute("aria-describedby");
+    });
+    const descriptionId = dialog.getAttribute("aria-describedby");
+    expect(document.getElementById(descriptionId ?? "")).toBeInTheDocument();
+    expectAriaReferencesToExist();
   });
 
   it("lists roots and clicking one navigates", async () => {

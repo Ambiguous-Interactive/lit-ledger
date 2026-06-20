@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useId } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bell, Check, CheckCheck, Trash2, X } from "lucide-react";
 import { Button } from "./ui/button";
@@ -16,7 +16,18 @@ import { cn } from "../lib/utils";
 export function NotificationCenter() {
   const [isOpen, setIsOpen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelId = useId();
   const queryClient = useQueryClient();
+
+  const closePanel = useCallback(() => {
+    setIsOpen(false);
+    triggerRef.current?.focus();
+  }, []);
+
+  const dismissPanel = useCallback(() => {
+    setIsOpen(false);
+  }, []);
 
   // Fetch unread count
   const { data: unreadData } = useQuery({
@@ -53,33 +64,34 @@ export function NotificationCenter() {
 
   // Close panel when clicking outside
   useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
+    function handlePointerDownOutside(event: PointerEvent) {
       if (
         panelRef.current &&
         !panelRef.current.contains(event.target as Node)
       ) {
-        setIsOpen(false);
+        dismissPanel();
       }
     }
     if (isOpen) {
-      document.addEventListener("mousedown", handleClickOutside);
+      document.addEventListener("pointerdown", handlePointerDownOutside);
       return () =>
-        document.removeEventListener("mousedown", handleClickOutside);
+        document.removeEventListener("pointerdown", handlePointerDownOutside);
     }
-  }, [isOpen]);
+  }, [dismissPanel, isOpen]);
 
   // Close panel on Escape key
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        setIsOpen(false);
+        event.preventDefault();
+        closePanel();
       }
     }
     if (isOpen) {
       document.addEventListener("keydown", handleKeyDown);
       return () => document.removeEventListener("keydown", handleKeyDown);
     }
-  }, [isOpen]);
+  }, [closePanel, isOpen]);
 
   // Mutations
   const markReadMutation = useMutation({
@@ -107,10 +119,10 @@ export function NotificationCenter() {
   const notifications = notificationsData?.data ?? [];
 
   const typeStyles: Record<string, string> = {
-    success: "bg-green-500",
-    error: "bg-red-500",
-    warning: "bg-orange-500",
-    info: "bg-blue-500",
+    success: "bg-success",
+    error: "bg-destructive",
+    warning: "bg-warning",
+    info: "bg-info",
   };
 
   const formatTime = useCallback((dateStr: string) => {
@@ -132,11 +144,14 @@ export function NotificationCenter() {
     <div className="relative" ref={panelRef}>
       {/* Bell Button */}
       <Button
+        ref={triggerRef}
         variant="ghost"
         size="icon"
         onClick={() => setIsOpen(!isOpen)}
         className="relative"
         aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? panelId : undefined}
       >
         <Bell className="h-5 w-5" />
         {unreadCount > 0 && (
@@ -148,7 +163,10 @@ export function NotificationCenter() {
 
       {/* Dropdown Panel */}
       {isOpen && (
-        <div className="absolute right-0 top-full z-50 mt-2 w-80 rounded-lg border border-border bg-background shadow-lg sm:w-96">
+        <div
+          id={panelId}
+          className="absolute right-0 top-full z-50 mt-2 w-80 rounded-lg border border-border bg-background shadow-lg sm:w-96"
+        >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <h3 className="text-sm font-semibold">Notifications</h3>
@@ -169,7 +187,8 @@ export function NotificationCenter() {
                 variant="ghost"
                 size="icon"
                 className="h-7 w-7"
-                onClick={() => setIsOpen(false)}
+                aria-label="Close notifications"
+                onClick={closePanel}
               >
                 <X className="h-4 w-4" />
               </Button>

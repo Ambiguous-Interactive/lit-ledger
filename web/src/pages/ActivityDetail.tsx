@@ -11,10 +11,9 @@
  *
  * The header resolves the activity row out of the global `/api/activity`
  * snapshot so this page knows the activity's title, status, progress,
- * and ETA. While the activity is in-flight (status not terminal) every
- * tab uses a 2 s `refetchInterval`; once the activity resolves to
- * `completed` / `failed` / `cancelled` (or vanishes from the snapshot)
- * polling stops.
+ * and ETA. While the activity is in-flight (status not terminal), the active
+ * tab uses a 2 s `refetchInterval`; once the activity resolves to `completed`
+ * / `failed` / `cancelled` (or vanishes from the snapshot), polling stops.
  *
  * Wave 3 stream E. The OTel API filter that powers the drill-down is
  * `parseActivityFilter` in `internal/api/otel.go`.
@@ -28,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import EmptyState from "@/components/EmptyState";
 import DataErrorState from "@/components/DataErrorState";
 import { Inbox } from "lucide-react";
@@ -74,44 +74,6 @@ function formatTimestamp(iso: string): string {
     minute: "2-digit",
     second: "2-digit",
   });
-}
-
-interface DrillDownTabsProps {
-  activeTab: DrillDownTab;
-  onChange: (tab: DrillDownTab) => void;
-}
-
-function DrillDownTabs({ activeTab, onChange }: DrillDownTabsProps) {
-  return (
-    <div
-      role="tablist"
-      aria-label="Activity signals"
-      className="flex gap-2 border-b border-border"
-      data-testid="activity-detail-tabs"
-    >
-      {TABS.map((tab) => {
-        const selected = tab.key === activeTab;
-        return (
-          <button
-            key={tab.key}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            data-testid={`activity-detail-tab-${tab.key}`}
-            className={
-              "px-3 py-2 text-sm font-medium border-b-2 transition-colors " +
-              (selected
-                ? "border-primary text-foreground"
-                : "border-transparent text-muted-foreground hover:text-foreground")
-            }
-            onClick={() => onChange(tab.key)}
-          >
-            {tab.label}
-          </button>
-        );
-      })}
-    </div>
-  );
 }
 
 interface SignalsPanelStateProps {
@@ -177,13 +139,15 @@ interface SignalsTabProps {
   kind: string;
   id: string;
   inFlight: boolean;
+  active: boolean;
 }
 
-function LogsTab({ kind, id, inFlight }: SignalsTabProps) {
+function LogsTab({ kind, id, inFlight, active }: SignalsTabProps) {
   const query = useQuery({
     queryKey: ["activity", "logs", kind, id] as const,
     queryFn: () => getLogs({ activityKind: kind, activityId: id, limit: 200 }),
-    refetchInterval: inFlight ? POLL_INTERVAL_MS : false,
+    enabled: active,
+    refetchInterval: active && inFlight ? POLL_INTERVAL_MS : false,
   });
   const records = query.data?.data ?? [];
   return (
@@ -232,11 +196,12 @@ function LogsTab({ kind, id, inFlight }: SignalsTabProps) {
   );
 }
 
-function SpansTab({ kind, id, inFlight }: SignalsTabProps) {
+function SpansTab({ kind, id, inFlight, active }: SignalsTabProps) {
   const query = useQuery({
     queryKey: ["activity", "spans", kind, id] as const,
     queryFn: () => getSpans({ activityKind: kind, activityId: id, limit: 200 }),
-    refetchInterval: inFlight ? POLL_INTERVAL_MS : false,
+    enabled: active,
+    refetchInterval: active && inFlight ? POLL_INTERVAL_MS : false,
   });
   const records = query.data?.data ?? [];
   return (
@@ -287,12 +252,13 @@ function SpansTab({ kind, id, inFlight }: SignalsTabProps) {
   );
 }
 
-function EventsTab({ kind, id, inFlight }: SignalsTabProps) {
+function EventsTab({ kind, id, inFlight, active }: SignalsTabProps) {
   const query = useQuery({
     queryKey: ["activity", "events", kind, id] as const,
     queryFn: () =>
       getOtelEvents({ activityKind: kind, activityId: id, limit: 200 }),
-    refetchInterval: inFlight ? POLL_INTERVAL_MS : false,
+    enabled: active,
+    refetchInterval: active && inFlight ? POLL_INTERVAL_MS : false,
   });
   const records = query.data?.data ?? [];
   return (
@@ -466,18 +432,49 @@ export default function ActivityDetail() {
   return (
     <div className="flex flex-col gap-4 p-4" data-testid="activity-detail-page">
       <ActivityHeader kind={kind} id={id} entry={entry} unknown={unknown} />
-      <DrillDownTabs activeTab={activeTab} onChange={setActiveTab} />
-      <div role="tabpanel">
-        {activeTab === "logs" ? (
-          <LogsTab kind={kind} id={id} inFlight={inFlight} />
-        ) : null}
-        {activeTab === "spans" ? (
-          <SpansTab kind={kind} id={id} inFlight={inFlight} />
-        ) : null}
-        {activeTab === "events" ? (
-          <EventsTab kind={kind} id={id} inFlight={inFlight} />
-        ) : null}
-      </div>
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => setActiveTab(next as DrillDownTab)}
+      >
+        <TabsList
+          aria-label="Activity signals"
+          data-testid="activity-detail-tabs"
+        >
+          {TABS.map((tab) => (
+            <TabsTrigger
+              key={tab.key}
+              value={tab.key}
+              data-testid={`activity-detail-tab-${tab.key}`}
+            >
+              {tab.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="logs">
+          <LogsTab
+            kind={kind}
+            id={id}
+            inFlight={inFlight}
+            active={activeTab === "logs"}
+          />
+        </TabsContent>
+        <TabsContent value="spans">
+          <SpansTab
+            kind={kind}
+            id={id}
+            inFlight={inFlight}
+            active={activeTab === "spans"}
+          />
+        </TabsContent>
+        <TabsContent value="events">
+          <EventsTab
+            kind={kind}
+            id={id}
+            inFlight={inFlight}
+            active={activeTab === "events"}
+          />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

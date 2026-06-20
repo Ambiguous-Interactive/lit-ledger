@@ -109,7 +109,7 @@ function LoanTypeBadge({ type }: { type: string }) {
 function LoanStatusBadge({ loan }: { loan: Loan }) {
   if (isLoanActive(loan)) {
     return (
-      <Badge className="border-transparent bg-green-100 text-green-800">
+      <Badge className="border-transparent bg-success-bg text-foreground">
         Active
       </Badge>
     );
@@ -409,7 +409,7 @@ function Dashboard() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <BookOpen className="h-4 w-4 text-green-600" />
+              <BookOpen className="h-4 w-4 text-success" />
               Currently Reading
               <CountBadgeLink
                 to="/library?readingStatus=reading"
@@ -443,7 +443,7 @@ function Dashboard() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <BookMarked className="h-4 w-4 text-blue-600" />
+              <BookMarked className="h-4 w-4 text-info" />
               Want to Read
               <CountBadgeLink
                 to="/library?readingStatus=want_to_read"

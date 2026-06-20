@@ -48,6 +48,8 @@ export function PanelShell({
   testId,
   actions,
 }: PanelShellProps) {
+  const hasActions = actions !== null && actions !== undefined;
+
   return (
     <Card data-testid={testId}>
       <CardHeader className="pb-3">
@@ -60,7 +62,7 @@ export function PanelShell({
               </p>
             ) : null}
           </div>
-          {actions ? <div className="shrink-0">{actions}</div> : null}
+          {hasActions ? <div className="shrink-0">{actions}</div> : null}
         </div>
       </CardHeader>
       <CardContent className="pt-0">

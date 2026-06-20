@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 /**
  * @fileoverview RuleTester coverage for lit-ledger/stat-card-must-link.
  *

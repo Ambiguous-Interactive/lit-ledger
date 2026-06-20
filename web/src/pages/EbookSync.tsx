@@ -74,11 +74,11 @@ function statusBadgeVariant(
 function statusColor(status: string): string {
   switch (status) {
     case "completed":
-      return "bg-green-600 text-white hover:bg-green-600/80";
+      return "bg-success-bg text-foreground hover:bg-success-bg";
     case "processing":
-      return "bg-yellow-500 text-white hover:bg-yellow-500/80";
+      return "bg-warning-bg text-foreground hover:bg-warning-bg";
     case "failed":
-      return "bg-red-600 text-white hover:bg-red-600/80";
+      return "bg-destructive/10 text-foreground hover:bg-destructive/10";
     default:
       return "";
   }
@@ -358,7 +358,7 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
             </Badge>
             <Badge variant="outline">{config.method.replace("_", " ")}</Badge>
             {config.method === "folder_watch" && config.isRunning && (
-              <Badge variant="default" className="bg-green-600">
+              <Badge className="bg-success-bg text-foreground hover:bg-success-bg">
                 Running
               </Badge>
             )}
@@ -393,7 +393,7 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
                 onClick={() => copyToClipboard(webhookUrl, "url")}
               >
                 {copied === "url" ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-green-600" />
+                  <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
@@ -501,7 +501,7 @@ function FeedSection() {
           </code>
           <Button variant="outline" size="icon" onClick={copyToClipboard}>
             {copied ? (
-              <CheckCircle2 className="h-4 w-4 text-green-600" />
+              <CheckCircle2 className="h-4 w-4 text-success" />
             ) : (
               <Copy className="h-4 w-4" />
             )}

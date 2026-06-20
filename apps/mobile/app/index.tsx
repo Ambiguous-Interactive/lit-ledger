@@ -13,8 +13,12 @@ import {
 } from "react-native";
 
 import { useMobileAuth } from "../src/auth/AuthProvider";
+import { useTheme } from "../src/theme/ThemeProvider";
+import type { Theme } from "../src/theme/tokens";
 
 export default function Home(): React.JSX.Element {
+  const theme = useTheme();
+  const styles = React.useMemo(() => createStyles(theme), [theme]);
   const {
     status,
     principal,
@@ -86,7 +90,7 @@ export default function Home(): React.JSX.Element {
   if (status === "loading") {
     return (
       <View style={styles.centered}>
-        <ActivityIndicator size="large" color="#2563eb" />
+        <ActivityIndicator size="large" color={theme.colors.accent} />
         <Text style={styles.loadingText}>Loading session</Text>
       </View>
     );
@@ -112,7 +116,7 @@ export default function Home(): React.JSX.Element {
           <Text style={styles.metaText}>{serverBaseUrl}</Text>
         </View>
 
-        <StatusMessage message={authError ?? formError} />
+        <StatusMessage styles={styles} message={authError ?? formError} />
 
         <Pressable
           accessibilityRole="button"
@@ -158,14 +162,14 @@ export default function Home(): React.JSX.Element {
             keyboardType="url"
             onChangeText={setServerUrl}
             placeholder="https://library.example.com"
-            placeholderTextColor="#6b7280"
+            placeholderTextColor={theme.colors.fg3}
             style={styles.input}
             value={serverUrl}
             editable={!submitting}
           />
         </View>
 
-        <StatusMessage message={formError ?? authError} />
+        <StatusMessage styles={styles} message={formError ?? authError} />
 
         <Pressable
           accessibilityRole="button"
@@ -188,8 +192,10 @@ export default function Home(): React.JSX.Element {
 
 function StatusMessage({
   message,
+  styles,
 }: {
   message: string | null;
+  styles: ReturnType<typeof createStyles>;
 }): React.JSX.Element | null {
   if (!message) {
     return null;
@@ -208,128 +214,126 @@ function errorMessage(error: unknown): string {
   return "Something went wrong. Please try again.";
 }
 
-const styles = StyleSheet.create({
-  flex: {
-    flex: 1,
-    backgroundColor: "#f8fafc",
-  },
-  centered: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 12,
-    backgroundColor: "#f8fafc",
-  },
-  loadingText: {
-    color: "#334155",
-    fontSize: 15,
-  },
-  container: {
-    flexGrow: 1,
-    justifyContent: "center",
-    paddingHorizontal: 24,
-    paddingVertical: 48,
-    backgroundColor: "#f8fafc",
-  },
-  header: {
-    gap: 8,
-    marginBottom: 28,
-  },
-  eyebrow: {
-    color: "#2563eb",
-    fontSize: 13,
-    fontWeight: "700",
-    textTransform: "uppercase",
-  },
-  title: {
-    color: "#111827",
-    fontSize: 30,
-    fontWeight: "700",
-  },
-  subtitle: {
-    color: "#475569",
-    fontSize: 16,
-    lineHeight: 22,
-  },
-  fieldGroup: {
-    gap: 8,
-  },
-  label: {
-    color: "#334155",
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  input: {
-    minHeight: 52,
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    color: "#111827",
-    backgroundColor: "#ffffff",
-    fontSize: 16,
-  },
-  panel: {
-    borderWidth: 1,
-    borderColor: "#d1d5db",
-    borderRadius: 8,
-    padding: 16,
-    gap: 4,
-    backgroundColor: "#ffffff",
-  },
-  primaryText: {
-    color: "#111827",
-    fontSize: 20,
-    fontWeight: "700",
-  },
-  secondaryText: {
-    color: "#475569",
-    fontSize: 15,
-  },
-  metaText: {
-    color: "#64748b",
-    fontSize: 13,
-    marginTop: 8,
-  },
-  errorText: {
-    color: "#b91c1c",
-    fontSize: 14,
-    lineHeight: 20,
-    marginTop: 16,
-  },
-  primaryButton: {
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 52,
-    borderRadius: 8,
-    marginTop: 20,
-    backgroundColor: "#2563eb",
-  },
-  primaryButtonText: {
-    color: "#ffffff",
-    fontSize: 16,
-    fontWeight: "700",
-  },
-  secondaryButton: {
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 52,
-    borderWidth: 1,
-    borderColor: "#94a3b8",
-    borderRadius: 8,
-    marginTop: 20,
-    backgroundColor: "#ffffff",
-  },
-  secondaryButtonText: {
-    color: "#0f172a",
-    fontSize: 16,
-    fontWeight: "700",
-  },
-  pressedButton: {
-    opacity: 0.82,
-  },
-  disabledButton: {
-    opacity: 0.6,
-  },
-});
+function createStyles(theme: Theme) {
+  const { colors, radii, spacing, typography } = theme;
+  return StyleSheet.create({
+    flex: {
+      flex: 1,
+      backgroundColor: colors.bgCanvas,
+    },
+    centered: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 12,
+      backgroundColor: colors.bgCanvas,
+    },
+    loadingText: {
+      ...typography.body,
+      color: colors.fg2,
+    },
+    container: {
+      flexGrow: 1,
+      justifyContent: "center",
+      paddingHorizontal: 24,
+      paddingVertical: 48,
+      backgroundColor: colors.bgCanvas,
+    },
+    header: {
+      gap: 8,
+      marginBottom: 28,
+    },
+    eyebrow: {
+      ...typography.eyebrow,
+      color: colors.accent,
+    },
+    title: {
+      ...typography.title,
+      color: colors.fg1,
+    },
+    subtitle: {
+      ...typography.body,
+      color: colors.fg3,
+    },
+    fieldGroup: {
+      gap: 8,
+    },
+    label: {
+      ...typography.label,
+      color: colors.fg2,
+    },
+    input: {
+      minHeight: 52,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      color: colors.fg1,
+      backgroundColor: colors.bgElev,
+      fontSize: typography.body.fontSize,
+      fontFamily: theme.fonts.sans,
+    },
+    panel: {
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: radii.md,
+      padding: spacing.cardPadding,
+      gap: 4,
+      backgroundColor: colors.bgCard,
+      ...theme.elevation.sm,
+    },
+    primaryText: {
+      ...typography.heading,
+      color: colors.fg1,
+    },
+    secondaryText: {
+      ...typography.body,
+      color: colors.fg3,
+    },
+    metaText: {
+      ...typography.mono,
+      color: colors.fg3,
+      marginTop: 8,
+    },
+    errorText: {
+      ...typography.caption,
+      color: colors.error500,
+      marginTop: 16,
+    },
+    primaryButton: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 52,
+      borderRadius: radii.md,
+      marginTop: 20,
+      backgroundColor: colors.accent,
+    },
+    primaryButtonText: {
+      ...typography.label,
+      fontSize: 16,
+      color: colors.fgOnAccent,
+    },
+    secondaryButton: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 52,
+      borderWidth: 1,
+      borderColor: colors.borderStrong,
+      borderRadius: radii.md,
+      marginTop: 20,
+      backgroundColor: colors.bgElev,
+    },
+    secondaryButtonText: {
+      ...typography.label,
+      fontSize: 16,
+      color: colors.fg1,
+    },
+    pressedButton: {
+      opacity: 0.82,
+    },
+    disabledButton: {
+      opacity: 0.6,
+    },
+  });
+}

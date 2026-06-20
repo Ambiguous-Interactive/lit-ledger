@@ -40,7 +40,11 @@ Rules:
 - Use `<nav>`, `<main>`, `<header>`, `<footer>`, `<aside>` for landmarks
 - Use `<h1>`–`<h6>` in order — never skip heading levels
 - Use `<table>` for tabular data (not Grid/Flexbox)
+- Do not render `ReactNode` slots inside `<p>` unless the prop is narrowed to
+  text/phrasing content; rich slots need neutral wrappers such as `<div>`
 - First rule of ARIA: **don't use ARIA if a native element works**
+- Optional `ReactNode` slots must use explicit null/undefined checks before
+  conditional rendering; truthy checks hide valid `0` and empty-string content.
 - See also: [Clickability Contract](./ui-ux-patterns.md#clickability-contract).
 
 ## ARIA Essentials
@@ -56,6 +60,11 @@ When ARIA is necessary, follow these patterns:
 | Toggle button  | `aria-pressed="true/false"`                                                                                         |
 | Expandable     | `aria-expanded="true/false"`                                                                                        |
 | Loading region | `aria-busy="true"`, `aria-live="polite"`                                                                            |
+
+Repo rule: use `components/ui/tabs` for tab interfaces. `aria-controls`
+targets must exist whenever the attribute is present (hidden is fine).
+Test helpers that accept a DOM root must resolve ARIA IDREFs within that
+root's subtree, using the root's `ownerDocument` only for DOM ownership.
 
 ```html
 <!-- Live region for async updates -->
@@ -110,6 +119,9 @@ Rules:
 - Mark background content as `inert` when custom modals/drawers are open
   (`<dialog>` with `showModal()` handles `inert` automatically)
 - Return focus to the trigger element when a modal closes
+- Non-modal popovers/menus must not call `preventDefault()` or force trigger
+  focus from outside pointer dismissal; let the clicked target receive the
+  first interaction. Restore focus for Escape, Tab, and explicit close actions.
 
 ### Focus Indicators
 

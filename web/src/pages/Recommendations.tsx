@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getLLMStatus,
   getLLMStats,
@@ -120,12 +121,13 @@ function StatusCard({
   );
 }
 
-function EmbeddingStatsCard() {
+function EmbeddingStatsCard({ active }: { active: boolean }) {
   const queryClient = useQueryClient();
 
   const { data: stats, isLoading } = useQuery({
     queryKey: ["llm", "stats"],
     queryFn: getLLMStats,
+    enabled: active,
   });
 
   const embedMutation = useMutation({
@@ -265,7 +267,7 @@ function AwardResultCard({ result }: { result: EngineResult }) {
       <CardContent className="pt-6">
         <div className="flex flex-col gap-2">
           <div className="flex items-start gap-3">
-            <Trophy className="mt-0.5 h-5 w-5 shrink-0 text-amber-500" />
+            <Trophy className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
             <div className="min-w-0 flex-1">
               <h3 className="font-semibold leading-snug">{result.title}</h3>
               {result.author && (
@@ -293,15 +295,17 @@ function AwardResultCard({ result }: { result: EngineResult }) {
   );
 }
 
-function AwardWinnersTab() {
+function AwardWinnersTab({ active }: { active: boolean }) {
   const { data: awardListsData, isLoading: listsLoading } = useQuery({
     queryKey: ["discover", "awards", "lists"],
     queryFn: listAwardLists,
+    enabled: active,
   });
 
   const { data: awardsData, isLoading: awardsLoading } = useQuery({
     queryKey: ["discover", "awards"],
     queryFn: () => discoverAwards({ limit: 20 }),
+    enabled: active,
   });
 
   const awardLists: AwardSummary[] = awardListsData?.data ?? [];
@@ -330,7 +334,7 @@ function AwardWinnersTab() {
                 variant="outline"
                 className="px-3 py-1.5 text-sm"
               >
-                <Trophy className="mr-1.5 h-3.5 w-3.5 text-amber-500" />
+                <Trophy className="mr-1.5 h-3.5 w-3.5 text-warning" />
                 {list.name}
                 <span className="ml-1.5 text-muted-foreground">
                   ({list.bookCount})
@@ -399,7 +403,8 @@ function RecommendToFriendTab() {
           <div className="flex flex-col gap-4">
             <p className="text-sm text-muted-foreground">
               Share your favorite books with friends and contacts. You can
-              recommend any book from its detail page along with a personal note.
+              recommend any book from its detail page along with a personal
+              note.
             </p>
             <div className="flex flex-col gap-3 rounded-md border border-border p-4">
               <h3 className="text-sm font-semibold">How it works</h3>
@@ -511,71 +516,52 @@ function Recommendations() {
         </p>
       </div>
 
-      {/* Section Tabs */}
-      <div className="flex items-center gap-1 rounded-md border border-border p-0.5" role="tablist" aria-label="Recommendation sources">
-        <Button
-          id="tab-ai"
-          role="tab"
-          aria-selected={tab === "ai"}
-          aria-controls="tabpanel-ai"
-          variant={tab === "ai" ? "secondary" : "ghost"}
-          size="sm"
-          onClick={() => { setTab("ai"); setPage(0); }}
+      <Tabs
+        value={tab}
+        onValueChange={(next) => {
+          setTab(next as TabKey);
+          setPage(0);
+        }}
+      >
+        <TabsList
+          aria-label="Recommendation sources"
+          variant="segmented"
+          className="flex-wrap"
         >
-          <Sparkles className="mr-2 h-4 w-4" />
-          AI (LLM)
-        </Button>
-        <Button
-          id="tab-awards"
-          role="tab"
-          aria-selected={tab === "awards"}
-          aria-controls="tabpanel-awards"
-          variant={tab === "awards" ? "secondary" : "ghost"}
-          size="sm"
-          onClick={() => { setTab("awards"); setPage(0); }}
-        >
-          <Trophy className="mr-2 h-4 w-4" />
-          Award Winners
-        </Button>
-        <Button
-          id="tab-friend"
-          role="tab"
-          aria-selected={tab === "friend"}
-          aria-controls="tabpanel-friend"
-          variant={tab === "friend" ? "secondary" : "ghost"}
-          size="sm"
-          onClick={() => { setTab("friend"); setPage(0); }}
-        >
-          <UserPlus className="mr-2 h-4 w-4" />
-          Recommend to a Friend
-        </Button>
-      </div>
+          <TabsTrigger value="ai">
+            <Sparkles className="mr-2 h-4 w-4" />
+            AI (LLM)
+          </TabsTrigger>
+          <TabsTrigger value="awards">
+            <Trophy className="mr-2 h-4 w-4" />
+            Award Winners
+          </TabsTrigger>
+          <TabsTrigger value="friend">
+            <UserPlus className="mr-2 h-4 w-4" />
+            Recommend to a Friend
+          </TabsTrigger>
+        </TabsList>
 
-      {/* AI (LLM) provider tab */}
-      {tab === "ai" && (
-        <div role="tabpanel" id="tabpanel-ai" aria-labelledby="tab-ai">
+        <TabsContent value="ai">
           {/* Status and Stats Cards */}
           <div className="grid gap-4 md:grid-cols-2">
             <StatusCard status={status?.data} isLoading={statusLoading} />
-            <EmbeddingStatsCard />
+            <EmbeddingStatsCard active={tab === "ai"} />
           </div>
 
-          {/* Engine switcher — one tab per registered Provider plus an
-              "All" tab that fans out across every available engine. The
+          {/* Engine switcher — one button per registered Provider plus an
+              "All" button that fans out across every available engine. The
               list comes from GET /api/recommendations/providers so new
               engines show up without a frontend change. Disabled providers
-              (available=false) are rendered as non-clickable tabs with a
+              (available=false) are rendered as non-clickable buttons with a
               tooltip explaining why. */}
           <div
             className="mt-4 flex flex-wrap items-center gap-1 rounded-md border border-border p-0.5"
-            role="tablist"
+            role="group"
             aria-label="Recommendation engine"
           >
             <Button
-              id="engine-tab-all"
-              role="tab"
-              aria-selected={engine === ALL_ENGINES}
-              aria-controls="tabpanel-ai"
+              aria-pressed={engine === ALL_ENGINES}
               variant={engine === ALL_ENGINES ? "secondary" : "ghost"}
               size="sm"
               onClick={() => {
@@ -588,10 +574,7 @@ function Recommendations() {
             {providers.map((p) => (
               <Button
                 key={p.id}
-                id={`engine-tab-${p.id}`}
-                role="tab"
-                aria-selected={engine === p.id}
-                aria-controls="tabpanel-ai"
+                aria-pressed={engine === p.id}
                 aria-disabled={!p.available}
                 variant={engine === p.id ? "secondary" : "ghost"}
                 size="sm"
@@ -692,22 +675,16 @@ function Recommendations() {
               </>
             )}
           </div>
-        </div>
-      )}
+        </TabsContent>
 
-      {/* Award Winners Tab */}
-      {tab === "awards" && (
-        <div role="tabpanel" id="tabpanel-awards" aria-labelledby="tab-awards">
-          <AwardWinnersTab />
-        </div>
-      )}
+        <TabsContent value="awards">
+          <AwardWinnersTab active={tab === "awards"} />
+        </TabsContent>
 
-      {/* Recommend to a Friend Tab */}
-      {tab === "friend" && (
-        <div role="tabpanel" id="tabpanel-friend" aria-labelledby="tab-friend">
+        <TabsContent value="friend">
           <RecommendToFriendTab />
-        </div>
-      )}
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

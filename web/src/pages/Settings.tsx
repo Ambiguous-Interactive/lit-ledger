@@ -1280,7 +1280,7 @@ function Settings() {
                       onChange={(e) => handleColorChange(key, e.target.value)}
                       className={`mt-1 h-8 text-xs font-mono ${
                         !isValidHex(customColors[key])
-                          ? "border-red-500 ring-red-500"
+                          ? "border-destructive ring-destructive"
                           : ""
                       }`}
                     />
@@ -2012,7 +2012,7 @@ function Settings() {
                     {saveCalibreConfigMutation.isSuccess &&
                       !calibreConfigDirty && (
                         <span className="text-sm text-muted-foreground flex items-center gap-1">
-                          <CheckCircle2 className="h-4 w-4 text-green-600" />
+                          <CheckCircle2 className="h-4 w-4 text-success" />
                           Configuration saved.
                         </span>
                       )}
@@ -2225,7 +2225,7 @@ function Settings() {
                                         Metadata DB:
                                       </span>{" "}
                                       {record.metadataDbBackedUp ? (
-                                        <span className="text-green-600">
+                                        <span className="font-medium text-foreground">
                                           Backed up
                                         </span>
                                       ) : (
@@ -2371,9 +2371,9 @@ function Settings() {
             <div
               data-testid="data-dir-restart-banner"
               role="status"
-              className="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+              className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-bg p-3 text-sm text-foreground"
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
               <span>
                 {dataDirClearedAt !== null
                   ? "Override cleared. On next restart, the env-var DATA_DIR will apply."
@@ -2909,7 +2909,7 @@ function Settings() {
               <div className="grid grid-cols-2 gap-3 text-sm">
                 <div className="flex items-center gap-2">
                   {calibreVerifyResult.metadataDbOk ? (
-                    <CheckCircle2 className="h-4 w-4 text-green-600" />
+                    <CheckCircle2 className="h-4 w-4 text-success" />
                   ) : (
                     <XCircle className="h-4 w-4 text-destructive" />
                   )}
@@ -2917,7 +2917,7 @@ function Settings() {
                 </div>
                 <div className="flex items-center gap-2">
                   {calibreVerifyResult.fileCountMatch ? (
-                    <CheckCircle2 className="h-4 w-4 text-green-600" />
+                    <CheckCircle2 className="h-4 w-4 text-success" />
                   ) : (
                     <XCircle className="h-4 w-4 text-destructive" />
                   )}
@@ -2925,7 +2925,7 @@ function Settings() {
                 </div>
                 <div className="flex items-center gap-2">
                   {calibreVerifyResult.fileSizeMatch ? (
-                    <CheckCircle2 className="h-4 w-4 text-green-600" />
+                    <CheckCircle2 className="h-4 w-4 text-success" />
                   ) : (
                     <XCircle className="h-4 w-4 text-destructive" />
                   )}
@@ -2935,7 +2935,7 @@ function Settings() {
                   {calibreVerifyResult.hashChecksRun > 0 ? (
                     calibreVerifyResult.hashChecksPassed ===
                     calibreVerifyResult.hashChecksRun ? (
-                      <CheckCircle2 className="h-4 w-4 text-green-600" />
+                      <CheckCircle2 className="h-4 w-4 text-success" />
                     ) : (
                       <XCircle className="h-4 w-4 text-destructive" />
                     )

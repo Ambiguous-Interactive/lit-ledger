@@ -30,7 +30,13 @@ import litLedgerPlugin from "./eslint-rules/index.js";
 // -----------------------------------------------------------------------------
 
 export default defineConfig([
-  globalIgnores(["dist", "coverage", "playwright-report", "test-results"]),
+  globalIgnores([
+    "dist",
+    "coverage",
+    "playwright-report",
+    "test-results",
+    "eslint-rules/__tests__/fixtures",
+  ]),
   {
     files: ["**/*.{ts,tsx}"],
     extends: [
@@ -74,6 +80,9 @@ export default defineConfig([
       "lit-ledger/dashboard-density-cap": "error",
       "lit-ledger/no-raw-data-error-text": "error",
       "lit-ledger/stat-card-zero-policy": "error",
+      "lit-ledger/no-raw-tab-roles": "error",
+      "lit-ledger/no-reactnode-in-paragraph": "error",
+      "lit-ledger/no-reactnode-truthiness": "error",
       // Phase 5 clickability rails: upgrade jsx-a11y rules that catch
       // dead-link / non-focusable interactive / static-element-with-handler
       // patterns to error so future agents cannot reintroduce stat-shaped

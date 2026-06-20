@@ -10,6 +10,7 @@ import {
   waitFor,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import { expectAriaReferencesToExist } from "@/test/dom-assertions";
 import CalibreLibraryDetail from "@/pages/CalibreLibraryDetail";
 
 function seed(libraryId: number) {
@@ -62,7 +63,9 @@ describe("CalibreLibraryDetail", () => {
 
     // Move to the Schedule tab.
     const scheduleTab = await screen.findByRole("tab", { name: /schedule/i });
+    expectAriaReferencesToExist();
     await user.click(scheduleTab);
+    expectAriaReferencesToExist();
 
     // Find the sync-interval input (first of two — sync vs backup).
     const inputs = (await screen.findAllByLabelText(

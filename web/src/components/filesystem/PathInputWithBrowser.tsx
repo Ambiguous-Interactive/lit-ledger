@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useState } from "react";
+import { forwardRef, useEffect, useState, type ReactElement } from "react";
 import { AlertCircle, CheckCircle2, Folder } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -66,7 +66,7 @@ export const PathInputWithBrowser = forwardRef<
     Boolean(purposeHint) && purposeHint !== "any" && debounced.length > 0;
   const statQuery = useFSStat(debounced, { enabled: statEnabled });
 
-  let statusIcon: React.ReactNode = null;
+  let statusIcon: ReactElement | null = null;
   let statusMessage: string | null = null;
   if (statEnabled) {
     if (statQuery.isFetching && !statQuery.data) {
@@ -85,7 +85,7 @@ export const PathInputWithBrowser = forwardRef<
         statusIcon = (
           <CheckCircle2
             aria-label="Valid path"
-            className="h-4 w-4 text-emerald-400"
+            className="h-4 w-4 text-success"
           />
         );
       } else {
@@ -121,7 +121,7 @@ export const PathInputWithBrowser = forwardRef<
             aria-describedby={describedById}
             {...rest}
           />
-          {statusIcon && (
+          {statusIcon !== null && (
             <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center">
               {statusIcon}
             </span>

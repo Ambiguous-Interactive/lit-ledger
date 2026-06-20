@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 /**
  * @fileoverview RuleTester coverage for lit-ledger/dashboard-density-cap.
  *
@@ -7,9 +9,7 @@
  */
 
 import { RuleTester } from "eslint";
-import rule, {
-  DASHBOARD_DENSITY_CAPS,
-} from "../dashboard-density-cap.js";
+import rule, { DASHBOARD_DENSITY_CAPS } from "../dashboard-density-cap.js";
 
 const ruleTester = new RuleTester({
   languageOptions: {

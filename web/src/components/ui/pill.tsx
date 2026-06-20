@@ -29,8 +29,9 @@ const pillVariants = cva(
 
 interface PillProps
   extends
-    React.ComponentPropsWithoutRef<"span">,
+    Omit<React.ComponentPropsWithoutRef<"span">, "children">,
     VariantProps<typeof pillVariants> {
+  children?: string | number;
   dot?: boolean;
 }
 

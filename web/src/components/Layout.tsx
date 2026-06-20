@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   BookOpen,
@@ -57,6 +57,8 @@ const TOOL_NAV_PATHS = new Set<string>([
   "/settings",
   "/calibre/libraries",
 ]);
+
+type MobileMenuCloseFocusTarget = "trigger" | "page";
 
 function SidebarContent({
   onNavigate,
@@ -210,7 +212,12 @@ function AccountControl({ onNavigate }: { onNavigate?: () => void }) {
 function Layout() {
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const mobileMenuCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const mainContentRef = useRef<HTMLElement | null>(null);
+  const focusPageAfterMobileMenuCloseRef = useRef(false);
   const navigate = useNavigate();
+  const location = useLocation();
 
   // Gate Calibre nav entries on the persisted `calibre_enabled` config flag.
   // While loading or if the lookup fails, keep them visible (optimistic) so a
@@ -228,19 +235,54 @@ function Layout() {
     ? navItems.filter((item) => !CALIBRE_NAV_PATHS.has(item.to))
     : navItems;
 
-  const closeMobileMenu = useCallback(() => {
-    setMobileMenuOpen(false);
-  }, []);
+  const closeMobileMenu = useCallback(
+    (focusTarget: MobileMenuCloseFocusTarget) => {
+      if (!mobileMenuOpen) {
+        return;
+      }
+      if (focusTarget === "page") {
+        focusPageAfterMobileMenuCloseRef.current = true;
+      } else {
+        mobileMenuButtonRef.current?.focus();
+      }
+      setMobileMenuOpen(false);
+    },
+    [mobileMenuOpen],
+  );
+
+  const dismissMobileMenu = useCallback(() => {
+    closeMobileMenu("trigger");
+  }, [closeMobileMenu]);
+
+  const closeMobileMenuForNavigation = useCallback(() => {
+    closeMobileMenu("page");
+  }, [closeMobileMenu]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      return;
+    }
+    focusPageAfterMobileMenuCloseRef.current = false;
+    mobileMenuCloseButtonRef.current?.focus();
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    if (mobileMenuOpen || !focusPageAfterMobileMenuCloseRef.current) {
+      return;
+    }
+    focusPageAfterMobileMenuCloseRef.current = false;
+    mainContentRef.current?.focus();
+  }, [mobileMenuOpen, location.key]);
 
   // Form submit is the canonical hook for "go" actions — it covers desktop
   // Enter, mobile IME "go", and assistive-tech submit gestures uniformly.
   const submitSearch = useCallback(() => {
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
-    closeMobileMenu();
+    closeMobileMenuForNavigation();
     void navigate(`/library?q=${encodeURIComponent(trimmed)}`);
     setSearchQuery("");
-  }, [closeMobileMenu, searchQuery, navigate]);
+  }, [closeMobileMenuForNavigation, searchQuery, navigate]);
 
   const handleSearchSubmit = useCallback(
     (e: React.FormEvent<HTMLFormElement>) => {
@@ -251,9 +293,9 @@ function Layout() {
   );
 
   const handleAddBookClick = useCallback(() => {
-    closeMobileMenu();
+    closeMobileMenuForNavigation();
     void navigate("/books/new");
-  }, [closeMobileMenu, navigate]);
+  }, [closeMobileMenuForNavigation, navigate]);
 
   useEffect(() => {
     if (!mobileMenuOpen) {
@@ -263,7 +305,7 @@ function Layout() {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        closeMobileMenu();
+        dismissMobileMenu();
       }
     };
 
@@ -271,7 +313,7 @@ function Layout() {
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [closeMobileMenu, mobileMenuOpen]);
+  }, [dismissMobileMenu, mobileMenuOpen]);
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -291,7 +333,7 @@ function Layout() {
           {/* Backdrop */}
           <div
             className="fixed inset-0 z-40 bg-black/50 md:hidden"
-            onClick={closeMobileMenu}
+            onClick={dismissMobileMenu}
             aria-hidden="true"
             data-testid="mobile-menu-backdrop"
           />
@@ -305,16 +347,17 @@ function Layout() {
             <div className="ll-scroll flex h-screen flex-col overflow-y-auto">
               <div className="flex items-center justify-end px-3 pt-4">
                 <Button
+                  ref={mobileMenuCloseButtonRef}
                   variant="ghost"
                   size="icon"
-                  onClick={closeMobileMenu}
+                  onClick={dismissMobileMenu}
                   aria-label="Close menu"
                 >
                   <X className="h-5 w-5" />
                 </Button>
               </div>
               <SidebarContent
-                onNavigate={closeMobileMenu}
+                onNavigate={closeMobileMenuForNavigation}
                 items={visibleItems}
               />
             </div>
@@ -328,13 +371,16 @@ function Layout() {
         <header className="sticky top-0 z-30 flex h-14 items-center gap-4 border-b border-border-subtle bg-background px-4 md:px-6">
           {/* Mobile Menu Button */}
           <Button
+            ref={mobileMenuButtonRef}
             variant="ghost"
             size="icon"
             className="shrink-0 md:hidden"
             onClick={() => setMobileMenuOpen(true)}
             aria-label="Open menu"
             aria-expanded={mobileMenuOpen}
-            aria-controls="mobile-sidebar-navigation"
+            aria-controls={
+              mobileMenuOpen ? "mobile-sidebar-navigation" : undefined
+            }
           >
             <Menu className="h-5 w-5" />
           </Button>
@@ -379,7 +425,11 @@ function Layout() {
         </header>
 
         {/* Page Content */}
-        <main className="ll-scroll flex-1 overflow-y-auto px-4 py-6 md:px-8 md:py-7">
+        <main
+          ref={mainContentRef}
+          tabIndex={-1}
+          className="ll-scroll flex-1 overflow-y-auto px-4 py-6 focus:outline-none md:px-8 md:py-7"
+        >
           <Outlet />
         </main>
       </div>

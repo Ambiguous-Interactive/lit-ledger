@@ -111,7 +111,7 @@ function Loans() {
                 <TableRow
                   key={loan.id}
                   className={cn(
-                    overdue && "border-l-2 border-l-orange-500 bg-orange-50/50",
+                    overdue && "border-l-2 border-l-warning bg-warning-bg/50",
                   )}
                 >
                   <TableCell>
@@ -140,7 +140,7 @@ function Loans() {
                     {overdue ? (
                       <Badge variant="destructive">Overdue</Badge>
                     ) : (
-                      <Badge className="border-transparent bg-green-100 text-green-800">
+                      <Badge className="border-transparent bg-success-bg text-foreground">
                         Active
                       </Badge>
                     )}

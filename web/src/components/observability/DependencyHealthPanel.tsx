@@ -64,7 +64,7 @@ export function DependencyHealthPanel() {
               <div className="flex items-center gap-2">
                 {dep.healthy ? (
                   <CheckCircle2
-                    className="h-4 w-4 text-emerald-500"
+                    className="h-4 w-4 text-success"
                     aria-label="Healthy"
                   />
                 ) : (

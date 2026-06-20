@@ -37,7 +37,7 @@ export function RatingWidget({ rating, onRate, onClear, readonly = false, size =
             fill={star <= displayRating ? 'currentColor' : 'none'}
             stroke="currentColor"
             strokeWidth={1.5}
-            className={star <= displayRating ? 'text-yellow-400' : 'text-gray-300'}
+            className={star <= displayRating ? 'text-warning' : 'text-muted-foreground/40'}
           >
             <path
               strokeLinecap="round"

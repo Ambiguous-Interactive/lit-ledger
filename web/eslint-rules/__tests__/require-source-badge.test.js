@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 /**
  * @fileoverview Unit tests for lit-ledger/require-source-badge using
  * ESLint's built-in RuleTester.

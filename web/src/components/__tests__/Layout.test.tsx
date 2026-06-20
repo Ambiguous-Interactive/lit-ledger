@@ -10,6 +10,10 @@ import {
   userEvent,
   within,
 } from "@/test/test-utils";
+import {
+  expectAriaControlsTargetsToExist,
+  expectAriaReferencesToExist,
+} from "@/test/dom-assertions";
 import { server } from "@/test/msw-server";
 import { testPrincipal } from "@/test/msw-handlers";
 import { readStoredSession } from "@/lib/session-storage";
@@ -89,6 +93,11 @@ function allLinkSnapshot(): string {
       return `${label} => ${href} (current=${current})`;
     })
     .join(" | ");
+}
+
+function expectPageContentFocus(): void {
+  expect(screen.getByRole("main")).toHaveFocus();
+  expect(screen.getByRole("button", { name: /open menu/i })).not.toHaveFocus();
 }
 
 async function waitForCalibreLink(path: string): Promise<void> {
@@ -269,25 +278,33 @@ describe("Layout sidebar active-state", () => {
 
     const openMenuButton = screen.getByRole("button", { name: /open menu/i });
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
-    expect(openMenuButton).toHaveAttribute(
-      "aria-controls",
-      "mobile-sidebar-navigation",
-    );
+    expect(openMenuButton).not.toHaveAttribute("aria-controls");
+    expectAriaControlsTargetsToExist();
 
     await user.click(openMenuButton);
 
     const closeMenuButton = await screen.findByRole("button", {
       name: /close menu/i,
     });
+    await waitFor(() => {
+      expect(closeMenuButton).toHaveFocus();
+    });
     const mobileSidebar = getMobileSidebar("/");
     expect(mobileSidebar).toHaveAttribute("id", "mobile-sidebar-navigation");
     expect(openMenuButton).toHaveAttribute("aria-expanded", "true");
+    expect(openMenuButton).toHaveAttribute(
+      "aria-controls",
+      "mobile-sidebar-navigation",
+    );
+    expectAriaControlsTargetsToExist();
 
     await user.click(closeMenuButton);
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
     });
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+    expect(openMenuButton).not.toHaveAttribute("aria-controls");
+    expect(openMenuButton).toHaveFocus();
   });
 
   it("closes the mobile menu when the backdrop is clicked", async () => {
@@ -301,13 +318,17 @@ describe("Layout sidebar active-state", () => {
 
     const openMenuButton = screen.getByRole("button", { name: /open menu/i });
     await user.click(openMenuButton);
-    await screen.findByRole("button", { name: /close menu/i });
+    const closeMenuButton = await screen.findByRole("button", {
+      name: /close menu/i,
+    });
+    closeMenuButton.focus();
 
     await user.click(screen.getByTestId("mobile-menu-backdrop"));
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
     });
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+    expect(openMenuButton).toHaveFocus();
   });
 
   it("closes the mobile menu when Escape is pressed", async () => {
@@ -321,7 +342,10 @@ describe("Layout sidebar active-state", () => {
 
     const openMenuButton = screen.getByRole("button", { name: /open menu/i });
     await user.click(openMenuButton);
-    await screen.findByRole("button", { name: /close menu/i });
+    const closeMenuButton = await screen.findByRole("button", {
+      name: /close menu/i,
+    });
+    closeMenuButton.focus();
 
     await user.keyboard("{Escape}");
 
@@ -329,6 +353,7 @@ describe("Layout sidebar active-state", () => {
       expect(screen.queryByRole("button", { name: /close menu/i })).toBeNull();
     });
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+    expect(openMenuButton).toHaveFocus();
   });
 
   it("closes the mobile menu when a mobile nav link is clicked", async () => {
@@ -358,6 +383,7 @@ describe("Layout sidebar active-state", () => {
       );
     });
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+    expectPageContentFocus();
   });
 
   it("renders a desktop nav link for every exported nav item when enabled", async () => {
@@ -400,6 +426,7 @@ describe("Layout sidebar active-state", () => {
     });
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
     expect(searchInput).toHaveValue("");
+    expectPageContentFocus();
   });
 
   it("URL-encodes reserved characters in submitted search queries", async () => {
@@ -414,6 +441,7 @@ describe("Layout sidebar active-state", () => {
     const searchInput = screen.getByRole("searchbox", {
       name: /search library/i,
     });
+    searchInput.focus();
     await user.type(searchInput, "a+b & c/d?{enter}");
 
     await waitFor(() => {
@@ -422,6 +450,7 @@ describe("Layout sidebar active-state", () => {
       );
     });
     expect(searchInput).toHaveValue("");
+    expect(searchInput).toHaveFocus();
   });
 
   it("does not navigate or close the menu for whitespace-only search", async () => {
@@ -463,6 +492,7 @@ describe("Layout sidebar active-state", () => {
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
 
     const addBookButton = screen.getByRole("button", { name: /add book/i });
+    addBookButton.focus();
 
     await user.click(addBookButton);
 
@@ -472,6 +502,7 @@ describe("Layout sidebar active-state", () => {
       );
     });
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+    expect(addBookButton).toHaveFocus();
   });
 
   it("renders the notifications trigger in the header", async () => {
@@ -482,6 +513,50 @@ describe("Layout sidebar active-state", () => {
     expect(
       screen.getByRole("button", { name: /notifications/i }),
     ).toBeInTheDocument();
+  });
+
+  it("wires and restores focus for notification panel dismissal", async () => {
+    installCalibreFlag("true");
+    const user = userEvent.setup({
+      pointerEventsCheck: PointerEventsCheckLevel.Never,
+    });
+    renderWithProviders(<Layout />, { initialEntries: ["/"] });
+
+    await waitForCalibreLink("/");
+
+    const trigger = screen.getByRole("button", { name: /notifications/i });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).not.toHaveAttribute("aria-controls");
+
+    await user.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expectAriaReferencesToExist();
+
+    await user.click(
+      screen.getByRole("button", { name: /close notifications/i }),
+    );
+    await waitFor(() => {
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+    });
+    expect(trigger).not.toHaveAttribute("aria-controls");
+    expect(trigger).toHaveFocus();
+
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+    });
+    expect(trigger).toHaveFocus();
+
+    await user.click(trigger);
+    const searchInput = screen.getByRole("searchbox", {
+      name: /search library/i,
+    });
+    await user.click(searchInput);
+    await waitFor(() => {
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+    });
+    expect(searchInput).toHaveFocus();
   });
 
   it("closes the mobile menu when Add Book is clicked", async () => {
@@ -508,6 +583,7 @@ describe("Layout sidebar active-state", () => {
       );
     });
     expect(openMenuButton).toHaveAttribute("aria-expanded", "false");
+    expectPageContentFocus();
   });
 
   for (const path of allPaths) {

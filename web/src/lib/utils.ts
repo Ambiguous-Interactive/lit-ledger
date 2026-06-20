@@ -1,8 +1,30 @@
+import type { MutableRefObject, Ref } from 'react'
 import { type ClassValue, clsx } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
+}
+
+/**
+ * mergeRefs composes several React refs (callback or object form) into a single
+ * callback ref, so a component can keep its own internal ref while also
+ * honoring a forwarded ref. Wrap the result in `useMemo`/`useCallback` keyed on
+ * the forwarded ref to avoid detaching/reattaching on every render.
+ */
+export function mergeRefs<T>(
+  ...refs: Array<Ref<T> | undefined>
+): (node: T | null) => void {
+  return (node: T | null) => {
+    for (const ref of refs) {
+      if (!ref) continue
+      if (typeof ref === 'function') {
+        ref(node)
+      } else {
+        ;(ref as MutableRefObject<T | null>).current = node
+      }
+    }
+  }
 }
 
 /**

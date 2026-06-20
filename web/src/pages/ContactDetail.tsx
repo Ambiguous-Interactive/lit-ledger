@@ -437,7 +437,7 @@ function ContactDetail() {
                       </TableCell>
                       <TableCell>
                         {active ? (
-                          <Badge className="border-transparent bg-green-100 text-green-800">
+                          <Badge className="border-transparent bg-success-bg text-foreground">
                             Active
                           </Badge>
                         ) : (

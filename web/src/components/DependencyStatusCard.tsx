@@ -385,7 +385,7 @@ export function DependencyStatusCard({
           <CardTitle className="flex items-center gap-2 text-base">
             {healthy ? (
               <CheckCircle2
-                className="h-5 w-5 text-emerald-500"
+                className="h-5 w-5 text-success"
                 aria-label="Healthy"
               />
             ) : (

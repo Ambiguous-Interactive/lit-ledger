@@ -637,7 +637,9 @@ function BookDetail() {
                     <Badge
                       variant={active ? "outline" : "secondary"}
                       className={
-                        active ? "border-green-200 text-green-800" : undefined
+                        active
+                          ? "border-transparent bg-success-bg text-foreground"
+                          : undefined
                       }
                     >
                       {active ? "Active" : "Returned"}

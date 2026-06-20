@@ -35,6 +35,10 @@ export function LinkedListRow({
   className,
   "data-testid": testId = "linked-list-row",
 }: LinkedListRowProps) {
+  const hasSecondary = secondary !== null && secondary !== undefined;
+  const hasBadges = badges !== null && badges !== undefined;
+  const hasTrailing = trailing !== null && trailing !== undefined;
+
   return (
     <Link
       to={to}
@@ -50,21 +54,21 @@ export function LinkedListRow({
               inline/block badge clusters via `primary` without triggering
               invalid HTML nesting (Badge renders a `<div>`). */}
           <div className="truncate font-medium leading-snug">{primary}</div>
-          {secondary && (
+          {hasSecondary && (
             <div className="truncate text-sm text-muted-foreground">
               {secondary}
             </div>
           )}
-          {badges && (
+          {hasBadges && (
             <div className="mt-1 flex flex-wrap items-center gap-1">
               {badges}
             </div>
           )}
         </div>
-        {trailing && (
-          <span className="shrink-0 text-xs text-muted-foreground">
+        {hasTrailing && (
+          <div className="shrink-0 text-xs text-muted-foreground">
             {trailing}
-          </span>
+          </div>
         )}
       </div>
     </Link>

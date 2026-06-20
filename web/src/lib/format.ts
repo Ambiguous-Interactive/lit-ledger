@@ -34,16 +34,3 @@ export function loanTypeBadgeVariant(type: string): 'default' | 'secondary' | 'o
     default: return 'default'
   }
 }
-
-/** Deterministic background color for a book's cover placeholder. */
-export function coverColor(id: number): string {
-  const palette = [
-    'bg-amber-700/80',
-    'bg-emerald-800/70',
-    'bg-sky-800/70',
-    'bg-rose-800/60',
-    'bg-violet-800/60',
-    'bg-orange-700/70',
-  ]
-  return palette[id % palette.length]
-}

@@ -13,8 +13,12 @@ import {
   oidcCallbackExchangeParams,
   prepareOidcCallbackExchange,
 } from "../../src/auth/oidcCallbackExchange";
+import { useTheme } from "../../src/theme/ThemeProvider";
+import type { Theme } from "../../src/theme/tokens";
 
 export default function OidcCallback(): React.JSX.Element {
+  const theme = useTheme();
+  const styles = React.useMemo(() => createStyles(theme), [theme]);
   const params = useLocalSearchParams();
   const { completeOidcSignIn } = useMobileAuth();
   const exchangeStartedRef = React.useRef(false);
@@ -79,7 +83,7 @@ export default function OidcCallback(): React.JSX.Element {
 
   return (
     <View style={styles.container}>
-      <ActivityIndicator size="large" color="#2563eb" />
+      <ActivityIndicator size="large" color={theme.colors.accent} />
       <Text style={styles.title}>Signing you in</Text>
       <Text style={styles.message}>Completing secure OIDC handoff.</Text>
     </View>
@@ -93,41 +97,42 @@ function errorMessage(error: unknown): string {
   return "We couldn't complete sign-in. Please try again.";
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 16,
-    padding: 24,
-    backgroundColor: "#f8fafc",
-  },
-  title: {
-    color: "#111827",
-    fontSize: 24,
-    fontWeight: "700",
-    textAlign: "center",
-  },
-  message: {
-    color: "#475569",
-    fontSize: 16,
-    lineHeight: 22,
-    textAlign: "center",
-  },
-  button: {
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: 52,
-    borderRadius: 8,
-    paddingHorizontal: 20,
-    backgroundColor: "#2563eb",
-  },
-  buttonText: {
-    color: "#ffffff",
-    fontSize: 16,
-    fontWeight: "700",
-  },
-  pressedButton: {
-    opacity: 0.82,
-  },
-});
+function createStyles(theme: Theme) {
+  const { colors, radii, typography } = theme;
+  return StyleSheet.create({
+    container: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 16,
+      padding: 24,
+      backgroundColor: colors.bgCanvas,
+    },
+    title: {
+      ...typography.title,
+      color: colors.fg1,
+      textAlign: "center",
+    },
+    message: {
+      ...typography.body,
+      color: colors.fg3,
+      textAlign: "center",
+    },
+    button: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 52,
+      borderRadius: radii.md,
+      paddingHorizontal: 20,
+      backgroundColor: colors.accent,
+    },
+    buttonText: {
+      ...typography.label,
+      fontSize: 16,
+      color: colors.fgOnAccent,
+    },
+    pressedButton: {
+      opacity: 0.82,
+    },
+  });
+}

@@ -10,15 +10,15 @@ interface HintBadgeProps {
 const HINT_META: Record<string, { label: string; tone: string }> = {
   calibre_library: {
     label: "Calibre",
-    tone: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+    tone: "bg-success-bg text-foreground border-success/30",
   },
   book_format: {
     label: "Book",
-    tone: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+    tone: "bg-info-bg text-foreground border-info/30",
   },
   archive: {
     label: "Archive",
-    tone: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+    tone: "bg-warning-bg text-foreground border-warning/40",
   },
 };
 

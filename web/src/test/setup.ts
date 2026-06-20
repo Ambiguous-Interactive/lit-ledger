@@ -30,7 +30,9 @@ beforeAll(() => {
 });
 
 afterEach(() => {
-  cleanup();
+  if (typeof document !== "undefined") {
+    cleanup();
+  }
   server.resetHandlers();
   if (typeof sessionStorage !== "undefined") {
     sessionStorage.clear();
@@ -80,7 +82,9 @@ afterAll(() => {
 // `no-op` shims because tests should not rely on observer semantics — assert
 // on rendered DOM or React state instead.
 
-if (!window.matchMedia) {
+const hasDOM = typeof window !== "undefined" && typeof document !== "undefined";
+
+if (hasDOM && !window.matchMedia) {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: vi.fn().mockImplementation((query: string) => ({
@@ -105,24 +109,26 @@ class NoopObserver {
   }
 }
 
-if (!window.IntersectionObserver) {
+if (hasDOM && !window.IntersectionObserver) {
   (
     window as unknown as { IntersectionObserver: unknown }
   ).IntersectionObserver = NoopObserver;
 }
 
-if (!window.ResizeObserver) {
+if (hasDOM && !window.ResizeObserver) {
   (window as unknown as { ResizeObserver: unknown }).ResizeObserver =
     NoopObserver;
 }
 
 // scrollTo is frequently called by RTL renders + router transitions.
-if (!window.scrollTo) {
+if (hasDOM && !window.scrollTo) {
   window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
 }
 
 // jsdom lacks scrollIntoView
-Element.prototype.scrollIntoView = vi.fn();
+if (typeof Element !== "undefined") {
+  Element.prototype.scrollIntoView = vi.fn();
+}
 
 // EventSource — jsdom does not provide it, and NotificationCenter uses it for
 // server-sent events. Ship an inert stub so construction never throws and no
@@ -153,7 +159,9 @@ class StubEventSource {
     this.readyState = 2;
   }
 }
-vi.stubGlobal("EventSource", StubEventSource);
+if (hasDOM) {
+  vi.stubGlobal("EventSource", StubEventSource);
+}
 
 // ---------------------------------------------------------------------------
 // Heavy browser API stubs — push notifications, service workers, media
@@ -163,7 +171,11 @@ vi.stubGlobal("EventSource", StubEventSource);
 // `Notification`. Tests should never actually perform these calls, so we
 // provide inert stubs that resolve to "unsupported" or empty state.
 
-if (typeof navigator !== "undefined" && !("serviceWorker" in navigator)) {
+if (
+  hasDOM &&
+  typeof navigator !== "undefined" &&
+  !("serviceWorker" in navigator)
+) {
   Object.defineProperty(navigator, "serviceWorker", {
     configurable: true,
     value: {
@@ -181,7 +193,7 @@ if (typeof navigator !== "undefined" && !("serviceWorker" in navigator)) {
   });
 }
 
-if (typeof window !== "undefined" && !("Notification" in window)) {
+if (hasDOM && typeof window !== "undefined" && !("Notification" in window)) {
   class StubNotification {
     // Defined below via defineProperty so tests can override it without
     // digging into class internals; see `setNotificationPermission` helper.
@@ -203,6 +215,9 @@ if (typeof window !== "undefined" && !("Notification" in window)) {
  * (not at module top-level) when simulating "granted" / "denied" flows.
  */
 export function setNotificationPermission(value: NotificationPermission): void {
+  if (typeof window === "undefined") {
+    return;
+  }
   const N = (window as unknown as { Notification?: { permission?: unknown } })
     .Notification;
   if (N) {
@@ -216,9 +231,9 @@ export function setNotificationPermission(value: NotificationPermission): void {
 
 // Stub URL.createObjectURL + revokeObjectURL — pages that export files use
 // them and jsdom 29 still lacks a default implementation in some setups.
-if (typeof URL.createObjectURL !== "function") {
+if (hasDOM && typeof URL.createObjectURL !== "function") {
   URL.createObjectURL = vi.fn(() => "blob:stub");
 }
-if (typeof URL.revokeObjectURL !== "function") {
+if (hasDOM && typeof URL.revokeObjectURL !== "function") {
   URL.revokeObjectURL = vi.fn();
 }

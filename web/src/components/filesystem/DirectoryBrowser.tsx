@@ -132,7 +132,9 @@ export function DirectoryBrowser({
       >
         <DialogHeader className="border-b border-border p-4">
           <DialogTitle>{title}</DialogTitle>
-          {description && <DialogDescription>{description}</DialogDescription>}
+          {description !== undefined && (
+            <DialogDescription>{description}</DialogDescription>
+          )}
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -193,7 +195,7 @@ export function DirectoryBrowser({
             {truncated && (
               <div
                 role="status"
-                className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300"
+                className="border-b border-warning/40 bg-warning-bg px-3 py-1.5 text-xs text-foreground"
               >
                 Listing truncated for this directory; refine your path to see
                 more.

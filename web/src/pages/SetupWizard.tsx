@@ -348,9 +348,9 @@ function DataDirectoryStep({
             <div
               data-testid="data-dir-restart-banner"
               role="status"
-              className="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+              className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-bg p-3 text-sm text-foreground"
             >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
               <span>
                 {lastSavedEmpty
                   ? "Override cleared. On next restart, the env-var DATA_DIR will apply."
@@ -1126,18 +1126,18 @@ function CalibreStep({
           {warning && !error && (
             <div
               role="status"
-              className="flex items-center gap-2 rounded-md bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+              className="flex items-center gap-2 rounded-md bg-warning-bg p-3 text-sm text-foreground"
             >
-              <AlertCircle className="h-4 w-4 shrink-0" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-warning" />
               {warning}
             </div>
           )}
           {success && (
             <div
               role="status"
-              className="flex items-center gap-2 rounded-md bg-green-600/10 p-3 text-sm text-green-700"
+              className="flex items-center gap-2 rounded-md bg-success-bg p-3 text-sm text-foreground"
             >
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
               Calibre library registered successfully!
             </div>
           )}
@@ -1365,8 +1365,8 @@ function ImportStep({
       )}
 
       {importResult && (
-        <div className="flex w-full max-w-lg items-center gap-2 rounded-md bg-green-600/10 p-3 text-sm text-green-700">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
+        <div className="flex w-full max-w-lg items-center gap-2 rounded-md bg-success-bg p-3 text-sm text-foreground">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
           <span>
             Imported {importResult.recordCount ?? 0} record
             {importResult.recordCount !== 1 ? "s" : ""} from{" "}
@@ -1485,8 +1485,8 @@ function ExternalAPIsStep({
             </div>
           )}
           {saved && (
-            <div className="flex items-center gap-2 rounded-md bg-green-600/10 p-3 text-sm text-green-700">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <div className="flex items-center gap-2 rounded-md bg-success-bg p-3 text-sm text-foreground">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
               API key saved!
             </div>
           )}
@@ -1640,7 +1640,7 @@ function LLMSetupStep({
               <div className="flex items-center gap-2">
                 {status?.available ? (
                   <>
-                    <CheckCircle2 className="h-5 w-5 text-green-600" />
+                    <CheckCircle2 className="h-5 w-5 text-success" />
                     <span className="font-medium text-foreground">
                       Ollama Connected
                     </span>
@@ -1717,8 +1717,8 @@ function LLMSetupStep({
             </div>
           )}
           {saved && (
-            <div className="flex items-center gap-2 rounded-md bg-green-600/10 p-3 text-sm text-green-700">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <div className="flex items-center gap-2 rounded-md bg-success-bg p-3 text-sm text-foreground">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
               Model preference saved!
             </div>
           )}
@@ -2287,9 +2287,9 @@ function WizardWarningBanner() {
           key={w.id}
           data-testid="wizard-warning-banner"
           role="status"
-          className="mb-2 flex items-start gap-2 rounded-md bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+          className="mb-2 flex items-start gap-2 rounded-md bg-warning-bg p-3 text-sm text-foreground"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <span>{w.message}</span>
         </div>
       ))}

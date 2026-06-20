@@ -258,6 +258,30 @@ describe("LogsPanel export menu", () => {
     ).toBeInTheDocument();
   });
 
+  it("dismisses the export menu without blocking the outside click", async () => {
+    const onOutsideClick = vi.fn();
+    renderWithProviders(
+      <>
+        <LogsPanel />
+        <button type="button" onClick={onOutsideClick}>
+          Outside
+        </button>
+      </>,
+    );
+    const trigger = await screen.findByTestId("observability-export-trigger");
+    await userEvent.click(trigger);
+    expect(
+      await screen.findByTestId("observability-export-download-json"),
+    ).toHaveFocus();
+
+    const outside = screen.getByRole("button", { name: "Outside" });
+    await userEvent.click(outside);
+
+    expect(screen.queryByTestId("observability-export-menu")).toBeNull();
+    expect(onOutsideClick).toHaveBeenCalledOnce();
+    expect(outside).toHaveFocus();
+  });
+
   it("Download CSV uses the current severity set in the filename", async () => {
     renderWithProviders(<LogsPanel />);
     await userEvent.click(
@@ -319,9 +343,7 @@ describe("LogsPanel export menu", () => {
     await userEvent.click(
       await screen.findByTestId("observability-export-trigger"),
     );
-    await userEvent.click(
-      screen.getByTestId("observability-export-copy-text"),
-    );
+    await userEvent.click(screen.getByTestId("observability-export-copy-text"));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
         `[2026-04-29T12:00:00Z] ERROR msg="boom"`,

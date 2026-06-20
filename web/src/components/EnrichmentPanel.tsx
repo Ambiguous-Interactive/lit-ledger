@@ -102,7 +102,7 @@ function SourceStatusBadge({ result }: { result: SourceResult }) {
     return (
       <Badge
         variant="secondary"
-        className="gap-1 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400"
+        className="gap-1 bg-success-bg text-foreground"
       >
         <Check className="h-3 w-3" />
         Found
@@ -605,8 +605,8 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
         )}
 
         {showApplySuccess && (
-          <div className="rounded border border-emerald-500/50 bg-emerald-50 p-3 dark:bg-emerald-900/20">
-            <p className="text-sm text-emerald-700 dark:text-emerald-400">
+          <div className="rounded border border-success/30 bg-success-bg p-3">
+            <p className="text-sm text-foreground">
               Changes applied successfully.
             </p>
           </div>

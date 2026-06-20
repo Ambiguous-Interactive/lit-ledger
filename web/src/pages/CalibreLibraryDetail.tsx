@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -27,7 +27,6 @@ import type {
   CalibreSyncLog,
 } from "@/lib/types";
 import { formatDate, formatRelativeTime } from "@/lib/format";
-import { cn } from "@/lib/utils";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -51,6 +50,7 @@ import {
   TableHead,
   TableCell,
 } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 type TabId = "overview" | "books" | "schedule" | "backup" | "history";
 
@@ -66,16 +66,24 @@ const TABS: { id: TabId; label: string }[] = [
 // Overview tab
 // ---------------------------------------------------------------------------
 
-function OverviewTab({ libraryId }: { libraryId: number }) {
+function OverviewTab({
+  libraryId,
+  active,
+}: {
+  libraryId: number;
+  active: boolean;
+}) {
   const { data: library } = useQuery({
     queryKey: ["calibre-library", libraryId],
     queryFn: () => getCalibreLibrary(libraryId),
     retry: false,
+    enabled: active,
   });
   const { data: history, isLoading } = useQuery({
     queryKey: ["calibre-sync-history", libraryId, { limit: 5 }],
     queryFn: () => getCalibreSyncHistory(libraryId, { limit: 5 }),
     retry: false,
+    enabled: active,
   });
 
   const lib = library?.data;
@@ -496,10 +504,17 @@ function ScheduleEditor({
   );
 }
 
-function ScheduleTab({ libraryId }: { libraryId: number }) {
+function ScheduleTab({
+  libraryId,
+  active,
+}: {
+  libraryId: number;
+  active: boolean;
+}) {
   const query = useQuery({
     queryKey: ["calibre-schedules", libraryId],
     queryFn: () => listCalibreSchedules(libraryId),
+    enabled: active,
   });
   const { data, isLoading, isError } = query;
 
@@ -564,10 +579,17 @@ function BackupTab() {
 // History tab
 // ---------------------------------------------------------------------------
 
-function HistoryTab({ libraryId }: { libraryId: number }) {
+function HistoryTab({
+  libraryId,
+  active,
+}: {
+  libraryId: number;
+  active: boolean;
+}) {
   const query = useQuery({
     queryKey: ["calibre-sync-history", libraryId, { limit: 50 }],
     queryFn: () => getCalibreSyncHistory(libraryId, { limit: 50 }),
+    enabled: active,
   });
   const { data, isLoading, isError } = query;
 
@@ -630,37 +652,19 @@ function CalibreLibraryDetail() {
     },
   });
 
-  const tabRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
-    overview: null,
-    books: null,
-    schedule: null,
-    backup: null,
-    history: null,
-  });
-
-  const tabId = (t: TabId) => `calibre-tab-${t}`;
-  const panelId = (t: TabId) => `calibre-tabpanel-${t}`;
-
-  const onTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const currentIdx = TABS.findIndex((t) => t.id === activeTab);
-    if (currentIdx < 0) return;
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight") {
-      nextIdx = (currentIdx + 1) % TABS.length;
-    } else if (e.key === "ArrowLeft") {
-      nextIdx = (currentIdx - 1 + TABS.length) % TABS.length;
-    } else if (e.key === "Home") {
-      nextIdx = 0;
-    } else if (e.key === "End") {
-      nextIdx = TABS.length - 1;
-    }
-    if (nextIdx !== null) {
-      e.preventDefault();
-      const next = TABS[nextIdx];
-      if (next) {
-        setActiveTab(next.id);
-        tabRefs.current[next.id]?.focus();
-      }
+  const renderTab = (tab: TabId) => {
+    const active = activeTab === tab;
+    switch (tab) {
+      case "overview":
+        return <OverviewTab libraryId={libraryId} active={active} />;
+      case "books":
+        return <BooksTab />;
+      case "schedule":
+        return <ScheduleTab libraryId={libraryId} active={active} />;
+      case "backup":
+        return <BackupTab />;
+      case "history":
+        return <HistoryTab libraryId={libraryId} active={active} />;
     }
   };
 
@@ -708,60 +712,23 @@ function CalibreLibraryDetail() {
         />
       )}
 
-      {/*
-        The tablist container receives onKeyDown to coordinate arrow-key
-        navigation across its tab children, which individually carry the
-        real focus. The container itself is intentionally non-focusable —
-        jsx-a11y insists `tablist` be focusable but the ARIA spec lets
-        the focus live on the active tab (roving tabindex). Disable the
-        rule here and rely on the per-tab tabIndex={active ? 0 : -1}.
-      */}
-      {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus */}
-      <div
-        className="flex gap-1 border-b border-border"
-        role="tablist"
-        aria-label="Library sections"
-        onKeyDown={onTabKeyDown}
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => setActiveTab(next as TabId)}
       >
-        {TABS.map((tab) => {
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              ref={(el) => {
-                tabRefs.current[tab.id] = el;
-              }}
-              type="button"
-              role="tab"
-              id={tabId(tab.id)}
-              aria-controls={panelId(tab.id)}
-              aria-selected={active}
-              tabIndex={active ? 0 : -1}
-              onClick={() => setActiveTab(tab.id)}
-              className={cn(
-                "px-4 py-2 text-sm font-medium transition-colors",
-                active
-                  ? "border-b-2 border-primary text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
+        <TabsList aria-label="Library sections">
+          {TABS.map((tab) => (
+            <TabsTrigger key={tab.id} value={tab.id}>
               {tab.label}
-            </button>
-          );
-        })}
-      </div>
-
-      <div
-        role="tabpanel"
-        id={panelId(activeTab)}
-        aria-labelledby={tabId(activeTab)}
-      >
-        {activeTab === "overview" && <OverviewTab libraryId={libraryId} />}
-        {activeTab === "books" && <BooksTab />}
-        {activeTab === "schedule" && <ScheduleTab libraryId={libraryId} />}
-        {activeTab === "backup" && <BackupTab />}
-        {activeTab === "history" && <HistoryTab libraryId={libraryId} />}
-      </div>
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {TABS.map((tab) => (
+          <TabsContent key={tab.id} value={tab.id}>
+            {renderTab(tab.id)}
+          </TabsContent>
+        ))}
+      </Tabs>
     </div>
   );
 }
