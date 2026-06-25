@@ -161,6 +161,7 @@ type createInvitationPayload struct {
 // AuthHandler handles bootstrap and bearer-session requests.
 type AuthHandler struct {
 	svc                    *services.IdentityService
+	auditRepo              *db.AuditEventRepository
 	recoveryToken          string
 	trustProxyHeaders      bool
 	trustedProxyCIDRs      []netip.Prefix
@@ -194,6 +195,12 @@ func NewAuthHandler(svc *services.IdentityService, cfg *config.Config) *AuthHand
 	}
 }
 
+// WithAudit wires audit-event recording for security and membership actions.
+func (h *AuthHandler) WithAudit(repo *db.AuditEventRepository) *AuthHandler {
+	h.auditRepo = repo
+	return h
+}
+
 // BootstrapFirstAdmin creates the first instance admin and initial session.
 //
 // The rate-limit check fires before BootstrapStatus + body parsing so an
@@ -205,6 +212,15 @@ func NewAuthHandler(svc *services.IdentityService, cfg *config.Config) *AuthHand
 // internal failures all keep the cooldown so a real flood is still bounded.
 func (h *AuthHandler) BootstrapFirstAdmin(c echo.Context) error {
 	if h.rejectBootstrapRateLimited(c) {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:  models.AuditEventFirstAdminBootstrapped,
+			Outcome:    models.AuditOutcomeFailure,
+			TargetType: models.AuditTargetUser,
+			TargetID:   "bootstrap_admin",
+			Metadata: map[string]string{
+				"reason": "rate_limited",
+			},
+		})
 		return nil
 	}
 	refundBucket := func() {
@@ -232,7 +248,7 @@ func (h *AuthHandler) BootstrapFirstAdmin(c echo.Context) error {
 		DisplayName: req.DisplayName,
 		Email:       req.Email,
 		UserAgent:   c.Request().UserAgent(),
-		IPAddress:   requestRemoteIdentifier(c.Request()),
+		IPAddress:   requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
 	if err != nil {
 		var valErr *services.ValidationError
@@ -254,6 +270,15 @@ func (h *AuthHandler) BootstrapFirstAdmin(c echo.Context) error {
 // for the new account.
 func (h *AuthHandler) RedeemInvitation(c echo.Context) error {
 	if h.rejectRedeemRateLimited(c) {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:  models.AuditEventInvitationRedeemed,
+			Outcome:    models.AuditOutcomeFailure,
+			TargetType: models.AuditTargetInvitation,
+			TargetID:   "unknown",
+			Metadata: map[string]string{
+				"reason": "rate_limited",
+			},
+		})
 		return nil
 	}
 
@@ -270,9 +295,18 @@ func (h *AuthHandler) RedeemInvitation(c echo.Context) error {
 		DisplayName:     req.DisplayName,
 		Email:           req.Email,
 		UserAgent:       c.Request().UserAgent(),
-		IPAddress:       requestRemoteIdentifier(c.Request()),
+		IPAddress:       requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
 	if err != nil {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:  models.AuditEventInvitationRedeemed,
+			Outcome:    models.AuditOutcomeFailure,
+			TargetType: models.AuditTargetInvitation,
+			TargetID:   "unknown",
+			Metadata: map[string]string{
+				"reason": auditFailureReason(err),
+			},
+		})
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusCreated, ItemResponse[redeemInvitationPayload]{
@@ -306,6 +340,15 @@ func (h *AuthHandler) AuthStatus(c echo.Context) error {
 // StartOIDCLogin creates a one-use OIDC authorization-code flow.
 func (h *AuthHandler) StartOIDCLogin(c echo.Context) error {
 	if h.rejectOIDCRateLimited(c) {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:  models.AuditEventOIDCLoginStarted,
+			Outcome:    models.AuditOutcomeFailure,
+			TargetType: models.AuditTargetSession,
+			TargetID:   "oidc_start",
+			Metadata: map[string]string{
+				"reason": "rate_limited",
+			},
+		})
 		return nil
 	}
 	result, err := h.svc.StartOIDCLogin(c.Request().Context(), services.OIDCStartInput{
@@ -328,6 +371,15 @@ func (h *AuthHandler) StartNativeOIDCLogin(c echo.Context) error {
 		return handleError(c, services.ErrOIDCNotConfigured)
 	}
 	if h.rejectOIDCRateLimited(c) {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:  models.AuditEventOIDCLoginStarted,
+			Outcome:    models.AuditOutcomeFailure,
+			TargetType: models.AuditTargetSession,
+			TargetID:   "oidc_start",
+			Metadata: map[string]string{
+				"reason": "rate_limited",
+			},
+		})
 		return nil
 	}
 	var req oidcNativeStartRequest
@@ -390,10 +442,28 @@ func (h *AuthHandler) oidcNativeRedirectAllowed(redirectURI string) bool {
 // one-time bearer session token.
 func (h *AuthHandler) CompleteOIDCCallback(c echo.Context) error {
 	if h.rejectOIDCCallbackRateLimited(c) {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:  models.AuditEventOIDCLoginCompleted,
+			Outcome:    models.AuditOutcomeFailure,
+			TargetType: models.AuditTargetSession,
+			TargetID:   "oidc_callback",
+			Metadata: map[string]string{
+				"reason": "rate_limited",
+			},
+		})
 		return nil
 	}
 	var req oidcCallbackRequest
 	if err := c.Bind(&req); err != nil {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:  models.AuditEventOIDCLoginCompleted,
+			Outcome:    models.AuditOutcomeFailure,
+			TargetType: models.AuditTargetSession,
+			TargetID:   "oidc_callback",
+			Metadata: map[string]string{
+				"reason": "invalid_request_body",
+			},
+		})
 		return handleError(c, &services.ValidationError{
 			Field:   "body",
 			Message: "invalid request body",
@@ -404,9 +474,18 @@ func (h *AuthHandler) CompleteOIDCCallback(c echo.Context) error {
 		State:                 req.State,
 		NativeHandoffVerifier: req.NativeHandoffVerifier,
 		UserAgent:             c.Request().UserAgent(),
-		IPAddress:             requestRemoteIdentifier(c.Request()),
+		IPAddress:             requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
 	if err != nil {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:  models.AuditEventOIDCLoginCompleted,
+			Outcome:    models.AuditOutcomeFailure,
+			TargetType: models.AuditTargetSession,
+			TargetID:   "oidc_callback",
+			Metadata: map[string]string{
+				"reason": auditFailureReason(err),
+			},
+		})
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusCreated, ItemResponse[oidcCallbackPayload]{
@@ -430,6 +509,7 @@ func (h *AuthHandler) Me(c echo.Context) error {
 func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
 	if header, ok := forwardedClientHeader(c.Request()); ok {
 		c.Logger().Warnf("blocked recovery session request with forwarded client header %q", header)
+		h.recordRecoveryFailureAudit(c, "forwarded_client_header")
 		return c.JSON(http.StatusForbidden, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusForbidden,
@@ -440,6 +520,7 @@ func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
 
 	clientIP, ok := requestRemoteIP(c.Request())
 	if !ok || !isLoopbackAddr(clientIP) {
+		h.recordRecoveryFailureAudit(c, "non_loopback_remote")
 		return c.JSON(http.StatusForbidden, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusForbidden,
@@ -449,6 +530,7 @@ func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
 	}
 
 	if h.rejectRecoveryRateLimited(c) {
+		h.recordRecoveryFailureAudit(c, "rate_limited")
 		return nil
 	}
 
@@ -460,11 +542,13 @@ func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
 			len(rawProvided),
 			maxAdminTokenHeaderBytes,
 		)
+		h.recordRecoveryFailureAudit(c, "oversized_recovery_token_header")
 		return handleError(c, services.ErrUnauthenticated)
 	}
 
 	provided := strings.TrimSpace(rawProvided)
 	if h.recoveryToken == "" || provided == "" || !secureStringsEqual(provided, h.recoveryToken) {
+		h.recordRecoveryFailureAudit(c, "invalid_recovery_token")
 		return handleError(c, services.ErrUnauthenticated)
 	}
 
@@ -473,6 +557,7 @@ func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
 		IPAddress: requestRemoteIdentifier(c.Request()),
 	})
 	if err != nil {
+		h.recordRecoveryFailureAudit(c, "recovery_session_create_failed")
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusCreated, ItemResponse[bootstrapAdminPayload]{
@@ -508,6 +593,8 @@ func (h *AuthHandler) CreateInvitation(c echo.Context) error {
 		Role:         req.Role,
 		ExpiresAt:    req.ExpiresAt,
 		CreatedByID:  principal.User.ID,
+		UserAgent:    c.Request().UserAgent(),
+		IPAddress:    requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
 	if err != nil {
 		return handleError(c, err)
@@ -564,10 +651,52 @@ func (h *AuthHandler) RevokeInvitation(c echo.Context) error {
 		})
 	}
 
-	if err := h.svc.RevokeInvitation(c.Request().Context(), req.ID); err != nil {
+	if _, err := h.svc.RevokeInvitationWithAudit(c.Request().Context(), services.RevokeInvitationInput{
+		ID:          req.ID,
+		ActorUserID: &principal.User.ID,
+		UserAgent:   c.Request().UserAgent(),
+		IPAddress:   requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
+	}); err != nil {
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusOK, ItemResponse[StatusPayload]{Data: StatusPayload{Status: "ok"}})
+}
+
+func (h *AuthHandler) recordAuditEventBestEffort(c echo.Context, event models.AuditEvent) {
+	recordAuditEventBestEffort(c, h.auditRepo, event, h.trustProxyHeaders, h.trustedProxyCIDRs)
+}
+
+func (h *AuthHandler) recordRecoveryFailureAudit(c echo.Context, reason string) {
+	h.recordAuditEventBestEffort(c, models.AuditEvent{
+		EventType:  models.AuditEventRecoverySessionCreated,
+		Outcome:    models.AuditOutcomeFailure,
+		TargetType: models.AuditTargetSession,
+		TargetID:   "recovery_session",
+		IPAddress:  requestRemoteIdentifier(c.Request()),
+		Metadata: map[string]string{
+			"reason": reason,
+		},
+	})
+}
+
+func auditFailureReason(err error) string {
+	var validationErr *services.ValidationError
+	switch {
+	case errors.As(err, &validationErr):
+		return "validation_failed"
+	case errors.Is(err, services.ErrUnauthenticated):
+		return "unauthenticated"
+	case errors.Is(err, services.ErrForbidden):
+		return "forbidden"
+	case errors.Is(err, services.ErrInvitationAlreadyRedeemed):
+		return "invitation_already_redeemed"
+	case errors.Is(err, services.ErrInvitationGone):
+		return "invitation_unavailable"
+	case errors.Is(err, services.ErrOIDCNotConfigured):
+		return "oidc_not_configured"
+	default:
+		return "failed"
+	}
 }
 
 func (h *AuthHandler) recoveryLimiter() *resetRateLimiter {
@@ -774,7 +903,10 @@ func (h *AuthHandler) Logout(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	if err := h.svc.LogoutPrincipal(c.Request().Context(), principal); err != nil {
+	if err := h.svc.LogoutPrincipalWithAudit(c.Request().Context(), principal, services.AuditRequestInput{
+		UserAgent: c.Request().UserAgent(),
+		IPAddress: requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
+	}); err != nil {
 		return handleError(c, err)
 	}
 	return c.JSON(http.StatusOK, ItemResponse[StatusPayload]{Data: StatusPayload{Status: "ok"}})
@@ -792,11 +924,23 @@ func (h *AuthHandler) RefreshSession(c echo.Context) error {
 		return handleError(c, err)
 	}
 	if h.rejectRefreshRateLimited(c, principal) {
+		h.recordAuditEventBestEffort(c, models.AuditEvent{
+			EventType:      models.AuditEventSessionRefreshed,
+			Outcome:        models.AuditOutcomeFailure,
+			ActorUserID:    &principal.User.ID,
+			ActorSessionID: &principal.Session.ID,
+			TargetUserID:   &principal.User.ID,
+			TargetType:     models.AuditTargetSession,
+			TargetID:       fmt.Sprintf("%d", principal.Session.ID),
+			Metadata: map[string]string{
+				"reason": "rate_limited",
+			},
+		})
 		return nil
 	}
 	result, err := h.svc.RefreshSession(c.Request().Context(), principal, services.RefreshSessionInput{
 		UserAgent: c.Request().UserAgent(),
-		IPAddress: requestRemoteIdentifier(c.Request()),
+		IPAddress: requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
 	if err != nil {
 		return handleError(c, err)

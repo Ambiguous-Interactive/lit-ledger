@@ -156,6 +156,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	libraryMembershipRepo := db.NewLibraryMembershipRepository(database)
 	externalIdentityRepo := db.NewExternalIdentityRepository(database)
 	oidcStateRepo := db.NewOIDCAuthStateRepository(database)
+	auditRepo := db.NewAuditEventRepository(database)
 
 	// Services. Shared options wire every option-aware service into the
 	// configured logger and, when present, the in-process event bus. Both
@@ -231,7 +232,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	categories := NewCategoryHandler(categorySvc)
 	tags := NewTagHandler(tagSvc)
 	config := NewConfigHandler(configSvc)
-	auth := NewAuthHandler(identitySvc, cfg)
+	auth := NewAuthHandler(identitySvc, cfg).WithAudit(auditRepo)
+	audit := NewAuditHandler(auditRepo)
 
 	e.Use(routeAuthenticationMiddleware(identitySvc))
 
@@ -249,6 +251,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/auth/invitations", auth.ListInvitations)
 	e.POST("/api/auth/invitations/revoke", auth.RevokeInvitation)
 	e.POST("/api/auth/invitations/redeem", auth.RedeemInvitation)
+
+	// Audit routes
+	e.GET("/api/audit/events", audit.List)
 
 	// Book routes
 	e.GET("/api/books", books.List)
@@ -420,6 +425,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// the Calibre repository exists. The resolver picks the first active
 	// Calibre library as the authoritative library root.
 	books.WithEditions(editionsRepo)
+	books.WithAudit(auditRepo, cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
 	books.WithFormats(bookFormatRepo, func(ctx context.Context) (string, bool) {
 		libs, err := calibreRepo.ListLibraries(ctx)
 		if err != nil {

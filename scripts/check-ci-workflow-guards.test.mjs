@@ -16,6 +16,7 @@ import {
   GATE_JOBS_INPUT,
   LINT_FRONTEND_JOB_ID,
   LIVE_REQUIRED_CHECK_JOB_ID,
+  PLAN_DOC_CONSISTENCY_JOB_ID,
   TEST_BACKEND_COVERAGE_JOB_ID,
   TEST_BACKEND_JOB_ID,
   TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF,
@@ -101,6 +102,32 @@ const baseWorkflow = () => ({
         {
           name: "Lint stat-card link convention",
           run: "make lint-stat-card-link",
+        },
+        {
+          name: "Lint design-system contracts",
+          run: "make lint-design-system-contracts",
+        },
+      ],
+    },
+    [PLAN_DOC_CONSISTENCY_JOB_ID]: {
+      "timeout-minutes": 15,
+      "runs-on": "ubuntu-latest",
+      steps: [
+        {
+          name: "Run PLAN.md checkbox-consistency linter (warning-only)",
+          run: "node scripts/check-plan-checkbox-consistency.mjs",
+        },
+        {
+          name: "Run PLAN.md checkbox-consistency linter tests",
+          run: "node --test scripts/check-plan-checkbox-consistency.test.mjs",
+        },
+        {
+          name: "Run PLAN.md low-cost AWS contract",
+          run: "node scripts/check-plan-aws-lowcost.mjs",
+        },
+        {
+          name: "Run PLAN.md low-cost AWS contract tests",
+          run: "node --test scripts/check-plan-aws-lowcost.test.mjs",
         },
       ],
     },
@@ -263,6 +290,7 @@ const baseWorkflow = () => ({
         "test-backend",
         "test-backend-coverage",
         "lint-frontend",
+        PLAN_DOC_CONSISTENCY_JOB_ID,
         "test-frontend",
         "test-frontend-e2e",
         "dev-script-reliability",
@@ -812,6 +840,50 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
       want: [`jobs.${LINT_FRONTEND_JOB_ID} must run make lint-safe-html`],
     },
     {
+      name: "missing design-system contracts lint",
+      mutate: (workflow) => {
+        workflow.jobs[LINT_FRONTEND_JOB_ID].steps = workflow.jobs[
+          LINT_FRONTEND_JOB_ID
+        ].steps.filter((step) => step.name !== "Lint design-system contracts");
+      },
+      want: [
+        `jobs.${LINT_FRONTEND_JOB_ID} must run make lint-design-system-contracts`,
+      ],
+    },
+    {
+      name: "design-system contracts lint skipped with if",
+      mutate: (workflow) => {
+        workflow.jobs[LINT_FRONTEND_JOB_ID].steps.find(
+          (step) => step.name === "Lint design-system contracts",
+        ).if = "${{ false }}";
+      },
+      want: [
+        `jobs.${LINT_FRONTEND_JOB_ID} Lint design-system contracts step must not set if`,
+      ],
+    },
+    {
+      name: "design-system contracts lint made advisory",
+      mutate: (workflow) => {
+        workflow.jobs[LINT_FRONTEND_JOB_ID].steps.find(
+          (step) => step.name === "Lint design-system contracts",
+        )["continue-on-error"] = true;
+      },
+      want: [
+        `jobs.${LINT_FRONTEND_JOB_ID} Lint design-system contracts step must not set continue-on-error`,
+      ],
+    },
+    {
+      name: "design-system contracts lint command made unreachable",
+      mutate: (workflow) => {
+        workflow.jobs[LINT_FRONTEND_JOB_ID].steps.find(
+          (step) => step.name === "Lint design-system contracts",
+        ).run = "exit 0\nmake lint-design-system-contracts";
+      },
+      want: [
+        `jobs.${LINT_FRONTEND_JOB_ID} Lint design-system contracts step must run exactly make lint-design-system-contracts`,
+      ],
+    },
+    {
       name: "missing test typecheck",
       mutate: (workflow) => {
         workflow.jobs[TEST_FRONTEND_JOB_ID].steps = workflow.jobs[
@@ -870,9 +942,7 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
       mutate: (workflow) => {
         workflow.jobs[TEST_FRONTEND_E2E_JOB_ID].steps = workflow.jobs[
           TEST_FRONTEND_E2E_JOB_ID
-        ].steps.filter(
-          (step) => step.name !== "Upload Playwright diagnostics",
-        );
+        ].steps.filter((step) => step.name !== "Upload Playwright diagnostics");
       },
       want: [
         `jobs.${TEST_FRONTEND_E2E_JOB_ID} must upload Playwright diagnostics with ${TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF}`,
@@ -930,6 +1000,127 @@ test("frontend jobs must gate lint, typecheck, coverage, and e2e checks", () => 
       want,
       `${name} should fail with targeted diagnostic`,
     );
+  }
+});
+
+test("PLAN.md contracts job must run strict low-cost AWS checks", () => {
+  const cases = [
+    {
+      name: "missing low-cost AWS contract",
+      removeStep: "Run PLAN.md low-cost AWS contract",
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} must run node scripts/check-plan-aws-lowcost.mjs`,
+    },
+    {
+      name: "missing low-cost AWS contract tests",
+      removeStep: "Run PLAN.md low-cost AWS contract tests",
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} must run node --test scripts/check-plan-aws-lowcost.test.mjs`,
+    },
+  ];
+
+  for (const { name, removeStep, want } of cases) {
+    const workflow = baseWorkflow();
+    workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps = workflow.jobs[
+      PLAN_DOC_CONSISTENCY_JOB_ID
+    ].steps.filter((step) => step.name !== removeStep);
+    assert.deepEqual(checkCiWorkflowGuards(workflow), [want], name);
+  }
+});
+
+test("PLAN.md contracts job must not allow advisory low-cost AWS checks", () => {
+  const cases = [
+    {
+      name: "job-level continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID]["continue-on-error"] = true;
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} must not set continue-on-error`,
+    },
+    {
+      name: "step-level continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps.find(
+          (step) => step.name === "Run PLAN.md low-cost AWS contract",
+        )["continue-on-error"] = true;
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} PLAN.md low-cost AWS contract step must not set continue-on-error`,
+    },
+    {
+      name: "test step string continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps.find(
+          (step) => step.name === "Run PLAN.md low-cost AWS contract tests",
+        )["continue-on-error"] = "true";
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} PLAN.md low-cost AWS contract tests step must not set continue-on-error`,
+    },
+    {
+      name: "job-level expression continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID]["continue-on-error"] =
+          "${{ true }}";
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} must not set continue-on-error`,
+    },
+    {
+      name: "step-level expression continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps.find(
+          (step) => step.name === "Run PLAN.md low-cost AWS contract",
+        )["continue-on-error"] = "${{ always() }}";
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} PLAN.md low-cost AWS contract step must not set continue-on-error`,
+    },
+    {
+      name: "explicit false continue-on-error",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps.find(
+          (step) => step.name === "Run PLAN.md low-cost AWS contract tests",
+        )["continue-on-error"] = false;
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} PLAN.md low-cost AWS contract tests step must not set continue-on-error`,
+    },
+    {
+      name: "contract step skipped with if",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps.find(
+          (step) => step.name === "Run PLAN.md low-cost AWS contract",
+        ).if = "${{ false }}";
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} PLAN.md low-cost AWS contract step must not set if`,
+    },
+    {
+      name: "contract test step skipped with if",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps.find(
+          (step) => step.name === "Run PLAN.md low-cost AWS contract tests",
+        ).if = "${{ false }}";
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} PLAN.md low-cost AWS contract tests step must not set if`,
+    },
+    {
+      name: "contract step command made unreachable",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps.find(
+          (step) => step.name === "Run PLAN.md low-cost AWS contract",
+        ).run = "exit 0\nnode scripts/check-plan-aws-lowcost.mjs";
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} PLAN.md low-cost AWS contract step must run exactly node scripts/check-plan-aws-lowcost.mjs`,
+    },
+    {
+      name: "contract test step command made unreachable",
+      mutate: (workflow) => {
+        workflow.jobs[PLAN_DOC_CONSISTENCY_JOB_ID].steps.find(
+          (step) => step.name === "Run PLAN.md low-cost AWS contract tests",
+        ).run = "exit 0\nnode --test scripts/check-plan-aws-lowcost.test.mjs";
+      },
+      want: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} PLAN.md low-cost AWS contract tests step must run exactly node --test scripts/check-plan-aws-lowcost.test.mjs`,
+    },
+  ];
+
+  for (const { name, mutate, want } of cases) {
+    const workflow = baseWorkflow();
+    mutate(workflow);
+    assert.deepEqual(checkCiWorkflowGuards(workflow), [want], name);
   }
 });
 
@@ -1316,7 +1507,10 @@ test("clean nightly race workflow passes", () => {
 test("CLI validates explicit nightly race workflow with the nightly checker", () => {
   const result = spawnSync(
     process.execPath,
-    ["scripts/check-ci-workflow-guards.mjs", "--file=.github/workflows/ci-nightly-race.yml"],
+    [
+      "scripts/check-ci-workflow-guards.mjs",
+      "--file=.github/workflows/ci-nightly-race.yml",
+    ],
     { encoding: "utf8" },
   );
   assert.equal(
@@ -1390,7 +1584,9 @@ test("nightly race workflow must keep the required OS matrix", () => {
   workflow.jobs["test-backend-race"].strategy.matrix.os = ["ubuntu-latest"];
   const errors = checkCiNightlyRaceWorkflow(workflow);
   assert.ok(
-    errors.some((e) => e.includes("strategy.matrix.os must include macos-latest")),
+    errors.some((e) =>
+      e.includes("strategy.matrix.os must include macos-latest"),
+    ),
     `expected missing-macos violation, got: ${JSON.stringify(errors)}`,
   );
 });
@@ -1404,7 +1600,9 @@ test("nightly race workflow rejects unsupported OS matrix entries", () => {
   ];
   const errors = checkCiNightlyRaceWorkflow(workflow);
   assert.ok(
-    errors.some((e) => e.includes("must not include unsupported OS value(s): windows-latest")),
+    errors.some((e) =>
+      e.includes("must not include unsupported OS value(s): windows-latest"),
+    ),
     `expected unsupported-windows violation, got: ${JSON.stringify(errors)}`,
   );
 });
@@ -1457,7 +1655,9 @@ test("nightly race workflow must not combine race with coverage", () => {
     workflow.jobs["test-backend-race"].steps[0].run =
       `go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 ${flag} ./...`;
     const errors = checkCiNightlyRaceWorkflow(workflow);
-    const flagName = flag.includes("=") ? flag.slice(0, flag.indexOf("=")) : flag;
+    const flagName = flag.includes("=")
+      ? flag.slice(0, flag.indexOf("="))
+      : flag;
     assert.ok(
       errors.some((e) => e.includes(`must not pass ${flagName}`)),
       `expected nightly coverage violation for ${flag}, got: ${JSON.stringify(errors)}`,

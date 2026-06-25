@@ -382,7 +382,19 @@ is_stat_card_lint_path() {
 is_design_system_contract_path() {
     local path="$1"
     case "$path" in
-        design-system/*|scripts/check-design-system-contracts.mjs|scripts/check-design-system-contracts.test.mjs|.llm/design-system.md|Makefile)
+        design-system/*|web/src/*|apps/*|packages/*|scripts/check-design-system-contracts.mjs|scripts/check-design-system-contracts.test.mjs|.llm/design-system.md|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_plan_aws_lowcost_contract_path() {
+    local path="$1"
+    case "$path" in
+        PLAN.md|.github/workflows/ci.yml|scripts/check-plan-aws-lowcost.mjs|scripts/check-plan-aws-lowcost.test.mjs|Makefile|package.json)
             return 0
             ;;
         *)
@@ -694,6 +706,7 @@ main() {
     local run_llm_size_contracts=false
     local run_stat_card_lint_self_test=false
     local run_design_system_contracts=false
+    local run_plan_aws_lowcost_contracts=false
     local run_llm_context_test_refs=false
     local run_dev_deps_otel_required_test=false
     local run_npmrc_workspace_contracts=false
@@ -770,6 +783,9 @@ main() {
         if is_design_system_contract_path "$changed_path"; then
             run_design_system_contracts=true
         fi
+        if is_plan_aws_lowcost_contract_path "$changed_path"; then
+            run_plan_aws_lowcost_contracts=true
+        fi
         if is_llm_context_test_refs_path "$changed_path"; then
             run_llm_context_test_refs=true
         fi
@@ -845,6 +861,8 @@ main() {
     run_contract_if_needed "$run_stat_card_lint_self_test" "$STAT_CARD_LINT_SELF_TEST_SCRIPT" "stat-card link belt-guard self-test"
     run_node_script_if_needed "$run_design_system_contracts" "$DESIGN_SYSTEM_CONTRACT_SCRIPT" "design-system contracts"
     run_make_target_if_needed "$run_design_system_contracts" "test-design-system-contracts" "design-system contract tests"
+    run_make_target_if_needed "$run_plan_aws_lowcost_contracts" "lint-plan-aws-lowcost" "PLAN.md low-cost AWS contract"
+    run_make_target_if_needed "$run_plan_aws_lowcost_contracts" "test-plan-aws-lowcost" "PLAN.md low-cost AWS contract tests"
     run_contract_if_needed "$run_llm_context_test_refs" "$LLM_CONTEXT_TEST_REFS_SCRIPT" "llm-context _test.go reference contract"
     run_contract_if_needed "$run_dev_deps_otel_required_test" "$DEV_DEPS_OTEL_REQUIRED_TEST_SCRIPT" "dev-deps OTEL hard-prereq wrapper test"
     run_contract_if_needed "$run_npmrc_workspace_contracts" "$NPMRC_WORKSPACE_CONTRACT_SCRIPT" "npmrc workspace contracts"

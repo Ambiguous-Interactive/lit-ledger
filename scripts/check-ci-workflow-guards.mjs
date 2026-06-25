@@ -81,6 +81,7 @@ export const LIVE_REQUIRED_CHECK_JOB_ID = "live-required-check";
 export const LINT_FRONTEND_JOB_ID = "lint-frontend";
 export const TEST_FRONTEND_JOB_ID = "test-frontend";
 export const TEST_FRONTEND_E2E_JOB_ID = "test-frontend-e2e";
+export const PLAN_DOC_CONSISTENCY_JOB_ID = "plan-doc-consistency";
 export const TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF =
   "actions/upload-artifact@v7";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
@@ -185,6 +186,9 @@ const record = (errors, message) => {
   errors.push(message);
 };
 
+const hasOwn = (object, key) =>
+  Boolean(object && Object.prototype.hasOwnProperty.call(object, key));
+
 const needsIncludes = (job, neededJobId) =>
   asArray(job?.needs).includes(neededJobId);
 
@@ -201,6 +205,34 @@ const requireRunStep = (job, errors, { jobId, name, line, text, message }) => {
   });
   if (index === -1) {
     record(errors, message ?? `jobs.${jobId} must include step '${name}'`);
+  }
+  return index;
+};
+
+const requireStrictRunStep = (
+  job,
+  errors,
+  { jobId, name, line, text, message, label = name },
+) => {
+  const index = requireRunStep(job, errors, {
+    jobId,
+    name,
+    line,
+    text,
+    message,
+  });
+  const step = asArray(job?.steps)[index];
+  if (hasOwn(step, "continue-on-error")) {
+    record(
+      errors,
+      `jobs.${jobId} ${label} step must not set continue-on-error`,
+    );
+  }
+  if (hasOwn(step, "if")) {
+    record(errors, `jobs.${jobId} ${label} step must not set if`);
+  }
+  if (step && line !== undefined && stepRun(step) !== line) {
+    record(errors, `jobs.${jobId} ${label} step must run exactly ${line}`);
   }
   return index;
 };
@@ -227,8 +259,9 @@ const validateFrontendJobs = (jobs, errors) => {
       ["Lint safe HTML convention", "make lint-safe-html"],
       ["Lint media-type coverage", "make lint-media-type-coverage"],
       ["Lint stat-card link convention", "make lint-stat-card-link"],
+      ["Lint design-system contracts", "make lint-design-system-contracts"],
     ]) {
-      requireRunStep(lintJob, errors, {
+      requireStrictRunStep(lintJob, errors, {
         jobId: LINT_FRONTEND_JOB_ID,
         name,
         line,
@@ -325,10 +358,7 @@ const validateFrontendJobs = (jobs, errors) => {
       const diagnosticsStep = asArray(e2eJob.steps)[diagnosticsIndex];
       const runPlaywrightIndex =
         e2eRunStepIndexes.get("Run Playwright tests") ?? -1;
-      if (
-        runPlaywrightIndex !== -1 &&
-        diagnosticsIndex < runPlaywrightIndex
-      ) {
+      if (runPlaywrightIndex !== -1 && diagnosticsIndex < runPlaywrightIndex) {
         record(
           errors,
           `jobs.${TEST_FRONTEND_E2E_JOB_ID} Playwright diagnostics upload must run after Playwright tests`,
@@ -381,6 +411,42 @@ const validateFrontendJobs = (jobs, errors) => {
   }
 };
 
+const validatePlanDocConsistencyJob = (jobs, errors) => {
+  const job = jobs[PLAN_DOC_CONSISTENCY_JOB_ID];
+  if (!job || typeof job !== "object" || Array.isArray(job)) {
+    record(errors, `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} must exist`);
+    return;
+  }
+
+  if (hasOwn(job, "continue-on-error")) {
+    record(
+      errors,
+      `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} must not set continue-on-error`,
+    );
+  }
+
+  for (const { name, line, label } of [
+    {
+      name: "Run PLAN.md low-cost AWS contract",
+      line: "node scripts/check-plan-aws-lowcost.mjs",
+      label: "PLAN.md low-cost AWS contract",
+    },
+    {
+      name: "Run PLAN.md low-cost AWS contract tests",
+      line: "node --test scripts/check-plan-aws-lowcost.test.mjs",
+      label: "PLAN.md low-cost AWS contract tests",
+    },
+  ]) {
+    requireStrictRunStep(job, errors, {
+      jobId: PLAN_DOC_CONSISTENCY_JOB_ID,
+      name,
+      line,
+      label,
+      message: `jobs.${PLAN_DOC_CONSISTENCY_JOB_ID} must run ${line}`,
+    });
+  }
+};
+
 const jobRunsOnWindowsArm64 = (job) => {
   const runsOn = job?.["runs-on"];
   if (runsOn === DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER) {
@@ -412,8 +478,7 @@ const validateWindowsDevReliabilityJob = (jobs, errors) => {
   }
   if (
     typeof job["timeout-minutes"] === "number" &&
-    job["timeout-minutes"] <
-      DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES
+    job["timeout-minutes"] < DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES
   ) {
     record(
       errors,
@@ -1110,6 +1175,7 @@ export const checkCiWorkflowGuards = (workflow) => {
   }
 
   validateFrontendJobs(jobs, errors);
+  validatePlanDocConsistencyJob(jobs, errors);
   validateWindowsDevReliabilityJob(jobs, errors);
   validateApiContractsJob(jobs, errors);
 

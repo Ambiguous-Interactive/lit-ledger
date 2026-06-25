@@ -14,6 +14,27 @@ const repoRoot = path.resolve(
 );
 const failures = [];
 let designDir = path.join(repoRoot, "design-system");
+const defaultProductionRoots = [
+  path.join(repoRoot, "web", "src"),
+  path.join(repoRoot, "apps"),
+  path.join(repoRoot, "packages"),
+];
+const sourceExtensions = new Set([
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".tsx",
+]);
+const skippedSourceDirs = new Set([
+  ".expo",
+  ".next",
+  "build",
+  "coverage",
+  "dist",
+  "node_modules",
+]);
 
 function rel(filePath) {
   return path.relative(repoRoot, filePath).replaceAll(path.sep, "/");
@@ -35,6 +56,14 @@ function parseJSX(filePath) {
   return parser.parse(read(filePath), {
     sourceType: "script",
     plugins: ["jsx"],
+    errorRecovery: false,
+  });
+}
+
+function parseProductionSource(filePath) {
+  return parser.parse(read(filePath), {
+    sourceType: "unambiguous",
+    plugins: ["jsx", "typescript"],
     errorRecovery: false,
   });
 }
@@ -242,7 +271,98 @@ function checkCanvasHydrationContract() {
   }
 }
 
-export function runDesignSystemContracts({ targetDesignDir = designDir } = {}) {
+function* walkSourceFiles(root) {
+  if (!fs.existsSync(root)) {
+    return;
+  }
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") && entry.name !== ".storybook") {
+      continue;
+    }
+    if (entry.isDirectory() && skippedSourceDirs.has(entry.name)) {
+      continue;
+    }
+    const entryPath = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      yield* walkSourceFiles(entryPath);
+      continue;
+    }
+    if (entry.isFile() && sourceExtensions.has(path.extname(entry.name))) {
+      yield entryPath;
+    }
+  }
+}
+
+function isDesignSystemImportSpecifier(value) {
+  const normalized = value.replaceAll("\\", "/");
+  return (
+    normalized === "design-system" ||
+    normalized.startsWith("design-system/") ||
+    normalized.endsWith("/design-system") ||
+    normalized.includes("/design-system/")
+  );
+}
+
+function checkProductionDoesNotImportPrototypeGlobals(productionRoots) {
+  for (const root of productionRoots) {
+    for (const filePath of walkSourceFiles(root)) {
+      let ast;
+      try {
+        ast = parseProductionSource(filePath);
+      } catch (err) {
+        fail(filePath, `unable to parse production source: ${err.message}`);
+        continue;
+      }
+
+      const checkSpecifier = (source) => {
+        if (source?.type !== "StringLiteral") {
+          return;
+        }
+        if (isDesignSystemImportSpecifier(source.value)) {
+          fail(
+            filePath,
+            "production code must not import from design-system/; promote tokens/components through production primitives instead",
+          );
+        }
+      };
+
+      traverse(ast, {
+        ImportDeclaration(importPath) {
+          checkSpecifier(importPath.node.source);
+        },
+        ExportNamedDeclaration(exportPath) {
+          checkSpecifier(exportPath.node.source);
+        },
+        ExportAllDeclaration(exportPath) {
+          checkSpecifier(exportPath.node.source);
+        },
+        CallExpression(callPath) {
+          const { callee, arguments: args } = callPath.node;
+          if (
+            callee.type === "Import" ||
+            (callee.type === "Identifier" && callee.name === "require")
+          ) {
+            checkSpecifier(args[0]);
+          }
+        },
+        ImportExpression(importPath) {
+          checkSpecifier(importPath.node.source);
+        },
+        TSImportEqualsDeclaration(importPath) {
+          const moduleReference = importPath.node.moduleReference;
+          if (moduleReference?.type === "TSExternalModuleReference") {
+            checkSpecifier(moduleReference.expression);
+          }
+        },
+      });
+    }
+  }
+}
+
+export function runDesignSystemContracts({
+  targetDesignDir = designDir,
+  targetProductionRoots = defaultProductionRoots,
+} = {}) {
   const previousDesignDir = designDir;
   designDir = targetDesignDir;
   failures.length = 0;
@@ -253,6 +373,7 @@ export function runDesignSystemContracts({ targetDesignDir = designDir } = {}) {
     checkControlledInputsHaveOnChange();
     checkLoansUseFilteredRows();
     checkCanvasHydrationContract();
+    checkProductionDoesNotImportPrototypeGlobals(targetProductionRoots);
   } finally {
     designDir = previousDesignDir;
   }
@@ -269,7 +390,10 @@ export function runDesignSystemContracts({ targetDesignDir = designDir } = {}) {
   return 0;
 }
 
-export function collectDesignSystemContractFailures({ targetDesignDir }) {
+export function collectDesignSystemContractFailures({
+  targetDesignDir,
+  targetProductionRoots = defaultProductionRoots,
+}) {
   const previousDesignDir = designDir;
   designDir = targetDesignDir;
   failures.length = 0;
@@ -280,6 +404,7 @@ export function collectDesignSystemContractFailures({ targetDesignDir }) {
     checkControlledInputsHaveOnChange();
     checkLoansUseFilteredRows();
     checkCanvasHydrationContract();
+    checkProductionDoesNotImportPrototypeGlobals(targetProductionRoots);
     return [...failures];
   } finally {
     designDir = previousDesignDir;

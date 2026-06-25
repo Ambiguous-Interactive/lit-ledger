@@ -124,6 +124,15 @@ classifications:
       invitation token's revocation/expiry/single-use guards live in the
       repository transaction.
 
+  - method: GET
+    path: /api/audit/events
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Administrative/security audit log. Contains membership, session, and
+      sensitive download history; only instance admins may read the global
+      audit stream.
+
   # ---------------------------------------------------------------
   # Profile / self-service
   # ---------------------------------------------------------------

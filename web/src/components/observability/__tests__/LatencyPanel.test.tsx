@@ -66,6 +66,14 @@ describe("buildLatencyRows", () => {
 });
 
 describe("LatencyPanel", () => {
+  function legendSwatchLine(seriesId: string): SVGLineElement {
+    const line = screen
+      .getByTestId(`latency-legend-swatch-${seriesId}`)
+      .querySelector("line");
+    expect(line).not.toBeNull();
+    return line as SVGLineElement;
+  }
+
   it("renders the empty state when no spans are returned", async () => {
     server.use(http.get("/api/otel/spans", () => spansResponse([])));
     renderWithProviders(<LatencyPanel />);
@@ -146,6 +154,72 @@ describe("LatencyPanel", () => {
     ).toBeInTheDocument();
     // Three percentiles by default — total 6 (2 routes × 3 percentiles).
     expect(screen.getAllByTestId(/^latency-legend-\/api\//)).toHaveLength(6);
+  });
+
+  it("samples grouped line dash patterns and percentile widths in the legend", async () => {
+    server.use(
+      http.get("/api/otel/spans", () =>
+        spansResponse([
+          {
+            traceId: "t1",
+            spanId: "s1",
+            name: "GET",
+            startTime: "2026-04-29T12:00:00Z",
+            endTime: "2026-04-29T12:00:00.010Z",
+            durationMs: 10,
+            statusCode: "OK",
+            attributes: { "http.route": "/api/books" },
+          },
+          {
+            traceId: "t2",
+            spanId: "s2",
+            name: "GET",
+            startTime: "2026-04-29T12:00:00Z",
+            endTime: "2026-04-29T12:00:00.020Z",
+            durationMs: 20,
+            statusCode: "OK",
+            attributes: { "http.route": "/api/loans" },
+          },
+        ]),
+      ),
+    );
+    renderWithProviders(<LatencyPanel />);
+    await waitFor(() => {
+      expect(screen.getByTestId("latency-legend-all__p50")).toBeInTheDocument();
+    });
+    await userEvent.selectOptions(
+      screen.getByTestId("latency-group-by"),
+      "route",
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("latency-legend-/api/books__p50"),
+      ).toBeInTheDocument();
+    });
+
+    expect(legendSwatchLine("/api/books__p50")).toHaveAttribute(
+      "stroke-width",
+      "2",
+    );
+    expect(legendSwatchLine("/api/books__p50")).not.toHaveAttribute(
+      "stroke-dasharray",
+    );
+    expect(legendSwatchLine("/api/books__p95")).toHaveAttribute(
+      "stroke-width",
+      "2.5",
+    );
+    expect(legendSwatchLine("/api/loans__p50")).toHaveAttribute(
+      "stroke-dasharray",
+      "5 3",
+    );
+    expect(legendSwatchLine("/api/loans__p99")).toHaveAttribute(
+      "stroke-width",
+      "3",
+    );
+    expect(legendSwatchLine("/api/loans__p99")).toHaveAttribute(
+      "stroke-dasharray",
+      "5 3",
+    );
   });
 
   it("filters to selected route when its legend entry is clicked", async () => {

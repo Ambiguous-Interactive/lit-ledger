@@ -77,11 +77,10 @@ jobs:
         run: bash scripts/check-changelog.sh
 
   plan-doc-consistency:
-    name: PLAN.md Checkbox Consistency
+    name: PLAN.md Contracts
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Informational only: lenient mode exits 0 even on findings. Warnings
-    # are surfaced via $GITHUB_STEP_SUMMARY for reviewer visibility.
+    # The checkbox linter is warning-only; the low-cost AWS contract is strict.
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -96,6 +95,12 @@ jobs:
 
       - name: Run PLAN.md checkbox-consistency linter tests
         run: node --test scripts/check-plan-checkbox-consistency.test.mjs
+
+      - name: Run PLAN.md low-cost AWS contract
+        run: node scripts/check-plan-aws-lowcost.mjs
+
+      - name: Run PLAN.md low-cost AWS contract tests
+        run: node --test scripts/check-plan-aws-lowcost.test.mjs
 
   lint-backend:
     name: Lint Backend
@@ -552,7 +557,7 @@ jobs:
           host_port="${{ job.services.postgres.ports['5432'] }}"
           export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
           echo "Postgres migration-up and repository contracts diagnostics: host_port=${host_port}"
-          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuthorRepositoryContract|TestBackupRepositoryContract|TestBatchRepositoryReadsCrossQueryParameterChunks|TestBookFormatRepositoryContract|TestBookRepositoryContract|TestBookRepository_ListBookIDsForEnrichmentFilterContract|TestCalibreRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestContactRepositoryContract|TestDeactivateGuardAndSessionRevokeAllContract|TestDeviceRegistrationRepositoryContract|TestEditionsRepositoryContract|TestEmbeddingRepositoryContract|TestEnrichmentJobsRepositoryContract|TestIdentityBootstrapBackfillContract|TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency|TestIdentityRepositoryContract|TestImportHistoryRepositoryContract|TestLegacyUserlessPushDeviceRowsClaimedByScopedRepositories|TestLibraryMembershipRepositoryContract|TestLoanRepositoryContract|TestMegaBackupRepositoryContract|TestMetadataRepositoryContract|TestNotificationDeliveryPreferencesContract|TestNotificationRepositoryContract|TestPersonalRecommendationRepositoryContract|TestPurgeAndTombstoneAccountContract|TestPushSubscriptionRepositoryContract|TestReadingStatusRepositoryContract|TestRecommendationCacheRepositoryContract|TestRecommendationRepositoryContract|TestRollingDeployLegacyBookInsertDefaultsAddedColumns|TestRollingDeployLegacyEditionInsertDefaultsAddedColumns|TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns|TestRollingDeployLegacyPushDeviceInsertOwnershipRecovery|TestSessionRefreshRepositoryContract|TestSourceConfigRepositoryContract|TestSyncRepositoryContract|TestTagRepositoryContract|TestUserContentListAllByUserContract|TestUserPreferenceRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract)$'
+          repository_contracts='^(TestPostgresMigrationUpWithDSN|TestAuditEventRepositoryContract|TestAuditEventTransactionalRollbackContract|TestAuthorRepositoryContract|TestBackupRepositoryContract|TestBatchRepositoryReadsCrossQueryParameterChunks|TestBookFormatRepositoryContract|TestBookRepositoryContract|TestBookRepository_ListBookIDsForEnrichmentFilterContract|TestCalibreRepositoryContract|TestCategoryRepositoryContract|TestConfigRepositoryContract|TestContactRepositoryContract|TestDeactivateGuardAndSessionRevokeAllContract|TestDeviceRegistrationRepositoryContract|TestEditionsRepositoryContract|TestEmbeddingRepositoryContract|TestEnrichmentJobsRepositoryContract|TestIdentityBootstrapBackfillContract|TestIdentityBootstrapRepository_RedeemInvitationIsAtomicUnderConcurrency|TestIdentityRepositoryContract|TestImportHistoryRepositoryContract|TestLegacyUserlessPushDeviceRowsClaimedByScopedRepositories|TestLibraryMembershipRepositoryContract|TestLoanRepositoryContract|TestMegaBackupRepositoryContract|TestMetadataRepositoryContract|TestNotificationDeliveryPreferencesContract|TestNotificationRepositoryContract|TestPersonalRecommendationRepositoryContract|TestPurgeAndTombstoneAccountContract|TestPushSubscriptionRepositoryContract|TestReadingStatusRepositoryContract|TestRecommendationCacheRepositoryContract|TestRecommendationRepositoryContract|TestRollingDeployLegacyBookInsertDefaultsAddedColumns|TestRollingDeployLegacyEditionInsertDefaultsAddedColumns|TestRollingDeployLegacyEnrichmentJobInsertDefaultsAddedColumns|TestRollingDeployLegacyPushDeviceInsertOwnershipRecovery|TestSessionRefreshRepositoryContract|TestSourceConfigRepositoryContract|TestSyncRepositoryContract|TestTagRepositoryContract|TestUserContentListAllByUserContract|TestUserPreferenceRepositoryContract|TestUserRatingRepositoryContract|TestUserReviewRepositoryContract)$'
           go test -tags fts5 ./internal/db \
             -run "$repository_contracts" \
             -count=1
@@ -641,6 +646,9 @@ jobs:
 
       - name: Lint stat-card link convention
         run: make lint-stat-card-link
+
+      - name: Lint design-system contracts
+        run: make lint-design-system-contracts
 
       - name: Dependency guard
         run: npm run guard:peer-deps --workspace web

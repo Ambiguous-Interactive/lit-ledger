@@ -45,6 +45,7 @@ import {
   parseSeveritySet,
   severitySetToParams,
 } from "./utils";
+import { OBSERVABILITY_ERROR_FILL } from "./chart-palette";
 
 const TABLE_LIMIT = 50;
 const PAGE_SIZE = 200;
@@ -339,7 +340,7 @@ export function LogsPanel({
                   />
                   <Bar
                     dataKey="count"
-                    fill="#dc2626"
+                    fill={OBSERVABILITY_ERROR_FILL}
                     isAnimationActive={false}
                   />
                 </BarChart>

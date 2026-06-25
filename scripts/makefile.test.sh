@@ -262,6 +262,21 @@ target_go_test_recipe() {
   '
 }
 
+fixed_string_occurrence_count() {
+  local haystack="$1"
+  local needle="$2"
+  local count=0
+  if [[ -z "$needle" ]]; then
+    printf '%s' "0"
+    return 0
+  fi
+  while [[ "$haystack" == *"$needle"* ]]; do
+    count=$((count + 1))
+    haystack="${haystack#*"$needle"}"
+  done
+  printf '%s' "$count"
+}
+
 record_dep_failure() {
   local description="$1"
   local got="$2"
@@ -276,6 +291,7 @@ test_shuffle_deps=""
 check_coverage_deps=""
 agent_preflight_deps=""
 agent_workflow_deps=""
+test_scripts_deps=""
 
 assign_deps build_deps "build"
 assign_deps build_backend_deps "build-backend"
@@ -505,7 +521,7 @@ done <<< "$observed_scripts"
 unset required_scripts required_script required_scripts_text runtime_contracts_scripts observed_scripts observed_script listed
 
 assign_deps agent_workflow_deps "agent-workflow-checks"
-for required_dep in lint-backend-after-preflight test-backend-after-preflight test-live-required-check test-design-system-contracts; do
+for required_dep in lint-backend-after-preflight test-backend-after-preflight test-live-required-check test-design-system-contracts lint-plan-aws-lowcost test-plan-aws-lowcost; do
   if [[ " $agent_workflow_deps " != *" $required_dep "* ]]; then
     record_dep_failure "agent-workflow-checks must include $required_dep" "$agent_workflow_deps"
   fi
@@ -537,6 +553,99 @@ if [[ "$design_system_contract_test_block" != *"node --test scripts/check-design
     "target-scope" \
     "missing node --test scripts/check-design-system-contracts.test.mjs"
 fi
+
+design_system_contract_lint_block="$(extract_target_block "lint-design-system-contracts")"
+if [[ "$design_system_contract_lint_block" != *"node scripts/check-design-system-contracts.mjs"* ]]; then
+  contract_record_failure \
+    "lint-design-system-contracts must own the real design-system contract script" \
+    "$MAKEFILE" \
+    "target-scope" \
+    "missing node scripts/check-design-system-contracts.mjs"
+fi
+
+plan_aws_lowcost_contract_test_block="$(extract_target_block "test-plan-aws-lowcost")"
+if [[ "$plan_aws_lowcost_contract_test_block" != *"node --test scripts/check-plan-aws-lowcost.test.mjs"* ]]; then
+  contract_record_failure \
+    "test-plan-aws-lowcost must own PLAN low-cost AWS contract checker unit tests" \
+    "$MAKEFILE" \
+    "target-scope" \
+    "missing node --test scripts/check-plan-aws-lowcost.test.mjs"
+fi
+
+plan_aws_lowcost_contract_lint_block="$(extract_target_block "lint-plan-aws-lowcost")"
+if [[ "$plan_aws_lowcost_contract_lint_block" != *"node scripts/check-plan-aws-lowcost.mjs"* ]]; then
+  contract_record_failure \
+    "lint-plan-aws-lowcost must own the real PLAN low-cost AWS contract script" \
+    "$MAKEFILE" \
+    "target-scope" \
+    "missing node scripts/check-plan-aws-lowcost.mjs"
+fi
+
+assign_deps test_scripts_deps "test-scripts"
+test_scripts_block="$(extract_target_block "test-scripts")"
+if [[ -z "$test_scripts_block" ]]; then
+  contract_record_failure "could not locate test-scripts target in Makefile" \
+      "$MAKEFILE" "pattern" '^test-scripts:[[:space:]]'
+fi
+
+for test_scripts_dep in $test_scripts_deps; do
+  dep_commands="$(target_recipe_commands "$test_scripts_dep")"
+  while IFS= read -r dep_command; do
+    [[ -z "$dep_command" ]] && continue
+    duplicate_count="$(fixed_string_occurrence_count "$test_scripts_block" "$dep_command")"
+    if (( duplicate_count > 0 )); then
+      contract_record_failure \
+        "test-scripts must not duplicate recipe commands already owned by prerequisite $test_scripts_dep" \
+        "$MAKEFILE" \
+        "duplicate-inline-command" \
+        "$dep_command"
+    fi
+  done <<< "$dep_commands"
+done
+unset test_scripts_dep dep_commands dep_command duplicate_count
+
+check_split_script_contract_under_test_scripts() {
+  local label="$1"
+  local unit_target="$2"
+  local unit_command="$3"
+  local contract_command="$4"
+  local unit_count contract_count
+
+  if [[ " $test_scripts_deps " != *" $unit_target "* ]]; then
+    record_dep_failure "test-scripts must include $unit_target for $label unit coverage" "$test_scripts_deps"
+  fi
+
+  unit_count="$(fixed_string_occurrence_count "$test_scripts_block" "$unit_command")"
+  if (( unit_count != 0 )); then
+    contract_record_failure \
+      "test-scripts must run $label unit tests through the $unit_target prerequisite, not inline" \
+      "$MAKEFILE" \
+      "duplicate-inline-command" \
+      "$unit_command"
+  fi
+
+  contract_count="$(fixed_string_occurrence_count "$test_scripts_block" "$contract_command")"
+  if (( contract_count != 1 )); then
+    contract_record_failure \
+      "test-scripts must run the real $label contract script exactly once" \
+      "$MAKEFILE" \
+      "missing-inline-contract" \
+      "$contract_command (count=$contract_count)"
+  fi
+}
+
+check_split_script_contract_under_test_scripts \
+  "design-system" \
+  "test-design-system-contracts" \
+  "node --test scripts/check-design-system-contracts.test.mjs" \
+  "node scripts/check-design-system-contracts.mjs"
+
+check_split_script_contract_under_test_scripts \
+  "PLAN low-cost AWS" \
+  "test-plan-aws-lowcost" \
+  "node --test scripts/check-plan-aws-lowcost.test.mjs" \
+  "node scripts/check-plan-aws-lowcost.mjs"
+unset test_scripts_deps test_scripts_block
 
 assert_pattern_in_file '^check-backend-test-deps:.*## Verify dependencies required by backend tests' \
     "check-backend-test-deps target must exist with backend test dependency guidance" "$MAKEFILE"

@@ -10,6 +10,7 @@ import type {
   CreateInvitationResponse,
   DeactivateAccountResponse,
   HealthResponse,
+  ListAuditEventsResponse,
   ListInvitationsResponse,
   LogoutResponse,
   NativeOidcStartRequest,
@@ -47,6 +48,7 @@ export class ApiError extends Error {
 }
 
 export const apiPaths = [
+  "/api/audit/events",
   "/api/auth/bootstrap",
   "/api/auth/invitations",
   "/api/auth/invitations/redeem",
@@ -67,6 +69,31 @@ export const apiPaths = [
 ] as const;
 
 export type ApiPath = (typeof apiPaths)[number];
+
+export function listAuditEvents(
+  query: {
+    limit?: number;
+    offset?: number;
+    eventType?: string;
+    actorUserId?: number;
+    targetUserId?: number;
+    libraryId?: number;
+  } = {},
+  options: ApiClientOptions = {},
+): Promise<ListAuditEventsResponse> {
+  return requestJson<ListAuditEventsResponse>(
+    "GET",
+    withQuery("/api/audit/events", {
+      limit: query.limit,
+      offset: query.offset,
+      eventType: query.eventType,
+      actorUserId: query.actorUserId,
+      targetUserId: query.targetUserId,
+      libraryId: query.libraryId,
+    }),
+    options,
+  );
+}
 
 export function bootstrapFirstAdmin(
   body: BootstrapAdminRequest,
@@ -292,7 +319,7 @@ function apiUrl(baseUrl: string | undefined, path: string): string {
 
 function withQuery(
   path: ApiPath,
-  query: Record<string, number | undefined>,
+  query: Record<string, string | number | undefined>,
 ): string {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {

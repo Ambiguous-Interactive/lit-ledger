@@ -24,6 +24,8 @@ const httpMethods = new Set([
 ]);
 
 export const VOID_RESPONSE_TYPE = "void";
+const SUPPORTED_QUERY_PARAMETER_DESCRIPTION =
+  "optional integer and string query parameters";
 
 // normalizeLineEndings collapses CRLF/CR to LF so the --check byte-equality
 // comparison is autocrlf-immune. Mirrors the Go-side helper in
@@ -85,6 +87,7 @@ const operationRequestType = (path, method, operation) => {
 
 const parameterVariableName = (name) => {
   const words = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .split(/[^A-Za-z0-9]+/)
     .filter((word) => word.length > 0)
     .map((word) => word.toLowerCase());
@@ -135,7 +138,7 @@ const operationHeaderParameters = (path, method, operation) => {
     });
 };
 
-const operationQueryParameters = (path, method, operation) => {
+export const operationQueryParameters = (path, method, operation) => {
   const label = `${method.toUpperCase()} ${path}`;
   const parameters = operation?.parameters ?? [];
   if (!Array.isArray(parameters)) {
@@ -147,12 +150,13 @@ const operationQueryParameters = (path, method, operation) => {
     .map((parameter) => {
       if (parameter.required === true) {
         throw new Error(
-          `${label} uses a required query parameter, but the generator only supports optional integer query parameters`,
+          `${label} uses a required query parameter, but the generator only supports ${SUPPORTED_QUERY_PARAMETER_DESCRIPTION}`,
         );
       }
-      if (parameter?.schema?.type !== "integer") {
+      const schemaType = parameter?.schema?.type;
+      if (schemaType !== "integer" && schemaType !== "string") {
         throw new Error(
-          `${label} uses a non-integer query parameter, but the generator only supports optional integer query parameters`,
+          `${label} uses an unsupported query parameter type, but the generator only supports ${SUPPORTED_QUERY_PARAMETER_DESCRIPTION}`,
         );
       }
       if (typeof parameter.name !== "string" || parameter.name.trim() === "") {
@@ -162,6 +166,7 @@ const operationQueryParameters = (path, method, operation) => {
       return {
         name: parameter.name,
         variableName: parameterVariableName(parameter.name),
+        tsType: schemaType === "integer" ? "number" : "string",
       };
     });
 };
@@ -189,7 +194,7 @@ const ensureSupportedOperationShape = (path, method, pathItem, operation) => {
   const label = `${method.toUpperCase()} ${path}`;
   if (Array.isArray(pathItem?.parameters) && pathItem.parameters.length > 0) {
     throw new Error(
-      `${label} uses path-level parameters, but the generator only supports parameterless 200 JSON routes`,
+      `${label} uses path-level parameters, but the generator only supports operation-level header and query parameters`,
     );
   }
   assertSupportedParameters(path, method, operation);
@@ -207,7 +212,7 @@ const ensureSupportedOperationShape = (path, method, pathItem, operation) => {
   }
 };
 
-const operationRows = (document) => {
+export const operationRows = (document) => {
   const paths = document?.paths;
   if (!paths || typeof paths !== "object") {
     throw new Error("OpenAPI document must define a paths object");
@@ -309,7 +314,7 @@ const renderClient = (rows) => {
     if (row.queryParameters.length > 0) {
       args.push(
         `query: { ${row.queryParameters
-          .map((parameter) => `${parameter.variableName}?: number`)
+          .map((parameter) => `${parameter.variableName}?: ${parameter.tsType}`)
           .join("; ")} } = {}`,
       );
     }
@@ -428,7 +433,7 @@ function apiUrl(baseUrl: string | undefined, path: string): string {
 
 function withQuery(
   path: ApiPath,
-  query: Record<string, number | undefined>,
+  query: Record<string, string | number | undefined>,
 ): string {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {

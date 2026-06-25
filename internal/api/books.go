@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -225,6 +226,9 @@ type BookHandler struct {
 	svc                    *services.BookService
 	formatRepo             *db.BookFormatRepository
 	editionsRepo           *db.EditionsRepository
+	auditRepo              *db.AuditEventRepository
+	trustProxyHeaders      bool
+	trustedProxyCIDRs      []netip.Prefix
 	calibreLibraryResolver calibreLibraryResolver
 }
 
@@ -256,6 +260,18 @@ func (h *BookHandler) WithFormats(repo *db.BookFormatRepository, resolver calibr
 // `editions` key.
 func (h *BookHandler) WithEditions(repo *db.EditionsRepository) *BookHandler {
 	h.editionsRepo = repo
+	return h
+}
+
+// WithAudit wires authorized media download audit recording.
+func (h *BookHandler) WithAudit(
+	repo *db.AuditEventRepository,
+	trustProxyHeaders bool,
+	trustedProxyCIDRs []netip.Prefix,
+) *BookHandler {
+	h.auditRepo = repo
+	h.trustProxyHeaders = trustProxyHeaders
+	h.trustedProxyCIDRs = append([]netip.Prefix(nil), trustedProxyCIDRs...)
 	return h
 }
 
@@ -670,6 +686,21 @@ func (h *BookHandler) DownloadFormat(c echo.Context) error {
 		})
 	}
 	defer f.Close()
+
+	libraryID := models.NormalizeLibraryIDForRead(book.LibraryID)
+	if err := recordAuditEventWithClientIP(c, h.auditRepo, models.AuditEvent{
+		EventType:  models.AuditEventBookFormatDownloaded,
+		Outcome:    models.AuditOutcomeSuccess,
+		LibraryID:  &libraryID,
+		TargetType: models.AuditTargetBookFormat,
+		TargetID:   fmt.Sprintf("%d:%s", id, format),
+		Metadata: map[string]string{
+			"format":    format,
+			"sizeBytes": strconv.FormatInt(bf.SizeBytes, 10),
+		},
+	}, h.trustProxyHeaders, h.trustedProxyCIDRs); err != nil {
+		return handleError(c, err)
+	}
 
 	filename := sanitizeDownloadFilename(book.Title, format)
 	resp := c.Response()

@@ -314,6 +314,18 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		snippet:    "CREATE TRIGGER enrichment_jobs_library_id_default_ai",
 		reason:     "Phase 6 enrichment library scope rollout: additive old-binary repair trigger for omitted enrichment_jobs.library_id values.",
 	},
+	{
+		pathSuffix: "internal/db/migrations/044_audit_events.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER audit_events_no_update",
+		reason:     "Append-only invariant trigger on the audit_events table introduced by the same migration; no existing write shape is tightened.",
+	},
+	{
+		pathSuffix: "internal/db/migrations/044_audit_events.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER audit_events_no_delete",
+		reason:     "Append-only invariant trigger on the audit_events table introduced by the same migration; no existing write shape is tightened.",
+	},
 }
 
 type rollingDeployMigrationFinding struct {

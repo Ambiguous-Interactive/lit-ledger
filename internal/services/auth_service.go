@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/mail"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -181,6 +182,12 @@ type RecoverySessionInput struct {
 	IPAddress string
 }
 
+// AuditRequestInput carries request metadata for transactional audit rows.
+type AuditRequestInput struct {
+	UserAgent string
+	IPAddress string
+}
+
 // CreateInvitationInput carries instance-admin invitation metadata.
 type CreateInvitationInput struct {
 	TargetEmail  string
@@ -189,12 +196,27 @@ type CreateInvitationInput struct {
 	Role         string
 	ExpiresAt    *models.UnixTime
 	CreatedByID  int64
+	UserAgent    string
+	IPAddress    string
 }
 
 // CreateInvitationResult is returned after an invitation is created.
 type CreateInvitationResult struct {
 	Invitation      InvitationView
 	InvitationToken string
+}
+
+// RevokeInvitationResult is returned after an invitation is revoked.
+type RevokeInvitationResult struct {
+	Invitation InvitationView
+}
+
+// RevokeInvitationInput carries revocation target and audit metadata.
+type RevokeInvitationInput struct {
+	ID          int64
+	ActorUserID *int64
+	UserAgent   string
+	IPAddress   string
 }
 
 // OIDCStartInput carries request metadata for a new OIDC auth-code flow.
@@ -526,7 +548,7 @@ func (s *IdentityService) CreateRecoverySession(ctx context.Context, input Recov
 		UserAgent: strings.TrimSpace(input.UserAgent),
 		IPAddress: strings.TrimSpace(input.IPAddress),
 	}
-	if _, err := s.sessionRepo.CreateForActiveUser(ctx, session); err != nil {
+	if _, err := s.sessionRepo.CreateForActiveUserWithAudit(ctx, session, models.AuditEventRecoverySessionCreated); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return nil, ErrUnauthenticated
 		}
@@ -549,6 +571,31 @@ func (s *IdentityService) LogoutPrincipal(ctx context.Context, principal *AuthPr
 		return ErrUnauthenticated
 	}
 	if err := s.sessionRepo.RevokeByID(ctx, principal.Session.ID, s.now()); err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return ErrUnauthenticated
+		}
+		return err
+	}
+	return nil
+}
+
+// LogoutPrincipalWithAudit revokes the authenticated principal and records the
+// logout audit row in the same transaction.
+func (s *IdentityService) LogoutPrincipalWithAudit(ctx context.Context, principal *AuthPrincipal, input AuditRequestInput) error {
+	if principal == nil || principal.Session.ID <= 0 {
+		return ErrUnauthenticated
+	}
+	if err := s.sessionRepo.RevokeByIDWithAudit(ctx, principal.Session.ID, s.now(), models.AuditEvent{
+		EventType:      models.AuditEventSessionLoggedOut,
+		Outcome:        models.AuditOutcomeSuccess,
+		ActorUserID:    &principal.User.ID,
+		ActorSessionID: &principal.Session.ID,
+		TargetUserID:   &principal.User.ID,
+		TargetType:     models.AuditTargetSession,
+		TargetID:       auditServiceTargetID(principal.Session.ID),
+		IPAddress:      strings.TrimSpace(input.IPAddress),
+		UserAgent:      strings.TrimSpace(input.UserAgent),
+	}); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return ErrUnauthenticated
 		}
@@ -623,7 +670,7 @@ func (s *IdentityService) RefreshSession(ctx context.Context, principal *AuthPri
 		IPAddress:         strings.TrimSpace(input.IPAddress),
 	}
 
-	rotated, err := s.sessionRepo.Rotate(ctx, current.ID, successor, now)
+	rotated, err := s.sessionRepo.RotateWithAudit(ctx, current.ID, successor, now)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return nil, ErrUnauthenticated
@@ -736,6 +783,9 @@ func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCa
 			return nil, ErrUnauthenticated
 		}
 	}
+	// Consume before Exchange: once verifier material is used for a callback
+	// attempt, provider exchange failures must restart the OIDC flow rather
+	// than leaving reusable PKCE state behind.
 	state, err := s.oidcStateRepo.ConsumeWithNativeHandoffVerifierHash(ctx, stateHash, nativeHandoffVerifierHash)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -785,9 +835,6 @@ func (s *IdentityService) completeOIDCIdentityLogin(ctx context.Context, provide
 		if err != nil {
 			return nil, err
 		}
-		if err := s.identityRepo.UpdateLastLogin(ctx, existing.ID, providerIdentity.Email, now); err != nil {
-			return nil, err
-		}
 		session := &models.Session{
 			TokenHash:         sessionTokenHash,
 			UserID:            user.ID,
@@ -796,7 +843,7 @@ func (s *IdentityService) completeOIDCIdentityLogin(ctx context.Context, provide
 			UserAgent:         strings.TrimSpace(userAgent),
 			IPAddress:         strings.TrimSpace(ipAddress),
 		}
-		if _, err := s.sessionRepo.CreateForActiveUser(ctx, session); err != nil {
+		if err := s.identityRepo.CompleteOIDCLoginWithAudit(ctx, existing.ID, providerIdentity.Email, now, session); err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				return nil, ErrUnauthenticated
 			}
@@ -855,6 +902,7 @@ type RedeemInvitationInput struct {
 // one-time raw bearer session token issued to the new account.
 type RedeemInvitationResult struct {
 	Principal    AuthPrincipal
+	Invitation   InvitationView
 	SessionToken string
 }
 
@@ -981,6 +1029,7 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 			InstanceAdmin: grantInstanceAdmin && admin != nil,
 			LibraryRoles:  libraryRoles,
 		},
+		Invitation:   invitationView(*invitation),
 		SessionToken: rawSessionToken,
 	}, nil
 }
@@ -1049,7 +1098,7 @@ func (s *IdentityService) CreateInvitation(ctx context.Context, input CreateInvi
 		ExpiresAt:       expiresAt,
 		CreatedByUserID: ptrInt64(input.CreatedByID),
 	}
-	if _, err := s.invitationRepo.Create(ctx, invitation); err != nil {
+	if _, err := s.invitationRepo.CreateWithAudit(ctx, invitation, strings.TrimSpace(input.IPAddress), strings.TrimSpace(input.UserAgent)); err != nil {
 		return nil, err
 	}
 	return &CreateInvitationResult{
@@ -1072,11 +1121,43 @@ func (s *IdentityService) ListInvitations(ctx context.Context, limit, offset int
 }
 
 // RevokeInvitation revokes an active invitation by ID.
-func (s *IdentityService) RevokeInvitation(ctx context.Context, invitationID int64) error {
+func (s *IdentityService) RevokeInvitation(ctx context.Context, invitationID int64) (*RevokeInvitationResult, error) {
+	return s.revokeInvitation(ctx, RevokeInvitationInput{ID: invitationID}, false)
+}
+
+// RevokeInvitationWithAudit revokes an active invitation and writes its audit
+// row in the same transaction.
+func (s *IdentityService) RevokeInvitationWithAudit(ctx context.Context, input RevokeInvitationInput) (*RevokeInvitationResult, error) {
+	return s.revokeInvitation(ctx, input, true)
+}
+
+func (s *IdentityService) revokeInvitation(ctx context.Context, input RevokeInvitationInput, audit bool) (*RevokeInvitationResult, error) {
+	invitationID := input.ID
 	if invitationID <= 0 {
-		return &ValidationError{Field: "id", Message: "must be greater than zero"}
+		return nil, &ValidationError{Field: "id", Message: "must be greater than zero"}
 	}
-	return s.invitationRepo.RevokeByID(ctx, invitationID, s.now())
+	if audit {
+		invitation, err := s.invitationRepo.RevokeByIDWithAudit(
+			ctx,
+			invitationID,
+			s.now(),
+			input.ActorUserID,
+			strings.TrimSpace(input.IPAddress),
+			strings.TrimSpace(input.UserAgent),
+		)
+		if err != nil {
+			return nil, err
+		}
+		return &RevokeInvitationResult{Invitation: invitationView(*invitation)}, nil
+	}
+	invitation, err := s.invitationRepo.GetByID(ctx, invitationID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.invitationRepo.RevokeByID(ctx, invitationID, s.now()); err != nil {
+		return nil, err
+	}
+	return &RevokeInvitationResult{Invitation: invitationView(*invitation)}, nil
 }
 
 func validInvitationRole(role string) bool {
@@ -1096,6 +1177,10 @@ func ptrInt64(value int64) *int64 {
 		return nil
 	}
 	return &value
+}
+
+func auditServiceTargetID(value int64) string {
+	return strconv.FormatInt(value, 10)
 }
 
 func normalizeOptionalEmail(value, field string) (string, error) {

@@ -24,7 +24,8 @@ export default mergeConfig(
         "eslint-rules/__tests__/**/*.test.js",
       ],
       exclude: ["dist/**", "node_modules/**", "src/test/**", "e2e/**"],
-      // No tests assert on CSS; skip processing to speed up runs.
+      // Keep CSS processing off for speed; source-level CSS contracts read
+      // files directly when they need to assert static token definitions.
       css: false,
       typecheck: {
         tsconfig: "./tsconfig.test.json",

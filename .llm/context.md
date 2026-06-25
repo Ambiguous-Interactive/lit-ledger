@@ -167,10 +167,7 @@ Significant changes go through multi-stage review:
 53. CI test cadence MUST split race + coverage off the PR/push/merge_group hot path: the required `test-backend` job in `.github/workflows/ci.yml` MUST NOT pass `-race` or `-coverprofile` to `go test`; race detection lives in `.github/workflows/ci-nightly-race.yml` (schedule + workflow_dispatch, ubuntu + macos matrix with `-race`); coverage lives in the sibling `test-backend-coverage` job (ubuntu-latest, no `-race`, `-coverprofile` + `scripts/check-coverage.sh`). Rationale: race detector adds ~10x CPU + per-goroutine memory tax, atomic-mode coverage compounds it; together they drove the Ubuntu `test-backend` leg to ~25m on baseline run 26410873805 (internal/db 908s + internal/api 876s + internal/services 418s). Industry standard separates race to a nightly cadence so PR feedback stays fast (see kubernetes/kubernetes, prometheus/prometheus, grafana/grafana, hashicorp/terraform). Comments and `echo` diagnostics in the PR-path run-blocks may legitimately mention these flag names to document the policy; only the actual `go test` invocation is policy-bearing. Enforced by `scripts/check-ci-workflow-guards.mjs` (`validateTestBackendShape`, `validateTestBackendCoverageShape`, `checkCiNightlyRaceWorkflow`) and `scripts/check-ci-workflow-guards.test.mjs`.
 54. Any byte-equal/mirror contract between a generated artifact (a file or a file-region) and a canonical source MUST be backed by a Go generator with `-write`/`-check` modes (never a second hand-copied literal living in another file), registered in `scripts/mirror-contracts.json`, and wired into explicit full gates plus `scripts/preflight-agent-contracts.sh` (shift-left). The CI Postgres migration-up/repository-contracts step is the canonical example: `cmd/generate-postgres-contract-step` derives the `repository_contracts` regex from the `internal/db` test set via go/parser AST (Rule 17), rewrites only that step's `run: |` body in `.github/workflows/ci.yml` (`make generate-postgres-contract-step`), and `scripts/workflow-contracts.test.sh` derives its expected body from `-print`. `make lint-postgres-contract-step-mirror` is the `-check`; default hooks only print full-gate guidance. Registry entries must pin the Makefile gate target plus preflight dispatch metadata so `make test-mirror-contracts` verifies actual target dependencies/invocations, not just incidental text references. The seed registry covers settings-registry, skills-index, and postgres-contract-step; `make test-mirror-contracts` fails if any registered contract lacks generate/check targets or explicit-gate/preflight wiring.
 55. Dev launchers MUST run frontend npm commands from the repo root (`npm run dev --workspace web -- ...`), define frontend readiness as `node_modules/vite/package.json` + platform Vite shim + `npm exec --no --workspace web -- vite --version`, auto-heal with `npm install --workspaces --include-workspace-root --include=dev --include=optional` unless `LIT_LEDGER_DEV_SKIP_FRONTEND_INSTALL` is truthy (falsey only empty/`0`/`false`, case-insensitive), and keep npm policy in root `.npmrc` only. The PowerShell launcher MUST route Windows `.cmd`/`.bat`/extensionless launches through `Resolve-LaunchInvocation` → `cmd.exe /d /c`; no bare `Start-Process -FilePath npm`. PowerShell `Get-Content -Raw` on empty files yields AutomationNull/no content: guard before method calls or use `[string]@(Get-Content ...)`. Backend compile remains a bounded `build_backend` step (`go build -tags fts5`) before the timed health wait in both launchers. CI MUST keep `dev-script-reliability-windows` in `ci-success.needs` and run it on `windows-11-arm` with `actions/setup-node`, `npm ci`, the Vite smoke check, and `./scripts/dev.ps1.test.ps1`. After `install_frontend_deps` and before `wait_backend_healthy` / frontend start, launchers MUST verify `@lit-ledger/{api-client,domain}` resolve from `web/` and one-shot auto-heal on probe failure, else fail-fast with a diagnostic. Workspace dep specs in `web/package.json` and `packages/*/package.json` MUST be `"*"`. Mechanics live in `.llm/skills/dev-launcher-contracts.md` + `.llm/skills/quick-launch-dev-troubleshooting.md`. Enforced by `scripts/dev.ps1.test.ps1`, `scripts/dev.test.sh`, `scripts/npmrc-workspace-contracts.test.sh`, `scripts/dev-launcher-workspace-resolution-contracts.test.sh`, `scripts/workspace-dep-spec-contracts.test.sh`, `scripts/clean-node-modules-contracts.test.sh`, and `scripts/check-ci-workflow-guards.mjs`.
-56. DB update paths MUST NOT apply create-time defaults to ownership/scope
-    fields. Zero/empty `library_id`/`owner_library_id`/`source`/`media_type`
-    on an update model means preserve the current row unless the caller passes
-    an explicit positive/non-empty value. Guarded by DB repository contracts.
+56. DB update paths MUST NOT apply create-time defaults to ownership/scope fields. Zero/empty `library_id`/`owner_library_id`/`source`/`media_type` on an update model means preserve the current row unless the caller passes an explicit positive/non-empty value. Guarded by DB repository contracts.
 57. API handler private dependency fields must be named/read by handler methods.
     Principal-aware service helpers/mutators that validate/authorize must use
     private prevalidated helpers and must fail closed with `ErrForbidden` before
@@ -178,20 +175,9 @@ Significant changes go through multi-stage review:
     admin/non-admin/sentinel tests and services principal-mutator contracts. Import/export scoped reads/exports/deletes must call `ForPrincipal` services before record lookup/mutation; JSON/CSV export hydration must stay page-batched through `exportBooks`/`ListByIDs`, not per-book/per-relation `GetByID`; upload handlers must resolve target-library auth before multipart `FormFile`/`FormValue`/`Open`; pinned by API import/export scope contracts.
 58. Content-Type comparisons MUST use `internal/httpheader.MediaTypeEqual` (parameter/case/whitespace-tolerant, so `application/json; charset=utf-8` is not rejected), not raw `==`/`!=`. The contract catches direct, hoisted-variable, and named-constant Content-Type equality shapes (`""` presence checks stay allowed). Enforced by `internal/contracts/mediatype_usage_contract_test.go` (`TestNoRawContentTypeMediaTypeComparison`).
 59. Source-level contract tests MUST NOT skip an ENTIRE file in a scan loop — `if filepath.Base(path) == "foo.go" { continue }` (the `!=` only-this-file, bare `path == "foo.go"`, stdlib `path.Base`, and path-anchored `strings.HasSuffix(path, "/foo.go")` / `strings.Contains(path, "/foo.go")` spellings included) — which silently exempts every FUTURE violation in that file from the contract. Narrow the exemption instead: a function-level `(relpath,func)` map (`stat_before_open_contract_test.go`, `pagination_normalization_contract_test.go`), a token-position range around the one sanctioned function (`serializable_tx_contract_test.go`), or a value/snippet allowlist with stale-entry detection (`sql_limit_order_contract_test.go`). A reviewed-acceptable broad skip goes in `wholeFileSkipAllowList` keyed by `file:line` + reason, itself stale-detected. Detection is AST-shape (rule 17), `path`/`filepath`/`strings` resolved via `testutil.ImportLocalNames` (rule 19); it requires a single bare-`continue` body and a `.go` literal/const naming a SPECIFIC file (the strings arm requires a leading `/`), so centralization checks (`driver_registration`/`auth_principal`), self-exclusion (`== filepath.Base(thisFile)`), `break`/locate loops, and category filters (`_service.go`/`_test.go`) are not flagged. Directory skips (`strings.Contains(path, "/dir/")`) and unanchored no-slash strings forms stay review-enforced. The same discipline covers scoping a scan to one located function: anchor to a stable call seam (`validateHostBindPath`) scanned across the whole package. Enforced by `internal/testutil/contract_wholefile_skip_contract_test.go` (`TestContractTestsDoNotWholeFileSkip`).
-60. Ebook-sync ingestion MUST create the linked `books` row in the same library
-    as the `ebook_sync_events` row. `SyncRepository.CreateEvent` must derive
-    event `library_id` from non-null `config_id` and reject explicit mismatches;
-    `IngestService.ingestBook` must carry `EbookSyncEvent.LibraryID` into
-    `models.Book.LibraryID`; default-library fallback belongs to the repository
-    only when no config library exists. Rollout migrations must repair linked
-    `ebook_sync` book ownership both when `book_id` is present on event insert
-    and when a legacy ingest attaches `book_id` later.
-61. Auth principal API payloads MUST carry `libraryRoles` end-to-end
-    (backend DTO, OpenAPI/domain types, frontend auth context). Library-targeted
-    admin create forms (source configs, ebook-sync configs, imports, uploads)
-    must derive finite library-admin targets from that map and include
-    `libraryId` for scoped library-admin users instead of relying on
-    default-library omission.
+60. Ebook-sync ingestion MUST create linked `books` rows in the same library as `ebook_sync_events`: `SyncRepository.CreateEvent` derives event `library_id` from non-null `config_id` and rejects explicit mismatches; `IngestService.ingestBook` carries `EbookSyncEvent.LibraryID` into `models.Book.LibraryID`; repository default-library fallback applies only with no config library. Rollout migrations must repair linked `ebook_sync` book ownership on event insert and legacy later `book_id` attach.
+61. Auth principal API payloads MUST carry `libraryRoles` end-to-end (backend DTO, OpenAPI/domain types, frontend auth context). Library-targeted admin create forms (source configs, ebook-sync configs, imports, uploads) derive finite library-admin targets from that map and include `libraryId` for scoped library-admin users instead of relying on default-library omission.
+62. Postgres `RETURNS trigger LANGUAGE plpgsql` migration functions MUST end their outer block with `RETURN NEW`, `RETURN OLD`, or `RETURN NULL`; always-raising rejection triggers still use an explicit tail `RETURN NULL`. Enforced by the DB migration trigger-function return contract in `internal/db`.
 
 ### Python Code Rules
 
@@ -203,16 +189,10 @@ Significant changes go through multi-stage review:
 ### Documentation Rules
 
 - Update README.md for user-facing changes
-- OpenAPI object schemas closed with `additionalProperties: false` MUST NOT be
-  extended via `allOf`; flatten the final schema or close only the final object.
+- OpenAPI object schemas closed with `additionalProperties: false` MUST NOT be extended via `allOf`; flatten the final schema or close only the final object.
 - All exported Go symbols require doc comments
 - Markdown code blocks require language specifiers
-- PLAN.md / docs: `- [x]` claims full completion. If a sub-item is deferred,
-  split into shipped `[x]` + deferred `[ ]` halves; never check a parent whose
-  body says "deferred / TODO / still needs / remains Phase N". Linter also
-  flags sibling-style mixing and plain-parents with all-`[x]` descendants.
-  See [apply-completeness](./skills/apply-completeness.md). Run
-  `make lint-plan-checkboxes`.
+- PLAN.md / docs: `- [x]` claims full completion. If a sub-item is deferred, split into shipped `[x]` + deferred `[ ]` halves; never check a parent whose body says "deferred / TODO / still needs / remains Phase N". Linter also flags sibling-style mixing and plain-parents with all-`[x]` descendants. See [apply-completeness](./skills/apply-completeness.md). Run `make lint-plan-checkboxes`.
 
 ### Changelog Rules
 
@@ -245,46 +225,29 @@ Use `Makefile` and `package.json` scripts as the source of truth.
 - Setup/reliability: `npm run hooks:install` (cross-platform: dispatches to `scripts/install-hooks.sh` on Unix and `scripts/install-hooks.ps1` on Windows via `scripts/install-hooks.mjs`), `npm run preflight:dev-reliability`, `make dev-reliability`
 - Guardrail preflights: `npm run preflight:all-early` (includes `npm run preflight:agent-workflow`), `npm run stage:safe -- <paths>`, `npm run check:guardrails` (`make agent-workflow-checks`, including backend lint/test)
 - Validation: `go test ./...`, `make lint-llm-instructions`, `make lint-skill-sizes`, `make lint-plan-checkboxes`
-- Mobile source value exports must be imported by another mobile module; run
-  `npm run check:mobile-unused-exports` after touching `apps/mobile/src`.
-- Import fuzzy title+author dedupe must stay title-indexed and row-bounded:
-  SQLite candidates should use dedicated `books_title_fuzzy_fts` and
-  `authors_fuzzy_fts` FTS matches (not raw table scans), Postgres candidates
-  should use indexed normalized `title_search_vector`/`name_search_vector`,
-  and broad author-only fallback scans are not acceptable on the import path.
-- Formatting quick refs:
-  `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`,
-  `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`,
-  `npx prettier --write -- <file>`, `shellcheck -x <file>`
+- Mobile source value exports must be imported by another mobile module; run `npm run check:mobile-unused-exports` after touching `apps/mobile/src`.
+- Import fuzzy title+author dedupe must stay title-indexed and row-bounded: SQLite candidates should use dedicated `books_title_fuzzy_fts` and `authors_fuzzy_fts` FTS matches (not raw table scans), Postgres candidates should use indexed normalized `title_search_vector`/`name_search_vector`, and broad author-only fallback scans are not acceptable on the import path.
+- Formatting quick refs: `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 gofmt -w`, `git ls-files -z -- '*.go' ':(exclude)vendor/**' ':(exclude)web/node_modules/**' | xargs -0 goimports -w`, `npx prettier --write -- <file>`, `shellcheck -x <file>`
 
 ## Naming Conventions
 
-- Go packages: lowercase (example: `catalog`)
-- Go types/functions: PascalCase (example: `BookRecord`, `FindByISBN`)
-- Go vars: camelCase (example: `bookCount`)
-- Python functions: snake_case (example: `generate_index`)
-- Shell scripts: kebab-case (example: `generate-skills-index`)
+- Go packages: lowercase (`catalog`); Go types/functions: PascalCase (`BookRecord`, `FindByISBN`); Go vars: camelCase (`bookCount`); Python functions: snake_case (`generate_index`); shell scripts: kebab-case (`generate-skills-index`)
 
 ---
 
 ## Agent-Specific Rules
 
 - Keep changes minimal and focused
-- NEVER run `rm -rf`, `DROP TABLE`, `git push --force`, or
-  `git reset --hard`
-- NEVER delete files, branches, or tags without explicit user
-  confirmation
-- NEVER modify `.env`, secrets, or credential files without user
-  approval
+- NEVER run `rm -rf`, `DROP TABLE`, `git push --force`, or `git reset --hard`
+- NEVER delete files, branches, or tags without explicit user confirmation
+- NEVER modify `.env`, secrets, or credential files without user approval
 - NEVER run commands that bypass safety checks (e.g., `--no-verify`)
 - NEVER commit editor/AI workspace settings that relax permission prompts;
   `.vscode/` is local-only and `scripts/editor-safety-contracts.test.sh`
   scans tracked/staged blobs plus the worktree and fails closed on unreadable
   config.
-- If a destructive action is the only path forward, describe it and
-  ask the user to execute it manually
-- After completing a task, summarize: what changed, what was tested,
-  what the user should verify
+- If a destructive action is the only path forward, describe it and ask the user to execute it manually
+- After completing a task, summarize: what changed, what was tested, what the user should verify
 
 ---
 

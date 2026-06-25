@@ -40,6 +40,9 @@ Run through these five categories for every security-relevant change:
 - [ ] No hard-coded credentials, tokens, or secrets
 - [ ] Secrets come from environment variables or secret stores
 - [ ] Password comparison uses constant-time functions
+- [ ] One-use auth/OIDC state is consumed before external code/token
+      redemption, and strict recovery paths that reject forwarded headers set
+      audit IPs from the transport remote explicitly
 
 ### 3. Sensitive Data Exposure
 

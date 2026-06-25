@@ -32,22 +32,22 @@ sounds like public media redistribution or app-store-hostile content sharing.
 
 ## Locked Decisions
 
-| Area                   | Decision                                                                                                                   |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Monorepo               | Keep backend, web, mobile apps, shared TypeScript packages, docs, and IaC in this repository.                              |
-| Mobile framework       | Expo / React Native, located at `apps/mobile`.                                                                             |
-| Shared API client      | Generate TypeScript clients from `docs/openapi.yaml` into `packages/api-client`.                                           |
-| Shared domain types    | Add `packages/domain` for TypeScript roles, enums, DTO helpers, feature flags, and client-safe constants.                  |
-| Authentication         | OIDC account login with invite-based membership. Native/mobile auth uses authorization code with PKCE.                     |
-| Identity key           | Store OIDC issuer + subject as the stable identity. Email is mutable profile/contact metadata.                             |
-| Sharing model          | Libraries are the root shareable resource. Collections are optional groupings inside libraries.                            |
-| Access model           | Membership roles: instance admin, library admin, contributor, reader, revoked.                                             |
-| Production DB          | Postgres on AWS RDS. SQLite can remain local/single-node only if parity tests stay green.                                  |
-| Production storage     | S3 for media and backups on AWS; local filesystem provider for development/self-hosted single-node mode.                   |
-| Production persistence | ECS tasks are stateless: durable records live in RDS and durable blobs/backups live in S3, not task-local disk or volumes. |
-| Deployment             | AWS ALB + ECS service + RDS Postgres + S3 + Secrets Manager/SSM + Route53/ACM + CloudWatch/OTEL.                           |
-| Upload safety          | Uploaded files must pass background validation/scanning before appearing anywhere user-visible.                            |
-| Ereader interop        | OPDS for catalog/download; separate progress-sync/plugin APIs for reader integrations.                                     |
+| Area                   | Decision                                                                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Monorepo               | Keep backend, web, mobile apps, shared TypeScript packages, docs, and IaC in this repository.                                         |
+| Mobile framework       | Expo / React Native, located at `apps/mobile`.                                                                                        |
+| Shared API client      | Generate TypeScript clients from `docs/openapi.yaml` into `packages/api-client`.                                                      |
+| Shared domain types    | Add `packages/domain` for TypeScript roles, enums, DTO helpers, feature flags, and client-safe constants.                             |
+| Authentication         | OIDC account login with invite-based membership. Native/mobile auth uses authorization code with PKCE.                                |
+| Identity key           | Store OIDC issuer + subject as the stable identity. Email is mutable profile/contact metadata.                                        |
+| Sharing model          | Libraries are the root shareable resource. Collections are optional groupings inside libraries.                                       |
+| Access model           | Membership roles: instance admin, library admin, contributor, reader, revoked.                                                        |
+| Production DB          | Postgres on AWS RDS. SQLite can remain local/single-node only if parity tests stay green.                                             |
+| Production storage     | S3 for media and backups on AWS; local filesystem provider for development/self-hosted single-node mode.                              |
+| Production persistence | Production app runtime is disposable: no durable app state on host; durable records live in RDS and durable blobs/backups live in S3. |
+| Deployment             | AWS low-cost EC2 bootstrap in `us-west-1` with private RDS Postgres, S3, SSM, Route53, Caddy, and optional ECS/Fargate/ALB scale-up.  |
+| Upload safety          | Uploaded files must pass background validation/scanning before appearing anywhere user-visible.                                       |
+| Ereader interop        | OPDS for catalog/download; separate progress-sync/plugin APIs for reader integrations.                                                |
 
 ## Current Baseline
 
@@ -2157,8 +2157,30 @@ per-user.
         external identities, sessions, instance-admin grant) is erased.
         Idempotent, last-active-instance-admin guarded (409), 204 on success; no
         migration needed (the `users.status` CHECK already allows `deleted`).
-- [ ] Keep admin-visible audit trails for membership, uploads, downloads, and
-      security events.
+- [x] Add an admin-visible audit-trail foundation for security/session events,
+      invitation lifecycle, membership grants produced by invite redemption, and
+      authorized book-format downloads. ✅ SQLite migration
+      `044_audit_events.sql` and Postgres migration `048_audit_events.sql`
+      introduce an append-only `audit_events` table guarded by no-update /
+      no-delete triggers. `AuditEventRepository` has dual-DB contract coverage,
+      `GET /api/audit/events` is instance-admin-only, OpenAPI and the generated
+      TypeScript client expose the list API, and initial producers record
+      first-admin bootstrap, recovery session creation, OIDC start/completion,
+      logout, session refresh, invitation create/revoke/redeem, invite-redemption
+      membership grants, and authorized book-format download initiation without
+      storing raw tokens, OIDC codes/state, authorization headers, or filesystem
+      paths. Critical security/session success audit rows are written in the
+      same transaction as bootstrap, invitation create/redeem/revoke, recovery
+      and OIDC session creation, logout, and session refresh mutations; the book
+      download audit row is recorded before response headers/body are streamed.
+      High-value invitation/OIDC/recovery failures, including bootstrap, OIDC
+      start/callback, invite redeem, and session-refresh rate-limit denials,
+      emit coarse failure audit rows. Audit IP
+      attribution honors trusted-proxy configuration, and user-agent values are
+      capped before storage/exposure.
+- [ ] Extend audit trails to Phase 7 upload/asset scan lifecycle and future
+      direct membership-management APIs when those public mutation surfaces
+      land.
 
 ### Public Interfaces
 
@@ -2174,6 +2196,8 @@ per-user.
   content erased, sessions revoked; idempotent, last-active-instance-admin
   guarded, 204 on success).
 - User-scoped reading status/rating/review endpoints.
+- `GET /api/audit/events` ✅ instance-admin audit-event list with pagination and
+  event/user/library filters.
 
 ### Acceptance Criteria
 
@@ -2281,6 +2305,16 @@ per-user.
       tombstoned and a previously-valid session token failing auth (401) on a
       follow-up request, 409 when the caller is the sole active admin (nothing
       erased), cross-user isolation, and 401 unauthenticated.
+- [x] Audit trail foundation tests. ✅ `TestAuditEventRepositoryContract`
+      covers append-only audit event recording, newest-first pagination,
+      metadata round-trips, filters, validation, user-agent capping, direct
+      update/delete trigger failures, and SQLite/Postgres contract discovery.
+      `TestAuditEventTransactionalRollbackContract` proves audited invitation
+      creation rolls back when the audit row cannot be written.
+      API coverage asserts only instance admins can list audit events and
+      verifies invitation create/revoke/redeem, invite-redemption membership
+      grant, book-format download, trusted-proxy IP attribution, and
+      invitation/OIDC/recovery failure and rate-limit audit rows are emitted.
 
 ## Phase 6: Library Membership Authorization
 
@@ -2581,9 +2615,15 @@ UI surface area.
 - [x] Add first design-system regression checks. ✅ Built-in primary action
       states now have AA contrast coverage, and active reading-status controls
       are guarded against low-contrast text/background pairings.
-- [ ] Decide the long-term role of `design-system/`: canonical reference,
-      exploratory prototype, or generator input. Until then, production code
-      should not import prototype globals directly.
+- [x] Decide the long-term role of `design-system/`: canonical reference,
+      exploratory prototype, or generator input. ✅ `design-system/` is now a
+      checked-in reference artifact only; `.llm/design-system.md`,
+      `web/src/index.css`, `web/src/components/ui/`, and
+      `apps/mobile/src/theme/` are the production sources of truth. The decision
+      is captured in `docs/adr/0004-design-system-source-of-truth.md`, and
+      `scripts/check-design-system-contracts.mjs` now rejects production
+      JS/TS imports from `design-system/` so prototype globals cannot bypass
+      typed primitives, token parity, or accessibility coverage.
 - [x] Finish productionizing shared primitives. ✅ Added accessible,
       token-driven primitives under `web/src/components/ui/`, each with red-green
       Vitest coverage and a shared `status-tone.ts` (icon/color/role/surface) +
@@ -2656,16 +2696,22 @@ UI surface area.
       A regression guard (`web/src/__tests__/no-raw-palette-color-classes.test.ts`)
       fails the build on any raw chromatic palette utility class across all 22
       Tailwind hue families, with detector self-checks and a vacuous-pass guard.
-- [ ] Give the observability charts (`RequestRatePanel`, `LatencyPanel`,
-      `LogsPanel`) a theme-aware categorical color palette: they still hardcode
-      raw hex series colors (`#dc2626`, `#16a34a`, …) in `fill`/`stroke` props
-      that ignore the warm/paper/dusk themes. Out of scope for the semantic
-      color-class sweep above and not caught by the class-based guard.
-- [ ] Darken the warm/paper `warning` token (`--ll-warn-500`) a notch so amber
-      status icons/dots clear the WCAG 1.4.11 non-text 3:1 floor on light
-      surfaces (currently ~2.4–3.1:1 on canvas/tint), then re-vet
-      `status-tone-contrast.test.ts`. A directional palette tweak deferred from
-      the class sweep.
+- [x] Give the observability charts (`RequestRatePanel`, `LatencyPanel`,
+      `LogsPanel`) a theme-aware categorical color palette. ✅ Replaced raw
+      Recharts `fill`/`stroke` hex literals with a shared
+      `chart-palette.ts` seam backed by dedicated `--ll-chart-*` CSS variables
+      in `web/src/index.css` and runtime `applyTheme()` values. Built-in and
+      custom dark themes use luminance-aware dark chart colors; request-rate
+      and latency charts add non-color stroke cues; raw observability chart
+      color literals are guarded by
+      `web/src/components/observability/__tests__/chart-colors.contract.test.ts`.
+- [x] Darken the warm/paper `warning` token (`--ll-warn-500`) so amber status
+      icons/dots clear the WCAG 1.4.11 non-text 3:1 floor on light warning
+      tints. ✅ Warm/Paper now use `#966800` across the web CSS bridge,
+      runtime theme definitions, and mobile theme mirror; Dusk warning
+      foreground now uses the light foreground on warning tints; legacy
+      persisted built-in theme JSON with old warning values canonicalizes to
+      the corrected built-ins.
 - [ ] Add visual-regression coverage for critical routes at desktop and mobile
       widths before declaring the overhaul complete.
 
@@ -2816,8 +2862,8 @@ S3 storage.
 - AWS production refuses to boot with task-local persistent storage for media,
   backups, upload sessions, or asset metadata; RDS and S3 are the durable
   stores.
-- A stopped/replaced ECS task loses no uploaded asset bytes, scan state,
-  library ownership, or backup history.
+- A stopped/replaced production app runtime loses no uploaded asset bytes,
+  scan state, library ownership, or backup history.
 - Legacy local-path digital files can be migrated to the configured storage
   provider with a dry run, resumable execution, and hash verification.
 - Web and mobile upload lifecycle UI uses the design-system status/progress
@@ -2966,93 +3012,220 @@ scoped protocols.
 - Progress conflict/idempotency tests.
 - Integration token scope/revocation tests.
 
-## Phase 10: AWS Production Walking Skeleton
+## Phase 10: Right-Sized AWS Production Skeleton
 
 ### Goal
 
-Deploy a minimal authenticated production stack early enough to validate real
-operational constraints before feature breadth is complete.
+Deploy a low-cost authenticated AWS production bootstrap early enough to
+validate real operations without paying for a conventional high-availability
+stack before the product needs it.
+
+Primary region is `us-west-1`. The default target is light-use `<$35/month`,
+not a guarantee. Current checked estimate is `$34.73/month` before taxes,
+domain registration, paid support, free-tier credits, large media growth,
+internet egress, CPU-credit overage on burstable T4g resources, and usage above
+the documented caps. A strict `<$30/month` profile is experimental until it
+passes the same deploy, rollback, light-load, Docker, Caddy, app, agent, and
+two-container deployment validation as the default profile.
 
 ### Implementation
 
-- Add IaC for:
-  - ALB.
-  - ECS service/task.
-  - RDS Postgres.
-  - S3 media bucket.
-  - S3 backup bucket or bucket prefix.
-  - Secrets Manager/SSM.
-  - Route53.
-  - ACM certificate.
-  - CloudWatch logs/metrics.
-  - OTEL collector/export path.
-  - IAM roles with least privilege.
-- Add CI/CD:
-  - Build image.
-  - Run checks.
-  - Apply migrations safely.
-  - Deploy to staging.
-  - Run smoke tests.
-  - Promote to production.
-  - Roll back automatically on failed health checks.
-- Use health-checked rolling or blue/green deploys.
-- Treat ECS task filesystems as ephemeral:
-  - no durable media, backup, database, upload-session, or scan-state writes to
-    task-local disk.
-  - temporary scratch space is bounded, cleaned, and safe to lose on task
-    replacement.
-  - network filesystems such as EFS are not the default durability layer for
-    media/backups; add one only for a future explicitly justified feature.
-- Wire runtime persistence to managed remote services:
-  - RDS Postgres DSN/TLS/secrets from Secrets Manager or SSM.
-  - S3 media bucket/prefix and S3 backup bucket/prefix in config.
-  - app task role IAM scoped to the configured S3 prefixes and required KMS
-    keys.
-  - migration job targets RDS and uses the same dialect compatibility gates as
-    Phase 3.
-- Ensure migration flow is compatible with zero downtime:
-  - additive migration before app rollout.
-  - app supports old and new schema during rollout.
-  - destructive migrations only after old version is gone.
-- Replace local Docker supervisor assumptions:
-  - Calibre and Ollama are local/dev features by default.
-  - AWS uses separate workers/services only when explicitly built.
-  - The app must not control a Docker socket in production.
-- Add backup/restore:
-  - RDS snapshots/PITR.
-  - S3 versioning/lifecycle.
-  - optional logical Postgres dumps stored in the backup bucket/prefix for
-    operator-controlled restore drills.
-  - restore drill documentation.
-  - tested reconstruction of library membership and asset metadata.
+- Add Terraform under `infra/aws-lowcost` with two steps:
+  - bootstrap creates a versioned/SSE-S3 Terraform state bucket/prefix plus a
+    DynamoDB `PAY_PER_REQUEST` lock table.
+  - main stack uses S3 remote state and the DynamoDB lock for every CI or
+    operator apply.
+- Use one production environment by default:
+  - one public subnet for the EC2 host.
+  - two private subnets in different AZs for the RDS DB subnet group.
+  - no permanent staging stack.
+  - ephemeral restore-drill/test resources must be tagged and auto-destroyed.
+- Run the app on one Graviton EC2 `t4g.micro` host with:
+  - one Elastic IP / public IPv4 address.
+  - 20 GiB gp3 root volume.
+  - Docker/Compose or systemd-managed app container.
+  - Caddy as the HTTPS reverse proxy and TLS terminator.
+  - Let's Encrypt HTTP-01 over ports 80/443.
+  - Caddy cert/account state backed up to S3, but safe to regenerate on host
+    rebuild.
+  - SSM Session Manager for admin shell access; SSH disabled by default or
+    restricted to an operator CIDR when explicitly enabled.
+- Use managed durable services:
+  - private RDS PostgreSQL `db.t4g.micro`, Single-AZ, 20 GiB gp3.
+  - RDS is private and not publicly accessible; only the EC2 security group can
+    connect to Postgres.
+  - one S3 bucket with `media/`, `backup/`, `restore-drills/`, and `deploy/`
+    prefixes.
+  - S3 uses SSE-S3 by default; RDS storage encryption uses the AWS-managed key
+    where supported.
+  - EC2 instance role grants least privilege for configured S3 prefixes, ECR
+    pull, SSM, CloudWatch logs, and Parameter Store Standard/SecureString
+    reads.
+  - no AWS access keys live in app config.
+- Keep the default exclusions explicit:
+  - ALB, ECS/Fargate, NAT Gateway, Multi-AZ RDS, Aurora, CloudFront, WAF, EFS,
+    VPC interface endpoints, customer-managed KMS keys, Secrets Manager
+    rotation, paid AWS Support, permanent staging, always-on OTEL/Grafana/Loki/
+    Tempo/Mimir, Calibre/Ollama production workers, separate worker services,
+    public RDS, cross-region replication, snapshot export to S3, EBS fast
+    snapshot restore, and provisioned IOPS/throughput above gp3 baselines.
+  - Any item in this list is a separate scale-up/HA decision, not part of the
+    low-cost bootstrap.
+- Track the `us-west-1` bill of materials in `PLAN.md` and update it whenever
+  defaults change:
+
+  | Item                                      | Monthly estimate   |
+  | ----------------------------------------- | ------------------ |
+  | EC2 `t4g.micro`, 730 hours                | `$7.30`            |
+  | Public IPv4 / Elastic IP                  | `$3.65`            |
+  | EC2 20 GiB gp3 root volume                | `$1.92`            |
+  | RDS PostgreSQL `db.t4g.micro`, 730 hours  | `$15.33`           |
+  | RDS 20 GiB gp3                            | `$2.76`            |
+  | S3 Standard 20 GiB cap                    | `$0.52`            |
+  | Route53 hosted zone                       | `$0.50`            |
+  | ECR + Terraform state + DynamoDB lock cap | `<= $0.75`         |
+  | CloudWatch logs/alarms cap                | `<= $1.50`         |
+  | RDS backup overage cap                    | `<= $0.50`         |
+  | **Checked estimate**                      | **`$34.73/month`** |
+
+- Keep the strict `<$30/month` profile opt-in:
+  - EC2 `t4g.nano`.
+  - smaller EC2 root/S3 allocations.
+  - tighter CloudWatch/ECR/state caps.
+  - promote only after successful runtime validation under the real
+    two-container deploy shape.
+- Add Postgres production runtime readiness before any AWS deployment claim:
+  - `DB_DIALECT=postgres`.
+  - `DATABASE_URL`.
+  - open through `db.NewDBWithDialect`.
+  - run `RunMigrationsWithDialect`.
+  - add a one-shot migration command for deploys.
+  - app startup may verify migrations but must not be the only production
+    migration path.
+  - SQLite hot-backup APIs are disabled or replaced under Postgres; operator
+    restore uses RDS automated backups/PITR and optional manual logical dumps,
+    not SQLite tarball backup.
+- Add deploy automation:
+  - GitHub Actions builds an immutable image digest and pushes to ECR.
+  - GitHub OIDC assumes a deploy role.
+  - production Terraform apply uses the remote backend, locking, and a protected
+    GitHub Environment/manual approval.
+  - deploy concurrency is one-at-a-time.
+  - SSM Run Command invokes an idempotent host deploy script.
+  - deploy script pulls the image digest, starts the candidate container on
+    `127.0.0.1:$candidate_port`, and checks health directly on that port.
+  - after candidate health passes, reload Caddy atomically to the candidate
+    upstream and run a public HTTPS smoke test.
+  - if pre-switch health fails, keep the old upstream; if post-switch smoke
+    fails, immediately reload Caddy back to the old upstream.
+  - if migrations succeeded but app health fails, roll back app only and rely on
+    forward-compatible migration policy.
+- Add DB-backed leases/advisory locks so the old and new containers cannot
+  double-run side effects during deploy:
+  - upload finalization/scanning.
+  - metadata extraction.
+  - OPDS/feed refresh.
+  - failed-upload cleanup.
+  - enrichment jobs.
+  - backup/restore tasks.
+  - source sync.
+  - notification fan-out.
+  - scheduled maintenance.
+- Bound host-local state:
+  - no durable app state on host.
+  - host-local state is limited to Docker image layers, proxy TLS cache, logs,
+    temp files, and optional swap.
+  - all host-local state must be bounded and rebuildable from IaC/runbook.
+  - no Docker socket, supervisor, bundled Grafana/OTLP, public filesystem
+    browser, unauthenticated observability export, or recovery route is exposed
+    through the public proxy.
+- Add backup/restore and reliability limits:
+  - RDS backup/PITR retention is 7 days and RDS backup overage is capped at
+    `$0.50` in the low-cost budget.
+  - deletion protection is on for the prod DB.
+  - final snapshot is required on DB deletion.
+  - maintenance window is documented.
+  - S3 versioning is enabled.
+  - lifecycle aborts multipart uploads after 7 days.
+  - temp/quarantine scratch objects expire by product policy.
+  - noncurrent S3 versions expire after 30-90 days to stay within the 20 GiB
+    low-cost cap.
+  - optional `pg_dump` to S3 is manual or ephemeral-drill-only by default.
+  - no atomic DB+S3 point-in-time restore is promised; DB recovery uses RDS PITR
+    and object recovery uses S3 versioning within their separate retention
+    windows.
+  - this profile is not high availability; Host, EC2 hardware, or AZ failure is
+    rebuild/restore from IaC/runbook and may take hours.
+- Add cost and drift guardrails:
+  - CloudWatch uses 7-day retention and a `$1.50` cap.
+  - no always-on OTEL collector by default.
+  - keep standard alarms to instance health, disk, app health, RDS CPU/storage/
+    connections, backup failure, and budget.
+  - EC2 T4g Unlimited CPU credits and RDS T4g/T3 CPU credits can create overage
+    charges above the checked estimate; alarms track EC2 CPU credit usage, EC2
+    CPU credit balance, RDS CPU credit usage, and RDS CPU credit balance.
+  - create one AWS Budget with `$20`, `$25`, and `$30` alert thresholds.
+  - ECR lifecycle keeps the last 5 prod images and deletes untagged images
+    after 7 days.
+  - CI/IaC guard checks fail if the default stack enables NAT, ALB, Multi-AZ,
+    public RDS, provisioned IOPS, unbounded logs, or idle extra EIPs.
+- Cite pricing and service constraints in the implementation docs:
+  - AWS RDS PostgreSQL pricing, including T4g/T3 CPU-credit overage semantics.
+  - AWS EC2, EBS, S3, VPC public IPv4, Route53, ECR, SSM, Budgets, and
+    CloudWatch pricing, including EC2 T4g Unlimited CPU-credit semantics.
+  - AWS Price List Bulk API data used for exact `us-west-1` instance/storage
+    rates.
+  - RDS DB subnet group/VPC documentation.
 
 ### Public Interfaces
 
 - Production configuration for DB, storage, OIDC, sessions, allowed origins,
-  proxy trust, secrets, and observability.
+  proxy trust, secrets, observability, and AWS region.
+- New runtime DB config:
+  - `DB_DIALECT=postgres`.
+  - `DATABASE_URL`.
+- New deployment/IaC surface:
+  - `infra/aws-lowcost`.
+  - SSM deploy command.
+  - ECR image digest input.
+  - Caddy upstream switch configuration.
 
 ### Acceptance Criteria
 
-- Staging deploy works from CI.
-- Authenticated health/smoke test passes behind ALB/TLS.
-- Failed deploy rolls back.
-- Restore drill can recover DB and assets into a test environment.
-- Replacing every ECS task preserves books, memberships, upload sessions,
-  assets, scans, backup history, and object bytes through RDS/S3 only.
-- AWS production config fails closed if media or backups point at local disk.
-- Public deployment exposes no filesystem browser, observability export, backup,
-  source config, or admin surface without proper authz.
+- `us-west-1` low-cost Terraform plan creates only the default bootstrap
+  services and passes the cost-contract guard.
+- Authenticated health/smoke test passes behind Caddy/TLS.
+- Candidate-container health passes before Caddy switches traffic.
+- Failed deploy rolls back within 5 minutes of a failed health check when the
+  old container is still compatible with the migrated schema.
+- Restore drill can recover DB and assets into an ephemeral tagged test
+  environment without leaving always-on resources.
+- Replacing the app host preserves books, memberships, upload sessions, assets,
+  scans, backup history, and object bytes through RDS/S3 only.
+- AWS production config fails closed if media, backups, upload sessions, scan
+  state, or asset metadata point at host-local durable storage.
+- Public deployment exposes no filesystem browser, observability export,
+  backup, source config, recovery, or admin surface without proper authz.
+- Budget/drift checks reject NAT, ALB, Multi-AZ RDS, public RDS, unbounded
+  CloudWatch retention, and extra idle public IPv4 addresses in the default
+  low-cost profile.
 
 ### Tests
 
-- IaC validation.
-- Deployment smoke tests.
+- `PLAN.md` low-cost AWS cost-contract test.
+- IaC validation and drift/cost guard tests.
+- Postgres runtime smoke test using `DB_DIALECT=postgres` and `DATABASE_URL`.
+- Migration command smoke test.
 - Migration compatibility tests.
-- Rollback tests.
-- Restore drill tests.
-- Stateless task replacement test proving RDS/S3 durability.
-- Production config validation tests for RDS/S3 required settings.
-- Trusted proxy/header tests behind ALB.
+- Candidate-container deploy smoke test.
+- Caddy switch and rollback tests.
+- DB-backed job lease tests proving old/new containers do not double-run side
+  effects.
+- Restore drill tests with auto-destroyed ephemeral resources.
+- Stateless host replacement test proving RDS/S3 durability.
+- Production config validation tests for RDS/S3 required settings and local
+  durable storage rejection.
+- Trusted proxy/TLS/header tests behind Caddy.
 
 ## Phase 11: Mobile App V1
 
@@ -3304,7 +3477,7 @@ Make the platform and mobile apps safe to publish and operate.
 ### Deployment
 
 - IaC validation.
-- Staging deploy smoke test.
+- Low-cost host deploy smoke test.
 - Health check and rollback test.
 - Migration compatibility test.
 - Restore drill.

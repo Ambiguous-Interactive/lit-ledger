@@ -41,22 +41,18 @@ import {
   parsePercentileSpec,
   percentileLabel,
 } from "./utils";
+import {
+  LegendLineSwatch,
+  OBSERVABILITY_SERIES_COLORS,
+  OBSERVABILITY_STROKE_PATTERNS,
+} from "./chart-palette";
 
 export interface LatencyPanelProps {
   lookbackMs?: number;
 }
 
-/** Stroke palette — five distinct hues we recycle across percentiles. */
-const SERIES_COLOURS = [
-  "#16a34a",
-  "#d97706",
-  "#dc2626",
-  "#2563eb",
-  "#7c3aed",
-] as const;
-
-/** Stroke patterns vary across groups so colour alone never carries meaning. */
-const STROKE_PATTERNS = ["", "5 3", "2 2", "8 2 2 2"] as const;
+/** Widths vary across percentiles so custom percentile sets do not rely on colour alone. */
+const PERCENTILE_STROKE_WIDTHS = [2, 2.5, 3, 1.75, 3.5] as const;
 
 const PERCENTILE_OPTIONS: ReadonlyArray<{ label: string; value: number }> = [
   { label: "p50", value: 0.5 },
@@ -328,15 +324,25 @@ export function LatencyPanel({
               {groups.flatMap((group, groupIndex) =>
                 percentiles.map((p, pIndex) => {
                   const dataKey = `${group}__${percentileLabel(p)}`;
-                  const stroke = SERIES_COLOURS[pIndex % SERIES_COLOURS.length];
+                  const stroke =
+                    OBSERVABILITY_SERIES_COLORS[
+                      pIndex % OBSERVABILITY_SERIES_COLORS.length
+                    ];
                   const dash =
-                    STROKE_PATTERNS[groupIndex % STROKE_PATTERNS.length];
+                    OBSERVABILITY_STROKE_PATTERNS[
+                      groupIndex % OBSERVABILITY_STROKE_PATTERNS.length
+                    ];
+                  const width =
+                    PERCENTILE_STROKE_WIDTHS[
+                      pIndex % PERCENTILE_STROKE_WIDTHS.length
+                    ];
                   return (
                     <Line
                       key={dataKey}
                       type="monotone"
                       dataKey={dataKey}
                       stroke={stroke}
+                      strokeWidth={width}
                       strokeDasharray={dash || undefined}
                       dot={false}
                       isAnimationActive={false}
@@ -351,8 +357,18 @@ export function LatencyPanel({
           {groups.flatMap((group, groupIndex) =>
             percentiles.map((p, pIndex) => {
               const label = percentileLabel(p);
-              const stroke = SERIES_COLOURS[pIndex % SERIES_COLOURS.length];
-              const dash = STROKE_PATTERNS[groupIndex % STROKE_PATTERNS.length];
+              const stroke =
+                OBSERVABILITY_SERIES_COLORS[
+                  pIndex % OBSERVABILITY_SERIES_COLORS.length
+                ];
+              const dash =
+                OBSERVABILITY_STROKE_PATTERNS[
+                  groupIndex % OBSERVABILITY_STROKE_PATTERNS.length
+                ];
+              const width =
+                PERCENTILE_STROKE_WIDTHS[
+                  pIndex % PERCENTILE_STROKE_WIDTHS.length
+                ];
               const seriesId = `${group}__${label}`;
               const labelText =
                 groupBy === "none" ? label : `${group} · ${label}`;
@@ -383,12 +399,11 @@ export function LatencyPanel({
                       : undefined
                   }
                 >
-                  <span
-                    aria-hidden="true"
-                    className="inline-block h-2 w-4"
-                    style={{
-                      borderTop: `2px ${dash ? "dashed" : "solid"} ${stroke}`,
-                    }}
+                  <LegendLineSwatch
+                    color={stroke}
+                    dash={dash}
+                    width={width}
+                    testId={`latency-legend-swatch-${seriesId}`}
                   />
                   {labelText}
                 </span>

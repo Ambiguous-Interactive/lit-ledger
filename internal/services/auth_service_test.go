@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -716,6 +717,155 @@ func TestIdentityServiceOIDCLogin(t *testing.T) {
 	}
 }
 
+func TestIdentityServiceOIDCCallbackAllowsStateToExpireDuringExchange(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	now := models.FromUnixMilli(1_700_000_000_000)
+	database := newTestIdentityDB(t)
+	provider := &fakeOIDCProvider{
+		identity: OIDCProviderIdentity{
+			Issuer:      "https://issuer.example.test",
+			Subject:     "slow-subject",
+			Email:       "slow-user@example.test",
+			DisplayName: "Slow OIDC User",
+		},
+		exchangeHook: func(input OIDCExchangeInput) {
+			now = models.UnixTime{Time: now.Time.Add(oidcAuthStateTTL + time.Millisecond)}
+		},
+	}
+	userRepo := db.NewUserRepository(database)
+	identityRepo := db.NewExternalIdentityRepository(database)
+	linkedUser := &models.User{
+		DisplayName: "Slow OIDC User",
+		Email:       "slow-user@example.test",
+		Status:      models.UserStatusActive,
+	}
+	if _, err := userRepo.Create(ctx, linkedUser); err != nil {
+		t.Fatalf("Create(linked user) returned error: %v", err)
+	}
+	if _, err := identityRepo.Create(ctx, &models.ExternalIdentity{
+		UserID:        linkedUser.ID,
+		Provider:      "oidc",
+		Issuer:        "https://issuer.example.test",
+		Subject:       "slow-subject",
+		EmailSnapshot: "slow-user@example.test",
+	}); err != nil {
+		t.Fatalf("Create(external identity) returned error: %v", err)
+	}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		userRepo,
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		identityRepo,
+		db.NewOIDCAuthStateRepositoryWithClock(database, func() models.UnixTime {
+			return now
+		}),
+		provider,
+	)
+	svc.now = func() models.UnixTime { return now }
+	tokens := []string{"slow-state", "slow-nonce", "slow-verifier", "slow-session"}
+	svc.token = func() (string, error) {
+		if len(tokens) == 0 {
+			t.Fatal("token generator exhausted")
+		}
+		token := tokens[0]
+		tokens = tokens[1:]
+		return token, nil
+	}
+
+	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{
+		RedirectURI: "https://app.example.test/auth/callback",
+	}); err != nil {
+		t.Fatalf("StartOIDCLogin returned error: %v", err)
+	}
+	provider.identity.Nonce = "slow-nonce"
+
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
+		Code:  "provider-code",
+		State: "slow-state",
+	})
+	if err != nil {
+		t.Fatalf("CompleteOIDCCallback returned error after state expired during exchange: %v", err)
+	}
+	if result.SessionToken != "slow-session" {
+		t.Fatalf("SessionToken = %q, want slow-session", result.SessionToken)
+	}
+	var stateCount int
+	if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM oidc_auth_states").Scan(&stateCount); err != nil {
+		t.Fatalf("counting oidc_auth_states: %v", err)
+	}
+	if stateCount != 0 {
+		t.Fatalf("oidc_auth_states count = %d, want consumed before exchange", stateCount)
+	}
+}
+
+func TestIdentityServiceOIDCCallbackExchangeFailureConsumesState(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestIdentityDB(t)
+	exchangeErr := errors.New("issuer unavailable")
+	provider := &fakeOIDCProvider{exchangeErr: exchangeErr}
+	svc := NewIdentityService(
+		db.NewIdentityBootstrapRepository(database),
+		db.NewUserRepository(database),
+		db.NewSessionRepository(database),
+		db.NewInstanceAdminRepository(database),
+		db.NewInvitationRepository(database),
+	).WithOIDC(
+		db.NewExternalIdentityRepository(database),
+		db.NewOIDCAuthStateRepository(database),
+		provider,
+	)
+	tokens := []string{"exchange-failure-state", "exchange-failure-nonce", "exchange-failure-verifier"}
+	svc.token = func() (string, error) {
+		if len(tokens) == 0 {
+			t.Fatal("token generator exhausted")
+		}
+		token := tokens[0]
+		tokens = tokens[1:]
+		return token, nil
+	}
+	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{
+		RedirectURI: "https://app.example.test/auth/callback",
+	}); err != nil {
+		t.Fatalf("StartOIDCLogin returned error: %v", err)
+	}
+
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
+		Code:  "provider-code",
+		State: "exchange-failure-state",
+	})
+	if result != nil || !errors.Is(err, exchangeErr) {
+		t.Fatalf("CompleteOIDCCallback exchange failure result=%+v err=%v, want wrapped exchangeErr", result, err)
+	}
+	if provider.exchangeCalls != 1 {
+		t.Fatalf("Exchange call count = %d, want 1", provider.exchangeCalls)
+	}
+	var stateCount int
+	if err := database.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM oidc_auth_states").Scan(&stateCount); err != nil {
+		t.Fatalf("counting oidc_auth_states: %v", err)
+	}
+	if stateCount != 0 {
+		t.Fatalf("oidc_auth_states count = %d, want state consumed after exchange attempt", stateCount)
+	}
+
+	replay, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
+		Code:  "provider-code",
+		State: "exchange-failure-state",
+	})
+	if replay != nil || !errors.Is(err, ErrUnauthenticated) {
+		t.Fatalf("replayed callback result=%+v err=%v, want ErrUnauthenticated", replay, err)
+	}
+	if provider.exchangeCalls != 1 {
+		t.Fatalf("Exchange call count after replay = %d, want 1", provider.exchangeCalls)
+	}
+}
+
 // TestIdentityServiceStartOIDCLoginAuthURLErrorPersistsNoState is the
 // orphan-prevention regression test for item 3: when the provider's
 // AuthCodeURL fails, StartOIDCLogin returns the wrapped error and persists
@@ -1076,9 +1226,12 @@ func TestIdentityServiceOIDCCallbackRejectsNonceMismatch(t *testing.T) {
 }
 
 type fakeOIDCProvider struct {
-	identity  OIDCProviderIdentity
-	lastNonce string
-	authErr   error
+	identity      OIDCProviderIdentity
+	lastNonce     string
+	authErr       error
+	exchangeErr   error
+	exchangeCalls int
+	exchangeHook  func(OIDCExchangeInput)
 }
 
 func (p *fakeOIDCProvider) AuthCodeURL(ctx context.Context, state, nonce, codeChallenge, redirectURI string) (string, error) {
@@ -1092,6 +1245,13 @@ func (p *fakeOIDCProvider) AuthCodeURL(ctx context.Context, state, nonce, codeCh
 func (p *fakeOIDCProvider) Exchange(ctx context.Context, input OIDCExchangeInput) (OIDCProviderIdentity, error) {
 	if input.Code == "" || input.CodeVerifier == "" || input.RedirectURI == "" {
 		return OIDCProviderIdentity{}, errors.New("missing exchange input")
+	}
+	p.exchangeCalls++
+	if p.exchangeErr != nil {
+		return OIDCProviderIdentity{}, p.exchangeErr
+	}
+	if p.exchangeHook != nil {
+		p.exchangeHook(input)
 	}
 	return p.identity, nil
 }

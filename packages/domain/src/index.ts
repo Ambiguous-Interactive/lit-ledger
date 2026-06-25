@@ -348,6 +348,29 @@ export interface RevokeInvitationRequest {
 
 export type RevokeInvitationResponse = ItemResponse<StatusPayload>;
 
+export type AuditOutcome = "success" | "failure";
+
+export interface AuditEventPayload {
+  id: number;
+  occurredAt: string;
+  eventType: string;
+  outcome: AuditOutcome;
+  actorUserId?: number;
+  actorSessionId?: number;
+  targetUserId?: number;
+  libraryId?: number;
+  targetType: string;
+  targetId: string;
+  ipAddress?: string;
+  userAgent?: string;
+  metadata?: Record<string, string>;
+}
+
+export interface ListAuditEventsResponse {
+  data: AuditEventPayload[];
+  meta: ListMeta;
+}
+
 export interface NotificationPreferencesPayload {
   emailEnabled: boolean;
   pushEnabled: boolean;

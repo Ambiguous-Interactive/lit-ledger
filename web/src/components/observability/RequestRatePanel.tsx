@@ -24,18 +24,16 @@ import {
 import { PanelShell, type PanelDataState } from "./PanelShell";
 import { getMetrics } from "@/lib/observability-api";
 import { bucketLabel, buildSeries, makeNowSince } from "./utils";
+import {
+  LegendLineSwatch,
+  OBSERVABILITY_SERIES_COLORS,
+  OBSERVABILITY_STROKE_PATTERNS,
+} from "./chart-palette";
 
 /** Chart colour rotation. We avoid encoding meaning in colour alone — the
  *  legend below the chart is the canonical reference, and the chart's
  *  `<title>`/`aria-label` carry the underlying numbers for AT users. */
-const SERIES_COLOURS = [
-  "#2563eb",
-  "#16a34a",
-  "#d97706",
-  "#dc2626",
-  "#7c3aed",
-  "#0ea5e9",
-] as const;
+const SERIES_STROKE_WIDTH = 2;
 
 export interface RequestRatePanelProps {
   /** Override the default 30-min lookback window. Tests pin this. */
@@ -90,33 +88,53 @@ export function RequestRatePanel({
                 labelFormatter={(label) => bucketLabel(String(label ?? ""))}
                 formatter={(value, name) => [Number(value ?? 0), String(name)]}
               />
-              {routes.map((route, index) => (
-                <Line
-                  key={route}
-                  type="monotone"
-                  dataKey={route}
-                  stroke={SERIES_COLOURS[index % SERIES_COLOURS.length]}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-              ))}
+              {routes.map((route, index) => {
+                const stroke =
+                  OBSERVABILITY_SERIES_COLORS[
+                    index % OBSERVABILITY_SERIES_COLORS.length
+                  ];
+                const dash =
+                  OBSERVABILITY_STROKE_PATTERNS[
+                    index % OBSERVABILITY_STROKE_PATTERNS.length
+                  ];
+                return (
+                  <Line
+                    key={route}
+                    type="monotone"
+                    dataKey={route}
+                    stroke={stroke}
+                    strokeWidth={SERIES_STROKE_WIDTH}
+                    strokeDasharray={dash || undefined}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                );
+              })}
             </LineChart>
           </ResponsiveContainer>
         </div>
         <figcaption className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
-          {routes.map((route, index) => (
-            <span key={route} className="inline-flex items-center gap-1">
-              <span
-                aria-hidden="true"
-                className="inline-block h-2 w-2 rounded-full"
-                style={{
-                  backgroundColor:
-                    SERIES_COLOURS[index % SERIES_COLOURS.length],
-                }}
-              />
-              <code>{route}</code>
-            </span>
-          ))}
+          {routes.map((route, index) => {
+            const stroke =
+              OBSERVABILITY_SERIES_COLORS[
+                index % OBSERVABILITY_SERIES_COLORS.length
+              ];
+            const dash =
+              OBSERVABILITY_STROKE_PATTERNS[
+                index % OBSERVABILITY_STROKE_PATTERNS.length
+              ];
+            return (
+              <span key={route} className="inline-flex items-center gap-1">
+                <LegendLineSwatch
+                  color={stroke}
+                  dash={dash}
+                  testId={`request-rate-legend-swatch-${index}`}
+                  width={SERIES_STROKE_WIDTH}
+                />
+                <code>{route}</code>
+              </span>
+            );
+          })}
         </figcaption>
       </figure>
     </PanelShell>

@@ -118,6 +118,7 @@ inspect the Lint Backend job logs/artifacts|backend matrix gate must direct real
 ^[[:space:]]*if:[[:space:]]*\$\{\{ always\(\) \}\}[[:space:]]*$|matrix test jobs must use the exact always() guard so prerequisite diagnostics run when needs fail
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
 npm run guard:eslint-major --workspace web|frontend lint must execute eslint major guard command from the root workspace
+make lint-design-system-contracts|frontend lint must run design-system source-of-truth contracts for production source changes
 web/peer-deps-report\.json|frontend lint artifact upload must include peer dependency diagnostics
 web/eslint-stack-report\.json|frontend lint artifact upload must include eslint stack diagnostics
 npm-ci-install\.log|frontend lint artifact upload must include npm ci install log diagnostics

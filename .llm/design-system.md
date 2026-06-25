@@ -8,15 +8,23 @@ serif page titles, and quiet utility-first controls.
 
 ## Source Of Truth
 
-The Claude Design export in `design-system/` is the visual reference. Production
-web code must implement it through typed React components, Tailwind tokens, and
-accessible primitives rather than importing prototype globals.
+`.llm/design-system.md`, `web/src/index.css`,
+`web/src/components/ui/`, and `apps/mobile/src/theme/` are the production
+design-system sources of truth. They own the semantic tokens, primitive
+contracts, mobile parity, and review rules used by future UI work.
+
+The Claude Design export in `design-system/` is a checked-in reference artifact,
+not a runtime dependency and not a generator input. Production web/mobile code
+must implement visual ideas through typed React components, Tailwind tokens,
+React Native theme tokens, and accessible primitives rather than importing
+prototype globals. A future promotion to generator/input status must add an
+explicit freshness contract in the same change.
 
 Run `make lint-design-system-contracts` after editing the export. Prototype
 tweaks must affect visible canvas output, status tabs/counts must derive from
 the rows they render, controlled inputs must be editable or explicitly
-read-only, and HTML entrypoints use kebab-case filenames with valid local
-references.
+read-only, HTML entrypoints use kebab-case filenames with valid local
+references, and production source must not import from `design-system/`.
 
 ## Color Palette
 
@@ -37,8 +45,9 @@ and `info`. Avoid raw `green-*`, `amber-*`, `blue-*`, and `red-*` classes in
 new code. This is machine-enforced for production web UI by
 `web/src/__tests__/no-raw-palette-color-classes.test.ts`, which fails the build
 on any raw chromatic Tailwind palette utility class (e.g. `text-emerald-500`,
-`dark:bg-red-400`). The guard covers class syntax only; fixed hex hues in chart
-`fill`/`stroke` props still need a theme-aware categorical palette (follow-up).
+`dark:bg-red-400`). The guard covers class syntax; observability chart
+`fill`/`stroke` props use the shared theme-aware palette and are guarded by
+`web/src/components/observability/__tests__/chart-colors.contract.test.ts`.
 
 Primary action states must preserve WCAG AA contrast in every built-in theme.
 Dusk uses dark foreground text on primary controls; do not assume

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -62,6 +63,16 @@ const (
 		UPDATE sessions
 		SET revoked_at = ?, updated_at = ?
 		WHERE user_id = ? AND revoked_at IS NULL`
+
+	updateExternalIdentityLastLoginSQL = `
+		UPDATE external_identities
+		SET email_snapshot = ?, last_login_at = ?, updated_at = ?
+		WHERE id = ?`
+
+	selectInvitationByIDSQL = `
+		SELECT id, target_email, label, library_scope, role, token_hash, expires_at,
+			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id, created_at, updated_at
+		FROM invitations WHERE id = ?`
 )
 
 // deletedUserDisplayName is the PII-free placeholder written to the NOT NULL
@@ -569,6 +580,33 @@ func NewIdentityBootstrapRepository(db *DB) *IdentityBootstrapRepository {
 	return &IdentityBootstrapRepository{db: db}
 }
 
+func recordAuditEventTx(ctx context.Context, database *DB, tx *sql.Tx, event models.AuditEvent) error {
+	if _, err := NewAuditEventRepository(database).RecordTx(ctx, tx, &event); err != nil {
+		return fmt.Errorf("recording transactional audit event %q: %w", event.EventType, err)
+	}
+	return nil
+}
+
+func auditEventInt64Ptr(value int64) *int64 {
+	return &value
+}
+
+func auditEventTargetID(value int64) string {
+	return strconv.FormatInt(value, 10)
+}
+
+func auditEventLibraryIDFromScope(scope string) *int64 {
+	libraryID, err := models.ParseLibraryScopeID(scope)
+	if err != nil {
+		return nil
+	}
+	return &libraryID
+}
+
+func auditEventLibraryMembershipTargetID(libraryID, userID int64) string {
+	return fmt.Sprintf("%s:user:%d", models.FormatLibraryScope(libraryID), userID)
+}
+
 // Status reports whether first-admin bootstrap has already completed.
 func (r *IdentityBootstrapRepository) Status(ctx context.Context) (bool, error) {
 	query := r.db.Dialect().RewritePlaceholders("SELECT COUNT(*) FROM identity_bootstrap WHERE id = ?")
@@ -738,6 +776,21 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 			return nil, fmt.Errorf("marking identity bootstrap complete: %w", err)
 		}
 
+		if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+			OccurredAt:     now,
+			EventType:      models.AuditEventFirstAdminBootstrapped,
+			Outcome:        models.AuditOutcomeSuccess,
+			ActorUserID:    auditEventInt64Ptr(userID),
+			ActorSessionID: auditEventInt64Ptr(sessionID),
+			TargetUserID:   auditEventInt64Ptr(userID),
+			TargetType:     models.AuditTargetUser,
+			TargetID:       auditEventTargetID(userID),
+			IPAddress:      session.IPAddress,
+			UserAgent:      session.UserAgent,
+		}); err != nil {
+			return nil, err
+		}
+
 		return admin, nil
 	})
 	if err != nil {
@@ -802,14 +855,15 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var invitationID int64
 	var invitationRole string
 	var invitationLibraryScope sql.NullString
 	invitationGrantQuery := r.db.Dialect().RewritePlaceholders(`
-		SELECT role, library_scope
+		SELECT id, role, library_scope
 		FROM invitations
 		WHERE token_hash = ?`)
 	//#nosec G701 -- invitationGrantQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; token hash is still bound as a parameter
-	if err := tx.QueryRowContext(ctx, invitationGrantQuery, invitationTokenHash).Scan(&invitationRole, &invitationLibraryScope); err != nil {
+	if err := tx.QueryRowContext(ctx, invitationGrantQuery, invitationTokenHash).Scan(&invitationID, &invitationRole, &invitationLibraryScope); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -908,6 +962,64 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 		session.UpdatedAt,
 	).Scan(&sessionID); err != nil {
 		return nil, fmt.Errorf("inserting redeemed invitation session: %w", err)
+	}
+
+	libraryScope := invitationLibraryScope.String
+	auditMetadata := map[string]string{"role": invitationRole}
+	if strings.TrimSpace(libraryScope) != "" {
+		auditMetadata["libraryScope"] = libraryScope
+	}
+	if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+		OccurredAt:     now,
+		EventType:      models.AuditEventInvitationRedeemed,
+		Outcome:        models.AuditOutcomeSuccess,
+		ActorUserID:    auditEventInt64Ptr(userID),
+		ActorSessionID: auditEventInt64Ptr(sessionID),
+		TargetUserID:   auditEventInt64Ptr(userID),
+		LibraryID:      auditEventLibraryIDFromScope(libraryScope),
+		TargetType:     models.AuditTargetInvitation,
+		TargetID:       auditEventTargetID(invitationID),
+		IPAddress:      session.IPAddress,
+		UserAgent:      session.UserAgent,
+		Metadata:       auditMetadata,
+	}); err != nil {
+		return nil, err
+	}
+	if grantInstanceAdmin {
+		if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+			OccurredAt:     now,
+			EventType:      models.AuditEventMembershipGranted,
+			Outcome:        models.AuditOutcomeSuccess,
+			ActorUserID:    auditEventInt64Ptr(userID),
+			ActorSessionID: auditEventInt64Ptr(sessionID),
+			TargetUserID:   auditEventInt64Ptr(userID),
+			TargetType:     models.AuditTargetUser,
+			TargetID:       auditEventTargetID(userID),
+			IPAddress:      session.IPAddress,
+			UserAgent:      session.UserAgent,
+			Metadata: map[string]string{
+				"role": models.InvitationRoleInstanceAdmin,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	} else if libraryMembership != nil {
+		if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+			OccurredAt:     now,
+			EventType:      models.AuditEventMembershipGranted,
+			Outcome:        models.AuditOutcomeSuccess,
+			ActorUserID:    auditEventInt64Ptr(userID),
+			ActorSessionID: auditEventInt64Ptr(sessionID),
+			TargetUserID:   auditEventInt64Ptr(userID),
+			LibraryID:      auditEventInt64Ptr(libraryMembership.LibraryID),
+			TargetType:     models.AuditTargetLibraryMembership,
+			TargetID:       auditEventLibraryMembershipTargetID(libraryMembership.LibraryID, userID),
+			IPAddress:      session.IPAddress,
+			UserAgent:      session.UserAgent,
+			Metadata:       auditMetadata,
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1121,16 +1233,97 @@ func (r *ExternalIdentityRepository) ListByUserID(ctx context.Context, userID in
 // UpdateLastLogin updates the email snapshot and login timestamp for an identity.
 func (r *ExternalIdentityRepository) UpdateLastLogin(ctx context.Context, id int64, emailSnapshot string, lastLoginAt models.UnixTime) error {
 	updatedAt := models.Now()
-	query := r.db.Dialect().RewritePlaceholders(`
-		UPDATE external_identities
-		SET email_snapshot = ?, last_login_at = ?, updated_at = ?
-		WHERE id = ?`)
+	query := r.db.Dialect().RewritePlaceholders(updateExternalIdentityLastLoginSQL)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; login fields and id are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, query, nullString(emailSnapshot), lastLoginAt, updatedAt, id)
 	if err != nil {
 		return fmt.Errorf("updating external identity last login: %w", err)
 	}
 	return requireRowsAffected(result, "external identity", id)
+}
+
+// CompleteOIDCLoginWithAudit updates identity login metadata, inserts the
+// bearer session, and records the success audit row in one transaction.
+func (r *ExternalIdentityRepository) CompleteOIDCLoginWithAudit(
+	ctx context.Context,
+	identityID int64,
+	emailSnapshot string,
+	lastLoginAt models.UnixTime,
+	session *models.Session,
+) error {
+	if identityID <= 0 {
+		return ErrNotFound
+	}
+	if session == nil {
+		return fmt.Errorf("session is nil")
+	}
+	if err := validateSessionTokenHash(session.TokenHash); err != nil {
+		return err
+	}
+	if err := requirePositiveUserID("external identity repository oidc session", session.UserID); err != nil {
+		return err
+	}
+	session.CreatedAt = lastLoginAt
+	session.UpdatedAt = lastLoginAt
+
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin oidc login transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	updateIdentity := r.db.Dialect().RewritePlaceholders(updateExternalIdentityLastLoginSQL)
+	//#nosec G701 -- updateIdentity is repository-owned SQL passed through the fixed dialect placeholder rewriter; login fields and id are still bound as parameters
+	result, err := tx.ExecContext(ctx, updateIdentity, nullString(emailSnapshot), lastLoginAt, lastLoginAt, identityID)
+	if err != nil {
+		return fmt.Errorf("updating external identity last login: %w", err)
+	}
+	if err := requireRowsAffected(result, "external identity", identityID); err != nil {
+		return err
+	}
+
+	insertSession := r.db.Dialect().RewritePlaceholders(insertSessionForActiveUserSQL)
+	var sessionID int64
+	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+	err = tx.QueryRowContext(ctx,
+		insertSession,
+		session.TokenHash,
+		session.ExpiresAt,
+		nullUnixTimePtr(session.RevokedAt),
+		nullString(session.UserAgent),
+		nullString(session.IPAddress),
+		nullInt64Ptr(session.LineageID),
+		nullUnixTimePtr(session.AbsoluteExpiresAt),
+		session.CreatedAt,
+		session.UpdatedAt,
+		session.UserID,
+		models.UserStatusActive,
+	).Scan(&sessionID)
+	if err == sql.ErrNoRows {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("inserting oidc session: %w", err)
+	}
+	if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+		OccurredAt:     lastLoginAt,
+		EventType:      models.AuditEventOIDCLoginCompleted,
+		Outcome:        models.AuditOutcomeSuccess,
+		ActorUserID:    auditEventInt64Ptr(session.UserID),
+		ActorSessionID: auditEventInt64Ptr(sessionID),
+		TargetUserID:   auditEventInt64Ptr(session.UserID),
+		TargetType:     models.AuditTargetSession,
+		TargetID:       auditEventTargetID(sessionID),
+		IPAddress:      session.IPAddress,
+		UserAgent:      session.UserAgent,
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit oidc login transaction: %w", err)
+	}
+	session.ID = sessionID
+	return nil
 }
 
 // Delete removes an external identity by ID.
@@ -1198,7 +1391,7 @@ func (r *SessionRepository) Create(ctx context.Context, session *models.Session)
 			return 0, err
 		}
 	}
-	return r.create(ctx, session, false)
+	return r.create(ctx, session, false, "")
 }
 
 // CreateForActiveUser inserts a new session only when its user still exists and
@@ -1211,10 +1404,21 @@ func (r *SessionRepository) CreateForActiveUser(ctx context.Context, session *mo
 			return 0, err
 		}
 	}
-	return r.create(ctx, session, true)
+	return r.create(ctx, session, true, "")
 }
 
-func (r *SessionRepository) create(ctx context.Context, session *models.Session, requireActiveUser bool) (int64, error) {
+// CreateForActiveUserWithAudit inserts a new active-user session and session
+// target audit row in one transaction.
+func (r *SessionRepository) CreateForActiveUserWithAudit(ctx context.Context, session *models.Session, eventType string) (int64, error) {
+	if session != nil {
+		if err := requirePositiveUserID("session repository", session.UserID); err != nil {
+			return 0, err
+		}
+	}
+	return r.create(ctx, session, true, eventType)
+}
+
+func (r *SessionRepository) create(ctx context.Context, session *models.Session, requireActiveUser bool, auditEventType string) (int64, error) {
 	if session == nil {
 		return 0, fmt.Errorf("session is nil")
 	}
@@ -1260,6 +1464,40 @@ func (r *SessionRepository) create(ctx context.Context, session *models.Session,
 	query := r.db.Dialect().RewritePlaceholders(queryText)
 
 	var id int64
+	if strings.TrimSpace(auditEventType) != "" {
+		tx, err := r.db.Writer().BeginTx(ctx, nil)
+		if err != nil {
+			return 0, fmt.Errorf("begin session create transaction: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
+		err = tx.QueryRowContext(ctx, query, args...).Scan(&id)
+		if err == sql.ErrNoRows {
+			return 0, ErrNotFound
+		}
+		if err != nil {
+			return 0, fmt.Errorf("inserting session: %w", err)
+		}
+		if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+			OccurredAt:     session.CreatedAt,
+			EventType:      auditEventType,
+			Outcome:        models.AuditOutcomeSuccess,
+			ActorUserID:    auditEventInt64Ptr(session.UserID),
+			ActorSessionID: auditEventInt64Ptr(id),
+			TargetUserID:   auditEventInt64Ptr(session.UserID),
+			TargetType:     models.AuditTargetSession,
+			TargetID:       auditEventTargetID(id),
+			IPAddress:      session.IPAddress,
+			UserAgent:      session.UserAgent,
+		}); err != nil {
+			return 0, err
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, fmt.Errorf("commit session create transaction: %w", err)
+		}
+		session.ID = id
+		return id, nil
+	}
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx, query, args...).Scan(&id)
 	if err == sql.ErrNoRows {
@@ -1362,6 +1600,37 @@ func (r *SessionRepository) RevokeByID(ctx context.Context, id int64, revokedAt 
 	return requireRowsAffected(result, "session", id)
 }
 
+// RevokeByIDWithAudit revokes a session and writes the audit row in one
+// transaction.
+func (r *SessionRepository) RevokeByIDWithAudit(ctx context.Context, id int64, revokedAt models.UnixTime, event models.AuditEvent) error {
+	updatedAt := models.Now()
+	query := r.db.Dialect().RewritePlaceholders(revokeSessionByIDSQL)
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin session revoke transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and id are still bound as parameters
+	result, err := tx.ExecContext(ctx, query, revokedAt, updatedAt, id)
+	if err != nil {
+		return fmt.Errorf("revoking session %d: %w", id, err)
+	}
+	if err := requireRowsAffected(result, "session", id); err != nil {
+		return err
+	}
+	if event.OccurredAt.Time.IsZero() {
+		event.OccurredAt = revokedAt
+	}
+	if err := recordAuditEventTx(ctx, r.db, tx, event); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit session revoke transaction: %w", err)
+	}
+	return nil
+}
+
 // RevokeFamily revokes every still-active session sharing a rotation family
 // root and returns the number of rows affected. lineageRoot is the family
 // root session id; members are matched by the indexable OR form
@@ -1425,6 +1694,26 @@ func (r *SessionRepository) RevokeAllByUserID(ctx context.Context, userID int64,
 // affects zero rows and Rotate returns ErrNotFound without inserting a
 // successor. successor.CreatedAt/UpdatedAt are stamped from now.
 func (r *SessionRepository) Rotate(ctx context.Context, currentID int64, successor *models.Session, now models.UnixTime) (*models.Session, error) {
+	if successor != nil {
+		if err := requirePositiveUserID("session repository", successor.UserID); err != nil {
+			return nil, err
+		}
+	}
+	return r.rotate(ctx, currentID, successor, now, false)
+}
+
+// RotateWithAudit atomically rotates a session and writes the refresh audit row
+// in the same transaction.
+func (r *SessionRepository) RotateWithAudit(ctx context.Context, currentID int64, successor *models.Session, now models.UnixTime) (*models.Session, error) {
+	if successor != nil {
+		if err := requirePositiveUserID("session repository", successor.UserID); err != nil {
+			return nil, err
+		}
+	}
+	return r.rotate(ctx, currentID, successor, now, true)
+}
+
+func (r *SessionRepository) rotate(ctx context.Context, currentID int64, successor *models.Session, now models.UnixTime, audit bool) (*models.Session, error) {
 	if successor == nil {
 		return nil, fmt.Errorf("successor session is nil")
 	}
@@ -1476,6 +1765,26 @@ func (r *SessionRepository) Rotate(ctx context.Context, currentID int64, success
 		}
 		if err != nil {
 			return nil, fmt.Errorf("inserting rotated session successor: %w", err)
+		}
+
+		if audit {
+			if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+				OccurredAt:     now,
+				EventType:      models.AuditEventSessionRefreshed,
+				Outcome:        models.AuditOutcomeSuccess,
+				ActorUserID:    auditEventInt64Ptr(successor.UserID),
+				ActorSessionID: auditEventInt64Ptr(currentID),
+				TargetUserID:   auditEventInt64Ptr(successor.UserID),
+				TargetType:     models.AuditTargetSession,
+				TargetID:       auditEventTargetID(successorID),
+				IPAddress:      successor.IPAddress,
+				UserAgent:      successor.UserAgent,
+				Metadata: map[string]string{
+					"previousSessionId": auditEventTargetID(currentID),
+				},
+			}); err != nil {
+				return nil, err
+			}
 		}
 
 		successor.ID = successorID
@@ -1692,6 +2001,32 @@ func (r *OIDCAuthStateRepository) ConsumeWithNativeHandoffVerifierHash(ctx conte
 	return state, nil
 }
 
+// GetWithNativeHandoffVerifierHash reads an unexpired OIDC state without
+// consuming it. One-use login flows that need verifier material should prefer
+// ConsumeWithNativeHandoffVerifierHash so expiry cleanup and replay cannot race
+// an external authorization-code exchange.
+func (r *OIDCAuthStateRepository) GetWithNativeHandoffVerifierHash(ctx context.Context, stateHash, nativeHandoffVerifierHash string) (*models.OIDCAuthState, error) {
+	if err := validateOIDCStateHash(stateHash); err != nil {
+		return nil, err
+	}
+	nativeHandoffVerifierHash = strings.TrimSpace(nativeHandoffVerifierHash)
+	if nativeHandoffVerifierHash != "" {
+		if err := validateOIDCStateHash(nativeHandoffVerifierHash); err != nil {
+			return nil, fmt.Errorf("native handoff verifier hash: %w", err)
+		}
+	}
+	now := r.trustedNow()
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, state_hash, nonce_hash, code_verifier, redirect_uri,
+			native_handoff_verifier_hash, expires_at, user_agent, ip_address,
+			created_at, updated_at
+		FROM oidc_auth_states
+		WHERE state_hash = ? AND expires_at > ?
+		  AND (native_handoff_verifier_hash IS NULL OR native_handoff_verifier_hash = ?)`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; state hash/verifier and timestamp are still bound as parameters
+	return scanOIDCAuthState(r.db.Reader().QueryRowContext(ctx, query, stateHash, now, nativeHandoffVerifierHash))
+}
+
 // DeleteExpired removes expired or abandoned OIDC auth states (consumed states
 // are already deleted on consume). Returns the number of rows deleted; a zero
 // count is not an error.
@@ -1777,6 +2112,15 @@ func (r *InvitationRepository) trustedNow() models.UnixTime {
 
 // Create inserts a new invitation and returns its ID.
 func (r *InvitationRepository) Create(ctx context.Context, invitation *models.Invitation) (int64, error) {
+	return r.create(ctx, invitation, false, "", "")
+}
+
+// CreateWithAudit inserts a new invitation and its audit row in one transaction.
+func (r *InvitationRepository) CreateWithAudit(ctx context.Context, invitation *models.Invitation, ipAddress, userAgent string) (int64, error) {
+	return r.create(ctx, invitation, true, ipAddress, userAgent)
+}
+
+func (r *InvitationRepository) create(ctx context.Context, invitation *models.Invitation, audit bool, ipAddress, userAgent string) (int64, error) {
 	if invitation == nil {
 		return 0, fmt.Errorf("invitation is nil")
 	}
@@ -1797,8 +2141,13 @@ func (r *InvitationRepository) Create(ctx context.Context, invitation *models.In
 		RETURNING id`)
 
 	var id int64
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin invitation create transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; invitation fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		query,
 		nullString(invitation.TargetEmail),
 		nullString(invitation.Label),
@@ -1816,6 +2165,30 @@ func (r *InvitationRepository) Create(ctx context.Context, invitation *models.In
 	if err != nil {
 		return 0, fmt.Errorf("inserting invitation: %w", err)
 	}
+	if audit {
+		auditMetadata := map[string]string{"role": invitation.Role}
+		if strings.TrimSpace(invitation.LibraryScope) != "" {
+			auditMetadata["libraryScope"] = invitation.LibraryScope
+		}
+		if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+			OccurredAt:   now,
+			EventType:    models.AuditEventInvitationCreated,
+			Outcome:      models.AuditOutcomeSuccess,
+			ActorUserID:  invitation.CreatedByUserID,
+			LibraryID:    auditEventLibraryIDFromScope(invitation.LibraryScope),
+			TargetType:   models.AuditTargetInvitation,
+			TargetID:     auditEventTargetID(id),
+			IPAddress:    ipAddress,
+			UserAgent:    userAgent,
+			Metadata:     auditMetadata,
+			TargetUserID: nil,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit invitation create transaction: %w", err)
+	}
 	invitation.ID = id
 	return id, nil
 }
@@ -1831,6 +2204,16 @@ func (r *InvitationRepository) GetByTokenHash(ctx context.Context, tokenHash str
 		FROM invitations WHERE token_hash = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; token hash is still bound as a parameter
 	return scanInvitation(r.db.Reader().QueryRowContext(ctx, query, tokenHash))
+}
+
+// GetByID retrieves an invitation by ID.
+func (r *InvitationRepository) GetByID(ctx context.Context, id int64) (*models.Invitation, error) {
+	if id <= 0 {
+		return nil, ErrNotFound
+	}
+	query := r.db.Dialect().RewritePlaceholders(selectInvitationByIDSQL)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	return scanInvitation(r.db.Reader().QueryRowContext(ctx, query, id))
 }
 
 // List retrieves invitations with pagination, newest first.
@@ -1909,20 +2292,72 @@ func (r *InvitationRepository) Revoke(ctx context.Context, tokenHash string, rev
 
 // RevokeByID marks an invitation revoked by ID.
 func (r *InvitationRepository) RevokeByID(ctx context.Context, id int64, revokedAt models.UnixTime) error {
+	_, err := r.revokeByID(ctx, id, revokedAt, false, nil, "", "")
+	return err
+}
+
+// RevokeByIDWithAudit marks an invitation revoked by ID and writes its audit row
+// in the same transaction.
+func (r *InvitationRepository) RevokeByIDWithAudit(ctx context.Context, id int64, revokedAt models.UnixTime, actorUserID *int64, ipAddress, userAgent string) (*models.Invitation, error) {
+	return r.revokeByID(ctx, id, revokedAt, true, actorUserID, ipAddress, userAgent)
+}
+
+func (r *InvitationRepository) revokeByID(ctx context.Context, id int64, revokedAt models.UnixTime, audit bool, actorUserID *int64, ipAddress, userAgent string) (*models.Invitation, error) {
 	if id <= 0 {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	updatedAt := models.Now()
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin invitation revoke transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	selectQuery := r.db.Dialect().RewritePlaceholders(selectInvitationByIDSQL)
+	//#nosec G701 -- selectQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; id is still bound as a parameter
+	invitation, err := scanInvitation(tx.QueryRowContext(ctx, selectQuery, id))
+	if err != nil {
+		return nil, err
+	}
+
 	query := r.db.Dialect().RewritePlaceholders(`
 		UPDATE invitations
 		SET revoked_at = ?, updated_at = ?
 		WHERE id = ? AND revoked_at IS NULL AND redeemed_at IS NULL`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; revocation fields and id are still bound as parameters
-	result, err := r.db.Writer().ExecContext(ctx, query, revokedAt, updatedAt, id)
+	result, err := tx.ExecContext(ctx, query, revokedAt, updatedAt, id)
 	if err != nil {
-		return fmt.Errorf("revoking invitation by id: %w", err)
+		return nil, fmt.Errorf("revoking invitation by id: %w", err)
 	}
-	return requireRowsAffected(result, "invitation", id)
+	if err := requireRowsAffected(result, "invitation", id); err != nil {
+		return nil, err
+	}
+	if audit {
+		auditMetadata := map[string]string{"role": invitation.Role}
+		if strings.TrimSpace(invitation.LibraryScope) != "" {
+			auditMetadata["libraryScope"] = invitation.LibraryScope
+		}
+		if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
+			OccurredAt:  revokedAt,
+			EventType:   models.AuditEventInvitationRevoked,
+			Outcome:     models.AuditOutcomeSuccess,
+			ActorUserID: actorUserID,
+			LibraryID:   auditEventLibraryIDFromScope(invitation.LibraryScope),
+			TargetType:  models.AuditTargetInvitation,
+			TargetID:    auditEventTargetID(id),
+			IPAddress:   ipAddress,
+			UserAgent:   userAgent,
+			Metadata:    auditMetadata,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit invitation revoke transaction: %w", err)
+	}
+	invitation.RevokedAt = &revokedAt
+	invitation.UpdatedAt = updatedAt
+	return invitation, nil
 }
 
 // DeleteTerminalBefore deletes invitations that are terminal (redeemed, revoked,

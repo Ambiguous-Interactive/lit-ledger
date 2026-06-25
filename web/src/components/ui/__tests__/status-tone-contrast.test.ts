@@ -103,4 +103,40 @@ describe("status-tone surface contrast", () => {
       }
     }
   });
+
+  it("keeps warning icons and dots above WCAG non-text contrast on matching tinted surfaces", () => {
+    const warningTint = tints.find((tint) => tint.name === "warning");
+    expect(warningTint).toBeDefined();
+    for (const theme of builtInThemes) {
+      for (const surface of surfaces) {
+        const effective = composite(
+          warningTint!.color(theme),
+          surface.color(theme.colors),
+          warningTint!.alpha,
+        );
+        expect(
+          contrastRatio(warningTint!.color(theme), effective),
+          `${theme.name} warning icon over warning tint on ${surface.name} should pass WCAG 1.4.11`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("keeps warning foreground text above AA on matching tinted surfaces", () => {
+    const warningTint = tints.find((tint) => tint.name === "warning");
+    expect(warningTint).toBeDefined();
+    for (const theme of builtInThemes) {
+      for (const surface of surfaces) {
+        const effective = composite(
+          warningTint!.color(theme),
+          surface.color(theme.colors),
+          warningTint!.alpha,
+        );
+        expect(
+          contrastRatio(theme.colors.warningForeground, effective),
+          `${theme.name} warning foreground over warning tint on ${surface.name} should pass AA`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });

@@ -21,11 +21,11 @@ import { describe, expect, it } from "vitest";
  * they are decorative scrims, not semantic palette colors.
  *
  * SCOPE: this guard detects Tailwind palette *utility classes* only. Fixed
- * hues expressed as raw hex/`rgb()`/`hsl()` literals in JSX props (e.g. the
- * recharts `fill="#dc2626"` / `SERIES_COLOURS` arrays in the observability
- * panels) are a SEPARATE concern — they need a theme-aware categorical chart
- * palette, tracked as a follow-up — and are deliberately out of this guard's
- * reach. Arbitrary-value classes (`bg-[#abc123]`) are likewise not matched.
+ * hues expressed as raw hex/`rgb()`/`hsl()` literals in JSX props are
+ * deliberately out of reach here; observability chart `fill`/`stroke` colors
+ * have their own contract in
+ * `components/observability/__tests__/chart-colors.contract.test.ts`.
+ * Arbitrary-value classes (`bg-[#abc123]`) are likewise not matched.
  */
 
 // All source modules under web/src, loaded as raw text via Vite's glob import.

@@ -24,6 +24,8 @@
     "test:ci-workflow-guards": "node --test scripts/check-ci-workflow-guards.test.mjs",
     "check:plan-checkboxes": "node scripts/check-plan-checkbox-consistency.mjs",
     "test:plan-checkbox-linter": "node --test scripts/check-plan-checkbox-consistency.test.mjs",
+    "check:plan-aws-lowcost": "node scripts/check-plan-aws-lowcost.mjs",
+    "test:plan-aws-lowcost": "node --test scripts/check-plan-aws-lowcost.test.mjs",
     "check:db-portability": "bash scripts/check-db-portability-policy.sh",
     "hooks:install": "node scripts/install-hooks.mjs",
     "lint:llm": "make lint-llm-instructions",

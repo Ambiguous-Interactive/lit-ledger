@@ -87,7 +87,11 @@ assert_pattern_in_file '\.llm/skills/dev-launcher-contracts\.md\|\.llm/skills/qu
 assert_pattern_in_file 'scripts/check-design-system-contracts\.mjs' "preflight agent contracts must be able to run design-system contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/check-design-system-contracts\.test\.mjs' "preflight agent contracts must be able to run design-system contract unit tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_design_system_contract_path\(\)' "preflight agent contracts must define the design-system contract dispatcher" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file 'design-system/\*\|scripts/check-design-system-contracts\.mjs\|scripts/check-design-system-contracts\.test\.mjs\|\.llm/design-system\.md\|Makefile' "preflight agent contracts must dispatch design-system contracts and unit tests for design-system sources and Makefile wiring changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'design-system/\*\|web/src/\*\|apps/\*\|packages/\*\|scripts/check-design-system-contracts\.mjs\|scripts/check-design-system-contracts\.test\.mjs\|\.llm/design-system\.md\|Makefile' "preflight agent contracts must dispatch design-system contracts and unit tests for design-system/production sources and Makefile wiring changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_plan_aws_lowcost_contract_path\(\)' "preflight agent contracts must define the PLAN low-cost AWS dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'PLAN\.md\|\.github/workflows/ci\.yml\|scripts/check-plan-aws-lowcost\.mjs\|scripts/check-plan-aws-lowcost\.test\.mjs\|Makefile\|package\.json' "preflight agent contracts must dispatch PLAN low-cost AWS contracts for plan/checker/CI/wiring changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'lint-plan-aws-lowcost' "preflight agent contracts must run the PLAN low-cost AWS contract target" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'test-plan-aws-lowcost' "preflight agent contracts must run the PLAN low-cost AWS contract unit tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/ruleset-contracts\.test\.sh' "preflight agent contracts must be able to run ruleset contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/ruleset-status-checks\.test\.sh' "preflight agent contracts must be able to run ruleset parser tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/apply-rulesets\.test\.sh' "preflight agent contracts must be able to run apply-rulesets tests" "$PREFLIGHT_SCRIPT"
@@ -497,6 +501,14 @@ cat > "$tmp_repo/scripts/check-design-system-contracts.test.mjs" <<'EOF'
 #!/usr/bin/env node
 process.exit(0);
 EOF
+cat > "$tmp_repo/scripts/check-plan-aws-lowcost.mjs" <<'EOF'
+#!/usr/bin/env node
+process.exit(0);
+EOF
+cat > "$tmp_repo/scripts/check-plan-aws-lowcost.test.mjs" <<'EOF'
+#!/usr/bin/env node
+process.exit(0);
+EOF
 cat > "$tmp_repo/scripts/check-live-required-check.mjs" <<'EOF'
 #!/usr/bin/env node
 process.exit(0);
@@ -691,6 +703,8 @@ EOF
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for DB portability PLAN.md changes"
     assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for PLAN.md changes"
+    assert_log_contains "$contract_log" "lint-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS checks for PLAN.md changes"
+    assert_log_contains "$contract_log" "test-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS unit tests for PLAN.md changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -714,6 +728,8 @@ EOF
     assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for Makefile wiring changes"
     assert_log_contains "$contract_log" "check-design-system-contracts.mjs" "preflight agent contracts must run design-system contracts for Makefile wiring changes"
     assert_log_contains "$contract_log" "test-design-system-contracts" "preflight agent contracts must run design-system contract unit tests for Makefile wiring changes"
+    assert_log_contains "$contract_log" "lint-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS checks for Makefile wiring changes"
+    assert_log_contains "$contract_log" "test-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS unit tests for Makefile wiring changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -727,6 +743,16 @@ EOF
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for DB portability package.json wiring changes"
     assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for package.json wiring changes"
+    assert_log_contains "$contract_log" "lint-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS checks for package.json wiring changes"
+    assert_log_contains "$contract_log" "test-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS unit tests for package.json wiring changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "// PLAN low-cost AWS checker edit" >> scripts/check-plan-aws-lowcost.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for PLAN low-cost AWS checker changes"
+    assert_log_contains "$contract_log" "lint-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS checks for checker changes"
+    assert_log_contains "$contract_log" "test-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS unit tests for checker changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
@@ -760,6 +786,16 @@ EOF
 
     git reset --hard HEAD >/dev/null 2>&1
 
+    mkdir -p web/src
+    echo "export const productionDesignSystemProbe = true;" > web/src/design-system-probe.ts
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for production source changes"
+    assert_log_contains "$contract_log" "check-design-system-contracts.mjs" "preflight agent contracts must run design-system contracts for production source changes"
+    assert_log_contains "$contract_log" "test-design-system-contracts" "preflight agent contracts must run design-system contract unit tests for production source changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+    rm -rf web/src
+
     # A NESTED internal/db subpackage test change must NOT dispatch the
     # Postgres contract-step mirror lint: discovery is non-recursive
     # (os.ReadDir over internal/db only), so a subpackage test is never part
@@ -781,6 +817,16 @@ EOF
     assert_log_contains "$contract_log" "ruleset-status-checks.test.sh" "preflight agent contracts must run ruleset parser tests for ruleset JSON changes"
     assert_log_contains "$contract_log" "apply-rulesets.test.sh" "preflight agent contracts must run apply-rulesets tests for ruleset JSON changes"
     assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts should not run dependabot contracts for ruleset-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "# ci update" >> .github/workflows/ci.yml
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for CI workflow changes"
+    assert_log_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts must run workflow contracts for CI workflow changes"
+    assert_log_contains "$contract_log" "lint-workflows" "preflight agent contracts must run workflow lint for CI workflow changes"
+    assert_log_contains "$contract_log" "lint-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS checks for CI workflow changes"
+    assert_log_contains "$contract_log" "test-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS unit tests for CI workflow changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 

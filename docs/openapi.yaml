@@ -360,6 +360,63 @@ paths:
           description: Invitation is missing, redeemed, or already revoked.
         "500":
           description: Internal server error during invitation revocation.
+  /api/audit/events:
+    get:
+      operationId: listAuditEvents
+      summary: List administrative audit events.
+      description: >
+        Returns newest-first administrative/security audit events. The stream
+        includes membership, invitation, session, and sensitive download
+        history. Requires an instance-admin bearer session.
+      tags:
+        - audit
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: eventType
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: actorUserId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: targetUserId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+        - name: libraryId
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Audit event list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAuditEventsResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller is not an instance admin.
+        "500":
+          description: Internal server error while listing audit events.
   /api/profile:
     get:
       operationId: getProfile
@@ -1089,6 +1146,67 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/StatusPayload"
+    AuditEventPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - occurredAt
+        - eventType
+        - outcome
+        - targetType
+        - targetId
+      properties:
+        id:
+          type: integer
+          format: int64
+        occurredAt:
+          type: string
+          format: date-time
+        eventType:
+          type: string
+        outcome:
+          type: string
+          enum:
+            - success
+            - failure
+        actorUserId:
+          type: integer
+          format: int64
+        actorSessionId:
+          type: integer
+          format: int64
+        targetUserId:
+          type: integer
+          format: int64
+        libraryId:
+          type: integer
+          format: int64
+        targetType:
+          type: string
+        targetId:
+          type: string
+        ipAddress:
+          type: string
+        userAgent:
+          type: string
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    ListAuditEventsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEventPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
     HealthPayload:
       type: object
       additionalProperties: false

@@ -1,11 +1,26 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import {
+  applyTheme,
   builtInThemes,
   getDefaultTheme,
   getPrimaryActionColors,
   parseTheme,
 } from "@/lib/themes";
+
+const indexCss = readFileSync(resolve(process.cwd(), "src/index.css"), {
+  encoding: "utf8",
+});
+
+const staticCssFallbacks = [
+  {
+    property: "--color-warning-foreground",
+    value: "var(--ll-fg-1)",
+  },
+] as const;
 
 function relativeLuminance(hex: string): number {
   const match = hex.match(/^#([0-9a-f]{6})$/i);
@@ -56,6 +71,58 @@ describe("themes", () => {
       expect(parseTheme(JSON.stringify(legacy))).toEqual(current);
     },
   );
+
+  it.each([
+    ["Warm", "#B58517"],
+    ["Paper", "#A87A13"],
+  ] as const)(
+    "canonicalizes legacy persisted %s warning colors",
+    (name, oldWarning) => {
+      const current = builtInThemes.find((theme) => theme.name === name);
+      expect(current).toBeDefined();
+
+      const legacy = {
+        ...current,
+        colors: {
+          ...current!.colors,
+          warning: oldWarning,
+        },
+      };
+
+      expect(parseTheme(JSON.stringify(legacy))).toEqual(current);
+    },
+  );
+
+  it("canonicalizes persisted built-ins with multiple legacy token values", () => {
+    const current = builtInThemes.find((theme) => theme.name === "Warm");
+    expect(current).toBeDefined();
+
+    const legacy = {
+      ...current,
+      colors: {
+        ...current!.colors,
+        mutedForeground: "#8E6A47",
+        warning: "#B58517",
+      },
+    };
+
+    expect(parseTheme(JSON.stringify(legacy))).toEqual(current);
+  });
+
+  it("canonicalizes legacy persisted Dusk warning foreground colors", () => {
+    const current = builtInThemes.find((theme) => theme.name === "Dusk");
+    expect(current).toBeDefined();
+
+    const legacy = {
+      ...current,
+      colors: {
+        ...current!.colors,
+        warningForeground: "#1F1812",
+      },
+    };
+
+    expect(parseTheme(JSON.stringify(legacy))).toEqual(current);
+  });
 
   it("does not rewrite a custom palette that reuses a built-in name", () => {
     const current = getDefaultTheme();
@@ -120,5 +187,45 @@ describe("themes", () => {
         ).toBeGreaterThanOrEqual(4.5);
       }
     }
+  });
+
+  it.each(staticCssFallbacks)(
+    "keeps static CSS $property aligned to $value",
+    ({ property, value }) => {
+      expect(indexCss).toContain(`${property}: ${value};`);
+    },
+  );
+
+  it("uses the dark chart palette for custom dark themes", () => {
+    const customDark = {
+      ...getDefaultTheme().colors,
+      background: "#101010",
+      card: "#181818",
+      popover: "#202020",
+    };
+
+    applyTheme(customDark);
+
+    const style = document.documentElement.style;
+    expect(style.getPropertyValue("--ll-chart-1")).toBe("#78a6d8");
+    expect(style.getPropertyValue("--ll-chart-danger")).toBe("#e17767");
+    expect(style.getPropertyValue("--ll-info-500")).toBe("#8AA3CF");
+    expect(style.getPropertyValue("color-scheme")).toBe("dark");
+  });
+
+  it("uses the dark chart palette for valid shorthand custom dark themes", () => {
+    const customDark = {
+      ...getDefaultTheme().colors,
+      background: "#111",
+      card: "#181818",
+      popover: "#222",
+    };
+
+    applyTheme(customDark);
+
+    const style = document.documentElement.style;
+    expect(style.getPropertyValue("--ll-chart-1")).toBe("#78a6d8");
+    expect(style.getPropertyValue("--ll-chart-danger")).toBe("#e17767");
+    expect(style.getPropertyValue("color-scheme")).toBe("dark");
   });
 });

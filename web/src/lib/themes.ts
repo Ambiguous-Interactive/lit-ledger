@@ -51,26 +51,49 @@ function colorsMatch(
   );
 }
 
-function isDuskColors(colors: ThemeColors): boolean {
+function hexToRgb(value: string): [number, number, number] | null {
+  const match = value.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!match) {
+    return null;
+  }
+  const hex =
+    match[1].length === 3
+      ? match[1]
+          .split("")
+          .map((digit) => `${digit}${digit}`)
+          .join("")
+      : match[1];
+  return [0, 2, 4].map((index) =>
+    Number.parseInt(hex.slice(index, index + 2), 16),
+  ) as [number, number, number];
+}
+
+function relativeLuminance(value: string): number | null {
+  const rgb = hexToRgb(value);
+  if (!rgb) {
+    return null;
+  }
+  const [red, green, blue] = rgb
+    .map((channel) => channel / 255)
+    .map((channel) =>
+      channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4,
+    );
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+function isDarkThemeColors(colors: ThemeColors): boolean {
+  const luminance = relativeLuminance(colors.background);
+  if (luminance !== null) {
+    return luminance < 0.18;
+  }
   return (
     colors.background.toLowerCase() === dusk.colors.background.toLowerCase()
   );
 }
 
 function mixHexColor(base: string, target: string, baseWeight: number): string {
-  const toRgb = (value: string): [number, number, number] | null => {
-    const match = value.match(/^#([0-9a-f]{6})$/i);
-    if (!match) {
-      return null;
-    }
-    const hex = match[1];
-    return [0, 2, 4].map((index) =>
-      Number.parseInt(hex.slice(index, index + 2), 16),
-    ) as [number, number, number];
-  };
-
-  const baseRgb = toRgb(base);
-  const targetRgb = toRgb(target);
+  const baseRgb = hexToRgb(base);
+  const targetRgb = hexToRgb(target);
   if (!baseRgb || !targetRgb) {
     return `color-mix(in srgb, ${base} ${Math.round(baseWeight * 100)}%, ${target})`;
   }
@@ -86,7 +109,7 @@ export function getPrimaryActionColors(colors: ThemeColors): {
   hover: string;
   pressed: string;
 } {
-  const pressedWeight = isDuskColors(colors) ? 0.84 : 0.76;
+  const pressedWeight = isDarkThemeColors(colors) ? 0.84 : 0.76;
   return {
     foreground: colors.primaryForeground,
     hover: mixHexColor(colors.primary, "#000000", 0.88),
@@ -136,7 +159,7 @@ const warm: ThemeDefinition = {
     popoverForeground: "#3B2618",
     success: "#608554",
     successForeground: "#FFFFFF",
-    warning: "#B58517",
+    warning: "#966800",
     warningForeground: "#3B2618",
     sidebarBorder: "#EDE0C3",
     sidebarAccent: "#F1E3C4",
@@ -170,7 +193,7 @@ const paper: ThemeDefinition = {
     popoverForeground: "#2B1F14",
     success: "#557A48",
     successForeground: "#FFFFFF",
-    warning: "#A87A13",
+    warning: "#966800",
     warningForeground: "#2B1F14",
     sidebarBorder: "#EFE6D3",
     sidebarAccent: "#F1EADB",
@@ -205,7 +228,7 @@ const dusk: ThemeDefinition = {
     success: "#8AA978",
     successForeground: "#1F1812",
     warning: "#E0B657",
-    warningForeground: "#1F1812",
+    warningForeground: "#F3E6CF",
     sidebarBorder: "#2B2017",
     sidebarAccent: "#2D2218",
     sidebarAccentForeground: "#F3E6CF",
@@ -214,11 +237,57 @@ const dusk: ThemeDefinition = {
 
 export const builtInThemes: ThemeDefinition[] = [warm, paper, dusk];
 
-const LEGACY_BUILT_IN_MUTED_FOREGROUNDS: Record<string, string> = {
-  Warm: "#8E6A47",
-  Paper: "#87705A",
-  Dusk: "#998468",
+const LEGACY_BUILT_IN_COLOR_VALUES: Record<
+  string,
+  Partial<Record<keyof ThemeColors, readonly string[]>>
+> = {
+  Warm: {
+    mutedForeground: ["#8E6A47"],
+    warning: ["#B58517"],
+  },
+  Paper: {
+    mutedForeground: ["#87705A"],
+    warning: ["#A87A13"],
+  },
+  Dusk: {
+    mutedForeground: ["#998468"],
+    warningForeground: ["#1F1812"],
+  },
 };
+
+const lightChartPalette = [
+  "#1f6f8b",
+  "#5f7f2a",
+  "#9a5f00",
+  "#b0443e",
+  "#6d5aa7",
+  "#0f766e",
+] as const;
+
+const duskChartPalette = [
+  "#78a6d8",
+  "#9fca72",
+  "#f0b35a",
+  "#e17767",
+  "#b39ddb",
+  "#6dd0c4",
+] as const;
+
+function colorsMatchCurrentOrLegacyBuiltIn(
+  colors: ThemeColors,
+  builtIn: ThemeDefinition,
+): boolean {
+  const legacyColors = LEGACY_BUILT_IN_COLOR_VALUES[builtIn.name] ?? {};
+  return THEME_COLOR_KEYS.every((key) => {
+    const value = colors[key].toLowerCase();
+    if (value === builtIn.colors[key].toLowerCase()) {
+      return true;
+    }
+    return (legacyColors[key] ?? []).some(
+      (legacy) => value === legacy.toLowerCase(),
+    );
+  });
+}
 
 function canonicalizePersistedTheme(theme: ThemeDefinition): ThemeDefinition {
   const builtIn = builtInThemes.find(
@@ -232,15 +301,7 @@ function canonicalizePersistedTheme(theme: ThemeDefinition): ThemeDefinition {
     return builtIn;
   }
 
-  const legacyMutedForeground = LEGACY_BUILT_IN_MUTED_FOREGROUNDS[theme.name];
-  if (
-    legacyMutedForeground &&
-    theme.colors.mutedForeground.toLowerCase() ===
-      legacyMutedForeground.toLowerCase() &&
-    colorsMatch(theme.colors, builtIn.colors, {
-      ignoreKeys: ["mutedForeground"],
-    })
-  ) {
+  if (colorsMatchCurrentOrLegacyBuiltIn(theme.colors, builtIn)) {
     return builtIn;
   }
 
@@ -258,8 +319,8 @@ function toColorVar(key: string): string {
 export function applyTheme(colors: ThemeColors): void {
   const rootElement = document.documentElement;
   const root = rootElement.style;
-  const isDusk = isDuskColors(colors);
-  const info = isDusk ? "#8AA3CF" : "#5C7AAB";
+  const isDark = isDarkThemeColors(colors);
+  const info = isDark ? "#8AA3CF" : "#5C7AAB";
   const primaryAction = getPrimaryActionColors(colors);
   for (const [key, value] of Object.entries(colors)) {
     root.setProperty(toColorVar(key), value);
@@ -329,7 +390,12 @@ export function applyTheme(colors: ThemeColors): void {
     "--ll-info-bg",
     `color-mix(in srgb, ${info} 20%, transparent)`,
   );
-  root.setProperty("color-scheme", isDusk ? "dark" : "light");
+  const chartPalette = isDark ? duskChartPalette : lightChartPalette;
+  chartPalette.forEach((color, index) => {
+    root.setProperty(`--ll-chart-${index + 1}`, color);
+  });
+  root.setProperty("--ll-chart-danger", chartPalette[3]);
+  root.setProperty("color-scheme", isDark ? "dark" : "light");
 }
 
 // Returns the default Claude Design warm theme.

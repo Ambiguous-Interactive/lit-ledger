@@ -10,6 +10,21 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add an append-only administrative audit-event log with SQLite/Postgres
+  migrations, an instance-admin `GET /api/audit/events` API, generated
+  TypeScript client support, and initial event capture for first-admin
+  bootstrap, recovery/OIDC/session actions, invitation create/revoke/redeem,
+  membership grants from invite redemption, OIDC start rate-limit denials, and authorized book-format
+  download initiation. Critical security/session success audit rows are written
+  in the same transaction as bootstrap, invitation create/redeem/revoke,
+  recovery and OIDC session creation, logout, and session refresh mutations;
+  download audits are recorded before streaming bytes. High-value
+  invitation/OIDC/recovery failures, including bootstrap, OIDC start/callback,
+  invite redeem, and session-refresh rate-limit denials, emit coarse failure
+  rows without raw secrets, audit IP
+  attribution honors trusted-proxy configuration, and user-agent values are
+  capped before storage/exposure.
+
 - Add a shared mobile design-token/theme module (`apps/mobile/src/theme/`) so
   Expo screens render with the same warm/paper/dusk palette, radius scale,
   density spacing, typography intent, motion durations, and elevation as the
@@ -138,6 +153,14 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   track the selected warm/paper/dusk theme correctly — previously their `dark:`
   color variants keyed off the OS `prefers-color-scheme` and ignored the
   in-app theme choice. A build-time guard prevents new raw palette classes.
+
+- Add theme-aware observability chart colors and non-color stroke cues backed by
+  design-system chart tokens, so request-rate, latency, and logs panels adapt
+  across warm/paper/dusk and custom dark themes.
+
+- Fix warm/paper warning status contrast and Dusk warning foreground
+  canonicalization so warning icons, dots, and text meet contrast targets on
+  warning-tinted surfaces.
 
 - Fail closed in library-targeted web create forms when a scoped user has no
   administered libraries, showing an explicit library-admin access message
@@ -500,6 +523,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Postgres audit-event migration trigger function now returns `NULL` after its
+  append-only rejection exception, and a DB contract test requires every
+  Postgres PL/pgSQL trigger function migration to end with `RETURN NEW`,
+  `RETURN OLD`, or `RETURN NULL`.
 - Web tabs and dialogs now keep ARIA ID references valid, tabs preserve
   inactive panel state, menus and non-modal popovers dismiss on outside pointer
   interactions without stealing the clicked target's focus/click, and toasts,
@@ -701,6 +728,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   consistency contract after the compose-only Dependabot bump.
 
 ### Security
+
+- Consume OIDC callback state before exchanging authorization codes so expiry
+  cleanup and clock ticks cannot invalidate a login after the identity provider
+  has redeemed the one-time code. Recovery-session failure audits now record the
+  transport remote address explicitly, preserving the endpoint's forwarded-header
+  rejection boundary even when trusted-proxy audit attribution is enabled.
 
 - Bumped `github.com/golang-jwt/jwt/v5` from v5.2.1 to v5.2.3 to resolve
   GO-2025-3553 (excessive memory allocation during JWT header parsing), which
