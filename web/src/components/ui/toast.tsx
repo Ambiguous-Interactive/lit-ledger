@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cva } from "class-variance-authority";
 
+import { normalizeRenderableSlot } from "@/lib/renderable-slot";
 import { cn } from "@/lib/utils";
 
 import { IconButton } from "./icon-button";
@@ -88,8 +89,8 @@ function ToastItem({
 
   const tone = toast.tone ?? "neutral";
   const Icon = statusToneIcon[tone];
-  const hasDescription =
-    toast.description !== null && toast.description !== undefined;
+  const renderedTitle = normalizeRenderableSlot(toast.title);
+  const renderedDescription = normalizeRenderableSlot(toast.description);
 
   return (
     <div className={cn(toastVariants({ tone }))}>
@@ -98,9 +99,15 @@ function ToastItem({
         className={cn("mt-0.5 size-4 shrink-0", statusToneIconColor[tone])}
       />
       <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="font-semibold leading-snug">{toast.title}</div>
-        {hasDescription && (
-          <div className="text-muted-foreground">{toast.description}</div>
+        {renderedTitle !== null && (
+          <div data-toast-title="true" className="font-semibold leading-snug">
+            {renderedTitle}
+          </div>
+        )}
+        {renderedDescription !== null && (
+          <div data-toast-description="true" className="text-muted-foreground">
+            {renderedDescription}
+          </div>
         )}
       </div>
       <IconButton

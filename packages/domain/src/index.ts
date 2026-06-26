@@ -16,6 +16,7 @@ export type ActiveLibraryMembershipRole = Extract<
   LibraryRole,
   "library_admin" | "contributor" | "reader"
 >;
+export type LibraryMembershipRole = Exclude<LibraryRole, "instance_admin">;
 
 /**
  * Permission vocabulary used by Phase 6 authz middleware + service
@@ -370,6 +371,51 @@ export interface ListAuditEventsResponse {
   data: AuditEventPayload[];
   meta: ListMeta;
 }
+
+export interface LibraryPayload {
+  id: number;
+  name: string;
+  description?: string;
+  createdByUserId?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListLibrariesResponse {
+  data: LibraryPayload[];
+  meta: ListMeta;
+}
+
+export interface LibraryMembershipPayload {
+  libraryId: number;
+  userId: number;
+  role: LibraryMembershipRole;
+  /** Admin who granted the current active role; revocations preserve this value. */
+  grantedByUserId?: number;
+  revokedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LibraryMembershipWithUserPayload extends LibraryMembershipPayload {
+  userDisplayName: string;
+  userEmail?: string;
+  userStatus: UserStatus;
+}
+
+export interface ListLibraryMembershipsResponse {
+  data: LibraryMembershipWithUserPayload[];
+  meta: ListMeta;
+}
+
+export interface UpsertLibraryMembershipRequest {
+  libraryId: number;
+  userId: number;
+  role: LibraryMembershipRole;
+}
+
+export type UpsertLibraryMembershipResponse =
+  ItemResponse<LibraryMembershipWithUserPayload>;
 
 export interface NotificationPreferencesPayload {
   emailEnabled: boolean;

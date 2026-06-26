@@ -6,7 +6,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { ApiError } from "@lit-ledger/api-client";
-import { AlertCircle, Loader2, Ticket } from "lucide-react";
+import { Loader2, Ticket } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,7 +16,7 @@ import {
   authStateForDestination,
 } from "@/lib/auth-navigation";
 import { useAuth } from "@/lib/auth-context";
-import { AuthShell } from "@/pages/auth/LoginPage";
+import { AuthShell, ErrorRegion } from "@/pages/auth/LoginPage";
 
 function redeemErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
@@ -132,17 +132,7 @@ export function InviteRedeemPage() {
             disabled={submitting}
           />
         </div>
-        <div aria-live="polite" role="alert" className="min-h-0">
-          {error ? (
-            <p
-              data-testid="invite-error"
-              className="flex items-center gap-2 text-sm text-destructive"
-            >
-              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {error}
-            </p>
-          ) : null}
-        </div>
+        <ErrorRegion error={error} testId="invite-error" />
         <Button type="submit" disabled={submitting}>
           {submitting ? (
             <Loader2 className="animate-spin" />

@@ -95,6 +95,39 @@ describe("OidcCallbackPage", () => {
     __resetAuthTokenForTests();
   });
 
+  it("renders the loading state inside the design-system auth shell", async () => {
+    let releaseCallback: (() => void) | undefined;
+    const pendingCallback = new Promise<void>((resolve) => {
+      releaseCallback = resolve;
+    });
+    server.use(
+      http.post("/api/auth/oidc/callback", async () => {
+        await pendingCallback;
+        return HttpResponse.json(
+          item({ ...testPrincipal, sessionToken: "oidc-session" }),
+        );
+      }),
+    );
+
+    const { container } = mountCallback("/auth/callback?code=abc&state=xyz");
+
+    expect(
+      await screen.findByRole("heading", { name: "Signing you in" }),
+    ).toHaveClass("ll-serif");
+    expect(screen.getByTestId("auth-shell")).toHaveClass(
+      "bg-background",
+      "text-foreground",
+    );
+    expect(
+      container.querySelector('[data-auth-panel="true"]'),
+    ).toBeInTheDocument();
+
+    releaseCallback?.();
+    await waitFor(() => {
+      expect(screen.getByTestId("home")).toBeInTheDocument();
+    });
+  });
+
   it("exchanges the code+state once and navigates to the destination", async () => {
     let exchangeCount = 0;
     server.use(
@@ -153,6 +186,9 @@ describe("OidcCallbackPage", () => {
     });
     expect(screen.getByTestId("oidc-callback-error")).toHaveTextContent(
       /missing required information/i,
+    );
+    expect(screen.getByTestId("oidc-callback-error")).toHaveClass(
+      "bg-destructive/10",
     );
     expect(
       screen.getByRole("link", { name: /back to sign in/i }),

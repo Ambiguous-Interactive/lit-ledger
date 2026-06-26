@@ -276,6 +276,15 @@ type LibraryMembership struct {
 	UpdatedAt       UnixTime  `json:"updatedAt"`
 }
 
+// LibraryMembershipWithUser includes user summary fields for membership
+// management responses.
+type LibraryMembershipWithUser struct {
+	LibraryMembership
+	UserDisplayName string `json:"userDisplayName"`
+	UserEmail       string `json:"userEmail,omitempty"`
+	UserStatus      string `json:"userStatus"`
+}
+
 // InstanceAdmin records service-wide administrative authority for a user.
 type InstanceAdmin struct {
 	UserID          int64    `json:"userId"`

@@ -2177,10 +2177,11 @@ per-user.
       start/callback, invite redeem, and session-refresh rate-limit denials,
       emit coarse failure audit rows. Audit IP
       attribution honors trusted-proxy configuration, and user-agent values are
-      capped before storage/exposure.
-- [ ] Extend audit trails to Phase 7 upload/asset scan lifecycle and future
-      direct membership-management APIs when those public mutation surfaces
-      land.
+      capped before storage/exposure. Direct shared-library membership
+      grant/revoke APIs now also write transaction-coupled
+      `membership_granted` / `membership_revoked` audit rows.
+- [ ] Extend audit trails to Phase 7 upload/asset scan lifecycle when those
+      public mutation surfaces land.
 
 ### Public Interfaces
 
@@ -2313,8 +2314,9 @@ per-user.
       creation rolls back when the audit row cannot be written.
       API coverage asserts only instance admins can list audit events and
       verifies invitation create/revoke/redeem, invite-redemption membership
-      grant, book-format download, trusted-proxy IP attribution, and
-      invitation/OIDC/recovery failure and rate-limit audit rows are emitted.
+      grant, direct membership grant/revoke, book-format download,
+      trusted-proxy IP attribution, and invitation/OIDC/recovery failure and
+      rate-limit audit rows are emitted.
 
 ## Phase 6: Library Membership Authorization
 
@@ -2550,19 +2552,39 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       omit `libraryId`, preserving the existing default-library behavior. The
       frontend `EnrichmentJob` type now includes the backend `libraryId` field
       for wire accuracy.
+- [x] Add the first shared-library and direct membership-management API slice. ✅
+      `GET /api/libraries` returns a SQL-filtered visible-library list
+      (instance admins see all libraries; non-admin users see only active
+      memberships). `GET /api/library-memberships?libraryId=...` lists
+      membership rows plus user summary fields for an administered library.
+      `PUT /api/library-memberships` grants, changes, or revokes an existing
+      user's membership for an administered library, validates active target
+      users for active grants, requires an existing row for revocation, and
+      writes the membership mutation plus `membership_granted` /
+      `membership_revoked` audit event in one DB transaction. The routes are
+      documented in OpenAPI and exposed through the generated TypeScript client.
 
 ### Public Interfaces
 
-- Library CRUD and membership APIs.
+- Visible shared-library discovery:
+  - `GET /api/libraries` ✅ visible-library list for the current principal.
+- Direct existing-user membership management:
+  - `GET /api/library-memberships?libraryId=...` ✅ member list for an
+    administered library.
+  - `PUT /api/library-memberships` ✅ grant/change/revoke an existing user's
+    library role with transaction-coupled audit.
+- Remaining shared-library CRUD APIs:
+  - create/update/delete shared libraries.
 - Collection CRUD and membership-aware book assignment APIs.
-- Membership management endpoints.
 
 ### Acceptance Criteria
 
 - A non-member receives no metadata or search result leakage for a library.
 - A reader can browse/download clean authorized files but cannot upload/edit.
 - A contributor can upload and edit allowed metadata.
-- A library admin can manage members and collections.
+- A library admin can list, grant, change, and revoke existing-user memberships
+  for libraries they administer. ✅
+- A library admin can manage collections. (Future collection schema/API work.)
 - Instance admin can manage global server settings.
 
 ### Tests
@@ -2588,6 +2610,12 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   admin-scoped route, the unsafe-admin token/loopback guard suite, and the
   end-to-end `TestAdminScopedRoutesRejectNonAdminBearer` 401/403/allow matrix
   across config, deps, source configs, sync, filesystem, and backups surfaces.
+- Shared-library and direct membership-management tests. ✅
+  `TestLibrariesListScopesToPrincipalMemberships` asserts member-visible
+  library lists are SQL-filtered and instance admins see all libraries.
+  `TestLibraryMembershipManagementPerLibraryAuthorizationAndAudit` asserts
+  library admins can list/grant/revoke only inside administered libraries and
+  that direct grant/revoke writes emit audit events.
 
 ## Phase 6.5: Product UX And Design System Foundation
 
@@ -2649,14 +2677,30 @@ UI surface area.
     `Progress` (`progress.tsx`); file upload continues through the existing
     `FileUploadButton`, and status surfaces use `Banner`/`Toast`/`Pill`.
 - [ ] Migrate high-value web surfaces to the new design system:
-  - auth/login/invite/bootstrap/callback states.
-  - setup and library-seed onboarding.
-  - dashboard.
-  - library grid/list/filtering.
-  - book detail/edit.
-  - contacts, loans, and membership management.
-  - activity and observability.
-  - imports/exports, ebook sync, source configuration, and Calibre screens.
+  - [x] Auth/login/invite/bootstrap/callback states. ✅ Public auth pages now
+        render through a design-system auth shell with semantic warm/paper/dusk
+        token surfaces, an eyebrow brand mark, serif accessible headings, and
+        shared `Banner`-backed error states for bootstrap, invite redemption,
+        and OIDC callback failures.
+  - [x] Setup and library-seed onboarding. ✅ Added a shared production
+        onboarding shell and step-intro primitive for setup and library seeding,
+        with the `ll-eyebrow` brand treatment, `ll-serif` accessible current
+        step headings, semantic token surfaces, and shared `Banner` status
+        states for setup errors, warnings, and successes. Focused tests pin the
+        shell contract, dependency-mode retry behavior, and stale delayed
+        advance cleanup across wizard/seed navigation.
+  - [x] Dashboard. ✅ Added a reusable production `PageShell` primitive and
+        migrated the dashboard header onto the shared page-shell contract with
+        an `ll-eyebrow` section label, token-scale `ll-serif` page title, and
+        `Button`-backed header action while preserving the existing linked
+        stat-card, data-error, empty-state, source/media strip, and density
+        contracts. Focused tests pin the page-shell marker/header contract and
+        zero-count reading-shelf badge links.
+  - [ ] library grid/list/filtering.
+  - [ ] book detail/edit.
+  - [ ] contacts, loans, and membership management.
+  - [ ] activity and observability.
+  - [ ] imports/exports, ebook sync, source configuration, and Calibre screens.
 - [x] Define the mobile token/theme module for `apps/mobile` so Expo screens
       share the same semantic palette, typography intent, spacing, and density
       rules instead of re-creating web styles by hand. ✅ Added

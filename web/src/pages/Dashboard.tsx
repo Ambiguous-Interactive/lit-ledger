@@ -10,14 +10,16 @@ import {
   Tablet,
   Library as LibraryIcon,
   HelpCircle,
+  Plus,
   type LucideIcon,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { StatCard } from "@/components/StatCard";
 import { LinkedListRow } from "@/components/LinkedListRow";
+import { PageShell } from "@/components/page-shell";
 import SourceBadge from "@/components/SourceBadge";
 import MediaTypeBadge from "@/components/MediaTypeBadge";
 import EmptyState from "@/components/EmptyState";
@@ -254,25 +256,21 @@ function Dashboard() {
     visibleMediaTypes.length > 0;
 
   return (
-    <div className="space-y-6" data-testid="dashboard-root">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="ll-serif text-[2.375rem] font-medium leading-tight text-foreground">
-            Dashboard
-          </h1>
-          <p className="text-muted-foreground">
-            Welcome to Lit Ledger. Here&apos;s an overview of your collection.
-          </p>
-        </div>
-        <Link
-          to="/books/new"
-          data-testid="dashboard-header-add-book"
-          className={buttonVariants()}
-        >
-          Add Book
-        </Link>
-      </div>
-
+    <PageShell
+      kind="dashboard"
+      data-testid="dashboard-root"
+      eyebrow="Collection overview"
+      title="Dashboard"
+      description="Welcome to Lit Ledger. Here's an overview of your collection."
+      actions={
+        <Button asChild>
+          <Link to="/books/new" data-testid="dashboard-header-add-book">
+            <Plus aria-hidden="true" />
+            Add Book
+          </Link>
+        </Button>
+      }
+    >
       {/* Summary strip — every card is a link into the natural destination
           for that number. There is no authors index yet so Authors falls
           back to /library (see plan). */}
@@ -526,7 +524,7 @@ function Dashboard() {
           </CardContent>
         </Card>
       </div>
-    </div>
+    </PageShell>
   );
 }
 

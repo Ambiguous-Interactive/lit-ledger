@@ -87,7 +87,7 @@ describe("DirectoryBrowser", () => {
     expectAriaReferencesToExist();
   });
 
-  it("keeps an explicitly empty description wired to the dialog", async () => {
+  it("does not wire an explicitly empty description to the dialog", async () => {
     installRoots();
     installBrowse(() => ({ path: "/home/user", parent: "", entries: [] }));
     installStatOk();
@@ -103,10 +103,8 @@ describe("DirectoryBrowser", () => {
 
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => {
-      expect(dialog).toHaveAttribute("aria-describedby");
+      expect(dialog).not.toHaveAttribute("aria-describedby");
     });
-    const descriptionId = dialog.getAttribute("aria-describedby");
-    expect(document.getElementById(descriptionId ?? "")).toBeInTheDocument();
     expectAriaReferencesToExist();
   });
 

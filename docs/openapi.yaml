@@ -417,6 +417,105 @@ paths:
           description: Caller is not an instance admin.
         "500":
           description: Internal server error while listing audit events.
+  /api/libraries:
+    get:
+      operationId: listLibraries
+      summary: List libraries visible to the authenticated principal.
+      description: >
+        Instance admins receive all shared libraries. Other authenticated
+        principals receive only libraries where they hold an active
+        library_memberships grant. Filtering is performed at the SQL layer.
+      tags:
+        - libraries
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Visible library list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListLibrariesResponse"
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while listing libraries.
+  /api/library-memberships:
+    get:
+      operationId: listLibraryMemberships
+      summary: List memberships for an administered library.
+      description: >
+        Requires an instance admin or library_admin of the requested library.
+        The library is selected with the required libraryId query parameter.
+      tags:
+        - libraries
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Library membership list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListLibraryMembershipsResponse"
+        "400":
+          description: Missing or invalid libraryId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot administer the requested library.
+        "404":
+          description: Requested library is missing.
+        "500":
+          description: Internal server error while listing memberships.
+    put:
+      operationId: upsertLibraryMembership
+      summary: Grant, change, or revoke one library membership.
+      description: >
+        Requires an instance admin or library_admin of the request library.
+        Active grants require an active target user. Revocations require an
+        existing membership row. Successful writes include a transaction-coupled
+        audit event; an unchanged active membership is treated as an idempotent
+        no-op and does not emit a duplicate audit event.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertLibraryMembershipRequest"
+      responses:
+        "200":
+          description: Updated membership.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpsertLibraryMembershipResponse"
+        "400":
+          description: Invalid membership request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot administer the requested library.
+        "404":
+          description: Requested library, user, or revocation target is missing.
+        "500":
+          description: Internal server error while updating membership.
   /api/profile:
     get:
       operationId: getProfile
@@ -1207,6 +1306,177 @@ components:
             $ref: "#/components/schemas/AuditEventPayload"
         meta:
           $ref: "#/components/schemas/ListMeta"
+    LibraryPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: string
+        createdByUserId:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ListLibrariesResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LibraryPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    LibraryMembershipPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - userId
+        - role
+        - createdAt
+        - updatedAt
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        role:
+          type: string
+          enum:
+            - library_admin
+            - contributor
+            - reader
+            - revoked
+        grantedByUserId:
+          type: integer
+          format: int64
+          description: >
+            User ID of the admin who granted the current active role. Revoking
+            a membership preserves this value; the revoking admin is recorded as
+            the audit event actor instead.
+        revokedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    LibraryMembershipWithUserPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - userId
+        - role
+        - createdAt
+        - updatedAt
+        - userDisplayName
+        - userStatus
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        role:
+          type: string
+          enum:
+            - library_admin
+            - contributor
+            - reader
+            - revoked
+        grantedByUserId:
+          type: integer
+          format: int64
+          description: >
+            User ID of the admin who granted the current active role. Revoking
+            a membership preserves this value; the revoking admin is recorded as
+            the audit event actor instead.
+        revokedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        userDisplayName:
+          type: string
+        userEmail:
+          type: string
+          format: email
+        userStatus:
+          type: string
+          enum:
+            - active
+            - disabled
+            - deleted
+    ListLibraryMembershipsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LibraryMembershipWithUserPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    UpsertLibraryMembershipRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - userId
+        - role
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+        userId:
+          type: integer
+          format: int64
+        role:
+          type: string
+          enum:
+            - library_admin
+            - contributor
+            - reader
+            - revoked
+    UpsertLibraryMembershipResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/LibraryMembershipWithUserPayload"
     HealthPayload:
       type: object
       additionalProperties: false

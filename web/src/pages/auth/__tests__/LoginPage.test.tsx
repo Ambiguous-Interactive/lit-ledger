@@ -113,6 +113,67 @@ describe("LoginPage", () => {
     );
   });
 
+  it("renders the sign-in state inside the design-system auth shell", async () => {
+    server.use(
+      http.get("/api/auth/status", () =>
+        HttpResponse.json(
+          item({ bootstrapRequired: false, oidcEnabled: true }),
+        ),
+      ),
+    );
+
+    const { container } = mountLogin();
+
+    await screen.findByRole("button", { name: /^sign in$/i });
+    const shell = screen.getByTestId("auth-shell");
+    expect(shell).toHaveClass("bg-background", "text-foreground");
+    expect(
+      container.querySelector('[data-auth-panel="true"]'),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Lit Ledger")).toHaveClass("ll-eyebrow");
+    expect(screen.getByRole("heading", { name: "Sign in" })).toHaveClass(
+      "ll-serif",
+    );
+  });
+
+  it("renders auth-status load failures as a design-system error state", async () => {
+    server.use(
+      http.get("/api/auth/status", () =>
+        HttpResponse.json(
+          { error: { code: 503, message: "down" } },
+          { status: 503 },
+        ),
+      ),
+    );
+
+    mountLogin();
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign-in unavailable" }),
+    ).toHaveClass("ll-serif");
+    expect(screen.getByTestId("login-status-error")).toHaveTextContent(
+      /couldn't reach the server/i,
+    );
+    expect(screen.getByTestId("login-status-error")).toHaveClass(
+      "bg-destructive/10",
+    );
+  });
+
+  it("renders malformed auth-status success responses as the same error state", async () => {
+    server.use(
+      http.get("/api/auth/status", () => HttpResponse.json({ data: null })),
+    );
+
+    mountLogin();
+
+    expect(
+      await screen.findByRole("heading", { name: "Sign-in unavailable" }),
+    ).toHaveClass("ll-serif");
+    expect(screen.getByTestId("login-status-error")).toHaveClass(
+      "bg-destructive/10",
+    );
+  });
+
   it("returns bootstrap users to the full attempted URL", async () => {
     server.use(
       http.get("/api/auth/status", () =>
@@ -181,6 +242,7 @@ describe("LoginPage", () => {
         /already set up/i,
       );
     });
+    expect(screen.getByTestId("auth-error")).toHaveClass("bg-destructive/10");
   });
 
   it("shows OIDC sign-in and assigns the authorization URL on click", async () => {

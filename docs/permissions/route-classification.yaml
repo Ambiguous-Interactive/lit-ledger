@@ -134,6 +134,34 @@ classifications:
       audit stream.
 
   # ---------------------------------------------------------------
+  # Shared libraries and memberships
+  # ---------------------------------------------------------------
+  - method: GET
+    path: /api/libraries
+    classification: library-scoped
+    rationale: >-
+      Lists shared libraries visible to the caller. Instance admins see all
+      libraries; non-admin principals are filtered at the SQL layer to active
+      library_memberships rows only.
+  - method: GET
+    path: /api/library-memberships
+    classification: admin-scoped
+    admin_scope: library
+    rationale: >-
+      Lists memberships for a caller-named library. The route admits instance
+      admins or library_admin principals, and the handler narrows access to the
+      requested library before returning membership/user summary rows.
+  - method: PUT
+    path: /api/library-memberships
+    classification: admin-scoped
+    admin_scope: library
+    rationale: >-
+      Grants, changes, or revokes one user's membership in a caller-named
+      library. The route admits instance admins or library_admin principals,
+      and the handler narrows access to the requested library before writing a
+      transaction-coupled audit row.
+
+  # ---------------------------------------------------------------
   # Profile / self-service
   # ---------------------------------------------------------------
   - method: GET

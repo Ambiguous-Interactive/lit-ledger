@@ -109,6 +109,28 @@ const typeAwareRuleCases = [
       },
     ],
   },
+  {
+    name: "no-reactnode-truthiness rejects nullish-only ReactNode wrapper guards",
+    fixture: "react-node-nullish-wrapper.tsx",
+    messages: [
+      {
+        ruleId: "lit-ledger/no-reactnode-truthiness",
+        messageId: "reactNodeNullishWrapper",
+        line: 10,
+      },
+    ],
+  },
+  {
+    name: "no-reactnode-truthiness rejects shadowed renderable-slot normalizers",
+    fixture: "react-node-normalizer-shadow.tsx",
+    messages: [
+      {
+        ruleId: "lit-ledger/no-reactnode-truthiness",
+        messageId: "reactNodeNullishWrapper",
+        line: 9,
+      },
+    ],
+  },
 ];
 
 test.each(typeAwareRuleCases)("$name", async ({ fixture, messages }) => {

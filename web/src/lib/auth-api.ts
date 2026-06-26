@@ -81,7 +81,15 @@ export async function getAuthStatus(
   options: ApiClientOptions = {},
 ): Promise<AuthStatusPayload> {
   const response = await generatedGetAuthStatus(options);
-  return response.data;
+  const payload = response.data;
+  if (
+    !payload ||
+    typeof payload.bootstrapRequired !== "boolean" ||
+    typeof payload.oidcEnabled !== "boolean"
+  ) {
+    throw new Error("Invalid auth status response");
+  }
+  return payload;
 }
 
 export async function startOidcLogin(

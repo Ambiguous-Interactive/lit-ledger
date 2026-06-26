@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import EmptyState from "@/components/EmptyState";
 import DataErrorState from "@/components/DataErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
+import { normalizeRenderableSlot } from "@/lib/renderable-slot";
 import { Inbox, type LucideIcon } from "lucide-react";
 
 export type PanelDataState = "loading" | "error" | "empty" | "ready";
@@ -48,7 +49,7 @@ export function PanelShell({
   testId,
   actions,
 }: PanelShellProps) {
-  const hasActions = actions !== null && actions !== undefined;
+  const renderedActions = normalizeRenderableSlot(actions);
 
   return (
     <Card data-testid={testId}>
@@ -62,7 +63,11 @@ export function PanelShell({
               </p>
             ) : null}
           </div>
-          {hasActions ? <div className="shrink-0">{actions}</div> : null}
+          {renderedActions !== null ? (
+            <div data-panel-actions="true" className="shrink-0">
+              {renderedActions}
+            </div>
+          ) : null}
         </div>
       </CardHeader>
       <CardContent className="pt-0">

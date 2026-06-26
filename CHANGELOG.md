@@ -10,6 +10,16 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add shared-library discovery and direct membership-management APIs:
+  `GET /api/libraries` lists libraries visible to the current principal,
+  `GET /api/library-memberships?libraryId=...` lists memberships plus user
+  summaries for an administered library, and `PUT /api/library-memberships`
+  grants, changes, or revokes an existing user's library role with
+  transaction-coupled `membership_granted` / `membership_revoked` audit rows.
+  The OpenAPI contract and generated TypeScript client now expose these
+  endpoints, including a required `libraryId` query object for membership
+  listing.
+
 - Add an append-only administrative audit-event log with SQLite/Postgres
   migrations, an instance-admin `GET /api/audit/events` API, generated
   TypeScript client support, and initial event capture for first-admin
@@ -140,7 +150,33 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   keyboard-accessible, WCAG AA-contrast tested, and theme-aware (warm/paper/
   dusk), backed by a shared `status-tone` token map and a `mergeRefs` helper.
 
+### Fixed
+
+- Surface setup wizard completion-save failures inline instead of only logging
+  them, and omit empty filesystem dialog descriptions so blank optional slots do
+  not create empty ARIA description wrappers.
+
 ### Changed
+
+- Migrate the public auth/login, first-admin bootstrap, invite redemption, and
+  OIDC callback states onto the production design-system shell. These screens
+  now use semantic auth panel tokens, serif accessible headings, the
+  design-system brand eyebrow, and shared `Banner`-backed error surfaces instead
+  of one-off alert text styling.
+
+- Migrate setup and library-seed onboarding onto a shared design-system shell.
+  The setup wizard and first-library path picker now share the production brand
+  eyebrow, serif current-step headings, semantic token surfaces, and
+  `Banner`-backed setup warning/error/success states while preserving existing
+  setup progress, Calibre/import configuration, and navigation behavior. Setup
+  navigation now also guards delayed success timers and dependency-mode retries
+  so Back/Continue interactions cannot advance stale steps or silently drop
+  Calibre/Ollama mode choices.
+
+- Migrate the dashboard header onto a shared production page shell with the
+  design-system eyebrow treatment, serif token-scale page title, and
+  `Button`-backed Add Book action while preserving existing dashboard stat-card,
+  empty/error, source/media strip, and navigation behavior.
 
 - Migrate the production web UI off raw Tailwind palette color classes
   (`text-emerald-500`, `bg-green-100`, solid `bg-green-600` status badges,
@@ -523,6 +559,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- OIDC start state IP attribution now honors trusted-proxy configuration, and
+  unchanged `PUT /api/library-memberships` requests are true no-ops that
+  preserve the current grantor and do not create duplicate membership audit
+  rows. Revoking a membership now records the revoking admin in audit while
+  preserving `grantedByUserId` as the admin who granted the current role.
 - Postgres audit-event migration trigger function now returns `NULL` after its
   append-only rejection exception, and a DB contract test requires every
   Postgres PL/pgSQL trigger function migration to end with `RETURN NEW`,
@@ -535,6 +576,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Toasts, banners, linked list rows, and filesystem dialogs now preserve
   renderable falsy content such as `0` and explicitly empty descriptions, with
   a frontend ESLint guard preventing future ReactNode truthiness regressions.
+- The setup wizard now blocks Calibre and step-navigation advancement when
+  persisting setup progress fails, surfacing the backend error instead of
+  silently leaving saved wizard state inconsistent.
 - Mobile sidebar navigation now closes the drawer without refocusing the menu
   trigger; route-changing actions move focus to the page content while explicit
   dismissals still restore trigger focus.

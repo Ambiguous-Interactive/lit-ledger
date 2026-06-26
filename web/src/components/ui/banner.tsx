@@ -2,6 +2,7 @@ import * as React from "react";
 import { X, type LucideIcon } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
 
+import { normalizeRenderableSlot } from "@/lib/renderable-slot";
 import { cn } from "@/lib/utils";
 
 import { IconButton } from "./icon-button";
@@ -58,8 +59,8 @@ const Banner = React.forwardRef<HTMLDivElement, BannerProps>(
     const resolvedTone: BannerTone = tone ?? "info";
     const Icon = icon === null ? null : (icon ?? statusToneIcon[resolvedTone]);
     const resolvedRole = role ?? statusToneRole(resolvedTone);
-    const hasTitle = title !== null && title !== undefined;
-    const hasChildren = children !== null && children !== undefined;
+    const renderedTitle = normalizeRenderableSlot(title);
+    const renderedChildren = normalizeRenderableSlot(children);
 
     return (
       <div
@@ -78,12 +79,20 @@ const Banner = React.forwardRef<HTMLDivElement, BannerProps>(
           />
         )}
         <div className="min-w-0 flex-1 space-y-1">
-          {hasTitle && (
-            <div className="font-semibold leading-snug">{title}</div>
+          {renderedTitle !== null && (
+            <div
+              data-banner-title="true"
+              className="font-semibold leading-snug"
+            >
+              {renderedTitle}
+            </div>
           )}
-          {hasChildren && (
-            <div className="text-muted-foreground [&_a]:text-primary [&_a]:underline">
-              {children}
+          {renderedChildren !== null && (
+            <div
+              data-banner-body="true"
+              className="text-muted-foreground [&_a]:text-primary [&_a]:underline"
+            >
+              {renderedChildren}
             </div>
           )}
         </div>

@@ -67,6 +67,21 @@ describe("InviteRedeemPage", () => {
     __resetAuthTokenForTests();
   });
 
+  it("renders inside the design-system auth shell", async () => {
+    const { container } = mountInvite();
+
+    expect(
+      await screen.findByRole("heading", { name: "Redeem invitation" }),
+    ).toHaveClass("ll-serif");
+    expect(screen.getByTestId("auth-shell")).toHaveClass(
+      "bg-background",
+      "text-foreground",
+    );
+    expect(
+      container.querySelector('[data-auth-panel="true"]'),
+    ).toBeInTheDocument();
+  });
+
   it("prefills the token from the query string and redeems on submit", async () => {
     let seenToken: string | null = null;
     server.use(
@@ -168,6 +183,7 @@ describe("InviteRedeemPage", () => {
     await waitFor(() => {
       expect(screen.getByTestId("invite-error")).toHaveTextContent(pattern);
     });
+    expect(screen.getByTestId("invite-error")).toHaveClass("bg-destructive/10");
     expect(screen.queryByTestId("home")).toBeNull();
   });
 });

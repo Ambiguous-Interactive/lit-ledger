@@ -24,9 +24,20 @@ const (
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(library_id, user_id) DO UPDATE SET
 			role = excluded.role,
-			granted_by_user_id = excluded.granted_by_user_id,
+			granted_by_user_id = CASE
+				WHEN excluded.role = 'revoked' THEN library_memberships.granted_by_user_id
+				ELSE excluded.granted_by_user_id
+			END,
 			revoked_at = excluded.revoked_at,
-			updated_at = excluded.updated_at`
+			updated_at = excluded.updated_at
+		WHERE library_memberships.role <> excluded.role
+			OR (library_memberships.revoked_at IS NULL AND excluded.revoked_at IS NOT NULL)
+			OR (library_memberships.revoked_at IS NOT NULL AND excluded.revoked_at IS NULL)`
+
+	selectLibraryMembershipByIDsSQL = `
+		SELECT library_id, user_id, role, granted_by_user_id, revoked_at, created_at, updated_at
+		FROM library_memberships
+		WHERE library_id = ? AND user_id = ?`
 )
 
 // LibraryRepository provides database operations for shared libraries.
@@ -88,6 +99,72 @@ func (r *LibraryRepository) GetByID(ctx context.Context, libraryID int64) (*mode
 	return scanLibrary(r.db.Reader().QueryRowContext(ctx, query, libraryID))
 }
 
+// List returns all shared libraries ordered by ID.
+func (r *LibraryRepository) List(ctx context.Context, limit, offset int) ([]models.Library, int, error) {
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := "SELECT COUNT(*) FROM libraries"
+	var total int
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting libraries: %w", err)
+	}
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT id, name, description, created_by_user_id, created_at, updated_at
+		FROM libraries
+		ORDER BY id ASC
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing libraries (limit=%d offset=%d): %w", limit, offset, err)
+	}
+	defer rows.Close()
+	libraries, err := scanLibraryRows(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return libraries, total, nil
+}
+
+// ListVisibleToUser returns libraries with an active membership for the user.
+func (r *LibraryRepository) ListVisibleToUser(ctx context.Context, userID int64, limit, offset int) ([]models.Library, int, error) {
+	if err := requirePositiveUserID("library repository", userID); err != nil {
+		return nil, 0, err
+	}
+	limit, offset = normalizePagination(limit, offset)
+
+	countQuery := r.db.Dialect().RewritePlaceholders(`
+		SELECT COUNT(*)
+		FROM libraries l
+		INNER JOIN library_memberships lm ON lm.library_id = l.id
+		WHERE lm.user_id = ? AND lm.role <> ? AND lm.revoked_at IS NULL`)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, userID, models.InvitationRoleRevoked).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting visible libraries for user %d: %w", userID, err)
+	}
+
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT l.id, l.name, l.description, l.created_by_user_id, l.created_at, l.updated_at
+		FROM libraries l
+		INNER JOIN library_memberships lm ON lm.library_id = l.id
+		WHERE lm.user_id = ? AND lm.role <> ? AND lm.revoked_at IS NULL
+		ORDER BY l.id ASC
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; values are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, query, userID, models.InvitationRoleRevoked, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing visible libraries for user %d (limit=%d offset=%d): %w", userID, limit, offset, err)
+	}
+	defer rows.Close()
+	libraries, err := scanLibraryRows(rows)
+	if err != nil {
+		return nil, 0, err
+	}
+	return libraries, total, nil
+}
+
 // LibraryMembershipRepository provides database operations for library roles.
 type LibraryMembershipRepository struct {
 	db *DB
@@ -104,6 +181,119 @@ func (r *LibraryMembershipRepository) Upsert(ctx context.Context, membership *mo
 	return upsertLibraryMembership(ctx, r.db.Dialect(), r.db.Writer(), membership)
 }
 
+// UpsertWithAudit creates or replaces the user's role binding and records the
+// corresponding audit event in the same transaction.
+func (r *LibraryMembershipRepository) UpsertWithAudit(ctx context.Context, membership *models.LibraryMembership, event models.AuditEvent) error {
+	if err := validateLibraryMembershipForUpsert(membership); err != nil {
+		return err
+	}
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin library membership audit transaction: %w", err)
+	}
+	defer tx.Rollback()
+	previous, err := getLibraryMembershipForMutation(ctx, r.db.Dialect(), tx, membership.LibraryID, membership.UserID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if libraryMembershipActiveRoleMatches(previous, membership.Role) {
+		return nil
+	}
+	if membership.Role == models.InvitationRoleRevoked {
+		if previous == nil || previous.Role == models.InvitationRoleRevoked || previous.RevokedAt != nil {
+			return ErrNotFound
+		}
+		membership.GrantedByUserID = previous.GrantedByUserID
+	} else if err := requireActiveMembershipTargetUser(ctx, r.db.Dialect(), tx, membership.UserID); err != nil {
+		return err
+	}
+	changed, err := upsertLibraryMembershipMutation(ctx, r.db.Dialect(), tx, membership)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	event.Metadata = libraryMembershipAuditMetadata(event.Metadata, previous, membership.Role)
+	if err := recordAuditEventTx(ctx, r.db, tx, event); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit library membership audit transaction: %w", err)
+	}
+	return nil
+}
+
+func getLibraryMembershipForMutation(ctx context.Context, d dialect.Dialect, queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, libraryID, userID int64) (*models.LibraryMembership, error) {
+	if err := requirePositiveLibraryID("library membership repository", libraryID); err != nil {
+		return nil, err
+	}
+	if err := requirePositiveUserID("library membership repository", userID); err != nil {
+		return nil, err
+	}
+	lockClause := ""
+	if d.Name() == dialect.NamePostgres {
+		lockClause = " FOR UPDATE"
+	}
+	query := d.RewritePlaceholders(selectLibraryMembershipByIDsSQL + lockClause)
+	//#nosec G701 -- query is repository-owned SQL plus a fixed dialect-selected lock clause; ids are still bound as parameters
+	membership, err := scanLibraryMembershipRow(queryer.QueryRowContext(ctx, query, libraryID, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("locking library membership for mutation: %w", err)
+	}
+	return membership, nil
+}
+
+func requireActiveMembershipTargetUser(ctx context.Context, d dialect.Dialect, queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, userID int64) error {
+	if err := requirePositiveUserID("library membership repository", userID); err != nil {
+		return err
+	}
+	lockClause := ""
+	if d.Name() == dialect.NamePostgres {
+		lockClause = " FOR UPDATE"
+	}
+	query := d.RewritePlaceholders("SELECT status FROM users WHERE id = ?" + lockClause)
+	var status string
+	//#nosec G701 -- query is repository-owned SQL plus a fixed dialect-selected lock clause; user id is still bound as a parameter
+	err := queryer.QueryRowContext(ctx, query, userID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("locking membership target user %d: %w", userID, err)
+	}
+	if status != models.UserStatusActive {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func libraryMembershipAuditMetadata(existing map[string]string, previous *models.LibraryMembership, newRole string) map[string]string {
+	metadata := make(map[string]string, len(existing)+2)
+	for key, value := range existing {
+		metadata[key] = value
+	}
+	if previous != nil {
+		metadata["previousRole"] = previous.Role
+	}
+	metadata["newRole"] = newRole
+	return metadata
+}
+
+func libraryMembershipActiveRoleMatches(previous *models.LibraryMembership, role string) bool {
+	return previous != nil &&
+		role != models.InvitationRoleRevoked &&
+		previous.Role == role &&
+		previous.RevokedAt == nil
+}
+
 // Get retrieves one library membership by library and user.
 func (r *LibraryMembershipRepository) Get(ctx context.Context, libraryID, userID int64) (*models.LibraryMembership, error) {
 	if err := requirePositiveLibraryID("library membership repository", libraryID); err != nil {
@@ -112,12 +302,34 @@ func (r *LibraryMembershipRepository) Get(ctx context.Context, libraryID, userID
 	if err := requirePositiveUserID("library membership repository", userID); err != nil {
 		return nil, err
 	}
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT library_id, user_id, role, granted_by_user_id, revoked_at, created_at, updated_at
-		FROM library_memberships
-		WHERE library_id = ? AND user_id = ?`)
+	query := r.db.Dialect().RewritePlaceholders(selectLibraryMembershipByIDsSQL)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ids are still bound as parameters
 	return scanLibraryMembership(r.db.Reader().QueryRowContext(ctx, query, libraryID, userID))
+}
+
+// GetWithUser retrieves one library membership with user summary fields.
+func (r *LibraryMembershipRepository) GetWithUser(ctx context.Context, libraryID, userID int64) (*models.LibraryMembershipWithUser, error) {
+	if err := requirePositiveLibraryID("library membership repository", libraryID); err != nil {
+		return nil, err
+	}
+	if err := requirePositiveUserID("library membership repository", userID); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT lm.library_id, lm.user_id, lm.role, lm.granted_by_user_id, lm.revoked_at, lm.created_at, lm.updated_at,
+			u.display_name, u.email, u.status
+		FROM library_memberships lm
+		INNER JOIN users u ON u.id = lm.user_id
+		WHERE lm.library_id = ? AND lm.user_id = ?`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ids are still bound as parameters
+	membership, err := scanLibraryMembershipWithUserRow(r.db.Reader().QueryRowContext(ctx, query, libraryID, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning library membership detail: %w", err)
+	}
+	return membership, nil
 }
 
 // ListByLibrary returns every membership for one library, ordered by user ID.
@@ -137,6 +349,28 @@ func (r *LibraryMembershipRepository) ListByLibrary(ctx context.Context, library
 	}
 	defer rows.Close()
 	return scanLibraryMembershipRows(rows)
+}
+
+// ListByLibraryWithUsers returns every membership for one library with user
+// summary fields needed by membership-management surfaces.
+func (r *LibraryMembershipRepository) ListByLibraryWithUsers(ctx context.Context, libraryID int64) ([]models.LibraryMembershipWithUser, error) {
+	if err := requirePositiveLibraryID("library membership repository", libraryID); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT lm.library_id, lm.user_id, lm.role, lm.granted_by_user_id, lm.revoked_at, lm.created_at, lm.updated_at,
+			u.display_name, u.email, u.status
+		FROM library_memberships lm
+		INNER JOIN users u ON u.id = lm.user_id
+		WHERE lm.library_id = ?
+		ORDER BY lm.user_id ASC`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, libraryID)
+	if err != nil {
+		return nil, fmt.Errorf("listing library membership details for library %d: %w", libraryID, err)
+	}
+	defer rows.Close()
+	return scanLibraryMembershipWithUserRows(rows)
 }
 
 // ListByUser returns every library membership for one user, ordered by library ID.
@@ -159,6 +393,54 @@ func (r *LibraryMembershipRepository) ListByUser(ctx context.Context, userID int
 }
 
 func upsertLibraryMembership(ctx context.Context, d dialect.Dialect, execer sqlContextExecutor, membership *models.LibraryMembership) error {
+	_, err := upsertLibraryMembershipMutation(ctx, d, execer, membership)
+	return err
+}
+
+func upsertLibraryMembershipMutation(ctx context.Context, d dialect.Dialect, execer sqlContextExecutor, membership *models.LibraryMembership) (bool, error) {
+	if err := validateLibraryMembershipForUpsert(membership); err != nil {
+		return false, err
+	}
+	now := models.Now()
+	createdAt := membership.CreatedAt
+	if createdAt.Time.IsZero() {
+		createdAt = now
+	}
+	revokedAt := membership.RevokedAt
+	if membership.Role == models.InvitationRoleRevoked && revokedAt == nil {
+		revokedAt = &now
+	}
+	updatedAt := now
+
+	query := d.RewritePlaceholders(upsertLibraryMembershipSQL)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; membership fields are still bound as parameters
+	result, err := execer.ExecContext(ctx,
+		query,
+		membership.LibraryID,
+		membership.UserID,
+		membership.Role,
+		nullInt64Ptr(membership.GrantedByUserID),
+		nullUnixTimePtr(revokedAt),
+		createdAt,
+		updatedAt,
+	)
+	if err != nil {
+		return false, fmt.Errorf("upserting library membership: %w", err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("checking library membership upsert rows affected: %w", err)
+	}
+	if rowsAffected == 0 {
+		return false, nil
+	}
+	membership.CreatedAt = createdAt
+	membership.RevokedAt = revokedAt
+	membership.UpdatedAt = updatedAt
+	return true, nil
+}
+
+func validateLibraryMembershipForUpsert(membership *models.LibraryMembership) error {
 	if membership == nil {
 		return fmt.Errorf("library membership is nil")
 	}
@@ -176,31 +458,8 @@ func upsertLibraryMembership(ctx context.Context, d dialect.Dialect, execer sqlC
 			return err
 		}
 	}
-	now := models.Now()
-	if membership.CreatedAt.Time.IsZero() {
-		membership.CreatedAt = now
-	}
-	if membership.Role == models.InvitationRoleRevoked && membership.RevokedAt == nil {
-		membership.RevokedAt = &now
-	}
 	if membership.Role != models.InvitationRoleRevoked && membership.RevokedAt != nil {
 		return fmt.Errorf("library membership repository: revoked_at requires revoked role")
-	}
-	membership.UpdatedAt = now
-
-	query := d.RewritePlaceholders(upsertLibraryMembershipSQL)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; membership fields are still bound as parameters
-	if _, err := execer.ExecContext(ctx,
-		query,
-		membership.LibraryID,
-		membership.UserID,
-		membership.Role,
-		nullInt64Ptr(membership.GrantedByUserID),
-		nullUnixTimePtr(membership.RevokedAt),
-		membership.CreatedAt,
-		membership.UpdatedAt,
-	); err != nil {
-		return fmt.Errorf("upserting library membership: %w", err)
 	}
 	return nil
 }
@@ -256,6 +515,21 @@ func scanLibrary(row interface {
 	return &library, nil
 }
 
+func scanLibraryRows(rows *sql.Rows) ([]models.Library, error) {
+	var libraries []models.Library
+	for rows.Next() {
+		library, err := scanLibrary(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning library row: %w", err)
+		}
+		libraries = append(libraries, *library)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating library rows: %w", err)
+	}
+	return libraries, nil
+}
+
 func scanLibraryMembership(row interface {
 	Scan(dest ...any) error
 }) (*models.LibraryMembership, error) {
@@ -302,5 +576,46 @@ func scanLibraryMembershipRow(row interface {
 	}
 	membership.GrantedByUserID = toInt64Ptr(grantedByUserID)
 	membership.RevokedAt = toUnixTimePtr(revokedAt)
+	return &membership, nil
+}
+
+func scanLibraryMembershipWithUserRows(rows *sql.Rows) ([]models.LibraryMembershipWithUser, error) {
+	var memberships []models.LibraryMembershipWithUser
+	for rows.Next() {
+		membership, err := scanLibraryMembershipWithUserRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning library membership detail row: %w", err)
+		}
+		memberships = append(memberships, *membership)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating library membership detail rows: %w", err)
+	}
+	return memberships, nil
+}
+
+func scanLibraryMembershipWithUserRow(row interface {
+	Scan(dest ...any) error
+}) (*models.LibraryMembershipWithUser, error) {
+	var membership models.LibraryMembershipWithUser
+	var grantedByUserID, revokedAt sql.NullInt64
+	var userEmail sql.NullString
+	if err := row.Scan(
+		&membership.LibraryID,
+		&membership.UserID,
+		&membership.Role,
+		&grantedByUserID,
+		&revokedAt,
+		&membership.CreatedAt,
+		&membership.UpdatedAt,
+		&membership.UserDisplayName,
+		&userEmail,
+		&membership.UserStatus,
+	); err != nil {
+		return nil, err
+	}
+	membership.GrantedByUserID = toInt64Ptr(grantedByUserID)
+	membership.RevokedAt = toUnixTimePtr(revokedAt)
+	membership.UserEmail = userEmail.String
 	return &membership, nil
 }

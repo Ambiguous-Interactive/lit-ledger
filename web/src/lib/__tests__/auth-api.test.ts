@@ -1,6 +1,7 @@
 import type { ApiError } from "@lit-ledger/api-client";
 import type {
   AuthPrincipalPayload,
+  AuthStatusPayload,
   BootstrapAdminPayload,
   RedeemInvitationPayload,
   RefreshSessionPayload,
@@ -10,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   bootstrapFirstAdmin,
+  getAuthStatus,
   getAuthMe,
   logout,
   redeemInvitation,
@@ -79,6 +81,11 @@ const redeemPayload: RedeemInvitationPayload = {
 const refreshPayload: RefreshSessionPayload = {
   ...principal,
   sessionToken: "refreshed-session-token",
+};
+
+const authStatusPayload: AuthStatusPayload = {
+  bootstrapRequired: false,
+  oidcEnabled: true,
 };
 
 describe("auth-api", () => {
@@ -195,6 +202,39 @@ describe("auth-api", () => {
     });
     expect(seen[0].headers.get("Authorization")).toBe("Bearer refresh-token");
     expect(seen[0].headers.get("X-Trace-Id")).toBe("trace-6");
+  });
+
+  it("unwraps a valid auth status payload", async () => {
+    const seen: SeenRequest[] = [];
+    const fetch = jsonFetch({ data: authStatusPayload }, seen);
+
+    await expect(getAuthStatus({ fetch })).resolves.toEqual(authStatusPayload);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      url: "/api/auth/status",
+      method: "GET",
+      bodyText: "",
+    });
+  });
+
+  it.each([
+    ["missing data", {}],
+    ["null data", { data: null }],
+    ["missing bootstrapRequired", { data: { oidcEnabled: true } }],
+    ["missing oidcEnabled", { data: { bootstrapRequired: false } }],
+    [
+      "non-boolean fields",
+      { data: { bootstrapRequired: "false", oidcEnabled: "true" } },
+    ],
+  ])("rejects malformed auth status 200 responses: %s", async (_name, body) => {
+    const seen: SeenRequest[] = [];
+    const fetch = jsonFetch(body, seen);
+
+    await expect(getAuthStatus({ fetch })).rejects.toThrow(
+      "Invalid auth status response",
+    );
+    expect(seen).toHaveLength(1);
   });
 
   it("overwrites an existing authorization header case-insensitively", () => {

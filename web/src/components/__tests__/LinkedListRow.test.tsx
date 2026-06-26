@@ -42,6 +42,29 @@ describe("LinkedListRow", () => {
     expect(screen.getAllByText("0")).toHaveLength(3);
   });
 
+  it("does not render wrappers for non-rendering optional slots", () => {
+    const { container } = renderWithProviders(
+      <LinkedListRow
+        to="/books/42"
+        primary="Moby Dick"
+        secondary={false}
+        badges={<>{[]}</>}
+        trailing=""
+      />,
+    );
+
+    expect(screen.getByText("Moby Dick")).toBeInTheDocument();
+    expect(
+      container.querySelector('[data-linked-list-row-secondary="true"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-linked-list-row-badges="true"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-linked-list-row-trailing="true"]'),
+    ).toBeNull();
+  });
+
   it("renders trailing content on the right", () => {
     renderWithProviders(
       <LinkedListRow

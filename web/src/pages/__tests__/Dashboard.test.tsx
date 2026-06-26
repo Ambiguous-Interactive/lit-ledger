@@ -21,6 +21,20 @@ describe("Dashboard", () => {
     expect(headings.length).toBeGreaterThan(0);
   });
 
+  it("renders inside the production page shell", async () => {
+    const { container } = renderWithProviders(<Dashboard />);
+
+    const shell = await screen.findByTestId("dashboard-root");
+    expect(shell).toHaveAttribute("data-page-shell", "dashboard");
+    expect(
+      container.querySelector('[data-page-header="dashboard"]'),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Collection overview")).toHaveClass("ll-eyebrow");
+    const heading = screen.getByRole("heading", { name: "Dashboard" });
+    expect(heading).toHaveClass("ll-serif");
+    expect(heading.className).not.toContain("text-[");
+  });
+
   it("shows loading affordance before data resolves", () => {
     const { container } = renderWithProviders(<Dashboard />);
     expect(container.firstChild).toBeTruthy();
@@ -80,6 +94,35 @@ describe("Dashboard", () => {
       "href",
       "/library?readingStatus=want_to_read",
     );
+  });
+
+  it("reading-shelf count badge links still render zero counts", async () => {
+    server.use(
+      http.get("/api/reading-status/counts", () =>
+        HttpResponse.json({ reading: 0, want_to_read: 0 }),
+      ),
+    );
+    renderWithProviders(<Dashboard />);
+
+    const readingShelfTitle = await screen.findByText(/Currently Reading/i);
+    const wantShelfTitle = await screen.findByText(/Want to Read/i);
+    const readingCard = requireElement(
+      readingShelfTitle.closest<HTMLElement>('[data-card-root="true"]'),
+      "currently reading card",
+    );
+    const wantCard = requireElement(
+      wantShelfTitle.closest<HTMLElement>('[data-card-root="true"]'),
+      "want-to-read card",
+    );
+    const readingBadge = within(readingCard).getByText("0");
+    const wantBadge = within(wantCard).getByText("0");
+
+    expect(
+      requireElement(readingBadge.closest("a"), "reading zero-count link"),
+    ).toHaveAttribute("href", "/library?readingStatus=reading");
+    expect(
+      requireElement(wantBadge.closest("a"), "want-to-read zero-count link"),
+    ).toHaveAttribute("href", "/library?readingStatus=want_to_read");
   });
 
   it("recent loan rows link to /contacts/:contactId", async () => {

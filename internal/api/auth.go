@@ -354,7 +354,7 @@ func (h *AuthHandler) StartOIDCLogin(c echo.Context) error {
 	result, err := h.svc.StartOIDCLogin(c.Request().Context(), services.OIDCStartInput{
 		RedirectURI: h.oidcRedirectURL,
 		UserAgent:   c.Request().UserAgent(),
-		IPAddress:   requestRemoteIdentifier(c.Request()),
+		IPAddress:   requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
 	if err != nil {
 		return handleError(c, err)
@@ -400,7 +400,7 @@ func (h *AuthHandler) StartNativeOIDCLogin(c echo.Context) error {
 	result, err := h.svc.StartOIDCLogin(c.Request().Context(), services.OIDCStartInput{
 		RedirectURI:   redirectURI,
 		UserAgent:     c.Request().UserAgent(),
-		IPAddress:     requestRemoteIdentifier(c.Request()),
+		IPAddress:     requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 		NativeHandoff: true,
 	})
 	if err != nil {

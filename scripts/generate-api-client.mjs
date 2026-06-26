@@ -25,7 +25,7 @@ const httpMethods = new Set([
 
 export const VOID_RESPONSE_TYPE = "void";
 const SUPPORTED_QUERY_PARAMETER_DESCRIPTION =
-  "optional integer and string query parameters";
+  "integer and string query parameters";
 
 // normalizeLineEndings collapses CRLF/CR to LF so the --check byte-equality
 // comparison is autocrlf-immune. Mirrors the Go-side helper in
@@ -148,11 +148,6 @@ export const operationQueryParameters = (path, method, operation) => {
   return parameters
     .filter((parameter) => parameter?.in === "query")
     .map((parameter) => {
-      if (parameter.required === true) {
-        throw new Error(
-          `${label} uses a required query parameter, but the generator only supports ${SUPPORTED_QUERY_PARAMETER_DESCRIPTION}`,
-        );
-      }
       const schemaType = parameter?.schema?.type;
       if (schemaType !== "integer" && schemaType !== "string") {
         throw new Error(
@@ -167,6 +162,7 @@ export const operationQueryParameters = (path, method, operation) => {
         name: parameter.name,
         variableName: parameterVariableName(parameter.name),
         tsType: schemaType === "integer" ? "number" : "string",
+        required: parameter.required === true,
       };
     });
 };
@@ -312,10 +308,16 @@ const renderClient = (rows) => {
       args.push(`body: ${row.requestType}`);
     }
     if (row.queryParameters.length > 0) {
+      const hasRequiredQuery = row.queryParameters.some(
+        (parameter) => parameter.required,
+      );
       args.push(
         `query: { ${row.queryParameters
-          .map((parameter) => `${parameter.variableName}?: ${parameter.tsType}`)
-          .join("; ")} } = {}`,
+          .map(
+            (parameter) =>
+              `${parameter.variableName}${parameter.required ? "" : "?"}: ${parameter.tsType}`,
+          )
+          .join("; ")} }${hasRequiredQuery ? "" : " = {}"}`,
       );
     }
     for (const parameter of row.headerParameters) {

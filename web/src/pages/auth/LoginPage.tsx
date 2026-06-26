@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@lit-ledger/api-client";
-import { AlertCircle, BookOpen, Loader2, LogIn } from "lucide-react";
+import { BookOpen, Loader2, LogIn } from "lucide-react";
 
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -67,7 +68,7 @@ export function LoginPage() {
 
   if (statusQuery.isPending) {
     return (
-      <AuthShell>
+      <AuthShell title="Loading sign-in options">
         <div
           role="status"
           aria-busy="true"
@@ -84,11 +85,11 @@ export function LoginPage() {
 
   if (statusQuery.isError) {
     return (
-      <AuthShell>
-        <p data-testid="login-status-error" aria-live="polite" role="alert">
-          Couldn&apos;t reach the server to load sign-in options. Try again
-          shortly.
-        </p>
+      <AuthShell title="Sign-in unavailable">
+        <ErrorRegion
+          error="Couldn't reach the server to load sign-in options. Try again shortly."
+          testId="login-status-error"
+        />
       </AuthShell>
     );
   }
@@ -244,13 +245,26 @@ export function AuthShell({
       className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground"
       data-testid="auth-shell"
     >
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <div className="mb-2 flex items-center gap-3">
-            <BookOpen className="h-7 w-7 text-primary" />
-            <span className="text-xl font-bold">Lit Ledger</span>
+      <Card
+        className="w-full max-w-sm border-border bg-card shadow-[var(--shadow-2)]"
+        data-auth-panel="true"
+      >
+        <CardHeader className="space-y-3">
+          <div className="flex items-center gap-3">
+            <span className="flex size-10 items-center justify-center rounded-md border border-border bg-accent text-primary">
+              <BookOpen className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <span className="ll-eyebrow">Lit Ledger</span>
           </div>
-          {title ? <CardTitle className="text-2xl">{title}</CardTitle> : null}
+          {title ? (
+            <CardTitle
+              role="heading"
+              aria-level={1}
+              className="ll-serif text-2xl font-medium leading-tight"
+            >
+              {title}
+            </CardTitle>
+          ) : null}
           {description ? (
             <CardDescription>{description}</CardDescription>
           ) : null}
@@ -261,20 +275,18 @@ export function AuthShell({
   );
 }
 
-export function ErrorRegion({ error }: { error: string | null }) {
-  return (
-    <div aria-live="polite" role="alert" className="min-h-0">
-      {error ? (
-        <p
-          data-testid="auth-error"
-          className="flex items-center gap-2 text-sm text-destructive"
-        >
-          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          {error}
-        </p>
-      ) : null}
-    </div>
-  );
+export function ErrorRegion({
+  error,
+  testId = "auth-error",
+}: {
+  error: string | null;
+  testId?: string;
+}) {
+  if (!error) {
+    return <div aria-live="polite" className="min-h-0" />;
+  }
+
+  return <Banner tone="error" title={error} data-testid={testId} />;
 }
 
 export default LoginPage;

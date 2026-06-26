@@ -87,8 +87,10 @@ Type-aware rules need `parserOptions.project` pointing at every real
 tsconfig (`tsconfig.app.json`, `tsconfig.test.json`, `tsconfig.node.json`,
 `e2e/tsconfig.json`) so the parser has type info per file.
 Custom ReactNode rules are policy-bearing: rich slots must not render inside
-`<p>`, and optional `ReactNode` rendering must use explicit null/undefined
-checks instead of truthiness so valid `0`/`""` nodes are preserved.
+`<p>`, and optional `ReactNode` structural wrappers must use
+`normalizeRenderableSlot` rather than truthiness or nullish-only checks so
+valid `0` renders while booleans, empty strings, empty arrays/iterables, and
+empty fragments do not leave empty wrappers.
 
 `--max-warnings=0` means warnings block the gate; new rule additions
 must land with findings already fixed. `no-unnecessary-condition` is

@@ -131,8 +131,53 @@ test("operationQueryParameters supports optional integer and string query params
       ],
     }),
     [
-      { name: "limit", variableName: "limit", tsType: "number" },
-      { name: "eventType", variableName: "eventType", tsType: "string" },
+      {
+        name: "limit",
+        variableName: "limit",
+        tsType: "number",
+        required: false,
+      },
+      {
+        name: "eventType",
+        variableName: "eventType",
+        tsType: "string",
+        required: false,
+      },
+    ],
+  );
+});
+
+test("operationQueryParameters supports required integer and string query params", () => {
+  assert.deepEqual(
+    operationQueryParameters("/api/library-memberships", "get", {
+      parameters: [
+        {
+          name: "libraryId",
+          in: "query",
+          required: true,
+          schema: { type: "integer" },
+        },
+        {
+          name: "filter",
+          in: "query",
+          required: true,
+          schema: { type: "string" },
+        },
+      ],
+    }),
+    [
+      {
+        name: "libraryId",
+        variableName: "libraryId",
+        tsType: "number",
+        required: true,
+      },
+      {
+        name: "filter",
+        variableName: "filter",
+        tsType: "string",
+        required: true,
+      },
     ],
   );
 });
@@ -150,34 +195,7 @@ test("operationQueryParameters rejects unsupported query param types", () => {
           },
         ],
       }),
-    /only supports optional integer and string query parameters/,
-  );
-});
-
-test("operationQueryParameters rejects required query params with the current supported query types", () => {
-  assert.throws(
-    () =>
-      operationQueryParameters("/api/audit/events", "get", {
-        parameters: [
-          {
-            name: "eventType",
-            in: "query",
-            required: true,
-            schema: { type: "string" },
-          },
-        ],
-      }),
-    (error) => {
-      assert.match(
-        error.message,
-        /only supports optional integer and string query parameters/,
-      );
-      assert.doesNotMatch(
-        error.message,
-        /only supports optional integer query parameters/,
-      );
-      return true;
-    },
+    /only supports integer and string query parameters/,
   );
 });
 

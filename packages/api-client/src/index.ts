@@ -12,6 +12,8 @@ import type {
   HealthResponse,
   ListAuditEventsResponse,
   ListInvitationsResponse,
+  ListLibrariesResponse,
+  ListLibraryMembershipsResponse,
   LogoutResponse,
   NativeOidcStartRequest,
   OidcCallbackRequest,
@@ -27,6 +29,8 @@ import type {
   RevokeInvitationResponse,
   SystemStatusResponse,
   UpdateProfileRequest,
+  UpsertLibraryMembershipRequest,
+  UpsertLibraryMembershipResponse,
 } from "@lit-ledger/domain";
 
 export interface ApiClientOptions {
@@ -61,6 +65,8 @@ export const apiPaths = [
   "/api/auth/session/refresh",
   "/api/auth/status",
   "/api/health",
+  "/api/libraries",
+  "/api/library-memberships",
   "/api/profile",
   "/api/profile/deactivate",
   "/api/profile/delete",
@@ -230,6 +236,40 @@ export function getHealth(
   options: ApiClientOptions = {},
 ): Promise<HealthResponse> {
   return requestJson<HealthResponse>("GET", "/api/health", options);
+}
+
+export function listLibraries(
+  query: { limit?: number; offset?: number } = {},
+  options: ApiClientOptions = {},
+): Promise<ListLibrariesResponse> {
+  return requestJson<ListLibrariesResponse>(
+    "GET",
+    withQuery("/api/libraries", { limit: query.limit, offset: query.offset }),
+    options,
+  );
+}
+
+export function listLibraryMemberships(
+  query: { libraryId: number },
+  options: ApiClientOptions = {},
+): Promise<ListLibraryMembershipsResponse> {
+  return requestJson<ListLibraryMembershipsResponse>(
+    "GET",
+    withQuery("/api/library-memberships", { libraryId: query.libraryId }),
+    options,
+  );
+}
+
+export function upsertLibraryMembership(
+  body: UpsertLibraryMembershipRequest,
+  options: ApiClientOptions = {},
+): Promise<UpsertLibraryMembershipResponse> {
+  return requestJson<UpsertLibraryMembershipResponse>(
+    "PUT",
+    "/api/library-memberships",
+    options,
+    body,
+  );
 }
 
 export function getProfile(

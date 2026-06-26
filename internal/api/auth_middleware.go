@@ -77,9 +77,10 @@ type routeAuthKey struct {
 // be classified admin_scope:library in route-classification.yaml — both
 // invariants are pinned by TestLibraryAdminScopedRoutesAreLibraryClassified.
 //
-// This set now covers EVERY admin_scope:library route: source configs, imports,
-// ebook-sync configs/events, and enrichment jobs all carry a library_id
-// dimension and per-library handler enforcement. The
+// This set now covers EVERY admin_scope:library route: library membership
+// management, source configs, imports, ebook-sync configs/events, and
+// enrichment jobs all carry a library_id dimension and per-library handler
+// enforcement. The
 // TestLibraryClassifiedRoutesArePartitioned guard confirms no library-classified
 // route is left in an instance-admin-only fallback bucket.
 var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
@@ -99,6 +100,8 @@ var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/import/history"}:                 {},
 	{Method: http.MethodGet, Path: "/api/import/history/:id"}:             {},
 	{Method: http.MethodDelete, Path: "/api/import/history/:id"}:          {},
+	{Method: http.MethodGet, Path: "/api/library-memberships"}:            {},
+	{Method: http.MethodPut, Path: "/api/library-memberships"}:            {},
 	{Method: http.MethodGet, Path: "/api/sync/configs"}:                   {},
 	{Method: http.MethodPost, Path: "/api/sync/configs"}:                  {},
 	{Method: http.MethodGet, Path: "/api/sync/configs/:id"}:               {},
@@ -151,6 +154,8 @@ var adminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/import/history"}:                                {},
 	{Method: http.MethodGet, Path: "/api/import/history/:id"}:                            {},
 	{Method: http.MethodDelete, Path: "/api/import/history/:id"}:                         {},
+	{Method: http.MethodGet, Path: "/api/library-memberships"}:                           {},
+	{Method: http.MethodPut, Path: "/api/library-memberships"}:                           {},
 	{Method: http.MethodGet, Path: "/api/source-configs"}:                                {},
 	{Method: http.MethodPost, Path: "/api/source-configs"}:                               {},
 	{Method: http.MethodGet, Path: "/api/source-configs/:id"}:                            {},

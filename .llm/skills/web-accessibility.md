@@ -23,13 +23,7 @@ accessible.
 
 ## Semantic HTML First
 
-Use the correct HTML element before reaching for ARIA:
-
-```html
-<!-- RIGHT — semantic elements with built-in behavior -->
-<button type="submit">Submit</button>
-<nav aria-label="Main"><a href="/">Home</a></nav>
-```
+Use the correct HTML element before reaching for ARIA.
 
 Avoid `<div role="button" tabindex="0" onclick>` and `<div role="navigation">`
 — use the native element instead.
@@ -43,8 +37,10 @@ Rules:
 - Do not render `ReactNode` slots inside `<p>` unless the prop is narrowed to
   text/phrasing content; rich slots need neutral wrappers such as `<div>`
 - First rule of ARIA: **don't use ARIA if a native element works**
-- Optional `ReactNode` slots must use explicit null/undefined checks before
-  conditional rendering; truthy checks hide valid `0` and empty-string content.
+- Optional `ReactNode` slots need a helper before structural wrappers: treat
+  null/undefined, booleans, `""`, empty fragments, and empty arrays/iterables as
+  absent while preserving valid `0`. In the web app, use
+  `web/src/lib/renderable-slot.ts::normalizeRenderableSlot`.
 - See also: [Clickability Contract](./ui-ux-patterns.md#clickability-contract).
 
 ## ARIA Essentials
@@ -209,15 +205,6 @@ Rules:
 | WCAG 2.2 AA | 24 x 24 px   | 44 x 44 px  |
 | Apple HIG   | 44 x 44 pt   | —           |
 | Material 3  | 48 x 48 dp   | —           |
-
-```css
-/* Ensure adequate spacing between adjacent targets */
-.action-list button {
-  min-height: 44px;
-  min-width: 44px;
-  margin: var(--space-1);
-}
-```
 
 ## Images and Media
 

@@ -431,6 +431,80 @@ func TestAuthNativeOIDCStartCallbackFlow(t *testing.T) {
 	}
 }
 
+func TestAuthOIDCStartStoresTrustedProxyClientIP(t *testing.T) {
+	t.Parallel()
+
+	const nativeRedirectURI = "litledger:///auth/callback"
+	proxyCIDR := netip.MustParsePrefix("192.0.2.0/24")
+	for _, tc := range []struct {
+		name   string
+		method string
+		body   string
+		cfg    *config.Config
+	}{
+		{
+			name:   "browser",
+			method: http.MethodGet,
+			cfg: &config.Config{
+				OIDCRedirectURL:   "https://app.example.test/auth/callback",
+				TrustProxyHeaders: true,
+				TrustedProxyCIDRs: []netip.Prefix{proxyCIDR},
+			},
+		},
+		{
+			name:   "native",
+			method: http.MethodPost,
+			body:   fmt.Sprintf(`{"redirectUri":%q}`, nativeRedirectURI),
+			cfg: &config.Config{
+				OIDCNativeRedirectURLs: []string{nativeRedirectURI},
+				TrustProxyHeaders:      true,
+				TrustedProxyCIDRs:      []netip.Prefix{proxyCIDR},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			database := newTestIdentityAPIURLDB(t)
+			svc := services.NewIdentityService(
+				db.NewIdentityBootstrapRepository(database),
+				db.NewUserRepository(database),
+				db.NewSessionRepository(database),
+				db.NewInstanceAdminRepository(database),
+				db.NewInvitationRepository(database),
+			).WithOIDC(
+				db.NewExternalIdentityRepository(database),
+				db.NewOIDCAuthStateRepository(database),
+				&apiFakeOIDCProvider{},
+			)
+			e := echo.New()
+			e.HTTPErrorHandler = api.ErrorHandler
+			auth := api.NewAuthHandler(svc, tc.cfg)
+			if tc.method == http.MethodPost {
+				e.POST("/api/auth/oidc/start", auth.StartNativeOIDCLogin)
+			} else {
+				e.GET("/api/auth/oidc/start", auth.StartOIDCLogin)
+			}
+
+			rec := doRequestRaw(t, e, tc.method, "/api/auth/oidc/start", tc.body, "192.0.2.10:54321", map[string]string{
+				"X-Forwarded-For": "198.51.100.52",
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("oidc start status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+			}
+
+			var ipAddress string
+			query := database.Dialect().RewritePlaceholders("SELECT ip_address FROM oidc_auth_states")
+			if err := database.Reader().QueryRowContext(context.Background(), query).Scan(&ipAddress); err != nil {
+				t.Fatalf("reading oidc auth-state ip_address: %v", err)
+			}
+			if ipAddress != "198.51.100.52" {
+				t.Fatalf("oidc auth-state ip_address = %q, want trusted forwarded client IP", ipAddress)
+			}
+		})
+	}
+}
+
 func TestAuthNativeOIDCStartRejectsUnallowlistedRedirect(t *testing.T) {
 	t.Parallel()
 

@@ -10,6 +10,10 @@ import {
   Sparkles,
 } from "lucide-react";
 
+import {
+  OnboardingShell,
+  OnboardingStepIntro,
+} from "@/components/onboarding-shell";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -101,24 +105,18 @@ function LibrarySeedWizard() {
   const pendingTarget = seedMutation.variables;
 
   return (
-    <div
+    <OnboardingShell
+      kind="library-seed"
       data-testid="library-seed-wizard-root"
-      className="flex min-h-screen flex-col items-center justify-center bg-background px-4 py-12 text-foreground"
+      contentClassName="py-12"
     >
       <div className="w-full max-w-3xl space-y-8">
-        <div className="flex flex-col items-center gap-4 text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-            <Sparkles className="h-8 w-8 text-primary" />
-          </div>
-          <div className="space-y-2">
-            <h1 className="text-3xl font-bold tracking-tight">
-              Welcome to your library
-            </h1>
-            <p className="mx-auto max-w-md text-lg text-muted-foreground">
-              Choose how you'd like to get started.
-            </p>
-          </div>
-        </div>
+        <OnboardingStepIntro
+          icon={Sparkles}
+          title="Welcome to your library"
+          description="Choose how you'd like to get started."
+          size="large"
+        />
 
         <div className="grid gap-4">
           {OFFERS.map((offer) => {
@@ -139,17 +137,21 @@ function LibrarySeedWizard() {
                   onClick={() => seedMutation.mutate(offer.to)}
                   className="flex w-full cursor-pointer items-center gap-4 p-6 text-left disabled:cursor-not-allowed"
                 >
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                  <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
                     {thisPending ? (
                       <Loader2 className="h-6 w-6 animate-spin" />
                     ) : (
                       <Icon className="h-6 w-6" />
                     )}
-                  </div>
-                  <div className="flex-1 space-y-1">
-                    <CardTitle className="text-lg">{offer.title}</CardTitle>
-                    <CardDescription>{offer.description}</CardDescription>
-                  </div>
+                  </span>
+                  <span className="flex-1 space-y-1">
+                    <span className="block text-lg font-semibold leading-none">
+                      {offer.title}
+                    </span>
+                    <span className="block text-sm text-muted-foreground">
+                      {offer.description}
+                    </span>
+                  </span>
                   <ArrowRight
                     aria-hidden="true"
                     className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-1 group-hover:text-foreground"
@@ -195,7 +197,7 @@ function LibrarySeedWizard() {
           </div>
         ) : null}
       </div>
-    </div>
+    </OnboardingShell>
   );
 }
 

@@ -115,6 +115,10 @@ export function DirectoryBrowser({
 
   const truncated = browseQuery.data?.truncated === true;
   const rootLabel = browseQuery.data?.rootLabel;
+  const renderedDescription =
+    description !== undefined && description.trim().length > 0
+      ? description
+      : null;
 
   // "New folder" is only safe when we have a resolved directory that stat
   // confirms is writable. If stat hasn't run (purposeHint="any") we defer to
@@ -132,8 +136,8 @@ export function DirectoryBrowser({
       >
         <DialogHeader className="border-b border-border p-4">
           <DialogTitle>{title}</DialogTitle>
-          {description !== undefined && (
-            <DialogDescription>{description}</DialogDescription>
+          {renderedDescription !== null && (
+            <DialogDescription>{renderedDescription}</DialogDescription>
           )}
         </DialogHeader>
 

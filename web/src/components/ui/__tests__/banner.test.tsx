@@ -21,6 +21,18 @@ describe("Banner", () => {
     expect(screen.getAllByText("0")).toHaveLength(2);
   });
 
+  it("does not render empty wrappers for non-rendering title or body slots", () => {
+    const { container } = renderWithProviders(
+      <Banner title={false}>{<>{[]}</>}</Banner>,
+      {
+        authenticated: false,
+      },
+    );
+
+    expect(container.querySelector('[data-banner-title="true"]')).toBeNull();
+    expect(container.querySelector('[data-banner-body="true"]')).toBeNull();
+  });
+
   it("does not constrain a rich title node to a paragraph", () => {
     renderWithProviders(
       <Banner

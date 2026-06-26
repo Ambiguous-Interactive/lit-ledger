@@ -50,6 +50,24 @@ describe("Toast", () => {
     expect(screen.getAllByText("0")).toHaveLength(2);
   });
 
+  it("does not render empty wrappers for non-rendering title or description slots", async () => {
+    renderWithToast(
+      <Harness
+        options={{
+          duration: null,
+          title: false,
+          description: <>{[]}</>,
+        }}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "fire" }));
+
+    expect(document.body.querySelector('[data-toast-title="true"]')).toBeNull();
+    expect(
+      document.body.querySelector('[data-toast-description="true"]'),
+    ).toBeNull();
+  });
+
   it("does not constrain rich title or description nodes to paragraphs", async () => {
     renderWithToast(
       <Harness

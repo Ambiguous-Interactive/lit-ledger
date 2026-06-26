@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+
+import { normalizeRenderableSlot } from "@/lib/renderable-slot";
 import { cn } from "@/lib/utils";
 
 export interface LinkedListRowProps {
@@ -35,9 +37,9 @@ export function LinkedListRow({
   className,
   "data-testid": testId = "linked-list-row",
 }: LinkedListRowProps) {
-  const hasSecondary = secondary !== null && secondary !== undefined;
-  const hasBadges = badges !== null && badges !== undefined;
-  const hasTrailing = trailing !== null && trailing !== undefined;
+  const renderedSecondary = normalizeRenderableSlot(secondary);
+  const renderedBadges = normalizeRenderableSlot(badges);
+  const renderedTrailing = normalizeRenderableSlot(trailing);
 
   return (
     <Link
@@ -54,20 +56,29 @@ export function LinkedListRow({
               inline/block badge clusters via `primary` without triggering
               invalid HTML nesting (Badge renders a `<div>`). */}
           <div className="truncate font-medium leading-snug">{primary}</div>
-          {hasSecondary && (
-            <div className="truncate text-sm text-muted-foreground">
-              {secondary}
+          {renderedSecondary !== null && (
+            <div
+              data-linked-list-row-secondary="true"
+              className="truncate text-sm text-muted-foreground"
+            >
+              {renderedSecondary}
             </div>
           )}
-          {hasBadges && (
-            <div className="mt-1 flex flex-wrap items-center gap-1">
-              {badges}
+          {renderedBadges !== null && (
+            <div
+              data-linked-list-row-badges="true"
+              className="mt-1 flex flex-wrap items-center gap-1"
+            >
+              {renderedBadges}
             </div>
           )}
         </div>
-        {hasTrailing && (
-          <div className="shrink-0 text-xs text-muted-foreground">
-            {trailing}
+        {renderedTrailing !== null && (
+          <div
+            data-linked-list-row-trailing="true"
+            className="shrink-0 text-xs text-muted-foreground"
+          >
+            {renderedTrailing}
           </div>
         )}
       </div>

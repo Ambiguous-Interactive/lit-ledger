@@ -6,7 +6,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { ApiError } from "@lit-ledger/api-client";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { completeOidcCallback } from "@/lib/auth-api";
@@ -16,7 +16,7 @@ import {
   consumeOidcReturnDestination,
 } from "@/lib/auth-navigation";
 import { useAuth } from "@/lib/auth-context";
-import { AuthShell } from "@/pages/auth/LoginPage";
+import { AuthShell, ErrorRegion } from "@/pages/auth/LoginPage";
 
 function callbackErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
@@ -108,15 +108,7 @@ export function OidcCallbackPage() {
     return (
       <AuthShell title="Sign-in failed">
         <div className="flex flex-col gap-4">
-          <p
-            data-testid="oidc-callback-error"
-            role="alert"
-            aria-live="polite"
-            className="flex items-center gap-2 text-sm text-destructive"
-          >
-            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {error.message}
-          </p>
+          <ErrorRegion error={error.message} testId="oidc-callback-error" />
           <Button asChild variant="outline">
             <Link
               to="/login"

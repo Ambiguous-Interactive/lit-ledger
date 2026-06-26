@@ -25,8 +25,39 @@ ruleTester.run("no-reactnode-truthiness", rule, {
     {
       code: `
         function Banner({ title }: { title?: React.ReactNode }) {
-          const hasTitle = title !== null && title !== undefined;
-          return <>{hasTitle && <div>{title}</div>}</>;
+          return <>{title !== null && title !== undefined ? title : null}</>;
+        }
+      `,
+    },
+    {
+      code: `
+        import { normalizeRenderableSlot } from "@/lib/renderable-slot";
+        function Banner({ title }: { title?: React.ReactNode }) {
+          const renderedTitle = normalizeRenderableSlot(title);
+          return <>{renderedTitle !== null ? <div>{renderedTitle}</div> : null}</>;
+        }
+      `,
+    },
+    {
+      code: `
+        import { normalizeRenderableSlot as normalizeSlot } from "@/lib/renderable-slot";
+        function Banner({ title }: { title?: React.ReactNode }) {
+          const renderedTitle = normalizeSlot(title);
+          return <>{renderedTitle !== null ? <div>{renderedTitle}</div> : null}</>;
+        }
+      `,
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          return <>{title === null ? <div>No title</div> : null}</>;
+        }
+      `,
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          return <>{title !== null ? title : <div>No title</div>}</>;
         }
       `,
     },
@@ -110,6 +141,92 @@ ruleTester.run("no-reactnode-truthiness", rule, {
         }
       `,
       errors: [{ messageId: "reactNodeTruthiness" }],
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          return title !== null && title !== undefined ? <div>{title}</div> : null;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          return <>{title != null && <div>{title}</div>}</>;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          const hasTitle = title !== null && title !== undefined;
+          return <>{hasTitle && <div>{title}</div>}</>;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          return <>{title !== null && title !== undefined ? <div>{title}</div> : null}</>;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          const content = title != null ? <div>{title}</div> : null;
+          return <>{content}</>;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          return <>{title === null || title === undefined ? null : <div>{title}</div>}</>;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
+    },
+    {
+      code: `
+        function Banner({ title }: { title?: React.ReactNode }) {
+          function normalizeRenderableSlot(value: React.ReactNode) {
+            return value;
+          }
+          const renderedTitle: React.ReactNode = normalizeRenderableSlot(title);
+          return <>{renderedTitle !== null ? <div>{renderedTitle}</div> : null}</>;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
+    },
+    {
+      code: `
+        import { normalizeRenderableSlot } from "@/lib/renderable-slot";
+        function Banner({ title }: { title?: React.ReactNode }) {
+          function normalizeRenderableSlot(value: React.ReactNode) {
+            return value;
+          }
+          const renderedTitle: React.ReactNode = normalizeRenderableSlot(title);
+          return renderedTitle !== null ? <div>{renderedTitle}</div> : null;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
+    },
+    {
+      code: `
+        import { normalizeRenderableSlot } from "@/lib/renderable-slot";
+        function Banner({ title }: { title?: React.ReactNode }) {
+          let renderedTitle: React.ReactNode = normalizeRenderableSlot(title);
+          renderedTitle = title;
+          return <>{renderedTitle !== null ? <div>{renderedTitle}</div> : null}</>;
+        }
+      `,
+      errors: [{ messageId: "reactNodeNullishWrapper" }],
     },
   ],
 });

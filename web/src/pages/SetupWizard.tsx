@@ -14,7 +14,6 @@ import {
   SkipForward,
   Sparkles,
   Loader2,
-  AlertCircle,
   CheckCircle2,
   XCircle,
   Save,
@@ -30,7 +29,8 @@ import {
   CardDescription,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
+import { Badge, badgeVariants } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
 import {
   Dialog,
   DialogContent,
@@ -39,6 +39,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  OnboardingShell,
+  OnboardingStepIntro,
+} from "@/components/onboarding-shell";
 import { cn, normalizeLibraryPath } from "@/lib/utils";
 import { PathInputWithBrowser } from "@/components/filesystem";
 import { DependencyModeToggle } from "@/components/DependencyModeToggle";
@@ -176,6 +180,57 @@ function ProgressStepper({
   );
 }
 
+function useMountedRef() {
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  return mountedRef;
+}
+
+function useDelayedAction() {
+  const mountedRef = useMountedRef();
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    },
+    [],
+  );
+
+  return useCallback(
+    (action: () => void, delay: number) => {
+      if (!mountedRef.current) {
+        return;
+      }
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+      }
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        if (!mountedRef.current) {
+          return;
+        }
+        action();
+      }, delay);
+    },
+    [mountedRef],
+  );
+}
+
+function messageFromUnknownError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 // ---------------------------------------------------------------------------
 // Step 1: Welcome
 // ---------------------------------------------------------------------------
@@ -183,18 +238,12 @@ function ProgressStepper({
 function WelcomeStep({ onNext }: { onNext: () => void }) {
   return (
     <div className="flex flex-col items-center gap-8 text-center">
-      <div className="flex h-24 w-24 items-center justify-center rounded-full bg-primary/10">
-        <BookOpen className="h-12 w-12 text-primary" />
-      </div>
-      <div className="space-y-3">
-        <h2 className="text-3xl font-bold text-foreground">
-          Welcome to Lit Ledger
-        </h2>
-        <p className="mx-auto max-w-md text-lg text-muted-foreground">
-          Your personal library management system. Let's get everything set up
-          so you can start cataloguing your collection.
-        </p>
-      </div>
+      <OnboardingStepIntro
+        icon={BookOpen}
+        title="Welcome to Lit Ledger"
+        description="Your personal library management system. Let's get everything set up so you can start cataloguing your collection."
+        size="large"
+      />
       <Button size="lg" onClick={onNext} className="mt-4">
         Get Started
         <ChevronRight className="ml-2 h-4 w-4" />
@@ -278,19 +327,19 @@ function DataDirectoryStep({
 
   return (
     <div className="flex flex-col items-center gap-6">
-      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-        <FolderOpen className="h-8 w-8 text-primary" />
-      </div>
-      <div className="space-y-2 text-center">
-        <h2 className="text-2xl font-bold">Data Directory</h2>
-        <p className="mx-auto max-w-md text-muted-foreground">
-          Set via the{" "}
-          <code className="rounded bg-muted px-1.5 py-0.5 text-sm font-mono">
-            DATA_DIR
-          </code>{" "}
-          env var for first boot; override here to persist a runtime choice.
-        </p>
-      </div>
+      <OnboardingStepIntro
+        icon={FolderOpen}
+        title="Data Directory"
+        description={
+          <>
+            Set via the{" "}
+            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-sm">
+              DATA_DIR
+            </code>{" "}
+            env var for first boot; override here to persist a runtime choice.
+          </>
+        }
+      />
 
       <Card className="w-full max-w-md">
         <CardContent className="space-y-3 p-6">
@@ -334,29 +383,17 @@ function DataDirectoryStep({
               aria-describedby={saveError ? errorId : undefined}
             />
           )}
-          {saveError && (
-            <div
-              id={errorId}
-              role="alert"
-              className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{saveError}</span>
-            </div>
-          )}
+          {saveError && <Banner id={errorId} tone="error" title={saveError} />}
           {showBanner && (
-            <div
+            <Banner
               data-testid="data-dir-restart-banner"
-              role="status"
-              className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-bg p-3 text-sm text-foreground"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-              <span>
-                {lastSavedEmpty
+              tone="warning"
+              title={
+                lastSavedEmpty
                   ? "Override cleared. On next restart, the env-var DATA_DIR will apply."
-                  : "Saved. The change takes effect on next restart. Your data will not be moved automatically — ensure the new directory is ready."}
-              </span>
-            </div>
+                  : "Saved. The change takes effect on next restart. Your data will not be moved automatically — ensure the new directory is ready."
+              }
+            />
           )}
 
           <div className="flex items-center gap-2 pt-1">
@@ -522,6 +559,23 @@ function CalibreStep({
   const calibreMode = calibreModeDraft ?? persistedCalibreMode;
   const supervisor = useSupervisorReachable();
 
+  const persistCalibreMode = async () => {
+    if (calibreModeDraft === null) {
+      return;
+    }
+    try {
+      await setConfig(calibreModeKey, calibreModeDraft);
+      void queryClient.invalidateQueries({
+        queryKey: ["config", calibreModeKey],
+      });
+    } catch (err) {
+      const message = messageFromUnknownError(err);
+      throw new Error(`Failed to save Calibre dependency mode: ${message}`, {
+        cause: err,
+      });
+    }
+  };
+
   // Toggle changes state ONLY locally — no eager persistence. The flag is
   // written on Continue / Skip so the user's intent can't become orphaned.
   const handleToggle = (next: boolean) => {
@@ -548,12 +602,10 @@ function CalibreStep({
         queryKey: ["config", "calibre_enabled"],
       });
     } catch (err) {
-      // Best-effort: don't block advance. Surface a non-blocking warning.
-      const message = err instanceof Error ? err.message : "Unknown error";
-      if (mountedRef.current) {
-        setWarning(`Saved your choice but flag persistence failed: ${message}`);
-      }
-      console.error("Failed to persist calibre_enabled:", message);
+      const message = messageFromUnknownError(err);
+      throw new Error(`Failed to save calibre_enabled: ${message}`, {
+        cause: err,
+      });
     }
   };
 
@@ -606,7 +658,7 @@ function CalibreStep({
       const libraryId = resp.data.id ?? null;
       if (libraryId) {
         triggerCalibreSync(libraryId).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = messageFromUnknownError(err);
           console.warn("Calibre auto-sync failed to start:", msg);
           pushWizardWarning(
             `calibre-sync-failed-${draft.key}`,
@@ -617,7 +669,7 @@ function CalibreStep({
       }
       return { libraryId, alreadyExisted: false };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = messageFromUnknownError(err);
       const alreadyExists =
         /already exists/i.test(msg) ||
         /already registered/i.test(msg) ||
@@ -634,8 +686,7 @@ function CalibreStep({
         );
         if (match) {
           triggerCalibreSync(match.id).catch((syncErr: unknown) => {
-            const sm =
-              syncErr instanceof Error ? syncErr.message : String(syncErr);
+            const sm = messageFromUnknownError(syncErr);
             console.warn("Calibre auto-sync failed to start (409 path):", sm);
             pushWizardWarning(
               `calibre-sync-failed-${draft.key}`,
@@ -657,7 +708,7 @@ function CalibreStep({
         );
         return { libraryId: null, alreadyExisted: true };
       } catch (listErr: unknown) {
-        const lm = listErr instanceof Error ? listErr.message : String(listErr);
+        const lm = messageFromUnknownError(listErr);
         console.warn(
           "Failed to list Calibre libraries for 409 sync lookup:",
           lm,
@@ -669,24 +720,28 @@ function CalibreStep({
 
   const createLibraryMutation = useMutation({
     mutationFn: async () => {
+      await persistCalibreMode();
       // Seed all drafts as pending upfront so per-row badges render
-      // immediately once the user hits Save & Continue.
+      // once the critical setup progress writes have succeeded.
       const initial: Record<string, DraftStatus> = {};
       for (const d of drafts) {
         const nm = d.name.trim();
         const pth = d.libraryPath.trim();
         if (nm && pth) initial[d.key] = "pending";
       }
-      setDraftStatuses(initial);
 
       await persistEnabledFlag(true);
       try {
         await updateWizardStep("calibre", {
           calibre: { enabled: true, name, libraryPath },
         });
-      } catch {
-        // Non-fatal — wizard progression still saves overall status.
+      } catch (err) {
+        const message = messageFromUnknownError(err);
+        throw new Error(`Failed to save Calibre wizard step: ${message}`, {
+          cause: err,
+        });
       }
+      setDraftStatuses(initial);
 
       const results: Array<{
         draft: CalibreLibraryDraft;
@@ -705,7 +760,7 @@ function CalibreStep({
           }
           results.push({ draft: d, ok: true });
         } catch (err) {
-          const m = err instanceof Error ? err.message : String(err);
+          const m = messageFromUnknownError(err);
           console.warn("Failed to create Calibre library:", m);
           pushWizardWarning(
             `calibre-extra-failed-${d.key}`,
@@ -745,6 +800,7 @@ function CalibreStep({
     },
     onError: (err: Error) => {
       if (!mountedRef.current) return;
+      setDraftStatuses({});
       setError(err.message || "Failed to register Calibre library.");
       setSuccess(false);
     },
@@ -755,20 +811,35 @@ function CalibreStep({
   // we can share one mutation between two buttons.
   const disableAndAdvance = useMutation({
     mutationFn: async (after: () => void) => {
+      await persistCalibreMode();
       await persistEnabledFlag(false);
-      await updateWizardStep("calibre", { calibre: { enabled: false } });
+      try {
+        await updateWizardStep("calibre", { calibre: { enabled: false } });
+      } catch (err) {
+        const message = messageFromUnknownError(err);
+        throw new Error(
+          `Failed to save disabled Calibre wizard step: ${message}`,
+          {
+            cause: err,
+          },
+        );
+      }
       return after;
     },
     onSuccess: (after) => {
       if (mountedRef.current) after();
     },
-    onError: (_err, after) => {
-      // Still advance — persisting is best-effort.
-      if (mountedRef.current) after();
+    onError: (err: Error) => {
+      if (mountedRef.current) {
+        setError(err.message || "Failed to save Calibre settings.");
+      }
     },
   });
 
   const handleContinue = () => {
+    if (enabledLoading) {
+      return;
+    }
     if (enabled) {
       if (!libraryPath.trim() || !name.trim()) {
         setError("Library name and path are required.");
@@ -781,12 +852,16 @@ function CalibreStep({
   };
 
   const handleSkip = () => {
+    if (enabledLoading) {
+      return;
+    }
     setEnabledDraft(false);
     disableAndAdvance.mutate(onSkip);
   };
 
   const isPending =
     createLibraryMutation.isPending || disableAndAdvance.isPending;
+  const actionDisabled = isPending || enabledLoading;
 
   const statusBadgeFor = (key: string) => {
     const s = draftStatuses[key];
@@ -812,17 +887,12 @@ function CalibreStep({
 
   return (
     <div className="flex flex-col items-center gap-6">
-      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-        <BookOpen className="h-8 w-8 text-primary" />
-      </div>
-      <div className="space-y-2 text-center">
-        <h2 className="text-2xl font-bold">Calibre Integration</h2>
-        <p className="mx-auto max-w-md text-muted-foreground">
-          Connect your Calibre library to automatically import and sync your
-          ebook collection.
-        </p>
-        <Badge variant="secondary">Optional</Badge>
-      </div>
+      <OnboardingStepIntro
+        icon={BookOpen}
+        title="Calibre Integration"
+        description="Connect your Calibre library to automatically import and sync your ebook collection."
+        meta={<Badge variant="secondary">Optional</Badge>}
+      />
 
       <Card className="w-full max-w-md">
         <CardContent className="space-y-4 p-6">
@@ -1113,33 +1183,13 @@ function CalibreStep({
             </p>
           )}
 
-          {error && (
-            <div
-              id={errorId}
-              role="alert"
-              className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive"
-            >
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              {error}
-            </div>
-          )}
-          {warning && !error && (
-            <div
-              role="status"
-              className="flex items-center gap-2 rounded-md bg-warning-bg p-3 text-sm text-foreground"
-            >
-              <AlertCircle className="h-4 w-4 shrink-0 text-warning" />
-              {warning}
-            </div>
-          )}
+          {error && <Banner id={errorId} tone="error" title={error} />}
+          {warning && !error && <Banner tone="warning" title={warning} />}
           {success && (
-            <div
-              role="status"
-              className="flex items-center gap-2 rounded-md bg-success-bg p-3 text-sm text-foreground"
-            >
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-              Calibre library registered successfully!
-            </div>
+            <Banner
+              tone="success"
+              title="Calibre library registered successfully!"
+            />
           )}
         </CardContent>
       </Card>
@@ -1149,13 +1199,13 @@ function CalibreStep({
           <ChevronLeft className="mr-2 h-4 w-4" />
           Back
         </Button>
-        <Button variant="ghost" onClick={handleSkip} disabled={isPending}>
+        <Button variant="ghost" onClick={handleSkip} disabled={actionDisabled}>
           <SkipForward className="mr-2 h-4 w-4" />
           Skip
         </Button>
         <Button
           onClick={handleContinue}
-          disabled={isPending || (enabled && !libraryPath.trim())}
+          disabled={actionDisabled || (enabled && !libraryPath.trim())}
         >
           {isPending ? (
             <>
@@ -1298,17 +1348,12 @@ function ImportStep({
 
   return (
     <div className="flex flex-col items-center gap-6">
-      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-        <Upload className="h-8 w-8 text-primary" />
-      </div>
-      <div className="space-y-2 text-center">
-        <h2 className="text-2xl font-bold">Import Existing Data</h2>
-        <p className="mx-auto max-w-md text-muted-foreground">
-          Import your book collection from another source. You can always import
-          more data later from the Import/Export page.
-        </p>
-        <Badge variant="secondary">Optional</Badge>
-      </div>
+      <OnboardingStepIntro
+        icon={Upload}
+        title="Import Existing Data"
+        description="Import your book collection from another source. You can always import more data later from the Import/Export page."
+        meta={<Badge variant="secondary">Optional</Badge>}
+      />
 
       <input
         ref={fileInputRef}
@@ -1319,35 +1364,35 @@ function ImportStep({
       />
 
       <div className="grid w-full max-w-lg gap-3 sm:grid-cols-3">
-        <Card
-          className="cursor-pointer transition-shadow hover:shadow-md"
+        <button
+          type="button"
+          disabled={isPending}
+          className="flex min-h-32 flex-col items-center justify-center gap-2 rounded-lg border border-border-subtle bg-card p-6 text-center text-card-foreground shadow-[var(--shadow-1)] transition-shadow hover:shadow-[var(--shadow-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50"
           onClick={() => !isPending && handleFileSelect("librarything")}
         >
-          <CardContent className="flex flex-col items-center gap-2 p-6 text-center">
-            <BookOpen className="h-8 w-8 text-primary" />
-            <span className="text-sm font-medium">LibraryThing TSV</span>
-          </CardContent>
-        </Card>
+          <BookOpen aria-hidden="true" className="h-8 w-8 text-primary" />
+          <span className="text-sm font-medium">LibraryThing TSV</span>
+        </button>
 
-        <Card
-          className="cursor-pointer transition-shadow hover:shadow-md"
+        <button
+          type="button"
+          disabled={isPending}
+          className="flex min-h-32 flex-col items-center justify-center gap-2 rounded-lg border border-border-subtle bg-card p-6 text-center text-card-foreground shadow-[var(--shadow-1)] transition-shadow hover:shadow-[var(--shadow-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50"
           onClick={() => !isPending && handleFileSelect("csv")}
         >
-          <CardContent className="flex flex-col items-center gap-2 p-6 text-center">
-            <Upload className="h-8 w-8 text-primary" />
-            <span className="text-sm font-medium">CSV File</span>
-          </CardContent>
-        </Card>
+          <Upload aria-hidden="true" className="h-8 w-8 text-primary" />
+          <span className="text-sm font-medium">CSV File</span>
+        </button>
 
-        <Card
-          className="cursor-pointer transition-shadow hover:shadow-md"
+        <button
+          type="button"
+          disabled={isPending}
+          className="flex min-h-32 flex-col items-center justify-center gap-2 rounded-lg border border-border-subtle bg-card p-6 text-center text-card-foreground shadow-[var(--shadow-1)] transition-shadow hover:shadow-[var(--shadow-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50"
           onClick={() => !isPending && handleFileSelect("json")}
         >
-          <CardContent className="flex flex-col items-center gap-2 p-6 text-center">
-            <Upload className="h-8 w-8 text-primary" />
-            <span className="text-sm font-medium">JSON Backup</span>
-          </CardContent>
-        </Card>
+          <Upload aria-hidden="true" className="h-8 w-8 text-primary" />
+          <span className="text-sm font-medium">JSON Backup</span>
+        </button>
       </div>
 
       {isPending && (
@@ -1358,21 +1403,17 @@ function ImportStep({
       )}
 
       {importError && (
-        <div className="flex w-full max-w-lg items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          {importError}
-        </div>
+        <Banner className="w-full max-w-lg" tone="error" title={importError} />
       )}
 
       {importResult && (
-        <div className="flex w-full max-w-lg items-center gap-2 rounded-md bg-success-bg p-3 text-sm text-foreground">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-          <span>
-            Imported {importResult.recordCount ?? 0} record
-            {importResult.recordCount !== 1 ? "s" : ""} from{" "}
-            {importResult.source}.
-          </span>
-        </div>
+        <Banner
+          className="w-full max-w-lg"
+          tone="success"
+          title={`Imported ${importResult.recordCount ?? 0} record${
+            importResult.recordCount !== 1 ? "s" : ""
+          } from ${importResult.source}.`}
+        />
       )}
 
       <p className="text-xs text-muted-foreground">
@@ -1415,6 +1456,8 @@ function ExternalAPIsStep({
   const [apiKeyDraft, setApiKeyDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useMountedRef();
+  const scheduleDelayedAction = useDelayedAction();
 
   const { data: existing } = useQuery({
     queryKey: ["config", "google_books_api_key"],
@@ -1427,11 +1470,17 @@ function ExternalAPIsStep({
   const mutation = useMutation({
     mutationFn: () => setConfig("google_books_api_key", apiKey),
     onSuccess: () => {
+      if (!mountedRef.current) {
+        return;
+      }
       setSaved(true);
       setError(null);
-      setTimeout(onNext, 600);
+      scheduleDelayedAction(onNext, 600);
     },
     onError: (err: Error) => {
+      if (!mountedRef.current) {
+        return;
+      }
       setError(err.message);
       setSaved(false);
     },
@@ -1439,17 +1488,12 @@ function ExternalAPIsStep({
 
   return (
     <div className="flex flex-col items-center gap-6">
-      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-        <Key className="h-8 w-8 text-primary" />
-      </div>
-      <div className="space-y-2 text-center">
-        <h2 className="text-2xl font-bold">External APIs</h2>
-        <p className="mx-auto max-w-md text-muted-foreground">
-          Configure API keys for metadata enrichment. A Google Books API key
-          enables automatic book metadata lookup.
-        </p>
-        <Badge variant="secondary">Optional</Badge>
-      </div>
+      <OnboardingStepIntro
+        icon={Key}
+        title="External APIs"
+        description="Configure API keys for metadata enrichment. A Google Books API key enables automatic book metadata lookup."
+        meta={<Badge variant="secondary">Optional</Badge>}
+      />
 
       <Card className="w-full max-w-md">
         <CardHeader>
@@ -1478,18 +1522,8 @@ function ExternalAPIsStep({
             type="password"
           />
 
-          {error && (
-            <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              {error}
-            </div>
-          )}
-          {saved && (
-            <div className="flex items-center gap-2 rounded-md bg-success-bg p-3 text-sm text-foreground">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-              API key saved!
-            </div>
-          )}
+          {error && <Banner tone="error" title={error} />}
+          {saved && <Banner tone="success" title="API key saved!" />}
         </CardContent>
       </Card>
 
@@ -1572,33 +1606,69 @@ function LLMSetupStep({
   >(null);
   const ollamaMode = ollamaModeDraft ?? persistedOllamaMode;
   const supervisor = useSupervisorReachable();
+  const mountedRef = useMountedRef();
+  const scheduleDelayedAction = useDelayedAction();
+
+  const persistOllamaMode = async () => {
+    if (ollamaModeDraft === null) {
+      return;
+    }
+    try {
+      await setConfig(ollamaModeKey, ollamaModeDraft);
+    } catch (err) {
+      const message = messageFromUnknownError(err);
+      throw new Error(`Failed to save Ollama dependency mode: ${message}`, {
+        cause: err,
+      });
+    }
+  };
 
   const mutation = useMutation({
-    mutationFn: () => setConfig("llm_model", selectedModel),
+    mutationFn: async () => {
+      await persistOllamaMode();
+      return setConfig("llm_model", selectedModel);
+    },
     onSuccess: () => {
+      if (!mountedRef.current) {
+        return;
+      }
       setSaved(true);
       setError(null);
-      setTimeout(onNext, 600);
+      scheduleDelayedAction(onNext, 600);
     },
     onError: (err: Error) => {
+      if (!mountedRef.current) {
+        return;
+      }
       setError(err.message);
       setSaved(false);
+    },
+  });
+  const continueMutation = useMutation({
+    mutationFn: persistOllamaMode,
+    onSuccess: () => {
+      if (!mountedRef.current) {
+        return;
+      }
+      setError(null);
+      onNext();
+    },
+    onError: (err: Error) => {
+      if (!mountedRef.current) {
+        return;
+      }
+      setError(err.message);
     },
   });
 
   return (
     <div className="flex flex-col items-center gap-6">
-      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-        <Brain className="h-8 w-8 text-primary" />
-      </div>
-      <div className="space-y-2 text-center">
-        <h2 className="text-2xl font-bold">LLM Setup</h2>
-        <p className="mx-auto max-w-md text-muted-foreground">
-          Connect to Ollama for AI-powered recommendations and book metadata
-          enhancement.
-        </p>
-        <Badge variant="secondary">Optional</Badge>
-      </div>
+      <OnboardingStepIntro
+        icon={Brain}
+        title="LLM Setup"
+        description="Connect to Ollama for AI-powered recommendations and book metadata enhancement."
+        meta={<Badge variant="secondary">Optional</Badge>}
+      />
 
       <Card className="w-full max-w-md">
         <CardContent className="space-y-4 p-6">
@@ -1661,12 +1731,7 @@ function LLMSetupStep({
                 </p>
               )}
 
-              {status?.error && (
-                <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  {status.error}
-                </div>
-              )}
+              {status?.error && <Banner tone="error" title={status.error} />}
 
               {status?.available &&
                 status.models &&
@@ -1677,19 +1742,24 @@ function LLMSetupStep({
                     </label>
                     <div className="flex flex-wrap gap-2">
                       {status.models.map((model) => (
-                        <Badge
+                        <button
                           key={model}
-                          variant={
-                            selectedModel === model ? "default" : "outline"
-                          }
-                          className="cursor-pointer"
+                          type="button"
+                          aria-pressed={selectedModel === model}
+                          className={cn(
+                            badgeVariants({
+                              variant:
+                                selectedModel === model ? "default" : "outline",
+                            }),
+                            "cursor-pointer",
+                          )}
                           onClick={() => {
                             setSelectedModelDraft(model);
                             setSaved(false);
                           }}
                         >
                           {model}
-                        </Badge>
+                        </button>
                       ))}
                     </div>
                     {selectedModel && (
@@ -1710,18 +1780,8 @@ function LLMSetupStep({
             </>
           )}
 
-          {error && (
-            <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              {error}
-            </div>
-          )}
-          {saved && (
-            <div className="flex items-center gap-2 rounded-md bg-success-bg p-3 text-sm text-foreground">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-              Model preference saved!
-            </div>
-          )}
+          {error && <Banner tone="error" title={error} />}
+          {saved && <Banner tone="success" title="Model preference saved!" />}
         </CardContent>
       </Card>
 
@@ -1752,8 +1812,11 @@ function LLMSetupStep({
             )}
           </Button>
         ) : (
-          <Button onClick={onNext}>
-            Continue
+          <Button
+            onClick={() => continueMutation.mutate()}
+            disabled={continueMutation.isPending}
+          >
+            {continueMutation.isPending ? "Saving..." : "Continue"}
             <ChevronRight className="ml-2 h-4 w-4" />
           </Button>
         )}
@@ -1785,6 +1848,8 @@ function ThemeStep({
   const [selectedThemeDraft, setSelectedThemeDraft] =
     useState<ThemeDefinition | null>(null);
   const [saved, setSaved] = useState(false);
+  const mountedRef = useMountedRef();
+  const scheduleDelayedAction = useDelayedAction();
   const persistedTheme = (() => {
     if (currentThemeData?.data.value) {
       const parsed = parseTheme(currentThemeData.data.value);
@@ -1799,9 +1864,12 @@ function ThemeStep({
   const mutation = useMutation({
     mutationFn: () => setConfig("theme", JSON.stringify(selectedTheme)),
     onSuccess: () => {
+      if (!mountedRef.current) {
+        return;
+      }
       setSaved(true);
       void queryClient.invalidateQueries({ queryKey: ["config", "theme"] });
-      setTimeout(onNext, 400);
+      scheduleDelayedAction(onNext, 400);
     },
   });
 
@@ -1814,64 +1882,58 @@ function ThemeStep({
 
   return (
     <div className="flex flex-col items-center gap-6">
-      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10">
-        <Palette className="h-8 w-8 text-primary" />
-      </div>
-      <div className="space-y-2 text-center">
-        <h2 className="text-2xl font-bold">Choose Your Theme</h2>
-        <p className="mx-auto max-w-md text-muted-foreground">
-          Pick a color theme for your library. You can always change this later
-          in Settings.
-        </p>
-      </div>
+      <OnboardingStepIntro
+        icon={Palette}
+        title="Choose Your Theme"
+        description="Pick a color theme for your library. You can always change this later in Settings."
+      />
 
       <div className="grid w-full max-w-2xl gap-4 sm:grid-cols-2">
         {builtInThemes.map((theme) => {
           const isSelected = selectedTheme.name === theme.name;
           return (
-            <Card
+            <button
+              type="button"
               key={theme.name}
+              aria-pressed={isSelected}
               className={cn(
-                "cursor-pointer transition-all hover:shadow-md",
+                "w-full rounded-lg border border-border-subtle bg-card p-4 text-left text-card-foreground shadow-[var(--shadow-1)] transition-all hover:shadow-[var(--shadow-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                 isSelected &&
                   "ring-2 ring-primary ring-offset-2 ring-offset-background",
               )}
               onClick={() => handleThemeSelect(theme)}
             >
-              <CardContent className="p-4">
-                <div className="flex items-center gap-3">
-                  <span
-                    className="h-9 w-9 rounded-md border border-border shadow-sm"
-                    style={{
-                      background: `linear-gradient(135deg, ${theme.colors.background} 0%, ${theme.colors.background} 48%, ${theme.colors.primary} 48%, ${theme.colors.primary} 100%)`,
-                    }}
-                    aria-hidden="true"
-                  />
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-semibold">{theme.name}</h3>
-                      {isSelected && <Check className="h-4 w-4 text-primary" />}
-                    </div>
-                    {/* Color preview */}
-                    <div className="mt-2 flex gap-1.5">
-                      {[
-                        theme.colors.primary,
-                        theme.colors.secondary,
-                        theme.colors.accent,
-                        theme.colors.background,
-                        theme.colors.foreground,
-                      ].map((color, i) => (
-                        <div
-                          key={i}
-                          className="h-6 w-6 rounded-full border border-black/10"
-                          style={{ backgroundColor: color }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+              <span className="flex items-center gap-3">
+                <span
+                  className="h-9 w-9 shrink-0 rounded-md border border-border shadow-sm"
+                  style={{
+                    background: `linear-gradient(135deg, ${theme.colors.background} 0%, ${theme.colors.background} 48%, ${theme.colors.primary} 48%, ${theme.colors.primary} 100%)`,
+                  }}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-2">
+                    <span className="font-semibold">{theme.name}</span>
+                    {isSelected && <Check className="h-4 w-4 text-primary" />}
+                  </span>
+                  <span className="mt-2 flex gap-1.5" aria-hidden="true">
+                    {[
+                      theme.colors.primary,
+                      theme.colors.secondary,
+                      theme.colors.accent,
+                      theme.colors.background,
+                      theme.colors.foreground,
+                    ].map((color, i) => (
+                      <span
+                        key={i}
+                        className="h-6 w-6 rounded-full border border-border"
+                        style={{ backgroundColor: color }}
+                      />
+                    ))}
+                  </span>
+                </span>
+              </span>
+            </button>
           );
         })}
       </div>
@@ -1914,12 +1976,14 @@ function CompleteStep({
   onFinish,
   onBack,
   isFinishing,
+  error,
 }: {
   completedSteps: Set<string>;
   skippedSteps: Set<string>;
   onFinish: () => void;
   onBack: () => void;
   isFinishing: boolean;
+  error?: string | null;
 }) {
   // All steps except welcome and complete (which are always "done")
   const configurableSteps = STEPS.filter(
@@ -1928,16 +1992,12 @@ function CompleteStep({
 
   return (
     <div className="flex flex-col items-center gap-6">
-      <div className="flex h-24 w-24 items-center justify-center rounded-full bg-primary/10">
-        <Sparkles className="h-12 w-12 text-primary" />
-      </div>
-      <div className="space-y-2 text-center">
-        <h2 className="text-3xl font-bold">You're All Set!</h2>
-        <p className="mx-auto max-w-md text-muted-foreground">
-          Here's a summary of your setup. You can always adjust these settings
-          later.
-        </p>
-      </div>
+      <OnboardingStepIntro
+        icon={Sparkles}
+        title="You're All Set!"
+        description="Here's a summary of your setup. You can always adjust these settings later."
+        size="large"
+      />
 
       <Card className="w-full max-w-md">
         <CardContent className="space-y-3 p-6">
@@ -1971,6 +2031,8 @@ function CompleteStep({
           })}
         </CardContent>
       </Card>
+
+      {error ? <Banner tone="error" title={error} /> : null}
 
       <div className="flex gap-3">
         <Button variant="outline" onClick={onBack}>
@@ -2053,6 +2115,7 @@ function SetupWizard() {
     useState<Set<string> | null>(null);
   const [skippedStepsOverride, setSkippedStepsOverride] =
     useState<Set<string> | null>(null);
+  const [navigationError, setNavigationError] = useState<string | null>(null);
 
   const currentStepIndex = currentStepOverride ?? initialStepIndex;
   const completedSteps = completedStepsOverride ?? initialCompletedSteps;
@@ -2113,6 +2176,10 @@ function SetupWizard() {
       console.error("Failed to complete wizard:", err.message);
     },
   });
+  const finishError =
+    finishMutation.error instanceof Error
+      ? `Failed to complete setup: ${finishMutation.error.message}`
+      : null;
 
   const goToStep = useCallback(
     (
@@ -2120,18 +2187,34 @@ function SetupWizard() {
       overrideCompleted?: Set<string>,
       overrideSkipped?: Set<string>,
     ) => {
-      setCurrentStepOverride(index);
       const step = STEPS[index];
       const completed = overrideCompleted ?? completedSteps;
       const skipped = overrideSkipped ?? skippedSteps;
+      if (stepMutation.isPending) {
+        return;
+      }
+      setNavigationError(null);
       // Save current step position to backend
-      stepMutation.mutate({
-        step: step.id,
-        stepData: Object.fromEntries([
-          ...Array.from(completed).map((s) => [s, "completed"]),
-          ...Array.from(skipped).map((s) => [s, "skipped"]),
-        ]),
-      });
+      stepMutation.mutate(
+        {
+          step: step.id,
+          stepData: Object.fromEntries([
+            ...Array.from(completed).map((s) => [s, "completed"]),
+            ...Array.from(skipped).map((s) => [s, "skipped"]),
+          ]),
+        },
+        {
+          onSuccess: () => {
+            setCurrentStepOverride(index);
+            setCompletedStepsOverride(new Set(completed));
+            setSkippedStepsOverride(new Set(skipped));
+          },
+          onError: (err: Error) => {
+            const message = err.message || "Failed to save setup progress.";
+            setNavigationError(`Failed to save setup progress: ${message}`);
+          },
+        },
+      );
     },
     [stepMutation, completedSteps, skippedSteps],
   );
@@ -2142,8 +2225,6 @@ function SetupWizard() {
     newCompleted.add(currentStep.id);
     const newSkipped = new Set(skippedSteps);
     newSkipped.delete(currentStep.id);
-    setCompletedStepsOverride(newCompleted);
-    setSkippedStepsOverride(newSkipped);
     if (currentStepIndex < STEPS.length - 1) {
       goToStep(currentStepIndex + 1, newCompleted, newSkipped);
     }
@@ -2153,7 +2234,6 @@ function SetupWizard() {
     const currentStep = STEPS[currentStepIndex];
     const newSkipped = new Set(skippedSteps);
     newSkipped.add(currentStep.id);
-    setSkippedStepsOverride(newSkipped);
     if (currentStepIndex < STEPS.length - 1) {
       goToStep(currentStepIndex + 1, completedSteps, newSkipped);
     }
@@ -2172,12 +2252,16 @@ function SetupWizard() {
     skippedStepsOverride === null
   ) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-foreground">
+      <OnboardingShell
+        kind="setup"
+        data-testid="setup-wizard-root"
+        contentClassName="pb-12"
+      >
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
           Loading setup wizard...
         </div>
-      </div>
+      </OnboardingShell>
     );
   }
 
@@ -2231,9 +2315,13 @@ function SetupWizard() {
           <CompleteStep
             completedSteps={completedSteps}
             skippedSteps={skippedSteps}
-            onFinish={() => finishMutation.mutate()}
+            onFinish={() => {
+              finishMutation.reset();
+              finishMutation.mutate();
+            }}
             onBack={goBack}
             isFinishing={finishMutation.isPending}
+            error={finishError}
           />
         );
       default:
@@ -2242,23 +2330,31 @@ function SetupWizard() {
   }
 
   return (
-    <div
-      className="flex min-h-screen flex-col bg-background text-foreground"
+    <OnboardingShell
+      kind="setup"
       data-testid="setup-wizard-root"
+      header={
+        <>
+          <ProgressStepper
+            currentIndex={currentStepIndex}
+            completedSteps={completedSteps}
+          />
+          <WizardWarningBanner />
+        </>
+      }
+      contentClassName="pb-12"
     >
-      {/* Progress stepper at top */}
-      <ProgressStepper
-        currentIndex={currentStepIndex}
-        completedSteps={completedSteps}
-      />
-
-      <WizardWarningBanner />
-
-      {/* Main content area */}
-      <div className="flex flex-1 items-center justify-center px-4 pb-12">
-        <div className="w-full max-w-2xl">{renderStep()}</div>
+      <div className="w-full max-w-2xl space-y-4">
+        {navigationError ? (
+          <Banner
+            data-testid="wizard-navigation-error"
+            tone="error"
+            title={navigationError}
+          />
+        ) : null}
+        {renderStep()}
       </div>
-    </div>
+    </OnboardingShell>
   );
 }
 
@@ -2283,15 +2379,13 @@ function WizardWarningBanner() {
   return (
     <div className="mx-auto w-full max-w-2xl px-4 pt-4">
       {warnings.map((w) => (
-        <div
+        <Banner
           key={w.id}
           data-testid="wizard-warning-banner"
-          role="status"
-          className="mb-2 flex items-start gap-2 rounded-md bg-warning-bg p-3 text-sm text-foreground"
-        >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-          <span>{w.message}</span>
-        </div>
+          className="mb-2"
+          tone="warning"
+          title={w.message}
+        />
       ))}
     </div>
   );

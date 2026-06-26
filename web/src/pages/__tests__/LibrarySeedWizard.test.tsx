@@ -59,9 +59,14 @@ function mount() {
 
 describe("LibrarySeedWizard", () => {
   it("renders the three offer cards plus the skip button", () => {
-    mount();
+    const { container } = mount();
 
     expect(screen.getByTestId("library-seed-wizard-root")).toBeInTheDocument();
+    expect(
+      container.querySelector('[data-onboarding-shell="library-seed"]'),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Lit Ledger")).toHaveClass("ll-eyebrow");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveClass("ll-serif");
     expect(screen.getByTestId("seed-offer-manual")).toBeInTheDocument();
     expect(screen.getByTestId("seed-offer-calibre")).toBeInTheDocument();
     expect(screen.getByTestId("seed-offer-import")).toBeInTheDocument();
