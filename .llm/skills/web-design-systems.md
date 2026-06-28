@@ -132,6 +132,8 @@ Rules:
 ## Color Palette Rules
 
 - Define semantic tokens (`--color-primary`), not raw hex values
+- When documenting token tables, add or update an automated parity check against
+  the runtime token source so docs, CSS fallbacks, and theme code cannot drift
 - Every foreground/background pair MUST meet WCAG 2.2 AA contrast (4.5:1)
 - Support light and dark modes using `prefers-color-scheme` or class toggle
 - Always set `color-scheme` so browser-native UI adapts (scrollbars, form controls):

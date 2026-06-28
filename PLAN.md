@@ -2791,6 +2791,130 @@ UI surface area.
   forms.
 - Reduced-motion and forced-colors smoke checks for interactive states.
 
+## Phase 6.6: Design System Re-baseline
+
+### Goal
+
+Re-align the production design system onto the reworked Claude Design export
+(`design-system/`) as the single source of truth: ship the new `dispatch` theme,
+adopt the export's revised token values, rebuild the export's behavior contracts,
+and migrate the new and deferred surfaces — without regressing the accessibility
+and parity gates established in Phase 6.5.
+
+### Context
+
+After Phase 6.5 productionized the warm/paper/dusk system, the design export was
+reworked into a higher-fidelity, store-driven artifact (new file layout, a fourth
+`dispatch` theme, tighter density, revised dusk/muted values, a paginated reader,
+patron/shelf/recommendation surfaces, and full mobile parity). Production drifted
+from it, and the export structurally broke the existing contract checker. This
+phase treats the reworked export as canonical and brings production back into
+alignment. Decisions: ship `dispatch` to production, adopt the export's token
+values, pull patron/reader/mobile surfaces forward, and record the work here
+rather than re-opening Phase 6.5.
+
+### Implementation
+
+- [x] Rebuild the design-system contract checker for the reworked export
+      structure. ✅ `scripts/check-design-system-contracts.mjs` dropped the
+      removed canvas/`screens-admin-2.jsx` contracts, re-points the loans
+      contract at `admin-loans.jsx` (store `.loans.filter(...)` derived rows, no
+      unfiltered `st.loans.map`), detects the active tweak state from
+      `useTweaks(...)` instead of a hardcoded identifier, and keeps the
+      controlled-input and production-import-ban contracts. The export's HTML
+      entrypoint was renamed to kebab-case `lit-ledger.html`. Self-tests
+      (`check-design-system-contracts.test.mjs`) were rewritten to the new
+      structure; `make lint-design-system-contracts` and
+      `make test-design-system-contracts` pass.
+- [x] Re-baseline the web token bridge (`web/src/index.css`) onto the export
+      values. ✅ Density adopts the export scale (compact 42/16/`8 14`,
+      comfortable 52/22/`12 16`, spacious 64/30/`16 20`); dusk accent moves to
+      `#c4742f`; warm/paper/dusk `--ll-fg-3` ship as `#805936`/`#7a614b`/`#a89173`;
+      per-theme `--ll-heading-transform`/`--ll-heading-weight` vars were added and
+      consumed by `.ll-serif`.
+- [x] Add `dispatch` as a fourth production built-in theme. ✅ `web/src/index.css`
+      gains a `[data-theme="dispatch"]` block (signal-red palette, Geist
+      stacks, tighter radii, lowercase headings), and `web/src/lib/themes.ts`
+      gains the `Dispatch` built-in plus a `ThemeAppearance` model
+      (`web/src/lib/types.ts`) carrying per-theme fonts/radii/heading.
+      `applyTheme(colors, appearance)` applies those at runtime and resets to the
+      default look for themes without an appearance; the three call sites
+      (`App.tsx`, `Settings.tsx`, `SetupWizard.tsx`) pass the appearance.
+- [x] Keep every built-in primary action above WCAG AA after the accent rework.
+      ✅ `getPrimaryActionColors` now lightens hover/pressed on dark themes
+      (darkening sinks the dark label below AA) and darkens on light themes; the
+      bright export accents stay as the identity color while dusk (4.91/5.83/6.53)
+      and dispatch (5.32/5.92/6.43 with a dark label) clear 4.5:1 on every state.
+      Persisted pre-rework dusk/muted values canonicalize to the new built-ins.
+- [x] Mirror the reworked tokens and the dispatch theme into the mobile theme
+      module and parity test. ✅ `apps/mobile/src/theme/tokens.ts` adds the
+      dispatch theme, makes radii and fonts per-theme (Geist + tight radii for
+      dispatch), and adopts the new density/accent/fg values;
+      `theme-parity.test.ts` covers all four themes, reads per-theme radii/fonts
+      with `:root` fallback, and encodes the compact-density divergence.
+- [x] Resolve the export-vs-accessibility conflicts the rework surfaced. ✅ Web
+      compact rows use the export's 42px while mobile pins compact `rowHeight` to
+      the 44px WCAG touch-target floor (the single intentional web/mobile
+      divergence, encoded in `theme-parity.test.ts`); button accents are computed
+      AA-safe as above.
+- [x] Update `.llm/design-system.md` for the four-theme model, the revised
+      density table, the dispatch typography/heading treatment, and the
+      identity-accent-vs-AA-button-shade rule. ✅
+- [ ] Promote the reworked export primitives to typed, accessible
+      `web/src/components/ui/` components with red-green coverage: `Stars`
+      (rating), `Switch`/`Toggle` (`role="switch"`), a standalone `Segmented`,
+      `KV` (key/value row), `BookCard`, and the multi-style `BookCover`
+      (generated art is fallback/empty only; real covers route through
+      `/api/books/{id}/cover`).
+- [ ] Migrate the Phase 6.5 deferred admin surfaces to the production design
+      system: library grid/list/filtering, book detail/edit, contacts/loans/
+      membership, imports/exports + ebook sync + Calibre/source config, and
+      settings.
+- [ ] Migrate the patron/reader surfaces pulled forward from later phases:
+      catalog browse/search, book detail, checkout/request/hold flows, shelves
+      (reading/want/finished), loans, recommendations, notifications,
+      settings/profile, the paginated reader, and the audiobook player. Surfaces
+      that depend on later-phase backends (progress sync, uploads) are built
+      against the api-client contract behind feature gating, with the missing
+      endpoints tracked as explicit dependencies.
+- [ ] Build the mobile patron parity screens in `apps/mobile/` (browse, detail,
+      checkout, hold, shelf, loans, recommendations, reader, audiobook, settings)
+      on the shared theme module.
+- [ ] Add visual-regression coverage for critical routes at desktop and mobile
+      widths across all four themes (the long-open Phase 6.5 item), with
+      reduced-motion and font-load stabilization.
+- [ ] Remove the `design-system-old/` reference tree and `design-system.zip`
+      once the surface migration has consumed them.
+
+### Public Interfaces
+
+- `scripts/check-design-system-contracts.mjs`: contracts for the reworked export
+  structure (store-driven harness, `admin-loans.jsx`, kebab-case entrypoint). ✅
+- `web/src/index.css`: four-theme token bridge incl. `[data-theme="dispatch"]`. ✅
+- `web/src/lib/themes.ts` / `web/src/lib/types.ts`: `Dispatch` built-in and the
+  `ThemeAppearance` model applied by `applyTheme`. ✅
+- `apps/mobile/src/theme/*`: four-theme mobile mirror with per-theme radii/fonts. ✅
+
+### Acceptance Criteria
+
+- The reworked export passes `make lint-design-system-contracts`. ✅
+- All four themes share one semantic token model across web and mobile, and
+  web/mobile cannot drift except the documented compact-density floor. ✅
+- Every built-in theme's primary action and muted text clear WCAG AA. ✅
+- New and deferred admin/patron/reader surfaces render through production
+  primitives and tokens at mobile and desktop widths.
+- Critical routes have visual-regression coverage across all four themes.
+
+### Tests
+
+- `check-design-system-contracts.test.mjs`: contract checker self-tests. ✅
+- `web/src/lib/__tests__/themes.test.ts`: dispatch built-in, appearance
+  apply/reset, AA primary-action guard, and legacy canonicalization. ✅
+- `apps/mobile/src/theme/theme-parity.test.ts` + `tokens.test.ts`: four-theme
+  parity, per-theme radii/fonts, and the compact-density floor. ✅
+- Primitive unit/keyboard/a11y tests and four-theme Playwright visual-regression
+  coverage land with the surface-migration items above.
+
 ## Phase 7: Background Jobs, Storage, Uploads, And Media Safety
 
 ### Goal

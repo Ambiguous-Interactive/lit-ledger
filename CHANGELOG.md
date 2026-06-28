@@ -10,6 +10,15 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add `dispatch`, a fourth built-in theme (operational dark: signal-red accent,
+  Geist typography, lowercase headings, tighter radii), selectable alongside
+  warm/paper/dusk in Settings and onboarding. Theme definitions now carry an
+  optional `appearance` (per-theme fonts, radius scale, and heading treatment)
+  that `applyTheme` applies at runtime and resets for themes without one, so the
+  non-color traits switch with the palette. The web token bridge
+  (`web/src/index.css`) and the mobile theme module (`apps/mobile/src/theme/`)
+  both gain the theme, and the web/mobile parity test covers all four themes.
+
 - Add shared-library discovery and direct membership-management APIs:
   `GET /api/libraries` lists libraries visible to the current principal,
   `GET /api/library-memberships?libraryId=...` lists memberships plus user
@@ -152,11 +161,34 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Preserve theme appearance traits while previewing and saving custom colors in
+  Settings, so editing Dispatch colors no longer resets Geist typography, tight
+  radii, lowercase headings, or chart colors.
+
+- Apply each theme's heading-weight token in `.ll-serif` so Dispatch headings
+  use the configured lighter weight instead of writing an unused CSS variable.
+
+- Restore AA contrast for Warm/Paper/Dusk muted text fallbacks and Dispatch/Dusk
+  warning text on tinted warning surfaces, including persisted built-in theme
+  canonicalization for legacy token values.
+
 - Surface setup wizard completion-save failures inline instead of only logging
   them, and omit empty filesystem dialog descriptions so blank optional slots do
   not create empty ARIA description wrappers.
 
 ### Changed
+
+- Re-baseline the production design tokens onto the reworked Claude Design export
+  as the single source of truth: density tightens (compact/comfortable/spacious
+  row heights now 42/52/64px on web), the dusk primary accent moves to `#c4742f`,
+  and warm/paper/dusk secondary-text values are refreshed. Primary-button
+  hover/pressed shades are now computed to stay above WCAG AA against their label
+  (dark themes lighten, light themes darken), so the brighter accents remain the
+  identity color without dropping any button state below 4.5:1. The mobile theme
+  pins compact rows to the 44px touch-target floor (the one intentional
+  web/mobile divergence). The `design-system/` prototype contract checker was
+  rebuilt for the reworked export structure (store-driven harness, store-derived
+  loans rows, kebab-case HTML entrypoint).
 
 - Migrate the public auth/login, first-admin bootstrap, invite redemption, and
   OIDC callback states onto the production design-system shell. These screens

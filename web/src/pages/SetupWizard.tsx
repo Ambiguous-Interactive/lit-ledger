@@ -1877,7 +1877,7 @@ function ThemeStep({
     setSelectedThemeDraft(theme);
     setSaved(false);
     // Preview immediately
-    applyTheme(theme.colors);
+    applyTheme(theme.colors, theme.appearance);
   };
 
   return (

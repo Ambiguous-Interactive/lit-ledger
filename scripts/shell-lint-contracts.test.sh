@@ -6,6 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/contract-assertions.sh"
 
 readonly PRE_COMMIT=".githooks/pre-commit"
+readonly GITIGNORE=".gitignore"
 readonly MAKEFILE="Makefile"
 readonly PACKAGE_JSON="package.json"
 readonly LINT_HELPER="scripts/lint-shell-files.sh"
@@ -41,6 +42,7 @@ assign_shell_lint_temp_dir() {
 contract_init "shell lint contracts"
 
 contract_assert_file_exists "$PRE_COMMIT" "pre-commit hook must exist"
+contract_assert_file_exists "$GITIGNORE" "gitignore must exist"
 contract_assert_file_exists "$MAKEFILE" "Makefile must exist"
 contract_assert_file_exists "$PACKAGE_JSON" "package.json must exist"
 contract_assert_file_exists "$LINT_HELPER" "lint-shell-files helper must exist"
@@ -88,6 +90,9 @@ assert_pattern_in_file 'bash scripts/lint-shell-files\.sh scripts \.devcontainer
 assert_pattern_in_file '^dev-reliability:.*lint-dev-scripts' "dev-reliability target must include lint-dev-scripts" "$MAKEFILE"
 assert_pattern_in_file '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script" "$PACKAGE_JSON"
 assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-workflow' "preflight:all-early must include agent workflow preflights that run shell lint" "$PACKAGE_JSON"
+assert_pattern_in_file '^/scripts/\.tmp-shell-lint-untracked-\*/$' "gitignore must hide interrupted shell-lint untracked fixtures from changed-file preflight" "$GITIGNORE"
+assert_pattern_in_file '^/\.tmp-shell-lint-\*/$' "gitignore must hide interrupted shell-lint glob fixtures from changed-file preflight" "$GITIGNORE"
+assert_pattern_in_file '^/\.tmp-preflight-shell-lint-\*/$' "gitignore must hide interrupted shell-lint preflight fixture repos from changed-file preflight" "$GITIGNORE"
 
 # PIPESTATUS snapshot invariant: scan every tracked shell file under
 # scripts/, .githooks/, and .devcontainer/ for the broken consecutive-

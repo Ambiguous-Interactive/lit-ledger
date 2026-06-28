@@ -58,6 +58,7 @@ const themeSelectors: Record<ThemeName, string> = {
   warm: ":root",
   paper: '[data-theme="paper"]',
   dusk: '[data-theme="dusk"]',
+  dispatch: '[data-theme="dispatch"]',
 };
 
 const densitySelectors: Record<DensityName, string> = {
@@ -119,14 +120,30 @@ function firstQuotedFamily(value: string | undefined): string {
 }
 
 describe("mobile theme parity with web/src/index.css", () => {
-  it("covers exactly the warm/paper/dusk themes the web bridge defines", () => {
-    expect([...THEME_NAMES].sort()).toEqual(["dusk", "paper", "warm"]);
+  it("covers exactly the warm/paper/dusk/dispatch themes the web bridge defines", () => {
+    expect([...THEME_NAMES].sort()).toEqual([
+      "dispatch",
+      "dusk",
+      "paper",
+      "warm",
+    ]);
     expect([...DENSITY_NAMES].sort()).toEqual([
       "comfortable",
       "compact",
       "spacious",
     ]);
   });
+
+  // Per-theme blocks override only the tokens they change; warm reads from
+  // :root, others fall back to :root for any token they do not redefine.
+  function themeToken(themeName: ThemeName, key: string): string | undefined {
+    const root = ruleDeclarations(webTokenCss, ":root");
+    if (themeName === "warm") {
+      return root.get(key);
+    }
+    const block = ruleDeclarations(webTokenCss, themeSelectors[themeName]);
+    return block.get(key) ?? root.get(key);
+  }
 
   for (const themeName of THEME_NAMES) {
     it(`mirrors every color token for the ${themeName} theme`, () => {
@@ -150,16 +167,17 @@ describe("mobile theme parity with web/src/index.css", () => {
     });
   }
 
-  it("mirrors the radius scale from :root", () => {
-    const root = ruleDeclarations(webTokenCss, ":root");
-    const { radii } = buildTheme("warm", "comfortable");
-    expect(radii.xs).toBe(pixels(root.get("--ll-r-xs")));
-    expect(radii.sm).toBe(pixels(root.get("--ll-r-sm")));
-    expect(radii.md).toBe(pixels(root.get("--ll-r-md")));
-    expect(radii.lg).toBe(pixels(root.get("--ll-r-lg")));
-    expect(radii.xl).toBe(pixels(root.get("--ll-r-xl")));
-    expect(radii.pill).toBe(pixels(root.get("--ll-r-pill")));
-  });
+  for (const themeName of THEME_NAMES) {
+    it(`mirrors the radius scale for the ${themeName} theme`, () => {
+      const { radii } = buildTheme(themeName, "comfortable");
+      expect(radii.xs).toBe(pixels(themeToken(themeName, "--ll-r-xs")));
+      expect(radii.sm).toBe(pixels(themeToken(themeName, "--ll-r-sm")));
+      expect(radii.md).toBe(pixels(themeToken(themeName, "--ll-r-md")));
+      expect(radii.lg).toBe(pixels(themeToken(themeName, "--ll-r-lg")));
+      expect(radii.xl).toBe(pixels(themeToken(themeName, "--ll-r-xl")));
+      expect(radii.pill).toBe(pixels(themeToken(themeName, "--ll-r-pill")));
+    });
+  }
 
   for (const densityName of DENSITY_NAMES) {
     it(`mirrors the ${densityName} density spacing`, () => {
@@ -168,7 +186,16 @@ describe("mobile theme parity with web/src/index.css", () => {
         densitySelectors[densityName],
       );
       const { spacing } = buildTheme("warm", densityName);
-      expect(spacing.rowHeight).toBe(pixels(declarations.get("--ll-row-h")));
+      const webRowHeight = pixels(declarations.get("--ll-row-h"));
+      if (densityName === "compact") {
+        // Intentional divergence: web compact row height is 42px, but mobile
+        // pins compact rows to the 44px WCAG touch-target floor. Every other
+        // density value still mirrors web exactly.
+        expect(webRowHeight).toBe(42);
+        expect(spacing.rowHeight).toBe(44);
+      } else {
+        expect(spacing.rowHeight).toBe(webRowHeight);
+      }
       expect(spacing.cardPadding).toBe(
         pixels(declarations.get("--ll-pad-card")),
       );
@@ -188,13 +215,20 @@ describe("mobile theme parity with web/src/index.css", () => {
     expect(`${motion.slow}ms`).toBe(root.get("--dur-slow"));
   });
 
-  it("mirrors the primary font family of each typography role", () => {
-    const root = ruleDeclarations(webTokenCss, ":root");
-    const { fonts } = buildTheme("warm", "comfortable");
-    expect(fonts.sans).toBe(firstQuotedFamily(root.get("--font-sans")));
-    expect(fonts.serif).toBe(firstQuotedFamily(root.get("--font-serif")));
-    expect(fonts.mono).toBe(firstQuotedFamily(root.get("--font-mono")));
-  });
+  for (const themeName of THEME_NAMES) {
+    it(`mirrors the primary font family of each role for ${themeName}`, () => {
+      const { fonts } = buildTheme(themeName, "comfortable");
+      expect(fonts.sans).toBe(
+        firstQuotedFamily(themeToken(themeName, "--font-sans")),
+      );
+      expect(fonts.serif).toBe(
+        firstQuotedFamily(themeToken(themeName, "--font-serif")),
+      );
+      expect(fonts.mono).toBe(
+        firstQuotedFamily(themeToken(themeName, "--font-mono")),
+      );
+    });
+  }
 
   it("uses the warm shadow tint the web --ll-shadow-* tokens are built on", () => {
     const root = ruleDeclarations(webTokenCss, ":root");
@@ -226,9 +260,13 @@ describe("mobile theme parity with web/src/index.css", () => {
     expect(webTokenCss).toMatch(
       /\[data-theme="dusk"\]\s*\{[^}]*color-scheme:\s*dark/,
     );
+    expect(webTokenCss).toMatch(
+      /\[data-theme="dispatch"\]\s*\{[^}]*color-scheme:\s*dark/,
+    );
     expect(buildTheme("warm", "comfortable").colorScheme).toBe("light");
     expect(buildTheme("paper", "comfortable").colorScheme).toBe("light");
     expect(buildTheme("dusk", "comfortable").colorScheme).toBe("dark");
+    expect(buildTheme("dispatch", "comfortable").colorScheme).toBe("dark");
   });
 
   it("maps the system color scheme to a default theme", () => {

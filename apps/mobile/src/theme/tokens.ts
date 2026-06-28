@@ -10,7 +10,7 @@
 // transcribed here as plain strings/numbers and resolved into a `Theme` object
 // via `buildTheme`.
 
-export type ThemeName = "warm" | "paper" | "dusk";
+export type ThemeName = "warm" | "paper" | "dusk" | "dispatch";
 
 export type DensityName = "compact" | "comfortable" | "spacious";
 
@@ -136,7 +136,12 @@ export interface Theme {
   typography: Typography;
 }
 
-export const THEME_NAMES: readonly ThemeName[] = ["warm", "paper", "dusk"];
+export const THEME_NAMES: readonly ThemeName[] = [
+  "warm",
+  "paper",
+  "dusk",
+  "dispatch",
+];
 
 export const DENSITY_NAMES: readonly DensityName[] = [
   "compact",
@@ -216,9 +221,9 @@ const themeColors: Record<ThemeName, ThemeColors> = {
     border: "#3a2c1f",
     borderStrong: "#4d3a2a",
     borderSubtle: "#2b2017",
-    accent: "#d08b4a",
-    accentHover: "#b77a41",
-    accentPressed: "#af753e",
+    accent: "#c4742f",
+    accentHover: "#cb8548",
+    accentPressed: "#d09059",
     accentSoft: "#3a2515",
     ok500: "#8aa978",
     okBg: "rgba(138, 169, 120, 0.16)",
@@ -229,15 +234,46 @@ const themeColors: Record<ThemeName, ThemeColors> = {
     info500: "#8aa3cf",
     infoBg: "rgba(138, 163, 207, 0.16)",
   },
+  dispatch: {
+    bgCanvas: "#131312",
+    bgSidebar: "#0a0a09",
+    bgCard: "#1c1c1b",
+    bgElev: "#1c1c1b",
+    bgHover: "rgba(255, 255, 255, 0.04)",
+    bgTint: "#1c1c1b",
+    fg1: "#ffffff",
+    fg2: "#b8b8b3",
+    fg3: "#8a8a85",
+    fg4: "#5e5e5a",
+    fgOnAccent: "#131312",
+    border: "#3a3a37",
+    borderStrong: "#8a8a85",
+    borderSubtle: "#282826",
+    accent: "#ff4023",
+    accentHover: "#ff573d",
+    accentPressed: "#ff664f",
+    accentSoft: "rgba(255, 64, 35, 0.12)",
+    ok500: "#25c277",
+    okBg: "rgba(37, 194, 119, 0.12)",
+    warn500: "#f5b13c",
+    warnBg: "rgba(245, 177, 60, 0.12)",
+    error500: "#ff4023",
+    errorBg: "rgba(255, 64, 35, 0.1)",
+    info500: "#5b8def",
+    infoBg: "rgba(91, 141, 239, 0.12)",
+  },
 };
 
 const colorSchemeByTheme: Record<ThemeName, ColorSchemeName> = {
   warm: "light",
   paper: "light",
   dusk: "dark",
+  dispatch: "dark",
 };
 
-const radii: Radii = {
+// warm/paper/dusk share the standard radius scale from web :root; dispatch uses
+// the tighter operational scale from web [data-theme="dispatch"].
+const standardRadii: Radii = {
   xs: 4,
   sm: 6,
   md: 10,
@@ -246,31 +282,67 @@ const radii: Radii = {
   pill: 999,
 };
 
+const dispatchRadii: Radii = {
+  xs: 3,
+  sm: 4,
+  md: 6,
+  lg: 8,
+  xl: 12,
+  pill: 999,
+};
+
+const radiiByTheme: Record<ThemeName, Radii> = {
+  warm: standardRadii,
+  paper: standardRadii,
+  dusk: standardRadii,
+  dispatch: dispatchRadii,
+};
+
+// Density mirrors the web bridge, with ONE intentional divergence: web compact
+// row height is 42px, but mobile pins it at the 44px WCAG touch-target floor
+// (compact rows are interactive on touch). theme-parity.test.ts encodes this
+// exception; every other spacing value matches web exactly.
+const COMPACT_TOUCH_FLOOR_ROW_HEIGHT = 44;
+
 const densitySpacing: Record<DensityName, DensitySpacing> = {
   compact: {
-    rowHeight: 44,
-    cardPadding: 18,
-    cellPaddingVertical: 9,
+    rowHeight: COMPACT_TOUCH_FLOOR_ROW_HEIGHT,
+    cardPadding: 16,
+    cellPaddingVertical: 8,
     cellPaddingHorizontal: 14,
   },
   comfortable: {
-    rowHeight: 56,
-    cardPadding: 24,
-    cellPaddingVertical: 14,
+    rowHeight: 52,
+    cardPadding: 22,
+    cellPaddingVertical: 12,
     cellPaddingHorizontal: 16,
   },
   spacious: {
-    rowHeight: 68,
-    cardPadding: 32,
-    cellPaddingVertical: 18,
+    rowHeight: 64,
+    cardPadding: 30,
+    cellPaddingVertical: 16,
     cellPaddingHorizontal: 20,
   },
 };
 
-const fontFamilies: FontFamilies = {
+// warm/paper/dusk share the serif/sans/mono stacks; dispatch uses Geist.
+const standardFonts: FontFamilies = {
   sans: "Plus Jakarta Sans",
   serif: "Newsreader",
   mono: "JetBrains Mono",
+};
+
+const dispatchFonts: FontFamilies = {
+  sans: "Geist",
+  serif: "Geist",
+  mono: "Geist Mono",
+};
+
+const fontsByTheme: Record<ThemeName, FontFamilies> = {
+  warm: standardFonts,
+  paper: standardFonts,
+  dusk: standardFonts,
+  dispatch: dispatchFonts,
 };
 
 const motion: Motion = {
@@ -369,17 +441,18 @@ function buildTypography(fonts: FontFamilies): Typography {
  * can never mutate the shared token tables.
  */
 export function buildTheme(name: ThemeName, density: DensityName): Theme {
+  const fonts = fontsByTheme[name];
   return {
     name,
     density,
     colorScheme: colorSchemeByTheme[name],
     colors: { ...themeColors[name] },
-    radii: { ...radii },
+    radii: { ...radiiByTheme[name] },
     spacing: { ...densitySpacing[density] },
-    fonts: { ...fontFamilies },
+    fonts: { ...fonts },
     motion: { ...motion },
     elevation: cloneElevation(),
-    typography: buildTypography(fontFamilies),
+    typography: buildTypography(fonts),
   };
 }
 

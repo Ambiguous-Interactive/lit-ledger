@@ -78,6 +78,15 @@ dev-launch-failures*.txt
 .cache/
 ModuleAnalysisCache-*
 
+# Shell-lint contract sandboxes can contain intentionally broken shell
+# fixtures. Keep interrupted test artifacts out of changed-file preflights.
+/.tmp-shell-lint-*/
+/.tmp-preflight-shell-lint-*/
+/.tmp-shellcheck-disable-pair-*/
+/.tmp-shell-lint-missing-parent/
+/.tmp-shell-lint-volatile-missing/
+/scripts/.tmp-shell-lint-untracked-*/
+
 # Dev deps stack runtime state (supervisor unix socket created by
 # docker/docker-compose.dev-deps.yml when scripts/dev.sh runs in
 # `--with-deps` mode). The directory is recreated on every dev launch.

@@ -117,7 +117,7 @@ assert_pattern_in_file 'scripts/lint-postgres-contract-step-mirror\.sh' "preflig
 assert_pattern_in_file 'is_postgres_contract_step_path\(\)' "preflight agent contracts must define the Postgres contract-step dispatch matcher" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file '\.github/workflows/\*\|internal/db/\*_test\.go\|cmd/generate-postgres-contract-step/\*\|scripts/lint-postgres-contract-step-mirror\.sh' "preflight agent contracts must dispatch the Postgres contract-step mirror lint for workflow and internal/db test changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'internal/db/\*/\*_test\.go' "preflight agent contracts must exclude nested internal/db subpackage tests from the Postgres contract-step dispatch (discovery is non-recursive)" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file '\.devcontainer/\*\|scripts/devcontainer-contracts\.test\.sh' "preflight agent contracts must dispatch devcontainer contracts for .devcontainer and script changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file '\.devcontainer/\*\|scripts/devcontainer-contracts\.test\.sh\|scripts/lib/jsonc\.mjs\|scripts/lib/jsonc\.test\.mjs' "preflight agent contracts must dispatch devcontainer contracts for .devcontainer, JSONC helper, JSONC tests, and script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'docker/Dockerfile\|package\.json\|package-lock\.json\|scripts/docker-workspace-manifests\.test\.sh' "preflight agent contracts must dispatch Docker workspace manifest contracts for Docker/npm manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'web/package\.json\|packages/\*/package\.json\|apps/\*/package\.json' "preflight agent contracts must dispatch Docker workspace manifest contracts for workspace package manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'go\.mod\|docker/Dockerfile\|docker/Dockerfile\.supervisor\|\.devcontainer/Dockerfile\|scripts/go-mod-version\.test\.sh' "preflight agent contracts must dispatch Go toolchain/runtime pin contracts for all runtime pin sources" "$PREFLIGHT_SCRIPT"
@@ -520,6 +520,13 @@ EOF
 mkdir -p "$tmp_repo/scripts/lib"
 cat > "$tmp_repo/scripts/lib/esm-entrypoint.mjs" <<'EOF'
 export const isMainModule = () => false;
+EOF
+cat > "$tmp_repo/scripts/lib/jsonc.mjs" <<'EOF'
+export const parseJsonc = (source) => JSON.parse(source);
+EOF
+cat > "$tmp_repo/scripts/lib/jsonc.test.mjs" <<'EOF'
+#!/usr/bin/env node
+process.exit(0);
 EOF
 chmod +x "$tmp_repo/scripts/check-workflows.sh" "$tmp_repo/scripts/check-db-portability-policy.sh" "$tmp_repo/scripts/check-db-portability-policy.test.sh"
 cat > "$tmp_repo/.goreleaser.yml" <<'EOF'
@@ -1065,7 +1072,7 @@ EOF
     echo "// devcontainer update" >> .devcontainer/devcontainer.json
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for .devcontainer changes"
-    assert_log_contains "$contract_log" "devcontainer-contracts.test.sh" "preflight agent contracts must run devcontainer contracts for .devcontainer changes"
+    assert_log_contains "$contract_log" "test-devcontainer-contracts" "preflight agent contracts must run the full devcontainer contract target for .devcontainer changes"
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for .devcontainer-only changes"
     assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts should not run dependabot contracts for .devcontainer-only changes"
 
@@ -1074,7 +1081,7 @@ EOF
     echo "# devcontainer Dockerfile update" >> .devcontainer/Dockerfile
     : > "$contract_log"
     run_preflight "preflight agent contracts must pass for .devcontainer Dockerfile changes"
-    assert_log_contains "$contract_log" "devcontainer-contracts.test.sh" "preflight agent contracts must run devcontainer contracts for .devcontainer Dockerfile changes"
+    assert_log_contains "$contract_log" "test-devcontainer-contracts" "preflight agent contracts must run the full devcontainer contract target for .devcontainer Dockerfile changes"
     assert_log_contains "$contract_log" "go-mod-version.test.sh" "preflight agent contracts must run Go toolchain/runtime pin contracts for .devcontainer Dockerfile changes"
 
     git reset --hard HEAD >/dev/null 2>&1
@@ -1090,6 +1097,22 @@ EOF
     assert_log_contains "$contract_log" "contract-assertions-lib.test.sh" "preflight agent contracts must run contract-assertions lib self-test for scripts/lib/contract-assertions.sh changes"
     assert_log_not_contains "$contract_log" "dependabot-contracts.test.sh" "preflight agent contracts should not run dependabot contracts for lib-only changes"
     assert_log_not_contains "$contract_log" "workflow-contracts.test.sh" "preflight agent contracts should not run workflow contracts for lib-only changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "// jsonc helper update" >> scripts/lib/jsonc.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for JSONC helper changes"
+    assert_log_contains "$contract_log" "test-devcontainer-contracts" "preflight agent contracts must run the full devcontainer contract target for JSONC helper changes"
+    assert_log_contains "$contract_log" "test-esm-entrypoint-contracts" "preflight agent contracts must run ESM entrypoint contracts for JSONC helper changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    echo "// jsonc parser tests update" >> scripts/lib/jsonc.test.mjs
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for JSONC parser test changes"
+    assert_log_contains "$contract_log" "test-devcontainer-contracts" "preflight agent contracts must run the full devcontainer contract target for JSONC parser test changes"
+    assert_log_contains "$contract_log" "test-esm-entrypoint-contracts" "preflight agent contracts must run ESM entrypoint contracts for JSONC parser test changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 

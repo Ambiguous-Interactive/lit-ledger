@@ -6,6 +6,13 @@ Warm, bookish operational software: dense enough for library administration,
 polished enough for family/friend readers, with paper surfaces, leather accents,
 serif page titles, and quiet utility-first controls.
 
+Four themes ship: `warm` (default), `paper`, and `dusk` share the serif/sans
+identity; `dispatch` is an operational dark theme (signal red, Geist typography,
+lowercase headings, tighter radii) for high-density operator surfaces. Themes are
+applied at runtime by `applyTheme()` in `web/src/lib/themes.ts`, which also writes
+each theme's `appearance` (fonts, radius scale, heading treatment) so the
+non-color traits switch with the palette.
+
 ## Source Of Truth
 
 `.llm/design-system.md`, `web/src/index.css`,
@@ -22,23 +29,25 @@ explicit freshness contract in the same change.
 
 Run `make lint-design-system-contracts` after editing the export. Prototype
 tweaks must affect visible canvas output, status tabs/counts must derive from
-the rows they render, controlled inputs must be editable or explicitly
-read-only, HTML entrypoints use kebab-case filenames with valid local
-references, and production source must not import from `design-system/`.
+the rows they render, dashboard active/overdue counts must stay data-derived,
+the Color Palette table must match the web token bridge, controlled inputs must
+be editable or explicitly read-only, HTML entrypoints use kebab-case filenames
+with valid local references, and production source must not import from
+`design-system/`.
 
 ## Color Palette
 
-| Token                      | Warm      | Paper     | Dusk      | Usage               |
-| -------------------------- | --------- | --------- | --------- | ------------------- |
-| `--color-background`       | `#faf1dd` | `#f9f5ed` | `#1f1812` | App canvas          |
-| `--color-sidebar`          | `#f4e6c8` | `#f1eadb` | `#1a130d` | Global nav          |
-| `--color-card`             | `#fbf6e8` | `#ffffff` | `#261d15` | Cards, panels       |
-| `--color-elev`             | `#ffffff` | `#ffffff` | `#2e231a` | Inputs, popovers    |
-| `--color-foreground`       | `#3b2618` | `#2b1f14` | `#f3e6cf` | Primary text        |
-| `--color-muted-foreground` | `#805936` | `#7a614b` | `#a89173` | Secondary text      |
-| `--color-border`           | `#e6d4b2` | `#e7dcc7` | `#3a2c1f` | Borders             |
-| `--color-primary`          | `#9a5224` | `#9a5224` | `#d08b4a` | Primary actions     |
-| `--color-accent`           | `#e9d4be` | `#ecdcc7` | `#3a2515` | Soft selected state |
+| Token                      | Warm      | Paper     | Dusk      | Dispatch                  | Usage               |
+| -------------------------- | --------- | --------- | --------- | ------------------------- | ------------------- |
+| `--color-background`       | `#faf1dd` | `#f9f5ed` | `#1f1812` | `#131312`                 | App canvas          |
+| `--color-sidebar`          | `#f4e6c8` | `#f1eadb` | `#1a130d` | `#0a0a09`                 | Global nav          |
+| `--color-card`             | `#fbf6e8` | `#ffffff` | `#261d15` | `#1c1c1b`                 | Cards, panels       |
+| `--color-elev`             | `#ffffff` | `#ffffff` | `#2e231a` | `#1c1c1b`                 | Inputs, popovers    |
+| `--color-foreground`       | `#3b2618` | `#2b1f14` | `#f3e6cf` | `#ffffff`                 | Primary text        |
+| `--color-muted-foreground` | `#805936` | `#7a614b` | `#a89173` | `#8a8a85`                 | Secondary text      |
+| `--color-border`           | `#e6d4b2` | `#e7dcc7` | `#3a2c1f` | `#3a3a37`                 | Borders             |
+| `--color-primary`          | `#9a5224` | `#9a5224` | `#c4742f` | `#ff4023`                 | Primary actions     |
+| `--color-accent`           | `#e9d4be` | `#ecdcc7` | `#3a2515` | `rgba(255, 64, 35, 0.12)` | Soft selected state |
 
 Status tones must use semantic tokens: `success`, `warning`, `destructive`,
 and `info`. Avoid raw `green-*`, `amber-*`, `blue-*`, and `red-*` classes in
@@ -49,9 +58,14 @@ on any raw chromatic Tailwind palette utility class (e.g. `text-emerald-500`,
 `fill`/`stroke` props use the shared theme-aware palette and are guarded by
 `web/src/components/observability/__tests__/chart-colors.contract.test.ts`.
 
-Primary action states must preserve WCAG AA contrast in every built-in theme.
-Dusk uses dark foreground text on primary controls; do not assume
-`primary-foreground` is always light.
+Primary action states must preserve WCAG AA contrast (4.5:1) in every built-in
+theme. The theme accent (`--color-primary`) keeps its identity value, but the
+primary BUTTON's hover/pressed shades are computed by `getPrimaryActionColors`
+to stay above AA against the label: light themes carry a deep accent with light
+text and darken on hover/pressed; dark themes (`dusk`, `dispatch`) carry a bright
+accent with dark text and LIGHTEN on hover/pressed (darkening would sink the dark
+label below AA). Dusk and dispatch both use dark foreground text on primary
+controls — do not assume `primary-foreground` is always light.
 
 ## Typography
 
@@ -60,6 +74,12 @@ Dusk uses dark foreground text on primary controls; do not assume
 | `--font-sans`  | Plus Jakarta Sans fallback stack  | Body, controls, tables                 |
 | `--font-serif` | Newsreader/Georgia fallback stack | Page titles, editorial detail headings |
 | `--font-mono`  | JetBrains Mono fallback stack     | Counts, IDs, timestamps, paths         |
+
+The `dispatch` theme swaps all three roles to Geist / Geist Mono and lowercases
+headings via `--ll-heading-transform` while setting `--ll-heading-weight` to
+`500`; `.ll-serif` consumes both variables. Font families are
+declared-not-bundled; they fall back through the system stack when the family is
+unavailable.
 
 Use fixed responsive breakpoints and do not scale font size with viewport width.
 Use `.ll-serif` for main page headings, `.ll-mono` for technical values, and
@@ -71,12 +91,15 @@ Production tokens mirror the Claude export:
 
 | Token        | Compact    | Comfortable | Spacious    | Usage            |
 | ------------ | ---------- | ----------- | ----------- | ---------------- |
-| `--row-h`    | `44px`     | `56px`      | `68px`      | Dense rows       |
-| `--pad-card` | `18px`     | `24px`      | `32px`      | Card padding     |
-| `--pad-cell` | `9px 14px` | `14px 16px` | `18px 20px` | Table/list cells |
+| `--row-h`    | `42px`     | `52px`      | `64px`      | Dense rows       |
+| `--pad-card` | `16px`     | `22px`      | `30px`      | Card padding     |
+| `--pad-cell` | `8px 14px` | `12px 16px` | `16px 20px` | Table/list cells |
 
-Prefer the comfortable density by default. Admin tables and observability panels
-may opt into compact density only when all controls remain 44px touch-friendly.
+Prefer the comfortable density by default. Web compact rows are `42px`; the
+mobile theme (`apps/mobile/src/theme/`) intentionally pins compact `rowHeight` to
+the `44px` WCAG touch-target floor, the one place the two clients diverge (encoded
+in `theme-parity.test.ts`). Admin tables and observability panels may opt into
+compact density only when all interactive controls remain 44px touch-friendly.
 
 ## Component Patterns
 

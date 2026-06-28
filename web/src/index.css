@@ -103,6 +103,9 @@
   --ll-r-xl: 20px;
   --ll-r-pill: 999px;
 
+  --ll-heading-transform: none;
+  --ll-heading-weight: 600;
+
   --ll-shadow-1:
     0 1px 2px rgba(74, 48, 24, 0.05), 0 1px 1px rgba(74, 48, 24, 0.04);
   --ll-shadow-2:
@@ -220,9 +223,9 @@
   --ll-border: #3a2c1f;
   --ll-border-strong: #4d3a2a;
   --ll-border-subtle: #2b2017;
-  --ll-accent: #d08b4a;
-  --ll-accent-hover: #b77a41;
-  --ll-accent-pressed: #af753e;
+  --ll-accent: #c4742f;
+  --ll-accent-hover: #cb8548;
+  --ll-accent-pressed: #d09059;
   --ll-accent-soft: #3a2515;
   --ll-ok-500: #8aa978;
   --ll-ok-bg: rgba(138, 169, 120, 0.16);
@@ -241,22 +244,77 @@
   --ll-chart-danger: #e17767;
 }
 
+/* Dispatch: operational dark theme — signal red, Geist, lowercase headings,
+   tighter radii. Mirrors design-system/tokens.css [data-theme="dispatch"].
+   The running web app applies this through applyTheme(); this block is the
+   source-of-truth that apps/mobile/src/theme/tokens.ts mirrors (parity test). */
+[data-theme="dispatch"] {
+  color-scheme: dark;
+
+  --ll-bg-canvas: #131312;
+  --ll-bg-sidebar: #0a0a09;
+  --ll-bg-card: #1c1c1b;
+  --ll-bg-elev: #1c1c1b;
+  --ll-bg-hover: rgba(255, 255, 255, 0.04);
+  --ll-bg-tint: #1c1c1b;
+  --ll-fg-1: #ffffff;
+  --ll-fg-2: #b8b8b3;
+  --ll-fg-3: #8a8a85;
+  --ll-fg-4: #5e5e5a;
+  --ll-fg-onaccent: #131312;
+  --ll-border: #3a3a37;
+  --ll-border-strong: #8a8a85;
+  --ll-border-subtle: #282826;
+  --ll-accent: #ff4023;
+  --ll-accent-hover: #ff573d;
+  --ll-accent-pressed: #ff664f;
+  --ll-accent-soft: rgba(255, 64, 35, 0.12);
+  --ll-ok-500: #25c277;
+  --ll-ok-bg: rgba(37, 194, 119, 0.12);
+  --ll-warn-500: #f5b13c;
+  --ll-warn-bg: rgba(245, 177, 60, 0.12);
+  --ll-error-500: #ff4023;
+  --ll-error-bg: rgba(255, 64, 35, 0.1);
+  --ll-info-500: #5b8def;
+  --ll-info-bg: rgba(91, 141, 239, 0.12);
+  --ll-chart-1: #5b8def;
+  --ll-chart-2: #25c277;
+  --ll-chart-3: #f5b13c;
+  --ll-chart-4: #ff6a52;
+  --ll-chart-5: #b39ddb;
+  --ll-chart-6: #4fd0c4;
+  --ll-chart-danger: #ff6a52;
+
+  --font-sans: "Geist", system-ui, sans-serif;
+  --font-serif: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, Menlo, monospace;
+
+  --ll-r-xs: 3px;
+  --ll-r-sm: 4px;
+  --ll-r-md: 6px;
+  --ll-r-lg: 8px;
+  --ll-r-xl: 12px;
+
+  --ll-heading-transform: lowercase;
+  --ll-heading-weight: 500;
+}
+
 [data-density="compact"] {
-  --ll-row-h: 44px;
-  --ll-pad-card: 18px;
-  --ll-pad-cell: 9px 14px;
+  --ll-row-h: 42px;
+  --ll-pad-card: 16px;
+  --ll-pad-cell: 8px 14px;
 }
 
 [data-density="comfortable"] {
-  --ll-row-h: 56px;
-  --ll-pad-card: 24px;
-  --ll-pad-cell: 14px 16px;
+  --ll-row-h: 52px;
+  --ll-pad-card: 22px;
+  --ll-pad-cell: 12px 16px;
 }
 
 [data-density="spacious"] {
-  --ll-row-h: 68px;
-  --ll-pad-card: 32px;
-  --ll-pad-cell: 18px 20px;
+  --ll-row-h: 64px;
+  --ll-pad-card: 30px;
+  --ll-pad-cell: 16px 20px;
 }
 
 html {
@@ -311,6 +369,8 @@ body {
   .ll-serif {
     font-family: var(--font-serif);
     font-feature-settings: "ss01" on;
+    text-transform: var(--ll-heading-transform, none);
+    font-weight: var(--ll-heading-weight, 600);
   }
 
   .ll-mono {

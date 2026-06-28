@@ -7,6 +7,7 @@ import { render } from "@testing-library/react";
 
 import {
   clickWhenEnabled,
+  fireEvent,
   renderWithProviders,
   screen,
   seedAuthenticatedSession,
@@ -19,6 +20,7 @@ import { server } from "@/test/msw-server";
 import Settings from "@/pages/Settings";
 import { AppBody } from "@/App";
 import { AuthProvider } from "@/lib/auth-context";
+import { buildCustomTheme, builtInThemes } from "@/lib/themes";
 
 function installConfig(overrides: Record<string, string> = {}) {
   server.use(
@@ -52,6 +54,116 @@ describe("Settings", () => {
   it("shows loading affordance before data resolves", () => {
     const { container } = renderWithProviders(<Settings />);
     expect(container.querySelectorAll("*").length).toBeGreaterThan(0);
+  });
+
+  it("preserves source appearance when building a custom theme from an appearance theme", () => {
+    const dispatch = builtInThemes.find((theme) => theme.name === "Dispatch");
+    const warm = builtInThemes.find((theme) => theme.name === "Warm");
+    expect(dispatch).toBeDefined();
+    expect(warm).toBeDefined();
+
+    const customDispatch = buildCustomTheme(dispatch!, {
+      ...dispatch!.colors,
+      primary: "#ff5033",
+    });
+    expect(customDispatch).toEqual({
+      name: "Custom",
+      colors: { ...dispatch!.colors, primary: "#ff5033" },
+      appearance: dispatch!.appearance,
+    });
+
+    const customWarm = buildCustomTheme(warm!, {
+      ...warm!.colors,
+      primary: "#7a3f1c",
+    });
+    expect(customWarm).toEqual({
+      name: "Custom",
+      colors: { ...warm!.colors, primary: "#7a3f1c" },
+    });
+  });
+
+  it("keeps the active theme appearance while live-previewing custom color edits", async () => {
+    const dispatch = builtInThemes.find((theme) => theme.name === "Dispatch");
+    expect(dispatch).toBeDefined();
+    installConfig({ theme: JSON.stringify(dispatch) });
+
+    const user = userEvent.setup();
+    renderWithProviders(<Settings />);
+
+    await screen.findByRole("heading", { name: /^settings$/i });
+    await waitFor(() => {
+      expect(
+        document.documentElement.style.getPropertyValue("--font-sans"),
+      ).toContain("Geist");
+      expect(
+        document.documentElement.style.getPropertyValue("--ll-chart-1"),
+      ).toBe("#5b8def");
+    });
+
+    await user.click(screen.getByRole("button", { name: /customize colors/i }));
+    const primaryPicker = document.getElementById(
+      "color-primary",
+    ) as HTMLInputElement | null;
+    expect(primaryPicker).not.toBeNull();
+
+    fireEvent.change(primaryPicker!, { target: { value: "#ff5033" } });
+
+    await waitFor(() => {
+      expect(
+        document.documentElement.style.getPropertyValue("--color-primary"),
+      ).toBe("#ff5033");
+      expect(
+        document.documentElement.style.getPropertyValue("--font-sans"),
+      ).toContain("Geist");
+      expect(document.documentElement.style.getPropertyValue("--ll-r-md")).toBe(
+        "6px",
+      );
+      expect(
+        document.documentElement.style.getPropertyValue(
+          "--ll-heading-transform",
+        ),
+      ).toBe("lowercase");
+      expect(
+        document.documentElement.style.getPropertyValue("--ll-heading-weight"),
+      ).toBe("500");
+      expect(
+        document.documentElement.style.getPropertyValue("--ll-chart-1"),
+      ).toBe("#5b8def");
+    });
+  });
+
+  it("does not overwrite custom color previews after reloading a custom appearance theme", async () => {
+    const dispatch = builtInThemes.find((theme) => theme.name === "Dispatch");
+    expect(dispatch).toBeDefined();
+    installConfig({
+      theme: JSON.stringify(
+        buildCustomTheme(dispatch!, {
+          ...dispatch!.colors,
+          primary: "#ff4023",
+        }),
+      ),
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<Settings />);
+
+    await screen.findByRole("heading", { name: /^settings$/i });
+    await user.click(screen.getByRole("button", { name: /customize colors/i }));
+
+    const primaryPicker = document.getElementById(
+      "color-primary",
+    ) as HTMLInputElement | null;
+    expect(primaryPicker).not.toBeNull();
+    fireEvent.change(primaryPicker!, { target: { value: "#ff5033" } });
+
+    await waitFor(() => {
+      expect(
+        document.documentElement.style.getPropertyValue("--color-primary"),
+      ).toBe("#ff5033");
+      expect(
+        document.documentElement.style.getPropertyValue("--font-sans"),
+      ).toContain("Geist");
+    });
   });
 
   describe("Calibre master toggle", () => {

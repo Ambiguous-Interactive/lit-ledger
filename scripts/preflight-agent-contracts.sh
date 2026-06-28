@@ -11,7 +11,6 @@ readonly RELEASE_CONTRACT_SCRIPT="$REPO_ROOT/scripts/release-contracts.test.sh"
 readonly CHANGELOG_CONTRACT_SCRIPT="$REPO_ROOT/scripts/changelog-contracts.test.sh"
 readonly HOOK_PREFLIGHT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/hook-preflight-contracts.test.sh"
 readonly DEPENDABOT_CONTRACT_SCRIPT="$REPO_ROOT/scripts/dependabot-contracts.test.sh"
-readonly DEVCONTAINER_CONTRACT_SCRIPT="$REPO_ROOT/scripts/devcontainer-contracts.test.sh"
 readonly DOCKER_WORKSPACE_MANIFESTS_CONTRACT_SCRIPT="$REPO_ROOT/scripts/docker-workspace-manifests.test.sh"
 readonly GO_MOD_VERSION_CONTRACT_SCRIPT="$REPO_ROOT/scripts/go-mod-version.test.sh"
 readonly CONTRACT_ASSERTIONS_LIB_SCRIPT="$REPO_ROOT/scripts/contract-assertions-lib.test.sh"
@@ -192,7 +191,7 @@ is_dependabot_contract_path() {
 is_devcontainer_contract_path() {
     local path="$1"
     case "$path" in
-        .devcontainer/*|scripts/devcontainer-contracts.test.sh)
+        .devcontainer/*|scripts/devcontainer-contracts.test.sh|scripts/lib/jsonc.mjs|scripts/lib/jsonc.test.mjs)
             return 0
             ;;
         *)
@@ -851,7 +850,7 @@ main() {
     run_contract_if_needed "$run_release_contracts" "$RELEASE_CONTRACT_SCRIPT" "release contracts"
     run_contract_if_needed "$run_hook_preflight_contracts" "$HOOK_PREFLIGHT_CONTRACT_SCRIPT" "hook preflight contracts"
     run_contract_if_needed "$run_dependabot_contracts" "$DEPENDABOT_CONTRACT_SCRIPT" "dependabot contracts"
-    run_contract_if_needed "$run_devcontainer_contracts" "$DEVCONTAINER_CONTRACT_SCRIPT" "devcontainer contracts"
+    run_make_target_if_needed "$run_devcontainer_contracts" "test-devcontainer-contracts" "devcontainer contracts"
     run_contract_if_needed "$run_docker_workspace_manifest_contracts" "$DOCKER_WORKSPACE_MANIFESTS_CONTRACT_SCRIPT" "Docker workspace manifest contracts"
     run_contract_if_needed "$run_go_mod_version_contracts" "$GO_MOD_VERSION_CONTRACT_SCRIPT" "Go toolchain/runtime pin contract"
     run_make_target_if_needed "$run_db_portability_policy" "check-db-portability-policy" "DB portability policy check"

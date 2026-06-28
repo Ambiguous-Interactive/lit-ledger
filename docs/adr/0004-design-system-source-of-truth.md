@@ -45,3 +45,17 @@ adds an explicit freshness contract, CI/preflight wiring, and ownership rules.
   production JS/TS source roots.
 - PLAN Phase 6.5 can treat the role decision as complete while page migration
   and visual-regression coverage remain separate work.
+
+## Addendum: reworked export (Phase 6.6)
+
+The export was later reworked into a higher-fidelity v2 artifact: the Figma-style
+design canvas was removed, screens were reorganized by domain (`admin-*.jsx`,
+`user-*.jsx`, `mobile.jsx`, `reader.jsx`), a `store.jsx` adds live state, the
+harness gained a persona switcher, and a fourth `dispatch` theme was introduced.
+This does not change the decision — `design-system/` remains a reference artifact
+only — but the behavior contracts in `scripts/check-design-system-contracts.mjs`
+were rebuilt for the new structure (store-derived loans rows, `useTweaks`-based
+tweak detection, kebab-case entrypoint; the canvas-hydration contract was
+dropped). The re-baseline of production tokens onto the reworked values, the
+`dispatch` theme, and the remaining surface migration are tracked under PLAN
+Phase 6.6.

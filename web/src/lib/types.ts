@@ -289,9 +289,32 @@ export interface ThemeColors {
   sidebarAccentForeground: string;
 }
 
+// Per-theme typography, radius, and heading treatment. Optional on a
+// ThemeDefinition: warm/paper/dusk share the global serif/sans/mono stacks and
+// radius scale, so they omit it. The dispatch theme overrides them (Geist,
+// tighter radii, lowercase headings), and applyTheme() resets to the defaults
+// whenever a definition omits an appearance, so switching away from dispatch
+// restores the standard look.
+export interface ThemeAppearance {
+  fontSans: string;
+  fontSerif: string;
+  fontMono: string;
+  radii: {
+    xs: string;
+    sm: string;
+    md: string;
+    lg: string;
+    xl: string;
+  };
+  headingTransform: "none" | "lowercase";
+  headingWeight: string;
+  chart: readonly [string, string, string, string, string, string];
+}
+
 export interface ThemeDefinition {
   name: string;
   colors: ThemeColors;
+  appearance?: ThemeAppearance;
 }
 
 // Filter types

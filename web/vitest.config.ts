@@ -13,6 +13,12 @@ export default mergeConfig(
     test: {
       globals: true,
       environment: "jsdom",
+      // Keep devcontainer/CI runs bounded: a smaller worker pool avoids
+      // starving slower React/jsdom tests, while 15s covers source-scanning
+      // contracts without hiding genuine hangs.
+      testTimeout: 15_000,
+      hookTimeout: 15_000,
+      maxWorkers: 4,
       setupFiles: ["./src/test/web-stream-polyfill.ts", "./src/test/setup.ts"],
       // Include both the React component suite under src/ AND the
       // custom ESLint rule-tester suite under eslint-rules/__tests__.

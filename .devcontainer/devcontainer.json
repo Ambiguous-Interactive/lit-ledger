@@ -31,7 +31,15 @@
   // --------------------------------------------------------------------------
   "mounts": [
     "source=lit-ledger-gomod,target=/home/vscode/go/pkg/mod,type=volume",
-    "source=lit-ledger-gobuild,target=/home/vscode/.cache/go-build,type=volume"
+    "source=lit-ledger-gobuild,target=/home/vscode/.cache/go-build,type=volume",
+    // Keep npm dependency trees and Vite/Vitest caches off Windows-backed
+    // workspace mounts. The 9p mount can block under metadata-heavy test
+    // startup; native Docker volumes keep Vitest and TypeScript reliable.
+    "source=lit-ledger-node-modules,target=${containerWorkspaceFolder}/node_modules,type=volume",
+    "source=lit-ledger-web-node-modules,target=${containerWorkspaceFolder}/web/node_modules,type=volume",
+    "source=lit-ledger-api-client-node-modules,target=${containerWorkspaceFolder}/packages/api-client/node_modules,type=volume",
+    "source=lit-ledger-domain-node-modules,target=${containerWorkspaceFolder}/packages/domain/node_modules,type=volume",
+    "source=lit-ledger-mobile-node-modules,target=${containerWorkspaceFolder}/apps/mobile/node_modules,type=volume"
   ],
   // --------------------------------------------------------------------------
   // Lifecycle commands

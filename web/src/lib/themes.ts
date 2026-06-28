@@ -1,4 +1,4 @@
-import type { ThemeColors, ThemeDefinition } from "./types";
+import type { ThemeAppearance, ThemeColors, ThemeDefinition } from "./types";
 
 const THEME_COLOR_KEYS = [
   "primary",
@@ -37,6 +37,35 @@ function isThemeColors(value: unknown): value is ThemeColors {
   }
   const record = value as Record<string, unknown>;
   return THEME_COLOR_KEYS.every((key) => typeof record[key] === "string");
+}
+
+function isThemeAppearance(value: unknown): value is ThemeAppearance {
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  const radii = record.radii;
+  const chart = record.chart;
+  if (radii === null || typeof radii !== "object") {
+    return false;
+  }
+  const radiiRecord = radii as Record<string, unknown>;
+  return (
+    typeof record.fontSans === "string" &&
+    typeof record.fontSerif === "string" &&
+    typeof record.fontMono === "string" &&
+    typeof radiiRecord.xs === "string" &&
+    typeof radiiRecord.sm === "string" &&
+    typeof radiiRecord.md === "string" &&
+    typeof radiiRecord.lg === "string" &&
+    typeof radiiRecord.xl === "string" &&
+    (record.headingTransform === "none" ||
+      record.headingTransform === "lowercase") &&
+    typeof record.headingWeight === "string" &&
+    Array.isArray(chart) &&
+    chart.length === 6 &&
+    chart.every((color) => typeof color === "string")
+  );
 }
 
 function colorsMatch(
@@ -109,11 +138,32 @@ export function getPrimaryActionColors(colors: ThemeColors): {
   hover: string;
   pressed: string;
 } {
-  const pressedWeight = isDarkThemeColors(colors) ? 0.84 : 0.76;
+  // The theme accent (--ll-accent) keeps its identity value, but the primary
+  // BUTTON's hover/pressed shades are computed to stay above WCAG 1.4.3 AA
+  // (4.5:1) against the label. Dark themes carry a bright accent with dark
+  // label text, so hover/pressed LIGHTEN toward white (darkening would sink the
+  // dark label below AA); light themes carry a deep accent with light text, so
+  // they darken toward black. This keeps the bright export accents (dusk
+  // #c4742f, dispatch #ff4023) as the identity color while every button state
+  // clears AA.
+  const dark = isDarkThemeColors(colors);
+  const target = dark ? "#ffffff" : "#000000";
+  const pressedWeight = dark ? 0.8 : 0.76;
   return {
     foreground: colors.primaryForeground,
-    hover: mixHexColor(colors.primary, "#000000", 0.88),
-    pressed: mixHexColor(colors.primary, "#000000", pressedWeight),
+    hover: mixHexColor(colors.primary, target, 0.88),
+    pressed: mixHexColor(colors.primary, target, pressedWeight),
+  };
+}
+
+export function buildCustomTheme(
+  activeTheme: ThemeDefinition,
+  colors: ThemeColors,
+): ThemeDefinition {
+  return {
+    name: "Custom",
+    colors,
+    ...(activeTheme.appearance ? { appearance: activeTheme.appearance } : {}),
   };
 }
 
@@ -122,7 +172,14 @@ export function parseTheme(json: string): ThemeDefinition | null {
   try {
     const parsed = JSON.parse(json);
     if (typeof parsed?.name === "string" && isThemeColors(parsed.colors)) {
-      return canonicalizePersistedTheme(parsed as ThemeDefinition);
+      const theme: ThemeDefinition = {
+        name: parsed.name,
+        colors: parsed.colors,
+        ...(isThemeAppearance(parsed.appearance)
+          ? { appearance: parsed.appearance }
+          : {}),
+      };
+      return canonicalizePersistedTheme(theme);
     }
   } catch {
     /* invalid JSON */
@@ -204,7 +261,7 @@ const paper: ThemeDefinition = {
 const dusk: ThemeDefinition = {
   name: "Dusk",
   colors: {
-    primary: "#D08B4A",
+    primary: "#C4742F",
     primaryForeground: "#1F1812",
     secondary: "#2D2218",
     secondaryForeground: "#C9B495",
@@ -218,7 +275,7 @@ const dusk: ThemeDefinition = {
     cardForeground: "#F3E6CF",
     border: "#3A2C1F",
     input: "#3A2C1F",
-    ring: "#D08B4A",
+    ring: "#C4742F",
     destructive: "#D8624A",
     destructiveForeground: "#1F1812",
     sidebar: "#1A130D",
@@ -235,23 +292,80 @@ const dusk: ThemeDefinition = {
   },
 };
 
-export const builtInThemes: ThemeDefinition[] = [warm, paper, dusk];
+// Dispatch: operational dark theme from the reworked export — signal red, Geist
+// typography, lowercase headings, and tighter radii. Mirrors the
+// `[data-theme="dispatch"]` block in web/src/index.css. Its `appearance` carries
+// the font/radius/heading overrides that the warm/paper/dusk themes inherit from
+// the global defaults.
+const dispatch: ThemeDefinition = {
+  name: "Dispatch",
+  colors: {
+    primary: "#FF4023",
+    // Dark label on the signal-red primary: white sinks to 3.5:1, dark text
+    // clears AA at 5.3:1 (hover/pressed lighten to stay above 4.5).
+    primaryForeground: "#131312",
+    secondary: "#1C1C1B",
+    secondaryForeground: "#B8B8B3",
+    accent: "rgba(255, 64, 35, 0.12)",
+    accentForeground: "#FFFFFF",
+    background: "#131312",
+    foreground: "#FFFFFF",
+    muted: "#1C1C1B",
+    mutedForeground: "#8A8A85",
+    card: "#1C1C1B",
+    cardForeground: "#FFFFFF",
+    border: "#3A3A37",
+    input: "#8A8A85",
+    ring: "#FF4023",
+    destructive: "#FF4023",
+    destructiveForeground: "#FFFFFF",
+    sidebar: "#0A0A09",
+    sidebarForeground: "#FFFFFF",
+    popover: "#1C1C1B",
+    popoverForeground: "#FFFFFF",
+    success: "#25C277",
+    successForeground: "#131312",
+    warning: "#F5B13C",
+    warningForeground: "#FFFFFF",
+    sidebarBorder: "#282826",
+    sidebarAccent: "#1C1C1B",
+    sidebarAccentForeground: "#FFFFFF",
+  },
+  appearance: {
+    fontSans: '"Geist", system-ui, sans-serif',
+    fontSerif: '"Geist", system-ui, sans-serif',
+    fontMono: '"Geist Mono", ui-monospace, Menlo, monospace',
+    radii: { xs: "3px", sm: "4px", md: "6px", lg: "8px", xl: "12px" },
+    headingTransform: "lowercase",
+    headingWeight: "500",
+    chart: ["#5b8def", "#25c277", "#f5b13c", "#ff6a52", "#b39ddb", "#4fd0c4"],
+  },
+};
+
+export const builtInThemes: ThemeDefinition[] = [warm, paper, dusk, dispatch];
 
 const LEGACY_BUILT_IN_COLOR_VALUES: Record<
   string,
   Partial<Record<keyof ThemeColors, readonly string[]>>
 > = {
   Warm: {
-    mutedForeground: ["#8E6A47"],
+    // Previous production muted/warning values canonicalize to the reworked
+    // built-in so persisted themes adopt the updated palette.
+    mutedForeground: ["#805936", "#8E6A47"],
     warning: ["#B58517"],
   },
   Paper: {
-    mutedForeground: ["#87705A"],
+    mutedForeground: ["#7A614B", "#87705A"],
     warning: ["#A87A13"],
   },
   Dusk: {
-    mutedForeground: ["#998468"],
+    mutedForeground: ["#A89173", "#998468"],
+    primary: ["#D08B4A"],
+    ring: ["#D08B4A"],
     warningForeground: ["#1F1812"],
+  },
+  Dispatch: {
+    warningForeground: ["#131312"],
   },
 };
 
@@ -272,6 +386,20 @@ const duskChartPalette = [
   "#b39ddb",
   "#6dd0c4",
 ] as const;
+
+// Font/radius/heading values warm/paper/dusk inherit from web/src/index.css.
+// applyTheme() writes these back whenever the active theme omits an appearance,
+// so switching away from the dispatch theme restores the standard look.
+const DEFAULT_APPEARANCE: Omit<ThemeAppearance, "chart"> = {
+  fontSans:
+    '"Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif',
+  fontSerif: '"Newsreader", "Iowan Old Style", Georgia, serif',
+  fontMono:
+    '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace',
+  radii: { xs: "4px", sm: "6px", md: "10px", lg: "14px", xl: "20px" },
+  headingTransform: "none",
+  headingWeight: "600",
+};
 
 function colorsMatchCurrentOrLegacyBuiltIn(
   colors: ThemeColors,
@@ -316,7 +444,12 @@ function toColorVar(key: string): string {
 }
 
 // Apply a set of theme colors to the document root as CSS custom properties.
-export function applyTheme(colors: ThemeColors): void {
+// `appearance` carries per-theme font/radius/heading overrides (used by the
+// dispatch theme); when omitted the standard warm/paper/dusk look is restored.
+export function applyTheme(
+  colors: ThemeColors,
+  appearance?: ThemeAppearance,
+): void {
   const rootElement = document.documentElement;
   const root = rootElement.style;
   const isDark = isDarkThemeColors(colors);
@@ -390,12 +523,39 @@ export function applyTheme(colors: ThemeColors): void {
     "--ll-info-bg",
     `color-mix(in srgb, ${info} 20%, transparent)`,
   );
-  const chartPalette = isDark ? duskChartPalette : lightChartPalette;
+  const chartPalette =
+    appearance?.chart ?? (isDark ? duskChartPalette : lightChartPalette);
   chartPalette.forEach((color, index) => {
     root.setProperty(`--ll-chart-${index + 1}`, color);
   });
   root.setProperty("--ll-chart-danger", chartPalette[3]);
   root.setProperty("color-scheme", isDark ? "dark" : "light");
+
+  // Per-theme typography, radius, and heading treatment. Default themes reset to
+  // the global look so switching away from dispatch never leaves Geist/tight
+  // radii/lowercase headings behind.
+  const fontSans = appearance?.fontSans ?? DEFAULT_APPEARANCE.fontSans;
+  const fontSerif = appearance?.fontSerif ?? DEFAULT_APPEARANCE.fontSerif;
+  const fontMono = appearance?.fontMono ?? DEFAULT_APPEARANCE.fontMono;
+  root.setProperty("--font-sans", fontSans);
+  root.setProperty("--font-serif", fontSerif);
+  root.setProperty("--font-mono", fontMono);
+
+  const radii = appearance?.radii ?? DEFAULT_APPEARANCE.radii;
+  root.setProperty("--ll-r-xs", radii.xs);
+  root.setProperty("--ll-r-sm", radii.sm);
+  root.setProperty("--ll-r-md", radii.md);
+  root.setProperty("--ll-r-lg", radii.lg);
+  root.setProperty("--ll-r-xl", radii.xl);
+
+  root.setProperty(
+    "--ll-heading-transform",
+    appearance?.headingTransform ?? DEFAULT_APPEARANCE.headingTransform,
+  );
+  root.setProperty(
+    "--ll-heading-weight",
+    appearance?.headingWeight ?? DEFAULT_APPEARANCE.headingWeight,
+  );
 }
 
 // Returns the default Claude Design warm theme.

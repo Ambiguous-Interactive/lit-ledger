@@ -1,16 +1,21 @@
-/* Lit Ledger — design tokens
- * Warm library palette by default. Themes: warm (default), paper, dusk.
- */
+/* ============================================================
+ * Lit Ledger — unified token system
+ * One set of semantic tokens. Every theme defines all of them,
+ * so the same component code renders consistently everywhere.
+ *
+ * Themes swap COLOR + FONT + RADIUS + heading-case together:
+ *   warm    — library cream/leather (default identity)
+ *   paper   — clean light
+ *   dusk    — warm dark (coffee + leather)
+ *   dispatch— operational dark, signal red, Geist, lowercase
+ *             (honors the bound Dispatch Room design system)
+ * Density is orthogonal: compact / comfortable / spacious.
+ * ============================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..700;1,6..72,400..600&family=Plus+Jakarta+Sans:wght@300..800&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url("https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..700;1,6..72,400..600&family=Plus+Jakarta+Sans:wght@300..800&family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap");
 
 :root {
-  /* ── type ── */
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  --font-serif: "Newsreader", "Iowan Old Style", Georgia, serif;
-  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
-
-  /* ── spacing (4px base) ── */
+  /* spacing (4px base) */
   --s-1: 2px;
   --s-2: 4px;
   --s-3: 6px;
@@ -24,41 +29,42 @@
   --s-11: 48px;
   --s-12: 64px;
 
-  /* ── radii ── */
-  --r-xs: 4px;
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 14px;
-  --r-xl: 20px;
-  --r-pill: 999px;
+  /* provider / platform colors — constant across themes (data viz only) */
+  --p-librarything: #8a3a2a;
+  --p-goodreads: #553b08;
+  --p-storygraph: #2f6f4f;
+  --p-calibre: #5a2d82;
+  --p-openlibrary: #1f6feb;
+  --p-aws: #ff9900;
+  --p-s3: #569a31;
+  --p-kms: #c925d1;
 
-  /* ── shadows (warm) ── */
-  --shadow-1: 0 1px 2px rgba(74, 48, 24, 0.05), 0 1px 1px rgba(74, 48, 24, 0.04);
-  --shadow-2: 0 4px 16px rgba(74, 48, 24, 0.07), 0 1px 3px rgba(74, 48, 24, 0.05);
-  --shadow-3: 0 16px 40px rgba(74, 48, 24, 0.12), 0 4px 12px rgba(74, 48, 24, 0.08);
-
-  /* ── motion ── */
+  /* motion */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-fast: 120ms;
-  --dur-base: 180ms;
+  --dur-base: 200ms;
   --dur-slow: 320ms;
 
-  /* ── density (overridden by tweak) ── */
-  --row-h: 56px;
-  --pad-card: 24px;
-  --pad-cell: 14px 16px;
+  /* density (overridden by [data-density]) */
+  --row-h: 52px;
+  --pad-card: 22px;
+  --pad-cell: 12px 16px;
+  --grid-gap: 28px;
 }
 
-/* ── warm theme (default, matches the existing Lit Ledger screenshot) ── */
+/* ───────────────── WARM (default) ───────────────── */
 :root,
 [data-theme="warm"] {
   --bg-canvas: #faf1dd;
+  --bg: #f4e6c8;
   --bg-sidebar: #f4e6c8;
   --bg-card: #fbf6e8;
-  --bg-elev: #ffffff;
+  --bg-elevated: #ffffff;
   --bg-hover: rgba(154, 82, 36, 0.08);
-  --bg-selected: #9a5224;
+  --bg-pressed: rgba(154, 82, 36, 0.14);
+  --bg-selected: rgba(154, 82, 36, 0.12);
   --bg-tint: #f1e3c4;
+  --bg-overlay: rgba(59, 38, 24, 0.45);
 
   --fg-1: #3b2618;
   --fg-2: #6b4a2d;
@@ -69,31 +75,58 @@
   --border: #e6d4b2;
   --border-strong: #d4be93;
   --border-subtle: #ede0c3;
+  --border-focus: #9a5224;
 
   --accent: #9a5224;
   --accent-hover: #864618;
   --accent-pressed: #6e380f;
   --accent-soft: #e9d4be;
+  --accent-fg: #fbf6e8;
+  --signal: #b3402b;
 
-  --ok-500: #608554;
-  --ok-bg: #d8e3cc;
-  --warn-500: #b58517;
+  --ok-500: #5f7d3f;
+  --ok-bg: #dde7ce;
+  --warn-500: #966800;
   --warn-bg: #f0dca8;
+  --warn-fg: #3b2618;
   --error-500: #b3402b;
   --error-bg: #f0d2c6;
-  --info-500: #5c7aab;
-  --info-bg: #d4dcea;
+  --info-500: #4f6e9f;
+  --info-bg: #d8dfed;
+
+  --font-display: "Newsreader", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --heading-transform: none;
+  --heading-weight: 600;
+  --heading-tracking: -0.02em;
+  --display-tracking: -0.025em;
+
+  --r-card: 12px;
+  --r-control: 7px;
+  --r-input: 7px;
+  --r-pill: 999px;
+  --r-chip: 8px;
+  --shadow-1:
+    0 1px 2px rgba(74, 48, 24, 0.05), 0 1px 1px rgba(74, 48, 24, 0.04);
+  --shadow-2:
+    0 4px 16px rgba(74, 48, 24, 0.07), 0 1px 3px rgba(74, 48, 24, 0.05);
+  --shadow-3:
+    0 16px 40px rgba(74, 48, 24, 0.12), 0 4px 12px rgba(74, 48, 24, 0.08);
 }
 
-/* ── paper (cleaner, near-white) ── */
+/* ───────────────── PAPER ───────────────── */
 [data-theme="paper"] {
   --bg-canvas: #f9f5ed;
+  --bg: #f1eadb;
   --bg-sidebar: #f1eadb;
   --bg-card: #ffffff;
-  --bg-elev: #ffffff;
-  --bg-hover: rgba(106, 64, 30, 0.06);
-  --bg-selected: #9a5224;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(106, 64, 30, 0.05);
+  --bg-pressed: rgba(106, 64, 30, 0.1);
+  --bg-selected: rgba(154, 82, 36, 0.1);
   --bg-tint: #f1eadb;
+  --bg-overlay: rgba(43, 31, 20, 0.4);
 
   --fg-1: #2b1f14;
   --fg-2: #5d4631;
@@ -104,88 +137,206 @@
   --border: #e7dcc7;
   --border-strong: #cdbb9a;
   --border-subtle: #efe6d3;
+  --border-focus: #9a5224;
 
   --accent: #9a5224;
   --accent-hover: #864618;
   --accent-pressed: #6e380f;
   --accent-soft: #ecdcc7;
+  --accent-fg: #fffaf0;
+  --signal: #b3402b;
 
   --ok-500: #557a48;
   --ok-bg: #dde7d2;
-  --warn-500: #a87a13;
+  --warn-500: #966800;
   --warn-bg: #f3e0aa;
+  --warn-fg: #2b1f14;
   --error-500: #b3402b;
   --error-bg: #f5d8ca;
   --info-500: #4f6e9f;
   --info-bg: #d8dfed;
+
+  --font-display: "Newsreader", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --heading-transform: none;
+  --heading-weight: 600;
+  --heading-tracking: -0.02em;
+  --display-tracking: -0.025em;
+
+  --r-card: 12px;
+  --r-control: 7px;
+  --r-input: 7px;
+  --r-pill: 999px;
+  --r-chip: 8px;
+  --shadow-1: 0 1px 2px rgba(20, 20, 20, 0.05);
+  --shadow-2: 0 4px 16px rgba(20, 20, 20, 0.07);
+  --shadow-3: 0 16px 40px rgba(20, 20, 20, 0.12);
 }
 
-/* ── dusk (warm dark — coffee + leather) ── */
+/* ───────────────── DUSK (warm dark) ───────────────── */
 [data-theme="dusk"] {
   --bg-canvas: #1f1812;
+  --bg: #1a130d;
   --bg-sidebar: #1a130d;
   --bg-card: #261d15;
-  --bg-elev: #2e231a;
+  --bg-elevated: #2e231a;
   --bg-hover: rgba(231, 184, 132, 0.06);
-  --bg-selected: #9a5224;
+  --bg-pressed: rgba(231, 184, 132, 0.12);
+  --bg-selected: rgba(196, 116, 47, 0.16);
   --bg-tint: #2d2218;
+  --bg-overlay: rgba(10, 7, 4, 0.66);
 
   --fg-1: #f3e6cf;
   --fg-2: #c9b495;
   --fg-3: #a89173;
   --fg-4: #6c5a44;
-  --fg-onaccent: #fbf6e8;
+  --fg-onaccent: #1f1812;
 
   --border: #3a2c1f;
   --border-strong: #4d3a2a;
   --border-subtle: #2b2017;
+  --border-focus: #c4742f;
 
   --accent: #c4742f;
   --accent-hover: #d68440;
   --accent-pressed: #a85e1d;
   --accent-soft: #3a2515;
+  --accent-fg: #1f1812;
+  --signal: #d8624a;
 
   --ok-500: #8aa978;
   --ok-bg: rgba(138, 169, 120, 0.16);
   --warn-500: #e0b657;
   --warn-bg: rgba(224, 182, 87, 0.16);
+  --warn-fg: #f3e6cf;
   --error-500: #d8624a;
   --error-bg: rgba(216, 98, 74, 0.16);
   --info-500: #8aa3cf;
   --info-bg: rgba(138, 163, 207, 0.16);
+
+  --font-display: "Newsreader", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --heading-transform: none;
+  --heading-weight: 600;
+  --heading-tracking: -0.02em;
+  --display-tracking: -0.025em;
+
+  --r-card: 12px;
+  --r-control: 7px;
+  --r-input: 7px;
+  --r-pill: 999px;
+  --r-chip: 8px;
+  --shadow-1:
+    0 1px 0 0 rgba(255, 255, 255, 0.03) inset, 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-2:
+    0 4px 16px rgba(0, 0, 0, 0.4), 0 1px 0 0 rgba(255, 255, 255, 0.03) inset;
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
-/* ── density variants (applied by tweak) ── */
+/* ───────────────── DISPATCH (operational — bound design system) ───────────────── */
+[data-theme="dispatch"] {
+  --bg-canvas: #131312;
+  --bg: #0a0a09;
+  --bg-sidebar: #0a0a09;
+  --bg-card: #1c1c1b;
+  --bg-elevated: #1c1c1b;
+  --bg-hover: rgba(255, 255, 255, 0.04);
+  --bg-pressed: rgba(255, 255, 255, 0.08);
+  --bg-selected: rgba(255, 64, 35, 0.1);
+  --bg-tint: #1c1c1b;
+  --bg-overlay: rgba(10, 10, 9, 0.72);
+
+  --fg-1: #ffffff;
+  --fg-2: #b8b8b3;
+  --fg-3: #8a8a85;
+  --fg-4: #5e5e5a;
+  --fg-onaccent: #131312;
+
+  --border: #3a3a37;
+  --border-strong: #8a8a85;
+  --border-subtle: #282826;
+  --border-focus: #ff4023;
+
+  --accent: #ff4023;
+  --accent-hover: #e6361b;
+  --accent-pressed: #b82914;
+  --accent-soft: rgba(255, 64, 35, 0.12);
+  --accent-fg: #131312;
+  --signal: #ff4023;
+
+  --ok-500: #25c277;
+  --ok-bg: rgba(37, 194, 119, 0.12);
+  --warn-500: #f5b13c;
+  --warn-bg: rgba(245, 177, 60, 0.12);
+  --warn-fg: #ffffff;
+  --error-500: #ff4023;
+  --error-bg: rgba(255, 64, 35, 0.1);
+  --info-500: #5b8def;
+  --info-bg: rgba(91, 141, 239, 0.12);
+
+  --font-display: "Geist", system-ui, sans-serif;
+  --font-sans: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, Menlo, monospace;
+  --heading-transform: lowercase;
+  --heading-weight: 500;
+  --heading-tracking: -0.03em;
+  --display-tracking: -0.04em;
+
+  --r-card: 6px;
+  --r-control: 4px;
+  --r-input: 4px;
+  --r-pill: 999px;
+  --r-chip: 4px;
+  --shadow-1:
+    0 1px 0 0 rgba(255, 255, 255, 0.04) inset, 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-2:
+    0 4px 16px rgba(0, 0, 0, 0.4), 0 1px 0 0 rgba(255, 255, 255, 0.03) inset;
+  --shadow-3: 0 12px 40px rgba(0, 0, 0, 0.55);
+}
+
+/* ───────────────── density ───────────────── */
 [data-density="compact"] {
-  --row-h: 44px;
-  --pad-card: 18px;
-  --pad-cell: 9px 14px;
+  --row-h: 42px;
+  --pad-card: 16px;
+  --pad-cell: 8px 14px;
+  --grid-gap: 20px;
 }
 [data-density="comfortable"] {
-  --row-h: 56px;
-  --pad-card: 24px;
-  --pad-cell: 14px 16px;
+  --row-h: 52px;
+  --pad-card: 22px;
+  --pad-cell: 12px 16px;
+  --grid-gap: 28px;
 }
 [data-density="spacious"] {
-  --row-h: 68px;
-  --pad-card: 32px;
-  --pad-cell: 18px 20px;
+  --row-h: 64px;
+  --pad-card: 30px;
+  --pad-cell: 16px 20px;
+  --grid-gap: 40px;
 }
 
-/* ── reset / base ── */
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; }
+/* ───────────────── base ───────────────── */
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
 body {
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
   color: var(--fg-1);
-  background: #efe7d4;
+  background: #0c0c0c;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
 
-/* ── prototype root: theme inherits inside each prototype ── */
+/* prototype root — theme tokens live here & cascade to all children */
 .ll-root {
   background: var(--bg-canvas);
   color: var(--fg-1);
@@ -196,20 +347,122 @@ body {
   position: relative;
 }
 
-/* ── utility ── */
-.ll-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.ll-serif { font-family: var(--font-serif); font-feature-settings: "ss01" on; }
+/* display headings pick up theme font + case automatically */
+.ll-display {
+  font-family: var(--font-display);
+  text-transform: var(--heading-transform);
+  font-weight: var(--heading-weight);
+  letter-spacing: var(--display-tracking);
+  line-height: 1.05;
+}
+.ll-heading {
+  font-family: var(--font-display);
+  text-transform: var(--heading-transform);
+  font-weight: var(--heading-weight);
+  letter-spacing: var(--heading-tracking);
+}
+
+.ll-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  letter-spacing: 0;
+}
 .ll-eyebrow {
-  font-size: 11px;
-  letter-spacing: 0.08em;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--fg-3);
-  font-weight: 600;
+  font-weight: 500;
 }
+
 .ll-scroll {
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
 }
-.ll-scroll::-webkit-scrollbar { width: 6px; }
-.ll-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+.ll-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.ll-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+.ll-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* live dot — sync "in flight" indicator, pulses in every theme */
+.ll-led {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--signal);
+  box-shadow: 0 0 0 0 var(--signal);
+  animation: ll-pulse 2s var(--ease-out) infinite;
+}
+@keyframes ll-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--signal) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 0%, transparent);
+  }
+}
+
+@keyframes ll-fade-up {
+  from {
+    transform: translateY(8px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes ll-fade-in {
+  from {
+    transform: translateY(4px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes ll-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* base state is fully visible — animation is transform-only so screenshots,
+   print, and reduced-motion never catch a pre-animation blank */
+.ll-anim-up,
+.ll-anim-in {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ll-anim-up {
+    animation: ll-fade-up var(--dur-base) var(--ease-out);
+  }
+  .ll-anim-in {
+    animation: ll-fade-in var(--dur-base) var(--ease-out);
+  }
+}
+
+button {
+  font-family: inherit;
+}
+input,
+textarea,
+select {
+  font-family: inherit;
+}

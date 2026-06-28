@@ -100,6 +100,7 @@ import {
 import {
   builtInThemes,
   applyTheme,
+  buildCustomTheme,
   getDefaultTheme,
   parseTheme,
 } from "@/lib/themes";
@@ -437,21 +438,22 @@ function Settings() {
   });
 
   const [defaultTheme] = useState<ThemeDefinition>(() => getDefaultTheme());
-  const persistedTheme = (() => {
-    if (savedConfig?.data.value) {
-      const parsed = parseTheme(savedConfig.data.value);
+  const savedThemeValue = savedConfig?.data.value;
+  const persistedTheme = useMemo(() => {
+    if (savedThemeValue) {
+      const parsed = parseTheme(savedThemeValue);
       if (parsed) {
         return parsed;
       }
     }
     return defaultTheme;
-  })();
+  }, [defaultTheme, savedThemeValue]);
 
   const activeTheme = themeDraft ?? persistedTheme;
   const customColors = customColorsDraft ?? activeTheme.colors;
 
   useEffect(() => {
-    applyTheme(activeTheme.colors);
+    applyTheme(activeTheme.colors, activeTheme.appearance);
   }, [activeTheme]);
 
   // Mutation for saving theme
@@ -477,7 +479,7 @@ function Settings() {
     setCustomColorsDraft(updated);
     setCustomDirty(true);
     if (isValidHex(value)) {
-      applyTheme(updated);
+      applyTheme(updated, activeTheme.appearance);
     }
   };
 
@@ -487,10 +489,7 @@ function Settings() {
   // Save custom colors
   const saveCustomColors = () => {
     if (!allColorsValid) return;
-    const theme: ThemeDefinition = {
-      name: "Custom",
-      colors: customColors,
-    };
+    const theme = buildCustomTheme(activeTheme, customColors);
     setThemeDraft(theme);
     setCustomColorsDraft(theme.colors);
     setCustomDirty(false);

@@ -27,68 +27,16 @@ assert_devcontainer_node_feature() {
 
 	set +e
 	status="$(
-		node - "$file" <<'NODE'
-const fs = require("fs");
+		node --input-type=module - "$file" <<'NODE'
+import fs from "node:fs";
+import { parseJsonc } from "./scripts/lib/jsonc.mjs";
 
 const file = process.argv[2];
 const source = fs.readFileSync(file, "utf8");
 
-function stripJsonc(input) {
-  let output = "";
-  let inString = false;
-  let quote = "";
-  let escaped = false;
-
-  for (let index = 0; index < input.length; index += 1) {
-    const char = input[index];
-    const next = input[index + 1];
-
-    if (inString) {
-      output += char;
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === quote) {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      inString = true;
-      quote = char;
-      output += char;
-      continue;
-    }
-
-    if (char === "/" && next === "/") {
-      while (index < input.length && input[index] !== "\n") {
-        index += 1;
-      }
-      output += "\n";
-      continue;
-    }
-
-    if (char === "/" && next === "*") {
-      index += 2;
-      while (index < input.length && !(input[index] === "*" && input[index + 1] === "/")) {
-        output += input[index] === "\n" ? "\n" : " ";
-        index += 1;
-      }
-      index += 1;
-      continue;
-    }
-
-    output += char;
-  }
-
-  return output.replace(/,\s*([}\]])/g, "$1");
-}
-
 let parsed;
 try {
-  parsed = JSON.parse(stripJsonc(source));
+  parsed = parseJsonc(source);
 } catch (error) {
   console.log(`invalid-jsonc: ${error.message}`);
   process.exit(0);
@@ -162,68 +110,16 @@ assert_devcontainer_lock_feature_ids_match() {
 
 	set +e
 	status="$(
-		node - "$config_file" "$lock_file" <<'NODE'
-const fs = require("fs");
+		node --input-type=module - "$config_file" "$lock_file" <<'NODE'
+import fs from "node:fs";
+import { parseJsonc } from "./scripts/lib/jsonc.mjs";
 
 const [configFile, lockFile] = process.argv.slice(2);
-
-function stripJsonc(input) {
-  let output = "";
-  let inString = false;
-  let quote = "";
-  let escaped = false;
-
-  for (let index = 0; index < input.length; index += 1) {
-    const char = input[index];
-    const next = input[index + 1];
-
-    if (inString) {
-      output += char;
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === quote) {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      inString = true;
-      quote = char;
-      output += char;
-      continue;
-    }
-
-    if (char === "/" && next === "/") {
-      while (index < input.length && input[index] !== "\n") {
-        index += 1;
-      }
-      output += "\n";
-      continue;
-    }
-
-    if (char === "/" && next === "*") {
-      index += 2;
-      while (index < input.length && !(input[index] === "*" && input[index + 1] === "/")) {
-        output += input[index] === "\n" ? "\n" : " ";
-        index += 1;
-      }
-      index += 1;
-      continue;
-    }
-
-    output += char;
-  }
-
-  return output.replace(/,\s*([}\]])/g, "$1");
-}
 
 function parseFeatures(file) {
   let parsed;
   try {
-    parsed = JSON.parse(stripJsonc(fs.readFileSync(file, "utf8")));
+    parsed = parseJsonc(fs.readFileSync(file, "utf8"));
   } catch (error) {
     return { error: `${file}: invalid-json: ${error.message}` };
   }
@@ -362,8 +258,432 @@ NODE
 	fi
 }
 
+assert_devcontainer_node_modules_volume_mount() {
+	local file="$1"
+	local package_file="${2:-package.json}"
+	local description="devcontainer must mount npm node_modules paths on native Docker volumes"
+	local status rc=0
+
+	if _contract_file_missing "$file"; then
+		return 0
+	fi
+	if [[ ! -f "$file" ]]; then
+		contract_record_failure "$description" "$file" "status" "missing"
+		_contract_record_missing_auto "$file"
+		return 0
+	fi
+	if _contract_file_missing "$package_file"; then
+		return 0
+	fi
+	if [[ ! -f "$package_file" ]]; then
+		contract_record_failure "$description" "$package_file" "status" "missing"
+		_contract_record_missing_auto "$package_file"
+		return 0
+	fi
+
+	set +e
+	status="$(
+		node --input-type=module - "$file" "$package_file" <<'NODE'
+import fs from "node:fs";
+import path from "node:path";
+import { parseJsonc } from "./scripts/lib/jsonc.mjs";
+
+const file = process.argv[2];
+const packageFile = process.argv[3];
+const source = fs.readFileSync(file, "utf8");
+
+function parseJson(filePath) {
+  try {
+    return { parsed: JSON.parse(fs.readFileSync(filePath, "utf8")) };
+  } catch (error) {
+    return { error: `${filePath}: invalid-json: ${error.message}` };
+  }
+}
+
+function toPosixPath(input) {
+  return input.split(path.sep).join("/");
+}
+
+function normalizeWorkspacePattern(pattern) {
+  return path.posix.normalize(pattern.replaceAll("\\", "/")).replace(/^\.\/+/, "");
+}
+
+function hasPackageJson(rootDir, relativeDir) {
+  return fs.existsSync(path.join(rootDir, relativeDir, "package.json"));
+}
+
+function expandWorkspacePattern(rootDir, pattern) {
+  const normalized = normalizeWorkspacePattern(pattern);
+  if (normalized === "." || normalized === "" || normalized.startsWith("../") || path.posix.isAbsolute(normalized)) {
+    return { error: `unsupported-workspace-pattern: ${pattern}` };
+  }
+
+  const segments = normalized.split("/");
+  const expanded = [];
+
+  function visit(index, relativeParts) {
+    if (index >= segments.length) {
+      const relativeDir = relativeParts.join("/");
+      if (hasPackageJson(rootDir, relativeDir)) {
+        expanded.push(relativeDir);
+      }
+      return;
+    }
+
+    const segment = segments[index];
+    if (segment === "*") {
+      const parent = path.join(rootDir, ...relativeParts);
+      let entries;
+      try {
+        entries = fs.readdirSync(parent, { withFileTypes: true });
+      } catch (error) {
+        if (error && error.code === "ENOENT") {
+          return;
+        }
+        throw error;
+      }
+      for (const entry of entries) {
+        if (entry.isDirectory() && !entry.name.startsWith(".")) {
+          visit(index + 1, [...relativeParts, entry.name]);
+        }
+      }
+      return;
+    }
+
+    if (segment.includes("*")) {
+      throw new Error(`unsupported-workspace-pattern: ${pattern}`);
+    }
+
+    visit(index + 1, [...relativeParts, segment]);
+  }
+
+  try {
+    visit(0, []);
+  } catch (error) {
+    return { error: error.message };
+  }
+
+  return { dirs: expanded };
+}
+
+function workspacePatterns(rootPackage) {
+  if (Array.isArray(rootPackage.workspaces)) {
+    return rootPackage.workspaces;
+  }
+  if (
+    rootPackage.workspaces &&
+    typeof rootPackage.workspaces === "object" &&
+    Array.isArray(rootPackage.workspaces.packages)
+  ) {
+    return rootPackage.workspaces.packages;
+  }
+  return [];
+}
+
+function expectedNodeModulesTargets(packageJsonFile) {
+  const packageResult = parseJson(packageJsonFile);
+  if (packageResult.error) {
+    return { error: packageResult.error };
+  }
+
+  const rootPackage = packageResult.parsed;
+  if (!rootPackage || typeof rootPackage !== "object" || Array.isArray(rootPackage)) {
+    return { error: `${packageJsonFile}: root is not an object` };
+  }
+
+  const rootDir = path.dirname(path.resolve(packageJsonFile));
+  const targets = new Set(["${containerWorkspaceFolder}/node_modules"]);
+
+  for (const pattern of workspacePatterns(rootPackage)) {
+    if (typeof pattern !== "string" || pattern.length === 0) {
+      return { error: `invalid-workspace-pattern: ${String(pattern)}` };
+    }
+
+    const expanded = expandWorkspacePattern(rootDir, pattern);
+    if (expanded.error) {
+      return { error: expanded.error };
+    }
+    for (const relativeDir of expanded.dirs) {
+      const posixRelativeDir = toPosixPath(relativeDir);
+      targets.add(`\${containerWorkspaceFolder}/${posixRelativeDir}/node_modules`);
+    }
+  }
+
+  return { targets: Array.from(targets).sort() };
+}
+
+let parsed;
+try {
+  parsed = parseJsonc(source);
+} catch (error) {
+  console.log(`invalid-jsonc: ${error.message}`);
+  process.exit(0);
+}
+
+if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  console.log("invalid-shape: root is not an object");
+  process.exit(0);
+}
+
+const mounts = parsed.mounts;
+if (!Array.isArray(mounts)) {
+  console.log("missing-mounts-array");
+  process.exit(0);
+}
+
+const expected = expectedNodeModulesTargets(packageFile);
+if (expected.error) {
+  console.log(expected.error);
+  process.exit(0);
+}
+
+function parseMount(mount) {
+  if (typeof mount !== "string") {
+    return null;
+  }
+  const fields = new Map();
+  for (const segment of mount.split(",")) {
+    const [key, ...valueParts] = segment.split("=");
+    if (!key || valueParts.length === 0) {
+      continue;
+    }
+    fields.set(key.trim(), valueParts.join("=").trim());
+  }
+  return fields;
+}
+
+const parsedMounts = mounts.map(parseMount).filter(Boolean);
+const missingTargets = [];
+const invalidTargets = [];
+
+for (const requiredTarget of expected.targets) {
+  const matchingMounts = parsedMounts.filter((mount) => mount.get("target") === requiredTarget);
+
+  if (matchingMounts.length === 0) {
+    missingTargets.push(requiredTarget);
+    continue;
+  }
+
+  const valid = matchingMounts.some((mount) => {
+    const source = mount.get("source");
+    return mount.get("type") === "volume" && typeof source === "string" && source.length > 0;
+  });
+
+  if (!valid) {
+    invalidTargets.push(requiredTarget);
+  }
+}
+
+if (missingTargets.length > 0) {
+  console.log(`missing-node-modules-mounts: ${missingTargets.join(",")}`);
+  process.exit(0);
+}
+if (invalidTargets.length > 0) {
+  console.log(`node-modules-mounts-not-volume: ${invalidTargets.join(",")}`);
+  process.exit(0);
+}
+
+console.log("ok");
+NODE
+	)"
+	rc=$?
+	set -e
+
+	if ((rc != 0)); then
+		contract_record_failure "$description" "$file" "node-error" "exit=${rc}"
+		return 0
+	fi
+
+	if [[ "$status" != "ok" ]]; then
+		contract_record_failure "$description" "$file" "mounts" "$status"
+	fi
+}
+
+assert_on_create_uses_shared_jsonc_parser() {
+	local file="$1"
+	local description="on-create devcontainer JSONC parsing must use the shared parser helper"
+	local source=""
+
+	if _contract_file_missing "$file"; then
+		return 0
+	fi
+	if [[ ! -f "$file" ]]; then
+		contract_record_failure "$description" "$file" "status" "missing"
+		_contract_record_missing_auto "$file"
+		return 0
+	fi
+
+	if ! source="$(<"$file")"; then
+		contract_record_failure "$description" "$file" "read" "failed"
+		return 0
+	fi
+
+	if [[ "$source" != *"scripts/lib/jsonc.mjs"* || "$source" != *"parseJsonc(source)"* ]]; then
+		contract_record_failure "$description" "$file" "parser" "missing-shared-jsonc-parser"
+	fi
+	if [[ "$source" == *"function stripJsonc"* || "$source" == *"replace(/,\\s*"* ]]; then
+		contract_record_failure "$description" "$file" "parser" "inline-jsonc-parser"
+	fi
+}
+
+assert_on_create_node_workspace_install_fatal() {
+	local file="$1"
+	local description="on-create Node workspace dependency install must fail the devcontainer when npm install is unavailable or fails"
+	local status rc=0
+
+	if _contract_file_missing "$file"; then
+		return 0
+	fi
+	if [[ ! -f "$file" ]]; then
+		contract_record_failure "$description" "$file" "status" "missing"
+		_contract_record_missing_auto "$file"
+		return 0
+	fi
+
+	set +e
+	status="$(
+		node - "$file" <<'NODE'
+const fs = require("fs");
+
+const file = process.argv[2];
+const source = fs.readFileSync(file, "utf8");
+const startMarker = "# Node workspace dependencies";
+const endMarker = "# Workflow lint tools";
+const command = "npm ci --workspaces --include-workspace-root --include=dev --include=optional";
+
+const start = source.indexOf(startMarker);
+if (start === -1) {
+  console.log("missing-node-workspace-section");
+  process.exit(0);
+}
+
+const end = source.indexOf(endMarker, start);
+if (end === -1) {
+  console.log("missing-node-workspace-section-end");
+  process.exit(0);
+}
+
+const section = source.slice(start, end);
+const failures = [];
+
+if (!section.includes(command)) {
+  failures.push("missing-npm-ci-workspaces-command");
+}
+
+if (/FAILED\+=/.test(section)) {
+  failures.push("node-workspace-install-added-to-nonfatal-failures");
+}
+
+if (/non-fatal/i.test(section)) {
+  failures.push("node-workspace-install-described-as-nonfatal");
+}
+
+const commandPattern =
+  /if\s+npm\s+ci\s+--workspaces\s+--include-workspace-root\s+--include=dev\s+--include=optional;\s*then[\s\S]*?\belse\b([\s\S]*?)\n\s*fi\b/;
+const commandMatch = section.match(commandPattern);
+if (!commandMatch) {
+  failures.push("npm-ci-workspaces-branch-not-found");
+} else if (!/^\s*(?:exit|return)\s+[1-9][0-9]*\s*(?:#.*)?$/m.test(commandMatch[1])) {
+  failures.push("npm-ci-workspaces-failure-not-fatal");
+}
+
+const missingNpmMessage = "Node workspace dependency install FAILED (npm not found).";
+const missingNpmIndex = section.indexOf(missingNpmMessage);
+if (missingNpmIndex === -1) {
+  failures.push("missing-npm-not-found-branch");
+} else {
+  const missingNpmBranch = section.slice(missingNpmIndex, missingNpmIndex + 240);
+  if (!/^\s*(?:exit|return)\s+[1-9][0-9]*\s*(?:#.*)?$/m.test(missingNpmBranch)) {
+    failures.push("npm-not-found-branch-not-fatal");
+  }
+}
+
+console.log(failures.length === 0 ? "ok" : failures.join("; "));
+NODE
+	)"
+	rc=$?
+	set -e
+
+	if ((rc != 0)); then
+		contract_record_failure "$description" "$file" "node-error" "exit=${rc}"
+		return 0
+	fi
+
+	if [[ "$status" != "ok" ]]; then
+		contract_record_failure "$description" "$file" "fatal-install" "$status"
+	fi
+}
+
+assert_on_create_writable_volume_preflight() {
+  local file="$1"
+  local description="on-create must repair writable cache/node_modules volumes before npm workspace install"
+  local status rc=0
+
+  if _contract_file_missing "$file"; then
+    return 0
+  fi
+  if [[ ! -f "$file" ]]; then
+    contract_record_failure "$description" "$file" "status" "missing"
+    _contract_record_missing_auto "$file"
+    return 0
+  fi
+
+  set +e
+  status="$(
+    node - "$file" <<'NODE'
+const fs = require("fs");
+
+const file = process.argv[2];
+const source = fs.readFileSync(file, "utf8");
+
+const requiredSnippets = [
+  ">> Ensuring writable workspace caches and node_modules volumes...",
+  "ensure_writable_path()",
+  "discover_node_modules_mount_targets()",
+  "/home/vscode/.cache/Microsoft",
+  "/home/vscode/.npm",
+  "find \"$workspace_root\"",
+  "-type d -name node_modules -print0",
+  "package_label=\"repo root\"",
+  "node_modules volume (${package_label})",
+  "node_modules mount (${mount_target_label})",
+  "devcontainer mount discovery failed",
+  "Writable volume preflight FAILED",
+  "npm ci --workspaces --include-workspace-root --include=dev --include=optional",
+];
+
+const missing = requiredSnippets.filter((snippet) => !source.includes(snippet));
+if (missing.length > 0) {
+  console.log(`missing-snippets: ${missing.join(",")}`);
+  process.exit(0);
+}
+
+const preflightIndex = source.indexOf(">> Ensuring writable workspace caches and node_modules volumes...");
+const npmIndex = source.indexOf("npm ci --workspaces --include-workspace-root --include=dev --include=optional");
+
+if (preflightIndex === -1 || npmIndex === -1 || preflightIndex > npmIndex) {
+  console.log("preflight-order-invalid");
+  process.exit(0);
+}
+
+console.log("ok");
+NODE
+  )"
+  rc=$?
+  set -e
+
+  if ((rc != 0)); then
+    contract_record_failure "$description" "$file" "node-error" "exit=${rc}"
+    return 0
+  fi
+
+  if [[ "$status" != "ok" ]]; then
+    contract_record_failure "$description" "$file" "writable-preflight" "$status"
+  fi
+}
+
 run_devcontainer_contract_self_tests() {
-	local tmp_dir file lock_file failures
+	local tmp_dir file lock_file package_file failures
 	contract_init "devcontainer contract self-test setup"
 	if ! contract_assign_temp_dir \
 		tmp_dir \
@@ -381,6 +701,7 @@ run_devcontainer_contract_self_tests() {
 {
   // JSONC comments and trailing commas are intentional self-test coverage.
   "features": {
+    /* Block comments before a property must be fully stripped. */
     "$feature_key": {
       "version": "22",
     },
@@ -568,7 +889,289 @@ EOF
 		return 1
 	fi
 
-	echo "PASS: devcontainer contract self-tests"
+	package_file="$tmp_dir/package.json"
+	mkdir -p "$tmp_dir/web" "$tmp_dir/packages/domain" "$tmp_dir/packages/ignored" "$tmp_dir/apps/mobile"
+	cat >"$package_file" <<'EOF'
+{
+  "private": true,
+  "workspaces": [
+    "web",
+    "packages/*",
+    "apps/*"
+  ]
+}
+EOF
+	cat >"$tmp_dir/web/package.json" <<'EOF'
+{
+  "name": "web"
+}
+EOF
+	cat >"$tmp_dir/packages/domain/package.json" <<'EOF'
+{
+  "name": "@lit-ledger/domain"
+}
+EOF
+	cat >"$tmp_dir/apps/mobile/package.json" <<'EOF'
+{
+  "name": "@lit-ledger/mobile"
+}
+EOF
+
+	file="$tmp_dir/valid-node-modules-volume.jsonc"
+	cat >"$file" <<'EOF'
+{
+  "mounts": [
+    "source=lit-ledger-node-modules,target=${containerWorkspaceFolder}/node_modules,type=volume",
+    "source=lit-ledger-web-node-modules,target=${containerWorkspaceFolder}/web/node_modules,type=volume",
+    "source=lit-ledger-domain-node-modules,target=${containerWorkspaceFolder}/packages/domain/node_modules,type=volume",
+    "source=lit-ledger-mobile-node-modules,target=${containerWorkspaceFolder}/apps/mobile/node_modules,type=volume"
+  ]
+}
+EOF
+	contract_init "devcontainer node_modules volume self-test valid"
+	assert_devcontainer_node_modules_volume_mount "$file" "$package_file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -ne 0 ]]; then
+		printf 'FAIL: expected valid node_modules volumes to pass, got %s failures\n' "$failures" >&2
+		return 1
+	fi
+
+	file="$tmp_dir/missing-node-modules-volume.jsonc"
+	cat >"$file" <<'EOF'
+{
+  "mounts": [
+    "source=lit-ledger-node-modules,target=${containerWorkspaceFolder}/node_modules,type=volume",
+    "source=lit-ledger-web-node-modules,target=${containerWorkspaceFolder}/web/node_modules,type=volume",
+    "source=lit-ledger-domain-node-modules,target=${containerWorkspaceFolder}/packages/domain/node_modules,type=volume"
+  ]
+}
+EOF
+	contract_init "devcontainer node_modules volume self-test missing workspace"
+	assert_devcontainer_node_modules_volume_mount "$file" "$package_file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -eq 0 ]]; then
+		printf 'FAIL: expected missing workspace node_modules volume fixture to fail\n' >&2
+		return 1
+	fi
+
+	file="$tmp_dir/hard-coded-node-modules.jsonc"
+	cat >"$file" <<'EOF'
+{
+  "mounts": [
+    "source=lit-ledger-node-modules,target=/workspaces/lit-ledger/node_modules,type=volume",
+    "source=lit-ledger-web-node-modules,target=/workspaces/lit-ledger/web/node_modules,type=volume",
+    "source=lit-ledger-domain-node-modules,target=/workspaces/lit-ledger/packages/domain/node_modules,type=volume",
+    "source=lit-ledger-mobile-node-modules,target=/workspaces/lit-ledger/apps/mobile/node_modules,type=volume"
+  ]
+}
+EOF
+	contract_init "devcontainer node_modules volume self-test hard-coded targets"
+	assert_devcontainer_node_modules_volume_mount "$file" "$package_file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -eq 0 ]]; then
+		printf 'FAIL: expected hard-coded node_modules target fixture to fail\n' >&2
+		return 1
+	fi
+
+	file="$tmp_dir/bind-node-modules.jsonc"
+	cat >"$file" <<'EOF'
+{
+  "mounts": [
+    "source=/host/node_modules,target=${containerWorkspaceFolder}/node_modules,type=bind",
+    "source=lit-ledger-web-node-modules,target=${containerWorkspaceFolder}/web/node_modules,type=volume",
+    "source=lit-ledger-domain-node-modules,target=${containerWorkspaceFolder}/packages/domain/node_modules,type=volume",
+    "source=lit-ledger-mobile-node-modules,target=${containerWorkspaceFolder}/apps/mobile/node_modules,type=volume"
+  ]
+}
+EOF
+	contract_init "devcontainer root node_modules volume self-test bind"
+	assert_devcontainer_node_modules_volume_mount "$file" "$package_file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -eq 0 ]]; then
+		printf 'FAIL: expected bind-mounted root node_modules fixture to fail\n' >&2
+		return 1
+	fi
+
+	file="$tmp_dir/on-create-node-install-fatal.sh"
+	cat >"$file" <<'EOF'
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# Node workspace dependencies
+# ---------------------------------------------------------------------------
+echo ">> Installing Node workspace dependencies..."
+if command -v npm &>/dev/null; then
+	if npm ci --workspaces --include-workspace-root --include=dev --include=optional; then
+		echo "   Node workspace dependencies done."
+	else
+		echo "   Node workspace dependency install FAILED."
+		exit 1
+	fi
+else
+	echo "   Node workspace dependency install FAILED (npm not found)."
+	exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Workflow lint tools (align local devcontainer with CI checks)
+# ---------------------------------------------------------------------------
+EOF
+	contract_init "devcontainer on-create Node install fatal self-test valid"
+	assert_on_create_node_workspace_install_fatal "$file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -ne 0 ]]; then
+		printf 'FAIL: expected fatal Node workspace install fixture to pass, got %s failures\n' "$failures" >&2
+		return 1
+	fi
+
+	file="$tmp_dir/on-create-node-install-nonfatal.sh"
+	cat >"$file" <<'EOF'
+#!/usr/bin/env bash
+FAILED=()
+# ---------------------------------------------------------------------------
+# Node workspace dependencies
+# ---------------------------------------------------------------------------
+echo ">> Installing Node workspace dependencies..."
+if command -v npm &>/dev/null; then
+	if npm ci --workspaces --include-workspace-root --include=dev --include=optional; then
+		echo "   Node workspace dependencies done."
+	else
+		echo "   Node workspace dependency install FAILED (non-fatal)."
+		FAILED+=("Node workspace dependencies")
+	fi
+else
+	echo "   Node workspace dependency install FAILED (npm not found)."
+	FAILED+=("Node workspace dependencies (npm not found)")
+fi
+
+# ---------------------------------------------------------------------------
+# Workflow lint tools (align local devcontainer with CI checks)
+# ---------------------------------------------------------------------------
+EOF
+	contract_init "devcontainer on-create Node install fatal self-test nonfatal"
+	assert_on_create_node_workspace_install_fatal "$file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -eq 0 ]]; then
+		printf 'FAIL: expected nonfatal Node workspace install fixture to fail\n' >&2
+		return 1
+	fi
+
+	file="$tmp_dir/on-create-node-install-missing-npm-soft.sh"
+	cat >"$file" <<'EOF'
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# Node workspace dependencies
+# ---------------------------------------------------------------------------
+echo ">> Installing Node workspace dependencies..."
+if command -v npm &>/dev/null; then
+	if npm ci --workspaces --include-workspace-root --include=dev --include=optional; then
+		echo "   Node workspace dependencies done."
+	else
+		echo "   Node workspace dependency install FAILED."
+		exit 1
+	fi
+else
+	echo "   Node workspace dependency install FAILED (npm not found)."
+fi
+
+# ---------------------------------------------------------------------------
+# Workflow lint tools (align local devcontainer with CI checks)
+# ---------------------------------------------------------------------------
+EOF
+	contract_init "devcontainer on-create Node install fatal self-test npm missing soft"
+	assert_on_create_node_workspace_install_fatal "$file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -eq 0 ]]; then
+		printf 'FAIL: expected npm-missing soft fixture to fail\n' >&2
+		return 1
+	fi
+
+  file="$tmp_dir/on-create-writable-volume-preflight-valid.sh"
+  cat >"$file" <<'EOF'
+#!/usr/bin/env bash
+ensure_writable_path() {
+  return 0
+}
+
+  discover_node_modules_mount_targets() {
+    return 0
+  }
+
+workspace_root="/workspaces/lit-ledger"
+echo ">> Ensuring writable workspace caches and node_modules volumes..."
+ensure_writable_path "/home/vscode/.cache/Microsoft" "vscode cache"
+ensure_writable_path "/home/vscode/.npm" "npm cache"
+package_label="repo root"
+ensure_writable_path "${workspace_root}/node_modules" "node_modules volume (${package_label})"
+  mount_target_label="repo-root/node_modules"
+  ensure_writable_path "${workspace_root}/node_modules" "node_modules mount (${mount_target_label})"
+find "$workspace_root" -path '*/node_modules' -prune -o -name package.json -print0 >/dev/null
+  find "$workspace_root" -type d -name node_modules -print0 >/dev/null
+  echo "   Writable volume preflight FAILED (devcontainer mount discovery failed)."
+echo "   Writable volume preflight FAILED."
+
+if npm ci --workspaces --include-workspace-root --include=dev --include=optional; then
+  echo "ok"
+fi
+EOF
+  contract_init "devcontainer writable-volume preflight self-test valid"
+  assert_on_create_writable_volume_preflight "$file"
+  failures="${#CONTRACT_FAILURES[@]}"
+  if [[ "$failures" -ne 0 ]]; then
+    printf 'FAIL: expected writable-volume preflight fixture to pass, got %s failures\n' "$failures" >&2
+    return 1
+  fi
+
+  file="$tmp_dir/on-create-writable-volume-preflight-missing.sh"
+  cat >"$file" <<'EOF'
+#!/usr/bin/env bash
+echo ">> Installing Node workspace dependencies..."
+if npm ci --workspaces --include-workspace-root --include=dev --include=optional; then
+  echo "ok"
+fi
+EOF
+	  contract_init "devcontainer writable-volume preflight self-test missing"
+	  assert_on_create_writable_volume_preflight "$file"
+	  failures="${#CONTRACT_FAILURES[@]}"
+	  if [[ "$failures" -eq 0 ]]; then
+	    printf 'FAIL: expected missing writable-volume preflight fixture to fail\n' >&2
+	    return 1
+	  fi
+
+	file="$tmp_dir/on-create-shared-jsonc-parser-valid.sh"
+	cat >"$file" <<'EOF'
+#!/usr/bin/env bash
+node --input-type=module - <<'NODE'
+import { parseJsonc } from "./scripts/lib/jsonc.mjs";
+const source = "{}";
+parseJsonc(source);
+NODE
+EOF
+	contract_init "devcontainer shared JSONC parser self-test valid"
+	assert_on_create_uses_shared_jsonc_parser "$file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -ne 0 ]]; then
+		printf 'FAIL: expected shared JSONC parser fixture to pass, got %s failures\n' "$failures" >&2
+		return 1
+	fi
+
+	file="$tmp_dir/on-create-inline-jsonc-parser.sh"
+	cat >"$file" <<'EOF'
+#!/usr/bin/env bash
+node - <<'NODE'
+function stripJsonc(input) {
+  return input.replace(/,\s*([}\]])/g, "$1");
+}
+NODE
+EOF
+	contract_init "devcontainer shared JSONC parser self-test inline parser"
+	assert_on_create_uses_shared_jsonc_parser "$file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -eq 0 ]]; then
+		printf 'FAIL: expected inline JSONC parser fixture to fail\n' >&2
+		return 1
+	fi
+
+		echo "PASS: devcontainer contract self-tests"
 }
 
 if [[ "${DEVCONTAINER_CONTRACT_SELF_TEST:-}" == "1" ]]; then
@@ -598,6 +1201,10 @@ assert_fixed_string_in_file 'install_npm_cli_latest "@anthropic-ai/claude-code" 
 assert_fixed_string_in_file 'install_npm_cli_latest "@openai/codex" "codex" "Codex CLI"' \
 	"on-create must install Codex CLI from npm" "$DEVCONTAINER_ON_CREATE"
 
+assert_on_create_node_workspace_install_fatal "$DEVCONTAINER_ON_CREATE"
+assert_on_create_writable_volume_preflight "$DEVCONTAINER_ON_CREATE"
+assert_on_create_uses_shared_jsonc_parser "$DEVCONTAINER_ON_CREATE"
+
 assert_fixed_string_in_file 'Sign in with ChatGPT' \
 	"post-create must include Codex first-run login guidance" "$DEVCONTAINER_POST_CREATE"
 
@@ -608,6 +1215,7 @@ assert_pattern_in_file '"postCreateCommand"[[:space:]]*:[[:space:]]*"bash \.devc
 	"devcontainer.json must invoke .devcontainer/post-create.sh" "$DEVCONTAINER_JSON"
 
 assert_devcontainer_node_feature "$DEVCONTAINER_JSON"
+assert_devcontainer_node_modules_volume_mount "$DEVCONTAINER_JSON" "package.json"
 assert_devcontainer_lock_feature_ids_match "$DEVCONTAINER_JSON" "$DEVCONTAINER_LOCK"
 assert_devcontainer_lock_metadata_matches_feature_tags "$DEVCONTAINER_LOCK"
 

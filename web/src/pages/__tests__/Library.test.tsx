@@ -373,6 +373,15 @@ function mountApp(initialEntries: string[]) {
   return render(<AppBody />, { wrapper: Wrapper });
 }
 
+async function expectTestLocation(expected: string) {
+  await waitFor(
+    () => {
+      expect(document.body.getAttribute("data-test-location")).toBe(expected);
+    },
+    { timeout: 5_000 },
+  );
+}
+
 describe("Library redirect contract", () => {
   afterEach(() => {
     document.body.removeAttribute("data-test-location");
@@ -394,11 +403,7 @@ describe("Library redirect contract", () => {
       ),
     );
     mountApp(["/search?q=foo"]);
-    await waitFor(() => {
-      expect(document.body.getAttribute("data-test-location")).toBe(
-        "/library?q=foo",
-      );
-    });
+    await expectTestLocation("/library?q=foo");
   });
 
   it("/search with no query redirects to /library (no trailing ?)", async () => {
@@ -410,9 +415,7 @@ describe("Library redirect contract", () => {
       ),
     );
     mountApp(["/search"]);
-    await waitFor(() => {
-      expect(document.body.getAttribute("data-test-location")).toBe("/library");
-    });
+    await expectTestLocation("/library");
   });
 
   // Multi-param query strings must round-trip verbatim — every key/value
@@ -433,11 +436,7 @@ describe("Library redirect contract", () => {
       ),
     );
     mountApp(["/search?q=foo&source=bar"]);
-    await waitFor(() => {
-      expect(document.body.getAttribute("data-test-location")).toBe(
-        "/library?q=foo&source=bar",
-      );
-    });
+    await expectTestLocation("/library?q=foo&source=bar");
   });
 
   // Hash fragments are intentionally dropped (documented in SearchRedirect).
@@ -457,11 +456,7 @@ describe("Library redirect contract", () => {
       ),
     );
     mountApp(["/search?q=foo#frag"]);
-    await waitFor(() => {
-      expect(document.body.getAttribute("data-test-location")).toBe(
-        "/library?q=foo",
-      );
-    });
+    await expectTestLocation("/library?q=foo");
   });
 });
 

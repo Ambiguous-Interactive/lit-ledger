@@ -91,12 +91,13 @@ function ThemeInitializer() {
     if (data?.data.value) {
       const theme = parseTheme(data.data.value);
       if (theme) {
-        applyTheme(theme.colors);
+        applyTheme(theme.colors, theme.appearance);
         return;
       }
     }
     if (isError) {
-      applyTheme(getDefaultTheme().colors);
+      const fallback = getDefaultTheme();
+      applyTheme(fallback.colors, fallback.appearance);
     }
   }, [data, isError]);
 

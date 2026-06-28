@@ -160,13 +160,19 @@ describe("AppBody wizard gate", () => {
   });
 
   it("flash-regression: post-finish cache write swaps wizard for dashboard without flashing back", async () => {
+    let completedFlag = false;
     server.use(
-      http.get("/api/config/wizard_completed", () =>
-        HttpResponse.json(
+      http.get("/api/config/wizard_completed", () => {
+        if (completedFlag) {
+          return HttpResponse.json({
+            data: { key: "wizard_completed", value: "true" },
+          });
+        }
+        return HttpResponse.json(
           { error: { code: 404, message: "not found" } },
           { status: 404 },
-        ),
-      ),
+        );
+      }),
     );
 
     const { queryClient } = mount(["/setup"]);
@@ -176,6 +182,7 @@ describe("AppBody wizard gate", () => {
     });
 
     // Simulate what finishMutation.onSuccess does, in order.
+    completedFlag = true;
     queryClient.setQueryData(["config", "wizard_completed"], {
       data: { key: "wizard_completed", value: "true" },
     });
