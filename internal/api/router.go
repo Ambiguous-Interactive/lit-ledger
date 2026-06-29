@@ -258,6 +258,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 
 	// Shared library routes
 	e.GET("/api/libraries", libraries.List)
+	e.POST("/api/libraries", libraries.Create)
+	e.PUT("/api/libraries", libraries.Update)
 	e.GET("/api/library-memberships", libraries.ListMemberships)
 	e.PUT("/api/library-memberships", libraries.UpsertMembership)
 

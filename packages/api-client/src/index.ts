@@ -8,8 +8,10 @@ import type {
   BootstrapAdminResponse,
   CreateInvitationRequest,
   CreateInvitationResponse,
+  CreateLibraryRequest,
   DeactivateAccountResponse,
   HealthResponse,
+  LibraryResponse,
   ListAuditEventsResponse,
   ListInvitationsResponse,
   ListLibrariesResponse,
@@ -28,6 +30,7 @@ import type {
   RevokeInvitationRequest,
   RevokeInvitationResponse,
   SystemStatusResponse,
+  UpdateLibraryRequest,
   UpdateProfileRequest,
   UpsertLibraryMembershipRequest,
   UpsertLibraryMembershipResponse,
@@ -247,6 +250,20 @@ export function listLibraries(
     withQuery("/api/libraries", { limit: query.limit, offset: query.offset }),
     options,
   );
+}
+
+export function createLibrary(
+  body: CreateLibraryRequest,
+  options: ApiClientOptions = {},
+): Promise<LibraryResponse> {
+  return requestJson<LibraryResponse>("POST", "/api/libraries", options, body);
+}
+
+export function updateLibrary(
+  body: UpdateLibraryRequest,
+  options: ApiClientOptions = {},
+): Promise<LibraryResponse> {
+  return requestJson<LibraryResponse>("PUT", "/api/libraries", options, body);
 }
 
 export function listLibraryMemberships(

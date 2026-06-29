@@ -17,6 +17,16 @@ const (
 		VALUES (?, ?, ?, ?, ?)
 		RETURNING id`
 
+	updateLibrarySQL = `
+		UPDATE libraries
+		SET name = ?, description = ?, updated_at = ?
+		WHERE id = ?`
+
+	selectLibraryByIDSQL = `
+		SELECT id, name, description, created_by_user_id, created_at, updated_at
+		FROM libraries
+		WHERE id = ?`
+
 	upsertLibraryMembershipSQL = `
 		INSERT INTO library_memberships (
 			library_id, user_id, role, granted_by_user_id, revoked_at, created_at, updated_at
@@ -40,6 +50,11 @@ const (
 		WHERE library_id = ? AND user_id = ?`
 )
 
+type libraryMutationQueryer interface {
+	sqlContextExecutor
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // LibraryRepository provides database operations for shared libraries.
 type LibraryRepository struct {
 	db *DB
@@ -52,37 +67,29 @@ func NewLibraryRepository(db *DB) *LibraryRepository {
 
 // Create inserts a shared library and returns its ID.
 func (r *LibraryRepository) Create(ctx context.Context, library *models.Library) (int64, error) {
-	if library == nil {
-		return 0, fmt.Errorf("library is nil")
-	}
-	if strings.TrimSpace(library.Name) == "" {
-		return 0, fmt.Errorf("library repository: name is required")
-	}
-	if library.CreatedByUserID != nil {
-		if err := requirePositiveUserID("library repository", *library.CreatedByUserID); err != nil {
-			return 0, err
-		}
-	}
-	now := models.Now()
-	library.CreatedAt = now
-	library.UpdatedAt = now
+	return createLibrary(ctx, r.db.Dialect(), r.db.Writer(), library)
+}
 
-	query := r.db.Dialect().RewritePlaceholders(insertLibraryReturningIDSQL)
-	var id int64
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
-		query,
-		strings.TrimSpace(library.Name),
-		nullString(library.Description),
-		nullInt64Ptr(library.CreatedByUserID),
-		library.CreatedAt,
-		library.UpdatedAt,
-	).Scan(&id)
+// CreateWithAudit inserts a shared library and records its audit row in the
+// same transaction.
+func (r *LibraryRepository) CreateWithAudit(ctx context.Context, library *models.Library, event models.AuditEvent) (int64, error) {
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("inserting library: %w", err)
+		return 0, fmt.Errorf("begin library create transaction: %w", err)
 	}
-	library.ID = id
-	library.Name = strings.TrimSpace(library.Name)
+	defer tx.Rollback()
+
+	id, err := createLibrary(ctx, r.db.Dialect(), tx, library)
+	if err != nil {
+		return 0, err
+	}
+	ensureLibraryAuditTarget(&event, id)
+	if err := recordAuditEventTx(ctx, r.db, tx, event); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit library create transaction: %w", err)
+	}
 	return id, nil
 }
 
@@ -91,12 +98,42 @@ func (r *LibraryRepository) GetByID(ctx context.Context, libraryID int64) (*mode
 	if err := requirePositiveLibraryID("library repository", libraryID); err != nil {
 		return nil, err
 	}
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, name, description, created_by_user_id, created_at, updated_at
-		FROM libraries
-		WHERE id = ?`)
+	query := selectLibraryByIDQuery(r.db.Dialect(), false)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library id is still bound as a parameter
 	return scanLibrary(r.db.Reader().QueryRowContext(ctx, query, libraryID))
+}
+
+// Update rewrites mutable shared-library metadata.
+func (r *LibraryRepository) Update(ctx context.Context, library *models.Library) error {
+	return updateLibrary(ctx, r.db.Dialect(), r.db.Writer(), library)
+}
+
+// UpdateWithAudit rewrites mutable shared-library metadata and records its
+// audit row in the same transaction.
+func (r *LibraryRepository) UpdateWithAudit(ctx context.Context, library *models.Library, event models.AuditEvent) error {
+	if library == nil {
+		return fmt.Errorf("library is nil")
+	}
+	tx, err := r.db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin library update transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := getLibraryForMutation(ctx, r.db.Dialect(), tx, library.ID); err != nil {
+		return err
+	}
+	if err := updateLibrary(ctx, r.db.Dialect(), tx, library); err != nil {
+		return err
+	}
+	ensureLibraryAuditTarget(&event, library.ID)
+	if err := recordAuditEventTx(ctx, r.db, tx, event); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit library update transaction: %w", err)
+	}
+	return nil
 }
 
 // List returns all shared libraries ordered by ID.
@@ -163,6 +200,107 @@ func (r *LibraryRepository) ListVisibleToUser(ctx context.Context, userID int64,
 		return nil, 0, err
 	}
 	return libraries, total, nil
+}
+
+func createLibrary(ctx context.Context, d dialect.Dialect, queryer libraryMutationQueryer, library *models.Library) (int64, error) {
+	if err := validateLibraryForWrite(library); err != nil {
+		return 0, err
+	}
+	now := models.Now()
+	library.CreatedAt = now
+	library.UpdatedAt = now
+	library.Name = strings.TrimSpace(library.Name)
+	library.Description = strings.TrimSpace(library.Description)
+
+	query := d.RewritePlaceholders(insertLibraryReturningIDSQL)
+	var id int64
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library fields are still bound as parameters
+	err := queryer.QueryRowContext(ctx,
+		query,
+		library.Name,
+		nullString(library.Description),
+		nullInt64Ptr(library.CreatedByUserID),
+		library.CreatedAt,
+		library.UpdatedAt,
+	).Scan(&id)
+	if err != nil {
+		return 0, fmt.Errorf("inserting library: %w", err)
+	}
+	library.ID = id
+	return id, nil
+}
+
+func updateLibrary(ctx context.Context, d dialect.Dialect, execer sqlContextExecutor, library *models.Library) error {
+	if err := validateLibraryForWrite(library); err != nil {
+		return err
+	}
+	if err := requirePositiveLibraryID("library repository", library.ID); err != nil {
+		return err
+	}
+	library.Name = strings.TrimSpace(library.Name)
+	library.Description = strings.TrimSpace(library.Description)
+	library.UpdatedAt = models.Now()
+
+	query := d.RewritePlaceholders(updateLibrarySQL)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library fields are still bound as parameters
+	result, err := execer.ExecContext(ctx, query, library.Name, nullString(library.Description), library.UpdatedAt, library.ID)
+	if err != nil {
+		return fmt.Errorf("updating library %d: %w", library.ID, err)
+	}
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("checking library update rows affected: %w", err)
+	}
+	if rowsAffected == 0 {
+		return fmt.Errorf("library %d: %w", library.ID, ErrNotFound)
+	}
+	return nil
+}
+
+func validateLibraryForWrite(library *models.Library) error {
+	if library == nil {
+		return fmt.Errorf("library is nil")
+	}
+	if strings.TrimSpace(library.Name) == "" {
+		return fmt.Errorf("library repository: name is required")
+	}
+	if library.CreatedByUserID != nil {
+		if err := requirePositiveUserID("library repository", *library.CreatedByUserID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func selectLibraryByIDQuery(d dialect.Dialect, forUpdate bool) string {
+	lockClause := ""
+	if forUpdate && d.Name() == dialect.NamePostgres {
+		lockClause = " FOR UPDATE"
+	}
+	return d.RewritePlaceholders(selectLibraryByIDSQL + lockClause)
+}
+
+func getLibraryForMutation(ctx context.Context, d dialect.Dialect, queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, libraryID int64) (*models.Library, error) {
+	if err := requirePositiveLibraryID("library repository", libraryID); err != nil {
+		return nil, err
+	}
+	query := selectLibraryByIDQuery(d, true)
+	//#nosec G701 -- query is repository-owned SQL plus a fixed dialect-selected lock clause; id is still bound as a parameter
+	return scanLibrary(queryer.QueryRowContext(ctx, query, libraryID))
+}
+
+func ensureLibraryAuditTarget(event *models.AuditEvent, libraryID int64) {
+	if event.LibraryID == nil {
+		event.LibraryID = auditEventInt64Ptr(libraryID)
+	}
+	if event.TargetType == "" {
+		event.TargetType = models.AuditTargetLibrary
+	}
+	if event.TargetID == "" {
+		event.TargetID = models.FormatLibraryScope(libraryID)
+	}
 }
 
 // LibraryMembershipRepository provides database operations for library roles.

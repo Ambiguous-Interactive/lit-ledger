@@ -386,6 +386,17 @@ export interface ListLibrariesResponse {
   meta: ListMeta;
 }
 
+export type LibraryResponse = ItemResponse<LibraryPayload>;
+
+export interface CreateLibraryRequest {
+  name: string;
+  description?: string;
+}
+
+export interface UpdateLibraryRequest extends CreateLibraryRequest {
+  libraryId: number;
+}
+
 export interface LibraryMembershipPayload {
   libraryId: number;
   userId: number;

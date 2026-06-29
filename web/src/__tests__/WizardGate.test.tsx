@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
 import {
+  act,
   makeTestQueryClient,
   screen,
   seedAuthenticatedSession,
@@ -119,25 +120,28 @@ describe("AppBody wizard gate", () => {
     expect(screen.queryByTestId("setup-wizard-root")).toBeNull();
   });
 
-  it("redirects /setup to / when wizard is complete (no wizard flash)", async () => {
-    server.use(
-      http.get("/api/config/wizard_completed", () =>
-        HttpResponse.json({
-          data: { key: "wizard_completed", value: "true" },
-        }),
-      ),
-    );
+  it.each(["/setup", "/setup/", "/Setup"])(
+    "redirects %s to / when wizard is complete (no wizard flash)",
+    async (initialPath) => {
+      server.use(
+        http.get("/api/config/wizard_completed", () =>
+          HttpResponse.json({
+            data: { key: "wizard_completed", value: "true" },
+          }),
+        ),
+      );
 
-    mount(["/setup"]);
+      mount([initialPath]);
 
-    // While the gate is still loading, neither subtree paints. Once the
-    // query settles, the gate must go directly to the Dashboard, and the
-    // wizard must never appear on the way there.
-    await waitFor(() => {
-      expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
-    });
-    expect(screen.queryByTestId("setup-wizard-root")).toBeNull();
-  });
+      // While the gate is still loading, neither subtree paints. Once the
+      // query settles, the gate must go directly to the Dashboard, and the
+      // wizard must never appear on the way there.
+      await waitFor(() => {
+        expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId("setup-wizard-root")).toBeNull();
+    },
+  );
 
   it("redirects /library to /setup when wizard is incomplete without flashing Library", async () => {
     server.use(
@@ -183,11 +187,13 @@ describe("AppBody wizard gate", () => {
 
     // Simulate what finishMutation.onSuccess does, in order.
     completedFlag = true;
-    queryClient.setQueryData(["config", "wizard_completed"], {
-      data: { key: "wizard_completed", value: "true" },
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ["config", "wizard_completed"],
+    await act(async () => {
+      queryClient.setQueryData(["config", "wizard_completed"], {
+        data: { key: "wizard_completed", value: "true" },
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["config", "wizard_completed"],
+      });
     });
 
     await waitFor(() => {
@@ -251,11 +257,13 @@ describe("AppBody wizard gate", () => {
 
     // Simulate finishMutation.onSuccess in its canonical order.
     completedFlag = true;
-    queryClient.setQueryData(["config", "wizard_completed"], {
-      data: { key: "wizard_completed", value: "true" },
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ["config", "wizard_completed"],
+    await act(async () => {
+      queryClient.setQueryData(["config", "wizard_completed"], {
+        data: { key: "wizard_completed", value: "true" },
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["config", "wizard_completed"],
+      });
     });
 
     await waitFor(() => {

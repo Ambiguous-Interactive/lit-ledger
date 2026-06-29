@@ -33,6 +33,10 @@ const (
 	AuditEventInvitationRevoked = "invitation_revoked"
 	// AuditEventInvitationRedeemed records invitation redemption.
 	AuditEventInvitationRedeemed = "invitation_redeemed"
+	// AuditEventLibraryCreated records shared-library creation.
+	AuditEventLibraryCreated = "library_created"
+	// AuditEventLibraryUpdated records shared-library metadata updates.
+	AuditEventLibraryUpdated = "library_updated"
 	// AuditEventMembershipGranted records a library or instance role grant.
 	AuditEventMembershipGranted = "membership_granted"
 	// AuditEventMembershipRevoked records a library membership revocation.
@@ -48,6 +52,8 @@ const (
 	AuditTargetSession = "session"
 	// AuditTargetInvitation identifies an invitation target.
 	AuditTargetInvitation = "invitation"
+	// AuditTargetLibrary identifies a shared library target.
+	AuditTargetLibrary = "library"
 	// AuditTargetLibraryMembership identifies a library membership target.
 	AuditTargetLibraryMembership = "library_membership"
 	// AuditTargetBookFormat identifies a downloadable book format target.

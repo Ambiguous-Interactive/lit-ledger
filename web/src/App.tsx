@@ -119,6 +119,23 @@ function GateLoader() {
   );
 }
 
+function isInternalPath(pathname: string, target: "/setup" | "/onboard") {
+  const normalized = pathname.replace(/\/+$/, "").toLowerCase() || "/";
+  return normalized === target;
+}
+
+function seedTargetPathname(target: string) {
+  const suffixStart = target.search(/[?#]/);
+  return suffixStart === -1 ? target : target.slice(0, suffixStart);
+}
+
+function completedLibrarySeedTarget(target: string | null) {
+  if (!target || isInternalPath(seedTargetPathname(target), "/onboard")) {
+    return "/";
+  }
+  return target;
+}
+
 /**
  * Blocking route gate that wraps the app routes. Reads the
  * `wizard_completed` config key and classifies through `useAsyncGate`.
@@ -154,13 +171,16 @@ function WizardGate({ children }: { children: ReactNode }) {
   });
 
   useEffect(() => {
-    if (gate.status === "pass" && location.pathname === "/setup") {
+    if (gate.status === "pass" && isInternalPath(location.pathname, "/setup")) {
       void navigate("/", { replace: true });
     }
   }, [gate.status, location.pathname, navigate]);
 
   useEffect(() => {
-    if (gate.status === "block" && location.pathname !== "/setup") {
+    if (
+      gate.status === "block" &&
+      !isInternalPath(location.pathname, "/setup")
+    ) {
       void navigate("/setup", { replace: true });
     }
   }, [gate.status, location.pathname, navigate]);
@@ -174,9 +194,13 @@ function WizardGate({ children }: { children: ReactNode }) {
     // does not unmount the wizard subtree while its finish mutation is
     // still resolving. The imperative redirect above covers off-path
     // entries (e.g. /library) without an intermediate route tree.
-    if (location.pathname === "/setup") {
+    if (isInternalPath(location.pathname, "/setup")) {
       return <SetupWizard />;
     }
+    return <GateLoader />;
+  }
+
+  if (isInternalPath(location.pathname, "/setup")) {
     return <GateLoader />;
   }
 
@@ -257,13 +281,21 @@ function OnboardGate({ children }: { children: ReactNode }) {
             : "block";
 
   useEffect(() => {
-    if (overallStatus === "pass" && location.pathname === "/onboard") {
-      void navigate(consumeLibrarySeedTarget() ?? "/", { replace: true });
+    if (
+      overallStatus === "pass" &&
+      isInternalPath(location.pathname, "/onboard")
+    ) {
+      void navigate(completedLibrarySeedTarget(consumeLibrarySeedTarget()), {
+        replace: true,
+      });
     }
   }, [overallStatus, location.pathname, navigate]);
 
   useEffect(() => {
-    if (overallStatus === "block" && location.pathname !== "/onboard") {
+    if (
+      overallStatus === "block" &&
+      !isInternalPath(location.pathname, "/onboard")
+    ) {
       void navigate("/onboard", { replace: true });
     }
   }, [overallStatus, location.pathname, navigate]);
@@ -273,9 +305,13 @@ function OnboardGate({ children }: { children: ReactNode }) {
   }
 
   if (overallStatus === "block") {
-    if (location.pathname === "/onboard") {
+    if (isInternalPath(location.pathname, "/onboard")) {
       return <LibrarySeedWizard />;
     }
+    return <GateLoader />;
+  }
+
+  if (isInternalPath(location.pathname, "/onboard")) {
     return <GateLoader />;
   }
 

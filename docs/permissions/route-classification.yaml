@@ -143,6 +143,23 @@ classifications:
       Lists shared libraries visible to the caller. Instance admins see all
       libraries; non-admin principals are filtered at the SQL layer to active
       library_memberships rows only.
+  - method: POST
+    path: /api/libraries
+    classification: admin-scoped
+    admin_scope: instance
+    rationale: >-
+      Creates a shared library. Library creation is instance-admin scoped
+      because it expands the shareable resource set for the whole server and
+      writes a transaction-coupled audit event.
+  - method: PUT
+    path: /api/libraries
+    classification: admin-scoped
+    admin_scope: library
+    rationale: >-
+      Updates shared-library metadata for a caller-named libraryId in the
+      request body. The route admits instance admins or library_admin
+      principals, and the handler narrows access to the requested library before
+      writing a transaction-coupled audit event.
   - method: GET
     path: /api/library-memberships
     classification: admin-scoped

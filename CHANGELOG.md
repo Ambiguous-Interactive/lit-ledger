@@ -29,6 +29,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   endpoints, including a required `libraryId` query object for membership
   listing.
 
+- Add shared-library metadata management APIs: `POST /api/libraries` creates
+  shared libraries for instance admins, and `PUT /api/libraries` updates
+  library metadata for instance admins or the target library's `library_admin`.
+  Both writes are OpenAPI/generated-client covered and record
+  transaction-coupled `library_created` / `library_updated` audit rows.
+
 - Add an append-only administrative audit-event log with SQLite/Postgres
   migrations, an instance-admin `GET /api/audit/events` API, generated
   TypeScript client support, and initial event capture for first-admin
@@ -160,6 +166,13 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   dusk), backed by a shared `status-tone` token map and a `mergeRefs` helper.
 
 ### Fixed
+
+- Reject any caller-supplied `libraryId`, including explicit zero or null, on
+  `POST /api/libraries` create requests so the response contract matches the
+  documented create schema.
+
+- Prevent completed setup/onboarding users from seeing a transient wizard frame
+  while the app replaces stale `/setup` or `/onboard` URLs.
 
 - Preserve theme appearance traits while previewing and saving custom colors in
   Settings, so editing Dispatch colors no longer resets Geist typography, tight

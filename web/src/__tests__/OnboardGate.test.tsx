@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
 import {
+  act,
   makeTestQueryClient,
   screen,
   seedAuthenticatedSession,
@@ -14,6 +15,7 @@ import {
 import { server } from "@/test/msw-server";
 import { AppBody } from "@/App";
 import { AuthProvider } from "@/lib/auth-context";
+import { rememberLibrarySeedTarget } from "@/lib/onboarding";
 
 function mount(initialEntries: string[]) {
   // The global auth gate now wraps AppBody; seed an authenticated session so
@@ -66,15 +68,17 @@ function wizardComplete() {
   });
 }
 
+function librarySeeded() {
+  return HttpResponse.json({
+    data: { key: "library_seeded", value: "true" },
+  });
+}
+
 describe("AppBody onboard gate", () => {
   it("wizard complete + library_seeded=true: renders Dashboard, no flash to /onboard", async () => {
     server.use(
       http.get("/api/config/wizard_completed", () => wizardComplete()),
-      http.get("/api/config/library_seeded", () =>
-        HttpResponse.json({
-          data: { key: "library_seeded", value: "true" },
-        }),
-      ),
+      http.get("/api/config/library_seeded", () => librarySeeded()),
       http.get("/api/books", () => emptyBooks()),
     );
 
@@ -213,11 +217,13 @@ describe("AppBody onboard gate", () => {
 
     // Simulate the LibrarySeedWizard skip-mutation onSuccess.
     librarySeeded = true;
-    queryClient.setQueryData(["config", "library_seeded"], {
-      data: { key: "library_seeded", value: "true" },
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ["config", "library_seeded"],
+    await act(async () => {
+      queryClient.setQueryData(["config", "library_seeded"], {
+        data: { key: "library_seeded", value: "true" },
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["config", "library_seeded"],
+      });
     });
 
     await waitFor(() => {
@@ -237,14 +243,44 @@ describe("AppBody onboard gate", () => {
     expect(pathHistory.slice(firstRootIdx + 1)).not.toContain("/onboard");
   });
 
-  it("redirects /onboard to / when already seeded (bookmark case)", async () => {
+  it.each(["/onboard", "/onboard/", "/Onboard"])(
+    "redirects %s to / when already seeded (bookmark case)",
+    async (initialPath) => {
+      server.use(
+        http.get("/api/config/wizard_completed", () => wizardComplete()),
+        http.get("/api/config/library_seeded", () => librarySeeded()),
+        http.get("/api/books", () => emptyBooks()),
+      );
+
+      mount([initialPath]);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();
+    },
+  );
+
+  it("redirects /onboard to / when book presence already implies seeded", async () => {
     server.use(
       http.get("/api/config/wizard_completed", () => wizardComplete()),
-      http.get("/api/config/library_seeded", () =>
-        HttpResponse.json({
-          data: { key: "library_seeded", value: "true" },
-        }),
-      ),
+      http.get("/api/config/library_seeded", () => notFound()),
+      http.get("/api/books", () => someBooks(1)),
+    );
+
+    mount(["/onboard"]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();
+  });
+
+  it("falls back to / when a consumed seed target points back to /onboard", async () => {
+    rememberLibrarySeedTarget("/onboard?stale=1");
+    server.use(
+      http.get("/api/config/wizard_completed", () => wizardComplete()),
+      http.get("/api/config/library_seeded", () => librarySeeded()),
       http.get("/api/books", () => emptyBooks()),
     );
 

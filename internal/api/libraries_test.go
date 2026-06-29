@@ -33,6 +33,10 @@ type libraryMembershipAPIResponse struct {
 	Data models.LibraryMembershipWithUser `json:"data"`
 }
 
+type libraryAPIResponse struct {
+	Data models.Library `json:"data"`
+}
+
 func TestLibrariesListScopesToPrincipalMemberships(t *testing.T) {
 	t.Parallel()
 
@@ -66,6 +70,167 @@ func TestLibrariesListScopesToPrincipalMemberships(t *testing.T) {
 		t.Fatalf("admin library list total = %d, want at least 2: %+v", adminResp.Meta.Total, adminResp.Data)
 	}
 	assertLibraryContainsIDs(t, adminResp.Data, libraryA.ID, libraryB.ID)
+}
+
+func TestLibraryMetadataManagementAuthorizationAndAudit(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	adminToken := defaultAuthTokenForTest(t, e)
+	alice := seedBookAuthzPrincipal(t, database, "library-metadata-alice@example.test")
+	reader := seedBookAuthzPrincipal(t, database, "library-metadata-reader@example.test")
+	seedBookAuthzMembership(t, database, models.DefaultLibraryID, reader.UserID, models.InvitationRoleReader)
+
+	for _, tc := range []struct {
+		name       string
+		method     string
+		body       string
+		token      string
+		wantStatus int
+	}{
+		{
+			name:       "non-admin cannot create",
+			method:     http.MethodPost,
+			body:       `{"name":"Denied Library"}`,
+			token:      alice.Token,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "reader cannot update",
+			method:     http.MethodPut,
+			body:       fmt.Sprintf(`{"libraryId":%d,"name":"Reader Update"}`, models.DefaultLibraryID),
+			token:      reader.Token,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "admin update requires library id",
+			method:     http.MethodPut,
+			body:       `{"name":"Missing ID"}`,
+			token:      adminToken,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "admin create rejects caller supplied id",
+			method:     http.MethodPost,
+			body:       `{"libraryId":99,"name":"ID Rejected"}`,
+			token:      adminToken,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "admin create rejects explicit zero id",
+			method:     http.MethodPost,
+			body:       `{"libraryId":0,"name":"Zero ID Rejected"}`,
+			token:      adminToken,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "admin create rejects explicit null id",
+			method:     http.MethodPost,
+			body:       `{"libraryId":null,"name":"Null ID Rejected"}`,
+			token:      adminToken,
+			wantStatus: http.StatusBadRequest,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequestWithHeaders(t, e, tc.method, "/api/libraries", tc.body, bearer(tc.token))
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("%s status = %d, want %d. body=%s", tc.name, rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
+	}
+
+	createBody := `{"name":"  Managed Metadata Library  ","description":"  Created from API  "}`
+	rec := doRequestWithHeaders(t, e, http.MethodPost, "/api/libraries", createBody, bearer(adminToken))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create library status = %d, want 201. body=%s", rec.Code, rec.Body.String())
+	}
+	var createResp libraryAPIResponse
+	parseJSON(t, rec.Body, &createResp)
+	if createResp.Data.ID <= 0 || createResp.Data.Name != "Managed Metadata Library" ||
+		createResp.Data.Description != "Created from API" || createResp.Data.CreatedByUserID == nil ||
+		createResp.Data.CreatedAt.Time.IsZero() || createResp.Data.UpdatedAt.Time.IsZero() {
+		t.Fatalf("create library response = %+v, want trimmed persisted library", createResp.Data)
+	}
+	assertAuditEventPresent(t, e, adminToken, models.AuditEventLibraryCreated, func(event models.AuditEvent) bool {
+		return event.LibraryID != nil && *event.LibraryID == createResp.Data.ID &&
+			event.TargetType == models.AuditTargetLibrary &&
+			event.TargetID == models.FormatLibraryScope(createResp.Data.ID)
+	})
+
+	adminUpdateBody := fmt.Sprintf(`{"libraryId":%d,"name":"  Admin Renamed Library  ","description":"  Admin description  "}`, createResp.Data.ID)
+	rec = doRequestWithHeaders(t, e, http.MethodPut, "/api/libraries", adminUpdateBody, bearer(adminToken))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("instance-admin update library status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	var adminUpdateResp libraryAPIResponse
+	parseJSON(t, rec.Body, &adminUpdateResp)
+	if adminUpdateResp.Data.ID != createResp.Data.ID || adminUpdateResp.Data.Name != "Admin Renamed Library" ||
+		adminUpdateResp.Data.Description != "Admin description" {
+		t.Fatalf("instance-admin update response = %+v, want trimmed updated library", adminUpdateResp.Data)
+	}
+	assertAuditEventPresent(t, e, adminToken, models.AuditEventLibraryUpdated, func(event models.AuditEvent) bool {
+		return event.LibraryID != nil && *event.LibraryID == createResp.Data.ID &&
+			event.TargetType == models.AuditTargetLibrary &&
+			event.TargetID == models.FormatLibraryScope(createResp.Data.ID)
+	})
+
+	seedBookAuthzMembership(t, database, createResp.Data.ID, alice.UserID, models.InvitationRoleLibraryAdmin)
+	libraryB := seedBookAuthzLibrary(t, database, "Library Metadata Hidden B")
+
+	expectedAliceUpdateAudits := 0
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantName string
+	}{
+		{
+			name:     "blank description clears",
+			body:     fmt.Sprintf(`{"libraryId":%d,"name":"  Library Renamed  ","description":"  "}`, createResp.Data.ID),
+			wantName: "Library Renamed",
+		},
+		{
+			name:     "omitted description clears",
+			body:     fmt.Sprintf(`{"libraryId":%d,"name":"  Library Omitted Description  "}`, createResp.Data.ID),
+			wantName: "Library Omitted Description",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restoreBody := fmt.Sprintf(`{"libraryId":%d,"name":"  Library With Description  ","description":"  Restored description  "}`, createResp.Data.ID)
+			rec := doRequestWithHeaders(t, e, http.MethodPut, "/api/libraries", restoreBody, bearer(adminToken))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("restore library description status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+			}
+
+			rec = doRequestWithHeaders(t, e, http.MethodPut, "/api/libraries", tc.body, bearer(alice.Token))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("library-admin update own library status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+			}
+			var updateResp libraryAPIResponse
+			parseJSON(t, rec.Body, &updateResp)
+			if updateResp.Data.ID != createResp.Data.ID || updateResp.Data.Name != tc.wantName || updateResp.Data.Description != "" {
+				t.Fatalf("update library response = %+v, want renamed library with empty description", updateResp.Data)
+			}
+			expectedAliceUpdateAudits++
+			assertAuditEventCount(t, e, adminToken, models.AuditEventLibraryUpdated, createResp.Data.ID, func(event models.AuditEvent) bool {
+				return event.ActorUserID != nil && *event.ActorUserID == alice.UserID &&
+					event.LibraryID != nil && *event.LibraryID == createResp.Data.ID &&
+					event.TargetType == models.AuditTargetLibrary &&
+					event.TargetID == models.FormatLibraryScope(createResp.Data.ID)
+			}, expectedAliceUpdateAudits)
+		})
+	}
+
+	crossBody := fmt.Sprintf(`{"libraryId":%d,"name":"Cross Library Rename"}`, libraryB.ID)
+	rec = doRequestWithHeaders(t, e, http.MethodPut, "/api/libraries", crossBody, bearer(alice.Token))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("library-admin cross-library update status = %d, want 403. body=%s", rec.Code, rec.Body.String())
+	}
+
+	missingBody := `{"libraryId":99999999,"name":"Missing Library"}`
+	rec = doRequestWithHeaders(t, e, http.MethodPut, "/api/libraries", missingBody, bearer(adminToken))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("admin update missing library status = %d, want 404. body=%s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestLibraryMembershipManagementPerLibraryAuthorizationAndAudit(t *testing.T) {

@@ -449,6 +449,68 @@ paths:
           description: Missing or invalid bearer session.
         "500":
           description: Internal server error while listing libraries.
+    post:
+      operationId: createLibrary
+      summary: Create a shared library.
+      description: >
+        Requires an instance-admin bearer session. Successful writes include a
+        transaction-coupled audit event.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLibraryRequest"
+      responses:
+        "201":
+          description: Created library.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryResponse"
+        "400":
+          description: Invalid library request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller is not an instance admin.
+        "500":
+          description: Internal server error while creating the library.
+    put:
+      operationId: updateLibrary
+      summary: Update shared-library metadata.
+      description: >
+        Requires an instance admin or library_admin of the request libraryId.
+        This is a full metadata replacement: omitted or blank description
+        clears the stored description. Successful writes include a
+        transaction-coupled audit event.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLibraryRequest"
+      responses:
+        "200":
+          description: Updated library.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryResponse"
+        "400":
+          description: Invalid library request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot administer the requested library.
+        "404":
+          description: Requested library is missing.
+        "500":
+          description: Internal server error while updating the library.
   /api/library-memberships:
     get:
       operationId: listLibraryMemberships
@@ -1344,6 +1406,41 @@ components:
             $ref: "#/components/schemas/LibraryPayload"
         meta:
           $ref: "#/components/schemas/ListMeta"
+    LibraryResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/LibraryPayload"
+    CreateLibraryRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+    UpdateLibraryRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - name
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
     LibraryMembershipPayload:
       type: object
       additionalProperties: false

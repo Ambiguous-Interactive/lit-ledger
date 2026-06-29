@@ -2563,18 +2563,28 @@ Enforce library-scoped access everywhere catalog or media data can leak.
       writes the membership mutation plus `membership_granted` /
       `membership_revoked` audit event in one DB transaction. The routes are
       documented in OpenAPI and exposed through the generated TypeScript client.
+- [x] Add shared-library metadata create/update APIs. ✅
+      `POST /api/libraries` creates shared libraries for instance admins, and
+      `PUT /api/libraries` updates mutable metadata for instance admins or the
+      target library's `library_admin`. Both writes validate trimmed names,
+      update OpenAPI/generated TypeScript client contracts, and record
+      transaction-coupled `library_created` / `library_updated` audit rows.
 
 ### Public Interfaces
 
 - Visible shared-library discovery:
   - `GET /api/libraries` ✅ visible-library list for the current principal.
+- Shared-library metadata management:
+  - `POST /api/libraries` ✅ create a shared library as an instance admin.
+  - `PUT /api/libraries` ✅ update shared-library metadata as an instance admin
+    or target library admin.
+  - Delete/archive shared libraries after retention and dependency semantics are
+    defined.
 - Direct existing-user membership management:
   - `GET /api/library-memberships?libraryId=...` ✅ member list for an
     administered library.
   - `PUT /api/library-memberships` ✅ grant/change/revoke an existing user's
     library role with transaction-coupled audit.
-- Remaining shared-library CRUD APIs:
-  - create/update/delete shared libraries.
 - Collection CRUD and membership-aware book assignment APIs.
 
 ### Acceptance Criteria

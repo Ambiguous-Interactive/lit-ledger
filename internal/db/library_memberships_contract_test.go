@@ -30,8 +30,23 @@ func TestLibraryMembershipUpsertWithAuditNoopAndRevocationGrantorContract(t *tes
 			Name:            "Library Audit Contract",
 			CreatedByUserID: &grantor.ID,
 		}
-		if _, err := libraryRepo.Create(ctx, library); err != nil {
-			t.Fatalf("Create(library audit contract) returned error: %v", err)
+		if _, err := libraryRepo.CreateWithAudit(ctx, library, libraryContractAuditEvent(models.AuditEventLibraryCreated, grantor.ID, 0)); err != nil {
+			t.Fatalf("CreateWithAudit(library audit contract) returned error: %v", err)
+		}
+		assertLibraryAuditCount(t, auditRepo, models.AuditEventLibraryCreated, library.ID, 1)
+
+		library.Name = "Library Audit Contract Updated"
+		library.Description = "updated description"
+		if err := libraryRepo.UpdateWithAudit(ctx, library, libraryContractAuditEvent(models.AuditEventLibraryUpdated, revoker.ID, library.ID)); err != nil {
+			t.Fatalf("UpdateWithAudit(library audit contract) returned error: %v", err)
+		}
+		assertLibraryAuditCount(t, auditRepo, models.AuditEventLibraryUpdated, library.ID, 1)
+		updatedLibrary, err := libraryRepo.GetByID(ctx, library.ID)
+		if err != nil {
+			t.Fatalf("GetByID(after audited library update) returned error: %v", err)
+		}
+		if updatedLibrary.Name != library.Name || updatedLibrary.Description != library.Description {
+			t.Fatalf("GetByID(after audited library update) = %+v, want name=%q description=%q", updatedLibrary, library.Name, library.Description)
 		}
 
 		grant := &models.LibraryMembership{
@@ -232,6 +247,24 @@ func runLibraryMembershipRepositoryContract(t *testing.T, database *DB) {
 		gotLibrary.CreatedByUserID == nil || *gotLibrary.CreatedByUserID != grantor.ID {
 		t.Fatalf("GetByID(library alpha) = %+v, want %+v", gotLibrary, libraryAlpha)
 	}
+	libraryAlpha.Name = "  Library Contract Alpha Updated  "
+	libraryAlpha.Description = "  "
+	if err := libraryRepo.Update(ctx, libraryAlpha); err != nil {
+		t.Fatalf("Update(library alpha) returned error: %v", err)
+	}
+	updatedLibraryAlpha, err := libraryRepo.GetByID(ctx, libraryAlpha.ID)
+	if err != nil {
+		t.Fatalf("GetByID(updated library alpha) returned error: %v", err)
+	}
+	if updatedLibraryAlpha.Name != "Library Contract Alpha Updated" || updatedLibraryAlpha.Description != "" {
+		t.Fatalf("GetByID(updated library alpha) = %+v, want trimmed name and empty description", updatedLibraryAlpha)
+	}
+	if updatedLibraryAlpha.CreatedByUserID == nil || *updatedLibraryAlpha.CreatedByUserID != grantor.ID {
+		t.Fatalf("GetByID(updated library alpha) CreatedByUserID = %v, want %d", updatedLibraryAlpha.CreatedByUserID, grantor.ID)
+	}
+	if err := libraryRepo.Update(ctx, &models.Library{ID: 9_999_999, Name: "Missing Library"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Update(missing library) error = %v, want ErrNotFound", err)
+	}
 
 	libraryBeta := &models.Library{Name: "Library Contract Beta"}
 	if _, err := libraryRepo.Create(ctx, libraryBeta); err != nil {
@@ -407,6 +440,41 @@ func libraryMembershipContractAuditEvent(eventType string, actorUserID, targetUs
 		Metadata: map[string]string{
 			"role": role,
 		},
+	}
+}
+
+func libraryContractAuditEvent(eventType string, actorUserID, libraryID int64) models.AuditEvent {
+	event := models.AuditEvent{
+		EventType:   eventType,
+		Outcome:     models.AuditOutcomeSuccess,
+		ActorUserID: &actorUserID,
+	}
+	if libraryID > 0 {
+		event.LibraryID = &libraryID
+		event.TargetType = models.AuditTargetLibrary
+		event.TargetID = canonicalLibraryScope(libraryID)
+	}
+	return event
+}
+
+func assertLibraryAuditCount(t *testing.T, repo *AuditEventRepository, eventType string, libraryID int64, want int) {
+	t.Helper()
+
+	events, _, err := repo.List(context.Background(), AuditEventListFilter{
+		EventType: eventType,
+		LibraryID: libraryID,
+		Limit:     20,
+	})
+	if err != nil {
+		t.Fatalf("List(audit events %s) returned error: %v", eventType, err)
+	}
+	if len(events) != want {
+		t.Fatalf("audit event %s count = %d, want %d in %+v", eventType, len(events), want, events)
+	}
+	for _, event := range events {
+		if event.TargetType != models.AuditTargetLibrary || event.TargetID != canonicalLibraryScope(libraryID) {
+			t.Fatalf("audit event %s target = %s/%s, want library/%s", eventType, event.TargetType, event.TargetID, canonicalLibraryScope(libraryID))
+		}
 	}
 }
 

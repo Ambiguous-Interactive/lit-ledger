@@ -20,6 +20,35 @@ type upsertLibraryMembershipRequest struct {
 	Role      string `json:"role"`
 }
 
+type libraryWriteRequest struct {
+	LibraryID   optionalInt64Field `json:"libraryId,omitempty"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+}
+
+type optionalInt64Field struct {
+	present bool
+	valid   bool
+	value   int64
+}
+
+func (f *optionalInt64Field) UnmarshalJSON(data []byte) error {
+	f.present = true
+	raw := strings.TrimSpace(string(data))
+	if raw == "null" {
+		f.valid = false
+		f.value = 0
+		return nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return err
+	}
+	f.valid = true
+	f.value = value
+	return nil
+}
+
 // LibraryHandler exposes shared-library discovery and membership management.
 type LibraryHandler struct {
 	libraryRepo    *db.LibraryRepository
@@ -42,6 +71,33 @@ func (h *LibraryHandler) WithAudit(trustProxyHeaders bool, trustedProxyCIDRs []n
 	h.trustProxy = trustProxyHeaders
 	h.trustedProxies = trustedProxyCIDRs
 	return h
+}
+
+// Create creates a shared library. Library object lifecycle is instance-admin
+// scoped; library admins manage memberships inside libraries they administer.
+func (h *LibraryHandler) Create(c echo.Context) error {
+	principal, err := requireInstanceAdminPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var req libraryWriteRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Description = strings.TrimSpace(req.Description)
+	if err := validateCreateLibraryRequest(req); err != nil {
+		return handleError(c, err)
+	}
+	library := &models.Library{
+		Name:            req.Name,
+		Description:     req.Description,
+		CreatedByUserID: &principal.User.ID,
+	}
+	if _, err := h.libraryRepo.CreateWithAudit(c.Request().Context(), library, h.libraryAuditEvent(c, principal, models.AuditEventLibraryCreated, 0)); err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusCreated, ItemResponse[models.Library]{Data: *library})
 }
 
 // List returns libraries visible to the current principal.
@@ -70,6 +126,34 @@ func (h *LibraryHandler) List(c echo.Context) error {
 		Data: libraries,
 		Meta: ListMetadata{Total: total, Limit: limit, Offset: offset},
 	})
+}
+
+// Update rewrites shared-library metadata.
+func (h *LibraryHandler) Update(c echo.Context) error {
+	var req libraryWriteRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Description = strings.TrimSpace(req.Description)
+	if err := validateUpdateLibraryRequest(req); err != nil {
+		return handleError(c, err)
+	}
+	libraryID := req.LibraryID.value
+	principal, err := requireLibraryAdmin(c, libraryID)
+	if err != nil {
+		return handleError(c, err)
+	}
+	library, err := h.libraryRepo.GetByID(c.Request().Context(), libraryID)
+	if err != nil {
+		return handleError(c, err)
+	}
+	library.Name = req.Name
+	library.Description = req.Description
+	if err := h.libraryRepo.UpdateWithAudit(c.Request().Context(), library, h.libraryAuditEvent(c, principal, models.AuditEventLibraryUpdated, libraryID)); err != nil {
+		return handleError(c, err)
+	}
+	return c.JSON(http.StatusOK, ItemResponse[models.Library]{Data: *library})
 }
 
 // ListMemberships returns memberships for one administered library.
@@ -180,6 +264,55 @@ func validateUpsertLibraryMembershipRequest(req upsertLibraryMembershipRequest) 
 		return &services.ValidationError{Field: "role", Message: "must be a valid library membership role"}
 	}
 	return nil
+}
+
+func validateCreateLibraryRequest(req libraryWriteRequest) error {
+	if req.LibraryID.present {
+		return &services.ValidationError{Field: "libraryId", Message: "must be omitted"}
+	}
+	return validateLibraryWriteRequest(req)
+}
+
+func validateUpdateLibraryRequest(req libraryWriteRequest) error {
+	if !req.LibraryID.valid || req.LibraryID.value <= 0 {
+		return &services.ValidationError{Field: "libraryId", Message: "must be a positive integer"}
+	}
+	return validateLibraryWriteRequest(req)
+}
+
+func validateLibraryWriteRequest(req libraryWriteRequest) error {
+	if req.Name == "" {
+		return &services.ValidationError{Field: "name", Message: "must not be empty"}
+	}
+	return nil
+}
+
+func requireInstanceAdminPrincipal(c echo.Context) (*services.AuthPrincipal, error) {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return nil, err
+	}
+	if !principal.InstanceAdmin {
+		return nil, services.ErrForbidden
+	}
+	return principal, nil
+}
+
+func (h *LibraryHandler) libraryAuditEvent(c echo.Context, principal *services.AuthPrincipal, eventType string, libraryID int64) models.AuditEvent {
+	event := models.AuditEvent{
+		EventType:      eventType,
+		Outcome:        models.AuditOutcomeSuccess,
+		ActorUserID:    &principal.User.ID,
+		ActorSessionID: &principal.Session.ID,
+		TargetType:     models.AuditTargetLibrary,
+		IPAddress:      requestAuditIPAddress(c.Request(), h.trustProxy, h.trustedProxies),
+		UserAgent:      c.Request().UserAgent(),
+	}
+	if libraryID > 0 {
+		event.LibraryID = &libraryID
+		event.TargetID = models.FormatLibraryScope(libraryID)
+	}
+	return event
 }
 
 func activeLibraryMembershipRoleMatches(membership *models.LibraryMembership, role string) bool {
