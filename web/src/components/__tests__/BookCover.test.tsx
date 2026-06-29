@@ -104,6 +104,34 @@ describe("BookCover", () => {
     expect(getByTestId("cover-placeholder")).not.toBeNull();
   });
 
+  it("retries the image after an error when the cache-busted cover URL changes", () => {
+    const updatedAt = "2024-06-01T12:34:56Z";
+    const { container, rerender } = render(
+      <BookCover
+        book={makeBook({ hasCover: true, updatedAt, coverGeneration: 1 })}
+      />,
+    );
+    const before = requireElement(
+      container.querySelector("img"),
+      "cover image before error",
+    ) as HTMLImageElement;
+    fireEvent.error(before);
+    expect(container.querySelector("img")).toBeNull();
+
+    rerender(
+      <BookCover
+        book={makeBook({ hasCover: true, updatedAt, coverGeneration: 2 })}
+      />,
+    );
+
+    const after = requireElement(
+      container.querySelector("img"),
+      "cover image after generation bump",
+    );
+    assertCoverSrc(after.getAttribute("src"), 7);
+    expect(after.getAttribute("src")).toMatch(/\.2$/);
+  });
+
   it("applies the detail size class (h-72) when size=detail", () => {
     const { container } = render(
       <BookCover book={makeBook({ hasCover: true })} size="detail" />,

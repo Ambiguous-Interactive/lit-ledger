@@ -1,4 +1,10 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import {
+  useState,
+  useCallback,
+  useEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 import { Link, useSearchParams, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import {
@@ -27,16 +33,19 @@ import { CANONICAL_MEDIA_TYPES } from "@/lib/types";
 import { formatRelativeTime } from "@/lib/format";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
-import BookCard from "@/components/BookCard";
-import BookGrid from "@/components/BookGrid";
+import { BookCard } from "@/components/ui/book-card";
+import BookGrid, { BOOK_GRID_CLASSNAME } from "@/components/BookGrid";
 import FilterPanel from "@/components/FilterPanel";
 import NoSearchResults from "@/components/NoSearchResults";
 import SourceBadge from "@/components/SourceBadge";
 import DataErrorState from "@/components/DataErrorState";
 import EnrichmentFilterDialog from "@/components/EnrichmentFilterDialog";
-import { Button, buttonVariants } from "@/components/ui/button";
+import EmptyState from "@/components/EmptyState";
+import { PageShell } from "@/components/page-shell";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -52,9 +61,11 @@ import {
 // Sub-sections
 // ---------------------------------------------------------------------------
 
+type ViewMode = "grid" | "list";
+
 function GridSkeleton() {
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-6">
+    <div className={BOOK_GRID_CLASSNAME} data-testid="library-grid-skeleton">
       {Array.from({ length: 6 }).map((_, i) => (
         <Card key={i} className="flex flex-col overflow-hidden">
           <Skeleton className="h-40 rounded-none" />
@@ -120,30 +131,130 @@ function ListSkeleton() {
   );
 }
 
-function EmptyLibrary({ onAdd }: { onAdd: () => void }) {
+function LibraryLoadingState({
+  viewMode,
+  children,
+}: {
+  viewMode: ViewMode;
+  children: ReactNode;
+}) {
+  const label =
+    viewMode === "grid"
+      ? "Loading library books grid"
+      : "Loading library books list";
+
   return (
-    <div className="flex flex-col items-center justify-center gap-4 rounded-lg border border-dashed border-border py-20 text-center">
-      <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted">
-        <LibraryIcon className="h-8 w-8 text-muted-foreground" />
-      </div>
-      <h2 className="text-xl font-semibold text-foreground">
-        Your library is empty
-      </h2>
-      <p className="max-w-sm text-sm text-muted-foreground">
-        Start building your collection by adding your first book.
-      </p>
-      <Button onClick={onAdd}>
-        <Plus className="mr-1 h-4 w-4" /> Add your first book
-      </Button>
+    <div
+      aria-busy="true"
+      aria-label={label}
+      aria-live="polite"
+      data-testid="library-loading-state"
+      data-view-mode={viewMode}
+    >
+      <span className="sr-only">{label}</span>
+      {children}
     </div>
+  );
+}
+
+function LibraryErrorState({
+  viewMode,
+  searchMode,
+  onRetry,
+}: {
+  viewMode: ViewMode;
+  searchMode: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      data-testid="library-error-state"
+      data-query-mode={searchMode ? "search" : "catalog"}
+      data-view-mode={viewMode}
+    >
+      <DataErrorState message="Couldn't load books." onRetry={onRetry} />
+    </div>
+  );
+}
+
+function LibraryBulkActionBar({
+  selectedCount,
+  enrichDisabled,
+  enrichTooltip,
+  onClear,
+  onEnrich,
+}: {
+  selectedCount: number;
+  enrichDisabled: boolean;
+  enrichTooltip: string;
+  onClear: () => void;
+  onEnrich: () => void;
+}) {
+  return (
+    <div
+      className="flex flex-col gap-3 rounded-md border border-border bg-card p-3 shadow-[var(--shadow-1)] sm:flex-row sm:items-center sm:justify-between"
+      data-testid="bulk-action-bar"
+      data-selected-count={selectedCount}
+    >
+      <span className="text-sm font-medium text-foreground">
+        {selectedCount} selected
+      </span>
+      <div
+        aria-label="Bulk library actions"
+        className="flex flex-wrap items-center gap-2"
+        role="group"
+      >
+        <Button type="button" variant="outline" size="sm" onClick={onClear}>
+          Clear
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={enrichDisabled}
+          title={enrichTooltip}
+          onClick={onEnrich}
+        >
+          <Sparkles className="mr-1 h-4 w-4" /> Enrich selected
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function LibrarySelectCheckbox({
+  book,
+  selected,
+  onToggle,
+}: {
+  book: Book;
+  selected: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Checkbox
+      checked={selected}
+      onCheckedChange={onToggle}
+      onClick={(e) => e.stopPropagation()}
+      aria-label={`Select ${book.title} for bulk action`}
+      data-testid={`book-select-${book.id}`}
+    />
+  );
+}
+
+function EmptyLibrary() {
+  return (
+    <EmptyState
+      icon={LibraryIcon}
+      title="Your library is empty"
+      description="Start building your collection by adding your first book."
+      action={{ label: "Add your first book", to: "/books/new" }}
+    />
   );
 }
 
 // ---------------------------------------------------------------------------
 // Main Component
 // ---------------------------------------------------------------------------
-
-type ViewMode = "grid" | "list";
 
 /**
  * Narrows a raw URL-param string to the MediaType union. Unknown values
@@ -193,9 +304,10 @@ function Library() {
   const [page, setPage] = useState(0);
 
   // Bulk enrichment affordances. selectedBookIds drives the contextual
-  // action bar that appears when ≥1 grid card is checked; the filter
-  // dialog opens with those ids when "Enrich selected" is clicked, or
-  // with no ids (filter mode) from the toolbar's "Enrich Library" button.
+  // action bar that appears when ≥1 book is checked in grid or list view;
+  // the filter dialog opens with those ids when "Enrich selected" is clicked,
+  // or with no ids (filter mode) from the page header's "Enrich Library"
+  // button.
   const [selectedBookIds, setSelectedBookIds] = useState<Set<number>>(
     () => new Set(),
   );
@@ -425,30 +537,25 @@ function Library() {
   })();
 
   // ----- Render -----
+  const pageTitle = searchMode ? `Search: '${q}'` : "Library";
+
   return (
-    <div className="flex flex-col gap-6">
-      {/* Header row */}
-      <div className="flex items-center justify-between">
-        <h1 className="ll-serif text-[2.125rem] font-medium leading-tight text-foreground">
-          {searchMode ? (
-            <>
-              Search: <span className="font-semibold">&lsquo;{q}&rsquo;</span>
-            </>
-          ) : (
-            "Library"
-          )}
-        </h1>
-        <div className="flex items-center gap-2">
+    <PageShell
+      kind="library"
+      data-testid="library-root"
+      eyebrow={searchMode ? "Catalog search" : "Library catalog"}
+      title={pageTitle}
+      actions={
+        <>
           {searchMode && (
             // Anchor-based navigation so middle-click / right-click /
             // shift-click behave like ordinary links. Visual parity with
-            // the previous Button comes from `buttonVariants`.
-            <Link
-              to={backToLibraryHref}
-              className={buttonVariants({ variant: "outline" })}
-            >
-              <X className="mr-1 h-4 w-4" /> Back to Library
-            </Link>
+            // the previous Button comes from the shared Button primitive.
+            <Button variant="outline" asChild>
+              <Link to={backToLibraryHref}>
+                <X className="mr-1 h-4 w-4" /> Back to Library
+              </Link>
+            </Button>
           )}
           <Button
             variant="outline"
@@ -462,40 +569,47 @@ function Library() {
           <Button onClick={() => navigate("/books/new")}>
             <Plus className="mr-1 h-4 w-4" /> Add Book
           </Button>
-        </div>
-      </div>
+        </>
+      }
+    >
+      <span
+        aria-atomic="true"
+        aria-live="polite"
+        className="sr-only"
+        data-testid="bulk-selection-status"
+        role="status"
+      >
+        {selectedBookIds.size > 0 ? `${selectedBookIds.size} selected` : ""}
+      </span>
 
       {/* Multi-select action bar — visible only when ≥1 book is checked. */}
       {selectedBookIds.size > 0 && (
-        <div
-          className="flex items-center justify-between rounded-md border border-primary/40 bg-primary/5 p-3"
-          data-testid="bulk-action-bar"
-        >
-          <span className="text-sm font-medium text-foreground">
-            {selectedBookIds.size} selected
-          </span>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={clearSelection}>
-              Clear
-            </Button>
-            <Button
-              size="sm"
-              disabled={enrichDisabled}
-              title={enrichTooltip}
-              onClick={() => openEnrichDialog(Array.from(selectedBookIds))}
-            >
-              <Sparkles className="mr-1 h-4 w-4" /> Enrich selected
-            </Button>
-          </div>
-        </div>
+        <LibraryBulkActionBar
+          selectedCount={selectedBookIds.size}
+          enrichDisabled={enrichDisabled}
+          enrichTooltip={enrichTooltip}
+          onClear={clearSelection}
+          onEnrich={() => openEnrichDialog(Array.from(selectedBookIds))}
+        />
       )}
 
       {/* Search bar */}
-      <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-        <div className="relative flex-1">
+      <form
+        role="search"
+        aria-label="Search library books"
+        onSubmit={handleSearchSubmit}
+        className="flex flex-col gap-2 sm:flex-row sm:items-center"
+        data-testid="library-search-form"
+      >
+        <div
+          className="relative w-full min-w-0 sm:flex-1"
+          data-testid="library-search-input-wrap"
+        >
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
+            type="search"
             name="q"
+            aria-label="Search books"
             defaultValue={q}
             key={q} // re-mount when q changes externally
             placeholder="Search books..."
@@ -509,6 +623,7 @@ function Library() {
             size="icon"
             onClick={clearSearch}
             aria-label="Clear search"
+            className="self-end sm:self-auto"
           >
             <X className="h-4 w-4" />
           </Button>
@@ -521,16 +636,24 @@ function Library() {
       )}
 
       {/* View toggle + pagination info — toggle hidden in search mode (grid-only). */}
-      <div className="flex items-center justify-between">
-        {searchMode ? (
-          <span />
-        ) : (
-          <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
+      <div
+        className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+        data-search-mode={searchMode ? "true" : "false"}
+        data-testid="library-view-toolbar"
+      >
+        {!searchMode && (
+          <div
+            className="flex shrink-0 items-center gap-1 rounded-md border border-border p-0.5"
+            role="group"
+            aria-label="Library view mode"
+            data-testid="library-view-toggle"
+          >
             <Button
               variant={viewMode === "grid" ? "secondary" : "ghost"}
               size="sm"
               onClick={() => handleViewChange("grid")}
               aria-label="Grid view"
+              aria-pressed={viewMode === "grid"}
             >
               <Grid3x3 className="h-4 w-4" />
             </Button>
@@ -539,6 +662,7 @@ function Library() {
               size="sm"
               onClick={() => handleViewChange("list")}
               aria-label="List view"
+              aria-pressed={viewMode === "list"}
             >
               <List className="h-4 w-4" />
             </Button>
@@ -546,7 +670,10 @@ function Library() {
         )}
 
         {!isLoading && total > 0 && (
-          <span className="text-sm text-muted-foreground">
+          <span
+            className="text-left text-sm text-muted-foreground sm:text-right"
+            data-testid="library-pagination-summary"
+          >
             Showing {rangeStart}&ndash;{rangeEnd} of {total} books
           </span>
         )}
@@ -554,64 +681,63 @@ function Library() {
 
       {/* Content area */}
       {isLoading ? (
-        effectiveViewMode === "grid" ? (
-          <GridSkeleton />
-        ) : (
-          <ListSkeleton />
-        )
+        <LibraryLoadingState viewMode={effectiveViewMode}>
+          {effectiveViewMode === "grid" ? <GridSkeleton /> : <ListSkeleton />}
+        </LibraryLoadingState>
       ) : isError ? (
-        <DataErrorState
-          message="Couldn't load books."
-          onRetry={() => refetch()}
+        <LibraryErrorState
+          viewMode={effectiveViewMode}
+          searchMode={searchMode}
+          onRetry={() => {
+            void refetch();
+          }}
         />
       ) : books.length === 0 && searchMode ? (
         <NoSearchResults query={q} onClear={clearSearch} />
       ) : books.length === 0 && hasActiveFilters ? (
-        <div className="flex flex-col items-center justify-center gap-4 rounded-lg border border-dashed border-border py-20 text-center">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted">
-            <Filter className="h-8 w-8 text-muted-foreground" />
-          </div>
-          <h2 className="text-xl font-semibold text-foreground">
-            No matching books
-          </h2>
-          <p className="max-w-sm text-sm text-muted-foreground">
-            No books match your current filters. Try adjusting or clearing your
-            filters.
-          </p>
-          <Button variant="outline" onClick={() => handleFiltersChange({})}>
-            Clear Filters
-          </Button>
-        </div>
+        <EmptyState
+          icon={Filter}
+          title="No matching books"
+          description="No books match your current filters. Try adjusting or clearing your filters."
+          action={{
+            label: "Clear Filters",
+            onClick: () => handleFiltersChange({}),
+            variant: "outline",
+          }}
+        />
       ) : books.length === 0 ? (
-        <EmptyLibrary onAdd={() => navigate("/books/new")} />
+        <EmptyLibrary />
       ) : effectiveViewMode === "grid" ? (
         <BookGrid>
-          {books.map((book) => (
-            <div key={book.id} className="relative">
-              <span className="absolute left-2 top-2 z-10 inline-flex items-center gap-1 rounded-md bg-background/80 px-2 py-1 text-xs shadow-sm">
-                <input
-                  type="checkbox"
-                  checked={selectedBookIds.has(book.id)}
-                  onChange={() => toggleSelected(book.id)}
-                  // Stop the click from bubbling to the wrapping <BookCard>
-                  // <Link>, which would otherwise navigate to the detail
-                  // page on every checkbox toggle. This is the "stop-
-                  // propagation container" escape hatch documented in
-                  // .llm/skills/ui-cursor-affordance.md, applied to the
-                  // input itself (interactive element) so the lint rule
-                  // jsx-a11y/no-noninteractive-element-interactions does
-                  // not fire.
-                  onClick={(e) => e.stopPropagation()}
-                  aria-label={`Select ${book.title} for bulk action`}
-                  data-testid={`book-select-${book.id}`}
-                />
-              </span>
-              <BookCard book={book} />
-            </div>
-          ))}
+          {books.map((book) => {
+            const selected = selectedBookIds.has(book.id);
+            return (
+              <div
+                key={book.id}
+                className="relative min-w-0"
+                data-density="comfortable"
+                data-selected={selected ? "true" : "false"}
+                data-testid={`library-grid-card-${book.id}`}
+              >
+                <span className="absolute left-2 top-2 z-10 inline-flex items-center gap-1 rounded-md bg-background/80 px-2 py-1 text-xs shadow-sm">
+                  <LibrarySelectCheckbox
+                    book={book}
+                    selected={selected}
+                    onToggle={() => toggleSelected(book.id)}
+                  />
+                </span>
+                <BookCard book={book} />
+              </div>
+            );
+          })}
         </BookGrid>
       ) : (
-        <Table>
+        <Table
+          className="min-w-[52rem]"
+          data-density="comfortable"
+          data-testid="library-list-table"
+        >
+          <caption className="sr-only">Library books</caption>
           <TableHeader>
             <TableRow>
               {/* Empty header above the checkbox column. The column
@@ -629,62 +755,77 @@ function Library() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {books.map((book) => (
-              <TableRow
-                key={book.id}
-                className="cursor-pointer"
-                onClick={() => navigate(`/books/${book.id}`)}
-              >
-                <TableCell
-                  className="w-8"
-                  // Stop the row's navigate-on-click from firing when
-                  // the user clicks the checkbox cell — the checkbox
-                  // owns its own onClick stopPropagation, but the
-                  // surrounding cell whitespace would still bubble.
-                  onClick={(e) => e.stopPropagation()}
+            {books.map((book) => {
+              const selected = selectedBookIds.has(book.id);
+              return (
+                <TableRow
+                  key={book.id}
+                  className="h-14 cursor-pointer"
+                  data-density="comfortable"
+                  data-selected={selected ? "true" : "false"}
+                  data-state={selected ? "selected" : undefined}
+                  data-testid={`library-list-row-${book.id}`}
+                  onClick={() => navigate(`/books/${book.id}`)}
                 >
-                  <input
-                    type="checkbox"
-                    checked={selectedBookIds.has(book.id)}
-                    onChange={() => toggleSelected(book.id)}
+                  <TableCell
+                    className="w-8"
+                    // Stop the row's navigate-on-click from firing when
+                    // the user clicks the checkbox cell — the checkbox
+                    // owns its own onClick stopPropagation, but the
+                    // surrounding cell whitespace would still bubble.
                     onClick={(e) => e.stopPropagation()}
-                    aria-label={`Select ${book.title} for bulk action`}
-                    data-testid={`book-select-${book.id}`}
-                  />
-                </TableCell>
-                <TableCell className="font-medium">{book.title}</TableCell>
-                <TableCell className="text-muted-foreground">
-                  {book.subtitle ?? "\u2014"}
-                </TableCell>
-                <TableCell>
-                  {book.source ? (
-                    <SourceBadge source={book.source} />
-                  ) : (
-                    "\u2014"
-                  )}
-                </TableCell>
-                <TableCell>
-                  {book.language ? (
-                    <Badge variant="secondary">{book.language}</Badge>
-                  ) : (
-                    "\u2014"
-                  )}
-                </TableCell>
-                <TableCell className="text-right">
-                  {book.pageCount ?? "\u2014"}
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  {formatRelativeTime(book.createdAt)}
-                </TableCell>
-              </TableRow>
-            ))}
+                  >
+                    <LibrarySelectCheckbox
+                      book={book}
+                      selected={selected}
+                      onToggle={() => toggleSelected(book.id)}
+                    />
+                  </TableCell>
+                  <TableCell data-column="title" className="py-2 font-medium">
+                    {book.title}
+                  </TableCell>
+                  <TableCell
+                    data-column="subtitle"
+                    className="py-2 text-muted-foreground"
+                  >
+                    {book.subtitle ?? "\u2014"}
+                  </TableCell>
+                  <TableCell data-column="source" className="py-2">
+                    {book.source ? (
+                      <SourceBadge source={book.source} />
+                    ) : (
+                      "\u2014"
+                    )}
+                  </TableCell>
+                  <TableCell data-column="language" className="py-2">
+                    {book.language ? (
+                      <Badge variant="secondary">{book.language}</Badge>
+                    ) : (
+                      "\u2014"
+                    )}
+                  </TableCell>
+                  <TableCell data-column="pages" className="py-2 text-right">
+                    {book.pageCount ?? "\u2014"}
+                  </TableCell>
+                  <TableCell
+                    data-column="added"
+                    className="py-2 text-muted-foreground"
+                  >
+                    {formatRelativeTime(book.createdAt)}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       )}
 
       {/* Pagination */}
       {!isLoading && total > limit && (
-        <div className="flex items-center justify-end gap-2">
+        <div
+          className="flex flex-wrap items-center justify-end gap-2"
+          data-testid="library-pagination-controls"
+        >
           <Button
             variant="outline"
             size="sm"
@@ -713,7 +854,7 @@ function Library() {
           void activeEnrichJobQuery.refetch();
         }}
       />
-    </div>
+    </PageShell>
   );
 }
 

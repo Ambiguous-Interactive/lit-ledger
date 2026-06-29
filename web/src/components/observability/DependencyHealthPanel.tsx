@@ -47,9 +47,19 @@ export function DependencyHealthPanel() {
       testId="observability-dependency-health"
       actions={
         data?.healthy === false ? (
-          <Badge variant="destructive">degraded</Badge>
+          <Badge
+            variant="destructive"
+            aria-label="Overall dependency health degraded"
+          >
+            degraded
+          </Badge>
         ) : data?.healthy === true ? (
-          <Badge variant="default">healthy</Badge>
+          <Badge
+            variant="default"
+            aria-label="Overall dependency health healthy"
+          >
+            healthy
+          </Badge>
         ) : null
       }
     >

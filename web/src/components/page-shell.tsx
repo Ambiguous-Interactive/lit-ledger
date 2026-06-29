@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 interface PageShellProps {
   kind: string;
   title: string;
+  titleTestId?: string;
   eyebrow?: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
@@ -18,6 +19,7 @@ interface PageShellProps {
 export function PageShell({
   kind,
   title,
+  titleTestId,
   eyebrow,
   description,
   actions,
@@ -45,7 +47,10 @@ export function PageShell({
             <div className="ll-eyebrow">{renderedEyebrow}</div>
           ) : null}
           <div className="space-y-1.5">
-            <h1 className="ll-serif text-4xl font-medium leading-tight text-foreground">
+            <h1
+              className="ll-serif text-4xl font-medium leading-tight text-foreground"
+              data-testid={titleTestId}
+            >
               {title}
             </h1>
             {renderedDescription !== null ? (

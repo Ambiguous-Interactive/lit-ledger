@@ -48,6 +48,17 @@ function composite(tone: string, surface: string, alpha: number): string {
     .join("")}`;
 }
 
+function mix(base: string, target: string, baseWeight: number): string {
+  const baseRgb = toRgb(base);
+  const targetRgb = toRgb(target);
+  const mixed = baseRgb.map((channel, index) =>
+    Math.round(channel * baseWeight + targetRgb[index] * (1 - baseWeight)),
+  );
+  return `#${mixed
+    .map((channel) => channel.toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
 function infoColor(theme: ThemeDefinition): string {
   // Mirrors `applyTheme` in lib/themes.ts: info is theme-fixed, not part of the
   // persisted ThemeColors wire shape.
@@ -136,6 +147,40 @@ describe("status-tone surface contrast", () => {
           contrastRatio(theme.colors.warningForeground, effective),
           `${theme.name} warning foreground over warning tint on ${surface.name} should pass AA`,
         ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("keeps plain tone text colors above AA on neutral surfaces", () => {
+    const textTones: ReadonlyArray<{
+      name: string;
+      color: (theme: ThemeDefinition) => string;
+    }> = [
+      {
+        name: "success",
+        color: (theme) =>
+          mix(theme.colors.success, theme.colors.foreground, 0.7),
+      },
+      {
+        name: "warning",
+        color: (theme) =>
+          mix(theme.colors.warning, theme.colors.foreground, 0.7),
+      },
+      {
+        name: "destructive",
+        color: (theme) =>
+          mix(theme.colors.destructive, theme.colors.foreground, 0.7),
+      },
+    ];
+
+    for (const theme of builtInThemes) {
+      for (const tone of textTones) {
+        for (const surface of surfaces) {
+          expect(
+            contrastRatio(tone.color(theme), surface.color(theme.colors)),
+            `${theme.name} ${tone.name} text over ${surface.name} should pass AA`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
   });

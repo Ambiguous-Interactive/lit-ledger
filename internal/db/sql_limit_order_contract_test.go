@@ -39,21 +39,41 @@ var limitPattern = regexp.MustCompile(`(?i)\bLIMIT\s+\d+\b|\bLIMIT\s+\?`)
 // orderByPattern detects an ORDER BY clause anywhere in the same literal.
 var orderByPattern = regexp.MustCompile(`(?i)\bORDER\s+BY\b`)
 
+// wherePattern detects a WHERE clause anywhere in the same literal.
+var wherePattern = regexp.MustCompile(`(?i)\bWHERE\b`)
+
 // stableIDOrderTermPattern matches a bare final ORDER BY term that is unique
 // across the result set. Expressions such as "id % 10" must not match.
 var stableIDOrderTermPattern = regexp.MustCompile(`(?i)^(([[:alpha:]_][[:alnum:]_]*)\.)?id(\s+(ASC|DESC))?$`)
 
-// stableRelationshipOrderTermPattern matches the one non-id relationship key
-// accepted by stableLimitOrderByHasTieBreaker after checking the query shape.
-var stableRelationshipOrderTermPattern = regexp.MustCompile(`(?i)^book_id(\s+(ASC|DESC))?$`)
+// disjunctivePredicatePattern detects broadening OR predicates. The
+// relationship-key exception is intentionally conservative: a parent-id
+// equality plus narrowing AND predicates can prove uniqueness, but OR can make
+// book_id repeat across parents under normal SQL precedence.
+var disjunctivePredicatePattern = regexp.MustCompile(`(?i)\bOR\b`)
 
-// stableRelationshipParentFilterPattern matches the exact parent equality
-// filter shape that makes ListJobBooks' ORDER BY book_id unique.
-var stableRelationshipParentFilterPattern = regexp.MustCompile(`(?i)\bWHERE\s+JOB_ID\s*=\s*\?`)
+type stableRelationshipTieBreaker struct {
+	orderTerm       *regexp.Regexp
+	table           *regexp.Regexp
+	parentPredicate *regexp.Regexp
+}
 
-// stableRelationshipTablePattern matches only the real relationship table, not
-// suffix/prefix table names with the same token.
-var stableRelationshipTablePattern = regexp.MustCompile(`(?i)\bFROM\s+ENRICHMENT_JOB_BOOKS\b`)
+var stableRelationshipTieBreakers = []stableRelationshipTieBreaker{
+	{
+		// enrichment_job_books has PRIMARY KEY (job_id, book_id), so book_id is
+		// unique after filtering to one job_id.
+		orderTerm:       regexp.MustCompile(`(?i)^book_id(\s+(ASC|DESC))?$`),
+		table:           regexp.MustCompile(`(?i)\bFROM\s+ENRICHMENT_JOB_BOOKS\b`),
+		parentPredicate: regexp.MustCompile(`(?is)^\s*(([[:alpha:]_][[:alnum:]_]*)\.)?JOB_ID\s*=\s*\?(\s+AND\b.+)?\s*$`),
+	},
+	{
+		// collection_books has PRIMARY KEY (collection_id, book_id), so book_id
+		// is unique after filtering to one collection_id.
+		orderTerm:       regexp.MustCompile(`(?i)^book_id(\s+(ASC|DESC))?$`),
+		table:           regexp.MustCompile(`(?i)\bFROM\s+COLLECTION_BOOKS\b`),
+		parentPredicate: regexp.MustCompile(`(?is)^\s*(([[:alpha:]_][[:alnum:]_]*)\.)?COLLECTION_ID\s*=\s*\?(\s+AND\b.+)?\s*$`),
+	},
+}
 
 // limitOrderAllowEntry matches a string literal where LIMIT without ORDER BY
 // is provably deterministic (for example, a lookup by a UNIQUE key). The
@@ -398,8 +418,33 @@ func TestSQLLimitOrderTieBreakerRegexSmoke(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "collection book relationship key",
+			sql:  "SELECT collection_id, book_id FROM collection_books WHERE collection_id=? ORDER BY created_at ASC, book_id ASC LIMIT ? OFFSET ?",
+			want: true,
+		},
+		{
+			name: "collection book relationship key with narrowing predicate",
+			sql:  "SELECT collection_id, book_id FROM collection_books WHERE collection_id=? AND created_at >= ? ORDER BY created_at ASC, book_id ASC LIMIT ? OFFSET ?",
+			want: true,
+		},
+		{
 			name: "book_id without parent filter is not unique",
 			sql:  "SELECT book_id FROM books ORDER BY book_id ASC LIMIT ? OFFSET ?",
+			want: false,
+		},
+		{
+			name: "collection book relationship key with OR parent predicate is not unique",
+			sql:  "SELECT book_id FROM collection_books WHERE collection_id=? OR created_at >= ? ORDER BY book_id ASC LIMIT ? OFFSET ?",
+			want: false,
+		},
+		{
+			name: "collection book relationship key with AND plus OR parent predicate is not unique",
+			sql:  "SELECT book_id FROM collection_books WHERE collection_id=? AND created_at >= ? OR book_id > ? ORDER BY book_id ASC LIMIT ? OFFSET ?",
+			want: false,
+		},
+		{
+			name: "collection book relationship key with broad parent predicate is not unique",
+			sql:  "SELECT book_id FROM collection_books WHERE collection_id IS NOT NULL ORDER BY book_id ASC LIMIT ? OFFSET ?",
 			want: false,
 		},
 		{
@@ -445,11 +490,21 @@ func stableLimitOrderByHasTieBreaker(sql string) bool {
 	if stableIDOrderTermPattern.MatchString(term) {
 		return true
 	}
-	if !stableRelationshipOrderTermPattern.MatchString(term) {
+	whereClause, ok := whereClauseBeforeOrderBy(sql)
+	if !ok {
 		return false
 	}
-	return stableRelationshipTablePattern.MatchString(sql) &&
-		stableRelationshipParentFilterPattern.MatchString(sql)
+	if disjunctivePredicatePattern.MatchString(whereClause) {
+		return false
+	}
+	for _, tieBreaker := range stableRelationshipTieBreakers {
+		if tieBreaker.orderTerm.MatchString(term) &&
+			tieBreaker.table.MatchString(sql) &&
+			tieBreaker.parentPredicate.MatchString(whereClause) {
+			return true
+		}
+	}
+	return false
 }
 
 func finalOrderTerm(orderClause string) string {
@@ -470,6 +525,18 @@ func orderByClause(sql string) (string, bool) {
 		return sql[orderMatch[1]:], true
 	}
 	return sql[orderMatch[1] : orderMatch[1]+limitMatch[0]], true
+}
+
+func whereClauseBeforeOrderBy(sql string) (string, bool) {
+	whereMatch := wherePattern.FindStringIndex(sql)
+	if whereMatch == nil {
+		return "", false
+	}
+	orderMatch := orderByPattern.FindStringIndex(sql[whereMatch[1]:])
+	if orderMatch == nil {
+		return sql[whereMatch[1]:], true
+	}
+	return sql[whereMatch[1] : whereMatch[1]+orderMatch[0]], true
 }
 
 func firstLine(s string) string {

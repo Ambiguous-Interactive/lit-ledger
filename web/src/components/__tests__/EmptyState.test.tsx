@@ -1,7 +1,7 @@
-import { describe, it, expect } from "vitest";
-import { BookOpen } from "lucide-react";
+import { describe, it, expect, vi } from "vitest";
+import { BookOpen, X } from "lucide-react";
 
-import { renderWithProviders, screen } from "@/test/test-utils";
+import { renderWithProviders, screen, userEvent } from "@/test/test-utils";
 import EmptyState from "@/components/EmptyState";
 import { requireElement } from "@/test/dom-assertions";
 
@@ -41,9 +41,33 @@ describe("EmptyState", () => {
     expect(link.getAttribute("href")).toBe("/books/new");
   });
 
+  it("renders a command CTA as a button", async () => {
+    const onClear = vi.fn();
+    const { container } = renderWithProviders(
+      <EmptyState
+        icon={BookOpen}
+        title="No matching books"
+        action={{
+          label: "Clear Filters",
+          icon: X,
+          onClick: onClear,
+          variant: "outline",
+        }}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Clear Filters" });
+    expect(button).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Clear Filters" })).toBeNull();
+
+    await userEvent.click(button);
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll("svg").length).toBe(2);
+  });
+
   it("does NOT render a CTA when `action` is omitted", () => {
     renderWithProviders(<EmptyState icon={BookOpen} title="No books yet" />);
     expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it('outer container has data-empty-state="true" and role="status"', () => {

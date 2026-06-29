@@ -28,6 +28,9 @@ describe("DependencyHealthPanel", () => {
         screen.getByText(/No dependencies registered/i),
       ).toBeInTheDocument();
     });
+    expect(screen.getByText(/^healthy$/i)).toHaveAccessibleName(
+      "Overall dependency health healthy",
+    );
   });
 
   it("renders one row per dep with its healthy/unhealthy badge", async () => {
@@ -68,7 +71,9 @@ describe("DependencyHealthPanel", () => {
     // Both badge variants render as text — colour is never the sole signal.
     expect(screen.getByText(/^unhealthy$/i)).toBeInTheDocument();
     // The header surfaces the aggregate "degraded" pill when healthy=false.
-    expect(screen.getByText(/^degraded$/i)).toBeInTheDocument();
+    expect(screen.getByText(/^degraded$/i)).toHaveAccessibleName(
+      "Overall dependency health degraded",
+    );
   });
 
   it("surfaces the error state when system status fails", async () => {

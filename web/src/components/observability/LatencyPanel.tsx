@@ -296,6 +296,7 @@ export function LatencyPanel({
             type="button"
             size="sm"
             variant="ghost"
+            aria-label="Clear latency route filter"
             onClick={clearRouteFilter}
             data-testid="latency-route-filter-clear"
           >
@@ -372,33 +373,8 @@ export function LatencyPanel({
               const seriesId = `${group}__${label}`;
               const labelText =
                 groupBy === "none" ? label : `${group} · ${label}`;
-              return (
-                <span
-                  key={seriesId}
-                  data-testid={`latency-legend-${seriesId}`}
-                  data-group={group}
-                  data-percentile={label}
-                  role={groupBy === "route" ? "button" : undefined}
-                  tabIndex={groupBy === "route" ? 0 : undefined}
-                  className={
-                    groupBy === "route"
-                      ? "inline-flex cursor-pointer items-center gap-1 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
-                      : "inline-flex items-center gap-1"
-                  }
-                  onClick={
-                    groupBy === "route" ? () => onSelectGroup(group) : undefined
-                  }
-                  onKeyDown={
-                    groupBy === "route"
-                      ? (event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            onSelectGroup(group);
-                          }
-                        }
-                      : undefined
-                  }
-                >
+              const legendContent = (
+                <>
                   <LegendLineSwatch
                     color={stroke}
                     dash={dash}
@@ -406,6 +382,34 @@ export function LatencyPanel({
                     testId={`latency-legend-swatch-${seriesId}`}
                   />
                   {labelText}
+                </>
+              );
+
+              if (groupBy === "route") {
+                return (
+                  <button
+                    key={seriesId}
+                    type="button"
+                    data-testid={`latency-legend-${seriesId}`}
+                    data-group={group}
+                    data-percentile={label}
+                    className="inline-flex cursor-pointer appearance-none items-center gap-1 rounded-sm border-0 bg-transparent p-0 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+                    onClick={() => onSelectGroup(group)}
+                  >
+                    {legendContent}
+                  </button>
+                );
+              }
+
+              return (
+                <span
+                  key={seriesId}
+                  data-testid={`latency-legend-${seriesId}`}
+                  data-group={group}
+                  data-percentile={label}
+                  className="inline-flex items-center gap-1"
+                >
+                  {legendContent}
                 </span>
               );
             }),

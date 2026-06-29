@@ -13,6 +13,7 @@ import { Activity } from "lucide-react";
 
 import { PanelShell, type PanelDataState } from "./PanelShell";
 import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
 import { getActivity, type ActivityEntry } from "@/lib/observability-api";
 
 function statusVariant(
@@ -79,7 +80,10 @@ export function QueueDepthPanel() {
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <Badge variant={statusVariant(entry.status)}>
+                <Badge
+                  variant={statusVariant(entry.status)}
+                  aria-label={`${entry.title} status ${entry.status}`}
+                >
                   {entry.status}
                 </Badge>
                 <span
@@ -90,22 +94,11 @@ export function QueueDepthPanel() {
                 </span>
               </div>
             </div>
-            <div
-              className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted"
-              role="progressbar"
-              aria-valuenow={Math.round(
-                Math.max(0, Math.min(1, entry.progress)) * 100,
-              )}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            >
-              <div
-                className="h-full bg-primary"
-                style={{
-                  width: `${Math.max(0, Math.min(1, entry.progress)) * 100}%`,
-                }}
-              />
-            </div>
+            <Progress
+              className="mt-2"
+              label={`${entry.title} progress`}
+              value={entry.progress * 100}
+            />
           </li>
         ))}
       </ul>

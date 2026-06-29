@@ -147,6 +147,9 @@ describe("EventTailPanel", () => {
         }),
       );
     });
+    expect(
+      screen.getByRole("table", { name: "Live event tail" }),
+    ).toBeInTheDocument();
     expect(screen.getByText("books")).toBeInTheDocument();
     expect(screen.getByText("loans")).toBeInTheDocument();
     expect(screen.getByText(/book:42/i)).toBeInTheDocument();

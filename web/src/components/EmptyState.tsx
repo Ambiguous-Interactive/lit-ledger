@@ -1,17 +1,43 @@
 import { Link } from "react-router-dom";
 import type { LucideIcon } from "lucide-react";
 
-import { buttonVariants } from "@/components/ui/button";
+import {
+  Button,
+  buttonVariants,
+  type ButtonProps,
+} from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+type EmptyStateActionBase = {
+  label: string;
+  icon?: LucideIcon;
+  variant?: ButtonProps["variant"];
+};
+
+type EmptyStateLinkAction = EmptyStateActionBase & {
+  // Internal-only route: enforced via `/`-prefix to prevent passing external
+  // URLs to <Link>, which would silently no-op for navigation.
+  to: `/${string}`;
+  onClick?: never;
+};
+
+type EmptyStateCommandAction = EmptyStateActionBase & {
+  onClick: () => void;
+  to?: never;
+};
 
 export interface EmptyStateProps {
   icon: LucideIcon;
   title: string;
   description?: string;
-  // Internal-only route: enforced via `/`-prefix to prevent passing external
-  // URLs to <Link>, which would silently no-op for navigation.
-  action?: { label: string; to: `/${string}` };
+  action?: EmptyStateLinkAction | EmptyStateCommandAction;
   compact?: boolean;
+}
+
+function isLinkAction(
+  action: EmptyStateProps["action"],
+): action is EmptyStateLinkAction {
+  return typeof action?.to === "string";
 }
 
 function EmptyState({
@@ -21,6 +47,8 @@ function EmptyState({
   action,
   compact = false,
 }: EmptyStateProps) {
+  const actionClassName = compact ? undefined : "mt-4";
+
   return (
     <div
       role="status"
@@ -43,15 +71,27 @@ function EmptyState({
           {description}
         </p>
       ) : null}
-      {action ? (
+      {isLinkAction(action) ? (
         <Link
           to={action.to}
           className={buttonVariants({
-            className: compact ? undefined : "mt-4",
+            variant: action.variant,
+            className: actionClassName,
           })}
         >
+          {action.icon ? <action.icon /> : null}
           {action.label}
         </Link>
+      ) : action ? (
+        <Button
+          type="button"
+          variant={action.variant}
+          className={actionClassName}
+          onClick={action.onClick}
+        >
+          {action.icon ? <action.icon /> : null}
+          {action.label}
+        </Button>
       ) : null}
     </div>
   );

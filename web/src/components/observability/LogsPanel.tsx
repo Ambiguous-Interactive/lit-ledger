@@ -354,7 +354,7 @@ export function LogsPanel({
             className="mt-3 max-h-64 overflow-y-auto rounded-md border border-border"
             data-testid="observability-logs-table"
           >
-            <table className="w-full text-xs">
+            <table className="w-full text-xs" aria-label="Observability logs">
               <thead className="bg-muted text-left text-muted-foreground">
                 <tr>
                   <th className="px-2 py-1 font-medium">Time</th>

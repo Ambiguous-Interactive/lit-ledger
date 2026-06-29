@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { act } from "@testing-library/react";
+import { useEffect } from "react";
+import { useLocation } from "react-router-dom";
 
 import { server } from "@/test/msw-server";
 import {
@@ -10,9 +12,21 @@ import {
   waitFor,
   within,
 } from "@/test/test-utils";
+import { requireElement } from "@/test/dom-assertions";
 import Library from "@/pages/Library";
 import type { Book, EnrichmentJob, ListResponse } from "@/lib/types";
 import realtimeManager from "@/lib/realtime";
+
+function LocationProbe() {
+  const location = useLocation();
+  useEffect(() => {
+    document.body.setAttribute(
+      "data-test-location",
+      `${location.pathname}${location.search}`,
+    );
+  }, [location.pathname, location.search]);
+  return null;
+}
 
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
@@ -79,6 +93,10 @@ function stubLibraryBaseHandlers(active: EnrichmentJob | null) {
 }
 
 describe("Library bulk enrichment affordances", () => {
+  afterEach(() => {
+    document.body.removeAttribute("data-test-location");
+  });
+
   beforeEach(() => {
     stubLibraryBaseHandlers(null);
   });
@@ -117,31 +135,154 @@ describe("Library bulk enrichment affordances", () => {
     "bulk action selection in $mode view",
     ({ selectedID, switchView }) => {
       it("surfaces the contextual action bar when a book is selected", async () => {
-        renderWithProviders(<Library />);
+        renderWithProviders(
+          <>
+            <LocationProbe />
+            <Library />
+          </>,
+          { initialEntries: ["/library"] },
+        );
         const user = userEvent.setup();
-        let selectionScope: typeof screen | ReturnType<typeof within> = screen;
         if (switchView) {
           await user.click(screen.getByLabelText("List view"));
-          const table = await screen.findByRole("table");
-          expect(
-            within(table).getByRole("columnheader", { name: "Subtitle" }),
-          ).toBeInTheDocument();
-          selectionScope = within(table);
         }
         // Waiting on the checkbox pins the actual affordance under test.
         // Book titles are intentionally rendered in both the card title and
         // cover fallback, so title text queries are ambiguous by design.
-        const checkbox = await selectionScope.findByTestId(
-          `book-select-${selectedID}`,
+        const checkbox = await screen.findByTestId(`book-select-${selectedID}`);
+        expect(checkbox.tagName).toBe("BUTTON");
+        expect(checkbox).toHaveAttribute("role", "checkbox");
+        expect(checkbox).toHaveAttribute("data-state", "unchecked");
+        expect(
+          checkbox.closest(
+            switchView
+              ? `[data-testid="library-list-row-${selectedID}"]`
+              : `[data-testid="library-grid-card-${selectedID}"]`,
+          ),
+        ).toHaveAttribute("data-selected", "false");
+        if (switchView) {
+          const table = requireElement(
+            checkbox.closest("table"),
+            "list-view table after data load",
+          );
+          expect(
+            within(table).getByRole("columnheader", { name: "Subtitle" }),
+          ).toBeInTheDocument();
+        }
+        expect(screen.getByTestId("bulk-selection-status")).toHaveTextContent(
+          "",
         );
         await user.click(checkbox);
+        expect(document.body.getAttribute("data-test-location")).toBe(
+          "/library",
+        );
+        expect(checkbox).toHaveAttribute("data-state", "checked");
+        expect(
+          checkbox.closest(
+            switchView
+              ? `[data-testid="library-list-row-${selectedID}"]`
+              : `[data-testid="library-grid-card-${selectedID}"]`,
+          ),
+        ).toHaveAttribute("data-selected", "true");
+        const actionBar = await screen.findByTestId("bulk-action-bar");
         await waitFor(() => {
-          expect(screen.getByTestId("bulk-action-bar")).toBeInTheDocument();
+          expect(actionBar).toBeInTheDocument();
         });
-        expect(screen.getByText("1 selected")).toBeInTheDocument();
+        expect(actionBar).toHaveAttribute("data-selected-count", "1");
+        expect(actionBar).toHaveClass("flex-col");
+        expect(actionBar).toHaveClass("sm:flex-row");
+
+        const status = screen.getByTestId("bulk-selection-status");
+        expect(status).toHaveAttribute("role", "status");
+        expect(status).toHaveClass("sr-only");
+        expect(status).toHaveTextContent("1 selected");
+        expect(within(actionBar).getByText("1 selected")).toBeInTheDocument();
+
+        const actionGroup = within(actionBar).getByRole("group", {
+          name: /bulk library actions/i,
+        });
+        expect(
+          within(actionGroup).getByRole("button", { name: /^clear$/i }),
+        ).toBeInTheDocument();
+        expect(
+          within(actionGroup).getByRole("button", { name: /enrich selected/i }),
+        ).toBeInTheDocument();
+
+        await user.click(
+          within(actionGroup).getByRole("button", { name: /^clear$/i }),
+        );
+        await waitFor(() => {
+          expect(screen.queryByTestId("bulk-action-bar")).toBeNull();
+        });
+        await waitFor(() => {
+          expect(screen.getByTestId("bulk-selection-status")).toHaveTextContent(
+            "",
+          );
+        });
+        expect(checkbox).not.toBeChecked();
       });
     },
   );
+
+  it("disables the selected-enrichment action while a job is active", async () => {
+    stubLibraryBaseHandlers({
+      id: 7,
+      libraryId: 1,
+      status: "running",
+      filter: {},
+      totalBooks: 4,
+      processedBooks: 2,
+      succeededBooks: 1,
+      failedBooks: 1,
+      progress: 0.5,
+      createdAt: "2026-04-26T00:00:00Z",
+    });
+
+    renderWithProviders(<Library />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("book-select-1"));
+
+    const actionBar = await screen.findByTestId("bulk-action-bar");
+    const enrichSelected = within(actionBar).getByRole("button", {
+      name: /enrich selected/i,
+    });
+    await waitFor(() => {
+      expect(enrichSelected).toBeDisabled();
+    });
+    expect(enrichSelected).toHaveAttribute(
+      "title",
+      expect.stringContaining("2 / 4"),
+    );
+  });
+
+  it("opens the enrichment dialog with the selected book IDs", async () => {
+    let lastPreviewBody: unknown = null;
+    server.use(
+      http.post("/api/enrichment/jobs/preview", async ({ request }) => {
+        lastPreviewBody = await request.json();
+        return HttpResponse.json({ data: { count: 1 } });
+      }),
+    );
+
+    renderWithProviders(<Library />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("book-select-2"));
+    const actionBar = await screen.findByTestId("bulk-action-bar");
+    const actionGroup = within(actionBar).getByRole("group", {
+      name: /bulk library actions/i,
+    });
+
+    await user.click(
+      within(actionGroup).getByRole("button", { name: /enrich selected/i }),
+    );
+
+    expect(
+      await screen.findByText("Will enrich 1 selected book(s)."),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(lastPreviewBody).toEqual({ filter: { bookIds: [2] } });
+    });
+  });
 
   // --- Books-list realtime invalidation on active job ---
   // When a bulk job is running the worker mutates books server-side.

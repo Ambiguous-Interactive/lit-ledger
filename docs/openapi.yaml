@@ -578,6 +578,271 @@ paths:
           description: Requested library, user, or revocation target is missing.
         "500":
           description: Internal server error while updating membership.
+  /api/collections:
+    get:
+      operationId: listCollections
+      summary: List collections in a visible library.
+      description: >
+        Instance admins receive every collection in the requested library.
+        Other authenticated principals receive collections only when they hold
+        an active membership in that library. Filtering is performed at the SQL
+        layer.
+      tags:
+        - libraries
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Visible collection list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListCollectionsResponse"
+        "400":
+          description: Missing or invalid libraryId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while listing collections.
+    post:
+      operationId: createCollection
+      summary: Create a collection in a library.
+      description: >
+        Requires an instance admin, library_admin, or contributor grant in the
+        request library.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCollectionRequest"
+      responses:
+        "201":
+          description: Created collection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionResponse"
+        "400":
+          description: Invalid collection request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot contribute to the requested library.
+        "404":
+          description: Requested library is missing.
+        "409":
+          description: A collection with the same name already exists in the library.
+        "500":
+          description: Internal server error while creating the collection.
+    put:
+      operationId: updateCollection
+      summary: Update collection metadata.
+      description: >
+        Requires an instance admin, library_admin, or contributor grant in the
+        collection's library. Readers are denied; non-members receive 404.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCollectionRequest"
+      responses:
+        "200":
+          description: Updated collection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionResponse"
+        "400":
+          description: Invalid collection request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot mutate the collection.
+        "404":
+          description: Requested collection is missing or hidden.
+        "409":
+          description: A collection with the same name already exists in the library.
+        "500":
+          description: Internal server error while updating the collection.
+    delete:
+      operationId: deleteCollection
+      summary: Delete a collection.
+      description: >
+        Requires an instance admin, library_admin, or contributor grant in the
+        collection's library. Deleting a collection also deletes its book
+        assignments.
+      tags:
+        - libraries
+      parameters:
+        - name: collectionId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "204":
+          description: Collection deleted.
+        "400":
+          description: Missing or invalid collectionId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot mutate the collection.
+        "404":
+          description: Requested collection is missing or hidden.
+        "500":
+          description: Internal server error while deleting the collection.
+  /api/collections/detail:
+    get:
+      operationId: getCollection
+      summary: Get one visible collection.
+      tags:
+        - libraries
+      parameters:
+        - name: collectionId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Visible collection.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionResponse"
+        "400":
+          description: Missing or invalid collectionId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: Requested collection is missing or hidden.
+        "500":
+          description: Internal server error while reading the collection.
+  /api/collection-books:
+    get:
+      operationId: listCollectionBooks
+      summary: List book assignments for one visible collection.
+      tags:
+        - libraries
+      parameters:
+        - name: collectionId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Collection book assignment list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListCollectionBooksResponse"
+        "400":
+          description: Missing or invalid collectionId query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: Requested collection is missing or hidden.
+        "500":
+          description: Internal server error while listing collection books.
+    put:
+      operationId: upsertCollectionBook
+      summary: Assign a book to a collection.
+      description: >
+        Requires an instance admin, library_admin, or contributor grant in the
+        collection's library. The book must belong to the same library as the
+        collection.
+      tags:
+        - libraries
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertCollectionBookRequest"
+      responses:
+        "200":
+          description: Collection book assignment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionBookResponse"
+        "400":
+          description: Invalid assignment request.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot mutate the collection.
+        "404":
+          description: Requested collection or same-library book is missing.
+        "500":
+          description: Internal server error while assigning the book.
+    delete:
+      operationId: deleteCollectionBook
+      summary: Remove a book assignment from a collection.
+      tags:
+        - libraries
+      parameters:
+        - name: collectionId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: bookId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "204":
+          description: Book assignment removed.
+        "400":
+          description: Missing or invalid query parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot mutate the collection.
+        "404":
+          description: Requested collection or assignment is missing.
+        "500":
+          description: Internal server error while removing the assignment.
   /api/profile:
     get:
       operationId: getProfile
@@ -1574,6 +1839,144 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/LibraryMembershipWithUserPayload"
+    CollectionPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - libraryId
+        - name
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: integer
+          format: int64
+        libraryId:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: string
+        createdByUserId:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ListCollectionsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CollectionPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    CollectionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/CollectionPayload"
+    CreateCollectionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - libraryId
+        - name
+      properties:
+        libraryId:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+    UpdateCollectionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - collectionId
+        - name
+      properties:
+        collectionId:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+        description:
+          type: string
+    CollectionBookPayload:
+      type: object
+      additionalProperties: false
+      required:
+        - collectionId
+        - bookId
+        - createdAt
+      properties:
+        collectionId:
+          type: integer
+          format: int64
+        bookId:
+          type: integer
+          format: int64
+        addedByUserId:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+    ListCollectionBooksResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CollectionBookPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    CollectionBookResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+      properties:
+        data:
+          $ref: "#/components/schemas/CollectionBookPayload"
+    UpsertCollectionBookRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - collectionId
+        - bookId
+      properties:
+        collectionId:
+          type: integer
+          format: int64
+          minimum: 1
+        bookId:
+          type: integer
+          format: int64
+          minimum: 1
     HealthPayload:
       type: object
       additionalProperties: false

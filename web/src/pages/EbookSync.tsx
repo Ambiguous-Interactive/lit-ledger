@@ -49,6 +49,7 @@ import type { EbookSyncConfig, CreateSyncConfigRequest } from "@/lib/types";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 import { useAuth } from "@/lib/auth-context";
 import { adminLibraryTargets } from "@/lib/library-targets";
+import type { EbookSyncEvent } from "@/lib/types";
 
 function generateSecret(): string {
   const array = new Uint8Array(32);
@@ -82,6 +83,42 @@ function statusColor(status: string): string {
     default:
       return "";
   }
+}
+
+function syncEventStatusLabel(evt: EbookSyncEvent): string {
+  return `Sync event ${evt.fileName} status ${evt.status} (event ${evt.id})`;
+}
+
+function syncConfigActionLabel(
+  action: "Start" | "Stop" | "Delete",
+  config: EbookSyncConfig,
+): string {
+  const suffix = action === "Delete" ? " sync config" : "";
+  return `${action} ${config.name}${suffix} (config ${config.id})`;
+}
+
+function syncConfigWebhookCopyLabel(config: EbookSyncConfig): string {
+  return `Copy ${config.name} webhook URL (config ${config.id})`;
+}
+
+function syncConfigStatusText(config: EbookSyncConfig): string {
+  return config.isActive ? "Active" : "Inactive";
+}
+
+function syncConfigMethodText(config: EbookSyncConfig): string {
+  return config.method.replace("_", " ");
+}
+
+function syncConfigStatusBadgeLabel(config: EbookSyncConfig): string {
+  return `Sync config ${config.name} status ${syncConfigStatusText(config)} (config ${config.id})`;
+}
+
+function syncConfigMethodBadgeLabel(config: EbookSyncConfig): string {
+  return `Sync config ${config.name} method ${syncConfigMethodText(config)} (config ${config.id})`;
+}
+
+function syncConfigRunningBadgeLabel(config: EbookSyncConfig): string {
+  return `Sync config ${config.name} watcher status Running (config ${config.id})`;
 }
 
 // ---- Create Config Dialog ----
@@ -339,6 +376,7 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
   }, []);
 
   const webhookUrl = `${window.location.origin}/api/webhooks/ebook-ready`;
+  const webhookCopyKey = `webhook-${config.id}`;
 
   return (
     <Card>
@@ -353,12 +391,23 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
             <CardTitle className="text-base">{config.name}</CardTitle>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant={config.isActive ? "default" : "secondary"}>
-              {config.isActive ? "Active" : "Inactive"}
+            <Badge
+              variant={config.isActive ? "default" : "secondary"}
+              aria-label={syncConfigStatusBadgeLabel(config)}
+            >
+              {syncConfigStatusText(config)}
             </Badge>
-            <Badge variant="outline">{config.method.replace("_", " ")}</Badge>
+            <Badge
+              variant="outline"
+              aria-label={syncConfigMethodBadgeLabel(config)}
+            >
+              {syncConfigMethodText(config)}
+            </Badge>
             {config.method === "folder_watch" && config.isRunning && (
-              <Badge className="bg-success-bg text-foreground hover:bg-success-bg">
+              <Badge
+                className="bg-success-bg text-foreground hover:bg-success-bg"
+                aria-label={syncConfigRunningBadgeLabel(config)}
+              >
                 Running
               </Badge>
             )}
@@ -390,9 +439,10 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
                 variant="ghost"
                 size="icon"
                 className="h-6 w-6"
-                onClick={() => copyToClipboard(webhookUrl, "url")}
+                aria-label={syncConfigWebhookCopyLabel(config)}
+                onClick={() => copyToClipboard(webhookUrl, webhookCopyKey)}
               >
-                {copied === "url" ? (
+                {copied === webhookCopyKey ? (
                   <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
@@ -423,6 +473,7 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
             <Button
               size="sm"
               variant="outline"
+              aria-label={syncConfigActionLabel("Start", config)}
               onClick={() => startMut.mutate()}
               disabled={startMut.isPending}
             >
@@ -434,6 +485,7 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
             <Button
               size="sm"
               variant="outline"
+              aria-label={syncConfigActionLabel("Stop", config)}
               onClick={() => stopMut.mutate()}
               disabled={stopMut.isPending}
             >
@@ -444,6 +496,7 @@ function ConfigCard({ config }: { config: EbookSyncConfig }) {
           <Button
             size="sm"
             variant="ghost"
+            aria-label={syncConfigActionLabel("Delete", config)}
             onClick={() => {
               if (
                 window.confirm(
@@ -499,7 +552,12 @@ function FeedSection() {
           <code className="flex-1 rounded bg-muted px-2 py-1 text-xs break-all">
             {feedUrl}
           </code>
-          <Button variant="outline" size="icon" onClick={copyToClipboard}>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Copy Atom feed URL"
+            onClick={copyToClipboard}
+          >
             {copied ? (
               <CheckCircle2 className="h-4 w-4 text-success" />
             ) : (
@@ -586,6 +644,7 @@ function SyncEventsSection() {
                       <Badge
                         variant={statusBadgeVariant(evt.status)}
                         className={statusColor(evt.status)}
+                        aria-label={syncEventStatusLabel(evt)}
                       >
                         {evt.status}
                       </Badge>

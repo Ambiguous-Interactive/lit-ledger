@@ -50,24 +50,39 @@ import {
 
 type ViewMode = "grid" | "list";
 
+function statusLabel(lib: CalibreLibrary): string {
+  if (!lib.isActive) return "inactive";
+  if (lib.lastSyncAt) return "synced";
+  return "never synced";
+}
+
 function statusBadge(lib: CalibreLibrary) {
+  const ariaLabel = `${lib.name} status ${statusLabel(lib)} (library ${lib.id})`;
   if (!lib.isActive) {
-    return <Badge variant="outline">Inactive</Badge>;
+    return (
+      <Badge variant="outline" aria-label={ariaLabel}>
+        Inactive
+      </Badge>
+    );
   }
   if (lib.lastSyncAt) {
     return (
-      <Badge variant="default" className="gap-1">
+      <Badge variant="default" className="gap-1" aria-label={ariaLabel}>
         <CheckCircle2 className="h-3 w-3" />
         Synced
       </Badge>
     );
   }
   return (
-    <Badge variant="secondary" className="gap-1">
+    <Badge variant="secondary" className="gap-1" aria-label={ariaLabel}>
       <Clock className="h-3 w-3" />
       Never synced
     </Badge>
   );
+}
+
+function syncActionLabel(library: CalibreLibrary): string {
+  return `Sync ${library.name} now (library ${library.id})`;
 }
 
 function NextScheduleLine({ libraryId }: { libraryId: number }) {
@@ -250,6 +265,7 @@ function LibraryCard({
             variant="outline"
             onClick={() => onSync(library.id)}
             disabled={syncing}
+            aria-label={syncActionLabel(library)}
           >
             {syncing ? (
               <Loader2 className="mr-1 h-4 w-4 animate-spin" />
@@ -423,6 +439,7 @@ function CalibreLibraries() {
                       variant="outline"
                       onClick={() => syncMutation.mutate(library.id)}
                       disabled={syncingId === library.id}
+                      aria-label={syncActionLabel(library)}
                     >
                       {syncingId === library.id ? (
                         <Loader2 className="h-4 w-4 animate-spin" />

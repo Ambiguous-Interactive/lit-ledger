@@ -26,10 +26,12 @@ import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import EmptyState from "@/components/EmptyState";
 import DataErrorState from "@/components/DataErrorState";
+import PageShell from "@/components/page-shell";
 import { Inbox } from "lucide-react";
 
 import {
@@ -59,11 +61,10 @@ function isTerminalStatus(status: string | undefined): boolean {
   return TERMINAL_STATUSES.has(status);
 }
 
-function progressPercent(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  if (value < 0) return 0;
-  if (value > 1) return 100;
-  return Math.round(value * 100);
+function progressValue(value: number): number | null {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value * 100
+    : null;
 }
 
 function formatTimestamp(iso: string): string {
@@ -76,7 +77,19 @@ function formatTimestamp(iso: string): string {
   });
 }
 
+function ActivityDetailBackAction() {
+  return (
+    <Button variant="ghost" size="icon" asChild>
+      <Link to="/activity" aria-label="Back to activity list">
+        <ArrowLeft className="h-4 w-4" />
+        <span className="sr-only">Back to activity list</span>
+      </Link>
+    </Button>
+  );
+}
+
 interface SignalsPanelStateProps {
+  label: string;
   isLoading: boolean;
   isError: boolean;
   errorMessage?: string;
@@ -88,6 +101,7 @@ interface SignalsPanelStateProps {
 }
 
 function SignalsPanelState({
+  label,
   isLoading,
   isError,
   errorMessage,
@@ -100,13 +114,16 @@ function SignalsPanelState({
   if (isLoading) {
     return (
       <div
-        className="space-y-2 mt-3"
+        className="mt-3 flex flex-col gap-2"
+        role="status"
+        aria-live="polite"
         aria-busy="true"
         data-testid={`${testId}-loading`}
       >
         <Skeleton className="h-6 w-full" />
         <Skeleton className="h-6 w-5/6" />
         <Skeleton className="h-6 w-4/6" />
+        <span className="sr-only">Loading {label}</span>
       </div>
     );
   }
@@ -116,6 +133,7 @@ function SignalsPanelState({
         <DataErrorState
           message={errorMessage ?? "Failed to load."}
           onRetry={onRetry}
+          compact
         />
       </Card>
     );
@@ -152,6 +170,7 @@ function LogsTab({ kind, id, inFlight, active }: SignalsTabProps) {
   const records = query.data?.data ?? [];
   return (
     <SignalsPanelState
+      label="logs"
       isLoading={query.isLoading}
       isError={query.isError}
       errorMessage={
@@ -165,7 +184,7 @@ function LogsTab({ kind, id, inFlight, active }: SignalsTabProps) {
       testId="activity-detail-logs"
     >
       <div className="mt-3 max-h-96 overflow-y-auto rounded-md border border-border">
-        <table className="w-full text-xs">
+        <table className="w-full text-xs" aria-label="Activity logs">
           <thead className="bg-muted text-left text-muted-foreground sticky top-0">
             <tr>
               <th className="px-2 py-1 font-medium">Time</th>
@@ -206,6 +225,7 @@ function SpansTab({ kind, id, inFlight, active }: SignalsTabProps) {
   const records = query.data?.data ?? [];
   return (
     <SignalsPanelState
+      label="spans"
       isLoading={query.isLoading}
       isError={query.isError}
       errorMessage={
@@ -219,7 +239,7 @@ function SpansTab({ kind, id, inFlight, active }: SignalsTabProps) {
       testId="activity-detail-spans"
     >
       <div className="mt-3 max-h-96 overflow-y-auto rounded-md border border-border">
-        <table className="w-full text-xs">
+        <table className="w-full text-xs" aria-label="Activity spans">
           <thead className="bg-muted text-left text-muted-foreground sticky top-0">
             <tr>
               <th className="px-2 py-1 font-medium">Time</th>
@@ -263,6 +283,7 @@ function EventsTab({ kind, id, inFlight, active }: SignalsTabProps) {
   const records = query.data?.data ?? [];
   return (
     <SignalsPanelState
+      label="events"
       isLoading={query.isLoading}
       isError={query.isError}
       errorMessage={
@@ -276,7 +297,7 @@ function EventsTab({ kind, id, inFlight, active }: SignalsTabProps) {
       testId="activity-detail-events"
     >
       <div className="mt-3 max-h-96 overflow-y-auto rounded-md border border-border">
-        <table className="w-full text-xs">
+        <table className="w-full text-xs" aria-label="Activity events">
           <thead className="bg-muted text-left text-muted-foreground sticky top-0">
             <tr>
               <th className="px-2 py-1 font-medium">Time</th>
@@ -307,65 +328,21 @@ function EventsTab({ kind, id, inFlight, active }: SignalsTabProps) {
   );
 }
 
-interface ActivityHeaderProps {
-  kind: string;
-  id: string;
+interface ActivityProgressProps {
+  title: string;
   entry: ActivityEntry | null;
-  unknown: boolean;
 }
 
-function ActivityHeader({ kind, id, entry, unknown }: ActivityHeaderProps) {
-  const title = entry?.title ?? `${kind} #${id}`;
-  const status = entry?.status ?? (unknown ? "completed" : "loading");
-  const percent = entry ? progressPercent(entry.progress) : 0;
+function ActivityProgress({ title, entry }: ActivityProgressProps) {
+  if (!entry) return null;
 
   return (
-    <div className="flex flex-col gap-2" data-testid="activity-detail-header">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Link to="/activity" aria-label="Back to activity list">
-            <Button variant="ghost" size="sm">
-              <ArrowLeft className="h-4 w-4" />
-              <span className="sr-only">Back</span>
-            </Button>
-          </Link>
-          <div>
-            <h1
-              className="text-lg font-semibold"
-              data-testid="activity-detail-title"
-            >
-              {title}
-            </h1>
-            <p className="text-xs text-muted-foreground">
-              {kind} · {id}
-            </p>
-          </div>
-        </div>
-        <Badge
-          aria-label={`status ${status}`}
-          data-testid="activity-detail-status"
-          variant={status === "failed" ? "destructive" : "secondary"}
-        >
-          {status}
-        </Badge>
-      </div>
-      {entry ? (
-        <div
-          className="h-2 overflow-hidden rounded-full bg-muted"
-          role="progressbar"
-          aria-valuenow={percent}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label={`${title} progress`}
-          data-testid="activity-detail-progress"
-        >
-          <div
-            className="h-full bg-primary transition-all duration-300"
-            style={{ width: `${percent}%` }}
-          />
-        </div>
-      ) : null}
-    </div>
+    <Progress
+      className="h-2"
+      data-testid="activity-detail-progress"
+      label={`${title} progress`}
+      value={progressValue(entry.progress)}
+    />
   );
 }
 
@@ -423,15 +400,47 @@ export default function ActivityDetail() {
 
   if (!kind || !id) {
     return (
-      <div className="flex flex-col gap-3 p-4">
+      <PageShell
+        kind="activity-detail"
+        data-testid="activity-detail-page"
+        eyebrow="Activity drill-down"
+        title="Missing activity"
+        actions={<ActivityDetailBackAction />}
+      >
         <DataErrorState message="Missing activity identifier in the route." />
-      </div>
+      </PageShell>
     );
   }
 
+  const title = entry?.title ?? `${kind} #${id}`;
+  const status = entry?.status ?? (unknown ? "completed" : "loading");
+
   return (
-    <div className="flex flex-col gap-4 p-4" data-testid="activity-detail-page">
-      <ActivityHeader kind={kind} id={id} entry={entry} unknown={unknown} />
+    <PageShell
+      kind="activity-detail"
+      data-testid="activity-detail-page"
+      eyebrow="Activity drill-down"
+      title={title}
+      titleTestId="activity-detail-title"
+      description={
+        <span>
+          {kind} · {id}
+        </span>
+      }
+      actions={
+        <>
+          <ActivityDetailBackAction />
+          <Badge
+            aria-label={`status ${status}`}
+            data-testid="activity-detail-status"
+            variant={status === "failed" ? "destructive" : "secondary"}
+          >
+            {status}
+          </Badge>
+        </>
+      }
+    >
+      <ActivityProgress title={title} entry={entry} />
       <Tabs
         value={activeTab}
         onValueChange={(next) => setActiveTab(next as DrillDownTab)}
@@ -475,6 +484,6 @@ export default function ActivityDetail() {
           />
         </TabsContent>
       </Tabs>
-    </div>
+    </PageShell>
   );
 }

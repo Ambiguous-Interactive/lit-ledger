@@ -50,6 +50,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
 import { Separator } from "@/components/ui/separator";
 import { Select } from "@/components/ui/select";
 import SafeHtml from "@/components/SafeHtml";
@@ -586,41 +587,50 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
-        {/* Status messages for screen readers */}
-        <div aria-live="polite" className="sr-only">
-          {enrichMutation.isError &&
-            `Error: Failed to fetch metadata: ${enrichMutation.error.message}`}
-          {applyMutation.isError &&
-            `Error: Failed to apply changes: ${applyMutation.error.message}`}
-          {applyError && `Error: ${applyError}`}
-          {showApplySuccess && "Changes applied successfully."}
-        </div>
-
         {enrichMutation.isError && (
-          <div className="rounded border border-destructive/50 bg-destructive/10 p-3">
-            <p className="text-sm text-destructive">
-              Failed to fetch metadata: {enrichMutation.error.message}
-            </p>
-          </div>
+          <Banner
+            tone="error"
+            title={`Failed to fetch metadata: ${enrichMutation.error.message}`}
+            data-testid="enrichment-fetch-error"
+          />
         )}
 
         {showApplySuccess && (
-          <div className="rounded border border-success/30 bg-success-bg p-3">
-            <p className="text-sm text-foreground">
-              Changes applied successfully.
-            </p>
-          </div>
+          <Banner
+            tone="success"
+            title="Changes applied successfully."
+            data-testid="enrichment-apply-success"
+          />
         )}
 
         {enrichmentResult && (
           <div className="space-y-4">
             {/* Source summary strip */}
-            <div className="space-y-3">
-              <p className="text-sm font-medium text-foreground">Sources</p>
-              {enrichmentResult.sources.map((source) => (
-                <SourceDetailRow key={source.source} result={source} />
-              ))}
-            </div>
+            <section
+              className="space-y-3"
+              aria-labelledby="enrichment-sources-heading"
+            >
+              <h3
+                id="enrichment-sources-heading"
+                className="text-sm font-medium text-foreground"
+              >
+                Sources
+              </h3>
+              <ul
+                aria-labelledby="enrichment-sources-heading"
+                className="m-0 list-none space-y-2 p-0"
+                data-testid="enrichment-source-summary"
+              >
+                {enrichmentResult.sources.map((source) => (
+                  <li
+                    key={source.source}
+                    aria-label={`${sourceDisplayName(source.source)} source summary`}
+                  >
+                    <SourceDetailRow result={source} />
+                  </li>
+                ))}
+              </ul>
+            </section>
 
             {/* Candidate Picker (Phase 1): renders ABOVE the per-
                 field grid. Mounts only when at least one source
@@ -640,11 +650,21 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
             {rows.length > 0 && effectiveResult && (
               <>
                 <Separator />
-                <div className="space-y-3" data-testid="enrichment-apply-block">
-                  <p className="text-sm font-medium text-foreground">
+                <section
+                  className="space-y-3"
+                  data-testid="enrichment-apply-block"
+                  aria-labelledby="enrichment-apply-heading"
+                >
+                  <h3
+                    id="enrichment-apply-heading"
+                    className="text-sm font-medium text-foreground"
+                  >
                     Apply to Book
-                  </p>
-                  <p className="text-xs text-muted-foreground">
+                  </h3>
+                  <p
+                    id="enrichment-apply-description"
+                    className="text-xs text-muted-foreground"
+                  >
                     Pick a source per field. The current value is on the left;
                     the proposed value is on the right.
                   </p>
@@ -653,7 +673,9 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
                   <div className="overflow-x-auto">
                     <table
                       className="w-full border-collapse text-sm"
-                      role="table"
+                      aria-labelledby="enrichment-apply-heading"
+                      aria-describedby="enrichment-apply-description"
+                      data-testid="enrichment-apply-table"
                     >
                       <thead className="hidden sm:table-header-group">
                         <tr className="text-left">
@@ -727,6 +749,8 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
                                 : selection.sourceKey;
                           const isChanged = comparison !== "unchanged";
                           const labelId = `enrichment-field-${fieldKey}`;
+                          const selectId = `enrichment-select-${fieldKey}`;
+                          const selectPurposeId = `${selectId}-purpose`;
                           // H2: show an explicit hint when the user's
                           // preferred source does not populate this field,
                           // rather than silently falling through.
@@ -765,14 +789,15 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
                                   Source
                                 </div>
                                 <label
-                                  htmlFor={`enrichment-select-${fieldKey}`}
+                                  id={selectPurposeId}
+                                  htmlFor={selectId}
                                   className="sr-only"
                                 >
-                                  {fieldLabel(fieldKey)} source
+                                  source
                                 </label>
                                 <Select
-                                  id={`enrichment-select-${fieldKey}`}
-                                  aria-labelledby={labelId}
+                                  id={selectId}
+                                  aria-labelledby={`${labelId} ${selectPurposeId}`}
                                   data-testid={`enrichment-select-${fieldKey}`}
                                   value={selectValue}
                                   onChange={(e) =>
@@ -841,7 +866,11 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
                     </table>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label="Apply enrichment changes"
+                    className="flex items-center gap-2"
+                  >
                     <Button
                       size="sm"
                       onClick={handleApply}
@@ -881,20 +910,20 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
                     </p>
                   )}
                   {applyMutation.isError && (
-                    <p className="text-sm text-destructive" role="alert">
-                      Failed to apply changes: {applyMutation.error.message}
-                    </p>
+                    <Banner
+                      tone="error"
+                      title={`Failed to apply changes: ${applyMutation.error.message}`}
+                      data-testid="enrichment-apply-mutation-error"
+                    />
                   )}
                   {applyError && (
-                    <p
-                      className="text-sm text-destructive"
-                      role="alert"
+                    <Banner
+                      tone="error"
+                      title={applyError}
                       data-testid="enrichment-apply-error"
-                    >
-                      {applyError}
-                    </p>
+                    />
                   )}
-                </div>
+                </section>
               </>
             )}
           </div>
@@ -902,27 +931,38 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
 
         {/* Previously fetched sources */}
         {existingSources.length > 0 && !enrichmentResult && (
-          <div className="space-y-3">
+          <section
+            className="space-y-3"
+            aria-labelledby="enrichment-previous-heading"
+          >
             <div className="flex items-center gap-2">
               <Clock className="h-4 w-4 text-muted-foreground" />
-              <p className="text-sm font-medium text-muted-foreground">
+              <h3
+                id="enrichment-previous-heading"
+                className="text-sm font-medium text-muted-foreground"
+              >
                 Previous Enrichments
-              </p>
+              </h3>
             </div>
-            <div className="space-y-2">
+            <ul
+              aria-labelledby="enrichment-previous-heading"
+              className="m-0 list-none space-y-2 p-0"
+              data-testid="enrichment-previous-sources"
+            >
               {existingSources.map((source) => (
-                <div
+                <li
                   key={source.id}
+                  aria-label={`${sourceDisplayName(source.source)} previous enrichment`}
                   className="flex items-center justify-between text-sm"
                 >
                   <span>{sourceDisplayName(source.source)}</span>
                   <span className="text-xs text-muted-foreground">
                     {formatRelativeTime(source.fetchedAt)}
                   </span>
-                </div>
+                </li>
               ))}
-            </div>
-          </div>
+            </ul>
+          </section>
         )}
 
         {!enrichmentResult &&

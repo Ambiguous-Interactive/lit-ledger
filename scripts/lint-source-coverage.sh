@@ -164,8 +164,39 @@ check_surface_marker() {
     return 0
 }
 
+check_any_surface_marker() {
+    local marker="$1"
+    local label="$2"
+    shift 2
+    local file
+    local files=("$@")
+    local saw_file=0
+    for file in "${files[@]}"; do
+        if [[ ! -f "$REPO_ROOT/$file" ]]; then
+            continue
+        fi
+        saw_file=1
+        # Honor the per-file escape hatch just as check_surface_marker does.
+        if grep -Fq 'data-source-badge-override="allowed"' "$REPO_ROOT/$file" \
+            || grep -Fq "data-source-badge-override='allowed'" "$REPO_ROOT/$file" \
+            || grep -Fq 'data-source-badge-override={"allowed"}' "$REPO_ROOT/$file"; then
+            return 0
+        fi
+        if grep -Fq "$marker" "$REPO_ROOT/$file"; then
+            return 0
+        fi
+    done
+    if [[ "$saw_file" -eq 0 ]]; then
+        fail "expected one of surface files missing: ${files[*]}"
+    else
+        fail "${files[*]} are missing $label marker '$marker'"
+    fi
+    return 1
+}
+
 if [[ ${#SURFACED_IDS[@]} -gt 0 ]]; then
-    check_surface_marker "web/src/components/BookCard.tsx" "SourceBadge" "SourceBadge render" \
+    check_any_surface_marker "SourceBadge" "SourceBadge render" \
+        "web/src/components/BookCard.tsx" "web/src/components/ui/book-card.tsx" \
         || violations=$((violations + 1))
     check_surface_marker "web/src/pages/BookDetail.tsx" "SourceBadge" "SourceBadge render" \
         || violations=$((violations + 1))

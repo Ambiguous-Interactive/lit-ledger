@@ -44,6 +44,219 @@ function seed(libraryId: number) {
 }
 
 describe("CalibreLibraryDetail", () => {
+  it("exposes library-specific names on status badges", async () => {
+    server.use(
+      http.get("/api/calibre/libraries/9", () =>
+        HttpResponse.json({
+          data: {
+            id: 9,
+            ownerLibraryId: 1,
+            name: "Archive Vault",
+            libraryPath: "/data/archive",
+            isActive: false,
+            lastSyncAt: null,
+            createdAt: "2024-01-01T00:00:00Z",
+            updatedAt: "2024-01-01T00:00:00Z",
+          },
+        }),
+      ),
+      http.get("/api/calibre/libraries/9/sync/history", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 31,
+              libraryId: 9,
+              status: "completed",
+              booksAdded: 3,
+              booksUpdated: 1,
+              booksSkipped: 0,
+              startedAt: "2026-04-26T00:00:00Z",
+              completedAt: "2026-04-26T00:01:00Z",
+            },
+            {
+              id: 32,
+              libraryId: 9,
+              status: "failed",
+              booksAdded: 0,
+              booksUpdated: 0,
+              booksSkipped: 0,
+              errorMessage: "metadata.db missing",
+              startedAt: "2026-04-27T00:00:00Z",
+            },
+          ],
+          meta: { total: 2, limit: 5, offset: 0 },
+        }),
+      ),
+      http.get("/api/calibre/libraries/9/schedules", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 0, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<CalibreLibraryDetail />, {
+      initialEntries: ["/calibre/libraries/9"],
+      routePath: "/calibre/libraries/:id",
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Archive Vault" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("metadata.db missing")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText(
+        "Calibre library Archive Vault status Inactive (library 9)",
+      ),
+    ).toHaveTextContent("Inactive");
+    expect(
+      screen.getByLabelText("Calibre sync run 31 status completed (library 9)"),
+    ).toHaveTextContent("completed");
+    expect(
+      screen.getByLabelText("Calibre sync run 32 status failed (library 9)"),
+    ).toHaveTextContent("failed");
+  });
+
+  it("exposes schedule-specific names on schedule editor controls", async () => {
+    seed(7);
+    const user = userEvent.setup();
+
+    server.use(
+      http.get("/api/calibre/libraries/7/schedules", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 51,
+              libraryId: 7,
+              kind: "sync",
+              intervalSeconds: 3600,
+              cron: null,
+              enabled: true,
+              createdAt: "2026-04-26T00:00:00Z",
+              updatedAt: "2026-04-26T00:00:00Z",
+            },
+            {
+              id: 52,
+              libraryId: 7,
+              kind: "backup",
+              intervalSeconds: null,
+              cron: "0 2 * * *",
+              enabled: false,
+              createdAt: "2026-04-27T00:00:00Z",
+              updatedAt: "2026-04-27T00:00:00Z",
+            },
+          ],
+          meta: { total: 2, limit: 2, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<CalibreLibraryDetail />, {
+      initialEntries: ["/calibre/libraries/7"],
+      routePath: "/calibre/libraries/:id",
+    });
+
+    await user.click(await screen.findByRole("tab", { name: /schedule/i }));
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Use interval mode for sync schedule",
+      }),
+    ).toHaveTextContent("Interval");
+    expect(
+      screen.getByRole("button", {
+        name: "Use cron mode for sync schedule",
+      }),
+    ).toHaveTextContent("Cron");
+    expect(
+      screen.getByRole("button", {
+        name: "Use interval mode for backup schedule",
+      }),
+    ).toHaveTextContent("Interval");
+    expect(
+      screen.getByRole("button", {
+        name: "Use cron mode for backup schedule",
+      }),
+    ).toHaveTextContent("Cron");
+    expect(
+      screen.getByRole("button", { name: "Update sync schedule" }),
+    ).toHaveTextContent("Update");
+    expect(
+      screen.getByRole("button", { name: "Update backup schedule" }),
+    ).toHaveTextContent("Update");
+    expect(
+      screen.getByRole("button", { name: "Delete sync schedule" }),
+    ).toHaveTextContent("Delete");
+    expect(
+      screen.getByRole("button", { name: "Delete backup schedule" }),
+    ).toHaveTextContent("Delete");
+  });
+
+  it("exposes schedule-specific names on schedule status badges", async () => {
+    seed(8);
+    const user = userEvent.setup();
+
+    server.use(
+      http.get("/api/calibre/libraries/8/schedules", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 61,
+              libraryId: 8,
+              kind: "sync",
+              intervalSeconds: 3600,
+              cron: null,
+              enabled: true,
+              createdAt: "2026-04-26T00:00:00Z",
+              updatedAt: "2026-04-26T00:00:00Z",
+            },
+            {
+              id: 62,
+              libraryId: 8,
+              kind: "backup",
+              intervalSeconds: null,
+              cron: "0 2 * * *",
+              enabled: false,
+              createdAt: "2026-04-27T00:00:00Z",
+              updatedAt: "2026-04-27T00:00:00Z",
+            },
+          ],
+          meta: { total: 2, limit: 2, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<CalibreLibraryDetail />, {
+      initialEntries: ["/calibre/libraries/8"],
+      routePath: "/calibre/libraries/:id",
+    });
+
+    await user.click(await screen.findByRole("tab", { name: /schedule/i }));
+
+    expect(
+      await screen.findByLabelText("Sync schedule status Enabled (library 8)"),
+    ).toHaveTextContent("Enabled");
+    expect(
+      screen.getByLabelText("Backup schedule status Paused (library 8)"),
+    ).toHaveTextContent("Paused");
+  });
+
+  it("exposes a library-specific name on the detail sync action", async () => {
+    seed(10);
+
+    renderWithProviders(<CalibreLibraryDetail />, {
+      initialEntries: ["/calibre/libraries/10"],
+      routePath: "/calibre/libraries/:id",
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Primary" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Sync Primary now (library 10)" }),
+    ).toHaveTextContent("Sync now");
+  });
+
   it("blocks schedule submission when the interval is below the 60s floor", async () => {
     seed(5);
     const user = userEvent.setup();

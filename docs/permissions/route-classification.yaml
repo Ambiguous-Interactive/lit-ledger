@@ -177,6 +177,61 @@ classifications:
       library. The route admits instance admins or library_admin principals,
       and the handler narrows access to the requested library before writing a
       transaction-coupled audit row.
+  - method: GET
+    path: /api/collections
+    classification: library-scoped
+    rationale: >-
+      Lists collections in a caller-named library. Instance admins see all
+      collections in that library; non-admin principals are filtered at the SQL
+      layer to active memberships in the requested library.
+  - method: POST
+    path: /api/collections
+    classification: library-scoped
+    rationale: >-
+      Creates a collection in a caller-named library. The handler enforces an
+      active contributor, library_admin, or instance_admin grant before writing.
+  - method: GET
+    path: /api/collections/detail
+    classification: library-scoped
+    rationale: >-
+      Reads one collection by ID. Non-admin principals are filtered at the SQL
+      layer to active membership in the collection's library, so hidden
+      collections return 404.
+  - method: PUT
+    path: /api/collections
+    classification: library-scoped
+    rationale: >-
+      Updates collection metadata. The handler first resolves the collection's
+      library, then permits instance admins, library_admins, and contributors;
+      readers are denied and non-members receive an existence-hiding 404.
+  - method: DELETE
+    path: /api/collections
+    classification: library-scoped
+    rationale: >-
+      Deletes a collection and its assignments. The handler first resolves the
+      collection's library, then permits instance admins, library_admins, and
+      contributors; readers are denied and non-members receive an
+      existence-hiding 404.
+  - method: GET
+    path: /api/collection-books
+    classification: library-scoped
+    rationale: >-
+      Lists book assignments for one visible collection. The handler reuses the
+      collection visibility check before returning assignment rows.
+  - method: PUT
+    path: /api/collection-books
+    classification: library-scoped
+    rationale: >-
+      Assigns a book to a collection. The handler requires contributor,
+      library_admin, or instance_admin access to the collection's library, and
+      the repository write only succeeds for books in that same library.
+  - method: DELETE
+    path: /api/collection-books
+    classification: library-scoped
+    rationale: >-
+      Removes a book assignment from a collection. The handler requires
+      contributor, library_admin, or instance_admin access to the collection's
+      library.
 
   # ---------------------------------------------------------------
   # Profile / self-service

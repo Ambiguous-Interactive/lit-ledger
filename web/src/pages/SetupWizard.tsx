@@ -863,12 +863,30 @@ function CalibreStep({
     createLibraryMutation.isPending || disableAndAdvance.isPending;
   const actionDisabled = isPending || enabledLoading;
 
-  const statusBadgeFor = (key: string) => {
+  const statusBadgeFor = (key: string, label: string) => {
     const s = draftStatuses[key];
     if (!s) return null;
-    if (s === "pending") return <Badge variant="secondary">Pending</Badge>;
-    if (s === "done") return <Badge variant="default">Success</Badge>;
-    return <Badge variant="destructive">Failed</Badge>;
+    const status = s === "done" ? "success" : s;
+    const ariaLabel = `${label} status ${status}`;
+    if (s === "pending") {
+      return (
+        <Badge variant="secondary" aria-label={ariaLabel}>
+          Pending
+        </Badge>
+      );
+    }
+    if (s === "done") {
+      return (
+        <Badge variant="default" aria-label={ariaLabel}>
+          Success
+        </Badge>
+      );
+    }
+    return (
+      <Badge variant="destructive" aria-label={ariaLabel}>
+        Failed
+      </Badge>
+    );
   };
 
   const onContinueAnyway = () => {
@@ -941,7 +959,7 @@ function CalibreStep({
                   <label className="text-sm font-medium" htmlFor="calibre-name">
                     Library Name
                   </label>
-                  {statusBadgeFor(firstDraft.key)}
+                  {statusBadgeFor(firstDraft.key, "Calibre library 1")}
                 </div>
                 <Input
                   id="calibre-name"
@@ -1048,7 +1066,10 @@ function CalibreStep({
                     <div className="flex items-center justify-between">
                       <span className="flex items-center gap-2 text-sm font-medium">
                         Library {realIdx + 1}
-                        {statusBadgeFor(d.key)}
+                        {statusBadgeFor(
+                          d.key,
+                          `Calibre library ${realIdx + 1}`,
+                        )}
                       </span>
                       <Button
                         type="button"
@@ -2011,7 +2032,11 @@ function CompleteStep({
                 <StepIcon className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <span className="flex-1 text-sm">{step.label}</span>
                 {wasCompleted ? (
-                  <Badge variant="default" className="gap-1">
+                  <Badge
+                    variant="default"
+                    className="gap-1"
+                    aria-label={`${step.label} setup done`}
+                  >
                     <Check className="h-3 w-3" />
                     Done
                   </Badge>
@@ -2019,6 +2044,7 @@ function CompleteStep({
                   <Badge
                     variant="outline"
                     className="gap-1 text-muted-foreground"
+                    aria-label={`${step.label} setup skipped`}
                   >
                     <SkipForward className="h-3 w-3" />
                     Skipped

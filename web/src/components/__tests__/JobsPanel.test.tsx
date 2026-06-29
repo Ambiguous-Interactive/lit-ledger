@@ -54,10 +54,48 @@ describe("JobsPanel", () => {
     expect(screen.getAllByTestId("jobs-panel-row")).toHaveLength(2);
     expect(screen.getByText("Enrichment job #1")).toBeInTheDocument();
     expect(screen.getByText("Calibre sync: Books")).toBeInTheDocument();
+    expect(screen.getByText(/^running$/i)).toHaveAccessibleName(
+      "Enrichment job #1 status running (Enrichment 1)",
+    );
+    expect(screen.getByText(/^queued$/i)).toHaveAccessibleName(
+      "Calibre sync: Books status queued (Calibre sync 5)",
+    );
     // Progress percentage rounds 0.4 → 40%.
     const pcts = screen.getAllByTestId("jobs-panel-row-pct");
     expect(pcts[0]).toHaveTextContent("40%");
     expect(pcts[1]).toHaveTextContent("0%");
+  });
+
+  it("disambiguates duplicate-title status badges with activity keys", () => {
+    renderWithProviders(
+      <JobsPanel
+        entries={[
+          entry({
+            type: "calibre_sync",
+            id: "5",
+            title: "Calibre sync: Books",
+            status: "running",
+          }),
+          entry({
+            type: "calibre_sync",
+            id: "9",
+            title: "Calibre sync: Books",
+            status: "running",
+          }),
+        ]}
+      />,
+    );
+
+    expect(
+      screen.getByLabelText(
+        "Calibre sync: Books status running (Calibre sync 5)",
+      ),
+    ).toHaveTextContent("running");
+    expect(
+      screen.getByLabelText(
+        "Calibre sync: Books status running (Calibre sync 9)",
+      ),
+    ).toHaveTextContent("running");
   });
 
   it("encodes percent into aria-valuenow and clamps progress out of range", () => {
@@ -66,6 +104,16 @@ describe("JobsPanel", () => {
     expect(bar).toHaveAttribute("aria-valuenow", "100");
     expect(bar).toHaveAttribute("aria-valuemin", "0");
     expect(bar).toHaveAttribute("aria-valuemax", "100");
+  });
+
+  it("uses indeterminate progress semantics for non-finite progress", () => {
+    renderWithProviders(<JobsPanel entries={[entry({ progress: NaN })]} />);
+    expect(
+      screen.getByRole("progressbar", {
+        name: "Enrichment job #1 progress",
+      }),
+    ).not.toHaveAttribute("aria-valuenow");
+    expect(screen.getByTestId("jobs-panel-row-pct")).toHaveTextContent("—");
   });
 
   it("calls onCancel only for cancelable types in active statuses", async () => {

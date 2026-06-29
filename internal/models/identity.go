@@ -265,6 +265,25 @@ type Library struct {
 	UpdatedAt       UnixTime `json:"updatedAt"`
 }
 
+// Collection represents a curated subset of books inside one shared library.
+type Collection struct {
+	ID              int64    `json:"id"`
+	LibraryID       int64    `json:"libraryId"`
+	Name            string   `json:"name"`
+	Description     string   `json:"description,omitempty"`
+	CreatedByUserID *int64   `json:"createdByUserId,omitempty"`
+	CreatedAt       UnixTime `json:"createdAt"`
+	UpdatedAt       UnixTime `json:"updatedAt"`
+}
+
+// CollectionBook records one book assignment inside a collection.
+type CollectionBook struct {
+	CollectionID  int64    `json:"collectionId"`
+	BookID        int64    `json:"bookId"`
+	AddedByUserID *int64   `json:"addedByUserId,omitempty"`
+	CreatedAt     UnixTime `json:"createdAt"`
+}
+
 // LibraryMembership records a user's role within one shared library.
 type LibraryMembership struct {
 	LibraryID       int64     `json:"libraryId"`

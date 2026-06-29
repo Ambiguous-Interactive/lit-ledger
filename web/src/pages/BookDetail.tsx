@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
   useParams,
   Link,
@@ -8,6 +8,7 @@ import {
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  BookOpen,
   Download,
   History,
   Pencil,
@@ -27,10 +28,12 @@ import {
   getTags,
 } from "@/lib/api";
 import type { BookFormat, Edition } from "@/lib/types";
-import BookCover from "@/components/BookCover";
 import EnrichmentPanel from "@/components/EnrichmentPanel";
+import EmptyState from "@/components/EmptyState";
 import SafeHtml from "@/components/SafeHtml";
 import DataErrorState from "@/components/DataErrorState";
+import { PageShell } from "@/components/page-shell";
+import { BookCover } from "@/components/ui/book-cover";
 import {
   formatDate,
   formatRelativeTime,
@@ -47,13 +50,15 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
 import SourceBadge from "@/components/SourceBadge";
 import MediaTypeBadge from "@/components/MediaTypeBadge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Separator } from "@/components/ui/separator";
+import { KV, KVList } from "@/components/ui/kv";
 import {
   Dialog,
   DialogContent,
@@ -65,14 +70,45 @@ import {
 import { CalibreBookHistoryDialog } from "@/components/CalibreBookHistoryDialog";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
+function BookDetailBackAction() {
+  return (
+    <Button variant="ghost" size="icon" asChild>
+      <Link to="/library" aria-label="Back to Library">
+        <ArrowLeft className="h-4 w-4" />
+        <span className="sr-only">Back to Library</span>
+      </Link>
+    </Button>
+  );
+}
+
+function BookDetailFallbackShell({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <PageShell
+      kind="book-detail"
+      data-testid="book-detail-root"
+      eyebrow="Book detail"
+      title={title}
+      actions={<BookDetailBackAction />}
+    >
+      {children}
+    </PageShell>
+  );
+}
+
 function BookDetailSkeleton() {
   return (
-    <div className="space-y-6">
-      <div className="flex items-center gap-4">
-        <Skeleton className="h-9 w-9" />
-        <Skeleton className="h-8 w-64" />
-      </div>
-      <div className="grid gap-6 lg:grid-cols-[280px_1fr]">
+    <BookDetailFallbackShell title="Loading book">
+      <div
+        aria-busy="true"
+        data-testid="book-detail-loading-skeleton"
+        className="grid gap-6 lg:grid-cols-[280px_1fr]"
+      >
         <Skeleton className="h-72 rounded-lg" />
         <Card>
           <CardHeader>
@@ -86,6 +122,47 @@ function BookDetailSkeleton() {
           </CardContent>
         </Card>
       </div>
+    </BookDetailFallbackShell>
+  );
+}
+
+function RelationshipLoadingRow({
+  icon,
+  label,
+}: {
+  icon: ReactNode;
+  label: string;
+}) {
+  return (
+    <div>
+      <div className="mb-2 flex items-center gap-2">
+        {icon}
+        <p className="text-sm font-medium text-muted-foreground">{label}</p>
+      </div>
+      <Skeleton className="h-7 w-40" />
+    </div>
+  );
+}
+
+function RelationshipsLoadingState() {
+  return (
+    <div
+      aria-busy="true"
+      data-testid="book-relationships-loading"
+      className="space-y-4"
+    >
+      <RelationshipLoadingRow
+        icon={<Users className="h-4 w-4 text-muted-foreground" />}
+        label="Authors"
+      />
+      <RelationshipLoadingRow
+        icon={<FolderTree className="h-4 w-4 text-muted-foreground" />}
+        label="Categories"
+      />
+      <RelationshipLoadingRow
+        icon={<Tag className="h-4 w-4 text-muted-foreground" />}
+        label="Tags"
+      />
     </div>
   );
 }
@@ -166,16 +243,9 @@ function BookDetail() {
 
   if (isNaN(bookId)) {
     return (
-      <div className="space-y-4">
-        <Link
-          to="/library"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Library
-        </Link>
+      <BookDetailFallbackShell title="Book not found">
         <p className="text-sm text-muted-foreground">Book not found.</p>
-      </div>
+      </BookDetailFallbackShell>
     );
   }
 
@@ -185,57 +255,47 @@ function BookDetail() {
 
   if (bookQuery.isError) {
     return (
-      <div className="space-y-4">
-        <Link
-          to="/library"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Library
-        </Link>
+      <BookDetailFallbackShell title="Book unavailable">
         <DataErrorState
           message="Couldn't load book details."
           onRetry={() => bookQuery.refetch()}
         />
-      </div>
+      </BookDetailFallbackShell>
     );
   }
 
   const book = bookQuery.data?.data;
   if (!book) {
     return (
-      <div className="space-y-4">
-        <Link
-          to="/library"
-          className={buttonVariants({ variant: "ghost", size: "sm" })}
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Library
-        </Link>
+      <BookDetailFallbackShell title="Book not found">
         <p className="text-sm text-muted-foreground">Book not found.</p>
-      </div>
+      </BookDetailFallbackShell>
     );
   }
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3">
-          <Link
-            to="/library"
-            className={buttonVariants({ variant: "ghost", size: "icon" })}
-            aria-label="Back to Library"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            <span className="sr-only">Back to Library</span>
-          </Link>
-          <h1 className="text-3xl font-bold text-foreground">{book.title}</h1>
-          {book.source && <SourceBadge source={book.source} />}
-          {book.mediaType && <MediaTypeBadge mediaType={book.mediaType} />}
-        </div>
+  const headerDescription =
+    book.subtitle || book.source || book.mediaType ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {book.subtitle && <span>{book.subtitle}</span>}
+        {book.source && <SourceBadge source={book.source} />}
+        {book.mediaType && <MediaTypeBadge mediaType={book.mediaType} />}
+      </div>
+    ) : undefined;
+  const showRelationshipsCard =
+    relationshipsQuery.isLoading ||
+    relationshipsQuery.isError ||
+    !!relationshipsQuery.data;
 
-        <div className="flex items-center gap-2">
+  return (
+    <PageShell
+      kind="book-detail"
+      data-testid="book-detail-root"
+      eyebrow="Book detail"
+      title={book.title}
+      description={headerDescription}
+      actions={
+        <>
+          <BookDetailBackAction />
           {book.source === "calibre" && (
             <Button
               variant="outline"
@@ -246,13 +306,12 @@ function BookDetail() {
               Calibre history
             </Button>
           )}
-          <Link
-            to={`/books/${book.id}/edit`}
-            className={buttonVariants({ variant: "outline" })}
-          >
-            <Pencil className="h-4 w-4" />
-            Edit
-          </Link>
+          <Button variant="outline" asChild>
+            <Link to={`/books/${book.id}/edit`}>
+              <Pencil className="h-4 w-4" />
+              Edit
+            </Link>
+          </Button>
           <Button
             variant="destructive"
             onClick={() => setDeleteDialogOpen(true)}
@@ -260,9 +319,9 @@ function BookDetail() {
             <Trash2 className="h-4 w-4" />
             Delete
           </Button>
-        </div>
-      </div>
-
+        </>
+      }
+    >
       {/* Main content */}
       <div className="grid gap-6 lg:grid-cols-[280px_1fr]">
         {/* Cover routes uniformly through /api/books/{id}/cover — the
@@ -282,58 +341,30 @@ function BookDetail() {
             <CardTitle>Book Details</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">
-                  Title
-                </p>
-                <p className="text-sm">{book.title}</p>
-              </div>
-              {book.subtitle && (
-                <div>
-                  <p className="text-sm font-medium text-muted-foreground">
-                    Subtitle
-                  </p>
-                  <p className="text-sm">{book.subtitle}</p>
-                </div>
-              )}
+            <KVList
+              className="grid gap-4 sm:grid-cols-2"
+              data-testid="book-detail-kv-list"
+            >
+              <KV label="Title" value={book.title} />
+              {book.subtitle && <KV label="Subtitle" value={book.subtitle} />}
               {book.language && (
-                <div>
-                  <p className="text-sm font-medium text-muted-foreground">
-                    Language
-                  </p>
-                  <Badge variant="secondary">{book.language}</Badge>
-                </div>
+                <KV
+                  label="Language"
+                  value={<Badge variant="secondary">{book.language}</Badge>}
+                />
               )}
               {book.pageCount != null && (
-                <div>
-                  <p className="text-sm font-medium text-muted-foreground">
-                    Page Count
-                  </p>
-                  <p className="text-sm">{book.pageCount}</p>
-                </div>
+                <KV label="Page Count" value={book.pageCount} mono />
               )}
               {book.publicationDate && (
-                <div>
-                  <p className="text-sm font-medium text-muted-foreground">
-                    Publication Date
-                  </p>
-                  <p className="text-sm">{formatDate(book.publicationDate)}</p>
-                </div>
+                <KV
+                  label="Publication Date"
+                  value={formatDate(book.publicationDate)}
+                />
               )}
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">
-                  Added
-                </p>
-                <p className="text-sm">{formatRelativeTime(book.createdAt)}</p>
-              </div>
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">
-                  Updated
-                </p>
-                <p className="text-sm">{formatRelativeTime(book.updatedAt)}</p>
-              </div>
-            </div>
+              <KV label="Added" value={formatRelativeTime(book.createdAt)} />
+              <KV label="Updated" value={formatRelativeTime(book.updatedAt)} />
+            </KVList>
 
             <Separator />
             <div>
@@ -352,99 +383,131 @@ function BookDetail() {
       </div>
 
       {/* Authors, Categories & Tags */}
-      {relationshipsQuery.data && (
+      {showRelationshipsCard && (
         <Card>
           <CardHeader>
             <CardTitle>Authors, Categories & Tags</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            {/* Authors */}
-            <div>
-              <div className="flex items-center gap-2 mb-2">
-                <Users className="h-4 w-4 text-muted-foreground" />
-                <p className="text-sm font-medium text-muted-foreground">
-                  Authors
-                </p>
-              </div>
-              {relationshipsQuery.data.authors.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {relationshipsQuery.data.authors.map((ba) => {
-                    const author = (authorsQuery.data?.data ?? []).find(
-                      (a) => a.id === ba.authorId,
-                    );
-                    return (
-                      <Badge key={ba.authorId} variant="secondary">
-                        {author?.name ?? `Author #${ba.authorId}`}
-                      </Badge>
-                    );
-                  })}
+            {relationshipsQuery.isLoading && !relationshipsQuery.data ? (
+              <RelationshipsLoadingState />
+            ) : relationshipsQuery.data ? (
+              <>
+                {/* Authors */}
+                <div>
+                  <div className="mb-2 flex items-center gap-2">
+                    <Users className="h-4 w-4 text-muted-foreground" />
+                    <p className="text-sm font-medium text-muted-foreground">
+                      Authors
+                    </p>
+                  </div>
+                  {relationshipsQuery.data.authors.length > 0 ? (
+                    <ul
+                      role="list"
+                      aria-label="Linked authors"
+                      className="flex flex-wrap gap-2"
+                    >
+                      {relationshipsQuery.data.authors.map((ba) => {
+                        const author = (authorsQuery.data?.data ?? []).find(
+                          (a) => a.id === ba.authorId,
+                        );
+                        return (
+                          <li key={ba.authorId}>
+                            <Badge variant="secondary">
+                              {author?.name ?? `Author #${ba.authorId}`}
+                            </Badge>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No authors linked.
+                    </p>
+                  )}
                 </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  No authors linked.
-                </p>
-              )}
-            </div>
 
-            {/* Categories */}
-            <div>
-              <div className="flex items-center gap-2 mb-2">
-                <FolderTree className="h-4 w-4 text-muted-foreground" />
-                <p className="text-sm font-medium text-muted-foreground">
-                  Categories
-                </p>
-              </div>
-              {relationshipsQuery.data.categoryIds.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {relationshipsQuery.data.categoryIds.map((catId) => {
-                    const category = (categoriesQuery.data?.data ?? []).find(
-                      (c) => c.id === catId,
-                    );
-                    return (
-                      <Badge key={catId} variant="secondary">
-                        {category?.name ?? `Category #${catId}`}
-                      </Badge>
-                    );
-                  })}
+                {/* Categories */}
+                <div>
+                  <div className="mb-2 flex items-center gap-2">
+                    <FolderTree className="h-4 w-4 text-muted-foreground" />
+                    <p className="text-sm font-medium text-muted-foreground">
+                      Categories
+                    </p>
+                  </div>
+                  {relationshipsQuery.data.categoryIds.length > 0 ? (
+                    <ul
+                      role="list"
+                      aria-label="Linked categories"
+                      className="flex flex-wrap gap-2"
+                    >
+                      {relationshipsQuery.data.categoryIds.map((catId) => {
+                        const category = (
+                          categoriesQuery.data?.data ?? []
+                        ).find((c) => c.id === catId);
+                        return (
+                          <li key={catId}>
+                            <Badge variant="secondary">
+                              {category?.name ?? `Category #${catId}`}
+                            </Badge>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No categories linked.
+                    </p>
+                  )}
                 </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  No categories linked.
-                </p>
-              )}
-            </div>
 
-            {/* Tags */}
-            <div>
-              <div className="flex items-center gap-2 mb-2">
-                <Tag className="h-4 w-4 text-muted-foreground" />
-                <p className="text-sm font-medium text-muted-foreground">
-                  Tags
-                </p>
-              </div>
-              {relationshipsQuery.data.tagIds.length > 0 ? (
-                <div className="flex flex-wrap gap-2">
-                  {relationshipsQuery.data.tagIds.map((tagId) => {
-                    const tag = (tagsQuery.data?.data ?? []).find(
-                      (t) => t.id === tagId,
-                    );
-                    return (
-                      <Badge key={tagId} variant="secondary" className="gap-1">
-                        {tag?.color && (
-                          <span
-                            className="inline-block h-2 w-2 rounded-full"
-                            style={{ backgroundColor: tag.color }}
-                          />
-                        )}
-                        {tag?.name ?? `Tag #${tagId}`}
-                      </Badge>
-                    );
-                  })}
+                {/* Tags */}
+                <div>
+                  <div className="mb-2 flex items-center gap-2">
+                    <Tag className="h-4 w-4 text-muted-foreground" />
+                    <p className="text-sm font-medium text-muted-foreground">
+                      Tags
+                    </p>
+                  </div>
+                  {relationshipsQuery.data.tagIds.length > 0 ? (
+                    <ul
+                      role="list"
+                      aria-label="Linked tags"
+                      className="flex flex-wrap gap-2"
+                    >
+                      {relationshipsQuery.data.tagIds.map((tagId) => {
+                        const tag = (tagsQuery.data?.data ?? []).find(
+                          (t) => t.id === tagId,
+                        );
+                        return (
+                          <li key={tagId}>
+                            <Badge variant="secondary" className="gap-1">
+                              {tag?.color && (
+                                <span
+                                  className="inline-block h-2 w-2 rounded-full"
+                                  style={{ backgroundColor: tag.color }}
+                                />
+                              )}
+                              {tag?.name ?? `Tag #${tagId}`}
+                            </Badge>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No tags linked.
+                    </p>
+                  )}
                 </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">No tags linked.</p>
-              )}
-            </div>
+              </>
+            ) : relationshipsQuery.isError ? (
+              <DataErrorState
+                message="Couldn't load authors, categories, and tags."
+                onRetry={() => relationshipsQuery.refetch()}
+                compact
+              />
+            ) : null}
           </CardContent>
         </Card>
       )}
@@ -477,7 +540,11 @@ function BookDetail() {
             <CardTitle>Available as</CardTitle>
           </CardHeader>
           <CardContent>
-            <ul className="divide-y divide-border">
+            <ul
+              role="list"
+              aria-label="Available editions"
+              className="divide-y divide-border"
+            >
               {book.editions.map((ed: Edition) => {
                 const unambiguousSources = new Set(["calibre", "librarything"]);
                 const sourceImpliesMediaType = ed.sourceId
@@ -519,17 +586,15 @@ function BookDetail() {
                       )}
                     </div>
                     {canDownload && (
-                      <a
-                        href={`/api/books/${book.id}/formats/${ed.format}/download`}
-                        className={buttonVariants({
-                          variant: "outline",
-                          size: "sm",
-                        })}
-                        download
-                      >
-                        <Download className="h-4 w-4" />
-                        Download
-                      </a>
+                      <Button variant="outline" size="sm" asChild>
+                        <a
+                          href={`/api/books/${book.id}/formats/${ed.format}/download`}
+                          download
+                        >
+                          <Download className="h-4 w-4" />
+                          Download
+                        </a>
+                      </Button>
                     )}
                   </li>
                 );
@@ -548,7 +613,11 @@ function BookDetail() {
         </CardHeader>
         <CardContent>
           {book.formats && book.formats.length > 0 ? (
-            <ul className="divide-y divide-border">
+            <ul
+              role="list"
+              aria-label="Edition copies"
+              className="divide-y divide-border"
+            >
               {book.formats.map((fmt: BookFormat) => (
                 <li
                   key={fmt.id}
@@ -564,22 +633,20 @@ function BookDetail() {
                       </span>
                     ) : null}
                   </div>
-                  <a
-                    href={`/api/books/${book.id}/formats/${fmt.format}/download`}
-                    className={buttonVariants({
-                      variant: "outline",
-                      size: "sm",
-                    })}
-                    download
-                  >
-                    <Download className="h-4 w-4" />
-                    Download
-                  </a>
+                  <Button variant="outline" size="sm" asChild>
+                    <a
+                      href={`/api/books/${book.id}/formats/${fmt.format}/download`}
+                      download
+                    >
+                      <Download className="h-4 w-4" />
+                      Download
+                    </a>
+                  </Button>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-muted-foreground">No editions yet.</p>
+            <EmptyState icon={BookOpen} title="No editions yet." compact />
           )}
         </CardContent>
       </Card>
@@ -588,17 +655,20 @@ function BookDetail() {
         <CardHeader>
           <div className="flex items-center justify-between">
             <CardTitle>Loan History</CardTitle>
-            <Link
-              to="/loans"
-              className={buttonVariants({ variant: "link", size: "sm" })}
-            >
-              View all loans
-            </Link>
+            <Button variant="link" size="sm" asChild>
+              <Link to="/loans">View all loans</Link>
+            </Button>
           </div>
         </CardHeader>
         <CardContent>
           {bookLoansQuery.isLoading ? (
-            <div className="space-y-3">
+            <div
+              role="status"
+              aria-label="Loading loan history"
+              aria-busy="true"
+              data-testid="book-loan-history-loading"
+              className="space-y-3"
+            >
               {Array.from({ length: 2 }).map((_, i) => (
                 <Skeleton key={i} className="h-10 w-full" />
               ))}
@@ -610,11 +680,17 @@ function BookDetail() {
               compact
             />
           ) : (bookLoansQuery.data?.data ?? []).length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No loan history available for this book yet.
-            </p>
+            <EmptyState
+              icon={History}
+              title="No loan history available for this book yet."
+              compact
+            />
           ) : (
-            <ul className="divide-y divide-border">
+            <ul
+              role="list"
+              aria-label="Loan history"
+              className="divide-y divide-border"
+            >
               {(bookLoansQuery.data?.data ?? []).map((loan) => {
                 const active = isLoanActive(loan);
                 return (
@@ -669,9 +745,10 @@ function BookDetail() {
             </DialogDescription>
           </DialogHeader>
           {deleteMutation.isError && (
-            <p className="text-sm text-destructive">
-              Failed to delete book. Please try again.
-            </p>
+            <Banner
+              tone="error"
+              title="Failed to delete book. Please try again."
+            />
           )}
           <DialogFooter>
             <Button
@@ -691,7 +768,7 @@ function BookDetail() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }
 

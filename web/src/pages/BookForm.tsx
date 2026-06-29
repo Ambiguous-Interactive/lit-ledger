@@ -3,16 +3,77 @@ import { useParams, useNavigate, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 
-import { getBook, createBook, updateBook } from "@/lib/api";
+import {
+  getBook,
+  createBook,
+  updateBook,
+  getCalibreLibraries,
+} from "@/lib/api";
+import { routeCoverValue } from "@/lib/cover-routing";
 import type { CreateBookRequest } from "@/lib/types";
 
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Banner } from "@/components/ui/banner";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import MetadataEditor from "@/components/MetadataEditor";
 import DataErrorState from "@/components/DataErrorState";
+import { PageShell } from "@/components/page-shell";
+import { FormField } from "@/components/ui/form-field";
+import { PathInputWithBrowser } from "@/components/filesystem";
+import { useFSStat } from "@/lib/fs-api";
+
+const COVER_IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "gif"];
+const KNOWN_URL_SCHEME_PATTERN = /^(?:https?|file|ftp|data|blob|mailto|s3):/i;
+const GENERIC_URL_SHAPE_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:(?:\/\/|[^/\\]*$)/;
+
+function normalizeFilesystemPath(value: string): string {
+  const normalized = value.trim().replace(/\\/g, "/");
+  if (normalized === "/") return normalized;
+  return normalized.replace(/\/+$/, "");
+}
+
+function isAbsoluteFilesystemPath(value: string): boolean {
+  return /^(?:[\\/]|[A-Za-z]:[\\/])/.test(value.trim());
+}
+
+function isUrlLikePathValue(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    routeCoverValue(trimmed).coverImageUrl != null ||
+    KNOWN_URL_SCHEME_PATTERN.test(trimmed) ||
+    GENERIC_URL_SHAPE_PATTERN.test(trimmed)
+  );
+}
+
+function coverPathRelativeToActiveRoot(
+  value: string,
+  activeRoot: string | undefined,
+  canonicalActiveRoot: string | undefined,
+): string {
+  const raw = value.trim();
+  if (!raw) return "";
+
+  const selected = normalizeFilesystemPath(raw);
+  const roots = [activeRoot, canonicalActiveRoot]
+    .map((root) => (root ? normalizeFilesystemPath(root) : ""))
+    .filter((root, index, all) => root && all.indexOf(root) === index);
+
+  for (const root of roots) {
+    if (root === "/" && selected.startsWith("/")) {
+      return selected.slice(1);
+    }
+
+    const rootPrefix = `${root}/`;
+    if (selected.startsWith(rootPrefix)) {
+      return selected.slice(rootPrefix.length);
+    }
+  }
+
+  return raw;
+}
 
 function BookFormSkeleton() {
   return (
@@ -29,11 +90,18 @@ function BookFormSkeleton() {
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-24 w-full" />
-          <div className="grid grid-cols-2 gap-4">
+          <div
+            className="grid gap-4 sm:grid-cols-2"
+            data-testid="book-form-skeleton-metadata-grid"
+          >
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
           </div>
           <Skeleton className="h-10 w-full" />
+          <div className="flex gap-2">
+            <Skeleton className="h-10 flex-1" />
+            <Skeleton className="h-10 w-28" />
+          </div>
         </CardContent>
       </Card>
     </div>
@@ -49,6 +117,7 @@ function BookForm() {
 
   const hasInitialized = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [coverPathError, setCoverPathError] = useState<string | null>(null);
   const [form, setForm] = useState<CreateBookRequest>({
     title: "",
     subtitle: "",
@@ -64,6 +133,17 @@ function BookForm() {
     queryFn: () => getBook(bookId),
     enabled: isEdit && !isNaN(bookId),
   });
+  const calibreLibrariesQuery = useQuery({
+    queryKey: ["calibre-libraries"],
+    queryFn: getCalibreLibraries,
+  });
+  const activeCalibreRoot = calibreLibrariesQuery.data?.data
+    .find((library) => library.isActive && library.libraryPath.trim() !== "")
+    ?.libraryPath.trim();
+  const activeCalibreRootStatQuery = useFSStat(activeCalibreRoot ?? "", {
+    enabled: Boolean(activeCalibreRoot),
+  });
+  const canonicalActiveCalibreRoot = activeCalibreRootStatQuery.data?.path;
 
   // Pre-populate form when editing (only on first load, not on background refetches)
   useEffect(() => {
@@ -110,6 +190,7 @@ function BookForm() {
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setFormError(null);
+    setCoverPathError(null);
 
     const title = form.title.trim();
     if (!title) {
@@ -140,8 +221,26 @@ function BookForm() {
     const publicationDate = (form.publicationDate ?? "").trim();
     if (publicationDate) data.publicationDate = publicationDate;
 
-    const coverImagePath = (form.coverImagePath ?? "").trim();
-    if (coverImagePath) data.coverImagePath = coverImagePath;
+    const coverImagePath = coverPathRelativeToActiveRoot(
+      form.coverImagePath ?? "",
+      activeCalibreRoot,
+      canonicalActiveCalibreRoot,
+    );
+    if (coverImagePath) {
+      if (isUrlLikePathValue(coverImagePath)) {
+        setCoverPathError(
+          "Cover image path must be a Calibre-relative path, not a URL.",
+        );
+        return;
+      }
+      if (isAbsoluteFilesystemPath(coverImagePath)) {
+        setCoverPathError(
+          "Cover image path must be relative to the active Calibre library root.",
+        );
+        return;
+      }
+      data.coverImagePath = coverImagePath;
+    }
 
     if (isEdit) {
       updateMutation.mutate(data);
@@ -187,71 +286,55 @@ function BookForm() {
     );
   }
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center gap-3">
-        <Link
-          to={isEdit ? `/books/${bookId}` : "/library"}
-          className={buttonVariants({ variant: "ghost", size: "icon" })}
-        >
-          <ArrowLeft className="h-4 w-4" />
-        </Link>
-        <h1 className="text-3xl font-bold text-foreground">
-          {isEdit ? "Edit Book" : "Add New Book"}
-        </h1>
-      </div>
+  const pageTitle = isEdit ? "Edit Book" : "Add New Book";
+  const backTo = isEdit ? `/books/${bookId}` : "/library";
+  const backLabel = isEdit ? "Back to book" : "Back to Library";
+  const pageDescription = isEdit ? bookQuery.data?.data?.title : undefined;
 
+  return (
+    <PageShell
+      kind="book-form"
+      data-testid="book-form-root"
+      eyebrow="Book form"
+      title={pageTitle}
+      description={pageDescription}
+      actions={
+        <Button variant="ghost" size="icon" asChild>
+          <Link to={backTo} aria-label={backLabel}>
+            <ArrowLeft className="h-4 w-4" />
+            <span className="sr-only">{backLabel}</span>
+          </Link>
+        </Button>
+      }
+    >
       <Card>
         <CardHeader>
           <CardTitle>{isEdit ? "Edit Book Details" : "Book Details"}</CardTitle>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="book-title"
-                className="text-sm font-medium text-foreground"
-              >
-                Title <span className="text-destructive">*</span>
-              </label>
+            <FormField id="book-title" label="Title" required>
               <Input
-                id="book-title"
                 placeholder="Book title"
-                required
                 value={form.title}
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, title: e.target.value }))
                 }
               />
-            </div>
+            </FormField>
 
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="book-subtitle"
-                className="text-sm font-medium text-foreground"
-              >
-                Subtitle
-              </label>
+            <FormField id="book-subtitle" label="Subtitle">
               <Input
-                id="book-subtitle"
                 placeholder="Subtitle (optional)"
                 value={form.subtitle ?? ""}
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, subtitle: e.target.value }))
                 }
               />
-            </div>
+            </FormField>
 
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="book-description"
-                className="text-sm font-medium text-foreground"
-              >
-                Description
-              </label>
+            <FormField id="book-description" label="Description">
               <Textarea
-                id="book-description"
                 placeholder="Short description..."
                 rows={4}
                 value={form.description ?? ""}
@@ -259,18 +342,14 @@ function BookForm() {
                   setForm((prev) => ({ ...prev, description: e.target.value }))
                 }
               />
-            </div>
+            </FormField>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="book-pages"
-                  className="text-sm font-medium text-foreground"
-                >
-                  Page Count
-                </label>
+            <div
+              className="grid gap-4 sm:grid-cols-2"
+              data-testid="book-form-metadata-grid"
+            >
+              <FormField id="book-pages" label="Page Count">
                 <Input
-                  id="book-pages"
                   type="number"
                   min={1}
                   placeholder="e.g. 320"
@@ -284,34 +363,20 @@ function BookForm() {
                     }))
                   }
                 />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="book-language"
-                  className="text-sm font-medium text-foreground"
-                >
-                  Language
-                </label>
+              </FormField>
+              <FormField id="book-language" label="Language">
                 <Input
-                  id="book-language"
                   placeholder="e.g. English"
                   value={form.language ?? ""}
                   onChange={(e) =>
                     setForm((prev) => ({ ...prev, language: e.target.value }))
                   }
                 />
-              </div>
+              </FormField>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="book-pubdate"
-                className="text-sm font-medium text-foreground"
-              >
-                Publication Date
-              </label>
+            <FormField id="book-pubdate" label="Publication Date">
               <Input
-                id="book-pubdate"
                 type="date"
                 value={form.publicationDate ?? ""}
                 onChange={(e) =>
@@ -321,31 +386,49 @@ function BookForm() {
                   }))
                 }
               />
-            </div>
+            </FormField>
 
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="book-cover"
-                className="text-sm font-medium text-foreground"
-              >
-                Cover Image Path
-              </label>
-              <Input
-                id="book-cover"
-                placeholder="Path to cover image (optional)"
+            <FormField
+              id="book-cover"
+              label="Cover Image Path"
+              error={coverPathError}
+            >
+              <PathInputWithBrowser
                 value={form.coverImagePath ?? ""}
-                onChange={(e) =>
+                invalid={coverPathError !== null}
+                onChange={(path) => {
+                  setCoverPathError(null);
                   setForm((prev) => ({
                     ...prev,
-                    coverImagePath: e.target.value,
-                  }))
+                    coverImagePath: path,
+                  }));
+                }}
+                onBrowseSelect={(path) => {
+                  setCoverPathError(null);
+                  setForm((prev) => ({
+                    ...prev,
+                    coverImagePath: coverPathRelativeToActiveRoot(
+                      path,
+                      activeCalibreRoot,
+                      canonicalActiveCalibreRoot,
+                    ),
+                  }));
+                }}
+                browseInitialPath={canonicalActiveCalibreRoot ?? ""}
+                browseDisabled={
+                  calibreLibrariesQuery.isLoading ||
+                  activeCalibreRootStatQuery.isLoading
                 }
+                mode="file"
+                fileExtensions={COVER_IMAGE_EXTENSIONS}
+                purposeHint="any"
+                browseTitle="Select cover image"
+                browseButtonLabel="Browse"
+                placeholder="Cover image path (optional)"
               />
-            </div>
+            </FormField>
 
-            {formError && (
-              <p className="text-sm text-destructive">{formError}</p>
-            )}
+            {formError && <Banner tone="error" title={formError} />}
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <Link
@@ -369,7 +452,7 @@ function BookForm() {
       </Card>
 
       {isEdit && !isNaN(bookId) && <MetadataEditor bookId={bookId} />}
-    </div>
+    </PageShell>
   );
 }
 

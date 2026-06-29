@@ -27,6 +27,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import JobsPanel from "@/components/JobsPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import DataErrorState from "@/components/DataErrorState";
+import PageShell from "@/components/page-shell";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 import { getActivity, type ActivityEntry } from "@/lib/activity-api";
@@ -173,13 +174,13 @@ function Activity() {
   // refetches from scratch.
   const [resetNonce, setResetNonce] = useState(0);
   return (
-    <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-3xl font-bold text-foreground">Activity</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Every long-running job currently in flight across the system.
-        </p>
-      </div>
+    <PageShell
+      kind="activity"
+      data-testid="activity-root"
+      eyebrow="System activity"
+      title="Activity"
+      description="Every long-running job currently in flight across the system."
+    >
       <ErrorBoundary
         key={resetNonce}
         fallback={(error, retry) => (
@@ -194,7 +195,7 @@ function Activity() {
       >
         <ActivityBody />
       </ErrorBoundary>
-    </div>
+    </PageShell>
   );
 }
 

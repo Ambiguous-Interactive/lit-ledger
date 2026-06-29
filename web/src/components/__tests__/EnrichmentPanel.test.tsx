@@ -9,6 +9,7 @@ import {
   screen,
   userEvent,
   waitFor,
+  within,
 } from "@/test/test-utils";
 import EnrichmentPanel from "@/components/EnrichmentPanel";
 import { PREFERRED_SOURCE_STORAGE_KEY } from "@/lib/enrichment";
@@ -94,6 +95,17 @@ function captureUpdate() {
   return ref;
 }
 
+function expectSharedBanner(
+  banner: HTMLElement,
+  expectedText: string | RegExp,
+) {
+  const title = requireElement(
+    banner.querySelector('[data-banner-title="true"]'),
+    "shared banner title",
+  );
+  expect(title).toHaveTextContent(expectedText);
+}
+
 beforeEach(() => {
   window.localStorage.clear();
 });
@@ -103,6 +115,67 @@ afterEach(() => {
 });
 
 describe("EnrichmentPanel per-field selector", () => {
+  it("renders returned source summaries as a named semantic list", async () => {
+    stubEnrich(THREE_SOURCE_RESULT);
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+
+    const sources = await screen.findByRole("list", { name: "Sources" });
+    expect(sources).toHaveAttribute(
+      "data-testid",
+      "enrichment-source-summary",
+    );
+    expect(screen.getByRole("heading", { name: "Sources" })).toHaveAttribute(
+      "id",
+      "enrichment-sources-heading",
+    );
+    expect(
+      screen.getAllByRole("listitem", { name: /source summary/i }),
+    ).toHaveLength(3);
+  });
+
+  it("renders previous enrichment sources as a named semantic list", async () => {
+    server.use(
+      http.get("/api/books/:id/metadata-sources", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 1,
+              bookId: 42,
+              source: "google",
+              fetchedAt: "2024-02-03T04:05:06Z",
+            },
+            {
+              id: 2,
+              bookId: 42,
+              source: "openlibrary",
+              fetchedAt: "2024-02-04T04:05:06Z",
+            },
+          ],
+          meta: { total: 2, limit: 20, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+
+    const previous = await screen.findByRole("list", {
+      name: "Previous Enrichments",
+    });
+    expect(previous).toHaveAttribute(
+      "data-testid",
+      "enrichment-previous-sources",
+    );
+    expect(
+      screen.getByRole("heading", { name: "Previous Enrichments" }),
+    ).toHaveAttribute("id", "enrichment-previous-heading");
+    expect(
+      screen.getAllByRole("listitem", { name: /previous enrichment/i }),
+    ).toHaveLength(2);
+  });
+
   it("renders one row per applicable field populated across sources/merged", async () => {
     stubEnrich(THREE_SOURCE_RESULT);
     const user = userEvent.setup();
@@ -123,6 +196,35 @@ describe("EnrichmentPanel per-field selector", () => {
     ).toBeInTheDocument();
     // subtitle is not populated by any source; no row.
     expect(screen.queryByTestId("enrichment-row-subtitle")).toBeNull();
+  });
+
+  it("renders the apply block as a named table with described actions", async () => {
+    stubEnrich(THREE_SOURCE_RESULT);
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+
+    const table = await screen.findByRole("table", { name: "Apply to Book" });
+    expect(table).toHaveAttribute("data-testid", "enrichment-apply-table");
+    expect(table).toHaveAccessibleDescription(
+      /Pick a source per field\. The current value is on the left; the proposed value is on the right\./i,
+    );
+
+    const actions = screen.getByRole("group", {
+      name: /apply enrichment changes/i,
+    });
+    expect(
+      within(actions).getByRole("button", {
+        name: (accessibleName) =>
+          accessibleName === "Apply Changes" ||
+          (accessibleName.startsWith("Apply ") &&
+            accessibleName.endsWith(" Changes")),
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(actions).getByRole("button", { name: /dismiss/i }),
+    ).toBeInTheDocument();
   });
 
   it("changing the select updates the proposed value column", async () => {
@@ -268,6 +370,8 @@ describe("EnrichmentPanel per-field selector", () => {
     expect(applyBtn.disabled).toBe(false);
     await user.click(applyBtn);
     const err = await screen.findByTestId("enrichment-apply-error");
+    expect(err).toHaveAttribute("role", "alert");
+    expectSharedBanner(err, /title/i);
     expect(err.textContent).toMatch(/title/i);
   });
 
@@ -341,14 +445,42 @@ describe("EnrichmentPanel per-field selector", () => {
     const select = (await screen.findByTestId(
       "enrichment-select-title",
     )) as HTMLSelectElement;
-    // The select is labeled via aria-labelledby pointing at the row header.
+    expect(select).toHaveAccessibleName("Title source");
+    // The select is labeled via aria-labelledby pointing at the row header and
+    // the hidden control-purpose label.
     const labelledBy = select.getAttribute("aria-labelledby");
     expect(labelledBy).toBeTruthy();
+    const labelIds = (labelledBy ?? "").split(/\s+/);
+    expect(labelIds).toHaveLength(2);
     const header = requireElement(
-      document.getElementById(labelledBy as string),
+      document.getElementById(labelIds[0]),
       "enrichment field header",
     );
     expect(header).toHaveTextContent("Title");
+    const purpose = requireElement(
+      document.getElementById(labelIds[1]),
+      "enrichment source select purpose label",
+    );
+    expect(purpose).toHaveTextContent("source");
+  });
+
+  it("surfaces enrichment fetch failures through the shared error banner", async () => {
+    server.use(
+      http.post("/api/books/:id/enrich", () =>
+        HttpResponse.json(
+          { error: { message: "metadata provider failed" } },
+          { status: 500 },
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+
+    const alert = await screen.findByRole("alert");
+    expectSharedBanner(alert, /Failed to fetch metadata/i);
+    expect(alert).toHaveTextContent(/metadata provider failed/i);
   });
 });
 
@@ -538,8 +670,8 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
     // Resolve: success banner appears.
     putControl.resolve?.();
     await waitFor(() => {
-      const matches = screen.getAllByText(/Changes applied successfully\./i);
-      expect(matches.length).toBeGreaterThan(0);
+      const status = screen.getByRole("status");
+      expectSharedBanner(status, /Changes applied successfully\./i);
     });
   });
 
@@ -565,9 +697,9 @@ describe("EnrichmentPanel regression suite (adversarial round-1 fixes)", () => {
 
     // Error banner (role=alert) appears.
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toMatch(
-        /Failed to apply changes/i,
-      );
+      const alert = screen.getByRole("alert");
+      expectSharedBanner(alert, /Failed to apply changes/i);
+      expect(alert).toHaveTextContent(/boom on server/i);
     });
     // Selection preserved.
     expect(

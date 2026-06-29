@@ -10,6 +10,24 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add a typed `BookCover` UI primitive with deterministic multi-style generated
+  fallback art while preserving real-cover routing exclusively through the
+  SSRF-hardened `/api/books/{id}/cover` endpoint with cache busting.
+
+- Add a typed `BookCard` UI primitive for uniform clickable catalog cards, with
+  stable cover/title/subtitle/footer lanes, optional non-interactive footer
+  replacement, and preserved SSRF-hardened cover routing through
+  `/api/books/{id}/cover`.
+
+- Add a typed `KV` / `KVList` UI primitive for semantic key/value rows and
+  migrate the Book Detail metadata grid to the shared description-list markup.
+  Plain success/warning/destructive key/value text now uses AA-guarded semantic
+  tone-text tokens.
+
+- Add a typed `FormField` UI primitive for form label/control/help/error wiring,
+  including required-state announcement, `aria-describedby` composition,
+  `role="alert"` errors, and invalid-state propagation.
+
 - Add `dispatch`, a fourth built-in theme (operational dark: signal-red accent,
   Geist typography, lowercase headings, tighter radii), selectable alongside
   warm/paper/dusk in Settings and onboarding. Theme definitions now carry an
@@ -34,6 +52,21 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   library metadata for instance admins or the target library's `library_admin`.
   Both writes are OpenAPI/generated-client covered and record
   transaction-coupled `library_created` / `library_updated` audit rows.
+
+- Add shared-library collection APIs: `GET/POST/PUT/DELETE /api/collections`
+  manage curated collections inside a library, and
+  `GET/PUT/DELETE /api/collection-books` lists and edits same-library book
+  assignments. Readers can browse collections in libraries where they hold an
+  active membership, contributors and library admins can manage them, and
+  cross-library assignment attempts return 404.
+
+- Add a read-only Memberships admin route at `/settings/memberships`, available
+  from Tools navigation, with a managed-library selector and named membership
+  table backed by the library-membership APIs.
+
+- Add member-specific role update controls to `/settings/memberships`, allowing
+  existing membership rows to be changed between library admin, contributor,
+  reader, and revoked roles through the membership upsert API.
 
 - Add an append-only administrative audit-event log with SQLite/Postgres
   migrations, an instance-admin `GET /api/audit/events` API, generated
@@ -165,6 +198,22 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   keyboard-accessible, WCAG AA-contrast tested, and theme-aware (warm/paper/
   dusk), backed by a shared `status-tone` token map and a `mergeRefs` helper.
 
+- Add a typed, accessible `Stars` design-system primitive for ratings, with
+  read-only image semantics, interactive radio-group behavior, keyboard rating
+  changes, hover previews, and disabled state. The existing `RatingWidget` now
+  delegates to it while preserving rate, clear, and read-only behavior.
+
+- Add a typed, accessible `Switch` design-system primitive for boolean toggles,
+  with `role="switch"` semantics, click/keyboard activation, checked and
+  disabled states, and theme-token track/thumb styling. Generic boolean
+  `SettingField` rows now use the switch instead of checkbox semantics.
+
+- Add a typed, accessible `Segmented` design-system primitive for mutually
+  exclusive inline choices, with radio-group semantics, roving focus,
+  Arrow/Home/End keyboard changes, disabled options, and theme-token segmented
+  styling. `DependencyModeToggle` now uses it for auto/external dependency mode
+  selection.
+
 ### Fixed
 
 - Reject any caller-supplied `libraryId`, including explicit zero or null, on
@@ -222,6 +271,371 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   design-system eyebrow treatment, serif token-scale page title, and
   `Button`-backed Add Book action while preserving existing dashboard stat-card,
   empty/error, source/media strip, and navigation behavior.
+
+- Migrate the Library page header onto the shared production page shell with the
+  design-system catalog eyebrow, serif token-scale page title, and shared
+  `Button` actions for search exit, enrichment, and add-book flows while
+  preserving existing search, filter, grid/list, selection, and pagination
+  behavior.
+
+- Migrate the Library empty catalog body to the shared empty-state primitive,
+  preserving the title/description copy and add-book route.
+
+- Migrate the Library filtered empty-results body to the shared empty-state
+  primitive, preserving the existing copy and Clear Filters command. The shared
+  `EmptyState` primitive now supports typed command actions rendered as native
+  buttons in addition to internal navigation links.
+
+- Migrate the Library search empty-results body to the shared empty-state
+  primitive, preserving the query-specific title and Clear search behavior. The
+  shared `EmptyState` action model now supports optional Lucide icons for link
+  and button CTAs.
+
+- Add an accessible loading-region contract around Library grid/list skeletons,
+  preserving the existing skeleton layouts while exposing `aria-busy`, polite
+  live updates, and stable view-mode hooks.
+
+- Wrap Library catalog/search fetch failures in a Library-scoped
+  `DataErrorState` contract, preserving subtle status semantics and retry
+  behavior while exposing stable query/view-mode hooks.
+
+- Refine the Library bulk selected-action bar with a polite selection status, a
+  named Clear / Enrich selected action group, selected-count hooks, and a
+  mobile-first stacked-to-inline layout while preserving disabled job behavior.
+
+- Migrate the Library filter controls onto the design-system form contract. The
+  filter panel now exposes a named region, visible labels for category/tag/
+  language/status/sort controls, semantic source and media-type groups, an
+  active-filter marker, and a mobile-first stacked layout while preserving
+  URL-backed filtering.
+
+- Migrate Library grid/list bulk selection controls to the shared `Checkbox`
+  primitive, with stable selected-state hooks for cards and rows, selected-row
+  table styling, and coverage that checkbox clicks do not navigate away from the
+  Library route.
+
+- Refine the Library list body with a named `Library books` table, stable
+  density hooks, compact row cell padding, selected-row table styling, and a
+  responsive minimum table width for narrow viewports.
+
+- Refine the Library grid body with a stable grid hook, comfortable density
+  markers, mobile-safe `auto-fill` card tracks, matching loading-skeleton
+  spacing, tighter small-screen gaps, and min-width-safe card wrappers while
+  preserving shared book-card rendering and bulk selection.
+
+- Complete the Library responsive mobile layout audit. Search controls now use
+  labeled search semantics plus min-width-safe mobile-first wrappers, view
+  controls expose pressed state, view and pagination controls stack or wrap on
+  narrow screens, search mode no longer renders an empty view-toggle
+  placeholder, and the app shell main column no longer lets wide list tables
+  widen the whole page.
+
+- Migrate the Book Detail success header onto the shared production page shell
+  with the design-system eyebrow treatment, serif token-scale page title,
+  subtitle/source/media summary row, and shared `Button` actions for back,
+  Calibre history, edit, and delete while preserving the existing detail body,
+  history dialog, edit route, and delete confirmation behavior.
+
+- Migrate the Add/Edit Book form header onto the shared production page shell
+  with the design-system eyebrow treatment, serif token-scale page title,
+  loaded-book edit context, and accessible shared back action while preserving
+  the existing form card, metadata editor, submit/cancel flow, and route
+  behavior.
+
+- Migrate the Add/Edit Book form's core fields onto the shared `FormField`
+  primitive and make the page-count/language pair mobile-first so it becomes a
+  two-column group only at the `sm` breakpoint, preserving existing field values,
+  submit/cancel behavior, and mutation flow.
+
+- Migrate the Add/Edit Book form's cover image path onto the shared filesystem
+  browser in file mode with image-extension filtering. Browser-picked files
+  under the active Calibre root, including canonical filesystem paths returned
+  for symlinked roots, are stored and submitted as Calibre-relative
+  `coverImagePath` values. Edit mode opens the picker at the canonical active
+  root instead of treating the saved relative cover path as a directory. The
+  Browse action waits for the active-root queries, and absolute filesystem paths
+  plus URL-shaped values are blocked with a field-level accessible error.
+
+- Migrate the Add/Edit Book form-level validation and mutation failures onto the
+  shared `Banner` error status, giving title/page-count and API-failure messages
+  consistent design-system styling plus `role="alert"` semantics.
+
+- Migrate the Book edit metadata editor's relationship save and quick-add
+  failures onto the shared `Banner` error status, and wire the author/category/
+  tag add controls through shared `FormField` labels and descriptions.
+
+- Migrate the Book edit metadata editor's linked authors, categories, and tags
+  to semantic lists with shared `IconButton` remove affordances, including
+  accessible labels and hover titles.
+
+- Migrate the Book Detail authors/categories/tags body section to named semantic
+  lists while preserving async lookup labels, fallback IDs, and tag color dots.
+
+- Migrate the Book Detail Available as, Editions & Copies, and populated Loan
+  History row groups to named markerless lists with shared `Button`-styled link
+  actions while preserving download and navigation targets.
+
+- Migrate Book Detail delete mutation failures to the shared `Banner` error
+  status while preserving the existing dialog copy and controls.
+
+- Migrate Book Detail loading, load-error, invalid-ID, and missing-book fallback
+  states to the shared page shell and back action while preserving retry and
+  not-found copy.
+
+- Migrate Book Detail empty Editions & Copies and Loan History card bodies to
+  the shared empty-state primitive while preserving existing empty copy.
+
+- Keep the Book Detail Authors, Categories & Tags card visible while
+  relationship data loads or fails, using shared skeleton and retry error
+  affordances while preserving linked, fallback, empty, and last-known
+  relationship data during failed background refetches.
+
+- Expose Book Detail Loan History loading as a named busy status with stable
+  hooks while preserving the existing skeleton layout.
+
+- Migrate Book Detail metadata-enrichment fetch/apply success and failure
+  statuses to the shared `Banner` primitive while preserving copy, roles, and
+  apply-selection behavior.
+
+- Refine Book Detail metadata-enrichment source summaries into named semantic
+  lists for current and previous enrichment sources while preserving row content
+  and expand controls.
+
+- Refine the Book Detail metadata-enrichment Apply to Book table with an
+  accessible name/description, clearer per-field source select names, and a
+  named apply/dismiss action group while preserving dynamic apply counts.
+
+- Migrate the Contacts page header onto the shared production page shell with
+  the design-system eyebrow, serif token-scale page title, and existing Add
+  Contact dialog action while preserving search, loading/error/empty states,
+  cards, and pagination behavior.
+
+- Migrate the Active Loans page header onto the shared production page shell
+  with the design-system eyebrow, serif token-scale page title, and existing
+  successful-load loan summary while preserving loading/error/empty states, loan
+  rows, return actions, and mutation-error behavior.
+
+- Migrate the loaded Contact Detail header onto the shared production page
+  shell with the design-system eyebrow, serif token-scale contact title,
+  Back/Edit shell actions, and existing email/phone summary while preserving
+  contact information, loans, edit dialog, return actions, and mutation-error
+  behavior.
+
+- Migrate Contact Detail loading, load-error, invalid-ID, and missing-contact
+  fallback states onto the shared production page shell with serif fallback
+  titles and a shared Back to Contacts action while preserving skeleton, retry,
+  and not-found copy.
+
+- Refine the Contact Detail information card with stable hooks, heading
+  semantics, and the shared semantic `KVList`/`KV` key/value primitive while
+  preserving optional name, email, phone, address, and notes content.
+
+- Refine the Contact Detail Edit Contact dialog with shared `FormField` wiring
+  for name, email, phone, address, and notes plus a shared error `Banner` for
+  update failures while preserving prefill, submit, close, and mutation
+  behavior.
+
+- Refine the Contact Detail loans card with stable hooks, a named busy loading
+  status, a shared compact empty state, and an accessible table name for
+  populated loans while preserving View all loans, per-loan status badges,
+  return actions, and mutation-error behavior.
+
+- Refine the Active Loans page body with a stable body hook, named busy loading
+  status, shared empty-state coverage, and an accessible table name for
+  populated loans while preserving contact links, overdue highlighting, status
+  badges, return actions, and mutation-error behavior.
+
+- Refine Contact Detail and Active Loans return-failure messages to use the
+  shared error `Banner` with alert semantics while preserving return actions,
+  pending state, query invalidation, and retry behavior.
+
+- Refine the Contacts page body with stable hooks, a named busy loading status,
+  shared empty/filtered-empty state coverage, and a named semantic contacts list
+  while preserving search filtering, contact cards, Add Contact affordances,
+  detail links, and pagination behavior.
+
+- Refine Contacts cards so optional email, phone, and notes render through the
+  shared semantic `KVList`/`KV` primitive with stable per-card detail hooks and
+  labelled contact-detail lists while preserving card titles, detail links, and
+  filtering behavior.
+
+- Refine the Contacts name filter into a named search form with shared
+  `FormField` label wiring, a stable `contacts-filter` hook, and searchbox
+  semantics while preserving placeholder text, local filtering, and
+  filtered-empty behavior.
+
+- Refine Contacts pagination into a named navigation landmark with a live range
+  status, stable pagination hooks, and a labelled Previous/Next action group
+  while preserving limit/offset requests, disabled states, and page navigation.
+
+- Refine the Contacts Add Contact dialog with shared `FormField` wiring for
+  name, email, phone, address, and notes plus a shared error `Banner` for create
+  failures while preserving submit, reset, and close behavior.
+
+- Migrate the top-level Activity and Observability pages onto the shared
+  production page shell with stable root/header hooks, design-system eyebrows,
+  and serif token-scale titles while preserving activity loading/error/SSE
+  behavior, observability realtime invalidation, and panel composition.
+
+- Migrate the Activity drill-down route onto the shared production page shell
+  with stable root/header/title hooks, a shell-level Back action and status
+  badge, and the existing progress affordance while preserving OTel filter
+  params, tab fetching, empty/record states, and terminal polling-stop behavior.
+
+- Refine Activity drill-down Logs/Spans/Events signal states with named busy
+  loading statuses, compact shared retry error states, and shared empty-state
+  hooks while preserving lazy tab fetches, OTel activity filter params, record
+  rendering, retry behavior, and terminal polling-stop behavior.
+
+- Refine the Observability Active jobs panel so per-job meters render through
+  the shared `Progress` primitive with accessible job-specific names and
+  canonical clamping/ARIA semantics while preserving visible percent labels,
+  status badges, empty/error states, and `/api/activity` query behavior.
+
+- Refine the shared Activity jobs list so each row meter renders through the
+  shared `Progress` primitive with canonical clamping/indeterminate ARIA
+  semantics while preserving drill-down links, status badges, cancel controls,
+  diagnostics, and finite visible percent labels.
+
+- Refine the Activity drill-down header so its activity progress meter renders
+  through the shared `Progress` primitive with canonical
+  clamping/indeterminate ARIA semantics while preserving the stable progress
+  hook, accessible label, page shell, status badge, tabs, and OTel query
+  behavior.
+
+- Refine Activity drill-down Logs, Spans, and Events populated record tables
+  with explicit accessible names while preserving tab activation, OTel filter
+  params, row rendering, table columns, and existing empty/loading/error states.
+
+- Refine the Observability Logs and Live event tail populated record tables
+  with explicit accessible names while preserving severity filters, export
+  menus, row rendering, load-older behavior, realtime event ordering, and
+  existing empty/error states.
+
+- Refine the Observability Latency route-grouped chart legend so drill-down
+  entries render as native buttons while preserving non-interactive legend
+  labels, swatch styling, route filter requests, keyboard activation, and
+  clear-filter behavior.
+
+- Refine the Observability Latency active route-filter clear action with a
+  specific accessible name while preserving the visible Clear label, button
+  type, route-filter badge, unfiltered request restoration, and chart legend
+  state.
+
+- Refine the Observability Dependency health aggregate healthy/degraded status
+  badges with specific accessible names while preserving visible badge text,
+  per-dependency row statuses, reasons, empty/error states, and
+  `/api/system/status` query behavior.
+
+- Refine the Observability Active jobs row status badges with job-specific
+  accessible names while preserving visible status text, badge variants,
+  progress bars, progress labels, empty/error states, and `/api/activity` query
+  behavior.
+
+- Refine the shared Activity jobs list row status badges with job-specific
+  accessible names and stable activity-key disambiguators while preserving
+  visible status text, badge variants, drill-down links, cancel controls,
+  progress meters, diagnostics, empty/loading/error states, and compact
+  rendering.
+
+- Refine Import/export and Ebook sync history-table status badges with
+  row-specific accessible names and stable import/event id disambiguators while
+  preserving visible status text, badge variants, semantic tone classes,
+  filenames, record counts, format badges, deletion controls, pagination, and
+  existing empty/loading/error states.
+
+- Refine Import History row delete controls with row-specific accessible names
+  and stable import id disambiguators while preserving icon-only rendering,
+  disabled mutation state, row filenames/fallback labels, status-badge names,
+  pagination, and existing empty/loading/error states.
+
+- Refine Import file picker controls with explicit accessible names for
+  LibraryThing TSV, CSV, and JSON import inputs while preserving dropzone copy,
+  accepted file types, file-selection state, CSV header detection,
+  mutation/reset behavior, import outcomes, history labels, and existing
+  empty/loading/error states.
+
+- Refine CSV import column mapping controls with column-specific accessible
+  names while preserving visible column headers, auto-detected mappings,
+  skip-field options, CSV file selection, import submission filtering,
+  file-picker labels, import outcomes, history labels, and existing
+  empty/loading/error states.
+
+- Refine Ebook sync config action controls with config/feed-specific accessible
+  names for Start/Stop/Delete, webhook-copy, and Atom feed-copy actions while
+  preserving visible labels, icon-only copy rendering, running/disabled states,
+  confirmation flow, config cards, event status names, and existing
+  empty/loading/error states.
+
+- Refine Ebook sync config status badges with config-specific accessible names
+  and stable config id disambiguators for Active/Inactive, method, and Running
+  badges while preserving visible badge text, variants, folder/webhook cards,
+  running-state rendering, action-control names, event status names, and
+  existing empty/loading/error states.
+
+- Refine Calibre library card and list-row status badges with library-specific
+  accessible names and stable library id disambiguators while preserving visible
+  Synced/Never synced/Inactive text, badge variants, icons, grid/list toggles,
+  sync actions, detail navigation, schedule summaries, and existing
+  empty/loading/error states.
+
+- Refine Calibre library grid and list sync controls with library-specific
+  accessible names and stable library id disambiguators while preserving visible
+  grid labels, icon-only list rendering, disabled/spinner states, sync mutation
+  routing, detail actions, grid/list toggles, and existing status-badge names.
+
+- Refine Calibre library detail overview and sync-history status badges with
+  library/run-specific accessible names and stable library plus sync-run id
+  disambiguators while preserving visible badge text, variants, overview
+  metadata, recent/history table rendering, detail sync controls, schedule
+  validation, tabs, and existing empty/loading/error states.
+
+- Refine Calibre library detail schedule controls with schedule-kind-specific
+  accessible names for sync/backup mode toggles, create/update actions, delete
+  actions, and delete-dialog controls while preserving visible button text,
+  selected-mode variants, interval/cron editing, enabled toggles, mutation
+  states, validation errors, schedule badges, tabs, and existing
+  empty/loading/error states.
+
+- Refine Calibre library detail schedule status badges with
+  schedule-kind-specific accessible names and stable library id disambiguators
+  for Enabled/Paused/Not configured badges while preserving visible badge text,
+  variants, schedule cards, mode controls, create/update/delete labels,
+  validation errors, tabs, and existing empty/loading/error states.
+
+- Refine the Calibre library detail Sync now action with a library-specific
+  accessible name and stable library id disambiguator while preserving visible
+  button text, loading/disabled state, sync mutation routing, cache
+  invalidation, detail tabs, schedule controls, and existing empty/loading/error
+  states.
+
+- Refine Calibre overlap row library-count badges, per-library presence badges,
+  and View history links with book/library-specific accessible names and stable
+  book plus library id disambiguators while preserving visible badge/link text,
+  title resolution, sorting, history URLs, table columns, and existing
+  empty/loading/error states.
+
+- Refine Sources settings enabled/disabled status badges with config-specific
+  accessible names and stable config id disambiguators while preserving visible
+  badge text, connector labels, source action buttons, import upload controls,
+  delete affordances, add-source dialog behavior, and existing empty/loading
+  states.
+
+- Refine Sources settings Test/Sync/Import/Delete controls with config-specific
+  accessible names and stable config id disambiguators while preserving visible
+  button text, upload-button semantics, connector capability gating, mutation
+  disabled states, toast messages, status badges, delete confirmation,
+  add-source dialog behavior, and existing empty/loading states.
+
+- Refine Setup wizard Calibre draft Pending/Success/Failed status badges with
+  row-specific accessible names while preserving visible badge text, variants,
+  multi-library draft rendering, save/skip behavior, failure acknowledgement,
+  warning banners, schedules, and existing race guards.
+
+- Refine Setup wizard completion summary Done/Skipped badges with step-specific
+  accessible names while preserving visible badge text, variants, icons, summary
+  row labels, finish persistence, error handling, and wizard-completion cache
+  behavior.
 
 - Migrate the production web UI off raw Tailwind palette color classes
   (`text-emerald-500`, `bg-green-100`, solid `bg-green-600` status badges,

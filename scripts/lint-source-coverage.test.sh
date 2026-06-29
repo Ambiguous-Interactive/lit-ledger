@@ -50,6 +50,7 @@ make_fixture_dir() {
         "$tmp/internal/calibre" \
         "$tmp/internal/services" \
         "$tmp/web/src/components" \
+        "$tmp/web/src/components/ui" \
         "$tmp/web/src/pages"
     cp "$LINT_SCRIPT" "$tmp/scripts/lint-source-coverage.sh"
     chmod +x "$tmp/scripts/lint-source-coverage.sh"
@@ -275,6 +276,32 @@ EOF
         pass "bookcard_missing_badge"
     else
         fail "bookcard_missing_badge (expected non-zero rc)"
+    fi
+    cleanup_dir "$tmp"
+}
+
+# -----------------------------------------------------------------------------
+# Test 3b: BookCard wrapper with implementation file marker — exits zero
+# -----------------------------------------------------------------------------
+test_bookcard_wrapper_with_ui_implementation_passes() {
+    local tmp
+    tmp="$(make_fixture_dir)"
+    write_clean_baseline "$tmp"
+    cat > "$tmp/web/src/components/BookCard.tsx" <<'EOF'
+export { BookCard as default } from "@/components/ui/book-card";
+EOF
+    cat > "$tmp/web/src/components/ui/book-card.tsx" <<'EOF'
+import SourceBadge from "@/components/SourceBadge";
+export function BookCard({book}) {
+    return <><h3>{book.title}</h3><SourceBadge source={book.source}/></>;
+}
+EOF
+    local rc
+    rc="$(run_lint "$tmp" 0)"
+    if [[ "$rc" == "0" ]]; then
+        pass "bookcard_wrapper_with_ui_implementation_passes"
+    else
+        fail "bookcard_wrapper_with_ui_implementation_passes (expected rc=0, got rc=$rc)"
     fi
     cleanup_dir "$tmp"
 }
@@ -557,6 +584,7 @@ EOF
 test_clean_baseline
 test_missing_from_migration
 test_bookcard_missing_badge
+test_bookcard_wrapper_with_ui_implementation_passes
 test_filterpanel_missing_usesources
 test_dashboard_missing_statcard
 test_surfaced_id_not_stamped

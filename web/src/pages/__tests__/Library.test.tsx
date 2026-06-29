@@ -173,7 +173,8 @@ describe("Library", () => {
     // The search-mode heading and the "Back to Library" exit affordance
     // are both present. Anchor the regex so spurious renderings like
     // "Searching for xfooy" cannot satisfy it. Quote class accepts ASCII
-    // and curly variants because the heading uses &lsquo;/&rsquo;.
+    // and curly variants so this behavior remains compatible with both the
+    // production PageShell title and the prior inline heading rendering.
     expect(
       screen.getByRole("heading", {
         name: /^search:\s*['"\u2018\u2019\u201C\u201D]?foo['"\u2018\u2019\u201C\u201D]?$/i,

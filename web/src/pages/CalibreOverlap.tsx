@@ -38,6 +38,29 @@ function sortOverlap(
   });
 }
 
+function overlapBookLabel(row: CalibreOverlapRow, book: Book | undefined) {
+  return book?.title?.trim() || `book ${row.bookId}`;
+}
+
+function overlapCountLabel(row: CalibreOverlapRow, book: Book | undefined) {
+  const unit = row.libraryCount === 1 ? "Calibre library" : "Calibre libraries";
+  return `${overlapBookLabel(row, book)} appears in ${row.libraryCount} ${unit} (book ${row.bookId})`;
+}
+
+function overlapLibraryLabel(
+  row: CalibreOverlapRow,
+  book: Book | undefined,
+  libId: number,
+  lib: CalibreLibrary | undefined,
+) {
+  const libraryName = lib?.name ?? `library ${libId}`;
+  return `${overlapBookLabel(row, book)} is present in ${libraryName} (library ${libId}, book ${row.bookId})`;
+}
+
+function overlapHistoryLabel(row: CalibreOverlapRow, book: Book | undefined) {
+  return `View history for ${overlapBookLabel(row, book)} (book ${row.bookId})`;
+}
+
 function CalibreOverlap() {
   const navigate = useNavigate();
 
@@ -150,14 +173,28 @@ function CalibreOverlap() {
                     )}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Badge variant="secondary">{row.libraryCount}</Badge>
+                    <Badge
+                      variant="secondary"
+                      aria-label={overlapCountLabel(row, book)}
+                    >
+                      {row.libraryCount}
+                    </Badge>
                   </TableCell>
                   <TableCell>
                     <div className="flex flex-wrap gap-1">
                       {row.libraryIds.map((libId) => {
                         const lib = libraryMap.get(libId);
                         return (
-                          <Badge key={libId} variant="outline">
+                          <Badge
+                            key={libId}
+                            variant="outline"
+                            aria-label={overlapLibraryLabel(
+                              row,
+                              book,
+                              libId,
+                              lib,
+                            )}
+                          >
                             {lib?.name ?? `#${libId}`}
                           </Badge>
                         );
@@ -167,6 +204,7 @@ function CalibreOverlap() {
                   <TableCell className="text-right">
                     <Link
                       to={`/books/${row.bookId}?history=open`}
+                      aria-label={overlapHistoryLabel(row, book)}
                       className={buttonVariants({
                         variant: "ghost",
                         size: "sm",

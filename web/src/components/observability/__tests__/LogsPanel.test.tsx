@@ -106,6 +106,9 @@ describe("LogsPanel", () => {
     await waitFor(() => {
       expect(screen.getByText(/boom: subsystem failed/i)).toBeInTheDocument();
     });
+    expect(
+      screen.getByRole("table", { name: "Observability logs" }),
+    ).toBeInTheDocument();
     expect(screen.getByText(/second failure/i)).toBeInTheDocument();
   });
 

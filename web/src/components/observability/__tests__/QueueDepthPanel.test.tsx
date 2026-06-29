@@ -58,11 +58,23 @@ describe("QueueDepthPanel", () => {
       expect(screen.getByText(/Bulk enrichment/i)).toBeInTheDocument();
     });
     expect(screen.getByText(/Calibre library sync/i)).toBeInTheDocument();
+    expect(screen.getByText(/^running$/i)).toHaveAccessibleName(
+      "Bulk enrichment status running",
+    );
+    expect(screen.getByText(/^queued$/i)).toHaveAccessibleName(
+      "Calibre library sync status queued",
+    );
     // Progress label for the first job (50%).
     expect(screen.getByText("50%")).toBeInTheDocument();
-    // Both progress bars are queryable through their accessible role.
-    const bars = screen.getAllByRole("progressbar");
-    expect(bars).toHaveLength(2);
+    const firstBar = screen.getByRole("progressbar", {
+      name: "Bulk enrichment progress",
+    });
+    expect(firstBar).toHaveAttribute("aria-valuenow", "50");
+    expect(firstBar).toHaveAttribute("aria-valuemax", "100");
+    const secondBar = screen.getByRole("progressbar", {
+      name: "Calibre library sync progress",
+    });
+    expect(secondBar).toHaveAttribute("aria-valuenow", "0");
   });
 
   it("surfaces the error state on a failed fetch", async () => {

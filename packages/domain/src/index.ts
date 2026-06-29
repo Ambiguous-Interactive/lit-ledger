@@ -428,6 +428,54 @@ export interface UpsertLibraryMembershipRequest {
 export type UpsertLibraryMembershipResponse =
   ItemResponse<LibraryMembershipWithUserPayload>;
 
+export interface CollectionPayload {
+  id: number;
+  libraryId: number;
+  name: string;
+  description?: string;
+  createdByUserId?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ListCollectionsResponse {
+  data: CollectionPayload[];
+  meta: ListMeta;
+}
+
+export type CollectionResponse = ItemResponse<CollectionPayload>;
+
+export interface CreateCollectionRequest {
+  libraryId: number;
+  name: string;
+  description?: string;
+}
+
+export interface UpdateCollectionRequest {
+  collectionId: number;
+  name: string;
+  description?: string;
+}
+
+export interface CollectionBookPayload {
+  collectionId: number;
+  bookId: number;
+  addedByUserId?: number;
+  createdAt: string;
+}
+
+export interface ListCollectionBooksResponse {
+  data: CollectionBookPayload[];
+  meta: ListMeta;
+}
+
+export type CollectionBookResponse = ItemResponse<CollectionBookPayload>;
+
+export interface UpsertCollectionBookRequest {
+  collectionId: number;
+  bookId: number;
+}
+
 export interface NotificationPreferencesPayload {
   emailEnabled: boolean;
   pushEnabled: boolean;

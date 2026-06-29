@@ -83,6 +83,11 @@ import {
   getHealth as getContractHealth,
   getSystemStatus as getContractSystemStatus,
 } from "@lit-ledger/api-client";
+import type {
+  LibraryMembershipWithUserPayload,
+  LibraryPayload,
+  UpsertLibraryMembershipRequest,
+} from "@lit-ledger/domain";
 import { getAuthToken, refreshAuthTokenOnce } from "./auth-token";
 import {
   deleteHeader,
@@ -204,6 +209,37 @@ async function fetchApiInternal<T>(
   }
 
   return response.json() as Promise<T>;
+}
+
+// Libraries and memberships
+
+export function getLibraries(params?: {
+  limit?: number;
+  offset?: number;
+}): Promise<ListResponse<LibraryPayload>> {
+  return fetchApi<ListResponse<LibraryPayload>>(
+    `/libraries${buildQueryString(params)}`,
+  );
+}
+
+export function getLibraryMemberships(params: {
+  libraryId: number;
+}): Promise<ListResponse<LibraryMembershipWithUserPayload>> {
+  return fetchApi<ListResponse<LibraryMembershipWithUserPayload>>(
+    `/library-memberships${buildQueryString({ libraryId: params.libraryId })}`,
+  );
+}
+
+export function upsertLibraryMembership(
+  data: UpsertLibraryMembershipRequest,
+): Promise<ItemResponse<LibraryMembershipWithUserPayload>> {
+  return fetchApi<ItemResponse<LibraryMembershipWithUserPayload>>(
+    "/library-memberships",
+    {
+      method: "PUT",
+      body: JSON.stringify(data),
+    },
+  );
 }
 
 // Books

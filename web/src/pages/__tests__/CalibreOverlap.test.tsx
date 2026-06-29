@@ -25,9 +25,7 @@ describe("CalibreOverlap", () => {
     server.use(
       http.get("/api/calibre/overlap", () =>
         HttpResponse.json({
-          data: [
-            { bookId: 42, libraryIds: [1, 2], libraryCount: 2 },
-          ],
+          data: [{ bookId: 42, libraryIds: [1, 2], libraryCount: 2 }],
           meta: { total: 1, limit: 1, offset: 0 },
         }),
       ),
@@ -68,9 +66,18 @@ describe("CalibreOverlap", () => {
     );
     renderWithProviders(<CalibreOverlap />);
     expect(await screen.findByText("Shared Book")).toBeInTheDocument();
-    expect(screen.getByText("Home")).toBeInTheDocument();
-    expect(screen.getByText("Backup")).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: /view history/i });
+    expect(screen.getByText("2")).toHaveAccessibleName(
+      "Shared Book appears in 2 Calibre libraries (book 42)",
+    );
+    expect(screen.getByText("Home")).toHaveAccessibleName(
+      "Shared Book is present in Home (library 1, book 42)",
+    );
+    expect(screen.getByText("Backup")).toHaveAccessibleName(
+      "Shared Book is present in Backup (library 2, book 42)",
+    );
+    const link = screen.getByRole("link", {
+      name: "View history for Shared Book (book 42)",
+    });
     expect(link).toBeInTheDocument();
     expect(link).toHaveAttribute("href", "/books/42?history=open");
   });

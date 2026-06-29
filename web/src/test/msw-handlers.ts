@@ -98,6 +98,28 @@ export const handlers = [
     HttpResponse.json(item({ status: "ok" })),
   ),
 
+  // Libraries and memberships ----------------------------------------------
+  http.get("/api/libraries", () => HttpResponse.json(emptyList())),
+  http.get("/api/library-memberships", () => HttpResponse.json(emptyList())),
+  http.put("/api/library-memberships", async ({ request }) => {
+    const body = (await request.json()) as {
+      libraryId?: number;
+      userId?: number;
+      role?: string;
+    };
+    return HttpResponse.json(
+      item({
+        libraryId: body.libraryId ?? 1,
+        userId: body.userId ?? 1,
+        role: body.role ?? "reader",
+        userDisplayName: `User ${body.userId ?? 1}`,
+        userStatus: "active",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      }),
+    );
+  }),
+
   // Config ------------------------------------------------------------------
   http.get("/api/config/:key", ({ params }) => {
     const key = params.key as string;

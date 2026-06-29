@@ -35,12 +35,27 @@
   --color-tint: var(--ll-bg-tint);
   --color-elev: var(--ll-bg-elev);
   --color-destructive: var(--ll-error-500);
+  --color-destructive-text: color-mix(
+    in srgb,
+    var(--ll-error-500) 70%,
+    var(--ll-fg-1)
+  );
   --color-destructive-foreground: #ffffff;
   --color-success: var(--ll-ok-500);
   --color-success-bg: var(--ll-ok-bg);
+  --color-success-text: color-mix(
+    in srgb,
+    var(--ll-ok-500) 70%,
+    var(--ll-fg-1)
+  );
   --color-success-foreground: #ffffff;
   --color-warning: var(--ll-warn-500);
   --color-warning-bg: var(--ll-warn-bg);
+  --color-warning-text: color-mix(
+    in srgb,
+    var(--ll-warn-500) 70%,
+    var(--ll-fg-1)
+  );
   --color-warning-foreground: var(--ll-fg-1);
   --color-info: var(--ll-info-500);
   --color-info-bg: var(--ll-info-bg);

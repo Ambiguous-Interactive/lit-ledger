@@ -154,6 +154,19 @@ function statusColor(status: string): string {
   }
 }
 
+function importHistoryRowName(item: ImportHistory): string {
+  return item.filename?.trim() || `${item.source} import`;
+}
+
+function importHistoryStatusLabel(item: ImportHistory): string {
+  const rowName = importHistoryRowName(item);
+  return `Import history ${rowName} status ${item.status} (import ${item.id})`;
+}
+
+function importHistoryDeleteLabel(item: ImportHistory): string {
+  return `Delete import record ${importHistoryRowName(item)} (import ${item.id})`;
+}
+
 interface ImportCardResult {
   result?: ImportHistory;
   error?: string;
@@ -220,6 +233,7 @@ function LibraryThingImportCard() {
             ref={inputRef}
             type="file"
             accept=".tsv,.txt"
+            aria-label="Choose LibraryThing TSV file"
             className="absolute inset-0 cursor-pointer opacity-0"
             style={{ position: "relative" }}
             onChange={(e) => {
@@ -350,6 +364,7 @@ function CSVImportCard() {
             ref={inputRef}
             type="file"
             accept=".csv"
+            aria-label="Choose CSV import file"
             className="absolute inset-0 cursor-pointer opacity-0"
             style={{ position: "relative" }}
             onChange={(e) => {
@@ -378,6 +393,7 @@ function CSVImportCard() {
                   </span>
                   <span className="text-muted-foreground">→</span>
                   <Select
+                    aria-label={`Map CSV column ${header}`}
                     value={mapping[header] || ""}
                     onChange={(e) => updateMapping(header, e.target.value)}
                     className="flex-1"
@@ -473,6 +489,7 @@ function JSONImportCard() {
             ref={inputRef}
             type="file"
             accept=".json"
+            aria-label="Choose JSON import file"
             className="absolute inset-0 cursor-pointer opacity-0"
             style={{ position: "relative" }}
             onChange={(e) => {
@@ -686,6 +703,7 @@ function ImportHistorySection() {
                       <Badge
                         variant={statusBadgeVariant(item.status)}
                         className={statusColor(item.status)}
+                        aria-label={importHistoryStatusLabel(item)}
                       >
                         {item.status}
                       </Badge>
@@ -696,7 +714,7 @@ function ImportHistorySection() {
                         size="icon"
                         onClick={() => deleteMutation.mutate(item.id)}
                         disabled={deleteMutation.isPending}
-                        aria-label="Delete import record"
+                        aria-label={importHistoryDeleteLabel(item)}
                       >
                         <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
                       </Button>

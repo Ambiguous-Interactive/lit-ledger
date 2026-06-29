@@ -1,6 +1,6 @@
 import { AlertTriangle, ExternalLink } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
+import { Segmented, type SegmentedOption } from "@/components/ui/segmented";
 import type { Setting } from "@/lib/settings-registry";
 import type { DependencyMode } from "@/lib/types";
 
@@ -58,6 +58,17 @@ export function DependencyModeToggle({
   docsHref = "#",
   disabled = false,
 }: DependencyModeToggleProps) {
+  const options: Array<SegmentedOption<DependencyMode>> = MODES.map((mode) => {
+    const autoBlocked = mode.value === "auto" && !supervisorReachable;
+    return {
+      value: mode.value,
+      label: mode.label,
+      disabled: disabled || autoBlocked,
+      title: autoBlocked ? "Supervisor unreachable" : mode.hint,
+      "data-testid": `dep-mode-${mode.value}`,
+    };
+  });
+
   return (
     <div
       className="flex flex-col gap-2"
@@ -67,28 +78,13 @@ export function DependencyModeToggle({
       <span className="text-sm font-medium text-foreground">
         {setting.label}
       </span>
-      <div className="inline-flex items-center gap-2">
-        {MODES.map((mode) => {
-          const isActive = currentMode === mode.value;
-          const autoBlocked =
-            mode.value === "auto" && !supervisorReachable;
-          return (
-            <Button
-              key={mode.value}
-              type="button"
-              variant={isActive ? "default" : "outline"}
-              size="sm"
-              onClick={() => onModeChange(mode.value)}
-              disabled={disabled || autoBlocked}
-              aria-pressed={isActive}
-              title={autoBlocked ? "Supervisor unreachable" : mode.hint}
-              data-testid={`dep-mode-${mode.value}`}
-            >
-              {mode.label}
-            </Button>
-          );
-        })}
-      </div>
+      <Segmented
+        aria-label={setting.label}
+        value={currentMode}
+        options={options}
+        onValueChange={(next) => onModeChange(next as DependencyMode)}
+        size="sm"
+      />
       {!supervisorReachable && (
         <div
           role="status"
@@ -98,8 +94,8 @@ export function DependencyModeToggle({
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="flex flex-col gap-1">
             <span>
-              Auto-host requires the lit-ledger-supervisor sidecar.
-              External mode works without it.
+              Auto-host requires the lit-ledger-supervisor sidecar. External
+              mode works without it.
             </span>
             <a
               href={docsHref}

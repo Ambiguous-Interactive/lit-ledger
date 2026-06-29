@@ -18,12 +18,38 @@ import type {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
+import { FormField } from "@/components/ui/form-field";
+import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import DataErrorState from "@/components/DataErrorState";
 
 interface MetadataEditorProps {
   bookId: number;
+}
+
+function RelationshipRemoveButton({
+  label,
+  onClick,
+  disabled,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled: boolean;
+}) {
+  return (
+    <IconButton
+      type="button"
+      label={label}
+      size="sm"
+      onClick={onClick}
+      disabled={disabled}
+      className="-my-1 -mr-1 ml-1 rounded-full"
+    >
+      <X aria-hidden="true" />
+    </IconButton>
+  );
 }
 
 function MetadataEditor({ bookId }: MetadataEditorProps) {
@@ -227,7 +253,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
         <CardTitle>Metadata</CardTitle>
       </CardHeader>
       <CardContent className="space-y-6">
-        {saveError && <p className="text-sm text-destructive">{saveError}</p>}
+        {saveError && <Banner tone="error" title={saveError} />}
 
         {/* Authors Section */}
         <div className="space-y-3">
@@ -236,32 +262,34 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
             <h3 className="text-sm font-medium text-foreground">Authors</h3>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {rels?.authors.map((ba) => {
-              const author = allAuthors.find((a) => a.id === ba.authorId);
-              return (
-                <Badge key={ba.authorId} variant="secondary" className="gap-1">
-                  {author?.name ?? `Author #${ba.authorId}`}
-                  <button
-                    type="button"
-                    onClick={() => removeAuthor(ba.authorId)}
-                    disabled={saveMutation.isPending}
-                    className="ml-1 rounded-full hover:bg-foreground/10"
-                    aria-label={`Remove ${author?.name ?? "author"}`}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </Badge>
-              );
-            })}
-            {(!rels?.authors || rels.authors.length === 0) && (
-              <p className="text-sm text-muted-foreground">
-                No authors linked.
-              </p>
-            )}
-          </div>
+          {rels?.authors.length ? (
+            <ul aria-label="Linked authors" className="flex flex-wrap gap-2">
+              {rels.authors.map((ba) => {
+                const author = allAuthors.find((a) => a.id === ba.authorId);
+                const authorName = author?.name ?? `Author #${ba.authorId}`;
+                return (
+                  <li key={ba.authorId}>
+                    <Badge variant="secondary" className="gap-1">
+                      {authorName}
+                      <RelationshipRemoveButton
+                        label={`Remove ${authorName}`}
+                        onClick={() => removeAuthor(ba.authorId)}
+                        disabled={saveMutation.isPending}
+                      />
+                    </Badge>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">No authors linked.</p>
+          )}
 
-          <div className="flex items-center gap-2">
+          <FormField
+            id="metadata-author-select"
+            label="Add Author"
+            description="Link an existing author to this book."
+          >
             <Select
               value=""
               onChange={(e) => {
@@ -269,7 +297,6 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                 if (val > 0) addAuthor(val);
               }}
               disabled={saveMutation.isPending}
-              className="flex-1"
             >
               <option value="">Add an author...</option>
               {availableAuthors.map((a) => (
@@ -278,21 +305,27 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                 </option>
               ))}
             </Select>
-          </div>
+          </FormField>
 
-          <div className="flex items-center gap-2">
-            <Input
-              placeholder="Quick add new author..."
-              value={newAuthorName}
-              onChange={(e) => setNewAuthorName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  handleQuickAddAuthor();
-                }
-              }}
+          <div className="flex items-end gap-2">
+            <FormField
+              id="metadata-author-new"
+              label="Quick Add Author"
+              description="Create an author and link them to this book."
               className="flex-1"
-            />
+            >
+              <Input
+                placeholder="Author name"
+                value={newAuthorName}
+                onChange={(e) => setNewAuthorName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleQuickAddAuthor();
+                  }
+                }}
+              />
+            </FormField>
             <Button
               type="button"
               variant="outline"
@@ -313,32 +346,36 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
             <h3 className="text-sm font-medium text-foreground">Categories</h3>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {rels?.categoryIds.map((catId) => {
-              const category = allCategories.find((c) => c.id === catId);
-              return (
-                <Badge key={catId} variant="secondary" className="gap-1">
-                  {category?.name ?? `Category #${catId}`}
-                  <button
-                    type="button"
-                    onClick={() => removeCategory(catId)}
-                    disabled={saveMutation.isPending}
-                    className="ml-1 rounded-full hover:bg-foreground/10"
-                    aria-label={`Remove ${category?.name ?? "category"}`}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </Badge>
-              );
-            })}
-            {(!rels?.categoryIds || rels.categoryIds.length === 0) && (
-              <p className="text-sm text-muted-foreground">
-                No categories linked.
-              </p>
-            )}
-          </div>
+          {rels?.categoryIds.length ? (
+            <ul aria-label="Linked categories" className="flex flex-wrap gap-2">
+              {rels.categoryIds.map((catId) => {
+                const category = allCategories.find((c) => c.id === catId);
+                const categoryName = category?.name ?? `Category #${catId}`;
+                return (
+                  <li key={catId}>
+                    <Badge variant="secondary" className="gap-1">
+                      {categoryName}
+                      <RelationshipRemoveButton
+                        label={`Remove ${categoryName}`}
+                        onClick={() => removeCategory(catId)}
+                        disabled={saveMutation.isPending}
+                      />
+                    </Badge>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              No categories linked.
+            </p>
+          )}
 
-          <div className="flex items-center gap-2">
+          <FormField
+            id="metadata-category-select"
+            label="Add Category"
+            description="Link an existing category to this book."
+          >
             <Select
               value=""
               onChange={(e) => {
@@ -346,7 +383,6 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                 if (val > 0) addCategory(val);
               }}
               disabled={saveMutation.isPending}
-              className="flex-1"
             >
               <option value="">Add a category...</option>
               {availableCategories.map((c) => (
@@ -355,7 +391,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                 </option>
               ))}
             </Select>
-          </div>
+          </FormField>
         </div>
 
         {/* Tags Section */}
@@ -365,36 +401,40 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
             <h3 className="text-sm font-medium text-foreground">Tags</h3>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {rels?.tagIds.map((tagId) => {
-              const tag = allTags.find((t) => t.id === tagId);
-              return (
-                <Badge key={tagId} variant="secondary" className="gap-1">
-                  {tag?.color && (
-                    <span
-                      className="inline-block h-2 w-2 rounded-full"
-                      style={{ backgroundColor: tag.color }}
-                    />
-                  )}
-                  {tag?.name ?? `Tag #${tagId}`}
-                  <button
-                    type="button"
-                    onClick={() => removeTag(tagId)}
-                    disabled={saveMutation.isPending}
-                    className="ml-1 rounded-full hover:bg-foreground/10"
-                    aria-label={`Remove ${tag?.name ?? "tag"}`}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </Badge>
-              );
-            })}
-            {(!rels?.tagIds || rels.tagIds.length === 0) && (
-              <p className="text-sm text-muted-foreground">No tags linked.</p>
-            )}
-          </div>
+          {rels?.tagIds.length ? (
+            <ul aria-label="Linked tags" className="flex flex-wrap gap-2">
+              {rels.tagIds.map((tagId) => {
+                const tag = allTags.find((t) => t.id === tagId);
+                const tagName = tag?.name ?? `Tag #${tagId}`;
+                return (
+                  <li key={tagId}>
+                    <Badge variant="secondary" className="gap-1">
+                      {tag?.color && (
+                        <span
+                          className="inline-block h-2 w-2 rounded-full"
+                          style={{ backgroundColor: tag.color }}
+                        />
+                      )}
+                      {tagName}
+                      <RelationshipRemoveButton
+                        label={`Remove ${tagName}`}
+                        onClick={() => removeTag(tagId)}
+                        disabled={saveMutation.isPending}
+                      />
+                    </Badge>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">No tags linked.</p>
+          )}
 
-          <div className="flex items-center gap-2">
+          <FormField
+            id="metadata-tag-select"
+            label="Add Tag"
+            description="Link an existing tag to this book."
+          >
             <Select
               value=""
               onChange={(e) => {
@@ -402,7 +442,6 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                 if (val > 0) addTag(val);
               }}
               disabled={saveMutation.isPending}
-              className="flex-1"
             >
               <option value="">Add a tag...</option>
               {availableTags.map((t) => (
@@ -411,7 +450,7 @@ function MetadataEditor({ bookId }: MetadataEditorProps) {
                 </option>
               ))}
             </Select>
-          </div>
+          </FormField>
         </div>
       </CardContent>
     </Card>

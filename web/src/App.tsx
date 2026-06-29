@@ -22,6 +22,7 @@ import Contacts from "@/pages/Contacts";
 import ContactDetail from "@/pages/ContactDetail";
 import Loans from "@/pages/Loans";
 import Settings from "@/pages/Settings";
+import Memberships from "@/pages/Memberships";
 import SourcesSettings from "@/pages/settings/Sources";
 import ImportExport from "@/pages/ImportExport";
 import Recommendations from "@/pages/Recommendations";
@@ -351,6 +352,7 @@ function AppRoutes() {
         <Route path="contacts/:id" element={<ContactDetail />} />
         <Route path="loans" element={<Loans />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="settings/memberships" element={<Memberships />} />
         <Route path="settings/sources" element={<SourcesSettings />} />
         <Route path="import-export" element={<ImportExport />} />
         <Route path="recommendations" element={<Recommendations />} />

@@ -49,6 +49,28 @@ function installMockEventSource(): MockEventSource[] {
 }
 
 describe("Activity page", () => {
+  it("renders inside the production page shell", () => {
+    server.use(
+      http.get("/api/activity", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 20, offset: 0 },
+        }),
+      ),
+    );
+    const { container } = renderWithProviders(<Activity />);
+
+    const shell = screen.getByTestId("activity-root");
+    expect(shell).toHaveAttribute("data-page-shell", "activity");
+    expect(
+      container.querySelector('[data-page-header="activity"]'),
+    ).toBeInTheDocument();
+    expect(screen.getByText("System activity")).toHaveClass("ll-eyebrow");
+    expect(screen.getByRole("heading", { name: "Activity" })).toHaveClass(
+      "ll-serif",
+    );
+  });
+
   it("renders the loading state while the snapshot is in flight", async () => {
     let resolve: ((value: Response) => void) | undefined;
     const pending = new Promise<Response>((r) => {

@@ -20,6 +20,7 @@ import {
   Activity,
   Gauge,
   LogOut,
+  ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,7 @@ export const navItems = [
   { to: "/recommendations", label: "Recommendations", icon: Sparkles },
   { to: "/import-export", label: "Import / Export", icon: ArrowUpFromLine },
   { to: "/sync", label: "Ebook Sync", icon: RefreshCw },
+  { to: "/settings/memberships", label: "Memberships", icon: ShieldCheck },
   { to: "/settings/sources", label: "Sources", icon: Cable },
   { to: "/settings", label: "Settings", icon: Settings },
   { to: "/calibre/libraries", label: "Calibre", icon: BookMarked },
@@ -53,6 +55,7 @@ const TOOL_NAV_PATHS = new Set<string>([
   "/recommendations",
   "/import-export",
   "/sync",
+  "/settings/memberships",
   "/settings/sources",
   "/settings",
   "/calibre/libraries",
@@ -366,7 +369,7 @@ function Layout() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar */}
         <header className="sticky top-0 z-30 flex h-14 items-center gap-4 border-b border-border-subtle bg-background px-4 md:px-6">
           {/* Mobile Menu Button */}
@@ -428,7 +431,7 @@ function Layout() {
         <main
           ref={mainContentRef}
           tabIndex={-1}
-          className="ll-scroll flex-1 overflow-y-auto px-4 py-6 focus:outline-none md:px-8 md:py-7"
+          className="ll-scroll min-w-0 flex-1 overflow-y-auto px-4 py-6 focus:outline-none md:px-8 md:py-7"
         >
           <Outlet />
         </main>

@@ -17,9 +17,12 @@ export interface PathInputWithBrowserProps extends Omit<
 > {
   value: string;
   onChange: (value: string) => void;
+  onBrowseSelect?: (value: string) => void;
   purposeHint?: PurposeHint;
   browseTitle?: string;
   browseDescription?: string;
+  browseInitialPath?: string;
+  browseDisabled?: boolean;
   mode?: "directory" | "file";
   fileExtensions?: string[];
   invalid?: boolean;
@@ -41,13 +44,20 @@ function useDebouncedValue<T>(value: T, delay: number): T {
 export const PathInputWithBrowser = forwardRef<
   HTMLInputElement,
   PathInputWithBrowserProps
->(function PathInputWithBrowser(
-  {
+>(function PathInputWithBrowser(props, ref) {
+  const hasBrowseInitialPath = Object.prototype.hasOwnProperty.call(
+    props,
+    "browseInitialPath",
+  );
+  const {
     value,
     onChange,
+    onBrowseSelect,
     purposeHint,
     browseTitle,
     browseDescription,
+    browseInitialPath,
+    browseDisabled = false,
     mode = "directory",
     fileExtensions,
     invalid,
@@ -56,11 +66,14 @@ export const PathInputWithBrowser = forwardRef<
     browseButtonLabel = "Browse…",
     id,
     ...rest
-  },
-  ref,
-) {
+  } = props;
   const [open, setOpen] = useState(false);
   const debounced = useDebouncedValue(value, DEBOUNCE_MS);
+  const browserInitialPath = open
+    ? hasBrowseInitialPath
+      ? browseInitialPath || undefined
+      : value || undefined
+    : undefined;
 
   const statEnabled =
     Boolean(purposeHint) && purposeHint !== "any" && debounced.length > 0;
@@ -130,6 +143,7 @@ export const PathInputWithBrowser = forwardRef<
         <Button
           type="button"
           variant="outline"
+          disabled={browseDisabled}
           onClick={() => setOpen(true)}
           data-testid="path-input-browse-btn"
         >
@@ -145,9 +159,9 @@ export const PathInputWithBrowser = forwardRef<
       <DirectoryBrowser
         open={open}
         onOpenChange={setOpen}
-        initialPath={value || undefined}
+        initialPath={browserInitialPath}
         onSelect={(picked) => {
-          onChange(picked);
+          (onBrowseSelect ?? onChange)(picked);
           setOpen(false);
         }}
         purposeHint={purposeHint}

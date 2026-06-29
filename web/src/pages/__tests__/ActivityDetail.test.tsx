@@ -37,6 +37,48 @@ function captureGetRequests(
 }
 
 describe("ActivityDetail page", () => {
+  it("renders inside the production page shell", async () => {
+    server.use(
+      http.get("/api/activity", () =>
+        HttpResponse.json({
+          data: [
+            {
+              type: "calibre_sync",
+              id: "7",
+              title: "Calibre sync: Primary",
+              status: "running",
+              progress: 0.25,
+              startedAt: "2026-04-29T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 20, offset: 0 },
+        }),
+      ),
+      http.get("/api/otel/logs", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 200, offset: 0 },
+        }),
+      ),
+    );
+
+    const { container } = renderWithProviders(<ActivityDetail />, {
+      initialEntries: ["/activity/calibre_sync/7"],
+      routePath: "/activity/:kind/:id",
+    });
+
+    const shell = await screen.findByTestId("activity-detail-page");
+    expect(shell).toHaveAttribute("data-page-shell", "activity-detail");
+    expect(
+      container.querySelector('[data-page-header="activity-detail"]'),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Activity drill-down")).toHaveClass("ll-eyebrow");
+    expect(screen.getByTestId("activity-detail-title")).toHaveClass("ll-serif");
+    expect(
+      screen.getByRole("link", { name: /back to activity list/i }),
+    ).toHaveAttribute("href", "/activity");
+  });
+
   it("issues all three OTel fetches with the correct activity filter", async () => {
     server.use(
       http.get("/api/activity", () =>
@@ -152,6 +194,43 @@ describe("ActivityDetail page", () => {
     );
   });
 
+  it("renders malformed activity progress with indeterminate semantics", async () => {
+    server.use(
+      http.get("/api/activity", () =>
+        HttpResponse.json({
+          data: [
+            {
+              type: "calibre_sync",
+              id: "7",
+              title: "Calibre sync: Primary",
+              status: "running",
+              progress: null,
+              startedAt: "2026-04-29T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 20, offset: 0 },
+        }),
+      ),
+      http.get("/api/otel/logs", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 200, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<ActivityDetail />, {
+      initialEntries: ["/activity/calibre_sync/7"],
+      routePath: "/activity/:kind/:id",
+    });
+
+    const progress = await screen.findByTestId("activity-detail-progress");
+    expect(progress).toHaveAccessibleName("Calibre sync: Primary progress");
+    expect(progress).not.toHaveAttribute("aria-valuenow");
+    expect(progress).toHaveAttribute("aria-valuemin", "0");
+    expect(progress).toHaveAttribute("aria-valuemax", "100");
+  });
+
   it("falls back to a synthetic title when the activity is unknown", async () => {
     server.use(
       http.get("/api/activity", () =>
@@ -215,9 +294,126 @@ describe("ActivityDetail page", () => {
         screen.getByTestId("activity-detail-logs-empty"),
       ).toBeInTheDocument();
     });
+    expect(
+      screen
+        .getByTestId("activity-detail-logs-empty")
+        .querySelector('[data-empty-state="true"]'),
+    ).toBeInTheDocument();
   });
 
-  it("renders log records when the API returns matches", async () => {
+  it("renders a named busy loading status while logs are in flight", async () => {
+    let resolveLogs: ((value: Response) => void) | undefined;
+    const pendingLogs = new Promise<Response>((resolve) => {
+      resolveLogs = resolve;
+    });
+    server.use(
+      http.get("/api/activity", () =>
+        HttpResponse.json({
+          data: [
+            {
+              type: "enrichment_job",
+              id: "1",
+              title: "Job #1",
+              status: "running",
+              progress: 0,
+              startedAt: "2026-04-29T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 20, offset: 0 },
+        }),
+      ),
+      http.get("/api/otel/logs", async () => {
+        await pendingLogs;
+        return HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 200, offset: 0 },
+        });
+      }),
+    );
+
+    renderWithProviders(<ActivityDetail />, {
+      initialEntries: ["/activity/enrichment_job/1"],
+      routePath: "/activity/:kind/:id",
+    });
+
+    const loading = await screen.findByTestId("activity-detail-logs-loading");
+    expect(loading).toHaveAttribute("role", "status");
+    expect(loading).toHaveAttribute("aria-live", "polite");
+    expect(loading).toHaveAttribute("aria-busy", "true");
+    expect(loading).toHaveTextContent("Loading logs");
+
+    resolveLogs?.(
+      HttpResponse.json({
+        data: [],
+        meta: { total: 0, limit: 200, offset: 0 },
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("activity-detail-logs-loading")).toBeNull();
+    });
+  });
+
+  it("renders a shared retry error state when logs fail", async () => {
+    let attempts = 0;
+    server.use(
+      http.get("/api/activity", () =>
+        HttpResponse.json({
+          data: [
+            {
+              type: "enrichment_job",
+              id: "1",
+              title: "Job #1",
+              status: "running",
+              progress: 0,
+              startedAt: "2026-04-29T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 20, offset: 0 },
+        }),
+      ),
+      http.get("/api/otel/logs", () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json(
+            { error: { code: 500, message: "logs exploded" } },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 200, offset: 0 },
+        });
+      }),
+    );
+
+    renderWithProviders(<ActivityDetail />, {
+      initialEntries: ["/activity/enrichment_job/1"],
+      routePath: "/activity/:kind/:id",
+    });
+
+    const error = await screen.findByTestId("activity-detail-logs-error");
+    expect(error).toHaveAttribute("role", "alert");
+    expect(
+      error.querySelector('[data-error-state="true"]'),
+    ).toBeInTheDocument();
+    expect(error.querySelector('[data-error-state="true"]')).toHaveAttribute(
+      "data-compact",
+      "true",
+    );
+    expect(screen.getByText(/logs exploded/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /retry/i }));
+    await waitFor(() => {
+      expect(attempts).toBeGreaterThan(1);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("activity-detail-logs-empty"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("renders named signal tables when the API returns matches", async () => {
     server.use(
       http.get("/api/activity", () =>
         HttpResponse.json({
@@ -250,6 +446,45 @@ describe("ActivityDetail page", () => {
           meta: { total: 1, limit: 200, offset: 0 },
         }),
       ),
+      http.get("/api/otel/spans", () =>
+        HttpResponse.json({
+          data: [
+            {
+              traceId: "trace-1",
+              spanId: "span-1",
+              name: "apply metadata",
+              startTime: "2026-04-29T00:00:02Z",
+              endTime: "2026-04-29T00:00:03Z",
+              durationMs: 123.4,
+              statusCode: "OK",
+              attributes: {
+                "lit_ledger.activity.kind": "enrichment_job",
+                "lit_ledger.activity.id": "1",
+              },
+            },
+          ],
+          meta: { total: 1, limit: 200, offset: 0 },
+        }),
+      ),
+      http.get("/api/otel/events", () =>
+        HttpResponse.json({
+          data: [
+            {
+              timestamp: "2026-04-29T00:00:04Z",
+              topic: "jobs",
+              action: "updated",
+              resourceType: "enrichment_job",
+              resourceId: "1",
+              sequence: 17,
+              attributes: {
+                "lit_ledger.activity.kind": "enrichment_job",
+                "lit_ledger.activity.id": "1",
+              },
+            },
+          ],
+          meta: { total: 1, limit: 200, offset: 0 },
+        }),
+      ),
     );
 
     renderWithProviders(<ActivityDetail />, {
@@ -260,7 +495,27 @@ describe("ActivityDetail page", () => {
     await waitFor(() => {
       expect(screen.getAllByTestId("activity-detail-log-row")).toHaveLength(1);
     });
+    expect(
+      screen.getByRole("table", { name: "Activity logs" }),
+    ).toBeInTheDocument();
     expect(screen.getByText("starting work")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("activity-detail-tab-spans"));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("table", { name: "Activity spans" }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("apply metadata")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("activity-detail-tab-events"));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("table", { name: "Activity events" }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("jobs")).toBeInTheDocument();
   });
 
   describe("polling-stop contract", () => {

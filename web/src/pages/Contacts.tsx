@@ -2,7 +2,10 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { UserPlus, Users, Mail, Phone, Search } from "lucide-react";
+import PageShell from "@/components/page-shell";
+import { Banner } from "@/components/ui/banner";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { KV, KVList } from "@/components/ui/kv";
 import {
   Card,
   CardContent,
@@ -12,6 +15,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { FormField } from "@/components/ui/form-field";
 import { Skeleton } from "@/components/ui/skeleton";
 import DataErrorState from "@/components/DataErrorState";
 import EmptyState from "@/components/EmptyState";
@@ -69,8 +73,8 @@ function Contacts() {
   const [formData, setFormData] = useState<CreateContactRequest>({
     ...emptyForm,
   });
-
-  const isFiltering = searchFilter.trim().length > 0;
+  const normalizedFilter = searchFilter.trim().toLowerCase();
+  const isFiltering = normalizedFilter.length > 0;
   const offset = page * PAGE_LIMIT;
 
   const contactsQuery = useQuery({
@@ -86,6 +90,14 @@ function Contacts() {
         limit: isFiltering ? 100 : PAGE_LIMIT,
         offset: isFiltering ? 0 : offset,
       }),
+    placeholderData: (previousData, previousQuery) => {
+      const previousParams = previousQuery?.queryKey[1] as
+        | { limit?: number; offset?: number }
+        | undefined;
+      return !isFiltering && previousParams?.limit === PAGE_LIMIT
+        ? previousData
+        : undefined;
+    },
   });
 
   const createMutation = useMutation({
@@ -111,19 +123,27 @@ function Contacts() {
   };
 
   const contacts = contactsQuery.data?.data ?? [];
-  const total = contactsQuery.data?.meta.total ?? 0;
-  const hasNextPage = offset + PAGE_LIMIT < total;
+  const currentTotal = contactsQuery.data?.meta.total ?? 0;
+  const paginationTotal = isFiltering ? 0 : currentTotal;
+  const hasNextPage = offset + PAGE_LIMIT < paginationTotal;
   const hasPrevPage = page > 0;
+  const showPagination = !isFiltering && paginationTotal > PAGE_LIMIT;
+  const paginationStart = offset + 1;
+  const paginationEnd = Math.min(offset + PAGE_LIMIT, paginationTotal);
 
-  const filteredContacts = contacts.filter((contact) =>
-    contact.name.toLowerCase().includes(searchFilter.toLowerCase()),
-  );
+  const filteredContacts = isFiltering
+    ? contacts.filter((contact) =>
+        contact.name.toLowerCase().includes(normalizedFilter),
+      )
+    : contacts;
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <h1 className="text-3xl font-bold text-foreground">Contacts</h1>
+    <PageShell
+      kind="contacts"
+      data-testid="contacts-root"
+      eyebrow="Contact management"
+      title="Contacts"
+      actions={
         <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
           <DialogTrigger asChild>
             <Button>
@@ -139,26 +159,17 @@ function Contacts() {
               </DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="space-y-2">
-                <label htmlFor="name" className="text-sm font-medium">
-                  Name <span className="text-destructive">*</span>
-                </label>
+              <FormField id="contact-name" label="Name" required>
                 <Input
-                  id="name"
                   placeholder="Full name"
-                  required
                   value={formData.name}
                   onChange={(e) =>
                     setFormData((prev) => ({ ...prev, name: e.target.value }))
                   }
                 />
-              </div>
-              <div className="space-y-2">
-                <label htmlFor="email" className="text-sm font-medium">
-                  Email
-                </label>
+              </FormField>
+              <FormField id="contact-email" label="Email">
                 <Input
-                  id="email"
                   type="email"
                   placeholder="email@example.com"
                   value={formData.email}
@@ -166,13 +177,9 @@ function Contacts() {
                     setFormData((prev) => ({ ...prev, email: e.target.value }))
                   }
                 />
-              </div>
-              <div className="space-y-2">
-                <label htmlFor="phone" className="text-sm font-medium">
-                  Phone
-                </label>
+              </FormField>
+              <FormField id="contact-phone" label="Phone">
                 <Input
-                  id="phone"
                   type="tel"
                   placeholder="(555) 123-4567"
                   value={formData.phone}
@@ -180,13 +187,9 @@ function Contacts() {
                     setFormData((prev) => ({ ...prev, phone: e.target.value }))
                   }
                 />
-              </div>
-              <div className="space-y-2">
-                <label htmlFor="address" className="text-sm font-medium">
-                  Address
-                </label>
+              </FormField>
+              <FormField id="contact-address" label="Address">
                 <Input
-                  id="address"
                   placeholder="Street address"
                   value={formData.address}
                   onChange={(e) =>
@@ -196,24 +199,21 @@ function Contacts() {
                     }))
                   }
                 />
-              </div>
-              <div className="space-y-2">
-                <label htmlFor="notes" className="text-sm font-medium">
-                  Notes
-                </label>
+              </FormField>
+              <FormField id="contact-notes" label="Notes">
                 <Textarea
-                  id="notes"
                   placeholder="Any additional notes..."
                   value={formData.notes}
                   onChange={(e) =>
                     setFormData((prev) => ({ ...prev, notes: e.target.value }))
                   }
                 />
-              </div>
+              </FormField>
               {createMutation.isError && (
-                <p className="text-sm text-destructive">
-                  Failed to create contact. Please try again.
-                </p>
+                <Banner
+                  tone="error"
+                  title="Failed to create contact. Please try again."
+                />
               )}
               <DialogFooter>
                 <Button type="submit" disabled={createMutation.isPending}>
@@ -223,96 +223,188 @@ function Contacts() {
             </form>
           </DialogContent>
         </Dialog>
-      </div>
-
+      }
+    >
       {/* Search */}
-      <div className="relative max-w-sm">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <Input
-          placeholder="Filter contacts by name..."
-          className="pl-9"
-          value={searchFilter}
-          onChange={(e) => setSearchFilter(e.target.value)}
-        />
-      </div>
+      <form
+        role="search"
+        aria-label="Filter contacts"
+        data-testid="contacts-filter-form"
+        className="max-w-sm"
+        onSubmit={(e) => e.preventDefault()}
+      >
+        <FormField
+          id="contacts-filter"
+          label={
+            <span className="inline-flex items-center gap-1.5">
+              <Search aria-hidden="true" className="h-3.5 w-3.5" />
+              Filter contacts
+            </span>
+          }
+        >
+          <Input
+            type="search"
+            placeholder="Filter contacts by name..."
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+          />
+        </FormField>
+      </form>
 
       {/* Content */}
-      {contactsQuery.isLoading ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <ContactCardSkeleton key={i} />
-          ))}
-        </div>
-      ) : contactsQuery.isError ? (
-        <DataErrorState
-          message="Couldn't load contacts."
-          onRetry={() => contactsQuery.refetch()}
-        />
-      ) : contacts.length === 0 ? (
-        <div className="flex flex-col items-center gap-2">
-          <EmptyState
-            icon={Users}
-            title="No contacts yet"
-            description="Add your first contact to get started."
+      <div data-testid="contacts-body">
+        {contactsQuery.isLoading || contactsQuery.isPlaceholderData ? (
+          <div
+            role="status"
+            aria-label="Loading contacts"
+            aria-busy="true"
+            data-testid="contacts-loading"
+            className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4"
+          >
+            {Array.from({ length: 4 }).map((_, i) => (
+              <ContactCardSkeleton key={i} />
+            ))}
+          </div>
+        ) : contactsQuery.isError ? (
+          <DataErrorState
+            message="Couldn't load contacts."
+            onRetry={() => contactsQuery.refetch()}
           />
-          <Button onClick={() => setDialogOpen(true)}>
-            <UserPlus className="h-4 w-4" />
-            Add Contact
-          </Button>
-        </div>
-      ) : filteredContacts.length === 0 ? (
-        <EmptyState icon={Search} title="No contacts match your search" />
-      ) : (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
-          {filteredContacts.map((contact) => (
-            <Card key={contact.id}>
-              <CardHeader>
-                <CardTitle className="text-lg">{contact.name}</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-1.5">
-                {contact.email && (
-                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Mail className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{contact.email}</span>
-                  </div>
-                )}
-                {contact.phone && (
-                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Phone className="h-3.5 w-3.5 shrink-0" />
-                    <span>{contact.phone}</span>
-                  </div>
-                )}
-                {contact.notes && (
-                  <p className="line-clamp-2 text-sm text-muted-foreground">
-                    {contact.notes}
-                  </p>
-                )}
-              </CardContent>
-              <CardFooter>
-                <Link
-                  to={`/contacts/${contact.id}`}
-                  className={buttonVariants({ variant: "outline", size: "sm" })}
-                >
-                  View Details
-                </Link>
-              </CardFooter>
-            </Card>
-          ))}
-        </div>
-      )}
+        ) : contacts.length === 0 ? (
+          <div className="flex flex-col items-center gap-2">
+            <EmptyState
+              icon={Users}
+              title="No contacts yet"
+              description="Add your first contact to get started."
+            />
+            <Button onClick={() => setDialogOpen(true)}>
+              <UserPlus className="h-4 w-4" />
+              Add Contact
+            </Button>
+          </div>
+        ) : filteredContacts.length === 0 ? (
+          <EmptyState icon={Search} title="No contacts match your search" />
+        ) : (
+          <div
+            role="list"
+            aria-label="Contacts"
+            data-testid="contacts-grid"
+            className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4"
+          >
+            {filteredContacts.map((contact) => {
+              const hasContactDetails =
+                Boolean(contact.email) ||
+                Boolean(contact.phone) ||
+                Boolean(contact.notes);
+
+              return (
+                <Card key={contact.id} role="listitem">
+                  <CardHeader>
+                    <CardTitle className="text-lg">{contact.name}</CardTitle>
+                  </CardHeader>
+                  {hasContactDetails && (
+                    <CardContent>
+                      <KVList
+                        aria-label={`${contact.name} contact details`}
+                        data-testid={`contact-card-details-${contact.id}`}
+                        className="gap-2"
+                      >
+                        {contact.email && (
+                          <KV
+                            label={
+                              <span className="inline-flex items-center gap-1.5">
+                                <Mail className="h-3.5 w-3.5 shrink-0" />
+                                Email
+                              </span>
+                            }
+                            value={
+                              <span className="block truncate">
+                                {contact.email}
+                              </span>
+                            }
+                            className="grid-cols-[auto_minmax(0,1fr)] gap-2 py-0"
+                            valueClassName="text-left text-muted-foreground"
+                          />
+                        )}
+                        {contact.phone && (
+                          <KV
+                            label={
+                              <span className="inline-flex items-center gap-1.5">
+                                <Phone className="h-3.5 w-3.5 shrink-0" />
+                                Phone
+                              </span>
+                            }
+                            value={
+                              <span
+                                className="block truncate"
+                                title={contact.phone}
+                              >
+                                {contact.phone}
+                              </span>
+                            }
+                            className="grid-cols-[auto_minmax(0,1fr)] gap-2 py-0"
+                            valueClassName="text-left text-muted-foreground"
+                          />
+                        )}
+                        {contact.notes && (
+                          <KV
+                            label="Notes"
+                            value={
+                              <span className="line-clamp-2">
+                                {contact.notes}
+                              </span>
+                            }
+                            className="grid-cols-[auto_minmax(0,1fr)] gap-2 py-0"
+                            valueClassName="text-left text-muted-foreground"
+                          />
+                        )}
+                      </KVList>
+                    </CardContent>
+                  )}
+                  <CardFooter>
+                    <Link
+                      to={`/contacts/${contact.id}`}
+                      aria-label={`View details for ${contact.name}`}
+                      className={buttonVariants({
+                        variant: "outline",
+                        size: "sm",
+                      })}
+                    >
+                      View Details
+                    </Link>
+                  </CardFooter>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Pagination (hidden when filtering) */}
-      {!contactsQuery.isLoading && !isFiltering && total > PAGE_LIMIT && (
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-muted-foreground">
-            Showing {offset + 1}&ndash;{Math.min(offset + PAGE_LIMIT, total)} of{" "}
-            {total} contacts
+      {showPagination && (
+        <nav
+          aria-label="Contacts pagination"
+          data-testid="contacts-pagination"
+          aria-busy={contactsQuery.isFetching}
+          className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p
+            role="status"
+            data-testid="contacts-pagination-status"
+            className="text-sm text-muted-foreground"
+          >
+            Showing {paginationStart}&ndash;{paginationEnd} of {paginationTotal}{" "}
+            contacts
           </p>
-          <div className="flex gap-2">
+          <div
+            role="group"
+            aria-label="Contacts pagination actions"
+            className="flex flex-wrap gap-2"
+          >
             <Button
               variant="outline"
               size="sm"
-              disabled={!hasPrevPage}
+              disabled={contactsQuery.isFetching || !hasPrevPage}
               onClick={() => setPage((p) => p - 1)}
             >
               Previous
@@ -320,15 +412,15 @@ function Contacts() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!hasNextPage}
+              disabled={contactsQuery.isFetching || !hasNextPage}
               onClick={() => setPage((p) => p + 1)}
             >
               Next
             </Button>
           </div>
-        </div>
+        </nav>
       )}
-    </div>
+    </PageShell>
   );
 }
 

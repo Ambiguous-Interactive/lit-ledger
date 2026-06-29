@@ -5,9 +5,110 @@ import {
   screen,
   userEvent,
   waitFor,
+  within,
 } from "@/test/test-utils";
 import FilterPanel from "@/components/FilterPanel";
 import type { BookFilters } from "@/lib/types";
+
+describe("FilterPanel design-system contract", () => {
+  it("renders a named responsive filter panel with visible labeled controls", async () => {
+    renderWithProviders(
+      <FilterPanel filters={{ language: "en" }} onFiltersChange={() => {}} />,
+    );
+
+    const panel = screen.getByRole("region", {
+      name: /filter and sort library/i,
+    });
+    expect(panel).toHaveAttribute("data-testid", "library-filter-panel");
+    expect(panel).toHaveAttribute("data-active-filters", "true");
+    expect(panel).toHaveClass("flex", "flex-col");
+
+    expect(
+      within(panel)
+        .getByLabelText(/^category$/i)
+        .closest('[data-form-field="filter-category"]'),
+    ).toBeInTheDocument();
+    expect(
+      within(panel)
+        .getByLabelText(/^tag$/i)
+        .closest('[data-form-field="filter-tag"]'),
+    ).toBeInTheDocument();
+    expect(
+      within(panel)
+        .getByLabelText(/^language$/i)
+        .closest('[data-form-field="filter-language"]'),
+    ).toBeInTheDocument();
+    expect(
+      within(panel)
+        .getByLabelText(/^reading status$/i)
+        .closest('[data-form-field="filter-reading-status"]'),
+    ).toBeInTheDocument();
+    expect(
+      within(panel)
+        .getByLabelText(/^sort by$/i)
+        .closest('[data-form-field="filter-sort"]'),
+    ).toBeInTheDocument();
+  });
+
+  it("groups source and media-type checkboxes with visible legends", async () => {
+    renderWithProviders(
+      <FilterPanel filters={{}} onFiltersChange={() => {}} />,
+    );
+
+    const panel = screen.getByRole("region", {
+      name: /filter and sort library/i,
+    });
+    const sources = await within(panel).findByRole("group", {
+      name: /^source$/i,
+    });
+    const mediaTypes = within(panel).getByRole("group", {
+      name: /^media type$/i,
+    });
+
+    expect(sources).toHaveAttribute("data-testid", "filter-panel-sources");
+    expect(mediaTypes).toHaveAttribute(
+      "data-testid",
+      "filter-panel-media-types",
+    );
+    expect(within(sources).getByLabelText(/^calibre$/i)).toBeInTheDocument();
+    expect(
+      within(mediaTypes).getByLabelText(/^physical$/i),
+    ).toBeInTheDocument();
+  });
+
+  it("marks inactive filters and exposes a clear-filters command only when needed", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn<(f: BookFilters) => void>();
+    const { rerender } = renderWithProviders(
+      <FilterPanel filters={{}} onFiltersChange={onChange} />,
+    );
+
+    const inactivePanel = screen.getByRole("region", {
+      name: /filter and sort library/i,
+    });
+    expect(inactivePanel).toHaveAttribute("data-active-filters", "false");
+    expect(
+      within(inactivePanel).queryByRole("button", { name: /clear filters/i }),
+    ).toBeNull();
+
+    rerender(
+      <FilterPanel
+        filters={{ mediaTypes: ["physical"] }}
+        onFiltersChange={onChange}
+      />,
+    );
+
+    const activePanel = screen.getByRole("region", {
+      name: /filter and sort library/i,
+    });
+    expect(activePanel).toHaveAttribute("data-active-filters", "true");
+
+    await user.click(
+      within(activePanel).getByRole("button", { name: /clear filters/i }),
+    );
+    expect(onChange).toHaveBeenCalledWith({});
+  });
+});
 
 describe("FilterPanel source filter", () => {
   it("renders one checkbox per surfaced registry source", async () => {

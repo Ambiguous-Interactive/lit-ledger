@@ -785,6 +785,52 @@ describe("SetupWizard", () => {
       expect(putCalled).toBe(false);
     });
 
+    it("names the Calibre draft status badge while creation is pending", async () => {
+      installWizardAt("calibre");
+      installConfigDefaults({ calibre_enabled: "true" });
+      const create = createDeferred();
+      const user = userEvent.setup();
+      let createStarted = false;
+      server.use(
+        http.post("/api/calibre/libraries", async () => {
+          createStarted = true;
+          await create.promise;
+          return HttpResponse.json({
+            data: {
+              id: 51,
+              name: "My Calibre Library",
+              libraryPath: "/cal/lib",
+              isActive: true,
+              lastSyncAt: null,
+            },
+          });
+        }),
+      );
+
+      renderWithProviders(<SetupWizard />, { initialEntries: ["/setup"] });
+
+      await typeInto(
+        user,
+        (await screen.findByLabelText(/library path/i)) as HTMLInputElement,
+        "/cal/lib",
+      );
+      await clickWhenEnabled(
+        user,
+        screen.getByRole("button", { name: /save & continue/i }),
+      );
+
+      try {
+        await waitFor(() => {
+          expect(createStarted).toBe(true);
+        });
+        expect(screen.getByText("Pending")).toHaveAccessibleName(
+          "Calibre library 1 status pending",
+        );
+      } finally {
+        create.resolve();
+      }
+    });
+
     it("Save & Continue creates library when enabled and persists flag", async () => {
       installWizardAt("calibre");
       installConfigDefaults({ calibre_enabled: "true" });
@@ -1230,6 +1276,27 @@ describe("SetupWizard", () => {
   });
 
   describe("Complete step", () => {
+    it("names final summary badges by setup step", async () => {
+      installWizardAt("complete", {
+        data_directory: "completed",
+        calibre: "skipped",
+        import: "skipped",
+        external_apis: "completed",
+        llm: "skipped",
+        theme: "completed",
+      });
+
+      renderWithProviders(<SetupWizard />, { initialEntries: ["/setup"] });
+
+      await screen.findByRole("heading", { name: /you're all set/i });
+      expect(
+        screen.getByLabelText("Data Directory setup done"),
+      ).toHaveTextContent("Done");
+      expect(screen.getByLabelText("Calibre setup skipped")).toHaveTextContent(
+        "Skipped",
+      );
+    });
+
     it("surfaces finish persistence errors and does not mark the wizard complete", async () => {
       installWizardAt("complete", {
         data_directory: "completed",

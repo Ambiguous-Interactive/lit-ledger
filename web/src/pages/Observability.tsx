@@ -18,6 +18,7 @@
  * `<RequireAdmin>` there without touching this file.
  */
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
+import PageShell from "@/components/page-shell";
 
 import { RequestRatePanel } from "@/components/observability/RequestRatePanel";
 import { LatencyPanel } from "@/components/observability/LatencyPanel";
@@ -33,18 +34,13 @@ function Observability() {
   useRealtimeInvalidate(["system", "otel", "jobs", "deps"]);
 
   return (
-    <div className="flex flex-col gap-6">
-      <header className="flex flex-col gap-1">
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">
-          Observability
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Live HTTP, latency, errors, jobs, dependency health, and event-bus
-          activity. Backed by the in-process OTEL ring buffer; restart-bound
-          history is cleared on reboot. For cross-restart history use the
-          provisioned Grafana dashboards.
-        </p>
-      </header>
+    <PageShell
+      kind="observability"
+      data-testid="observability-root"
+      eyebrow="Operations telemetry"
+      title="Observability"
+      description="Live HTTP, latency, errors, jobs, dependency health, and event-bus activity. Backed by the in-process OTEL ring buffer; restart-bound history is cleared on reboot. For cross-restart history use the provisioned Grafana dashboards."
+    >
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <RequestRatePanel />
         <LatencyPanel />
@@ -53,7 +49,7 @@ function Observability() {
         <DependencyHealthPanel />
         <EventTailPanel />
       </div>
-    </div>
+    </PageShell>
   );
 }
 

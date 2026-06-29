@@ -106,7 +106,7 @@ export function EventTailPanel({
         className="max-h-72 overflow-y-auto rounded-md border border-border"
         data-testid="observability-event-tail-table"
       >
-        <table className="w-full text-xs">
+        <table className="w-full text-xs" aria-label="Live event tail">
           <thead className="bg-muted text-left text-muted-foreground">
             <tr>
               <th className="px-2 py-1 font-medium">Time</th>

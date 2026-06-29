@@ -100,6 +100,76 @@ describe("PathInputWithBrowser", () => {
     expect(onChange).toHaveBeenCalledWith("/home");
   });
 
+  it("can browse from a separate initial path and route selection through onBrowseSelect", async () => {
+    server.use(
+      http.get("/api/fs/roots", () =>
+        HttpResponse.json({ data: [{ path: "/home", label: "Home" }] }),
+      ),
+      http.get("/api/fs/browse", ({ request }) => {
+        const url = new URL(request.url);
+        const path = url.searchParams.get("path") ?? "";
+        return HttpResponse.json({
+          data: { path, parent: "", entries: [] },
+        });
+      }),
+    );
+    installStat();
+    const onChange = vi.fn();
+    const onBrowseSelect = vi.fn();
+    const user = userEvent.setup();
+    renderWithProviders(
+      <PathInputWithBrowser
+        id="p"
+        value="Author/Book/cover.jpg"
+        onChange={onChange}
+        onBrowseSelect={onBrowseSelect}
+        browseInitialPath="/home"
+        aria-label="path"
+      />,
+    );
+
+    await user.click(screen.getByTestId("path-input-browse-btn"));
+    const selectBtn = await screen.findByTestId("fs-select-btn");
+    await waitFor(() => expect(selectBtn).not.toBeDisabled());
+    await user.click(selectBtn);
+
+    expect(onBrowseSelect).toHaveBeenCalledWith("/home");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to the visible value when an empty browse initial path is provided", async () => {
+    const browsePaths: string[] = [];
+    server.use(
+      http.get("/api/fs/roots", () =>
+        HttpResponse.json({ data: [{ path: "/home", label: "Home" }] }),
+      ),
+      http.get("/api/fs/browse", ({ request }) => {
+        const url = new URL(request.url);
+        const path = url.searchParams.get("path") ?? "";
+        browsePaths.push(path);
+        return HttpResponse.json({
+          data: { path, parent: "", entries: [] },
+        });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(
+      <PathInputWithBrowser
+        id="p"
+        value="Author/Book/cover.jpg"
+        onChange={() => {}}
+        browseInitialPath=""
+        aria-label="path"
+      />,
+    );
+
+    await user.click(screen.getByTestId("path-input-browse-btn"));
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    await waitFor(() => expect(browsePaths).toContain("/home"));
+    expect(browsePaths).not.toContain("Author/Book/cover.jpg");
+  });
+
   it("shows a valid icon when purposeHint=writable_dir and stat says writable", async () => {
     installStat(true, true);
     renderWithProviders(

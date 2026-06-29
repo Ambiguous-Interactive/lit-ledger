@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { SliderWithInput } from "@/components/ui/slider-with-input";
 import { Textarea } from "@/components/ui/textarea";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { PathInputWithBrowser } from "@/components/filesystem";
 import type { Setting } from "@/lib/settings-registry";
@@ -89,7 +89,11 @@ export function SettingField({
       <label htmlFor={fieldId} className="text-sm font-medium text-foreground">
         {setting.label}
         {isModified && (
-          <Badge variant="secondary" className="ml-2 align-middle">
+          <Badge
+            variant="secondary"
+            className="ml-2 align-middle"
+            aria-hidden="true"
+          >
             Modified
           </Badge>
         )}
@@ -147,12 +151,10 @@ export function SettingField({
     case "bool":
       control = (
         <div className="flex items-center gap-2">
-          <Checkbox
+          <Switch
             id={fieldId}
             checked={isBoolValue(currentValue)}
-            onCheckedChange={(next) =>
-              onChange(next === true ? "true" : "false")
-            }
+            onCheckedChange={(next) => onChange(next ? "true" : "false")}
             disabled={disabled}
             aria-describedby={description ? descriptionId : undefined}
           />

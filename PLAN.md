@@ -2585,7 +2585,12 @@ Enforce library-scoped access everywhere catalog or media data can leak.
     administered library.
   - `PUT /api/library-memberships` ✅ grant/change/revoke an existing user's
     library role with transaction-coupled audit.
-- Collection CRUD and membership-aware book assignment APIs.
+- Collection CRUD and membership-aware book assignment APIs. ✅
+  `GET/POST/PUT/DELETE /api/collections` now list, create, update, and delete
+  collections inside one library, while `GET/PUT/DELETE /api/collection-books`
+  list and edit same-library book assignments. Reads are member-visible,
+  writes require instance admin, library_admin, or contributor, readers are
+  denied, and non-members/cross-library books are existence-hidden.
 
 ### Acceptance Criteria
 
@@ -2594,7 +2599,8 @@ Enforce library-scoped access everywhere catalog or media data can leak.
 - A contributor can upload and edit allowed metadata.
 - A library admin can list, grant, change, and revoke existing-user memberships
   for libraries they administer. ✅
-- A library admin can manage collections. (Future collection schema/API work.)
+- A library admin can manage collections. ✅ Initial collection schema/API work
+  is complete for metadata CRUD and same-library book assignments.
 - Instance admin can manage global server settings.
 
 ### Tests
@@ -2620,12 +2626,17 @@ Enforce library-scoped access everywhere catalog or media data can leak.
   admin-scoped route, the unsafe-admin token/loopback guard suite, and the
   end-to-end `TestAdminScopedRoutesRejectNonAdminBearer` 401/403/allow matrix
   across config, deps, source configs, sync, filesystem, and backups surfaces.
-- Shared-library and direct membership-management tests. ✅
+- Shared-library, direct membership-management, and collection tests. ✅
   `TestLibrariesListScopesToPrincipalMemberships` asserts member-visible
   library lists are SQL-filtered and instance admins see all libraries.
   `TestLibraryMembershipManagementPerLibraryAuthorizationAndAudit` asserts
   library admins can list/grant/revoke only inside administered libraries and
   that direct grant/revoke writes emit audit events.
+  `TestCollectionRepositoryContract` covers SQLite/Postgres collection CRUD,
+  visibility filtering, same-library assignment, idempotent duplicate adds, and
+  cascade deletion. `TestCollectionAPIsMembershipAuthorizationAndBookAssignment`
+  covers member reads, reader mutation denial, contributor writes,
+  cross-library hiding, and same-library book assignment.
 
 ## Phase 6.5: Product UX And Design System Foundation
 
@@ -2706,11 +2717,402 @@ UI surface area.
         stat-card, data-error, empty-state, source/media strip, and density
         contracts. Focused tests pin the page-shell marker/header contract and
         zero-count reading-shelf badge links.
-  - [ ] library grid/list/filtering.
-  - [ ] book detail/edit.
-  - [ ] contacts, loans, and membership management.
-  - [ ] activity and observability.
-  - [ ] imports/exports, ebook sync, source configuration, and Calibre screens.
+  - [x] Library page shell/header for grid/list/filtering. ✅ Migrated the
+        Library surface onto the reusable `PageShell` contract with a
+        standardized `ll-eyebrow` catalog label, token-scale `ll-serif`
+        heading, and shared `Button` actions for search exit, enrichment, and
+        add-book flows while preserving the existing search/filter/grid/list
+        body behavior.
+  - [x] Library empty catalog state. ✅ The unfiltered empty-library body now
+        renders through shared `EmptyState` with the preserved title,
+        description, and add-book action as an internal link.
+  - [x] Library filtered empty-results state. ✅ The filtered zero-results body
+        now renders through shared `EmptyState` with the preserved copy and a
+        native clear-filters command button.
+  - [x] Library search empty-results state. ✅ The full-text search zero-results
+        body now renders through shared `EmptyState` with the preserved query
+        copy and a native clear-search command button.
+  - [x] Library loading states. ✅ Grid and list loading bodies now keep their
+        existing skeleton layouts inside an accessible busy/live loading region
+        with stable view-mode hooks and screen-reader labels.
+  - [x] Library error states. ✅ Catalog and search fetch failures now render
+        through a Library-scoped degraded-state wrapper around `DataErrorState`,
+        preserving subtle status semantics and retry behavior with stable
+        query/view-mode hooks.
+  - [x] Library selected-action bar. ✅ Bulk selection now renders through a
+        Library-scoped action bar with a dedicated polite selection status,
+        named action group, stable selected-count hooks, and mobile-first
+        stacked-to-inline layout while preserving Clear and Enrich selected
+        behavior.
+  - [x] Library filter controls. ✅ The Library filter panel now renders as a
+        named design-system region with visible `FormField` labels for scalar
+        controls, semantic fieldset/legend groups for source and media-type
+        checkboxes, an active-filter marker, and a mobile-first stacked control
+        layout while preserving URL-backed filter behavior.
+  - [x] Library grid/list selection controls. ✅ Bulk selection now uses the
+        shared `Checkbox` primitive in both grid cards and list rows, exposes
+        stable selected-state hooks, highlights selected list rows through the
+        shared table selected-state contract, and preserves row/card navigation
+        prevention for checkbox clicks.
+  - [x] Library list row/table density. ✅ List view now exposes a named
+        `Library books` table with a stable list-table hook, comfortable density
+        markers on the table and rows, selected-row state styling, compact
+        cell-padding markers, and a responsive minimum table width for narrow
+        viewports.
+  - [x] Library grid card/body density. ✅ Grid view now exposes a stable
+        `library-grid` hook with comfortable density markers, mobile-safe
+        `auto-fill` card tracks, matching loading-skeleton grid spacing, and
+        min-width-safe card wrappers while preserving the shared `BookCard`
+        primitive and bulk-selection behavior.
+  - [x] Library responsive mobile layout audit. ✅ Search controls now use
+        labeled search semantics plus min-width-safe mobile-first wrappers, the
+        view/pagination toolbar stacks on narrow screens with pressed-state view
+        buttons and no empty search-mode placeholder, pagination controls can
+        wrap, and the app shell main column is `min-w-0` so wide list tables
+        scroll inside their table wrapper instead of widening the page. A
+        Playwright audit covers catalog, list, and search modes at mobile,
+        tablet, and desktop widths.
+  - [x] Book Detail page shell/header. ✅ Migrated the Book Detail success
+        state onto the shared `PageShell` contract with a design-system eyebrow,
+        serif token-scale title, subtitle/source/media summary row, and shared
+        `Button` actions for back, Calibre history, edit, and delete while
+        preserving the existing detail body and dialogs.
+  - [x] Book add/edit form page shell/header. ✅ Migrated the create/edit book
+        form success states onto `PageShell` with a shared `Book form` eyebrow,
+        serif token-scale title, loaded-book description in edit mode, and an
+        accessible shared back action while preserving the existing form card,
+        metadata editor, and submit/cancel behavior.
+  - [x] Book add/edit core form fields. ✅ Added a shared `FormField` primitive
+        for label/control/required/help/error wiring, migrated the BookForm core
+        text/number/date/textarea controls onto it, and made the page/language
+        metadata pair mobile-first with a `sm:grid-cols-2` layout.
+  - [x] Book add/edit cover image path browser. ✅ Migrated the Cover Image Path
+        field from a raw text-only path entry to `PathInputWithBrowser` in file
+        mode, limited to common image extensions, and normalizes browser-picked
+        files under the active Calibre root or its canonical filesystem path
+        back to the Calibre-relative `coverImagePath` contract. The browser
+        stays disabled while the active root/canonical-root queries are still
+        loading, and absolute-path plus URL-shaped submit errors are announced
+        on the cover field.
+  - [x] Book add/edit form-level status errors. ✅ Migrated title/page-count and
+        create/update mutation failures from a raw destructive paragraph to the
+        shared `Banner` error status with `role="alert"` semantics and focused
+        coverage for validation and API-failure paths.
+  - [x] Book edit metadata editor status and control wiring. ✅ Migrated
+        relationship save/quick-add failures to shared `Banner` error status
+        and wrapped the author/category/tag select controls plus quick-add
+        author input in `FormField` so labels, descriptions, and stable
+        field markers are consistent with the rest of BookForm.
+  - [x] Book edit metadata editor relationship-list/removal refinements.
+        ✅ Linked authors, categories, and tags now render as semantic lists, and
+        their remove affordances use the shared `IconButton` contract with
+        accessible labels, hover titles, focus styling, and disabled state.
+  - [x] Book Detail body relationship-list refinements. ✅ Linked authors,
+        categories, and tags in the read-only detail body now render as named
+        semantic lists with list items while preserving lookup fallbacks and tag
+        color badges.
+  - [x] Book Detail body row-list/action refinements. ✅ Available editions,
+        edition copies, and populated loan history now render as explicitly
+        named markerless lists, and their download/view-all row actions route
+        through shared `Button` styling while preserving href/download behavior.
+  - [x] Book Detail delete-dialog status refinements. ✅ Delete mutation
+        failures now render through the shared `Banner` error status with
+        `role="alert"` semantics while preserving the existing dialog copy and
+        retry/cancel controls.
+  - [x] Book Detail fallback-state shell refinements. ✅ Loading, load-error,
+        invalid-ID, and missing-book states now render through the shared
+        `PageShell` with the production back action while preserving existing
+        loading skeleton, retry, and not-found copy.
+  - [x] Book Detail empty body-state refinements. ✅ Empty Editions & Copies and
+        Loan History card bodies now render through the shared `EmptyState`
+        primitive while preserving existing empty-state copy.
+  - [x] Book Detail relationship-query state refinements. ✅ The Authors,
+        Categories & Tags card now remains visible during relationship loading
+        and load failures, using skeleton rows and compact `DataErrorState`
+        retry affordances while preserving linked, fallback, empty, and
+        last-known relationship data during failed background refetches.
+  - [x] Book Detail loan-history loading-state refinements. ✅ The Loan History
+        card now exposes a named busy status with stable test hooks while
+        preserving its existing skeleton layout before loans resolve.
+  - [x] Book Detail enrichment-panel status refinements. ✅ Metadata fetch
+        failures, apply validation failures, apply mutation failures, and apply
+        success now render through shared `Banner` statuses while preserving
+        existing copy, roles, and selection-preservation behavior.
+  - [x] Book Detail enrichment-panel source-summary refinements. ✅ Current
+        source results and previous enrichment sources now render as
+        heading-labeled semantic lists with stable hooks while preserving source
+        names, fetched timestamps, statuses, and expand controls.
+  - [x] Book Detail enrichment-panel apply-table refinements. ✅ The Apply to
+        Book selector now exposes a named, described table, per-field source
+        selects announce both field and purpose, and apply/dismiss controls sit
+        in a named action group while preserving dynamic apply counts and
+        existing selection behavior.
+  - [x] Contacts page shell/header. ✅ The Contacts list now uses the shared
+        production `PageShell` with the design-system eyebrow, serif page title,
+        stable shell/header hooks, and existing Add Contact dialog action while
+        preserving search, loading/error/empty states, cards, and pagination.
+  - [x] Loans page shell/header. ✅ Active Loans now uses the shared production
+        `PageShell` with the design-system eyebrow, serif page title, stable
+        shell/header hooks, and the existing successful-load summary while
+        preserving loading/error/empty states, loan rows, return actions, and
+        mutation-error behavior.
+  - [x] Contact Detail loaded page shell/header. ✅ The loaded contact detail
+        view now uses the shared production `PageShell` with the design-system
+        eyebrow, serif contact title, stable shell/header hooks, Back/Edit
+        actions, and the existing email/phone summary while preserving contact
+        info, loans, edit dialog, return actions, and mutation-error behavior.
+  - [x] Contact Detail fallback shells. ✅ Loading, load-error, invalid-ID, and
+        missing-contact states now render inside the shared production
+        `PageShell` with stable shell/header hooks, serif fallback titles, and a
+        shared Back to Contacts action while preserving skeleton, retry, and
+        not-found copy.
+  - [x] Contact Detail information card. ✅ The Contact Information card now
+        exposes a stable card/list hook and renders contact fields through the
+        shared semantic `KVList`/`KV` primitive with heading semantics while
+        preserving optional name, email, phone, address, and notes content.
+  - [x] Contact Detail edit dialog. ✅ The Edit Contact dialog now routes its
+        name, email, phone, address, and notes controls through the shared
+        `FormField` primitive with stable edit-field hooks and required-state
+        announcement, and update failures render through the shared error
+        `Banner` while preserving prefill, submit, close, and mutation
+        behavior.
+  - [x] Contact Detail loans body. ✅ The loans card now exposes stable hooks,
+        a named busy loading status, shared compact empty-state semantics, and a
+        named table for populated loans while preserving View all loans,
+        per-loan status badges, return actions, and mutation-error behavior.
+  - [x] Active Loans body. ✅ The Active Loans page body now exposes a stable
+        body hook, named busy loading status, shared empty-state coverage, and a
+        named table for populated loans while preserving contact links, overdue
+        highlighting, status badges, return actions, and mutation-error
+        behavior.
+  - [x] Loan return failure banners. ✅ Contact Detail and Active Loans return
+        mutation failures now render through the shared error `Banner` with
+        alert semantics while preserving row return actions, pending disabled
+        states, query invalidation, and retry behavior.
+  - [x] Contacts body. ✅ The Contacts list body now exposes stable hooks, a
+        named busy loading status, shared empty/filtered-empty states under the
+        body, and a named semantic contacts list while preserving search
+        filtering, cards, Add Contact affordances, detail links, and pagination.
+  - [x] Contacts card details. ✅ Contacts cards now render optional email,
+        phone, and notes through the shared semantic `KVList`/`KV` primitive
+        with stable per-card detail hooks and labelled contact-detail lists
+        while preserving card titles, optional-row omission, detail links, and
+        filtering behavior.
+  - [x] Contacts filter control. ✅ The Contacts name filter now renders as a
+        named search form with a shared `FormField` label, stable
+        `contacts-filter` hook, searchbox semantics, and preserved placeholder,
+        local filtering, and filtered-empty behavior.
+  - [x] Contacts pagination controls. ✅ Contacts pagination now renders as a
+        named navigation landmark with a live range status, stable pagination
+        hooks, and a labelled Previous/Next action group while preserving
+        limit/offset requests, disabled states, and page navigation behavior.
+  - [x] Contacts add-contact dialog. ✅ The Add Contact dialog now routes its
+        name, email, phone, address, and notes controls through the shared
+        `FormField` primitive with stable field hooks and required-state
+        announcement, and create failures render through the shared error
+        `Banner` while preserving submit, reset, and close behavior.
+  - [x] Remaining contacts and loans surfaces. ✅ Contacts, Contact Detail, and
+        Active Loans now render through production page shells, shared form
+        fields, semantic bodies/lists/tables/KV rows, shared empty/loading/error
+        states, mutation failure banners, filter/search controls, pagination,
+        and dialog contracts while preserving routing, mutations, cache
+        invalidation, and existing accessible labels.
+  - [ ] Membership management UI. (Partially shipped: the route shell and
+        existing-row role change/revoke controls exist; invite/add-existing-user
+        workflows remain open.)
+    - [x] Membership management web API wrappers. ✅ The web `fetchApi` layer
+          now wraps `/api/libraries` and `/api/library-memberships` list/upsert
+          operations with domain payload types, auth-refresh behavior, focused
+          URL/body tests, and neutral MSW defaults for future routed membership
+          UI tests.
+    - [x] Membership management read-only route shell. ✅ `/settings/memberships`
+          now renders through the production `PageShell`, appears in Tools
+          navigation, lists managed libraries, loads the selected library's
+          membership rows, and exposes a named membership table while preserving
+          auth-refresh API behavior, route reachability, loading/error/empty
+          states, and deferred mutation controls.
+    - [x] Membership management role update controls. ✅ Membership rows now
+          expose member-specific role selects and Save actions wired to
+          `PUT /api/library-memberships`, allowing existing memberships to move
+          between library admin, contributor, reader, and revoked roles while
+          preserving selected-library scoping, auth-refresh API behavior, table
+          semantics, disabled unchanged rows, mutation invalidation, and
+          deferred invite/add-existing-user workflows.
+  - [x] activity and observability. ✅ Activity, drill-down, and Observability
+        surfaces now use production page shells, shared progress/status/table
+        contracts, named record tables, keyboardable route-filter controls, and
+        context-specific status badges while preserving realtime behavior, OTel
+        filters, diagnostics, empty/loading/error states, and query wiring.
+    - [x] Activity and Observability page shells. ✅ The top-level Activity
+          and admin Observability routes now render through the shared
+          `PageShell` primitive with stable root/header hooks and design-system
+          eyebrows/titles while preserving activity loading/error/SSE behavior,
+          observability realtime invalidation, and panel composition.
+    - [x] Activity drill-down page shell. ✅ The `/activity/:kind/:id` drill-down
+          now renders through the shared `PageShell` primitive with stable
+          root/header/title hooks, a shell-level Back action/status badge, and
+          the existing progress affordance while preserving OTel filter params,
+          tab fetching, empty/record states, and terminal polling-stop behavior.
+    - [x] Activity drill-down signal states. ✅ The Logs/Spans/Events signal
+          panels now expose named busy loading statuses, compact shared retry
+          error states, and shared empty-state hooks while preserving lazy tab
+          fetches, OTel activity filter params, record rendering, retry
+          behavior, and terminal polling-stop behavior.
+    - [x] Observability queue progress bars. ✅ The Active jobs
+          `QueueDepthPanel` now renders each job meter through the shared
+          `Progress` primitive with per-job accessible names and canonical
+          clamping/ARIA semantics while preserving visible percent labels,
+          status badges, empty/error states, and `/api/activity` query behavior.
+    - [x] Activity jobs list progress bars. ✅ The shared `JobsPanel` used by
+          Activity now renders each row meter through the shared `Progress`
+          primitive with canonical clamping/indeterminate ARIA semantics while
+          preserving row links, status badges, cancel controls, diagnostics, and
+          finite visible percent labels.
+    - [x] Activity drill-down header progress. ✅ The `/activity/:kind/:id`
+          header progress meter now renders through the shared `Progress`
+          primitive with canonical clamping/indeterminate ARIA semantics while
+          preserving the stable progress hook, accessible label, page shell,
+          status badge, tabs, and OTel query behavior.
+    - [x] Activity drill-down signal record tables. ✅ The Logs, Spans, and
+          Events populated record tables now expose explicit accessible names
+          while preserving tab activation, OTel filter params, row rendering,
+          table columns, and existing empty/loading/error states.
+    - [x] Observability logs and event-tail record tables. ✅ The dashboard Logs
+          and Live event tail populated record tables now expose explicit
+          accessible names while preserving severity filters, export menus, row
+          rendering, load-older behavior, realtime event ordering, and existing
+          empty/error states.
+    - [x] Observability latency route legend buttons. ✅ The route-grouped
+          latency chart legend entries now use native buttons for drill-down
+          selection while preserving non-interactive legend labels, swatch
+          styling, route filter requests, keyboard activation, and clear-filter
+          behavior.
+    - [x] Observability latency route-filter clear action. ✅ The active route
+          filter clear control now exposes a specific accessible name while
+          preserving the visible Clear label, button type, route-filter badge,
+          unfiltered request restoration, and chart legend state.
+    - [x] Observability dependency aggregate status badges. ✅ The Dependency
+          health panel's aggregate healthy/degraded status badges now expose
+          specific accessible names while preserving visible badge text,
+          per-dependency row statuses, reasons, empty/error states, and
+          `/api/system/status` query behavior.
+    - [x] Observability active-job status badges. ✅ The Active jobs
+          `QueueDepthPanel` row status badges now expose job-specific accessible
+          names while preserving visible status text, badge variants, progress
+          bars, progress labels, empty/error states, and `/api/activity` query
+          behavior.
+    - [x] Activity jobs list status badges. ✅ The shared `JobsPanel` row status
+          badges now expose job-specific accessible names with stable
+          activity-key disambiguators while preserving visible status text,
+          badge variants, drill-down links, cancel controls, progress meters,
+          diagnostics, empty/loading/error states, and compact rendering.
+  - [x] imports/exports, ebook sync, source configuration, and Calibre screens.
+        ✅ Import/export history, Ebook sync, Calibre, Sources settings, and
+        setup wizard rows/actions/badges now expose context-specific accessible
+        names while preserving visible labels, status variants, mutation
+        wiring, confirmations, file-selection flows, schedule controls, and
+        existing empty/loading/error states.
+    - [x] Import/export and ebook sync history status badges. ✅ Import history
+          and Sync Events table status badges now expose row-specific
+          accessible names with stable import/event id disambiguators while
+          preserving visible status text, badge variants, semantic tone classes,
+          filenames, record counts, format badges, deletion controls, pagination,
+          and existing empty/loading/error states.
+    - [x] Import history delete actions. ✅ Import History row delete controls
+          now expose row-specific accessible names with stable import id
+          disambiguators while preserving icon-only rendering, disabled
+          mutation state, row filenames/fallback labels, status-badge names,
+          pagination, and existing empty/loading/error states.
+    - [x] Import file picker controls. ✅ LibraryThing TSV, CSV, and JSON import
+          file inputs now expose explicit picker names while preserving dropzone
+          copy, accepted file types, file-selection state, CSV header detection,
+          mutation/reset behavior, import outcomes, history labels, and existing
+          empty/loading/error states.
+    - [x] CSV import column mapping controls. ✅ CSV import column mapping
+          selects now expose column-specific accessible names while preserving
+          visible column headers, auto-detected mappings, skip-field options,
+          CSV file selection, import submission filtering, file-picker labels,
+          import outcomes, history labels, and existing empty/loading/error
+          states.
+    - [x] Ebook sync config action controls. ✅ Ebook sync config
+          Start/Stop/Delete controls, per-config webhook copy controls, and the
+          Atom feed copy control now expose config/feed-specific accessible
+          names while preserving visible labels, icon-only copy rendering,
+          running/disabled states, confirmation flow, config cards, event
+          status names, and existing empty/loading/error states.
+    - [x] Ebook sync config status badges. ✅ Ebook sync config Active/Inactive,
+          method, and Running badges now expose config-specific accessible names
+          with stable config id disambiguators while preserving visible badge
+          text, variants, folder/webhook cards, running-state rendering,
+          action-control names, event status names, and existing
+          empty/loading/error states.
+    - [x] Calibre library status badges. ✅ Calibre library card and list-row
+          status badges now expose library-specific accessible names with stable
+          library id disambiguators while preserving visible Synced/Never
+          synced/Inactive text, badge variants, icons, grid/list toggles, sync
+          actions, detail navigation, schedule summaries, and existing
+          empty/loading/error states.
+    - [x] Calibre library sync actions. ✅ Calibre library grid and list sync
+          controls now expose library-specific accessible names with stable
+          library id disambiguators while preserving visible grid labels,
+          icon-only list rendering, disabled/spinner states, sync mutation
+          routing, detail actions, grid/list toggles, and existing status-badge
+          names.
+    - [x] Calibre library detail status badges. ✅ Calibre library detail
+          overview Active/Inactive badges and sync-history row status badges now
+          expose library/run-specific accessible names with stable library and
+          sync-run id disambiguators while preserving visible badge text,
+          variants, overview metadata, recent/history table rendering, detail
+          sync controls, schedule validation, tabs, and existing
+          empty/loading/error states.
+    - [x] Calibre library detail schedule controls. ✅ Calibre library detail
+          sync/backup schedule mode toggles, create/update actions, delete
+          actions, and delete-dialog controls now expose schedule-kind-specific
+          accessible names while preserving visible button text, selected-mode
+          variants, interval/cron editing, enabled toggles, mutation states,
+          validation errors, schedule badges, tabs, and existing
+          empty/loading/error states.
+    - [x] Calibre library detail schedule status badges. ✅ Calibre library
+          detail sync/backup schedule Enabled/Paused/Not configured badges now
+          expose schedule-kind-specific accessible names with stable library id
+          disambiguators while preserving visible badge text, variants, schedule
+          cards, mode controls, create/update/delete labels, validation errors,
+          tabs, and existing empty/loading/error states.
+    - [x] Calibre library detail sync action. ✅ Calibre library detail page
+          Sync now action now exposes a library-specific accessible name with a
+          stable library id disambiguator while preserving visible button text,
+          loading/disabled state, sync mutation routing, cache invalidation,
+          detail tabs, schedule controls, and existing empty/loading/error
+          states.
+    - [x] Calibre overlap row badges and history actions. ✅ Calibre overlap
+          library-count badges, per-library presence badges, and View history
+          links now expose book/library-specific accessible names with stable
+          book and library id disambiguators while preserving visible badge/link
+          text, title resolution, sorting, history URLs, table columns, and
+          existing empty/loading/error states.
+    - [x] Source configuration status badges. ✅ The Sources settings enabled
+          and disabled badges now expose config-specific accessible names with
+          stable config id disambiguators while preserving visible badge text,
+          connector labels, source action buttons, import upload controls,
+          delete affordances, add-source dialog behavior, and existing
+          empty/loading states.
+    - [x] Source configuration action controls. ✅ The Sources settings
+          Test/Sync/Import/Delete controls now expose config-specific accessible
+          names with stable config id disambiguators while preserving visible
+          button text, upload-button semantics, connector capability gating,
+          mutation disabled states, toast messages, status badges, delete
+          confirmation, add-source dialog behavior, and existing empty/loading
+          states.
+    - [x] Setup wizard Calibre draft status badges. ✅ The Calibre setup draft
+          Pending/Success/Failed badges now expose row-specific accessible
+          names while preserving visible badge text, variants, multi-library
+          draft rendering, save/skip behavior, failure acknowledgement, warning
+          banners, schedules, and existing race guards.
+    - [x] Setup wizard completion summary badges. ✅ The final setup summary
+          Done/Skipped badges now expose step-specific accessible names while
+          preserving visible badge text, variants, icons, summary row labels,
+          finish persistence, error handling, and wizard-completion cache
+          behavior.
 - [x] Define the mobile token/theme module for `apps/mobile` so Expo screens
       share the same semantic palette, typography intent, spacing, and density
       rules instead of re-creating web styles by hand. ✅ Added
@@ -2870,16 +3272,138 @@ rather than re-opening Phase 6.5.
 - [x] Update `.llm/design-system.md` for the four-theme model, the revised
       density table, the dispatch typography/heading treatment, and the
       identity-accent-vs-AA-button-shade rule. ✅
-- [ ] Promote the reworked export primitives to typed, accessible
-      `web/src/components/ui/` components with red-green coverage: `Stars`
-      (rating), `Switch`/`Toggle` (`role="switch"`), a standalone `Segmented`,
-      `KV` (key/value row), `BookCard`, and the multi-style `BookCover`
-      (generated art is fallback/empty only; real covers route through
-      `/api/books/{id}/cover`).
-- [ ] Migrate the Phase 6.5 deferred admin surfaces to the production design
-      system: library grid/list/filtering, book detail/edit, contacts/loans/
-      membership, imports/exports + ebook sync + Calibre/source config, and
-      settings.
+- [x] Promote `Stars` (rating) from the reworked export into a typed,
+      accessible `web/src/components/ui/` primitive with red-green coverage. ✅
+      `Stars` now supports read-only rating images, interactive radio-group
+      rating, hover previews, disabled state, and keyboard changes; the legacy
+      `RatingWidget` delegates to it while preserving rate/clear/read-only
+      behavior.
+- [x] Promote `Switch`/`Toggle` from the reworked export into a typed,
+      accessible `web/src/components/ui/` primitive with red-green coverage. ✅
+      `Switch` renders `role="switch"` with checked/disabled semantics, click
+      and keyboard activation, theme-token track/thumb styling, and the generic
+      `SettingField` bool branch now uses it instead of checkbox semantics.
+- [x] Promote standalone `Segmented` from the reworked export into a typed,
+      accessible `web/src/components/ui/` primitive with red-green coverage. ✅
+      `Segmented` renders an accessible radio group with roving focus,
+      Arrow/Home/End keyboard changes, disabled options, and theme-token
+      segmented styling; `DependencyModeToggle` now uses it for auto/external
+      dependency mode selection.
+- [x] Promote standalone `KV` from the reworked export into a typed, accessible
+      `web/src/components/ui/` primitive with red-green coverage. ✅ `KVList`
+      renders semantic description-list markup, `KV` renders `dt`/`dd`
+      key/value rows with AA-guarded token-driven value tones and monospace
+      numeric support, and the Book Detail metadata grid now uses it.
+- [x] Promote standalone `BookCard` from the reworked export into a typed,
+      accessible `web/src/components/ui/` primitive with red-green coverage. ✅
+      `BookCard` now owns the uniform clickable catalog-card shell with a
+      stable 2:3 cover lane, minimum-height title/subtitle/footer lanes,
+      optional non-interactive footer override, and the existing SSRF-hardened
+      `/api/books/{id}/cover` route.
+- [x] Promote the multi-style `BookCover` from the reworked export into a typed,
+      accessible `web/src/components/ui/` primitive with red-green coverage. ✅
+      Real covers still render only through `/api/books/{id}/cover` with cache
+      busting; fallback/errored covers now use deterministic generated art
+      styles (`classic`, `bold-type`, `starfield`, `epic`, `watercolor`,
+      `nature`, `minimal`, `classic-tech`, `vintage-tech`, `portrait`) under
+      the promoted UI import path.
+- [x] Add a typed `FormField` primitive for form label/control/help/error
+      wiring. ✅ `FormField` owns stable `label htmlFor`, required-state
+      announcement, `aria-describedby` composition, error `role="alert"`, and
+      invalid-state propagation while preserving existing control props.
+- [x] Migrate the Book Detail success header onto the production `PageShell`
+      contract. ✅ Book Detail now uses the shared page-shell eyebrow/title/action
+      layout, keeps source/media badges in the header summary, and preserves the
+      existing detail body, history dialog, edit link, and delete dialog
+      behavior under focused tests.
+- [x] Migrate the Book add/edit form header onto the production `PageShell`
+      contract. ✅ `BookForm` now uses the shared page-shell eyebrow/title/action
+      layout in create and edit modes, shows the loaded book title as edit-mode
+      context, and preserves the existing form card, metadata editor,
+      submit/cancel flow, and route targets under focused tests.
+- [x] Migrate the Book add/edit core form fields onto shared form-field
+      structure. ✅ BookForm's title, subtitle, description, page count,
+      language, publication date, and cover path controls now use `FormField`,
+      and the page/language group uses a mobile-safe single-column layout that
+      only becomes two columns at `sm`.
+- [x] Migrate the Book add/edit cover image path to the filesystem browser.
+      ✅ `BookForm` now uses `PathInputWithBrowser` for `coverImagePath` in file
+      mode with image-extension filtering. Focused tests cover selecting a
+      cover file through the browser, storing/submitting it as a path relative
+      to the active Calibre root, including a symlink/canonical-root case, and
+      opening edit-mode browsing at that root instead of the saved relative
+      value. Pending Calibre-root/canonical-root queries disable browsing rather
+      than falling back to the saved relative path, and absolute-path plus
+      URL-shaped value validation are wired into the field's accessible error
+      state.
+- [x] Migrate the Book add/edit form-level status errors to `Banner`.
+      ✅ Title/page-count validation failures and create/update API failures now
+      render through the shared error `Banner` instead of a raw destructive
+      paragraph, giving the form consistent status styling and alert live-region
+      semantics. Focused tests pin both validation and mutation failure paths.
+- [x] Migrate the Book edit metadata editor status and controls to shared form
+      primitives. ✅ `MetadataEditor` now renders relationship save and quick-add
+      author failures through the shared error `Banner`, and its add-author,
+      quick-add-author, add-category, and add-tag controls use `FormField`
+      labels/descriptions with focused component coverage.
+- [x] Migrate the Book edit metadata editor linked relationship lists and remove
+      affordances. ✅ Linked authors, categories, and tags now render as semantic
+      lists, and every remove affordance uses the shared `IconButton` contract
+      with a stable accessible label, hover title, focus styling, and disabled
+      state under focused component coverage.
+- [x] Migrate the Book Detail linked relationship body groups. ✅ The read-only
+      authors, categories, and tags section now renders each linked group as a
+      named semantic list with `li` items, preserving async lookup labels,
+      fallback IDs, and tag color dots under focused page coverage.
+- [x] Migrate the Book Detail edition/copy/loan row lists and actions. ✅ The
+      Available as, Editions & Copies, and populated Loan History bodies now
+      expose explicitly named `role="list"` groups for markerless-list
+      accessibility, and the download plus view-all affordances use shared
+      `Button` styling while preserving their existing link targets and
+      `download` behavior.
+- [x] Migrate the Book Detail delete-dialog failure status. ✅ Delete mutation
+      failures now render via the shared error `Banner` with alert live-region
+      semantics, preserving the existing failure copy and dialog controls under
+      focused page coverage.
+- [x] Migrate the Book Detail fallback states to the production `PageShell`.
+      ✅ Loading, load-error, invalid-ID, and missing-book branches now share the
+      same page-shell/back-action contract as the success state while preserving
+      retry/not-found messages and loading skeleton affordances.
+- [x] Migrate Book Detail empty body states to the shared empty-state primitive.
+      ✅ Empty Editions & Copies and Loan History bodies now use `EmptyState`
+      with compact card-body presentation while preserving their existing copy.
+- [x] Migrate Book Detail relationship-query states to shared loading/error
+      primitives. ✅ The Authors, Categories & Tags card now stays visible while
+      relationship data loads or fails, using skeleton rows and a compact retry
+      error state while preserving linked, fallback, empty, and last-known
+      relationship data during failed background refetches.
+- [x] Migrate the Library empty catalog state to the shared empty-state
+      primitive. ✅ The unfiltered empty-library body now uses `EmptyState` with
+      preserved title/description copy and an internal add-book link.
+- [x] Migrate the Library filtered empty-results state to the shared empty-state
+      primitive. ✅ `EmptyState` now supports typed command actions rendered as
+      native buttons, and the filtered Library zero-results body uses that path
+      for Clear Filters while preserving the existing copy and behavior.
+- [x] Migrate the Library search empty-results state to the shared empty-state
+      primitive. ✅ `NoSearchResults` now delegates to `EmptyState` with the
+      preserved query title and a Clear search command button; `EmptyState`
+      action links/buttons also support optional Lucide icons.
+- [x] Migrate the Library loading states to the shared accessibility contract.
+      ✅ Grid and list loading skeletons now sit inside an `aria-busy` /
+      `aria-live` loading region with screen-reader labels and view-mode hooks
+      while preserving their existing shapes.
+- [x] Migrate the Library error states to the shared degraded-state primitive.
+      ✅ Catalog/list/search fetch failures now render through a Library-scoped
+      wrapper around `DataErrorState`, preserving `role="status"` semantics,
+      retry behavior, and stable query/view-mode hooks.
+- [x] Migrate the Library selected-action bar to an accessible responsive
+      contract. ✅ Bulk selection now exposes a polite selection status, a named
+      action group for Clear / Enrich selected actions, a stable selected-count
+      hook, and a mobile-first stacked-to-inline layout while preserving
+      disabled job behavior.
+- [ ] Migrate the remaining Phase 6.5 deferred admin surfaces to the production
+      design system: contacts/loans/membership, imports/exports + ebook sync +
+      Calibre/source config, activity/observability, and settings.
 - [ ] Migrate the patron/reader surfaces pulled forward from later phases:
       catalog browse/search, book detail, checkout/request/hold flows, shelves
       (reading/want/finished), loans, recommendations, notifications,

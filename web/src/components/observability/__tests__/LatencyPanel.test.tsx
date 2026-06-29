@@ -104,6 +104,7 @@ describe("LatencyPanel", () => {
     await waitFor(() => {
       expect(screen.getByTestId("latency-legend-all__p50")).toBeInTheDocument();
     });
+    expect(screen.getByTestId("latency-legend-all__p50").tagName).toBe("SPAN");
     expect(screen.getByTestId("latency-legend-all__p95")).toBeInTheDocument();
     expect(screen.getByTestId("latency-legend-all__p99")).toBeInTheDocument();
   });
@@ -264,7 +265,11 @@ describe("LatencyPanel", () => {
         screen.getByTestId("latency-legend-/api/books__p50"),
       ).toBeInTheDocument();
     });
-    await userEvent.click(screen.getByTestId("latency-legend-/api/books__p50"));
+    const routeLegendButton = screen.getByRole("button", {
+      name: "/api/books · p50",
+    });
+    expect(routeLegendButton).toHaveAttribute("type", "button");
+    await userEvent.click(routeLegendButton);
     await waitFor(() => {
       expect(lastRequestUrl).not.toBeNull();
       const u = new URL(lastRequestUrl!);
@@ -309,7 +314,11 @@ describe("LatencyPanel", () => {
     await waitFor(() => {
       expect(screen.getByTestId("latency-route-filter")).toBeInTheDocument();
     });
-    await userEvent.click(screen.getByTestId("latency-route-filter-clear"));
+    const clearRouteFilter = screen.getByRole("button", {
+      name: "Clear latency route filter",
+    });
+    expect(clearRouteFilter).toHaveAttribute("type", "button");
+    await userEvent.click(clearRouteFilter);
     await waitFor(() => {
       expect(screen.queryByTestId("latency-route-filter")).toBeNull();
     });

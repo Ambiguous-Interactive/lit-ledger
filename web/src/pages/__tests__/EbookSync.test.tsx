@@ -26,6 +26,189 @@ describe("EbookSync", () => {
     expect(container.querySelectorAll("*").length).toBeGreaterThan(0);
   });
 
+  it("exposes row-specific status names in sync events", async () => {
+    server.use(
+      http.get("/api/sync/events", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 77,
+              libraryId: 1,
+              configId: 5,
+              source: "folder_watch",
+              filePath: "/drop/incoming/dune.epub",
+              fileName: "dune.epub",
+              format: "epub",
+              status: "completed",
+              createdAt: "2026-04-26T00:00:00Z",
+              completedAt: "2026-04-26T00:01:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 10, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<EbookSync />);
+
+    expect(await screen.findByText("dune.epub")).toBeInTheDocument();
+    expect(screen.getByText(/^completed$/i)).toHaveAccessibleName(
+      "Sync event dune.epub status completed (event 77)",
+    );
+  });
+
+  it("exposes config-specific action names for sync controls", async () => {
+    server.use(
+      http.get("/api/sync/configs", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 10,
+              libraryId: 1,
+              name: "Nightly Watcher",
+              method: "folder_watch",
+              folderPath: "/drop/nightly",
+              filePatterns: "*.epub",
+              isActive: true,
+              isRunning: false,
+              createdAt: "2026-04-26T00:00:00Z",
+              updatedAt: "2026-04-26T00:00:00Z",
+            },
+            {
+              id: 11,
+              libraryId: 1,
+              name: "Running Watcher",
+              method: "folder_watch",
+              folderPath: "/drop/running",
+              filePatterns: "*.epub",
+              isActive: true,
+              isRunning: true,
+              createdAt: "2026-04-27T00:00:00Z",
+              updatedAt: "2026-04-27T00:00:00Z",
+            },
+            {
+              id: 12,
+              libraryId: 1,
+              name: "Webhook Drop",
+              method: "webhook",
+              filePatterns: "*.epub",
+              webhookSecretConfigured: true,
+              isActive: true,
+              isRunning: false,
+              createdAt: "2026-04-28T00:00:00Z",
+              updatedAt: "2026-04-28T00:00:00Z",
+            },
+          ],
+          meta: { total: 3, limit: 20, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<EbookSync />);
+
+    expect(await screen.findByText("Nightly Watcher")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Start Nightly Watcher (config 10)",
+      }),
+    ).toHaveTextContent("Start");
+    expect(
+      screen.getByRole("button", {
+        name: "Stop Running Watcher (config 11)",
+      }),
+    ).toHaveTextContent("Stop");
+    expect(
+      screen.getByRole("button", {
+        name: "Delete Nightly Watcher sync config (config 10)",
+      }),
+    ).toHaveTextContent("Delete");
+    expect(
+      screen.getByRole("button", {
+        name: "Copy Webhook Drop webhook URL (config 12)",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Copy Atom feed URL" }),
+    ).toBeInTheDocument();
+  });
+
+  it("exposes config-specific status names for sync config badges", async () => {
+    server.use(
+      http.get("/api/sync/configs", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 20,
+              libraryId: 1,
+              name: "Paused Watcher",
+              method: "folder_watch",
+              folderPath: "/drop/paused",
+              filePatterns: "*.epub",
+              isActive: false,
+              isRunning: false,
+              createdAt: "2026-04-26T00:00:00Z",
+              updatedAt: "2026-04-26T00:00:00Z",
+            },
+            {
+              id: 21,
+              libraryId: 1,
+              name: "Running Watcher",
+              method: "folder_watch",
+              folderPath: "/drop/running",
+              filePatterns: "*.epub",
+              isActive: true,
+              isRunning: true,
+              createdAt: "2026-04-27T00:00:00Z",
+              updatedAt: "2026-04-27T00:00:00Z",
+            },
+            {
+              id: 22,
+              libraryId: 1,
+              name: "Webhook Drop",
+              method: "webhook",
+              filePatterns: "*.epub",
+              webhookSecretConfigured: true,
+              isActive: true,
+              isRunning: false,
+              createdAt: "2026-04-28T00:00:00Z",
+              updatedAt: "2026-04-28T00:00:00Z",
+            },
+          ],
+          meta: { total: 3, limit: 20, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<EbookSync />);
+
+    expect(await screen.findByText("Paused Watcher")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText(
+        "Sync config Paused Watcher status Inactive (config 20)",
+      ),
+    ).toHaveTextContent("Inactive");
+    expect(
+      screen.getByLabelText(
+        "Sync config Running Watcher status Active (config 21)",
+      ),
+    ).toHaveTextContent("Active");
+    expect(
+      screen.getByLabelText(
+        "Sync config Paused Watcher method folder watch (config 20)",
+      ),
+    ).toHaveTextContent("folder watch");
+    expect(
+      screen.getByLabelText(
+        "Sync config Webhook Drop method webhook (config 22)",
+      ),
+    ).toHaveTextContent("webhook");
+    expect(
+      screen.getByLabelText(
+        "Sync config Running Watcher watcher status Running (config 21)",
+      ),
+    ).toHaveTextContent("Running");
+  });
+
   it("Folder Path input uses PathInputWithBrowser", async () => {
     const user = userEvent.setup();
     renderWithProviders(<EbookSync />);

@@ -27,6 +27,7 @@ import type { LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
 import DataErrorState from "@/components/DataErrorState";
 import { cn } from "@/lib/utils";
 import { formatRelativeTime } from "@/lib/format";
@@ -138,6 +139,11 @@ function progressPercent(value: number): number {
   return Math.round(value * 100);
 }
 
+function progressText(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  return `${progressPercent(value)}%`;
+}
+
 function stringDetail(entry: ActivityEntry, key: string): string | null {
   const value = entry.detail?.[key];
   return typeof value === "string" && value.trim() !== "" ? value : null;
@@ -147,6 +153,10 @@ function diagnosticText(entry: ActivityEntry): string | null {
   return stringDetail(entry, "diagnostic") ?? stringDetail(entry, "reason");
 }
 
+function statusAccessibleName(entry: ActivityEntry): string {
+  return `${entry.title} status ${entry.status} (${typeLabelFor(entry.type)} ${entry.id})`;
+}
+
 interface JobRowProps {
   entry: ActivityEntry;
   onCancel?: (entry: ActivityEntry) => void;
@@ -154,7 +164,6 @@ interface JobRowProps {
 }
 
 function JobRow({ entry, onCancel, compact }: JobRowProps) {
-  const percent = progressPercent(entry.progress);
   const diagnostic = diagnosticText(entry);
   const showCancel =
     onCancel !== undefined &&
@@ -204,7 +213,7 @@ function JobRow({ entry, onCancel, compact }: JobRowProps) {
         <div className="flex items-center gap-2 shrink-0">
           <Badge
             variant={statusVariant(entry.status)}
-            aria-label={`status ${entry.status}`}
+            aria-label={statusAccessibleName(entry)}
           >
             {entry.status}
           </Badge>
@@ -221,27 +230,16 @@ function JobRow({ entry, onCancel, compact }: JobRowProps) {
         </div>
       </div>
       <div className="flex items-center gap-3">
-        <div
-          className={cn(
-            "h-2 flex-1 overflow-hidden rounded-full bg-muted",
-            compact && "h-1.5",
-          )}
-          role="progressbar"
-          aria-valuenow={percent}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label={`${entry.title} progress`}
-        >
-          <div
-            className="h-full bg-primary transition-all duration-300"
-            style={{ width: `${percent}%` }}
-          />
-        </div>
+        <Progress
+          className={cn("flex-1", !compact && "h-2")}
+          label={`${entry.title} progress`}
+          value={entry.progress * 100}
+        />
         <span
           className="w-10 text-right text-xs text-muted-foreground"
           data-testid="jobs-panel-row-pct"
         >
-          {percent}%
+          {progressText(entry.progress)}
         </span>
       </div>
       {diagnostic && (

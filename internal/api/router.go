@@ -235,6 +235,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	auth := NewAuthHandler(identitySvc, cfg).WithAudit(auditRepo)
 	audit := NewAuditHandler(auditRepo)
 	libraries := NewLibraryHandler(libraryRepo, libraryMembershipRepo, userRepo).WithAudit(cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
+	collections := NewCollectionHandler(db.NewCollectionRepository(database), libraryRepo)
 
 	e.Use(routeAuthenticationMiddleware(identitySvc))
 
@@ -262,6 +263,14 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.PUT("/api/libraries", libraries.Update)
 	e.GET("/api/library-memberships", libraries.ListMemberships)
 	e.PUT("/api/library-memberships", libraries.UpsertMembership)
+	e.GET("/api/collections", collections.List)
+	e.POST("/api/collections", collections.Create)
+	e.GET("/api/collections/detail", collections.Get)
+	e.PUT("/api/collections", collections.Update)
+	e.DELETE("/api/collections", collections.Delete)
+	e.GET("/api/collection-books", collections.ListBooks)
+	e.PUT("/api/collection-books", collections.AddBook)
+	e.DELETE("/api/collection-books", collections.RemoveBook)
 
 	// Book routes
 	e.GET("/api/books", books.List)

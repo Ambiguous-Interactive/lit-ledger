@@ -37,7 +37,11 @@ import {
   syncSourceConfig,
   importToSourceConfig,
 } from "@/lib/api";
-import type { SourceConnectorDescriptor, SourceCapability } from "@/lib/types";
+import type {
+  SourceConfig,
+  SourceConnectorDescriptor,
+  SourceCapability,
+} from "@/lib/types";
 
 import { Button } from "@/components/ui/button";
 import FileUploadButton from "@/components/ui/FileUploadButton";
@@ -63,6 +67,22 @@ function hasCap(
   cap: SourceCapability,
 ): boolean {
   return !!conn && conn.capabilities.includes(cap);
+}
+
+function sourceConfigStatusLabel(cfg: SourceConfig): string {
+  return `Source ${cfg.label} status ${cfg.enabled ? "enabled" : "disabled"} (config ${cfg.id})`;
+}
+
+function sourceConfigTestLabel(cfg: SourceConfig): string {
+  return `Test ${cfg.label} connection (config ${cfg.id})`;
+}
+
+function sourceConfigSyncLabel(cfg: SourceConfig): string {
+  return `Sync ${cfg.label} (config ${cfg.id})`;
+}
+
+function sourceConfigDeleteLabel(cfg: SourceConfig): string {
+  return `Delete ${cfg.label} source (config ${cfg.id})`;
 }
 
 export default function Sources() {
@@ -191,11 +211,19 @@ export default function Sources() {
                       {conn?.displayName ?? cfg.sourceId}
                     </Badge>
                     {cfg.enabled ? (
-                      <Badge variant="default" className="gap-1">
+                      <Badge
+                        variant="default"
+                        className="gap-1"
+                        aria-label={sourceConfigStatusLabel(cfg)}
+                      >
                         <CheckCircle2 className="h-3 w-3" /> Enabled
                       </Badge>
                     ) : (
-                      <Badge variant="secondary" className="gap-1">
+                      <Badge
+                        variant="secondary"
+                        className="gap-1"
+                        aria-label={sourceConfigStatusLabel(cfg)}
+                      >
                         <XCircle className="h-3 w-3" /> Disabled
                       </Badge>
                     )}
@@ -205,6 +233,7 @@ export default function Sources() {
                       <Button
                         variant="outline"
                         size="sm"
+                        aria-label={sourceConfigTestLabel(cfg)}
                         onClick={() => testMut.mutate(cfg.id)}
                         disabled={testMut.isPending}
                       >
@@ -215,6 +244,7 @@ export default function Sources() {
                       <Button
                         variant="outline"
                         size="sm"
+                        aria-label={sourceConfigSyncLabel(cfg)}
                         onClick={() => syncMut.mutate(cfg.id)}
                         disabled={syncMut.isPending}
                       >
@@ -235,13 +265,16 @@ export default function Sources() {
                             span adds per-config context so screen-reader
                             users navigating by button can tell the N
                             Import buttons apart. */}
-                        <span className="sr-only"> file for {cfg.label}</span>
+                        <span className="sr-only">
+                          {" "}
+                          file for {cfg.label} (config {cfg.id})
+                        </span>
                       </FileUploadButton>
                     )}
                     <Button
                       variant="ghost"
                       size="icon"
-                      aria-label={`Delete ${cfg.label}`}
+                      aria-label={sourceConfigDeleteLabel(cfg)}
                       onClick={() => {
                         if (confirm(`Delete "${cfg.label}"?`)) {
                           deleteMut.mutate(cfg.id);

@@ -6,6 +6,9 @@ import type {
   AuthStatusResponse,
   BootstrapAdminRequest,
   BootstrapAdminResponse,
+  CollectionBookResponse,
+  CollectionResponse,
+  CreateCollectionRequest,
   CreateInvitationRequest,
   CreateInvitationResponse,
   CreateLibraryRequest,
@@ -13,6 +16,8 @@ import type {
   HealthResponse,
   LibraryResponse,
   ListAuditEventsResponse,
+  ListCollectionBooksResponse,
+  ListCollectionsResponse,
   ListInvitationsResponse,
   ListLibrariesResponse,
   ListLibraryMembershipsResponse,
@@ -30,8 +35,10 @@ import type {
   RevokeInvitationRequest,
   RevokeInvitationResponse,
   SystemStatusResponse,
+  UpdateCollectionRequest,
   UpdateLibraryRequest,
   UpdateProfileRequest,
+  UpsertCollectionBookRequest,
   UpsertLibraryMembershipRequest,
   UpsertLibraryMembershipResponse,
 } from "@lit-ledger/domain";
@@ -67,6 +74,9 @@ export const apiPaths = [
   "/api/auth/recovery-session",
   "/api/auth/session/refresh",
   "/api/auth/status",
+  "/api/collection-books",
+  "/api/collections",
+  "/api/collections/detail",
   "/api/health",
   "/api/libraries",
   "/api/library-memberships",
@@ -233,6 +243,108 @@ export function getAuthStatus(
   options: ApiClientOptions = {},
 ): Promise<AuthStatusResponse> {
   return requestJson<AuthStatusResponse>("GET", "/api/auth/status", options);
+}
+
+export function deleteCollectionBook(
+  query: { collectionId: number; bookId: number },
+  options: ApiClientOptions = {},
+): Promise<void> {
+  return requestJson<void>(
+    "DELETE",
+    withQuery("/api/collection-books", {
+      collectionId: query.collectionId,
+      bookId: query.bookId,
+    }),
+    options,
+  );
+}
+
+export function listCollectionBooks(
+  query: { collectionId: number; limit?: number; offset?: number },
+  options: ApiClientOptions = {},
+): Promise<ListCollectionBooksResponse> {
+  return requestJson<ListCollectionBooksResponse>(
+    "GET",
+    withQuery("/api/collection-books", {
+      collectionId: query.collectionId,
+      limit: query.limit,
+      offset: query.offset,
+    }),
+    options,
+  );
+}
+
+export function upsertCollectionBook(
+  body: UpsertCollectionBookRequest,
+  options: ApiClientOptions = {},
+): Promise<CollectionBookResponse> {
+  return requestJson<CollectionBookResponse>(
+    "PUT",
+    "/api/collection-books",
+    options,
+    body,
+  );
+}
+
+export function deleteCollection(
+  query: { collectionId: number },
+  options: ApiClientOptions = {},
+): Promise<void> {
+  return requestJson<void>(
+    "DELETE",
+    withQuery("/api/collections", { collectionId: query.collectionId }),
+    options,
+  );
+}
+
+export function listCollections(
+  query: { libraryId: number; limit?: number; offset?: number },
+  options: ApiClientOptions = {},
+): Promise<ListCollectionsResponse> {
+  return requestJson<ListCollectionsResponse>(
+    "GET",
+    withQuery("/api/collections", {
+      libraryId: query.libraryId,
+      limit: query.limit,
+      offset: query.offset,
+    }),
+    options,
+  );
+}
+
+export function createCollection(
+  body: CreateCollectionRequest,
+  options: ApiClientOptions = {},
+): Promise<CollectionResponse> {
+  return requestJson<CollectionResponse>(
+    "POST",
+    "/api/collections",
+    options,
+    body,
+  );
+}
+
+export function updateCollection(
+  body: UpdateCollectionRequest,
+  options: ApiClientOptions = {},
+): Promise<CollectionResponse> {
+  return requestJson<CollectionResponse>(
+    "PUT",
+    "/api/collections",
+    options,
+    body,
+  );
+}
+
+export function getCollection(
+  query: { collectionId: number },
+  options: ApiClientOptions = {},
+): Promise<CollectionResponse> {
+  return requestJson<CollectionResponse>(
+    "GET",
+    withQuery("/api/collections/detail", { collectionId: query.collectionId }),
+    options,
+  );
 }
 
 export function getHealth(

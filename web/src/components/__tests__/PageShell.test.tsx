@@ -10,6 +10,7 @@ describe("PageShell", () => {
       <PageShell
         kind="dashboard"
         title="Dashboard"
+        titleTestId="dashboard-title"
         eyebrow="Collection overview"
         description="Collection status"
         actions={<button type="button">Add Book</button>}
@@ -22,6 +23,9 @@ describe("PageShell", () => {
     expect(screen.getByText("Collection overview")).toHaveClass("ll-eyebrow");
     expect(screen.getByRole("heading", { name: "Dashboard" })).toHaveClass(
       "ll-serif",
+    );
+    expect(screen.getByTestId("dashboard-title")).toHaveTextContent(
+      "Dashboard",
     );
     expect(
       container.querySelector('[data-page-shell="dashboard"]'),

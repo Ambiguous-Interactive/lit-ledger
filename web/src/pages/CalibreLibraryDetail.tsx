@@ -21,6 +21,7 @@ import {
   deleteCalibreSchedule,
 } from "@/lib/api";
 import type {
+  CalibreLibrary,
   CalibreSchedule,
   CreateCalibreScheduleRequest,
   ScheduleKind,
@@ -61,6 +62,69 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "backup", label: "Backup" },
   { id: "history", label: "History" },
 ];
+
+function calibreLibraryStatusText(lib: CalibreLibrary): string {
+  return lib.isActive ? "Active" : "Inactive";
+}
+
+function calibreLibraryStatusLabel(lib: CalibreLibrary): string {
+  return `Calibre library ${lib.name} status ${calibreLibraryStatusText(lib)} (library ${lib.id})`;
+}
+
+function calibreLibrarySyncActionLabel(
+  lib: CalibreLibrary | undefined,
+  libraryId: number,
+): string {
+  if (lib) return `Sync ${lib.name} now (library ${lib.id})`;
+  return `Sync library ${libraryId} now`;
+}
+
+function calibreSyncStatusLabel(row: CalibreSyncLog): string {
+  return `Calibre sync run ${row.id} status ${row.status} (library ${row.libraryId})`;
+}
+
+function scheduleModeButtonLabel(
+  kind: ScheduleKind,
+  mode: "interval" | "cron",
+): string {
+  return `Use ${mode} mode for ${kind} schedule`;
+}
+
+function scheduleSaveButtonLabel(
+  kind: ScheduleKind,
+  existing: CalibreSchedule | undefined,
+): string {
+  return `${existing ? "Update" : "Create"} ${kind} schedule`;
+}
+
+function scheduleDeleteButtonLabel(kind: ScheduleKind): string {
+  return `Delete ${kind} schedule`;
+}
+
+function scheduleCancelDeleteButtonLabel(kind: ScheduleKind): string {
+  return `Cancel delete ${kind} schedule`;
+}
+
+function scheduleConfirmDeleteButtonLabel(kind: ScheduleKind): string {
+  return `Confirm delete ${kind} schedule`;
+}
+
+function scheduleKindLabel(kind: ScheduleKind): string {
+  return kind === "sync" ? "Sync" : "Backup";
+}
+
+function scheduleStatusText(existing: CalibreSchedule | undefined): string {
+  if (!existing) return "Not configured";
+  return existing.enabled ? "Enabled" : "Paused";
+}
+
+function scheduleStatusBadgeLabel(
+  kind: ScheduleKind,
+  libraryId: number,
+  existing: CalibreSchedule | undefined,
+): string {
+  return `${scheduleKindLabel(kind)} schedule status ${scheduleStatusText(existing)} (library ${libraryId})`;
+}
 
 // ---------------------------------------------------------------------------
 // Overview tab
@@ -110,9 +174,19 @@ function OverviewTab({
               <div>
                 <span className="text-muted-foreground">Status: </span>
                 {lib.isActive ? (
-                  <Badge variant="default">Active</Badge>
+                  <Badge
+                    variant="default"
+                    aria-label={calibreLibraryStatusLabel(lib)}
+                  >
+                    {calibreLibraryStatusText(lib)}
+                  </Badge>
                 ) : (
-                  <Badge variant="outline">Inactive</Badge>
+                  <Badge
+                    variant="outline"
+                    aria-label={calibreLibraryStatusLabel(lib)}
+                  >
+                    {calibreLibraryStatusText(lib)}
+                  </Badge>
                 )}
               </div>
               <div>
@@ -178,6 +252,7 @@ function SyncHistoryTable({ rows }: { rows: CalibreSyncLog[] }) {
                       ? "destructive"
                       : "secondary"
                 }
+                aria-label={calibreSyncStatusLabel(row)}
               >
                 {row.status}
               </Badge>
@@ -338,11 +413,19 @@ function ScheduleEditor({
         <div className="flex items-center justify-between">
           <CardTitle className="capitalize">{kind} schedule</CardTitle>
           {existing ? (
-            <Badge variant={existing.enabled ? "default" : "outline"}>
-              {existing.enabled ? "Enabled" : "Paused"}
+            <Badge
+              variant={existing.enabled ? "default" : "outline"}
+              aria-label={scheduleStatusBadgeLabel(kind, libraryId, existing)}
+            >
+              {scheduleStatusText(existing)}
             </Badge>
           ) : (
-            <Badge variant="secondary">Not configured</Badge>
+            <Badge
+              variant="secondary"
+              aria-label={scheduleStatusBadgeLabel(kind, libraryId, existing)}
+            >
+              {scheduleStatusText(existing)}
+            </Badge>
           )}
         </div>
       </CardHeader>
@@ -352,6 +435,7 @@ function ScheduleEditor({
             type="button"
             size="sm"
             variant={state.mode === "interval" ? "secondary" : "outline"}
+            aria-label={scheduleModeButtonLabel(kind, "interval")}
             onClick={() => setState({ ...state, mode: "interval" })}
           >
             Interval
@@ -360,6 +444,7 @@ function ScheduleEditor({
             type="button"
             size="sm"
             variant={state.mode === "cron" ? "secondary" : "outline"}
+            aria-label={scheduleModeButtonLabel(kind, "cron")}
             onClick={() => setState({ ...state, mode: "cron" })}
           >
             Cron
@@ -452,6 +537,7 @@ function ScheduleEditor({
 
         <div className="flex gap-2">
           <Button
+            aria-label={scheduleSaveButtonLabel(kind, existing)}
             onClick={() => saveMutation.mutate()}
             disabled={saveMutation.isPending}
           >
@@ -465,6 +551,7 @@ function ScheduleEditor({
           {existing && (
             <Button
               variant="destructive"
+              aria-label={scheduleDeleteButtonLabel(kind)}
               onClick={() => setConfirmDelete(true)}
               disabled={deleteMutation.isPending}
             >
@@ -484,11 +571,16 @@ function ScheduleEditor({
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setConfirmDelete(false)}>
+              <Button
+                variant="outline"
+                aria-label={scheduleCancelDeleteButtonLabel(kind)}
+                onClick={() => setConfirmDelete(false)}
+              >
                 Cancel
               </Button>
               <Button
                 variant="destructive"
+                aria-label={scheduleConfirmDeleteButtonLabel(kind)}
                 onClick={() => {
                   deleteMutation.mutate();
                   setConfirmDelete(false);
@@ -693,6 +785,7 @@ function CalibreLibraryDetail() {
           size="sm"
           variant="outline"
           className="ml-auto"
+          aria-label={calibreLibrarySyncActionLabel(library?.data, libraryId)}
           onClick={() => syncMutation.mutate()}
           disabled={syncMutation.isPending}
         >
