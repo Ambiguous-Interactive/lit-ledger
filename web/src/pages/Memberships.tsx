@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { LibraryMembershipRole } from "@lit-ledger/domain";
-import { ShieldCheck, Users } from "lucide-react";
+import type { InvitationRole, LibraryMembershipRole } from "@lit-ledger/domain";
+import { MailPlus, ShieldCheck, UserPlus, Users } from "lucide-react";
 
 import DataErrorState from "@/components/DataErrorState";
 import EmptyState from "@/components/EmptyState";
 import PageShell from "@/components/page-shell";
 import { Badge } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
+import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -24,6 +26,8 @@ import {
   getLibraryMemberships,
   upsertLibraryMembership,
 } from "@/lib/api";
+import { createInvitation } from "@/lib/auth-api";
+import { useAuth } from "@/lib/auth-context";
 
 const editableRoles: LibraryMembershipRole[] = [
   "library_admin",
@@ -31,6 +35,19 @@ const editableRoles: LibraryMembershipRole[] = [
   "reader",
   "revoked",
 ];
+
+const grantRoles = editableRoles.filter((role) => role !== "revoked");
+
+const inviteRoles: InvitationRole[] = [
+  "library_admin",
+  "contributor",
+  "reader",
+];
+
+interface CreatedInviteTokenState {
+  token: string;
+  libraryScope: string;
+}
 
 function roleLabel(role: string): string {
   switch (role) {
@@ -70,6 +87,7 @@ function MembershipsLoading() {
 }
 
 function Memberships() {
+  const auth = useAuth();
   const queryClient = useQueryClient();
   const [selectedLibraryId, setSelectedLibraryId] = useState<number | null>(
     null,
@@ -77,6 +95,13 @@ function Memberships() {
   const [draftRoles, setDraftRoles] = useState<
     Record<number, LibraryMembershipRole>
   >({});
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<InvitationRole>("reader");
+  const [createdInviteToken, setCreatedInviteToken] =
+    useState<CreatedInviteTokenState | null>(null);
+  const [existingUserId, setExistingUserId] = useState("");
+  const [existingUserRole, setExistingUserRole] =
+    useState<LibraryMembershipRole>("reader");
 
   const librariesQuery = useQuery({
     queryKey: ["libraries", { limit: 100 }],
@@ -84,10 +109,15 @@ function Memberships() {
   });
 
   const libraries = librariesQuery.data?.data ?? [];
+  const manageableLibraries = libraries.filter(
+    (library) =>
+      auth.isInstanceAdmin ||
+      auth.principal?.libraryRoles[String(library.id)] === "library_admin",
+  );
 
   const selectedLibrary =
-    libraries.find((library) => library.id === selectedLibraryId) ??
-    libraries[0] ??
+    manageableLibraries.find((library) => library.id === selectedLibraryId) ??
+    manageableLibraries[0] ??
     null;
   const membershipLibraryId = selectedLibrary?.id;
 
@@ -114,6 +144,55 @@ function Memberships() {
     },
   });
 
+  const createInviteMutation = useMutation({
+    mutationFn: (variables: {
+      targetEmail: string;
+      libraryScope: string;
+      role: InvitationRole;
+    }) => {
+      if (!auth.token) {
+        throw new Error("You must be signed in to create invitations.");
+      }
+      return createInvitation(auth.token, variables);
+    },
+    onSuccess: (result, variables) => {
+      setCreatedInviteToken({
+        token: result.invitationToken,
+        libraryScope: variables.libraryScope,
+      });
+      setInviteEmail("");
+    },
+  });
+
+  const addExistingMutation = useMutation({
+    mutationFn: upsertLibraryMembership,
+    onSuccess: (_result, variables) => {
+      setExistingUserId("");
+      void queryClient.invalidateQueries({
+        queryKey: ["library-memberships", variables.libraryId],
+      });
+    },
+  });
+
+  const canCreateInvitations = auth.isInstanceAdmin;
+  const existingUserNumericId = Number(existingUserId);
+  const canSubmitExistingUser =
+    /^\d+$/.test(existingUserId) &&
+    Number.isSafeInteger(existingUserNumericId) &&
+    existingUserNumericId > 0;
+  const trimmedInviteEmail = inviteEmail.trim();
+  const selectedLibraryScope =
+    selectedLibrary === null ? null : `library:${selectedLibrary.id}`;
+  const isMembershipWorkflowPending =
+    updateMembershipMutation.isPending ||
+    createInviteMutation.isPending ||
+    addExistingMutation.isPending;
+  const visibleInviteToken =
+    selectedLibraryScope !== null &&
+    createdInviteToken?.libraryScope === selectedLibraryScope
+      ? createdInviteToken.token
+      : null;
+
   return (
     <PageShell
       kind="memberships"
@@ -122,7 +201,7 @@ function Memberships() {
       title="Memberships"
       description="Review library memberships and roles before changing access."
     >
-      {librariesQuery.isLoading ? (
+      {librariesQuery.isLoading || auth.status === "loading" ? (
         <MembershipsLoading />
       ) : librariesQuery.isError ? (
         <DataErrorState
@@ -135,22 +214,227 @@ function Memberships() {
           title="No managed libraries"
           description="Libraries you can manage will appear here."
         />
+      ) : manageableLibraries.length === 0 ? (
+        <EmptyState
+          icon={ShieldCheck}
+          title="No membership administration"
+          description="Libraries where you can manage members will appear here."
+        />
       ) : (
         <div className="space-y-4" data-testid="memberships-body">
           <FormField id="managed-library" label="Managed library">
             <Select
               value={selectedLibrary?.id.toString() ?? ""}
-              onChange={(event) =>
-                setSelectedLibraryId(Number(event.target.value))
-              }
+              onChange={(event) => {
+                setSelectedLibraryId(Number(event.target.value));
+                setCreatedInviteToken(null);
+                setExistingUserId("");
+                setInviteEmail("");
+                setDraftRoles({});
+                updateMembershipMutation.reset();
+                createInviteMutation.reset();
+                addExistingMutation.reset();
+              }}
+              disabled={isMembershipWorkflowPending}
             >
-              {libraries.map((library) => (
+              {manageableLibraries.map((library) => (
                 <option key={library.id} value={library.id}>
                   {library.name}
                 </option>
               ))}
             </Select>
           </FormField>
+
+          {selectedLibrary !== null && (
+            <section
+              aria-labelledby="membership-add-existing-heading"
+              data-testid="membership-add-existing-panel"
+              className="rounded-md border border-border bg-card p-4 shadow-[var(--shadow-1)]"
+            >
+              <div className="mb-4 flex items-center gap-2">
+                <UserPlus
+                  aria-hidden="true"
+                  className="size-4 text-muted-foreground"
+                />
+                <h2
+                  id="membership-add-existing-heading"
+                  className="text-base font-semibold text-foreground"
+                >
+                  Add existing user
+                </h2>
+              </div>
+              <form
+                className="grid gap-3 md:grid-cols-[12rem_12rem_auto]"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!canSubmitExistingUser) {
+                    return;
+                  }
+                  addExistingMutation.mutate({
+                    libraryId: selectedLibrary.id,
+                    userId: existingUserNumericId,
+                    role: existingUserRole,
+                  });
+                }}
+              >
+                <FormField id="membership-existing-user-id" label="User ID">
+                  <Input
+                    id="membership-existing-user-id"
+                    type="number"
+                    min={1}
+                    step={1}
+                    inputMode="numeric"
+                    value={existingUserId}
+                    onChange={(event) => {
+                      setExistingUserId(event.target.value);
+                      addExistingMutation.reset();
+                    }}
+                    required
+                    disabled={addExistingMutation.isPending}
+                  />
+                </FormField>
+                <FormField id="membership-existing-role" label="Role">
+                  <Select
+                    id="membership-existing-role"
+                    value={existingUserRole}
+                    onChange={(event) => {
+                      setExistingUserRole(
+                        event.target.value as LibraryMembershipRole,
+                      );
+                      addExistingMutation.reset();
+                    }}
+                    disabled={addExistingMutation.isPending}
+                  >
+                    {grantRoles.map((role) => (
+                      <option key={role} value={role}>
+                        {roleLabel(role)}
+                      </option>
+                    ))}
+                  </Select>
+                </FormField>
+                <div className="flex items-end">
+                  <Button
+                    type="submit"
+                    disabled={
+                      addExistingMutation.isPending || !canSubmitExistingUser
+                    }
+                  >
+                    {addExistingMutation.isPending ? "Adding" : "Add"}
+                  </Button>
+                </div>
+              </form>
+              {addExistingMutation.isError && (
+                <Banner tone="error" title="Couldn't add user" className="mt-3">
+                  {addExistingMutation.error instanceof Error
+                    ? addExistingMutation.error.message
+                    : "The user could not be added to this library."}
+                </Banner>
+              )}
+            </section>
+          )}
+
+          {canCreateInvitations && selectedLibrary !== null && (
+            <section
+              aria-labelledby="membership-invite-heading"
+              data-testid="membership-invite-panel"
+              className="rounded-md border border-border bg-card p-4 shadow-[var(--shadow-1)]"
+            >
+              <div className="mb-4 flex items-center gap-2">
+                <MailPlus
+                  aria-hidden="true"
+                  className="size-4 text-muted-foreground"
+                />
+                <h2
+                  id="membership-invite-heading"
+                  className="text-base font-semibold text-foreground"
+                >
+                  Invite member
+                </h2>
+              </div>
+              <form
+                className="grid gap-3 md:grid-cols-[minmax(0,1fr)_12rem_auto]"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (
+                    trimmedInviteEmail === "" ||
+                    selectedLibraryScope === null
+                  ) {
+                    return;
+                  }
+                  createInviteMutation.mutate({
+                    targetEmail: trimmedInviteEmail,
+                    libraryScope: selectedLibraryScope,
+                    role: inviteRole,
+                  });
+                }}
+              >
+                <FormField id="membership-invite-email" label="Email">
+                  <Input
+                    id="membership-invite-email"
+                    type="email"
+                    value={inviteEmail}
+                    onChange={(event) => {
+                      setInviteEmail(event.target.value);
+                      setCreatedInviteToken(null);
+                      createInviteMutation.reset();
+                    }}
+                    required
+                    disabled={createInviteMutation.isPending}
+                  />
+                </FormField>
+                <FormField id="membership-invite-role" label="Role">
+                  <Select
+                    id="membership-invite-role"
+                    value={inviteRole}
+                    onChange={(event) => {
+                      setInviteRole(event.target.value as InvitationRole);
+                      setCreatedInviteToken(null);
+                      createInviteMutation.reset();
+                    }}
+                    disabled={createInviteMutation.isPending}
+                  >
+                    {inviteRoles.map((role) => (
+                      <option key={role} value={role}>
+                        {roleLabel(role)}
+                      </option>
+                    ))}
+                  </Select>
+                </FormField>
+                <div className="flex items-end">
+                  <Button
+                    type="submit"
+                    disabled={
+                      createInviteMutation.isPending ||
+                      trimmedInviteEmail === ""
+                    }
+                  >
+                    {createInviteMutation.isPending ? "Creating" : "Create"}
+                  </Button>
+                </div>
+              </form>
+              {createInviteMutation.isError && (
+                <Banner tone="error" title="Invitation failed" className="mt-3">
+                  {createInviteMutation.error instanceof Error
+                    ? createInviteMutation.error.message
+                    : "Couldn't create invitation."}
+                </Banner>
+              )}
+              {visibleInviteToken && (
+                <FormField
+                  id="membership-invite-token"
+                  label="Invitation token"
+                  className="mt-3"
+                >
+                  <Input
+                    id="membership-invite-token"
+                    value={visibleInviteToken}
+                    readOnly
+                    data-testid="membership-invite-token"
+                  />
+                </FormField>
+              )}
+            </section>
+          )}
 
           {membershipsQuery.isLoading || selectedLibrary === null ? (
             <MembershipsLoading />

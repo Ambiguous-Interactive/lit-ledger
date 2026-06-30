@@ -17,8 +17,7 @@ import (
 func newTestNotificationService(t *testing.T) (*NotificationService, *db.DB) {
 	t.Helper()
 
-	dbPath := filepath.Join(t.TempDir(), "notification-svc-test.db")
-	database, err := db.NewDB(dbPath, 1)
+	database, err := db.NewDB(filepath.Join(t.TempDir(), "notification-svc-test.db"), 1)
 	if err != nil {
 		t.Fatalf("NewDB() returned unexpected error: %v", err)
 	}
@@ -32,9 +31,13 @@ func newTestNotificationService(t *testing.T) (*NotificationService, *db.DB) {
 		t.Fatalf("RunMigrations() returned unexpected error: %v", err)
 	}
 
+	return newNotificationServiceForDB(database), database
+}
+
+func newNotificationServiceForDB(database *db.DB) *NotificationService {
 	repo := db.NewNotificationRepository(database)
 	membershipRepo := db.NewLibraryMembershipRepository(database)
-	return NewNotificationService(repo, membershipRepo, nil, nil), database
+	return NewNotificationService(repo, membershipRepo, nil, nil)
 }
 
 // adminNotificationPrincipal returns an instance-admin principal (unrestricted
@@ -369,15 +372,21 @@ func TestCloneNotificationForFanoutSnapshotsLibraryID(t *testing.T) {
 	}
 }
 
-// TestNotificationServicePrincipalVisibility proves the principal-aware service
-// methods enforce library-scoped visibility: a member of library A sees only
-// library A's notification, an instance admin sees A's + the SYSTEM one, and a
-// non-member's read/mutate of an invisible notification is ErrNotFound while a
-// member's succeeds.
-func TestNotificationServicePrincipalVisibility(t *testing.T) {
+// TestNotificationServicePrincipalVisibilityServiceDBContract proves the
+// principal-aware service methods enforce library-scoped visibility: a member
+// of library A sees only library A's notification, an instance admin sees A's +
+// the SYSTEM one, and a non-member's read/mutate of an invisible notification is
+// ErrNotFound while a member's succeeds.
+func TestNotificationServicePrincipalVisibilityServiceDBContract(t *testing.T) {
 	t.Parallel()
 
-	svc, database := newTestNotificationService(t)
+	runServiceDBContract(t, "notification_principal_visibility", runNotificationServicePrincipalVisibilityContract)
+}
+
+func runNotificationServicePrincipalVisibilityContract(t *testing.T, database *db.DB) {
+	t.Helper()
+
+	svc := newNotificationServiceForDB(database)
 	ctx := context.Background()
 
 	libraryA := seedNotificationServiceLibrary(t, database, "Svc Library A")

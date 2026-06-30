@@ -68,6 +68,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   existing membership rows to be changed between library admin, contributor,
   reader, and revoked roles through the membership upsert API.
 
+- Add membership-management workflows to `/settings/memberships` for granting an
+  active existing user by known user ID and for instance admins to create
+  one-time library-role invitations scoped to the selected library, while
+  keeping pending edits and draft invite fields scoped to the currently selected
+  library.
+
 - Add an append-only administrative audit-event log with SQLite/Postgres
   migrations, an instance-admin `GET /api/audit/events` API, generated
   TypeScript client support, and initial event capture for first-admin

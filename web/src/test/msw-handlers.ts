@@ -81,6 +81,28 @@ export const handlers = [
       item({ ...TEST_PRINCIPAL, sessionToken: "redeemed-token" }),
     ),
   ),
+  http.post("/api/auth/invitations", async ({ request }) => {
+    const body = (await request.json()) as {
+      targetEmail?: string;
+      label?: string;
+      libraryScope?: string;
+      role?: string;
+    };
+    return HttpResponse.json(
+      item({
+        id: 1,
+        targetEmail: body.targetEmail,
+        label: body.label,
+        libraryScope: body.libraryScope,
+        role: body.role ?? "reader",
+        invitationToken: "test-invitation-token",
+        expiresAt: "2099-01-01T00:00:00Z",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      }),
+      { status: 201 },
+    );
+  }),
   http.get("/api/auth/oidc/start", () =>
     HttpResponse.json(
       item({ authorizationUrl: "https://idp.example.test/authorize" }),

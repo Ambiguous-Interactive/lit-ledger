@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   bootstrapFirstAdmin,
+  createInvitation,
   getAuthStatus,
   getAuthMe,
   logout,
@@ -137,6 +138,48 @@ describe("auth-api", () => {
         email: "grace@example.test",
       }),
     });
+    expect(seen[0].headers.get("Content-Type")).toBe("application/json");
+  });
+
+  it("posts invitation creation with bearer authorization and unwraps data", async () => {
+    const seen: SeenRequest[] = [];
+    const invitationPayload = {
+      id: 91,
+      targetEmail: "reader@example.test",
+      libraryScope: "library:12",
+      role: "reader",
+      invitationToken: "invite-token-91",
+      expiresAt: "2026-02-01T00:00:00Z",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const fetch = jsonFetch({ data: invitationPayload }, seen);
+
+    await expect(
+      createInvitation(
+        "admin-session-token",
+        {
+          targetEmail: "reader@example.test",
+          libraryScope: "library:12",
+          role: "reader",
+        },
+        { fetch },
+      ),
+    ).resolves.toEqual(invitationPayload);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      url: "/api/auth/invitations",
+      method: "POST",
+      bodyText: JSON.stringify({
+        targetEmail: "reader@example.test",
+        libraryScope: "library:12",
+        role: "reader",
+      }),
+    });
+    expect(seen[0].headers.get("Authorization")).toBe(
+      "Bearer admin-session-token",
+    );
     expect(seen[0].headers.get("Content-Type")).toBe("application/json");
   });
 

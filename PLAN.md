@@ -1238,7 +1238,10 @@ DESC` with three contract rows on the Alpha book whose scores
     live dual-DB repository contract slice in the `postgres-migrations` job;
     repository search parity is backed by focused pagination-normalization
     and SQLite ORDER BY assertions plus the dual-DB behavior checks;
-    service-layer parity remains open.
+    service-layer parity remains open beyond the first live service contract:
+    `TestNotificationServicePrincipalVisibilityServiceDBContract` now runs
+    `NotificationService` principal visibility against SQLite locally and the
+    CI-provisioned Postgres service.
 - [x] Replace SQLite FTS5 assumptions with a Postgres-compatible search strategy:
   - [x] Use Postgres full-text search for core catalog search. ✅ Initial
         `BookRepository.Search` dialect branch added.
@@ -2917,9 +2920,11 @@ UI surface area.
         states, mutation failure banners, filter/search controls, pagination,
         and dialog contracts while preserving routing, mutations, cache
         invalidation, and existing accessible labels.
-  - [ ] Membership management UI. (Partially shipped: the route shell and
-        existing-row role change/revoke controls exist; invite/add-existing-user
-        workflows remain open.)
+  - [ ] Membership management UI. (Partially shipped: the route shell,
+        existing-row role change/revoke controls, instance-admin
+        library-invitation creation, and known-user-ID grants exist; user
+        discovery/search and library-admin invitation authorization remain
+        open.)
     - [x] Membership management web API wrappers. ✅ The web `fetchApi` layer
           now wraps `/api/libraries` and `/api/library-memberships` list/upsert
           operations with domain payload types, auth-refresh behavior, focused
@@ -2938,6 +2943,21 @@ UI surface area.
           preserving selected-library scoping, auth-refresh API behavior, table
           semantics, disabled unchanged rows, mutation invalidation, and
           deferred invite/add-existing-user workflows.
+    - [x] Membership management invite creation workflow. ✅ Instance admins can
+          create library-role invitations for the selected managed library
+          directly from `/settings/memberships`, using the generated auth API
+          client with bearer-session headers for `POST /api/auth/invitations`,
+          library-scoped `library:<id>` request bodies, focused request tests,
+          and a one-time token field after creation. Library-admin-only invite
+          authorization and add-existing-user discovery remain separate future
+          work.
+    - [x] Membership management existing-user grant workflow. ✅ Library admins
+          and instance admins can grant an active existing user to the selected
+          managed library by known user ID and role through the existing
+          `PUT /api/library-memberships` API, with a separate add-user mutation,
+          focused request/error tests, membership-list invalidation on success,
+          and backend rejection surfaced through a shared `Banner`. User
+          discovery/search remains separate future work.
   - [x] activity and observability. ✅ Activity, drill-down, and Observability
         surfaces now use production page shells, shared progress/status/table
         contracts, named record tables, keyboardable route-filter controls, and

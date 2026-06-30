@@ -1,6 +1,7 @@
 import {
   bootstrapFirstAdmin as generatedBootstrapFirstAdmin,
   completeOidcCallback as generatedCompleteOidcCallback,
+  createInvitation as generatedCreateInvitation,
   getAuthMe as generatedGetAuthMe,
   getAuthStatus as generatedGetAuthStatus,
   logout as generatedLogout,
@@ -14,6 +15,8 @@ import type {
   AuthStatusPayload,
   BootstrapAdminPayload,
   BootstrapAdminRequest,
+  CreateInvitationPayload,
+  CreateInvitationRequest,
   OidcCallbackPayload,
   OidcCallbackRequest,
   OidcStartPayload,
@@ -48,6 +51,18 @@ export async function redeemInvitation(
   options: ApiClientOptions = {},
 ): Promise<RedeemInvitationPayload> {
   const response = await generatedRedeemInvitation(payload, options);
+  return response.data;
+}
+
+export async function createInvitation(
+  token: string,
+  payload: CreateInvitationRequest,
+  options: ApiClientOptions = {},
+): Promise<CreateInvitationPayload> {
+  const response = await generatedCreateInvitation(
+    payload,
+    withBearerHeaders(token, options),
+  );
   return response.data;
 }
 

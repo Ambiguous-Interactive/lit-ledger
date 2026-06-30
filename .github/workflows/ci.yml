@@ -562,6 +562,16 @@ jobs:
             -run "$repository_contracts" \
             -count=1
 
+      - name: Run Postgres service contracts
+        shell: bash
+        run: |
+          host_port="${{ job.services.postgres.ports['5432'] }}"
+          export LIT_LEDGER_TEST_POSTGRES_DSN="postgres://lit_ledger:lit_ledger_test@localhost:${host_port}/lit_ledger_test?sslmode=disable"
+          echo "Postgres service contracts diagnostics: host_port=${host_port}"
+          go test -tags fts5 ./internal/services \
+            -run '^Test.*ServiceDBContract$' \
+            -count=1
+
   lint-frontend:
     name: Lint Frontend
     runs-on: ubuntu-latest
