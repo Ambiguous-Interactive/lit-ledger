@@ -21,6 +21,9 @@ const TEST_PRINCIPAL = {
     updatedAt: "2026-01-01T00:00:00Z",
   },
   instanceAdmin: true,
+  libraryRoles: {
+    "1": "library_admin",
+  },
 } as const;
 
 export async function seedAuthenticatedSession(page: Page): Promise<void> {

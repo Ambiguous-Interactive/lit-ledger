@@ -37,6 +37,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (`web/src/index.css`) and the mobile theme module (`apps/mobile/src/theme/`)
   both gain the theme, and the web/mobile parity test covers all four themes.
 
+- Add a Playwright visual route layout contract for dashboard, library, book
+  detail, membership management, activity, and observability routes across
+  mobile and desktop widths for all four built-in themes, with token, shell,
+  unexpected-API, and document-overflow assertions.
+
 - Add shared-library discovery and direct membership-management APIs:
   `GET /api/libraries` lists libraries visible to the current principal,
   `GET /api/library-memberships?libraryId=...` lists memberships plus user
@@ -240,6 +245,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 - Restore AA contrast for Warm/Paper/Dusk muted text fallbacks and Dispatch/Dusk
   warning text on tinted warning surfaces, including persisted built-in theme
   canonicalization for legacy token values.
+
+- Prevent the Observability latency filter controls and selected-route badge
+  from widening the page on mobile by allowing shared panel actions,
+  percentile controls, and long route labels to wrap.
 
 - Surface setup wizard completion-save failures inline instead of only logging
   them, and omit empty filesystem dialog descriptions so blank optional slots do

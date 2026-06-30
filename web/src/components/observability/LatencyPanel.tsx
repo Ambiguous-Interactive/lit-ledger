@@ -224,7 +224,7 @@ export function LatencyPanel({
             </Select>
           </label>
           <fieldset
-            className="flex items-center gap-2 rounded-md border border-border px-2 py-1 text-xs"
+            className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border px-2 py-1 text-xs"
             data-testid="latency-percentiles"
           >
             <legend className="sr-only">Percentiles</legend>
@@ -254,7 +254,7 @@ export function LatencyPanel({
               );
             })}
             <div
-              className="ml-2 flex items-center gap-1 border-l border-border pl-2"
+              className="flex min-w-0 flex-wrap items-center gap-1 border-l border-border pl-2 sm:ml-2"
               data-testid="latency-percentiles-custom"
             >
               <Input
@@ -288,10 +288,17 @@ export function LatencyPanel({
     >
       {selectedRoute ? (
         <div
-          className="mb-2 flex items-center gap-2"
+          className="mb-2 flex min-w-0 flex-wrap items-start gap-2"
           data-testid="latency-route-filter"
         >
-          <Badge variant="secondary">Showing route: {selectedRoute}</Badge>
+          <Badge
+            variant="secondary"
+            className="min-w-0 max-w-full whitespace-normal"
+          >
+            <span className="min-w-0 break-all">
+              Showing route: {selectedRoute}
+            </span>
+          </Badge>
           <Button
             type="button"
             size="sm"

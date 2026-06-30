@@ -3188,8 +3188,21 @@ UI surface area.
       foreground now uses the light foreground on warning tints; legacy
       persisted built-in theme JSON with old warning values canonicalizes to
       the corrected built-ins.
-- [ ] Add visual-regression coverage for critical routes at desktop and mobile
-      widths before declaring the overhaul complete.
+- [x] Add the first visual route layout contract for critical production routes
+      at desktop and mobile widths. ✅ `web/e2e/visual-route-contract.spec.ts`
+      now runs the dashboard, library, book detail, memberships, activity, and
+      observability routes across mobile (`390x844`) and desktop (`1280x900`)
+      viewports, asserting applied theme tokens, visible production shell
+      landmarks, no unexpected API calls, and no document-level horizontal
+      overflow with reduced motion. The first run caught and fixed real mobile
+      overflow in the observability latency controls by making `PanelShell`
+      actions, percentile controls, and the selected-route badge wrap instead of
+      widening the page.
+- [ ] Add screenshot-baseline visual-regression coverage before declaring the
+      overhaul complete, and expand route coverage to auth/onboarding, upload
+      lifecycle, imports/exports, ebook sync, Calibre/source config,
+      settings/profile, forced-colors, and reduced-motion-specific interactive
+      states.
 
 ### Public Interfaces
 
@@ -3434,9 +3447,17 @@ rather than re-opening Phase 6.5.
 - [ ] Build the mobile patron parity screens in `apps/mobile/` (browse, detail,
       checkout, hold, shelf, loans, recommendations, reader, audiobook, settings)
       on the shared theme module.
-- [ ] Add visual-regression coverage for critical routes at desktop and mobile
-      widths across all four themes (the long-open Phase 6.5 item), with
-      reduced-motion and font-load stabilization.
+- [x] Add the first four-theme Playwright visual route layout contract across
+      desktop and mobile widths. ✅ The dashboard, library, book detail,
+      memberships, activity, and observability route set now runs against Warm,
+      Paper, Dusk, and Dispatch with production `builtInThemes`, bounded visual
+      stabilization, applied-token assertions, visible-shell checks,
+      unexpected-API guards, and document-overflow guards.
+- [ ] Add screenshot-baseline visual-regression coverage and expand four-theme
+      route coverage across the remaining critical routes and modalities
+      (auth/onboarding, upload lifecycle, imports/exports, ebook sync,
+      Calibre/source config, settings/profile, forced-colors, and
+      reduced-motion-specific interaction states).
 - [ ] Remove the `design-system-old/` reference tree and `design-system.zip`
       once the surface migration has consumed them.
 
@@ -3466,8 +3487,11 @@ rather than re-opening Phase 6.5.
   apply/reset, AA primary-action guard, and legacy canonicalization. ✅
 - `apps/mobile/src/theme/theme-parity.test.ts` + `tokens.test.ts`: four-theme
   parity, per-theme radii/fonts, and the compact-density floor. ✅
-- Primitive unit/keyboard/a11y tests and four-theme Playwright visual-regression
-  coverage land with the surface-migration items above.
+- Primitive unit/keyboard/a11y tests land with the surface-migration items
+  above. Initial four-theme Playwright visual route layout coverage now exists
+  for dashboard, library, book detail, memberships, activity, and observability;
+  screenshot-baseline regression plus broader route and modality coverage
+  remains open.
 
 ## Phase 7: Background Jobs, Storage, Uploads, And Media Safety
 

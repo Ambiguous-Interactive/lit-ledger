@@ -54,8 +54,8 @@ export function PanelShell({
   return (
     <Card data-testid={testId}>
       <CardHeader className="pb-3">
-        <div className="flex items-start justify-between gap-2">
-          <div>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0">
             <CardTitle className="text-base">{title}</CardTitle>
             {description ? (
               <p className="mt-1 text-xs text-muted-foreground">
@@ -64,7 +64,10 @@ export function PanelShell({
             ) : null}
           </div>
           {renderedActions !== null ? (
-            <div data-panel-actions="true" className="shrink-0">
+            <div
+              data-panel-actions="true"
+              className="min-w-0 sm:w-auto sm:shrink-0"
+            >
               {renderedActions}
             </div>
           ) : null}
