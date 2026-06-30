@@ -116,6 +116,37 @@ compact density only when all interactive controls remain 44px touch-friendly.
 - Empty/error states: use `EmptyState` and `DataErrorState` severity rules from
   `.llm/skills/ui-empty-error-states.md`.
 
+## Reader-Facing Screen Patterns
+
+Reader surfaces are warmer and more editorial than admin tools, but they still
+use the same tokens, primitives, and access-state rules on web and mobile. The
+first viewport should answer "what can I read or do next?" before exposing
+administrative metadata.
+
+- Catalog browse/search: use a searchable library/collection header, compact
+  filter chips, stable book-card grids on mobile and desktop, source/media
+  badges, clean/unclean asset state, and empty states that preserve the current
+  query or collection context.
+- Book detail: lead with the cover, title, primary contributors, reading
+  action, and progress state; place editions/assets/holdings in scannable rows
+  below; never expose download/open actions until authorization and clean-asset
+  state are explicit.
+- Checkout/request/hold flows: present one primary action, explain availability
+  and policy in the same panel, keep destructive/cancel actions secondary, and
+  surface waitlist or due-date changes through `Banner`/toast status patterns.
+- Shelf/progress: group currently reading, want to read, and finished shelves as
+  quick-switching tabs or segmented controls, with inline progress editing,
+  private-state copy, and no cross-user progress leakage.
+- Loans: readers see their own active, overdue, and history rows first; admin
+  ownership/contact tooling stays out of the default reader path unless the
+  caller has the matching role.
+- Notifications: use chronological grouped lists, unread/read affordances,
+  source icons, and direct links to the affected book, loan, invite, or job
+  without exposing raw event payloads.
+- Settings/profile: keep account identity, preferences, notification controls,
+  export, deactivate, and delete actions separated by risk; destructive account
+  actions require confirmation and never sit beside routine preference saves.
+
 ## Responsive Behavior
 
 Use mobile-first breakpoints: `sm` 640px, `md` 768px, `lg` 1024px, `xl` 1280px.

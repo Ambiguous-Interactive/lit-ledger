@@ -3147,14 +3147,20 @@ UI surface area.
       parses `web/src/index.css` and asserts the mobile module mirrors every
       color/radius/density/motion/font/shadow-tint token, so the two clients
       cannot drift.
-- [ ] Define reader-facing mobile/web screen patterns:
-  - catalog browse/search.
-  - book detail.
-  - checkout/request/hold flows.
-  - shelf/progress.
-  - loans.
-  - notifications.
-  - settings/profile.
+- [x] Define reader-facing mobile/web screen patterns. ✅ The canonical
+      `.llm/design-system.md` now defines shared reader patterns for web and
+      mobile across catalog browse/search, book detail, checkout/request/hold,
+      shelf/progress, loans, notifications, and settings/profile. The
+      design-system contract checker requires the section and each named flow,
+      so future design-doc edits cannot silently drop the reader-facing
+      guidance while Phase 6.6 app-screen migration remains open.
+  - [x] catalog browse/search.
+  - [x] book detail.
+  - [x] checkout/request/hold flows.
+  - [x] shelf/progress.
+  - [x] loans.
+  - [x] notifications.
+  - [x] settings/profile.
 - [x] Replace legacy raw semantic color classes in production UI with design
       tokens or shared tone components. ✅ Migrated all 20 production web
       surfaces off raw Tailwind palette classes (`text-emerald-500`,

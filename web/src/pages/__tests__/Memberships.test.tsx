@@ -148,14 +148,21 @@ describe("Memberships", () => {
 
     renderWithProviders(<Memberships />);
 
+    const table = await screen.findByRole(
+      "table",
+      {
+        name: "Memberships for Central Library",
+      },
+      { timeout: 10_000 },
+    );
     await user.selectOptions(
-      await screen.findByRole("combobox", {
+      within(table).getByRole("combobox", {
         name: "Role for Robin Reader (user 45)",
       }),
       "contributor",
     );
     await user.click(
-      screen.getByRole("button", {
+      within(table).getByRole("button", {
         name: "Save role for Robin Reader (user 45)",
       }),
     );

@@ -54,6 +54,15 @@ const documentedColorTokenSources = new Map([
   ["--color-primary", "--ll-accent"],
   ["--color-accent", "--ll-accent-soft"],
 ]);
+const requiredReaderPatternPhrases = [
+  "Catalog browse/search",
+  "Book detail",
+  "Checkout/request/hold flows",
+  "Shelf/progress",
+  "Loans",
+  "Notifications",
+  "Settings/profile",
+];
 
 function rel(filePath) {
   return path.relative(repoRoot, filePath).replaceAll(path.sep, "/");
@@ -1465,6 +1474,115 @@ function checkDesignSystemDocColorTokensMatchWebBridge(
   }
 }
 
+function markdownSectionBody(source, heading) {
+  const lines = source.split("\n");
+  const wantedHeading = `## ${heading}`;
+  let inFence = false;
+  let sectionStart = -1;
+  for (const [index, line] of lines.entries()) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      continue;
+    }
+    const trimmed = line.trim();
+    if (trimmed === wantedHeading) {
+      sectionStart = index + 1;
+      break;
+    }
+  }
+  if (sectionStart === -1) {
+    return null;
+  }
+
+  const body = [];
+  inFence = false;
+  for (let index = sectionStart; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      body.push(line);
+      continue;
+    }
+    if (!inFence && /^##\s+\S/.test(line.trim())) {
+      break;
+    }
+    body.push(line);
+  }
+  return body.join("\n");
+}
+
+function markdownBulletsByLabel(section) {
+  const bullets = new Map();
+  let current = null;
+  let inFence = false;
+  for (const line of section.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      current = null;
+      continue;
+    }
+    if (inFence) {
+      continue;
+    }
+    const bullet = line.match(/^\s*-\s+([^:]+):\s*(.*)$/);
+    if (bullet) {
+      current = {
+        label: bullet[1].trim(),
+        body: [bullet[2].trim()],
+      };
+      bullets.set(current.label, current.body);
+      continue;
+    }
+    if (current && /^\s+\S/.test(line)) {
+      current.body.push(line.trim());
+      continue;
+    }
+    if (line.trim() === "") {
+      continue;
+    }
+    current = null;
+  }
+  return bullets;
+}
+
+function hasSubstantiveGuidance(bodyParts) {
+  const body = bodyParts.join(" ").trim();
+  const words = body.match(/[A-Za-z0-9][A-Za-z0-9/-]*/g) ?? [];
+  return words.length >= 8 && /[.;]/.test(body);
+}
+
+function checkDesignSystemDocReaderPatterns(designDocPath) {
+  const source = read(designDocPath);
+  const section = markdownSectionBody(source, "Reader-Facing Screen Patterns");
+  if (section === null) {
+    fail(
+      designDocPath,
+      'Design system docs must include "## Reader-Facing Screen Patterns"',
+    );
+    return;
+  }
+  const bullets = markdownBulletsByLabel(section);
+  for (const phrase of requiredReaderPatternPhrases) {
+    const bodyParts = bullets.get(phrase);
+    if (!bodyParts) {
+      fail(
+        designDocPath,
+        `Reader-Facing Screen Patterns section must include a "${phrase}:" bullet`,
+      );
+      continue;
+    }
+    if (!hasSubstantiveGuidance(bodyParts)) {
+      fail(
+        designDocPath,
+        `Reader-Facing Screen Patterns "${phrase}" bullet must include substantive guidance`,
+      );
+    }
+  }
+}
+
 function* walkSourceFiles(root) {
   if (!fs.existsSync(root)) {
     return;
@@ -1576,6 +1694,7 @@ export function runDesignSystemContracts({
       targetDesignDocPath,
       targetWebIndexCssPath,
     );
+    checkDesignSystemDocReaderPatterns(targetDesignDocPath);
     checkProductionDoesNotImportPrototypeGlobals(targetProductionRoots);
   } finally {
     designDir = previousDesignDir;
@@ -1616,6 +1735,7 @@ export function collectDesignSystemContractFailures({
       targetDesignDocPath,
       targetWebIndexCssPath,
     );
+    checkDesignSystemDocReaderPatterns(targetDesignDocPath);
     checkProductionDoesNotImportPrototypeGlobals(targetProductionRoots);
     return [...failures];
   } finally {

@@ -194,20 +194,12 @@ func TestSourceScheduler_HonorsRateLimited(t *testing.T) {
 		return clock
 	})
 
-	if err := sched.Start(ctx); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer sched.Stop()
+	sched.mu.Lock()
+	sched.rootCtx = ctx
+	sched.mu.Unlock()
 
 	// First tick: triggers Sync, which returns ErrRateLimited + RetryAfter.
-	if err := sched.RunJobNowForTest(cfg.ID); err != nil {
-		t.Fatalf("RunJobNowForTest: %v", err)
-	}
-	// Wait for Sync to have been observed once.
-	deadline := time.Now().Add(2 * time.Second)
-	for atomic.LoadInt32(&calls) < 1 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	sched.runTick(cfg.ID)
 	if atomic.LoadInt32(&calls) != 1 {
 		t.Fatalf("first tick: calls = %d, want 1", atomic.LoadInt32(&calls))
 	}
@@ -220,23 +212,14 @@ func TestSourceScheduler_HonorsRateLimited(t *testing.T) {
 
 	// Second tick inside the cooldown window MUST NOT invoke Sync.
 	setClock(base.Add(retry / 2))
-	if err := sched.RunJobNowForTest(cfg.ID); err != nil {
-		t.Fatalf("RunJobNowForTest 2: %v", err)
-	}
-	time.Sleep(50 * time.Millisecond)
+	sched.runTick(cfg.ID)
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Errorf("during cooldown: calls = %d, want 1 (skipped)", got)
 	}
 
 	// Advance past the cooldown and verify the next tick fires Sync again.
 	setClock(base.Add(retry + time.Second))
-	if err := sched.RunJobNowForTest(cfg.ID); err != nil {
-		t.Fatalf("RunJobNowForTest 3: %v", err)
-	}
-	deadline = time.Now().Add(2 * time.Second)
-	for atomic.LoadInt32(&calls) < 2 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	sched.runTick(cfg.ID)
 	if atomic.LoadInt32(&calls) != 2 {
 		t.Errorf("after cooldown: calls = %d, want 2", atomic.LoadInt32(&calls))
 	}

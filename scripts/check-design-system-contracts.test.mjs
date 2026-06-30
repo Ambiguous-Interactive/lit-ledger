@@ -687,6 +687,99 @@ test("contract runner keeps design-system color docs aligned with the web token 
   }
 });
 
+test("contract runner requires reader-facing screen patterns in the design docs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "design-system-contracts-"));
+  try {
+    writeValidDesignFixture(dir);
+    const designDocPath = join(dir, "design-system.md");
+    const webIndexCssPath = join(dir, "index.css");
+    writeFixture(
+      dir,
+      "design-system.md",
+      validDesignSystemColorDoc().replace(
+        "## Reader-Facing Screen Patterns",
+        "## Deferred Reader Notes",
+      ),
+    );
+    writeFixture(dir, "index.css", validWebIndexCssTokenBridge());
+
+    const failures = collectDesignSystemContractFailures({
+      targetDesignDir: dir,
+      targetDesignDocPath: designDocPath,
+      targetWebIndexCssPath: webIndexCssPath,
+      targetProductionRoots: [],
+    });
+
+    assert.match(
+      failures.join("\n"),
+      /design-system\.md: Design system docs must include "## Reader-Facing Screen Patterns"/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("contract runner requires every reader-facing flow inside the reader section", () => {
+  const dir = mkdtempSync(join(tmpdir(), "design-system-contracts-"));
+  try {
+    writeValidDesignFixture(dir);
+    const designDocPath = join(dir, "design-system.md");
+    const webIndexCssPath = join(dir, "index.css");
+    writeFixture(
+      dir,
+      "design-system.md",
+      `${validDesignSystemColorDoc().replace("- Settings/profile", "- Account notes")}\n## Appendix\n\nSettings/profile`,
+    );
+    writeFixture(dir, "index.css", validWebIndexCssTokenBridge());
+
+    const failures = collectDesignSystemContractFailures({
+      targetDesignDir: dir,
+      targetDesignDocPath: designDocPath,
+      targetWebIndexCssPath: webIndexCssPath,
+      targetProductionRoots: [],
+    });
+
+    assert.match(
+      failures.join("\n"),
+      /design-system\.md: Reader-Facing Screen Patterns section must include a "Settings\/profile:" bullet/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("contract runner requires substantive reader-facing flow guidance", () => {
+  const dir = mkdtempSync(join(tmpdir(), "design-system-contracts-"));
+  try {
+    writeValidDesignFixture(dir);
+    const designDocPath = join(dir, "design-system.md");
+    const webIndexCssPath = join(dir, "index.css");
+    writeFixture(
+      dir,
+      "design-system.md",
+      validDesignSystemColorDoc().replace(
+        "- Book detail: lead with cover, title, progress, authorization, and clean-asset state.",
+        "- Book detail: title.",
+      ),
+    );
+    writeFixture(dir, "index.css", validWebIndexCssTokenBridge());
+
+    const failures = collectDesignSystemContractFailures({
+      targetDesignDir: dir,
+      targetDesignDocPath: designDocPath,
+      targetWebIndexCssPath: webIndexCssPath,
+      targetProductionRoots: [],
+    });
+
+    assert.match(
+      failures.join("\n"),
+      /design-system\.md: Reader-Facing Screen Patterns "Book detail" bullet must include substantive guidance/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("contract runner rejects duplicate guarded CSS token blocks", () => {
   const dir = mkdtempSync(join(tmpdir(), "design-system-contracts-"));
   try {
@@ -1054,6 +1147,16 @@ function validDesignSystemColorDoc({ warmMutedForeground = "#805936" } = {}) {
     | \`--color-border\`           | \`#e6d4b2\` | \`#e7dcc7\` | \`#3a2c1f\` | \`#3a3a37\`                | Borders             |
     | \`--color-primary\`          | \`#9a5224\` | \`#9a5224\` | \`#c4742f\` | \`#ff4023\`                | Primary actions     |
     | \`--color-accent\`           | \`#e9d4be\` | \`#ecdcc7\` | \`#3a2515\` | \`rgba(255, 64, 35, 0.12)\` | Soft selected state |
+
+    ## Reader-Facing Screen Patterns
+
+    - Catalog browse/search: use search, filters, book-card grids, badges, and contextual empty states.
+    - Book detail: lead with cover, title, progress, authorization, and clean-asset state.
+    - Checkout/request/hold flows: show one primary action with availability, policy, and status feedback.
+    - Shelf/progress: group reading shelves with private progress editing and clear state copy.
+    - Loans: show reader-owned active, overdue, and history rows before admin tooling.
+    - Notifications: group chronological unread/read items with direct links and source icons.
+    - Settings/profile: separate identity, preferences, export, deactivate, and delete risk levels.
   `;
 }
 
