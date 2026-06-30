@@ -84,6 +84,7 @@ import {
   getSystemStatus as getContractSystemStatus,
 } from "@lit-ledger/api-client";
 import type {
+  LibraryMembershipCandidatePayload,
   LibraryMembershipWithUserPayload,
   LibraryPayload,
   UpsertLibraryMembershipRequest,
@@ -227,6 +228,22 @@ export function getLibraryMemberships(params: {
 }): Promise<ListResponse<LibraryMembershipWithUserPayload>> {
   return fetchApi<ListResponse<LibraryMembershipWithUserPayload>>(
     `/library-memberships${buildQueryString({ libraryId: params.libraryId })}`,
+  );
+}
+
+export function getLibraryMembershipCandidates(params: {
+  libraryId: number;
+  query: string;
+  limit?: number;
+  offset?: number;
+}): Promise<ListResponse<LibraryMembershipCandidatePayload>> {
+  return fetchApi<ListResponse<LibraryMembershipCandidatePayload>>(
+    `/library-membership-candidates${buildQueryString({
+      libraryId: params.libraryId,
+      query: params.query,
+      limit: params.limit,
+      offset: params.offset,
+    })}`,
   );
 }
 

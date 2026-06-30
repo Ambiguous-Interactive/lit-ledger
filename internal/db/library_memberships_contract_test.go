@@ -416,6 +416,72 @@ func runLibraryMembershipRepositoryContract(t *testing.T, database *DB) {
 		alphaMembershipDetails[1].UserEmail != userB.Email || alphaMembershipDetails[1].UserStatus != models.UserStatusActive {
 		t.Fatalf("ListByLibraryWithUsers(alpha)[1] = %+v, want userB details", alphaMembershipDetails[1])
 	}
+
+	candidate := createLibraryContractUser(t, userRepo, "Library Contract CandidateQxz Active", "library-contract-candidateqxz-active@example.test")
+	otherLibraryCandidate := createLibraryContractUser(t, userRepo, "Library Contract CandidateQxz Other Library", "library-contract-candidateqxz-other@example.test")
+	disabledCandidate := createLibraryContractUser(t, userRepo, "Library Contract CandidateQxz Disabled", "library-contract-candidateqxz-disabled@example.test")
+	existingCandidate := createLibraryContractUser(t, userRepo, "Library Contract CandidateQxz Existing", "library-contract-candidateqxz-existing@example.test")
+	disabledCandidate.Status = models.UserStatusDisabled
+	if err := userRepo.Update(ctx, disabledCandidate); err != nil {
+		t.Fatalf("Update(disabled candidate) returned error: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: libraryBeta.ID,
+		UserID:    otherLibraryCandidate.ID,
+		Role:      models.InvitationRoleReader,
+	}); err != nil {
+		t.Fatalf("Upsert(other-library candidate beta membership) returned error: %v", err)
+	}
+	if err := membershipRepo.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: libraryAlpha.ID,
+		UserID:    existingCandidate.ID,
+		Role:      models.InvitationRoleReader,
+	}); err != nil {
+		t.Fatalf("Upsert(existing candidate alpha membership) returned error: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		query   string
+		wantIDs []int64
+	}{
+		{
+			name:    "display name substring",
+			query:   "CandidateQxz",
+			wantIDs: []int64{candidate.ID, otherLibraryCandidate.ID},
+		},
+		{
+			name:    "email substring case insensitive",
+			query:   "CANDIDATEQXZ-ACTIVE",
+			wantIDs: []int64{candidate.ID},
+		},
+	} {
+		t.Run("ListLibraryMembershipCandidates/"+tc.name, func(t *testing.T) {
+			got, total, err := userRepo.ListLibraryMembershipCandidates(ctx, libraryAlpha.ID, tc.query, 10, 0)
+			if err != nil {
+				t.Fatalf("ListLibraryMembershipCandidates(%q) returned error: %v", tc.query, err)
+			}
+			if total != len(tc.wantIDs) {
+				t.Fatalf("ListLibraryMembershipCandidates(%q) total = %d, want %d in %+v", tc.query, total, len(tc.wantIDs), got)
+			}
+			assertUserIDs(t, got, tc.wantIDs)
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		libraryID int64
+		query     string
+	}{
+		{name: "bad library id", libraryID: 0, query: "CandidateQxz"},
+		{name: "empty query", libraryID: libraryAlpha.ID, query: "   "},
+	} {
+		t.Run("ListLibraryMembershipCandidates/"+tc.name, func(t *testing.T) {
+			if _, _, err := userRepo.ListLibraryMembershipCandidates(ctx, tc.libraryID, tc.query, 10, 0); err == nil {
+				t.Fatalf("ListLibraryMembershipCandidates(%s) returned nil error, want validation failure", tc.name)
+			}
+		})
+	}
 }
 
 func createLibraryContractUser(t *testing.T, repo *UserRepository, displayName, email string) *models.User {
@@ -541,6 +607,18 @@ func assertLibraryListExactly(t *testing.T, libraries []models.Library, wantIDs 
 	for i, wantID := range wantIDs {
 		if libraries[i].ID != wantID {
 			t.Fatalf("library list[%d] id = %d, want %d in %+v", i, libraries[i].ID, wantID, libraries)
+		}
+	}
+}
+
+func assertUserIDs(t *testing.T, users []models.User, wantIDs []int64) {
+	t.Helper()
+	if len(users) != len(wantIDs) {
+		t.Fatalf("user ids len = %d, want %d: %+v", len(users), len(wantIDs), users)
+	}
+	for i, wantID := range wantIDs {
+		if users[i].ID != wantID {
+			t.Fatalf("user ids[%d] = %d, want %d in %+v", i, users[i].ID, wantID, users)
 		}
 	}
 }

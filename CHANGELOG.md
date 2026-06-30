@@ -80,6 +80,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   keeping pending edits and draft invite fields scoped to the currently selected
   library.
 
+- Add membership candidate search to `/settings/memberships` via
+  `GET /api/library-membership-candidates`, allowing instance admins and target
+  library admins to find active non-member users by name or email before
+  granting a library role.
+
 - Add an append-only administrative audit-event log with SQLite/Postgres
   migrations, an instance-admin `GET /api/audit/events` API, generated
   TypeScript client support, and initial event capture for first-admin
@@ -227,6 +232,15 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   selection.
 
 ### Fixed
+
+- Clear stale membership candidate selections and cached search results after
+  granting an existing user from `/settings/memberships`, so repeated searches
+  cannot offer a user who was just added and search edits cannot submit an old
+  selected user ID.
+
+- Keep `/settings/memberships` candidate result buttons out of search status
+  live regions, limiting screen reader announcements to the persistent
+  non-interactive search status and result-count text.
 
 - Reject any caller-supplied `libraryId`, including explicit zero or null, on
   `POST /api/libraries` create requests so the response contract matches the

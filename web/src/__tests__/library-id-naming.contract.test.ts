@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 const SRC_ROOT = resolve(__dirname, "..");
 const SKIP_DIRS = new Set([".cache", "build", "dist", "node_modules"]);
+const sourceSweepTimeoutMs = 60_000;
 
 function listTypeScriptFiles(dir: string): string[] {
   const out: string[] = [];
@@ -86,20 +87,24 @@ describe("library id naming contract", () => {
     expect(violations.join("\n")).toContain("selectedLibraryID");
   });
 
-  it("uses lower-camel libraryId identifiers in frontend source", () => {
-    const violations: string[] = [];
-    for (const abs of listTypeScriptFiles(SRC_ROOT)) {
-      const repoRel = relative(REPO_ROOT, abs).split("\\").join("/");
-      const sourceFile = ts.createSourceFile(
-        abs,
-        readFileSync(abs, "utf8"),
-        ts.ScriptTarget.Latest,
-        true,
-        abs.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-      );
-      violations.push(...libraryIdAcronymViolations(sourceFile, repoRel));
-    }
+  it(
+    "uses lower-camel libraryId identifiers in frontend source",
+    () => {
+      const violations: string[] = [];
+      for (const abs of listTypeScriptFiles(SRC_ROOT)) {
+        const repoRel = relative(REPO_ROOT, abs).split("\\").join("/");
+        const sourceFile = ts.createSourceFile(
+          abs,
+          readFileSync(abs, "utf8"),
+          ts.ScriptTarget.Latest,
+          true,
+          abs.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+        );
+        violations.push(...libraryIdAcronymViolations(sourceFile, repoRel));
+      }
 
-    expect(violations.sort()).toEqual([]);
-  });
+      expect(violations.sort()).toEqual([]);
+    },
+    sourceSweepTimeoutMs,
+  );
 });

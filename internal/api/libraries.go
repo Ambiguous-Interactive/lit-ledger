@@ -20,6 +20,12 @@ type upsertLibraryMembershipRequest struct {
 	Role      string `json:"role"`
 }
 
+type libraryMembershipCandidatePayload struct {
+	UserID          int64  `json:"userId"`
+	UserDisplayName string `json:"userDisplayName"`
+	UserEmail       string `json:"userEmail,omitempty"`
+}
+
 type libraryWriteRequest struct {
 	LibraryID   optionalInt64Field `json:"libraryId,omitempty"`
 	Name        string             `json:"name"`
@@ -184,6 +190,42 @@ func (h *LibraryHandler) ListMemberships(c echo.Context) error {
 	})
 }
 
+// ListMembershipCandidates returns active users an admin can add to one
+// administered library.
+func (h *LibraryHandler) ListMembershipCandidates(c echo.Context) error {
+	libraryID, err := parsePositiveInt64QueryParam(c, "libraryId")
+	if err != nil {
+		return handleError(c, err)
+	}
+	queryText := strings.TrimSpace(c.QueryParam("query"))
+	if err := validateMembershipCandidateQuery(queryText); err != nil {
+		return handleError(c, err)
+	}
+	if _, err := requireLibraryAdmin(c, libraryID); err != nil {
+		return handleError(c, err)
+	}
+	if _, err := h.libraryRepo.GetByID(c.Request().Context(), libraryID); err != nil {
+		return handleError(c, err)
+	}
+	limit, offset := parsePagination(c)
+	users, total, err := h.userRepo.ListLibraryMembershipCandidates(c.Request().Context(), libraryID, queryText, limit, offset)
+	if err != nil {
+		return handleError(c, err)
+	}
+	payloads := make([]libraryMembershipCandidatePayload, 0, len(users))
+	for _, user := range users {
+		payloads = append(payloads, libraryMembershipCandidatePayload{
+			UserID:          user.ID,
+			UserDisplayName: user.DisplayName,
+			UserEmail:       user.Email,
+		})
+	}
+	return c.JSON(http.StatusOK, ListResponse[libraryMembershipCandidatePayload]{
+		Data: payloads,
+		Meta: ListMetadata{Total: total, Limit: limit, Offset: offset},
+	})
+}
+
 // UpsertMembership grants, changes, or revokes one user's library membership.
 func (h *LibraryHandler) UpsertMembership(c echo.Context) error {
 	var req upsertLibraryMembershipRequest
@@ -262,6 +304,19 @@ func validateUpsertLibraryMembershipRequest(req upsertLibraryMembershipRequest) 
 	}
 	if !models.IsLibraryMembershipRole(req.Role) {
 		return &services.ValidationError{Field: "role", Message: "must be a valid library membership role"}
+	}
+	return nil
+}
+
+func validateMembershipCandidateQuery(queryText string) error {
+	if queryText == "" {
+		return &services.ValidationError{Field: "query", Message: "is required"}
+	}
+	if len([]rune(queryText)) < 2 {
+		return &services.ValidationError{Field: "query", Message: "must be at least 2 characters"}
+	}
+	if len([]rune(queryText)) > 100 {
+		return &services.ValidationError{Field: "query", Message: "must be at most 100 characters"}
 	}
 	return nil
 }

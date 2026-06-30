@@ -180,6 +180,74 @@ func (r *UserRepository) List(ctx context.Context, limit, offset int) ([]models.
 	return users, total, nil
 }
 
+// ListLibraryMembershipCandidates retrieves active users matching query who do
+// not already have a membership row in libraryID.
+func (r *UserRepository) ListLibraryMembershipCandidates(ctx context.Context, libraryID int64, queryText string, limit, offset int) ([]models.User, int, error) {
+	if err := requirePositiveLibraryID("user repository", libraryID); err != nil {
+		return nil, 0, err
+	}
+	queryText = strings.TrimSpace(queryText)
+	if queryText == "" {
+		return nil, 0, fmt.Errorf("user repository: membership candidate query is empty")
+	}
+	limit, offset = normalizePagination(limit, offset)
+	pattern := "%" + escapeLike(queryText) + "%"
+
+	countQuery := r.db.Dialect().RewritePlaceholders(`
+		SELECT COUNT(*)
+		FROM users u
+		WHERE u.status = ?
+		  AND (
+			LOWER(u.display_name) LIKE LOWER(?)
+			OR LOWER(COALESCE(u.email, '')) LIKE LOWER(?)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM library_memberships lm
+			WHERE lm.library_id = ? AND lm.user_id = u.id
+		  )`)
+	var total int
+	//#nosec G701 -- countQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; query text and ids are still bound as parameters
+	if err := r.db.Reader().QueryRowContext(ctx, countQuery, models.UserStatusActive, pattern, pattern, libraryID).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting library membership candidates for library %d: %w", libraryID, err)
+	}
+
+	listQuery := r.db.Dialect().RewritePlaceholders(`
+		SELECT u.id, u.display_name, u.email, u.avatar_url, u.avatar_asset_ref, u.status, u.created_at, u.updated_at
+		FROM users u
+		WHERE u.status = ?
+		  AND (
+			LOWER(u.display_name) LIKE LOWER(?)
+			OR LOWER(COALESCE(u.email, '')) LIKE LOWER(?)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1
+			FROM library_memberships lm
+			WHERE lm.library_id = ? AND lm.user_id = u.id
+		  )
+		ORDER BY LOWER(u.display_name) ASC, u.id ASC
+		LIMIT ? OFFSET ?`)
+	//#nosec G701 -- listQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; query text, ids, and pagination are still bound as parameters
+	rows, err := r.db.Reader().QueryContext(ctx, listQuery, models.UserStatusActive, pattern, pattern, libraryID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing library membership candidates for library %d: %w", libraryID, err)
+	}
+	defer rows.Close()
+
+	var users []models.User
+	for rows.Next() {
+		user, err := scanUserRow(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		users = append(users, *user)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterating library membership candidate rows: %w", err)
+	}
+	return users, total, nil
+}
+
 // Update modifies an existing user profile and status.
 func (r *UserRepository) Update(ctx context.Context, user *models.User) error {
 	if user == nil {

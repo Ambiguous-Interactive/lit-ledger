@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 
 import Memberships from "@/pages/Memberships";
@@ -454,6 +455,20 @@ describe("Memberships", () => {
   it("adds an existing user for a library-admin principal", async () => {
     const user = userEvent.setup();
     const upserts: unknown[] = [];
+    const searches: string[] = [];
+    const exactReaderSearchCount = () =>
+      searches.filter((query) => query === "reader").length;
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          staleTime: 5 * 60 * 1000,
+        },
+        mutations: {
+          retry: false,
+        },
+      },
+    });
 
     server.use(
       http.get("/api/auth/me", () =>
@@ -499,6 +514,31 @@ describe("Memberships", () => {
           meta: { total: 0, limit: 20, offset: 0 },
         }),
       ),
+      http.get("/api/library-membership-candidates", ({ request }) => {
+        const url = new URL(request.url);
+        searches.push(url.searchParams.get("query") ?? "");
+        expect(url.searchParams.get("libraryId")).toBe("7");
+        const query = url.searchParams.get("query") ?? "";
+        const hasAlreadyGrantedReader = upserts.length > 0;
+        const hasReaderCandidate =
+          query.includes("reader") && !hasAlreadyGrantedReader;
+        return HttpResponse.json({
+          data: hasReaderCandidate
+            ? [
+                {
+                  userId: 46,
+                  userDisplayName: "Existing Reader",
+                  userEmail: "reader@example.test",
+                },
+              ]
+            : [],
+          meta: {
+            total: hasReaderCandidate ? 1 : 0,
+            limit: 10,
+            offset: 0,
+          },
+        });
+      }),
       http.put("/api/library-memberships", async ({ request }) => {
         const body = await request.json();
         upserts.push(body);
@@ -516,20 +556,69 @@ describe("Memberships", () => {
       }),
     );
 
-    renderWithProviders(<Memberships />);
+    renderWithProviders(<Memberships />, { queryClient });
 
     const addPanel = await screen.findByTestId("membership-add-existing-panel");
     expect(await screen.findByTestId("membership-invite-panel")).toBeVisible();
-    await user.type(within(addPanel).getByLabelText(/User ID/), "46");
+    const searchInput = within(addPanel).getByLabelText("Find user");
+    const userIdInput = within(addPanel).getByLabelText(/User ID/);
+    await user.type(searchInput, "reader");
+    const firstUseButton = await within(addPanel).findByRole("button", {
+      name: "Use Existing Reader (user 46)",
+    });
+    const initialCandidateResults = within(addPanel).getByTestId(
+      "membership-candidate-results",
+    );
+    expect(initialCandidateResults).not.toHaveAttribute("aria-live");
+    expect(
+      within(initialCandidateResults).getByTestId(
+        "membership-candidate-status",
+      ),
+    ).toHaveTextContent("1 user found");
+    expect(firstUseButton.closest('[role="status"], [aria-live]')).toBeNull();
+    await user.click(firstUseButton);
+    expect(userIdInput).toHaveValue(46);
+
+    await user.clear(searchInput);
+    expect(userIdInput).toHaveValue(null);
+    await user.type(searchInput, "reader");
+    await user.click(
+      await within(addPanel).findByRole("button", {
+        name: "Use Existing Reader (user 46)",
+      }),
+    );
+    expect(userIdInput).toHaveValue(46);
+
     await user.selectOptions(
       within(addPanel).getByRole("combobox", { name: "Role" }),
       "reader",
     );
+    const searchesBeforeGrant = exactReaderSearchCount();
     await user.click(within(addPanel).getByRole("button", { name: "Add" }));
 
     await waitFor(() => {
       expect(upserts).toEqual([{ libraryId: 7, userId: 46, role: "reader" }]);
     });
+    await waitFor(() => expect(searchInput).toHaveValue(""));
+
+    await user.type(searchInput, "reader");
+    await waitFor(() => {
+      expect(exactReaderSearchCount()).toBeGreaterThan(searchesBeforeGrant);
+    });
+    const candidateResults = within(addPanel).getByTestId(
+      "membership-candidate-results",
+    );
+    expect(candidateResults).not.toHaveAttribute("aria-live");
+    expect(
+      await within(candidateResults).findByTestId(
+        "membership-candidate-status",
+      ),
+    ).toHaveTextContent("No users found");
+    expect(
+      within(addPanel).queryByRole("button", {
+        name: "Use Existing Reader (user 46)",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("creates a library invitation for a library-admin principal", async () => {

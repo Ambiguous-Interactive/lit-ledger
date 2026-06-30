@@ -2922,10 +2922,10 @@ UI surface area.
         states, mutation failure banners, filter/search controls, pagination,
         and dialog contracts while preserving routing, mutations, cache
         invalidation, and existing accessible labels.
-  - [ ] Membership management UI. (Partially shipped: the route shell,
-        existing-row role change/revoke controls, instance-admin and target
-        library-admin library-invitation creation, and known-user-ID grants
-        exist; user discovery/search remains open.)
+  - [x] Membership management UI. ✅ The route shell, existing-row role
+        change/revoke controls, instance-admin and target library-admin
+        library-invitation creation, existing-user discovery/search, and
+        known-user-ID grants are shipped.
     - [x] Membership management web API wrappers. ✅ The web `fetchApi` layer
           now wraps `/api/libraries` and `/api/library-memberships` list/upsert
           operations with domain payload types, auth-refresh behavior, focused
@@ -2956,8 +2956,13 @@ UI surface area.
           managed library by known user ID and role through the existing
           `PUT /api/library-memberships` API, with a separate add-user mutation,
           focused request/error tests, membership-list invalidation on success,
-          and backend rejection surfaced through a shared `Banner`. User
-          discovery/search remains separate future work.
+          and backend rejection surfaced through a shared `Banner`.
+    - [x] Membership management user discovery/search. ✅ The Memberships route
+          now searches active non-member users for the selected administered
+          library via `GET /api/library-membership-candidates`, lets admins
+          select a candidate to fill the grant form, preserves the known-ID
+          fallback, and pins the backend query plus UI request/selection flow
+          with focused tests.
   - [x] activity and observability. ✅ Activity, drill-down, and Observability
         surfaces now use production page shells, shared progress/status/table
         contracts, named record tables, keyboardable route-filter controls, and

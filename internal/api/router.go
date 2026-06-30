@@ -263,6 +263,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.PUT("/api/libraries", libraries.Update)
 	e.GET("/api/library-memberships", libraries.ListMemberships)
 	e.PUT("/api/library-memberships", libraries.UpsertMembership)
+	e.GET("/api/library-membership-candidates", libraries.ListMembershipCandidates)
 	e.GET("/api/collections", collections.List)
 	e.POST("/api/collections", collections.Create)
 	e.GET("/api/collections/detail", collections.Get)

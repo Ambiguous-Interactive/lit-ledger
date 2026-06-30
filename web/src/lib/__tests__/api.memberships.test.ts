@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   getLibraries,
+  getLibraryMembershipCandidates,
   getLibraryMemberships,
   upsertLibraryMembership,
 } from "@/lib/api";
@@ -113,6 +114,50 @@ describe("membership api wrappers", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({
       url: "/api/library-memberships?libraryId=12",
+      method: "GET",
+      bodyText: "",
+    });
+  });
+
+  it("lists library membership candidates for a selected library search", async () => {
+    const seen: SeenRequest[] = [];
+    vi.stubGlobal(
+      "fetch",
+      jsonFetch(
+        {
+          data: [
+            {
+              userId: 46,
+              userDisplayName: "Existing Reader",
+              userEmail: "reader@example.test",
+            },
+          ],
+          meta: { total: 1, limit: 10, offset: 0 },
+        },
+        seen,
+      ),
+    );
+
+    await expect(
+      getLibraryMembershipCandidates({
+        libraryId: 12,
+        query: "reader",
+        limit: 10,
+      }),
+    ).resolves.toEqual({
+      data: [
+        {
+          userId: 46,
+          userDisplayName: "Existing Reader",
+          userEmail: "reader@example.test",
+        },
+      ],
+      meta: { total: 1, limit: 10, offset: 0 },
+    });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      url: "/api/library-membership-candidates?libraryId=12&query=reader&limit=10",
       method: "GET",
       bodyText: "",
     });

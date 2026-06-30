@@ -20,6 +20,7 @@ import type {
   ListCollectionsResponse,
   ListInvitationsResponse,
   ListLibrariesResponse,
+  ListLibraryMembershipCandidatesResponse,
   ListLibraryMembershipsResponse,
   LogoutResponse,
   NativeOidcStartRequest,
@@ -79,6 +80,7 @@ export const apiPaths = [
   "/api/collections/detail",
   "/api/health",
   "/api/libraries",
+  "/api/library-membership-candidates",
   "/api/library-memberships",
   "/api/profile",
   "/api/profile/deactivate",
@@ -376,6 +378,22 @@ export function updateLibrary(
   options: ApiClientOptions = {},
 ): Promise<LibraryResponse> {
   return requestJson<LibraryResponse>("PUT", "/api/libraries", options, body);
+}
+
+export function listLibraryMembershipCandidates(
+  query: { libraryId: number; query: string; limit?: number; offset?: number },
+  options: ApiClientOptions = {},
+): Promise<ListLibraryMembershipCandidatesResponse> {
+  return requestJson<ListLibraryMembershipCandidatesResponse>(
+    "GET",
+    withQuery("/api/library-membership-candidates", {
+      libraryId: query.libraryId,
+      query: query.query,
+      limit: query.limit,
+      offset: query.offset,
+    }),
+    options,
+  );
 }
 
 export function listLibraryMemberships(

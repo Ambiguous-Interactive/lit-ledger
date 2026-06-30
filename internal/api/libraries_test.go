@@ -29,6 +29,19 @@ type libraryMembershipListAPIResponse struct {
 	} `json:"meta"`
 }
 
+type libraryMembershipCandidateListAPIResponse struct {
+	Data []struct {
+		UserID          int64  `json:"userId"`
+		UserDisplayName string `json:"userDisplayName"`
+		UserEmail       string `json:"userEmail"`
+	} `json:"data"`
+	Meta struct {
+		Total  int `json:"total"`
+		Limit  int `json:"limit"`
+		Offset int `json:"offset"`
+	} `json:"meta"`
+}
+
 type libraryMembershipAPIResponse struct {
 	Data models.LibraryMembershipWithUser `json:"data"`
 }
@@ -256,9 +269,42 @@ func TestLibraryMembershipManagementPerLibraryAuthorizationAndAudit(t *testing.T
 		t.Fatalf("member list response = %+v, want alice membership with user details", listResp)
 	}
 
+	candidatePath := fmt.Sprintf("/api/library-membership-candidates?libraryId=%d&query=target&limit=5", libraryA.ID)
+	rec = doRequestWithHeaders(t, e, http.MethodGet, candidatePath, "", bearer(alice.Token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("library admin candidate search status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	var candidateResp libraryMembershipCandidateListAPIResponse
+	parseJSON(t, rec.Body, &candidateResp)
+	if candidateResp.Meta.Total != 1 || candidateResp.Meta.Limit != 5 || len(candidateResp.Data) != 1 ||
+		candidateResp.Data[0].UserID != bob.UserID || candidateResp.Data[0].UserDisplayName == "" ||
+		candidateResp.Data[0].UserEmail != "membership-target-bob@example.test" {
+		t.Fatalf("candidate search response = %+v, want bob only", candidateResp)
+	}
+
+	aliceCandidatePath := fmt.Sprintf("/api/library-membership-candidates?libraryId=%d&query=alice", libraryA.ID)
+	rec = doRequestWithHeaders(t, e, http.MethodGet, aliceCandidatePath, "", bearer(alice.Token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("existing-member candidate search status = %d, want 200. body=%s", rec.Code, rec.Body.String())
+	}
+	parseJSON(t, rec.Body, &candidateResp)
+	if candidateResp.Meta.Total != 0 || len(candidateResp.Data) != 0 {
+		t.Fatalf("existing-member candidate search response = %+v, want empty", candidateResp)
+	}
+
+	shortQueryPath := fmt.Sprintf("/api/library-membership-candidates?libraryId=%d&query=x", libraryA.ID)
+	rec = doRequestWithHeaders(t, e, http.MethodGet, shortQueryPath, "", bearer(alice.Token))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("short-query candidate search status = %d, want 400. body=%s", rec.Code, rec.Body.String())
+	}
+
 	rec = doRequestWithHeaders(t, e, http.MethodGet, fmt.Sprintf("/api/library-memberships?libraryId=%d", libraryB.ID), "", bearer(alice.Token))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("cross-library member list status = %d, want 403. body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doRequestWithHeaders(t, e, http.MethodGet, fmt.Sprintf("/api/library-membership-candidates?libraryId=%d&query=target", libraryB.ID), "", bearer(alice.Token))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-library candidate search status = %d, want 403. body=%s", rec.Code, rec.Body.String())
 	}
 
 	seedBookAuthzMembership(t, database, libraryA.ID, carol.UserID, models.InvitationRoleLibraryAdmin)

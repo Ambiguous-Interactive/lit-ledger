@@ -171,6 +171,15 @@ classifications:
       Lists memberships for a caller-named library. The route admits instance
       admins or library_admin principals, and the handler narrows access to the
       requested library before returning membership/user summary rows.
+  - method: GET
+    path: /api/library-membership-candidates
+    classification: admin-scoped
+    admin_scope: library
+    rationale: >-
+      Searches active users who can be added to a caller-named library. The
+      route admits instance admins or library_admin principals, and the handler
+      narrows access to the requested library before returning non-member
+      candidate summaries.
   - method: PUT
     path: /api/library-memberships
     classification: admin-scoped

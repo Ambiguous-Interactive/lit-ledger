@@ -419,6 +419,17 @@ export interface ListLibraryMembershipsResponse {
   meta: ListMeta;
 }
 
+export interface LibraryMembershipCandidatePayload {
+  userId: number;
+  userDisplayName: string;
+  userEmail?: string;
+}
+
+export interface ListLibraryMembershipCandidatesResponse {
+  data: LibraryMembershipCandidatePayload[];
+  meta: ListMeta;
+}
+
 export interface UpsertLibraryMembershipRequest {
   libraryId: number;
   userId: number;

@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/table";
 import {
   getLibraries,
+  getLibraryMembershipCandidates,
   getLibraryMemberships,
   upsertLibraryMembership,
 } from "@/lib/api";
@@ -102,6 +103,8 @@ function Memberships() {
   const [existingUserId, setExistingUserId] = useState("");
   const [existingUserRole, setExistingUserRole] =
     useState<LibraryMembershipRole>("reader");
+  const [candidateQuery, setCandidateQuery] = useState("");
+  const [selectedCandidateName, setSelectedCandidateName] = useState("");
 
   const librariesQuery = useQuery({
     queryKey: ["libraries", { limit: 100 }],
@@ -129,6 +132,36 @@ function Memberships() {
   });
 
   const memberships = membershipsQuery.data?.data ?? [];
+
+  const trimmedCandidateQuery = candidateQuery.trim();
+  const candidatesQuery = useQuery({
+    queryKey: [
+      "library-membership-candidates",
+      membershipLibraryId,
+      trimmedCandidateQuery,
+    ],
+    queryFn: () =>
+      getLibraryMembershipCandidates({
+        libraryId: membershipLibraryId ?? 0,
+        query: trimmedCandidateQuery,
+        limit: 10,
+      }),
+    enabled:
+      membershipLibraryId !== undefined && trimmedCandidateQuery.length >= 2,
+  });
+  const membershipCandidates = candidatesQuery.data?.data ?? [];
+  const candidateStatusText =
+    trimmedCandidateQuery.length < 2
+      ? ""
+      : candidatesQuery.isLoading
+        ? "Searching"
+        : candidatesQuery.isError
+          ? ""
+          : membershipCandidates.length === 0
+            ? "No users found"
+            : `${membershipCandidates.length} ${
+                membershipCandidates.length === 1 ? "user" : "users"
+              } found`;
 
   const updateMembershipMutation = useMutation({
     mutationFn: upsertLibraryMembership,
@@ -168,8 +201,13 @@ function Memberships() {
     mutationFn: upsertLibraryMembership,
     onSuccess: (_result, variables) => {
       setExistingUserId("");
+      setCandidateQuery("");
+      setSelectedCandidateName("");
       void queryClient.invalidateQueries({
         queryKey: ["library-memberships", variables.libraryId],
+      });
+      queryClient.removeQueries({
+        queryKey: ["library-membership-candidates"],
       });
     },
   });
@@ -233,6 +271,8 @@ function Memberships() {
                 setSelectedLibraryId(Number(event.target.value));
                 setCreatedInviteToken(null);
                 setExistingUserId("");
+                setCandidateQuery("");
+                setSelectedCandidateName("");
                 setInviteEmail("");
                 setDraftRoles({});
                 updateMembershipMutation.reset();
@@ -268,7 +308,7 @@ function Memberships() {
                 </h2>
               </div>
               <form
-                className="grid gap-3 md:grid-cols-[12rem_12rem_auto]"
+                className="space-y-3"
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (!canSubmitExistingUser) {
@@ -281,50 +321,140 @@ function Memberships() {
                   });
                 }}
               >
-                <FormField id="membership-existing-user-id" label="User ID">
+                <FormField
+                  id="membership-existing-user-search"
+                  label="Find user"
+                >
                   <Input
-                    id="membership-existing-user-id"
-                    type="number"
-                    min={1}
-                    step={1}
-                    inputMode="numeric"
-                    value={existingUserId}
+                    id="membership-existing-user-search"
+                    type="search"
+                    value={candidateQuery}
                     onChange={(event) => {
-                      setExistingUserId(event.target.value);
+                      setCandidateQuery(event.target.value);
+                      setExistingUserId("");
+                      setSelectedCandidateName("");
                       addExistingMutation.reset();
                     }}
-                    required
                     disabled={addExistingMutation.isPending}
                   />
                 </FormField>
-                <FormField id="membership-existing-role" label="Role">
-                  <Select
-                    id="membership-existing-role"
-                    value={existingUserRole}
-                    onChange={(event) => {
-                      setExistingUserRole(
-                        event.target.value as LibraryMembershipRole,
-                      );
-                      addExistingMutation.reset();
-                    }}
-                    disabled={addExistingMutation.isPending}
-                  >
-                    {grantRoles.map((role) => (
-                      <option key={role} value={role}>
-                        {roleLabel(role)}
-                      </option>
-                    ))}
-                  </Select>
-                </FormField>
-                <div className="flex items-end">
-                  <Button
-                    type="submit"
-                    disabled={
-                      addExistingMutation.isPending || !canSubmitExistingUser
+                <div
+                  data-testid="membership-candidate-results"
+                  className={
+                    trimmedCandidateQuery.length >= 2
+                      ? "rounded-md border border-border bg-background p-2"
+                      : "sr-only"
+                  }
+                >
+                  <div
+                    role="status"
+                    aria-atomic="true"
+                    data-testid="membership-candidate-status"
+                    className={
+                      candidateStatusText === ""
+                        ? "sr-only"
+                        : "px-2 py-1 text-sm text-muted-foreground"
                     }
                   >
-                    {addExistingMutation.isPending ? "Adding" : "Add"}
-                  </Button>
+                    {candidateStatusText}
+                  </div>
+                  {trimmedCandidateQuery.length >= 2 &&
+                    (candidatesQuery.isError ? (
+                      <Banner tone="error" title="User search failed">
+                        {candidatesQuery.error instanceof Error
+                          ? candidatesQuery.error.message
+                          : "Couldn't search users."}
+                      </Banner>
+                    ) : !candidatesQuery.isLoading &&
+                      membershipCandidates.length > 0 ? (
+                      <ul className="divide-y divide-border">
+                        {membershipCandidates.map((candidate) => (
+                          <li
+                            key={candidate.userId}
+                            className="flex flex-col gap-2 py-2 sm:flex-row sm:items-center sm:justify-between"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-foreground">
+                                {candidate.userDisplayName}
+                              </div>
+                              <div className="truncate text-xs text-muted-foreground">
+                                {candidate.userEmail ?? "No email"} - user{" "}
+                                {candidate.userId}
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={addExistingMutation.isPending}
+                              onClick={() => {
+                                setExistingUserId(String(candidate.userId));
+                                setSelectedCandidateName(
+                                  candidate.userDisplayName,
+                                );
+                                addExistingMutation.reset();
+                              }}
+                              aria-label={`Use ${candidate.userDisplayName} (user ${candidate.userId})`}
+                            >
+                              Use
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null)}
+                </div>
+                {selectedCandidateName !== "" && (
+                  <Banner tone="info" title="Selected user">
+                    {selectedCandidateName}
+                  </Banner>
+                )}
+                <div className="grid gap-3 md:grid-cols-[12rem_12rem_auto]">
+                  <FormField id="membership-existing-user-id" label="User ID">
+                    <Input
+                      id="membership-existing-user-id"
+                      type="number"
+                      min={1}
+                      step={1}
+                      inputMode="numeric"
+                      value={existingUserId}
+                      onChange={(event) => {
+                        setExistingUserId(event.target.value);
+                        setSelectedCandidateName("");
+                        addExistingMutation.reset();
+                      }}
+                      required
+                      disabled={addExistingMutation.isPending}
+                    />
+                  </FormField>
+                  <FormField id="membership-existing-role" label="Role">
+                    <Select
+                      id="membership-existing-role"
+                      value={existingUserRole}
+                      onChange={(event) => {
+                        setExistingUserRole(
+                          event.target.value as LibraryMembershipRole,
+                        );
+                        addExistingMutation.reset();
+                      }}
+                      disabled={addExistingMutation.isPending}
+                    >
+                      {grantRoles.map((role) => (
+                        <option key={role} value={role}>
+                          {roleLabel(role)}
+                        </option>
+                      ))}
+                    </Select>
+                  </FormField>
+                  <div className="flex items-end">
+                    <Button
+                      type="submit"
+                      disabled={
+                        addExistingMutation.isPending || !canSubmitExistingUser
+                      }
+                    >
+                      {addExistingMutation.isPending ? "Adding" : "Add"}
+                    </Button>
+                  </div>
                 </div>
               </form>
               {addExistingMutation.isError && (

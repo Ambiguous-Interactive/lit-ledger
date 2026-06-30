@@ -578,6 +578,61 @@ paths:
           description: Requested library, user, or revocation target is missing.
         "500":
           description: Internal server error while updating membership.
+  /api/library-membership-candidates:
+    get:
+      operationId: listLibraryMembershipCandidates
+      summary: Search active users who can be added to an administered library.
+      description: >
+        Requires an instance admin or library_admin of the requested library.
+        The required query parameter must contain between 2 and 100
+        characters. Results include active users whose display name or email
+        contains the query and who do not already have a membership row in the
+        requested library.
+      tags:
+        - libraries
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 100
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: Candidate user list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListLibraryMembershipCandidatesResponse"
+        "400":
+          description: Missing or invalid query parameters.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller cannot administer the requested library.
+        "404":
+          description: Requested library is missing.
+        "500":
+          description: Internal server error while listing membership candidates.
   /api/collections:
     get:
       operationId: listCollections
@@ -1808,6 +1863,34 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/LibraryMembershipWithUserPayload"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
+    LibraryMembershipCandidatePayload:
+      type: object
+      additionalProperties: false
+      required:
+        - userId
+        - userDisplayName
+      properties:
+        userId:
+          type: integer
+          format: int64
+        userDisplayName:
+          type: string
+        userEmail:
+          type: string
+          format: email
+    ListLibraryMembershipCandidatesResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LibraryMembershipCandidatePayload"
         meta:
           $ref: "#/components/schemas/ListMeta"
     UpsertLibraryMembershipRequest:
