@@ -290,7 +290,7 @@ paths:
         "401":
           description: Missing or invalid bearer session.
         "403":
-          description: Caller is not an instance admin.
+          description: Caller lacks instance-admin or target-library admin permission.
         "500":
           description: Internal server error during invitation creation.
   /api/auth/invitations/redeem:

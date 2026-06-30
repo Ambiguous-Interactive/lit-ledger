@@ -512,9 +512,7 @@ describe("Memberships", () => {
     renderWithProviders(<Memberships />);
 
     const addPanel = await screen.findByTestId("membership-add-existing-panel");
-    expect(
-      screen.queryByTestId("membership-invite-panel"),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByTestId("membership-invite-panel")).toBeVisible();
     await user.type(within(addPanel).getByLabelText(/User ID/), "46");
     await user.selectOptions(
       within(addPanel).getByRole("combobox", { name: "Role" }),
@@ -524,6 +522,100 @@ describe("Memberships", () => {
 
     await waitFor(() => {
       expect(upserts).toEqual([{ libraryId: 7, userId: 46, role: "reader" }]);
+    });
+  });
+
+  it("creates a library invitation for a library-admin principal", async () => {
+    const user = userEvent.setup();
+    const invites: unknown[] = [];
+
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            user: {
+              id: 3,
+              displayName: "Lib Admin",
+              email: "admin@example.test",
+              status: "active",
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+            session: {
+              id: 30,
+              userId: 3,
+              expiresAt: "2099-01-01T00:00:00Z",
+              absoluteExpiresAt: "2099-06-01T00:00:00Z",
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+            instanceAdmin: false,
+            libraryRoles: { "7": "library_admin" },
+          },
+        }),
+      ),
+      http.get("/api/libraries", () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: 7,
+              name: "Central Library",
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 100, offset: 0 },
+        }),
+      ),
+      http.get("/api/library-memberships", () =>
+        HttpResponse.json({
+          data: [],
+          meta: { total: 0, limit: 20, offset: 0 },
+        }),
+      ),
+      http.post("/api/auth/invitations", async ({ request }) => {
+        const body = await request.json();
+        invites.push(body);
+        return HttpResponse.json(
+          {
+            data: {
+              id: 92,
+              targetEmail: "reader@example.test",
+              libraryScope: "library:7",
+              role: "reader",
+              invitationToken: "invite-token-92",
+              expiresAt: "2026-02-01T00:00:00Z",
+              createdAt: "2026-01-01T00:00:00Z",
+              updatedAt: "2026-01-01T00:00:00Z",
+            },
+          },
+          { status: 201 },
+        );
+      }),
+    );
+
+    renderWithProviders(<Memberships />);
+
+    const invitePanel = await screen.findByTestId("membership-invite-panel");
+    await user.type(
+      within(invitePanel).getByLabelText(/Email/),
+      "reader@example.test",
+    );
+    await user.click(
+      within(invitePanel).getByRole("button", { name: "Create" }),
+    );
+
+    expect(await screen.findByLabelText("Invitation token")).toHaveValue(
+      "invite-token-92",
+    );
+    await waitFor(() => {
+      expect(invites).toEqual([
+        {
+          targetEmail: "reader@example.test",
+          libraryScope: "library:7",
+          role: "reader",
+        },
+      ]);
     });
   });
 

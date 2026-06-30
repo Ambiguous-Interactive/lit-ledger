@@ -568,14 +568,11 @@ func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
 	})
 }
 
-// CreateInvitation creates a one-time invitation token for an instance admin.
+// CreateInvitation creates a one-time invitation token for an authorized admin.
 func (h *AuthHandler) CreateInvitation(c echo.Context) error {
-	principal, err := h.authenticateInstanceAdmin(c)
+	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
-		return err
-	}
-	if principal == nil {
-		return nil
+		return handleError(c, err)
 	}
 
 	var req createInvitationRequest
@@ -584,6 +581,9 @@ func (h *AuthHandler) CreateInvitation(c echo.Context) error {
 			Field:   "body",
 			Message: "invalid request body",
 		})
+	}
+	if err := requireInvitationCreatePermission(principal, req); err != nil {
+		return handleError(c, err)
 	}
 
 	result, err := h.svc.CreateInvitation(c.Request().Context(), services.CreateInvitationInput{
@@ -605,6 +605,33 @@ func (h *AuthHandler) CreateInvitation(c echo.Context) error {
 			InvitationToken:   result.InvitationToken,
 		},
 	})
+}
+
+func requireInvitationCreatePermission(principal *services.AuthPrincipal, req createInvitationRequest) error {
+	if principal == nil {
+		return services.ErrUnauthenticated
+	}
+	if principal.InstanceAdmin {
+		return nil
+	}
+
+	role := strings.TrimSpace(req.Role)
+	if role == models.InvitationRoleInstanceAdmin {
+		return services.ErrForbidden
+	}
+
+	libraryScope := strings.TrimSpace(req.LibraryScope)
+	if libraryScope == "" {
+		return &services.ValidationError{Field: "libraryScope", Message: "is required for library role invitations"}
+	}
+	libraryID, err := models.ParseLibraryScopeID(libraryScope)
+	if err != nil {
+		return &services.ValidationError{Field: "libraryScope", Message: "must be a valid library scope", Detail: err.Error()}
+	}
+	if !principal.IsLibraryAdminOf(libraryID) {
+		return services.ErrForbidden
+	}
+	return nil
 }
 
 // ListInvitations lists invitations for an instance admin.

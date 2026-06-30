@@ -1433,6 +1433,55 @@ func TestAuthInvitationManagementFlow(t *testing.T) {
 	}
 }
 
+func TestAuthInvitationCreateAllowsLibraryAdminForOwnedLibrary(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	ownedScope := createAuthTestLibraryScope(t, database, "Owned Invite Library")
+	otherScope := createAuthTestLibraryScope(t, database, "Other Invite Library")
+	ownedLibraryID := mustParseLibraryScopeIDForTest(t, ownedScope)
+	libraryAdminToken := createLibraryAdminSessionToken(t, database, ownedLibraryID)
+
+	create := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations",
+		fmt.Sprintf(`{"targetEmail":"reader@example.test","libraryScope":"%s","role":"reader"}`, ownedScope),
+		map[string]string{echo.HeaderAuthorization: "Bearer " + libraryAdminToken})
+	if create.Code != http.StatusCreated {
+		t.Fatalf("library-admin create invitation status = %d, want 201. body=%s", create.Code, create.Body.String())
+	}
+
+	var createResp struct {
+		Data struct {
+			LibraryScope    string `json:"libraryScope"`
+			Role            string `json:"role"`
+			InvitationToken string `json:"invitationToken"`
+		} `json:"data"`
+	}
+	parseJSON(t, create.Body, &createResp)
+	if createResp.Data.LibraryScope != ownedScope || createResp.Data.Role != models.InvitationRoleReader || createResp.Data.InvitationToken == "" {
+		t.Fatalf("library-admin invite payload = %+v, want scope=%s role=%s token set", createResp.Data, ownedScope, models.InvitationRoleReader)
+	}
+
+	crossLibrary := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations",
+		fmt.Sprintf(`{"targetEmail":"other@example.test","libraryScope":"%s","role":"reader"}`, otherScope),
+		map[string]string{echo.HeaderAuthorization: "Bearer " + libraryAdminToken})
+	if crossLibrary.Code != http.StatusForbidden {
+		t.Fatalf("library-admin cross-library invite status = %d, want 403. body=%s", crossLibrary.Code, crossLibrary.Body.String())
+	}
+
+	instanceAdminInvite := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/invitations",
+		`{"label":"Server Admin","role":"instance_admin"}`,
+		map[string]string{echo.HeaderAuthorization: "Bearer " + libraryAdminToken})
+	if instanceAdminInvite.Code != http.StatusForbidden {
+		t.Fatalf("library-admin instance-admin invite status = %d, want 403. body=%s", instanceAdminInvite.Code, instanceAdminInvite.Body.String())
+	}
+
+	list := doRequestWithHeaders(t, e, http.MethodGet, "/api/auth/invitations", "",
+		map[string]string{echo.HeaderAuthorization: "Bearer " + libraryAdminToken})
+	if list.Code != http.StatusForbidden {
+		t.Fatalf("library-admin list invitations status = %d, want 403. body=%s", list.Code, list.Body.String())
+	}
+}
+
 func TestAuthInvitationManagementRequiresInstanceAdminBearer(t *testing.T) {
 	t.Parallel()
 
@@ -2195,6 +2244,49 @@ func createNonAdminSessionToken(t *testing.T, database *db.DB) string {
 		t.Fatalf("creating non-admin session: %v", err)
 	}
 	return rawToken
+}
+
+func createLibraryAdminSessionToken(t *testing.T, database *db.DB, libraryID int64) string {
+	t.Helper()
+
+	ctx := context.Background()
+	user := &models.User{
+		DisplayName: "Invitation Library Admin",
+		Status:      models.UserStatusActive,
+	}
+	if _, err := db.NewUserRepository(database).Create(ctx, user); err != nil {
+		t.Fatalf("creating library admin user: %v", err)
+	}
+
+	rawToken := fmt.Sprintf("library-admin-invitation-session-token-%d-%d", user.ID, libraryID)
+	tokenHash, err := models.HashSessionToken(rawToken)
+	if err != nil {
+		t.Fatalf("HashSessionToken(library admin) returned error: %v", err)
+	}
+	if _, err := db.NewSessionRepository(database).Create(ctx, &models.Session{
+		TokenHash: tokenHash,
+		UserID:    user.ID,
+		ExpiresAt: models.FromUnixMilli(4_102_444_800_000),
+	}); err != nil {
+		t.Fatalf("creating library admin session: %v", err)
+	}
+	if err := db.NewLibraryMembershipRepository(database).Upsert(ctx, &models.LibraryMembership{
+		LibraryID: libraryID,
+		UserID:    user.ID,
+		Role:      models.InvitationRoleLibraryAdmin,
+	}); err != nil {
+		t.Fatalf("granting library admin membership: %v", err)
+	}
+	return rawToken
+}
+
+func mustParseLibraryScopeIDForTest(t *testing.T, scope string) int64 {
+	t.Helper()
+	id, err := models.ParseLibraryScopeID(scope)
+	if err != nil {
+		t.Fatalf("ParseLibraryScopeID(%q) returned error: %v", scope, err)
+	}
+	return id
 }
 
 func setupRecoveryTestServer(t *testing.T, recoveryToken string) (*echo.Echo, *db.DB) {

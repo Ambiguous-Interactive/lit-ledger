@@ -1909,11 +1909,13 @@ Add real accounts and sessions while preserving self-hosted operator recovery.
         issuer + subject; email is stored only as mutable profile/contact
         metadata from the verified token.
 - [x] Add invitation management endpoints:
-  - Instance admins can create invitation records with a one-time raw invite
-    token returned only on creation. ✅ `POST /api/auth/invitations` requires
-    an active instance-admin bearer session, validates `targetEmail` or
-    `label`, rejects `revoked` invites, requires `libraryScope` for library
-    roles, and rejects `libraryScope` for `instance_admin` invites.
+  - Authorized admins can create invitation records with a one-time raw invite
+    token returned only on creation. ✅ `POST /api/auth/invitations` accepts an
+    active instance-admin bearer session for any invitation, or a target
+    library-admin bearer session for library-role invitations scoped to a
+    library they administer. It validates `targetEmail` or `label`, rejects
+    `revoked` invites, requires `libraryScope` for library roles, and rejects
+    `libraryScope` for `instance_admin` invites.
   - Instance admins can list and revoke pending invitations. ✅
     `GET /api/auth/invitations` returns a token-hash-free `ListResponse`
     with typed `limit`/`offset` support in OpenAPI and the generated
@@ -2921,10 +2923,9 @@ UI surface area.
         and dialog contracts while preserving routing, mutations, cache
         invalidation, and existing accessible labels.
   - [ ] Membership management UI. (Partially shipped: the route shell,
-        existing-row role change/revoke controls, instance-admin
-        library-invitation creation, and known-user-ID grants exist; user
-        discovery/search and library-admin invitation authorization remain
-        open.)
+        existing-row role change/revoke controls, instance-admin and target
+        library-admin library-invitation creation, and known-user-ID grants
+        exist; user discovery/search remains open.)
     - [x] Membership management web API wrappers. ✅ The web `fetchApi` layer
           now wraps `/api/libraries` and `/api/library-memberships` list/upsert
           operations with domain payload types, auth-refresh behavior, focused
@@ -2943,14 +2944,13 @@ UI surface area.
           preserving selected-library scoping, auth-refresh API behavior, table
           semantics, disabled unchanged rows, mutation invalidation, and
           deferred invite/add-existing-user workflows.
-    - [x] Membership management invite creation workflow. ✅ Instance admins can
-          create library-role invitations for the selected managed library
-          directly from `/settings/memberships`, using the generated auth API
-          client with bearer-session headers for `POST /api/auth/invitations`,
-          library-scoped `library:<id>` request bodies, focused request tests,
-          and a one-time token field after creation. Library-admin-only invite
-          authorization and add-existing-user discovery remain separate future
-          work.
+    - [x] Membership management invite creation workflow. ✅ Instance admins and
+          target library admins can create library-role invitations for the
+          selected managed library directly from `/settings/memberships`, using
+          the generated auth API client with bearer-session headers for
+          `POST /api/auth/invitations`, library-scoped `library:<id>` request
+          bodies, focused request tests, handler-level target-library
+          authorization, and a one-time token field after creation.
     - [x] Membership management existing-user grant workflow. ✅ Library admins
           and instance admins can grant an active existing user to the selected
           managed library by known user ID and role through the existing

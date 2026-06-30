@@ -174,7 +174,11 @@ function Memberships() {
     },
   });
 
-  const canCreateInvitations = auth.isInstanceAdmin;
+  const canCreateInvitationsForSelectedLibrary =
+    selectedLibrary !== null &&
+    (auth.isInstanceAdmin ||
+      auth.principal?.libraryRoles?.[String(selectedLibrary.id)] ===
+        "library_admin");
   const existingUserNumericId = Number(existingUserId);
   const canSubmitExistingUser =
     /^\d+$/.test(existingUserId) &&
@@ -333,7 +337,7 @@ function Memberships() {
             </section>
           )}
 
-          {canCreateInvitations && selectedLibrary !== null && (
+          {canCreateInvitationsForSelectedLibrary && (
             <section
               aria-labelledby="membership-invite-heading"
               data-testid="membership-invite-panel"

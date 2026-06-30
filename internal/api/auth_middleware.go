@@ -35,11 +35,12 @@ func routeAuthenticationMiddleware(svc *services.IdentityService) echo.Middlewar
 					return handleError(c, services.ErrUnauthenticated)
 				}
 				// admin_scope:library routes with handler-level per-library
-				// enforcement (source configs, imports, sync configs/events,
-				// enrichment jobs) admit any principal who can administer SOME
-				// library — instance admin or a library_admin — and the handler
-				// narrows the grant to the resource's own library. Every other
-				// admin-scoped route still requires a full instance admin.
+				// enforcement (library invitation creation, membership management,
+				// source configs, imports, sync configs/events, enrichment jobs)
+				// admit any principal who can administer SOME library — instance
+				// admin or a library_admin — and the handler narrows the grant to
+				// the resource's own library. Every other admin-scoped route still
+				// requires a full instance admin.
 				var permitted bool
 				if routeRequiresLibraryAdminScopedSession(c.Request().Method, c.Path(), c.Request().URL.Path) {
 					permitted = principal.IsLibraryAdminOfAny()
@@ -67,8 +68,9 @@ type routeAuthKey struct {
 
 // libraryAdminScopedRoutes is the subset of adminScopedRoutes that carry
 // handler-level per-library authorization (every handler resolves the target
-// library and calls requireLibraryAdmin). For these routes the middleware
-// admits any principal who can administer at least one library
+// library and enforces ownership with requireLibraryAdmin or an equivalent
+// target-library check). For these routes the middleware admits any principal
+// who can administer at least one library
 // (IsLibraryAdminOfAny); the handler then enforces the specific library. This
 // is the dual-layer model from ADR 0002 §D7: coarse gate at the middleware,
 // resource-specific enforcement at the handler.
@@ -77,13 +79,14 @@ type routeAuthKey struct {
 // be classified admin_scope:library in route-classification.yaml — both
 // invariants are pinned by TestLibraryAdminScopedRoutesAreLibraryClassified.
 //
-// This set now covers EVERY admin_scope:library route: library membership
-// management, source configs, imports, ebook-sync configs/events, and
-// enrichment jobs all carry a library_id dimension and per-library handler
-// enforcement. The
+// This set now covers EVERY admin_scope:library route: library-scoped
+// invitation creation, library membership management, source configs, imports,
+// ebook-sync configs/events, and enrichment jobs all carry a library_id
+// dimension and per-library handler enforcement. The
 // TestLibraryClassifiedRoutesArePartitioned guard confirms no library-classified
 // route is left in an instance-admin-only fallback bucket.
 var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
+	{Method: http.MethodPost, Path: "/api/auth/invitations"}:              {},
 	{Method: http.MethodGet, Path: "/api/source-configs"}:                 {},
 	{Method: http.MethodPost, Path: "/api/source-configs"}:                {},
 	{Method: http.MethodGet, Path: "/api/source-configs/:id"}:             {},

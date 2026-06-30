@@ -69,8 +69,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   reader, and revoked roles through the membership upsert API.
 
 - Add membership-management workflows to `/settings/memberships` for granting an
-  active existing user by known user ID and for instance admins to create
-  one-time library-role invitations scoped to the selected library, while
+  active existing user by known user ID and for instance admins or target
+  library admins to create one-time library-role invitations scoped to the
+  selected managed library based on the caller's current role map, while
   keeping pending edits and draft invite fields scoped to the currently selected
   library.
 

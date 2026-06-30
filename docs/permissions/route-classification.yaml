@@ -106,8 +106,11 @@ classifications:
   - method: POST
     path: /api/auth/invitations
     classification: admin-scoped
-    admin_scope: instance
-    rationale: Creates one-time invitation tokens; only instance admins may invite.
+    admin_scope: library
+    rationale: >-
+      Creates one-time invitation tokens. Instance admins may create any
+      invitation; library admins may create only library-role invitations for
+      libraries they administer, with handler-level scope enforcement.
   - method: POST
     path: /api/auth/invitations/revoke
     classification: admin-scoped

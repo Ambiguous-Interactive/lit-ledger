@@ -188,7 +188,7 @@ type AuditRequestInput struct {
 	IPAddress string
 }
 
-// CreateInvitationInput carries instance-admin invitation metadata.
+// CreateInvitationInput carries invitation metadata.
 type CreateInvitationInput struct {
 	TargetEmail  string
 	Label        string
