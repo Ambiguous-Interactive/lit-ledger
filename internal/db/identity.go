@@ -787,14 +787,14 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 			{
 				name: "notification_read_state",
 				stmt: `INSERT INTO notification_read_state (notification_id, user_id, read_at)
-					SELECT n.id, ?, n.created_at FROM notifications n WHERE n.is_read = 1
-					ON CONFLICT DO NOTHING`,
+						SELECT n.id, ?, n.created_at FROM notifications n WHERE n.is_read = 1
+						` + r.db.Dialect().OnConflictDoNothing(""),
 			},
 			{
 				name: "recommendation_dismissals",
 				stmt: `INSERT INTO recommendation_dismissals (recommendation_id, user_id, dismissed_at)
-					SELECT r.id, ?, r.generated_at FROM recommendations r WHERE r.dismissed = 1
-					ON CONFLICT DO NOTHING`,
+						SELECT r.id, ?, r.generated_at FROM recommendations r WHERE r.dismissed = 1
+						` + r.db.Dialect().OnConflictDoNothing(""),
 			},
 		} {
 			insert := r.db.Dialect().RewritePlaceholders(join.stmt)

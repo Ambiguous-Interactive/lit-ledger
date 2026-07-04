@@ -231,7 +231,7 @@ func (r *CollectionRepository) AddBook(ctx context.Context, collectionID, bookID
 		FROM collections c
 		INNER JOIN books b ON b.id = ? AND b.library_id = c.library_id
 		WHERE c.id = ?
-		ON CONFLICT(collection_id, book_id) DO NOTHING`)
+		` + r.db.Dialect().OnConflictDoNothing(" (collection_id, book_id)"))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; ids are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, query, nullInt64Ptr(addedByUserID), now, bookID, collectionID)
 	if err != nil {

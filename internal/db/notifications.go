@@ -301,7 +301,7 @@ func (r *NotificationRepository) MarkAsRead(ctx context.Context, userID int64, u
 		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query += `
-		ON CONFLICT DO NOTHING`
+		` + r.db.Dialect().OnConflictDoNothing("")
 	query = r.db.Dialect().RewritePlaceholders(query)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id, user id, timestamp and membership roles are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, query, args...)
@@ -347,7 +347,7 @@ func (r *NotificationRepository) MarkAllAsRead(ctx context.Context, userID int64
 		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query += `
-		ON CONFLICT DO NOTHING`
+		` + r.db.Dialect().OnConflictDoNothing("")
 	query = r.db.Dialect().RewritePlaceholders(query)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id, timestamp and membership roles are still bound as parameters
 	if _, err := r.db.Writer().ExecContext(ctx, query, args...); err != nil {
@@ -412,7 +412,7 @@ func (r *NotificationRepository) HideForUser(ctx context.Context, userID int64, 
 		args = appendLibraryVisibleToUserArgs(args, userID)
 	}
 	query += `
-		ON CONFLICT DO NOTHING`
+		` + r.db.Dialect().OnConflictDoNothing("")
 	query = r.db.Dialect().RewritePlaceholders(query)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id, user id, timestamp and membership roles are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, query, args...)

@@ -181,9 +181,7 @@ func (r *EditionsRepository) UpsertByBookSourceFormat(ctx context.Context, e *mo
 	insertQuery := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO editions (book_id, source_id, is_physical, format, external_id, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT (book_id, source_id, COALESCE(NULLIF(TRIM(format), ''), 'other'))
-		 WHERE source_id IS NOT NULL
-		 DO NOTHING
+		 ` + r.db.Dialect().OnConflictDoNothing(" (book_id, source_id, COALESCE(NULLIF(TRIM(format), ''), 'other')) WHERE source_id IS NOT NULL") + `
 		 RETURNING id`)
 
 	var id int64

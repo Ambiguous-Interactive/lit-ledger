@@ -350,7 +350,7 @@ func (r *RecommendationRepository) Dismiss(ctx context.Context, userID, id int64
 	query := r.db.Dialect().RewritePlaceholders(`
 		INSERT INTO recommendation_dismissals (recommendation_id, user_id, dismissed_at)
 		VALUES (?, ?, ?)
-		ON CONFLICT DO NOTHING`)
+		` + r.db.Dialect().OnConflictDoNothing(""))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; id, user id and timestamp are still bound as parameters
 	if _, err := r.db.Writer().ExecContext(ctx, query, id, userID, models.Now().Time.UnixMilli()); err != nil {
 		return fmt.Errorf("dismissing recommendation %d for user %d: %w", id, userID, err)

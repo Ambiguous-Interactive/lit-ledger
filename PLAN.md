@@ -1252,8 +1252,8 @@ DESC` with three contract rows on the Alpha book whose scores
         gets optional `pg_trgm` candidate prefilter/index support when
         available; SQLite keeps portable repository-side scoring. General
         catalog search ranking is intentionally unchanged.
-- [ ] Refactor repository SQL to use the dialect's placeholder rewriter and upsert
-      helpers (`AuthorRepository`, `TagRepository`, `CategoryRepository`,
+- [x] Refactor repository SQL to use the dialect's placeholder rewriter
+      (`AuthorRepository`, `TagRepository`, `CategoryRepository`,
       `ConfigRepository`, `EmbeddingRepository`, `ContactRepository`,
       `PushSubscriptionRepository`, `ImportHistoryRepository`,
       `DeviceRegistrationRepository`, `NotificationRepository`,
@@ -1262,9 +1262,30 @@ DESC` with three contract rows on the Alpha book whose scores
       `UserReviewRepository`, `ReadingStatusRepository`,
       `PersonalRecommendationRepository`, `RecommendationCacheRepository`,
       `BackupRepository`, `MetadataRepository`, `SyncRepository`,
-      `MegaBackupRepository`, `EnrichmentJobsRepository`,
-      `CalibreRepository`, `BookRepository`, and the bulk-enrichment filter
-      helper in `books_enrichment_filter.go` are converted slices).
+      `MegaBackupRepository`, `EnrichmentJobsRepository`, `CalibreRepository`,
+      `BookRepository`, and the bulk-enrichment filter helper in
+      `books_enrichment_filter.go` are converted slices). ✅ Added
+      `TestRepositorySQLCallPlaceholdersGoThroughDialectRewriter`, an AST
+      contract that rejects direct `database/sql` query calls with raw bindable
+      `?` placeholders unless the query argument is routed through
+      `Dialect().RewritePlaceholders` or the approved repository `r.rewrite`
+      helper. The detector covers direct literals, concatenated literals,
+      package constants, local query variables in statement order, `+=`
+      concatenation, `if`/`switch`/type-switch/select branch raw overrides, and
+      `fmt.Sprintf` wrappers, and reuses the Postgres placeholder rewriter to
+      avoid flagging literal `?` characters in SQL string bodies.
+- [x] Route current `ON CONFLICT ... DO NOTHING` upserts through the dialect
+      helper. ✅ Collection membership inserts, identity bootstrap join
+      backfills, notification read/hidden-state inserts, recommendation
+      dismissals, and edition source-format idempotent inserts now compose
+      their conflict fragment with `Dialect().OnConflictDoNothing(...)`.
+      `TestRepositorySQLDoNothingUpsertsUseDialectHelper` rejects future raw
+      production `DO NOTHING` conflict literals.
+- [ ] Define and enforce the `ON CONFLICT ... DO UPDATE` helper policy for the
+      remaining portable upsert clauses. Current `DO UPDATE` forms are still
+      written inline where SQLite and Postgres share syntax; decide whether to
+      introduce dialect helpers for those clauses or keep them as reviewed
+      portable SQL with focused contracts.
 - Review remaining behavior for portability:
   - `STRICT` table assumptions.
   - `ON CONFLICT` syntax and unique-null behavior.
