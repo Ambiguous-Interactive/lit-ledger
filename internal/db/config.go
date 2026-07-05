@@ -14,14 +14,16 @@ type ConfigRepository struct {
 	db *DB
 }
 
-const configUpsertSQL = `
-	INSERT INTO app_config (key, value)
-	VALUES (?, ?)
-	ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-
 // NewConfigRepository returns a ConfigRepository backed by the given DB.
 func NewConfigRepository(db *DB) *ConfigRepository {
 	return &ConfigRepository{db: db}
+}
+
+func (r *ConfigRepository) upsertQuery() string {
+	return r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO app_config (key, value)
+		VALUES (?, ?)
+		` + r.db.Dialect().OnConflictDoUpdate(" (key)", "value = excluded.value"))
 }
 
 // Get retrieves a single config entry by key.
@@ -45,7 +47,7 @@ func (r *ConfigRepository) Get(ctx context.Context, key string) (*models.AppConf
 
 // Set upserts a config entry.
 func (r *ConfigRepository) Set(ctx context.Context, key, value string) error {
-	query := r.db.Dialect().RewritePlaceholders(configUpsertSQL)
+	query := r.upsertQuery()
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; key and value are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx, query, key, value)
 	if err != nil {
@@ -75,7 +77,7 @@ func (r *ConfigRepository) SetMany(ctx context.Context, entries map[string]strin
 	}
 	defer tx.Rollback()
 
-	query := r.db.Dialect().RewritePlaceholders(configUpsertSQL)
+	query := r.upsertQuery()
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; entry keys and values are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx, query)
 	if err != nil {

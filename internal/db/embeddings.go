@@ -23,9 +23,9 @@ func (r *EmbeddingRepository) Upsert(ctx context.Context, emb *models.BookEmbedd
 	upsertQuery := r.db.Dialect().RewritePlaceholders(`
 		INSERT INTO book_embeddings (book_id, model, embedding, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(book_id, model) DO UPDATE SET
+		` + r.db.Dialect().OnConflictDoUpdate(" (book_id, model)", `
 			embedding = excluded.embedding,
-			updated_at = excluded.updated_at`)
+			updated_at = excluded.updated_at`))
 	//#nosec G701 -- upsertQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; embedding fields are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
 		upsertQuery,

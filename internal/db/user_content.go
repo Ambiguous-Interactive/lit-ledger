@@ -138,9 +138,9 @@ func (r *UserRatingRepository) Upsert(ctx context.Context, userID int64, rating 
 	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO user_ratings (book_id, user_id, rating, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(user_id, book_id) DO UPDATE SET
+		` + r.db.Dialect().OnConflictDoUpdate(" (user_id, book_id)", `
 			rating = excluded.rating,
-			updated_at = excluded.updated_at`)
+			updated_at = excluded.updated_at`))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and rating fields are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
 		query,
@@ -619,11 +619,11 @@ func (r *ReadingStatusRepository) Upsert(ctx context.Context, userID int64, stat
 	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO reading_status (book_id, user_id, status, started_at, finished_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(user_id, book_id) DO UPDATE SET
+		` + r.db.Dialect().OnConflictDoUpdate(" (user_id, book_id)", `
 			status = excluded.status,
 			started_at = COALESCE(excluded.started_at, reading_status.started_at),
 			finished_at = COALESCE(excluded.finished_at, reading_status.finished_at),
-			updated_at = excluded.updated_at`)
+			updated_at = excluded.updated_at`))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and reading status fields are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
 		query,
@@ -1300,11 +1300,11 @@ func (r *RecommendationCacheRepository) Upsert(ctx context.Context, entry *model
 	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO recommendation_cache (book_id, recommended_title, recommended_author, source, score, reason, fetched_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(book_id, recommended_title, source) DO UPDATE SET
+		` + r.db.Dialect().OnConflictDoUpdate(" (book_id, recommended_title, source)", `
 			recommended_author = excluded.recommended_author,
 			score = excluded.score,
 			reason = excluded.reason,
-			fetched_at = excluded.fetched_at`)
+			fetched_at = excluded.fetched_at`))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; cache entry fields are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
 		query,

@@ -874,18 +874,19 @@ func (r *CalibreRepository) UpsertTombstone(ctx context.Context, t *models.Calib
 	}
 
 	lastSeenExpr := r.greatestInt64Expr("excluded.last_seen_at", "calibre_book_tombstones.last_seen_at")
-	query := r.rewrite(
-		`INSERT INTO calibre_book_tombstones
-		    (library_id, calibre_book_id, book_id, last_hash, first_seen_at, last_seen_at, removed_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(library_id, calibre_book_id) DO UPDATE SET
+	updateClause := fmt.Sprintf(`
 		     book_id      = COALESCE(excluded.book_id,   calibre_book_tombstones.book_id),
 		     last_hash    = COALESCE(excluded.last_hash, calibre_book_tombstones.last_hash),
 		     -- The dialect-specific greatest expression relies on last_seen_at being NOT NULL on both sides; the
 		     -- schema enforces NOT NULL on the column and the struct scan
 		     -- fills excluded.last_seen_at from a non-nil UnixTime.
-			     last_seen_at = ` + lastSeenExpr + `,
-			     removed_at   = excluded.removed_at`)
+			     last_seen_at = %s,
+			     removed_at   = excluded.removed_at`, lastSeenExpr)
+	query := r.rewrite(
+		`INSERT INTO calibre_book_tombstones
+		    (library_id, calibre_book_id, book_id, last_hash, first_seen_at, last_seen_at, removed_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ` + r.db.Dialect().OnConflictDoUpdate(" (library_id, calibre_book_id)", updateClause))
 	//#nosec G701 -- query is repository-owned SQL with a dialect-owned greatest expression; tombstone fields are still bound as parameters
 	_, err := r.db.Writer().ExecContext(ctx,
 		query,
@@ -1516,12 +1517,12 @@ func (r *CalibreRepository) UpsertSchedule(ctx context.Context, s *models.Calibr
 		`INSERT INTO calibre_schedules
 		    (library_id, kind, cron, interval_seconds, enabled, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(library_id, kind) DO UPDATE SET
+		 ` + r.db.Dialect().OnConflictDoUpdate(" (library_id, kind)", `
 		     cron             = excluded.cron,
 		     interval_seconds = excluded.interval_seconds,
 			     enabled          = excluded.enabled,
 			     updated_at       = excluded.updated_at
-			 RETURNING id`)
+			 RETURNING id`))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; schedule fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
 		query,

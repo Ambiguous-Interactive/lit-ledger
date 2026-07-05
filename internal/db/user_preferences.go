@@ -104,10 +104,10 @@ func upsertUserPreferences(ctx context.Context, d dialect.Dialect, execer sqlCon
 	query := d.RewritePlaceholders(
 		`INSERT INTO user_preferences (user_id, notification_preferences, reading_preferences, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(user_id) DO UPDATE SET
+		` + d.OnConflictDoUpdate(" (user_id)", `
 			notification_preferences = excluded.notification_preferences,
 			reading_preferences = excluded.reading_preferences,
-			updated_at = excluded.updated_at`)
+			updated_at = excluded.updated_at`))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; user id and preference fields are still bound as parameters
 	_, err = execer.ExecContext(ctx,
 		query,

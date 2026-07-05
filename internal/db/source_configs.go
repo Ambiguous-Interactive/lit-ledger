@@ -441,7 +441,7 @@ func (r *SourceConfigRepository) SetSchedule(ctx context.Context, configID int64
 	query := r.db.Dialect().RewritePlaceholders(
 		`INSERT INTO source_config_schedules (config_id, cron)
 		 VALUES (?, ?)
-		 ON CONFLICT(config_id) DO UPDATE SET cron = excluded.cron`)
+		 ` + r.db.Dialect().OnConflictDoUpdate(" (config_id)", "cron = excluded.cron"))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; config id and cron are still bound as parameters
 	if _, err := r.db.Writer().ExecContext(ctx, query, configID, cron); err != nil {
 		return fmt.Errorf("upserting source config schedule: %w", err)

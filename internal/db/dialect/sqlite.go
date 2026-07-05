@@ -68,3 +68,10 @@ func (sqliteDialect) SupportsFTS5() bool { return true }
 func (sqliteDialect) OnConflictDoNothing(conflictTarget string) string {
 	return "ON CONFLICT" + conflictTarget + " DO NOTHING"
 }
+
+// OnConflictDoUpdate returns "ON CONFLICT<target> DO UPDATE SET <clause>".
+// target and clause are appended verbatim so callers control whitespace,
+// assignment shape, and optional WHERE/RETURNING tails.
+func (sqliteDialect) OnConflictDoUpdate(conflictTarget, updateClause string) string {
+	return "ON CONFLICT" + conflictTarget + " DO UPDATE SET " + updateClause
+}

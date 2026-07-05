@@ -734,14 +734,15 @@ func (r *BookRepository) UpsertPublisher(ctx context.Context, tx *sql.Tx, name s
 	}
 
 	ex := r.pickExecer(tx)
-	// INSERT ... ON CONFLICT(name) DO UPDATE SET name = excluded.name RETURNING id
+	// INSERT ... ON CONFLICT (name) DO UPDATE SET name = excluded.name RETURNING id
 	// is the canonical SQLite upsert-with-id pattern: the DO UPDATE is a no-op
 	// on the row's content but makes RETURNING fire for both insert and
 	// conflict paths, giving us the id in one round-trip either way.
 	query := r.rewrite(`
 		INSERT INTO publishers (name) VALUES (?)
-		ON CONFLICT(name) DO UPDATE SET name = excluded.name
-		RETURNING id`)
+		` + r.db.Dialect().OnConflictDoUpdate(" (name)", `
+			name = excluded.name
+		RETURNING id`))
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; name is still bound as a parameter
 	err := ex.QueryRowContext(ctx, query, name).Scan(&id)
@@ -769,8 +770,9 @@ func (r *BookRepository) UpsertSeries(ctx context.Context, tx *sql.Tx, name stri
 	ex := r.pickExecer(tx)
 	query := r.rewrite(`
 		INSERT INTO series (name, sort_name) VALUES (?, ?)
-		ON CONFLICT(name) DO UPDATE SET name = excluded.name
-		RETURNING id`)
+		` + r.db.Dialect().OnConflictDoUpdate(" (name)", `
+			name = excluded.name
+		RETURNING id`))
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; series values are still bound as parameters
 	err := ex.QueryRowContext(ctx, query, name, nullString(strings.TrimSpace(sortName))).Scan(&id)

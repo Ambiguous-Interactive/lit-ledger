@@ -16,36 +16,37 @@ const fixtureDir = path.join(
   "fixtures/type-aware",
 );
 
-async function lintFixture(filename) {
-  const eslint = new ESLint({
-    cwd: fixtureDir,
-    overrideConfigFile: true,
-    overrideConfig: [
-      {
-        files: ["**/*.{ts,tsx}"],
-        plugins: {
-          "lit-ledger": litLedgerPlugin,
-        },
-        languageOptions: {
-          ecmaVersion: 2023,
-          sourceType: "module",
-          parser: tseslint.parser,
-          parserOptions: {
-            ecmaFeatures: { jsx: true },
-            project: "./tsconfig.json",
-            tsconfigRootDir: fixtureDir,
-          },
-        },
-        rules: {
-          "lit-ledger/no-raw-tab-roles": "error",
-          "lit-ledger/no-reactnode-in-paragraph": "error",
-          "lit-ledger/no-reactnode-truthiness": "error",
+const typeAwareLintTimeoutMs = 45_000;
+
+const eslint = new ESLint({
+  cwd: fixtureDir,
+  overrideConfigFile: true,
+  overrideConfig: [
+    {
+      files: ["**/*.{ts,tsx}"],
+      plugins: {
+        "lit-ledger": litLedgerPlugin,
+      },
+      languageOptions: {
+        ecmaVersion: 2023,
+        sourceType: "module",
+        parser: tseslint.parser,
+        parserOptions: {
+          ecmaFeatures: { jsx: true },
+          project: "./tsconfig.json",
+          tsconfigRootDir: fixtureDir,
         },
       },
-    ],
-  });
+      rules: {
+        "lit-ledger/no-raw-tab-roles": "error",
+        "lit-ledger/no-reactnode-in-paragraph": "error",
+        "lit-ledger/no-reactnode-truthiness": "error",
+      },
+    },
+  ],
+});
 
-  const [result] = await eslint.lintFiles([filename]);
+function summarizeMessages(result) {
   return result.messages.map((message) => ({
     ruleId: message.ruleId,
     messageId: message.messageId,
@@ -133,6 +134,22 @@ const typeAwareRuleCases = [
   },
 ];
 
-test.each(typeAwareRuleCases)("$name", async ({ fixture, messages }) => {
-  expect(await lintFixture(fixture)).toEqual(messages);
-});
+test(
+  "type-aware custom rules reject project-backed fixtures",
+  async () => {
+    const results = await eslint.lintFiles(
+      typeAwareRuleCases.map(({ fixture }) => fixture),
+    );
+    const messagesByFixture = new Map(
+      results.map((result) => [
+        path.basename(result.filePath),
+        summarizeMessages(result),
+      ]),
+    );
+
+    for (const { name, fixture, messages } of typeAwareRuleCases) {
+      expect(messagesByFixture.get(fixture), name).toEqual(messages);
+    }
+  },
+  typeAwareLintTimeoutMs,
+);

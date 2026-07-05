@@ -91,6 +91,13 @@ func (postgresDialect) OnConflictDoNothing(conflictTarget string) string {
 	return "ON CONFLICT" + conflictTarget + " DO NOTHING"
 }
 
+// OnConflictDoUpdate returns "ON CONFLICT<target> DO UPDATE SET <clause>".
+// target and clause are appended verbatim so callers control whitespace,
+// assignment shape, and optional WHERE/RETURNING tails.
+func (postgresDialect) OnConflictDoUpdate(conflictTarget, updateClause string) string {
+	return "ON CONFLICT" + conflictTarget + " DO UPDATE SET " + updateClause
+}
+
 // rewritePlaceholders is the inner state machine for Postgres placeholder
 // rewriting. It is its own function (rather than a method) for readability;
 // no other production caller invokes it directly.

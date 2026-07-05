@@ -86,6 +86,13 @@ type Dialect interface {
 	// space, or "" for a default catch-all). Both SQLite and Postgres
 	// support this form.
 	OnConflictDoNothing(conflictTarget string) string
+
+	// OnConflictDoUpdate returns the dialect-appropriate
+	// "ON CONFLICT ... DO UPDATE SET ..." fragment, given the conflict target
+	// and the SET-list/tail exactly as they should appear in SQL. The
+	// conflict target should include its leading space, e.g. " (col1, col2)".
+	// Both SQLite and Postgres support this shared form for repository upserts.
+	OnConflictDoUpdate(conflictTarget, updateClause string) string
 }
 
 // ErrUnknownDialect is returned by Get when name has not been registered.

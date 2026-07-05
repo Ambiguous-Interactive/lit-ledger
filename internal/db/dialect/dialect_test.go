@@ -103,6 +103,18 @@ func TestSQLiteDialect(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("OnConflictDoUpdate", func(t *testing.T) {
+		cases := []struct{ target, updateClause, want string }{
+			{" (id)", "name = excluded.name", "ON CONFLICT (id) DO UPDATE SET name = excluded.name"},
+			{" (a, b)", "a = excluded.a, b = excluded.b", "ON CONFLICT (a, b) DO UPDATE SET a = excluded.a, b = excluded.b"},
+		}
+		for _, c := range cases {
+			if got := d.OnConflictDoUpdate(c.target, c.updateClause); got != c.want {
+				t.Fatalf("OnConflictDoUpdate(%q, %q) = %q, want %q", c.target, c.updateClause, got, c.want)
+			}
+		}
+	})
 }
 
 func TestPostgresDialect(t *testing.T) {
@@ -185,6 +197,18 @@ func TestPostgresDialect(t *testing.T) {
 		for _, c := range cases {
 			if got := d.OnConflictDoNothing(c.target); got != c.want {
 				t.Fatalf("OnConflictDoNothing(%q) = %q, want %q", c.target, got, c.want)
+			}
+		}
+	})
+
+	t.Run("OnConflictDoUpdate", func(t *testing.T) {
+		cases := []struct{ target, updateClause, want string }{
+			{" (id)", "name = excluded.name", "ON CONFLICT (id) DO UPDATE SET name = excluded.name"},
+			{" ON CONSTRAINT books_pk", "name = excluded.name", "ON CONFLICT ON CONSTRAINT books_pk DO UPDATE SET name = excluded.name"},
+		}
+		for _, c := range cases {
+			if got := d.OnConflictDoUpdate(c.target, c.updateClause); got != c.want {
+				t.Fatalf("OnConflictDoUpdate(%q, %q) = %q, want %q", c.target, c.updateClause, got, c.want)
 			}
 		}
 	})
@@ -426,6 +450,9 @@ func (emptyNameDialect) BooleanLiteral(bool) string               { return "" }
 func (emptyNameDialect) SupportsSTRICT() bool                     { return false }
 func (emptyNameDialect) SupportsFTS5() bool                       { return false }
 func (emptyNameDialect) OnConflictDoNothing(target string) string { return "" }
+func (emptyNameDialect) OnConflictDoUpdate(target, clause string) string {
+	return ""
+}
 
 // raceNameDialect is a fixed-name stub used by TestRegistryConcurrentRegister.
 // All instances share the same Name so concurrent Register attempts contend
@@ -442,6 +469,9 @@ func (raceNameDialect) BooleanLiteral(bool) string               { return "" }
 func (raceNameDialect) SupportsSTRICT() bool                     { return false }
 func (raceNameDialect) SupportsFTS5() bool                       { return false }
 func (raceNameDialect) OnConflictDoNothing(target string) string { return "" }
+func (raceNameDialect) OnConflictDoUpdate(target, clause string) string {
+	return ""
+}
 
 // TestDialectNameConstantsMatchImplementations is a contract test that
 // pins the package-level Name constants to the values the dialect

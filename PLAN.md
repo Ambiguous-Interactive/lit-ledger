@@ -1281,14 +1281,22 @@ DESC` with three contract rows on the Alpha book whose scores
       their conflict fragment with `Dialect().OnConflictDoNothing(...)`.
       `TestRepositorySQLDoNothingUpsertsUseDialectHelper` rejects future raw
       production `DO NOTHING` conflict literals.
-- [ ] Define and enforce the `ON CONFLICT ... DO UPDATE` helper policy for the
-      remaining portable upsert clauses. Current `DO UPDATE` forms are still
-      written inline where SQLite and Postgres share syntax; decide whether to
-      introduce dialect helpers for those clauses or keep them as reviewed
-      portable SQL with focused contracts.
+- [x] Define and enforce the `ON CONFLICT ... DO UPDATE` helper policy for the
+      remaining portable upsert clauses. ✅ Added
+      `Dialect().OnConflictDoUpdate(target, updateClause)` as the canonical
+      shared SQLite/Postgres upsert fragment helper, converted current
+      production repository `DO UPDATE` upserts to compose through it
+      (`ConfigRepository`, `EmbeddingRepository`, `LibraryMembershipRepository`,
+      user ratings/reading status/preferences, recommendation cache, Calibre
+      tombstones/schedules, publisher/series upserts, and source-config
+      schedules), and extended the repository SQL AST contract with
+      `TestRepositorySQLDoUpdateUpsertsUseDialectHelper`. The detector rejects
+      future raw production `ON CONFLICT ... DO UPDATE SET` literals even when
+      they are passed through placeholder rewriting, assembled by string
+      concatenation, or sourced from cross-file package constants.
 - Review remaining behavior for portability:
   - `STRICT` table assumptions.
-  - `ON CONFLICT` syntax and unique-null behavior.
+  - Unique-null behavior.
   - Boolean/time serialization.
   - JSON handling.
   - Transaction isolation.

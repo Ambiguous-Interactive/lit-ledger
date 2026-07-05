@@ -32,17 +32,7 @@ const (
 			library_id, user_id, role, granted_by_user_id, revoked_at, created_at, updated_at
 		)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(library_id, user_id) DO UPDATE SET
-			role = excluded.role,
-			granted_by_user_id = CASE
-				WHEN excluded.role = 'revoked' THEN library_memberships.granted_by_user_id
-				ELSE excluded.granted_by_user_id
-			END,
-			revoked_at = excluded.revoked_at,
-			updated_at = excluded.updated_at
-		WHERE library_memberships.role <> excluded.role
-			OR (library_memberships.revoked_at IS NULL AND excluded.revoked_at IS NOT NULL)
-			OR (library_memberships.revoked_at IS NOT NULL AND excluded.revoked_at IS NULL)`
+		`
 
 	selectLibraryMembershipByIDsSQL = `
 		SELECT library_id, user_id, role, granted_by_user_id, revoked_at, created_at, updated_at
@@ -550,7 +540,17 @@ func upsertLibraryMembershipMutation(ctx context.Context, d dialect.Dialect, exe
 	}
 	updatedAt := now
 
-	query := d.RewritePlaceholders(upsertLibraryMembershipSQL)
+	query := d.RewritePlaceholders(upsertLibraryMembershipSQL + d.OnConflictDoUpdate(" (library_id, user_id)", `
+			role = excluded.role,
+			granted_by_user_id = CASE
+				WHEN excluded.role = 'revoked' THEN library_memberships.granted_by_user_id
+				ELSE excluded.granted_by_user_id
+			END,
+			revoked_at = excluded.revoked_at,
+			updated_at = excluded.updated_at
+		WHERE library_memberships.role <> excluded.role
+			OR (library_memberships.revoked_at IS NULL AND excluded.revoked_at IS NOT NULL)
+			OR (library_memberships.revoked_at IS NOT NULL AND excluded.revoked_at IS NULL)`))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; membership fields are still bound as parameters
 	result, err := execer.ExecContext(ctx,
 		query,

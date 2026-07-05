@@ -11,10 +11,12 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 ### Added
 
 - Add database portability guardrails requiring production repository SQL bind
-  placeholders and current `ON CONFLICT ... DO NOTHING` upserts to pass through
-  dialect helpers, including cross-file constant detection and documented
-  conflict-target spacing, keeping SQLite/Postgres query construction from
-  drifting.
+  placeholders plus current `ON CONFLICT ... DO NOTHING` and
+  `ON CONFLICT ... DO UPDATE` upserts to pass through dialect helpers,
+  including cross-file constant detection and documented conflict-target
+  spacing, keeping SQLite/Postgres query construction from drifting. Calibre
+  tombstone upserts now keep their dialect-selected monotonic timestamp
+  expression in a named update clause.
 
 - Add a typed `BookCover` UI primitive with deterministic multi-style generated
   fallback art while preserving real-cover routing exclusively through the

@@ -117,3 +117,6 @@ func (unsupportedDialectStub) BooleanLiteral(bool) string               { return
 func (unsupportedDialectStub) SupportsSTRICT() bool                     { return false }
 func (unsupportedDialectStub) SupportsFTS5() bool                       { return false }
 func (unsupportedDialectStub) OnConflictDoNothing(target string) string { return "" }
+func (unsupportedDialectStub) OnConflictDoUpdate(target, clause string) string {
+	return ""
+}
