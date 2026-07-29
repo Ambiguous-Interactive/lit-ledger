@@ -1,5 +1,6 @@
-import { AlertTriangle, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 
+import { Banner } from "@/components/ui/banner";
 import { Segmented, type SegmentedOption } from "@/components/ui/segmented";
 import type { Setting } from "@/lib/settings-registry";
 import type { DependencyMode } from "@/lib/types";
@@ -86,12 +87,11 @@ export function DependencyModeToggle({
         size="sm"
       />
       {!supervisorReachable && (
-        <div
-          role="status"
-          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+        <Banner
+          tone="warning"
+          className="px-3 py-2 text-xs"
           data-testid={`dep-mode-toggle-warning-${setting.key}`}
         >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div className="flex flex-col gap-1">
             <span>
               Auto-host requires the lit-ledger-supervisor sidecar. External
@@ -107,7 +107,7 @@ export function DependencyModeToggle({
               <ExternalLink className="h-3 w-3" />
             </a>
           </div>
-        </div>
+        </Banner>
       )}
     </div>
   );

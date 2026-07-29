@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useFSBrowse, useFSRoots, useFSStat, type FSEntry } from "@/lib/fs-api";
@@ -197,13 +198,11 @@ export function DirectoryBrowser({
             </div>
 
             {truncated && (
-              <div
-                role="status"
-                className="border-b border-warning/40 bg-warning-bg px-3 py-1.5 text-xs text-foreground"
-              >
-                Listing truncated for this directory; refine your path to see
-                more.
-              </div>
+              <Banner
+                tone="warning"
+                className="rounded-none border-x-0 border-t-0 px-3 py-1.5 text-xs"
+                title="Listing truncated for this directory; refine your path to see more."
+              />
             )}
 
             <div className="flex min-h-0 flex-1 flex-col">

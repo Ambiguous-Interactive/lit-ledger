@@ -3167,6 +3167,26 @@ UI surface area.
           preserving visible badge text, variants, icons, summary row labels,
           finish persistence, error handling, and wizard-completion cache
           behavior.
+  - [ ] settings.
+    - [x] Settings page shell/header. ✅ The Settings route now renders through
+          the shared production `PageShell` contract with an `ll-eyebrow`
+          administration label, token-scale `ll-serif` page title, a shell
+          description that replaces the duplicated "Application Settings"
+          title card, and the Reset-all action in the shell action slot.
+    - [x] Settings search zero-results state. ✅ The registry-driven search
+          no-match body now renders through the shared compact `EmptyState`
+          with a Reset filter command action instead of a dashed one-off box.
+    - [x] Settings inline status callouts. ✅ Theme save, backup create/verify,
+          Calibre backup run/verify/config-save, Calibre restore (including the
+          per-run error list), library add/sync-trigger, data-directory
+          validation/restart, and the Calibre enable toggle now render through
+          the shared `Banner` primitive with tone-correct surfaces and
+          `alert`/`status` live regions.
+    - [x] Settings empty bodies. ✅ Empty backups, empty Calibre backup
+          history, and empty per-library sync history now use `EmptyState`.
+    - [ ] Settings section bodies: theme picker/custom-color grid, backup and
+          Calibre history tables, mega-backup schedule controls, and the
+          restore/delete dialogs still render their legacy layouts.
 - [x] Define the mobile token/theme module for `apps/mobile` so Expo screens
       share the same semantic palette, typography intent, spacing, and density
       rules instead of re-creating web styles by hand. ✅ Added
@@ -3474,9 +3494,21 @@ rather than re-opening Phase 6.5.
       action group for Clear / Enrich selected actions, a stable selected-count
       hook, and a mobile-first stacked-to-inline layout while preserving
       disabled job behavior.
+- [x] Unify inline status callouts on the shared `Banner` primitive across every
+      production surface. ✅ Import outcomes, Calibre library/detail errors,
+      recommendation errors, ebook-sync and source-config admin notices,
+      enrichment-filter and dependency-mode warnings, dependency remediation
+      hints, and the truncated directory-listing notice previously hand-rolled
+      three different tinted surfaces with inconsistent icons and live-region
+      roles. `web/src/__tests__/no-handrolled-status-callouts.test.ts` fails the
+      build on any new hand-rolled tone-tinted callout outside
+      `components/ui/`, with detector self-checks and a vacuous-pass guard.
 - [ ] Migrate the remaining Phase 6.5 deferred admin surfaces to the production
       design system: contacts/loans/membership, imports/exports + ebook sync +
-      Calibre/source config, activity/observability, and settings.
+      Calibre/source config, and activity/observability are done; settings has
+      its shell, search zero-results, empty bodies, and status callouts
+      migrated, and still needs its theme picker, history tables, mega-backup
+      schedule controls, and restore/delete dialogs.
 - [ ] Migrate the patron/reader surfaces pulled forward from later phases:
       catalog browse/search, book detail, checkout/request/hold flows, shelves
       (reading/want/finished), loans, recommendations, notifications,
@@ -3493,11 +3525,20 @@ rather than re-opening Phase 6.5.
       Paper, Dusk, and Dispatch with production `builtInThemes`, bounded visual
       stabilization, applied-token assertions, visible-shell checks,
       unexpected-API guards, and document-overflow guards.
+- [x] Extend the four-theme visual route contract to the Settings route. ✅
+      `/settings` now runs alongside dashboard, library, book detail,
+      memberships, activity, and observability across Warm/Paper/Dusk/Dispatch
+      at mobile and desktop widths. Wiring it up caught real gaps in the shared
+      route fixture: `/api/backup/calibre/history` was served the item envelope
+      of the `/api/backup/calibre/**` catch-all (an object where the page
+      iterates an array, which threw during render and blanked the route),
+      `/api/backup/calibre/status` lacked its nested `config`, and `/api/fs/roots`
+      plus `/api/fs/stat` were unstubbed. All four are fixed with real envelopes.
 - [ ] Add screenshot-baseline visual-regression coverage and expand four-theme
       route coverage across the remaining critical routes and modalities
       (auth/onboarding, upload lifecycle, imports/exports, ebook sync,
-      Calibre/source config, settings/profile, forced-colors, and
-      reduced-motion-specific interaction states).
+      Calibre/source config, profile, forced-colors, and reduced-motion-specific
+      interaction states).
 - [ ] Remove the `design-system-old/` reference tree and `design-system.zip`
       once the surface migration has consumed them.
 
@@ -3527,6 +3568,13 @@ rather than re-opening Phase 6.5.
   apply/reset, AA primary-action guard, and legacy canonicalization. ✅
 - `apps/mobile/src/theme/theme-parity.test.ts` + `tokens.test.ts`: four-theme
   parity, per-theme radii/fonts, and the compact-density floor. ✅
+- `web/src/__tests__/no-handrolled-status-callouts.test.ts`: bans hand-rolled
+  tone-tinted status callouts outside `components/ui/`, with detector
+  self-checks (padding discriminates a callout surface from a badge/pill tint;
+  variant-prefixed and solid-fill tones are spared) and a vacuous-pass guard. ✅
+- `web/src/pages/__tests__/Settings.shell.test.tsx`: Settings page-shell
+  marker/eyebrow/serif-title/action contract, removal of the duplicate title
+  card, and the shared empty-state search zero-results body. ✅
 - Primitive unit/keyboard/a11y tests land with the surface-migration items
   above. Initial four-theme Playwright visual route layout coverage now exists
   for dashboard, library, book detail, memberships, activity, and observability;

@@ -495,8 +495,62 @@ export async function stubVisualRouteApi(
     await routeJSON(route, listResponse([]));
   });
 
+  // The mega-backup surface is shape-sensitive: Settings reads
+  // `status.config.<field>` and iterates history, so a generic
+  // `{enabled:false}` stub throws during render and blanks the whole route.
+  // Each endpoint gets its real envelope. Registered after the catch-all
+  // because later Playwright routes take precedence.
+  const megaBackupConfig = {
+    enabled: false,
+    sourcePath: "/var/lib/calibre",
+    destinationPath: "/var/lib/lit-ledger/backups",
+    frequency: "manual",
+    time: "02:00",
+    dayOfWeek: "sunday",
+    verifyAfterBackup: true,
+    verifyFileHashes: false,
+    hashSamplePercentage: 10,
+    retentionCount: 5,
+    retentionDays: 30,
+    compression: true,
+    notifyOnSuccess: false,
+    notifyOnFailure: true,
+    maxBandwidthMbps: 0,
+  };
+
   await page.route("**/api/backup/calibre/**", async (route: Route) => {
-    await routeJSON(route, itemResponse({ enabled: false }));
+    await routeJSON(route, itemResponse(megaBackupConfig));
+  });
+
+  await page.route("**/api/backup/calibre/status", async (route: Route) => {
+    await routeJSON(route, itemResponse({ config: megaBackupConfig }));
+  });
+
+  await page.route("**/api/backup/calibre/history*", async (route: Route) => {
+    await routeJSON(route, listResponse([]));
+  });
+
+  await page.route("**/api/fs/roots", async (route: Route) => {
+    await routeJSON(route, { data: [{ path: "/", label: "Filesystem" }] });
+  });
+
+  // Settings' path inputs stat their configured directories on mount.
+  await page.route("**/api/fs/stat*", async (route: Route) => {
+    const statPath =
+      new URL(route.request().url()).searchParams.get("path") ?? "/";
+    await routeJSON(
+      route,
+      itemResponse({
+        name: statPath.split("/").filter(Boolean).pop() ?? "/",
+        path: statPath,
+        isDir: true,
+        isSymlink: false,
+        size: 0,
+        modTime: "2026-04-29T00:00:00Z",
+        readable: true,
+        writable: true,
+      }),
+    );
   });
 
   await seedAuthenticatedSession(page);

@@ -69,6 +69,7 @@
         "openai.chatgpt",
         "github.vscode-github-actions",
         "github.vscode-pull-request-github",
+        "github.remotehub",
         "eamodio.gitlens",
         "catppuccin.catppuccin-vsc",
         "pkief.material-icon-theme",

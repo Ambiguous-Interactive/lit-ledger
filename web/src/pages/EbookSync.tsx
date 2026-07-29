@@ -8,7 +8,6 @@ import {
   Square,
   Copy,
   CheckCircle2,
-  AlertCircle,
   Loader2,
   FolderOpen,
   Webhook,
@@ -22,6 +21,7 @@ import {
   CardTitle,
   CardDescription,
 } from "@/components/ui/card";
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -295,22 +295,14 @@ function CreateConfigSection() {
         )}
 
         {mutation.isError && (
-          <div className="flex items-start gap-2 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{(mutation.error as Error).message}</span>
-          </div>
+          <Banner tone="error" title={(mutation.error as Error).message} />
         )}
 
         {noLibraryAdminTargets && (
-          <div
-            className="flex items-start gap-2 rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-warning-foreground"
-            role="status"
-          >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              Library admin access is required to create sync configs.
-            </span>
-          </div>
+          <Banner
+            tone="warning"
+            title="Library admin access is required to create sync configs."
+          />
         )}
 
         <div className="flex gap-2">

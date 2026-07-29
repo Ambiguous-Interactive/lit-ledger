@@ -1,0 +1,145 @@
+# Skill: GitHub Access Order
+
+<!-- trigger: github, pull request, pr, issue, gh cli, vscode github extension, connector, remote, refs/pull, dependabot, review feedback | Reaching GitHub for PRs, issues, CI status, or review feedback — try the VSCode connector, then git, then gh | Core -->
+
+**Trigger**: Any task that needs GitHub state — opening or updating a PR,
+reading issues, checking CI status, or collecting reviewer feedback.
+
+---
+
+## Order Of Preference
+
+Try these in order. Do not jump to `gh` because it is the most familiar.
+
+1. **VSCode GitHub extension / connector** — when the session exposes a GitHub
+   MCP tool, or the editor's GitHub extension can be driven. It reuses the
+   editor's existing OAuth session, so there is no separate token to provision
+   and nothing to leak into shell history.
+2. **`git` over the configured remote** — always available wherever the repo is
+   checked out. Covers far more than most agents assume; see
+   [What Plain Git Can Do](#what-plain-git-can-do).
+3. **`gh` CLI** — last resort. It needs its own credential
+   (`gh auth login` / `GH_TOKEN`) that the other two paths do not, and in a
+   fresh dev container it is typically installed but unauthenticated.
+
+Rationale: each step down the list adds a credential the environment may not
+have. Steps 1 and 2 work with what the user already authorized.
+
+---
+
+## Checking What Is Available
+
+```bash
+# 1. Connector: is a GitHub MCP tool exposed to this session?
+#    Search the deferred tool list for "github pull request issue" before
+#    assuming there is none.
+
+# 2. VSCode extension present?
+ls ~/.vscode-server/extensions/ | grep -i 'github.vscode-pull-request-github'
+
+# 3. git remote reachable?
+git ls-remote --heads origin >/dev/null && echo "git remote OK"
+
+# 4. gh authenticated? (exit 1 = installed but unauthenticated)
+gh auth status >/dev/null 2>&1 && echo "gh OK"
+```
+
+Report which tier you landed on when you tell the user what you did. "`gh` is
+unauthenticated so I used git" is useful; silently failing is not.
+
+---
+
+## What Plain Git Can Do
+
+GitHub publishes every pull request as a ref on the normal remote, so an
+SSH-only checkout with no API token can still answer most PR questions.
+
+**Enumerate every PR ever opened:**
+
+```bash
+git ls-remote origin 'refs/pull/*/head'
+```
+
+**Identify which PRs are still open.** A merged or closed PR keeps its
+`refs/pull/N/head` ref forever, so reachability is not the test — and with
+squash merges the head is never an ancestor of `main` even when merged. The
+reliable signal is that an open PR's head SHA is also the tip of a live remote
+branch (closed PRs normally have their branch deleted):
+
+```bash
+git ls-remote --heads origin > /tmp/heads.txt
+while read -r sha ref; do
+  n="${ref#refs/pull/}"; n="${n%/head}"
+  branch="$(awk -v s="$sha" '$1 == s { print $2 }' /tmp/heads.txt)"
+  [ -n "$branch" ] && echo "PR #$n -> ${branch#refs/heads/}"
+done < <(git ls-remote origin 'refs/pull/*/head')
+```
+
+**Cross-check against merged PRs.** This repo squash-merges with a `(#N)`
+subject suffix, so the merged set is readable from the log:
+
+```bash
+git log origin/main --pretty=%s | grep -oE '\(#[0-9]+\)$' | tr -d '(#)'
+```
+
+**Read a PR's contents without any token:**
+
+```bash
+git fetch origin "refs/pull/<N>/head:pr-<N>"
+git diff origin/main...pr-<N>
+git log --oneline origin/main..pr-<N>
+```
+
+**Push a branch** — the ordinary path, and the prerequisite for any PR:
+
+```bash
+git push -u origin <branch>
+```
+
+The push response prints a ready-made compare URL for the new branch.
+
+### What Git Cannot Do
+
+Creating or commenting on PRs, reading issues, and reading CI check status all
+require the API. When only git is available, finish the work, push the branch,
+and hand the user the compare URL plus what still needs a credentialed step.
+Say so plainly rather than reporting the task as complete.
+
+---
+
+## Handing Off To The VSCode Extension
+
+The extension being installed does not make it driveable from a shell. In a
+dev container the `code` on PATH is the VSCode Remote shim, which supports
+`--goto`, `--diff`, and extension management but **not** `--open-url` — it
+prints `Ignoring option 'open-url': not supported for code.` and exits 0, so a
+handoff attempt looks like it worked while doing nothing. Do not report success
+on that exit code.
+
+The working handoff is to hand the user the compare URL, which `git push`
+already prints for a new branch, and let them open the extension's
+**Create Pull Request** view in the editor (it is already signed in):
+
+```text
+https://github.com/<owner>/<repo>/compare/main...<branch>?expand=1
+```
+
+---
+
+## Rules
+
+1. Probe the tiers in order before declaring a GitHub task blocked.
+2. Never work around a missing credential by harvesting a token out of the
+   editor's secret storage, a keyring, or another process's environment.
+3. Never ask the user to paste a token, OAuth code, or callback URL into the
+   session. Point them at `gh auth login`, the VSCode GitHub sign-in, or the
+   connector settings instead.
+4. State which tier you used and what remains blocked.
+
+---
+
+## Related Skills
+
+- [git-safe-operations](./git-safe-operations.md) — git index/hook safety
+- [ci-single-gate](./ci-single-gate.md) — what the required status check means
+- [mandatory-gates](./mandatory-gates.md) — gates to run before handoff

@@ -28,6 +28,8 @@ import {
   Play,
   Power,
   RotateCcw,
+  SearchX,
+  X,
 } from "lucide-react";
 import {
   Card,
@@ -36,6 +38,7 @@ import {
   CardTitle,
   CardDescription,
 } from "@/components/ui/card";
+import { Banner } from "@/components/ui/banner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +60,8 @@ import {
 } from "@/components/ui/dialog";
 import { PathInputWithBrowser } from "@/components/filesystem";
 import DataErrorState from "@/components/DataErrorState";
+import EmptyState from "@/components/EmptyState";
+import { PageShell } from "@/components/page-shell";
 import { SettingField } from "@/components/SettingField";
 import { SettingsSearch } from "@/components/SettingsSearch";
 import { ResetConfirmDialog } from "@/components/ResetConfirmDialog";
@@ -936,9 +941,13 @@ function Settings() {
   });
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-start justify-between gap-3">
-        <h1 className="text-3xl font-bold text-foreground">Settings</h1>
+    <PageShell
+      kind="settings"
+      data-testid="settings-root"
+      eyebrow="Instance administration"
+      title="Settings"
+      description="Configure your Lit Ledger experience — appearance, integrations, Calibre libraries, and backups."
+      actions={
         <Button
           type="button"
           variant="outline"
@@ -949,8 +958,8 @@ function Settings() {
           <RotateCcw className="h-4 w-4" />
           Reset all to defaults
         </Button>
-      </div>
-
+      }
+    >
       {/* Sticky search row — Phase 7 §5.
           Wrapped in a div with a top sticky offset so it stays visible while
           scrolling through the rest of the page. The match count is sourced
@@ -963,35 +972,24 @@ function Settings() {
           matchCount={searchResults.length}
         />
         {settingsSearch.trim().length > 0 && searchResults.length === 0 && (
-          <div
-            className="rounded-md border border-dashed border-border p-4 text-center text-sm text-muted-foreground"
-            data-testid="settings-search-empty"
-          >
-            No settings match &lsquo;{settingsSearch}&rsquo;.
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              onClick={() => setSettingsSearch("")}
-              className="ml-1"
-            >
-              Reset filter
-            </Button>
+          <div data-testid="settings-search-empty">
+            {/* No description: this sits inside the sticky search strip, where
+                vertical space is scarce and the title plus Reset control
+                already say everything. */}
+            <EmptyState
+              icon={SearchX}
+              title={`No settings match ‘${settingsSearch}’`}
+              action={{
+                label: "Reset filter",
+                icon: X,
+                variant: "outline",
+                onClick: () => setSettingsSearch(""),
+              }}
+              compact
+            />
           </div>
         )}
       </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <SettingsIcon className="h-5 w-5" />
-            Application Settings
-          </CardTitle>
-          <CardDescription>
-            Configure your Lit Ledger experience.
-          </CardDescription>
-        </CardHeader>
-      </Card>
 
       {/* Dependencies & Integrations — Phase 7 §7 + §9 (gradual migration).
           This is the only section migrated to the new <SettingField>
@@ -1215,9 +1213,11 @@ function Settings() {
           </div>
 
           {saveMutation.isError && (
-            <p className="mt-3 text-sm text-destructive">
-              Failed to save theme. Please try again.
-            </p>
+            <Banner
+              className="mt-3"
+              tone="error"
+              title="Failed to save theme. Please try again."
+            />
           )}
         </CardContent>
       </Card>
@@ -1355,19 +1355,23 @@ function Settings() {
           </CardHeader>
           <CardContent>
             {createBackupMutation.isError && (
-              <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                Failed to create backup:{" "}
+              <Banner
+                className="mb-4"
+                tone="error"
+                title="Failed to create backup"
+              >
                 {createBackupMutation.error.message ?? "Unknown error"}
-              </div>
+              </Banner>
             )}
 
             {verifyBackupMutation.isError && (
-              <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                Backup verification failed:{" "}
+              <Banner
+                className="mb-4"
+                tone="error"
+                title="Backup verification failed"
+              >
                 {verifyBackupMutation.error.message ?? "Unknown error"}
-              </div>
+              </Banner>
             )}
 
             {backupsQuery.isLoading ? (
@@ -1376,9 +1380,11 @@ function Settings() {
                 Loading backups...
               </div>
             ) : backups.length === 0 ? (
-              <p className="py-8 text-center text-muted-foreground">
-                No backups yet. Create your first backup to get started.
-              </p>
+              <EmptyState
+                icon={Database}
+                title="No backups yet"
+                description="Create your first backup to get started."
+              />
             ) : (
               <>
                 <Table>
@@ -1542,11 +1548,9 @@ function Settings() {
           </CardHeader>
           <CardContent className="space-y-6">
             {runCalibreBackupMutation.isError && (
-              <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                Failed to start backup:{" "}
+              <Banner tone="error" title="Failed to start backup">
                 {runCalibreBackupMutation.error.message ?? "Unknown error"}
-              </div>
+              </Banner>
             )}
 
             {/* Status summary */}
@@ -2018,12 +2022,10 @@ function Settings() {
                   </div>
 
                   {saveCalibreConfigMutation.isError && (
-                    <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                      <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                      Failed to save configuration:{" "}
+                    <Banner tone="error" title="Failed to save configuration">
                       {saveCalibreConfigMutation.error.message ??
                         "Unknown error"}
-                    </div>
+                    </Banner>
                   )}
                 </div>
               )}
@@ -2036,11 +2038,13 @@ function Settings() {
                 Backup History
               </h3>
               {verifyCalibreMutation.isError && (
-                <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                  <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                  Verification failed:{" "}
+                <Banner
+                  className="mb-4"
+                  tone="error"
+                  title="Verification failed"
+                >
                   {verifyCalibreMutation.error.message ?? "Unknown error"}
-                </div>
+                </Banner>
               )}
 
               {calibreBackupHistoryQuery.isLoading ? (
@@ -2049,10 +2053,11 @@ function Settings() {
                   Loading backup history...
                 </div>
               ) : calibreBackupHistory.length === 0 ? (
-                <p className="py-8 text-center text-muted-foreground">
-                  No backup history yet. Run your first Calibre library backup
-                  to get started.
-                </p>
+                <EmptyState
+                  icon={FolderSync}
+                  title="No backup history yet"
+                  description="Run your first Calibre library backup to get started."
+                />
               ) : (
                 <>
                   <Table>
@@ -2243,10 +2248,11 @@ function Settings() {
                                     )}
                                   </div>
                                   {record.errorMessage && (
-                                    <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-2 text-xs text-destructive">
-                                      <AlertCircle className="h-3 w-3 flex-shrink-0" />
-                                      {record.errorMessage}
-                                    </div>
+                                    <Banner
+                                      className="p-2 text-xs"
+                                      tone="error"
+                                      title={record.errorMessage}
+                                    />
                                   )}
                                   {record.verificationDetails && (
                                     <div className="rounded-md border border-border bg-muted/50 p-2 text-xs text-muted-foreground">
@@ -2356,29 +2362,23 @@ function Settings() {
           </div>
 
           {dataDirError && (
-            <div
+            <Banner
               id="data-directory-override-error"
-              role="alert"
-              className="flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{dataDirError}</span>
-            </div>
+              tone="error"
+              title={dataDirError}
+            />
           )}
 
           {dataDirSavedAt !== null && (
-            <div
+            <Banner
               data-testid="data-dir-restart-banner"
-              role="status"
-              className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-bg p-3 text-sm text-foreground"
-            >
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-              <span>
-                {dataDirClearedAt !== null
+              tone="warning"
+              title={
+                dataDirClearedAt !== null
                   ? "Override cleared. On next restart, the env-var DATA_DIR will apply."
-                  : "Saved. The change takes effect on next restart. Your data will not be moved automatically — ensure the new directory is ready."}
-              </span>
-            </div>
+                  : "Saved. The change takes effect on next restart. Your data will not be moved automatically — ensure the new directory is ready."
+              }
+            />
           )}
 
           <div className="flex items-center gap-2">
@@ -2470,14 +2470,12 @@ function Settings() {
             </label>
           </div>
           {calibreToggleError && (
-            <div
+            <Banner
               id="calibre-enabled-error"
-              role="alert"
-              className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive"
-            >
-              <AlertCircle className="h-4 w-4 flex-shrink-0" />
-              {calibreToggleError}
-            </div>
+              className="mb-4"
+              tone="error"
+              title={calibreToggleError}
+            />
           )}
           {!calibreEnabled ? (
             <div className="flex flex-col items-start gap-3 rounded-md border border-border bg-muted/40 p-4">
@@ -2522,19 +2520,23 @@ function Settings() {
           ) : (
             <>
               {createLibraryMutation.isError && (
-                <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                  <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                  Failed to add library:{" "}
+                <Banner
+                  className="mb-4"
+                  tone="error"
+                  title="Failed to add library"
+                >
                   {createLibraryMutation.error.message ?? "Unknown error"}
-                </div>
+                </Banner>
               )}
 
               {triggerSyncMutation.isError && (
-                <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                  <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                  Failed to trigger sync:{" "}
+                <Banner
+                  className="mb-4"
+                  tone="error"
+                  title="Failed to trigger sync"
+                >
                   {triggerSyncMutation.error.message ?? "Unknown error"}
-                </div>
+                </Banner>
               )}
 
               {calibreLibrariesQuery.isLoading ? (
@@ -2647,9 +2649,11 @@ function Settings() {
                             Loading sync history...
                           </div>
                         ) : syncHistory.length === 0 ? (
-                          <p className="py-4 text-center text-sm text-muted-foreground">
-                            No sync history yet.
-                          </p>
+                          <EmptyState
+                            icon={History}
+                            title="No sync history yet"
+                            compact
+                          />
                         ) : (
                           <Table>
                             <TableHeader>
@@ -3050,11 +3054,9 @@ function Settings() {
               </div>
 
               {restoreCalibreMutation.isError && (
-                <div className="flex items-center gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive">
-                  <AlertCircle className="h-4 w-4 flex-shrink-0" />
-                  Restore failed:{" "}
+                <Banner tone="error" title="Restore failed">
                   {restoreCalibreMutation.error.message ?? "Unknown error"}
-                </div>
+                </Banner>
               )}
             </div>
           ) : (
@@ -3090,19 +3092,17 @@ function Settings() {
               </div>
               {calibreRestoreResult.errors &&
                 calibreRestoreResult.errors.length > 0 && (
-                  <div className="space-y-1">
-                    <p className="text-sm font-medium text-destructive">
-                      Errors:
-                    </p>
-                    <div className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs text-destructive space-y-1">
+                  <Banner
+                    className="text-xs"
+                    tone="error"
+                    title={`Errors (${calibreRestoreResult.errors.length})`}
+                  >
+                    <ul className="space-y-1">
                       {calibreRestoreResult.errors.map((err, i) => (
-                        <div key={i} className="flex items-start gap-1">
-                          <AlertCircle className="h-3 w-3 flex-shrink-0 mt-0.5" />
-                          {err}
-                        </div>
+                        <li key={i}>{err}</li>
                       ))}
-                    </div>
-                  </div>
+                    </ul>
+                  </Banner>
                 )}
               {calibreRestoreResult.dryRun && (
                 <p className="text-sm text-muted-foreground">
@@ -3201,7 +3201,7 @@ function Settings() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }
 

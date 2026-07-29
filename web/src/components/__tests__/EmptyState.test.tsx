@@ -106,3 +106,19 @@ describe("EmptyState", () => {
     expect(screen.getByText("No books yet")).toBeInTheDocument();
   });
 });
+
+describe("EmptyState compact wrapping", () => {
+  it("lets compact content wrap so a long title plus an action cannot overflow", () => {
+    renderWithProviders(
+      <EmptyState
+        icon={BookOpen}
+        title="No settings match ‘a-very-long-query-string-typed-by-a-user’"
+        action={{ label: "Reset filter", onClick: () => {} }}
+        compact
+      />,
+    );
+    const region = screen.getByRole("status");
+    expect(region).toHaveClass("flex-row");
+    expect(region).toHaveClass("flex-wrap");
+  });
+});

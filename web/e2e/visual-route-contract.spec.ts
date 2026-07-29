@@ -57,6 +57,12 @@ const ROUTES = [
     readyTestId: "observability-root",
     heading: /^observability$/i,
   },
+  {
+    name: "settings",
+    path: "/settings",
+    readyTestId: "settings-root",
+    heading: /^settings$/i,
+  },
 ] as const;
 
 test.describe("critical route visual contracts", () => {

@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   RefreshCw,
   Loader2,
-  AlertCircle,
   Trash2,
   Save,
   HardDrive,
@@ -29,6 +28,7 @@ import type {
 } from "@/lib/types";
 import { formatDate, formatRelativeTime } from "@/lib/format";
 
+import { Banner } from "@/components/ui/banner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -525,15 +525,7 @@ function ScheduleEditor({
           </div>
         )}
 
-        {error && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive"
-          >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+        {error && <Banner tone="error" title={error} />}
 
         <div className="flex gap-2">
           <Button

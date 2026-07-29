@@ -10,13 +10,13 @@ import {
   BookOpen,
   Zap,
   X,
-  AlertCircle,
   RefreshCw,
   Trophy,
   UserPlus,
   Library,
   Users,
 } from "lucide-react";
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -105,10 +105,7 @@ function StatusCard({
             </div>
           )}
           {status?.error && (
-            <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-2 text-sm text-destructive">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              {status.error}
-            </div>
+            <Banner className="p-2" tone="error" title={status.error} />
           )}
           {status?.models && status.models.length > 0 && (
             <div className="text-sm text-muted-foreground">
@@ -630,11 +627,13 @@ function Recommendations() {
             ) : (
               <>
                 {dismissMutation.isError && (
-                  <div className="mb-4 flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-                    <AlertCircle className="h-4 w-4 shrink-0" />
-                    Failed to dismiss recommendation:{" "}
+                  <Banner
+                    className="mb-4"
+                    tone="error"
+                    title="Failed to dismiss recommendation"
+                  >
                     {dismissMutation.error.message}
-                  </div>
+                  </Banner>
                 )}
                 <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                   {recs.map((rec) => (

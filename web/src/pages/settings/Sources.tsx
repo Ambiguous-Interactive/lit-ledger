@@ -25,7 +25,6 @@ import {
   CheckCircle2,
   XCircle,
   Upload,
-  AlertCircle,
 } from "lucide-react";
 
 import {
@@ -43,6 +42,7 @@ import type {
   SourceCapability,
 } from "@/lib/types";
 
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import FileUploadButton from "@/components/ui/FileUploadButton";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -361,15 +361,10 @@ export default function Sources() {
               </div>
             )}
             {noLibraryAdminTargets ? (
-              <div
-                className="flex items-start gap-2 rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-warning-foreground"
-                role="status"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>
-                  Library admin access is required to create source configs.
-                </span>
-              </div>
+              <Banner
+                tone="warning"
+                title="Library admin access is required to create source configs."
+              />
             ) : targetReady ? (
               <SourceConfigForm
                 connector={selectedConnector}

@@ -239,7 +239,20 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   styling. `DependencyModeToggle` now uses it for auto/external dependency mode
   selection.
 
+### Security
+
+- Resolve three called vulnerabilities reported by `govulncheck`: the Go
+  toolchain moves to 1.26.5 (GO-2026-5856, an Encrypted Client Hello privacy
+  leak in `crypto/tls`), `golang.org/x/text` to v0.40.0 (GO-2026-5970, an
+  infinite loop on invalid input), and `google.golang.org/grpc` to v1.82.1
+  (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
+
 ### Fixed
+
+- Let compact empty states wrap. A compact empty state laid its icon, title, and
+  action on a single non-wrapping row, so one whose title echoes user input —
+  such as the settings search zero-results state — could overflow its container
+  at mobile widths.
 
 - Clear stale membership candidate selections and cached search results after
   granting an existing user from `/settings/memberships`, so repeated searches
@@ -277,6 +290,29 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   not create empty ARIA description wrappers.
 
 ### Changed
+
+- Bump the auto-hosted dependency images: Calibre `9.9.0` to `9.11.0`, Ollama
+  `0.30.8` to `0.32.0`, and the bundled OTel LGTM collector `0.28.0` to
+  `0.29.0`. Operators pull different images on the next dependency start. All
+  seven pinned locations move together, so `docker compose`, a bare
+  `docker run` of the supervisor image, and the supervisor's own defaults agree.
+
+- Migrate the Settings route onto the production design system: the header now
+  uses the shared page shell (eyebrow, serif title, description, and the
+  Reset-all action in the action slot) and drops the duplicated "Application
+  Settings" title card, search zero-results and empty backup/history bodies use
+  the shared empty-state presentation, and every inline status message (theme
+  save, backup create/verify, Calibre backup run/verify/config-save, Calibre
+  restore, library add and sync-trigger, data-directory validation/restart, and
+  the Calibre enable toggle) renders through the shared banner primitive.
+
+- Unify inline status callouts across the app on the shared banner primitive.
+  Import outcomes, Calibre library and library-detail errors, recommendation
+  errors, ebook-sync and source-config admin notices, enrichment-filter and
+  dependency-mode warnings, dependency remediation hints, and the truncated
+  directory-listing notice previously hand-rolled three different tinted
+  surfaces with inconsistent icons and live-region roles; they now share one
+  tone surface and announce the same way everywhere.
 
 - Re-baseline the production design tokens onto the reworked Claude Design export
   as the single source of truth: density tightens (compact/comfortable/spacious

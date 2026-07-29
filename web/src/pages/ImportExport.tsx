@@ -9,8 +9,6 @@ import {
   BookOpen,
   Trash2,
   Loader2,
-  AlertCircle,
-  CheckCircle2,
   History,
   ArrowUpFromLine,
 } from "lucide-react";
@@ -21,6 +19,7 @@ import {
   CardTitle,
   CardDescription,
 } from "@/components/ui/card";
+import { Banner } from "@/components/ui/banner";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
@@ -531,30 +530,21 @@ function JSONImportCard() {
 
 function ImportOutcome({ outcome }: { outcome: ImportCardResult }) {
   if (outcome.error) {
-    return (
-      <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-foreground">
-        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-        <span>{outcome.error}</span>
-      </div>
-    );
+    return <Banner tone="error" title={outcome.error} />;
   }
 
   if (outcome.result) {
     const r = outcome.result;
     return (
-      <div className="flex items-start gap-2 rounded-lg border border-success/30 bg-success-bg p-3 text-sm text-foreground">
-        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
-        <div>
-          <p className="font-medium">Import {r.status}</p>
-          <p className="text-xs opacity-80">
-            {r.recordCount} record{r.recordCount !== 1 ? "s" : ""} imported
-            {r.filename ? ` from ${r.filename}` : ""}
-          </p>
-          {r.errors && (
-            <p className="mt-1 text-xs text-destructive">{r.errors}</p>
-          )}
-        </div>
-      </div>
+      <Banner tone="success" title={`Import ${r.status}`}>
+        <p className="text-xs">
+          {r.recordCount} record{r.recordCount !== 1 ? "s" : ""} imported
+          {r.filename ? ` from ${r.filename}` : ""}
+        </p>
+        {r.errors && (
+          <p className="mt-1 text-xs text-destructive">{r.errors}</p>
+        )}
+      </Banner>
     );
   }
 

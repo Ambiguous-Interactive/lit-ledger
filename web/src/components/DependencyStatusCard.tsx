@@ -11,6 +11,7 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ensureDep, restartDep } from "@/lib/api";
@@ -170,10 +171,11 @@ const RUNBOOK_REMEDIATION_MESSAGES: Record<string, string> = {
  */
 function HostBindMissingBanner({ depId, doc }: HostBindMissingBannerProps) {
   return (
-    <div
+    <Banner
       role="alert"
+      tone="warning"
       data-testid={`dep-remediation-host-bind-missing-${depId}`}
-      className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+      className="px-3 py-2 text-xs"
     >
       <p>
         The supervisor tried to bind-mount a path the host docker daemon cannot
@@ -188,13 +190,17 @@ function HostBindMissingBanner({ depId, doc }: HostBindMissingBannerProps) {
           target="_blank"
           rel="noreferrer noopener"
           data-testid={`dep-remediation-doc-${depId}`}
-          className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/60 px-2 py-1 font-medium text-foreground hover:bg-warning/20"
+          // Banner's body styles every descendant anchor `text-primary
+          // underline` (specificity 0,1,1), which outranks a plain
+          // `text-foreground` utility and would strip this chip's appearance.
+          // The `!` suffix is Tailwind v4's important modifier.
+          className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/60 px-2 py-1 font-medium text-foreground! no-underline! hover:bg-warning/20"
         >
           <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
           Open runbook
         </a>
       </div>
-    </div>
+    </Banner>
   );
 }
 
@@ -204,10 +210,11 @@ function RunbookRemediationBanner({
   message,
 }: RunbookRemediationBannerProps) {
   return (
-    <div
+    <Banner
       role="alert"
+      tone="warning"
       data-testid={`dep-remediation-runbook-${depId}`}
-      className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+      className="px-3 py-2 text-xs"
     >
       <p>{message}</p>
       <div className="flex flex-wrap items-center gap-2">
@@ -216,13 +223,17 @@ function RunbookRemediationBanner({
           target="_blank"
           rel="noreferrer noopener"
           data-testid={`dep-remediation-doc-${depId}`}
-          className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/60 px-2 py-1 font-medium text-foreground hover:bg-warning/20"
+          // Banner's body styles every descendant anchor `text-primary
+          // underline` (specificity 0,1,1), which outranks a plain
+          // `text-foreground` utility and would strip this chip's appearance.
+          // The `!` suffix is Tailwind v4's important modifier.
+          className="inline-flex items-center gap-1 rounded border border-warning/40 bg-background/60 px-2 py-1 font-medium text-foreground! no-underline! hover:bg-warning/20"
         >
           <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
           Open runbook
         </a>
       </div>
-    </div>
+    </Banner>
   );
 }
 
@@ -262,15 +273,16 @@ function DevNoSupervisorBanner({ depId, command }: DevNoSupervisorBannerProps) {
   }, [command]);
 
   return (
-    <div
+    <Banner
       // role="alert" (NOT "status") because this banner surfaces an
       // actionable failure that requires operator attention — assistive
       // tech announces it immediately rather than waiting for the user
       // to navigate to it. The non-actionable mode-mismatch hint above
       // intentionally uses role="status" because it is informational.
       role="alert"
+      tone="warning"
       data-testid={`dep-remediation-dev-no-supervisor-${depId}`}
-      className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+      className="px-3 py-2 text-xs"
     >
       <p>
         Dev tip: the supervisor sidecar isn't running. Start it with the command
@@ -305,7 +317,7 @@ function DevNoSupervisorBanner({ depId, command }: DevNoSupervisorBannerProps) {
           Could not copy: {copyError}
         </p>
       )}
-    </div>
+    </Banner>
   );
 }
 
@@ -420,14 +432,15 @@ export function DependencyStatusCard({
       </CardHeader>
       <CardContent className="flex flex-col gap-3 pt-0 text-sm">
         {modeMismatch && (
-          <div
+          <Banner
             role="status"
-            className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+            tone="warning"
+            className="px-3 py-2 text-xs"
             data-testid={`dep-mode-mismatch-${dep.id}`}
           >
             Configured as <code>{reportedMode}</code> but currently running as{" "}
             <code>{effectiveMode}</code>.
-          </div>
+          </Banner>
         )}
 
         {!healthy && dep.health.reason && (

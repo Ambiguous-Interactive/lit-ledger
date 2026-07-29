@@ -115,6 +115,11 @@ compact density only when all interactive controls remain 44px touch-friendly.
   navigation.
 - Empty/error states: use `EmptyState` and `DataErrorState` severity rules from
   `.llm/skills/ui-empty-error-states.md`.
+- Inline status callouts: use `Banner` with an explicit `tone`. Never hand-roll
+  a tone-tinted surface (`bg-destructive/10 … p-3`) — `Banner` owns the tone
+  surface, leading icon, and `alert`/`status` live-region mapping so the same
+  failure announces identically on every screen. Enforced by
+  `web/src/__tests__/no-handrolled-status-callouts.test.ts`.
 
 ## Reader-Facing Screen Patterns
 

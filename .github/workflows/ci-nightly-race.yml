@@ -34,11 +34,11 @@ jobs:
   test-backend-race:
     name: Test Backend Race (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Same 60m headroom as the historical PR-path job. The race detector can
-    # legitimately stress the heavy packages; 60m bounds a runaway hang without
-    # racing the per-package guard. Windows is excluded because -race requires
-    # CGO=1 and the runner lacks a working GCC toolchain.
-    timeout-minutes: 60
+    # 120m job cap, sized above the 50m per-package guard below so the
+    # per-package timeout is what fires on a runaway hang, not this. Windows is
+    # excluded because -race requires CGO=1 and the runner lacks a working GCC
+    # toolchain.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -79,9 +79,21 @@ jobs:
           fi
 
           echo "Race-testing ${#backend_packages[@]} backend packages"
-          # -timeout=25m per-package: -race hits the heavy packages
+          # -timeout=50m per-package: -race hits the heavy packages
           # (internal/db full-migration-per-contract, internal/services
           # concurrent fan-out) hard. Coverage is intentionally omitted here;
           # the PR-path coverage job owns -coverprofile and the threshold.
-          go test -race -timeout=25m -shuffle=on -count=1 -tags fts5 \
+          #
+          # Sized from evidence, not guesswork. At the previous 25m the ubuntu
+          # leg failed 4 of 5 consecutive nightlies on an unchanged main
+          # (30345659516, 30254105504, 30195723643, 30081360527; 30151991195
+          # squeaked through), with internal/api AND internal/db both killed at
+          # exactly 1500s. It was not a hang: the panic dumps show the tests
+          # in flight had been running 3-9s, so the suites were making progress
+          # and simply ran out of wall clock. The macos leg finished the same
+          # commit in ~21m every time — GitHub's macOS runners are Apple
+          # Silicon with more cores, while the 4-core ubuntu runner is CPU
+          # starved under race instrumentation. 50m clears the observed ubuntu
+          # need with margin while still bounding a genuine deadlock.
+          go test -race -timeout=50m -shuffle=on -count=1 -tags fts5 \
             "${backend_packages[@]}"

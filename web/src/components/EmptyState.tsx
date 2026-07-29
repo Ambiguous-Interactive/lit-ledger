@@ -56,7 +56,10 @@ function EmptyState({
       data-compact={compact ? "true" : "false"}
       className={cn(
         "flex items-center justify-center text-center",
-        compact ? "flex-row gap-3 py-4" : "flex-col py-8",
+        // Compact lays icon/title/description/action on one row. It must wrap:
+        // a long dynamic title (a search query echoed back) plus an action
+        // otherwise overflows its container at mobile widths.
+        compact ? "flex-row flex-wrap gap-3 py-4" : "flex-col py-8",
       )}
     >
       <Icon

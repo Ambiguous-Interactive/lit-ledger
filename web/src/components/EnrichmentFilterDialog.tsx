@@ -35,6 +35,7 @@ const DEFAULT_MERGE_STRATEGY: "blank-wins" | "confident-overwrite" =
 const CONFIDENCE_FLOOR_KEY = "enrichment.bulk.confidence_floor";
 const MERGE_STRATEGY_KEY = "enrichment.bulk.merge_strategy";
 
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -348,12 +349,11 @@ function EnrichmentFilterDialog({
         )}
 
         {noLibraryAdminTargets && (
-          <p
-            className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning-foreground"
-            role="status"
-          >
-            Library admin access is required to run enrichment jobs.
-          </p>
+          <Banner
+            tone="warning"
+            className="px-3 py-2"
+            title="Library admin access is required to run enrichment jobs."
+          />
         )}
 
         <fieldset className="flex flex-col gap-3 border-t pt-4 text-sm">
