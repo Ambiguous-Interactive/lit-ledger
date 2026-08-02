@@ -26,6 +26,7 @@ readonly WORKSPACE_DEP_SPEC_CONTRACT_SCRIPT="$REPO_ROOT/scripts/workspace-dep-sp
 readonly DEV_LAUNCHER_WORKSPACE_RESOLUTION_CONTRACT_SCRIPT="$REPO_ROOT/scripts/dev-launcher-workspace-resolution-contracts.test.sh"
 readonly SETTINGS_REGISTRY_MIRROR_SCRIPT="$REPO_ROOT/scripts/lint-settings-registry-mirror.sh"
 readonly POSTGRES_CONTRACT_STEP_MIRROR_SCRIPT="$REPO_ROOT/scripts/lint-postgres-contract-step-mirror.sh"
+readonly DEP_IMAGE_TAGS_MIRROR_SCRIPT="$REPO_ROOT/scripts/lint-dep-image-tags-mirror.sh"
 readonly RULESET_CONTRACT_SCRIPT="$REPO_ROOT/scripts/ruleset-contracts.test.sh"
 readonly RULESET_STATUS_CHECKS_TEST_SCRIPT="$REPO_ROOT/scripts/ruleset-status-checks.test.sh"
 readonly APPLY_RULESETS_TEST_SCRIPT="$REPO_ROOT/scripts/apply-rulesets.test.sh"
@@ -131,6 +132,18 @@ is_skills_index_mirror_path() {
     local path="$1"
     case "$path" in
         .llm/context.md|.llm/skills-index.md|.llm/skills/*|scripts/generate-skills-index.ps1|scripts/lint-llm-instructions.ps1|scripts/llm-index-normalization.ps1|scripts/mirror-contracts.json|scripts/mirror-contracts.test.sh|Makefile)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+is_dep_image_tags_mirror_path() {
+    local path="$1"
+    case "$path" in
+        cmd/supervisor/main.go|docker/Dockerfile.supervisor|docker/docker-compose.dev-deps.yml|docker/docker-compose.dependencies.yml|docker/docker-compose.yml|internal/supervisor/dockerdriver.go|internal/supervisor/dockerspecs.go|cmd/generate-dep-image-tags/*|scripts/lint-dep-image-tags-mirror.sh|scripts/mirror-contracts.json|scripts/mirror-contracts.test.sh|Makefile)
             return 0
             ;;
         *)
@@ -720,6 +733,7 @@ main() {
     local run_settings_registry_mirror=false
     local run_skills_index_mirror=false
     local run_postgres_contract_step_mirror=false
+    local run_dep_image_tags_mirror=false
     local dispatch_any_enabled=false
     local dispatch_flag_name=""
     local dispatch_flag_names=()
@@ -824,6 +838,9 @@ main() {
         if is_skills_index_mirror_path "$changed_path"; then
             run_skills_index_mirror=true
         fi
+        if is_dep_image_tags_mirror_path "$changed_path"; then
+            run_dep_image_tags_mirror=true
+        fi
         if is_postgres_contract_step_path "$changed_path"; then
             run_postgres_contract_step_mirror=true
         fi
@@ -881,6 +898,7 @@ main() {
     run_contract_if_needed "$run_settings_registry_mirror" "$SETTINGS_REGISTRY_MIRROR_SCRIPT" "settings-registry mirror lint"
     run_make_target_if_needed "$run_skills_index_mirror" "lint-llm-instructions" "skills-index mirror lint"
     run_contract_if_needed "$run_postgres_contract_step_mirror" "$POSTGRES_CONTRACT_STEP_MIRROR_SCRIPT" "Postgres contract-step mirror lint"
+    run_contract_if_needed "$run_dep_image_tags_mirror" "$DEP_IMAGE_TAGS_MIRROR_SCRIPT" "dependency image-tags mirror lint"
 
     # Keep this direct invocation (outside run_make_target_if_needed) so the
     # lint remains coupled to .llm path matching semantics; fixture tests mirror

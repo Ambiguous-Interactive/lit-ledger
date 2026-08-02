@@ -141,6 +141,12 @@ generate: ## Generate TypeScript API client from OpenAPI spec (requires openapi.
 generate-settings-registry: ## Regenerate web/src/lib/settings-registry.ts from internal/settings (Go is the source of truth)
 	go run ./cmd/generate-settings-registry -output web/src/lib/settings-registry.ts
 
+generate-dep-image-tags: ## Regenerate dependency image anchors from supervisor defaults
+	go run ./cmd/generate-dep-image-tags -write
+
+lint-dep-image-tags-mirror: ## Verify dependency image anchors match supervisor defaults
+	@bash scripts/lint-dep-image-tags-mirror.sh
+
 lint-settings-registry-mirror: ## Lint that web/src/lib/settings-registry.ts is byte-equal to a fresh generation.
 	@bash scripts/lint-settings-registry-mirror.sh
 
@@ -239,7 +245,7 @@ check-agent-shell-guardrails-early: ## Run diff-scoped shell lint for staged/uns
 
 check-agent-workflow-preflights: check-dev-reliability-deps check-llm-lint-deps check-workflow-lint-deps check-backend-test-deps check-backend-lint-deps check-agent-contracts-early check-agent-shell-guardrails-early ## Verify guardrail preflight dependencies and changed-path agent workflow checks
 
-agent-workflow-checks: check-agent-workflow-preflights check-runtime-contracts-early changelog-check lint-llm-instructions lint-skill-sizes lint-workflows lint-frontend lint-design-system-contracts test-design-system-contracts lint-plan-aws-lowcost test-plan-aws-lowcost test-hook-preflight-contracts lint-settings-registry-mirror lint-postgres-contract-step-mirror test-mirror-contracts lint-no-docker-socket-in-main lint-deps-yaml-services lint-runtime-gid-shared lint-backend-after-preflight test-backend-after-preflight dev-reliability-after-preflight test-pwsh-wrapper-contract test-ci-workflow-guards test-live-required-check test-ruleset-contracts test-ruleset-status-checks test-apply-rulesets test-line-endings-contracts test-exec-bit-contracts test-ps1-array-unrolling-contracts test-ps1-getcontent-null-safety-contracts test-tool-dispatch-contracts test-hook-output-encoding-contracts test-editor-safety-contracts test-esm-entrypoint-contracts ## Run guardrail and backend checks that agents should run before handoff
+agent-workflow-checks: check-agent-workflow-preflights check-runtime-contracts-early changelog-check lint-llm-instructions lint-skill-sizes lint-workflows lint-frontend lint-design-system-contracts test-design-system-contracts lint-plan-aws-lowcost test-plan-aws-lowcost test-hook-preflight-contracts lint-settings-registry-mirror lint-postgres-contract-step-mirror lint-dep-image-tags-mirror test-mirror-contracts lint-no-docker-socket-in-main lint-deps-yaml-services lint-runtime-gid-shared lint-backend-after-preflight test-backend-after-preflight dev-reliability-after-preflight test-pwsh-wrapper-contract test-ci-workflow-guards test-live-required-check test-ruleset-contracts test-ruleset-status-checks test-apply-rulesets test-line-endings-contracts test-exec-bit-contracts test-ps1-array-unrolling-contracts test-ps1-getcontent-null-safety-contracts test-tool-dispatch-contracts test-hook-output-encoding-contracts test-editor-safety-contracts test-esm-entrypoint-contracts ## Run guardrail and backend checks that agents should run before handoff
 	@echo "Agent workflow checks passed"
 
 quick-launch: ## Start dev servers with auto-port selection (Bash)

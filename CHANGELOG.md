@@ -10,6 +10,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add a deterministic dependency-image tag generator and mirror gate so
+  Calibre/Ollama supervisor defaults stay synchronized with Compose,
+  Dockerfile, and operator-facing deployment anchors.
+
 - Add a fail-fast macOS/VSCodium DevPod launcher that preserves the full
   Dev Container Dockerfile, Features, volumes, and lifecycle commands, plus
   remove editor recommendations unavailable from VSCodium's Open VSX

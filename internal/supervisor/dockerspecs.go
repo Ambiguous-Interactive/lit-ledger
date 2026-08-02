@@ -31,6 +31,12 @@ const (
 const (
 	defaultCalibreImage = "linuxserver/calibre:9.11.0"
 	defaultOllamaImage  = "ollama/ollama:0.32.5"
+	// DefaultCalibreImage exposes the canonical Calibre image to repository
+	// generators without making callers duplicate the pinned tag.
+	DefaultCalibreImage = defaultCalibreImage
+	// DefaultOllamaImage exposes the canonical Ollama image to repository
+	// generators without making callers duplicate the pinned tag.
+	DefaultOllamaImage = defaultOllamaImage
 )
 
 // managedByLabel and depLabel let `Stop`/`Status` recognize containers we

@@ -85,6 +85,34 @@
         }
       },
       "governs": [".github/workflows/ci.yml"]
+    },
+    {
+      "name": "dep-image-tags",
+      "generate_target": "generate-dep-image-tags",
+      "check_target": "lint-dep-image-tags-mirror",
+      "check_script": "scripts/lint-dep-image-tags-mirror.sh",
+      "explicit_gate": {
+        "surface": "Makefile",
+        "target": "agent-workflow-checks",
+        "reference": "lint-dep-image-tags-mirror test-mirror-contracts"
+      },
+      "preflight": {
+        "surface": "scripts/preflight-agent-contracts.sh",
+        "reference": "lint-dep-image-tags-mirror",
+        "dispatch": {
+          "kind": "script",
+          "flag": "run_dep_image_tags_mirror",
+          "script_variable": "DEP_IMAGE_TAGS_MIRROR_SCRIPT"
+        }
+      },
+      "governs": [
+        "cmd/supervisor/main.go",
+        "docker/Dockerfile.supervisor",
+        "docker/docker-compose.dev-deps.yml",
+        "docker/docker-compose.dependencies.yml",
+        "docker/docker-compose.yml",
+        "internal/supervisor/dockerdriver.go"
+      ]
     }
   ]
 }

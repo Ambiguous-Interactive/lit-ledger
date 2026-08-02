@@ -65,6 +65,15 @@ The existing system already has substantial local-first functionality:
 - Docker Compose, release image publishing, local dependency supervisor, and
   operational guardrails.
 
+## Current Milestone Progress
+
+- [x] Make Dependabot dependency-image updates reproducible across every
+      supervisor, Compose, Dockerfile, and operator-documentation anchor.
+      `cmd/generate-dep-image-tags` now derives all pinned Calibre/Ollama tags
+      from the supervisor defaults, with `make generate-dep-image-tags`, a
+      byte-equality check, and agent-preflight/full-gate wiring. This closes
+      the recurring drift described by issue #128.
+
 The major gaps are:
 
 - No general user/account/auth system.
