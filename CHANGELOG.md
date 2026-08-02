@@ -10,6 +10,11 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add a fail-fast macOS/VSCodium DevPod launcher that preserves the full
+  Dev Container Dockerfile, Features, volumes, and lifecycle commands, plus
+  remove editor recommendations unavailable from VSCodium's Open VSX
+  registry.
+
 - Add database portability guardrails requiring production repository SQL bind
   placeholders plus current `ON CONFLICT ... DO NOTHING` and
   `ON CONFLICT ... DO UPDATE` upserts to pass through dialect helpers,

@@ -8,9 +8,8 @@
 #   /etc/apt/sources.list.d/yarn.list
 #
 # The Yarn repository's GPG signing key (fingerprint 62D54FD4003F6525) is no
-# longer trusted by apt in Debian Bookworm.  When devcontainer features
-# (specifically ghcr.io/devcontainers/features/python:1) run `apt-get update`
-# during installation they hit:
+# longer trusted by apt in Debian Bookworm. When Dev Container Features run
+# `apt-get update` during installation they hit:
 #
 #   GPG error: https://dl.yarnpkg.com/debian stable InRelease:
 #   The following signatures couldn't be verified because the public key is

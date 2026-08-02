@@ -50,6 +50,46 @@ Runtime configuration is persisted in the `app_config` SQLite table and can be e
 
 The `data_directory_override` key is read by the server at startup via a minimal read-only peek at the SQLite config table before opening the primary connection. Changes take effect on the next process restart, and the UI surfaces a restart-required banner when a pending override is detected. To apply a `data_directory_override`, restart the lit-ledger server process (e.g. `systemctl restart lit-ledger`, `docker compose restart`, or re-run the binary). See the Settings page for the full list of persisted config keys.
 
+## Development container with VSCodium on macOS
+
+VSCodium uses the Open VSX extension registry and cannot use Microsoft's
+official Dev Containers extension. The Open VSX `Codium Devcontainer`
+extension is not suitable for this repository because it does not apply
+Dockerfile builds, Dev Container Features, Docker volumes, or the full
+lifecycle-command set.
+
+Install Docker Desktop, DevPod, and VSCodium. Make sure the `codium` command
+is on your `PATH` (VSCodium's Command Palette can install the shell command),
+then configure DevPod's Docker provider and install VSCodium's open Remote SSH
+extension (`jeanp413.open-remote-ssh`):
+
+```sh
+devpod provider add docker
+codium --install-extension jeanp413.open-remote-ssh
+```
+
+From the repository root, run:
+
+```sh
+bash scripts/devcontainer-vscodium.sh
+```
+
+The launcher verifies Docker, builds the existing `.devcontainer` with
+DevPod's local Docker provider, runs its lifecycle commands, and opens the
+workspace in VSCodium over SSH. Rebuild after changing the container
+definition with:
+
+```sh
+bash scripts/devcontainer-vscodium.sh --recreate
+```
+
+Use `DEVPOD_WORKSPACE_ID` when working with more than one checkout. The
+launcher defaults to `lit-ledger`.
+
+The Bookworm base image supplies Python 3.11; this is intentional so the
+container does not inherit the Python Feature's Microsoft-only Pylance
+recommendation, which VSCodium cannot install from Open VSX.
+
 ## Docker app data (named volume)
 
 The `docker/docker-compose.yml` stack stores the lit-ledger app's data (the SQLite database) in the `app-data` Docker named volume, mounted at `/app/data`. Docker seeds the fresh volume from the image's `/app/data` directory, which is owned by the non-root `appuser`, so the volume is writable with no host-permission setup. A `docker compose down` _without_ `-v` preserves it across restarts.

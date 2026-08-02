@@ -31,6 +31,9 @@ go.work.sum
 # .idea/
 .vscode/
 
+# DevPod's temporary feature-build context.
+.devpod-internal/
+
 # Node.js
 node_modules/
 

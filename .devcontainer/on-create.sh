@@ -323,6 +323,7 @@ echo ">> Installing system packages..."
 PACKAGES=()
 command -v sqlite3 &>/dev/null || PACKAGES+=(sqlite3 libsqlite3-dev)
 command -v shellcheck &>/dev/null || PACKAGES+=(shellcheck)
+python3 -m pip --version &>/dev/null || PACKAGES+=(python3-pip python3-venv)
 
 if [[ ${#PACKAGES[@]} -gt 0 ]]; then
 	if sudo apt-get update -q && DEBIAN_FRONTEND=noninteractive sudo apt-get install -y -q --no-install-recommends "${PACKAGES[@]}"; then
@@ -333,6 +334,11 @@ if [[ ${#PACKAGES[@]} -gt 0 ]]; then
 	fi
 else
 	echo "   System packages done (nothing to install)."
+fi
+
+if ! python3 -m pip --version &>/dev/null; then
+	echo "ERROR: python3-pip is required for the pinned Python dev tools but is unavailable after system package installation." >&2
+	exit 1
 fi
 
 # ---------------------------------------------------------------------------
@@ -347,6 +353,8 @@ go install github.com/go-delve/delve/cmd/dlv@v1.26.1 ||
 	FAILED+=("dlv")
 go install honnef.co/go/tools/cmd/staticcheck@v0.7.0 ||
 	FAILED+=("staticcheck")
+go install golang.org/x/tools/cmd/goimports@v0.44.0 ||
+	FAILED+=("goimports")
 go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.0 ||
 	FAILED+=("shfmt")
 echo "   Go tools done."
@@ -362,12 +370,23 @@ echo "   golangci-lint done."
 # ---------------------------------------------------------------------------
 echo ">> Installing Python dev tools..."
 # Use `python3 -m pip` rather than bare `pip`: the `pip` executable may not
-# be on PATH in all container environments, while `python3 -m pip` always
-# resolves to the correct interpreter installed by the Python feature.
-python3 -m pip install --no-cache-dir \
+# be on PATH in all container environments. Bookworm marks its interpreter
+# externally managed, so this isolated development image explicitly permits
+# the pinned developer-tool installs.
+PIP_INSTALL=(python3 -m pip)
+if command -v sudo &>/dev/null; then
+	PIP_INSTALL=(sudo python3 -m pip)
+fi
+PYTHON_TOOLS_FAILED=0
+"${PIP_INSTALL[@]}" install --no-cache-dir \
+	--break-system-packages \
 	ruff==0.15.9 mypy==1.20.0 pytest==9.0.2 yamllint==1.37.1 ||
-	FAILED+=("python dev tools")
+	{ FAILED+=("python dev tools"); PYTHON_TOOLS_FAILED=1; }
 echo "   Python dev tools done."
+if ((PYTHON_TOOLS_FAILED)); then
+	echo "ERROR: required Python dev tools could not be installed." >&2
+	exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Node workspace dependencies

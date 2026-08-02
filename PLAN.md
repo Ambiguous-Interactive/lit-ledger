@@ -4216,6 +4216,12 @@ Make the platform and mobile apps safe to publish and operate.
 - AWS production must avoid Docker socket control from the app.
 - Calibre/Ollama auto-hosting remains local/dev until explicitly redesigned as
   separate production workers/services.
+- [x] Provide a supported macOS/VSCodium development-container path. ✅ The
+      `scripts/devcontainer-vscodium.sh` launcher uses DevPod's Docker provider
+      with the repository's full `.devcontainer` definition, and the README
+      documents provider setup, workspace naming, and rebuild usage. The
+      recommendations are limited to extensions available through VSCodium's
+      Open VSX registry.
 
 ### Product Design
 

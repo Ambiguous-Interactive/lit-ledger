@@ -10,6 +10,7 @@ readonly DEVCONTAINER_LOCK=".devcontainer/devcontainer-lock.json"
 readonly DEVCONTAINER_DOCKERFILE=".devcontainer/Dockerfile"
 readonly DEVCONTAINER_ON_CREATE=".devcontainer/on-create.sh"
 readonly DEVCONTAINER_POST_CREATE=".devcontainer/post-create.sh"
+readonly DEVCONTAINER_VSCODIUM_LAUNCHER="scripts/devcontainer-vscodium.sh"
 
 assert_devcontainer_node_feature() {
 	local file="$1"
@@ -1188,6 +1189,7 @@ contract_assert_file_exists "$DEVCONTAINER_LOCK" "devcontainer-lock.json must ex
 contract_assert_file_exists "$DEVCONTAINER_DOCKERFILE" "devcontainer Dockerfile must exist"
 contract_assert_file_exists "$DEVCONTAINER_ON_CREATE" "devcontainer on-create.sh must exist"
 contract_assert_file_exists "$DEVCONTAINER_POST_CREATE" "devcontainer post-create.sh must exist"
+contract_assert_file_exists "$DEVCONTAINER_VSCODIUM_LAUNCHER" "VSCodium devcontainer launcher must exist"
 
 assert_pattern_in_file '^FROM mcr\.microsoft\.com/devcontainers/go:[0-9]+(\.[0-9]+){0,2}-1\.[0-9]+-bookworm$' \
 	"devcontainer Dockerfile must use a published go tag shape (image-major[-minor[-patch]]-go-major.minor-bookworm)" "$DEVCONTAINER_DOCKERFILE"
@@ -1200,6 +1202,30 @@ assert_fixed_string_in_file 'install_npm_cli_latest "@anthropic-ai/claude-code" 
 
 assert_fixed_string_in_file 'install_npm_cli_latest "@openai/codex" "codex" "Codex CLI"' \
 	"on-create must install Codex CLI from npm" "$DEVCONTAINER_ON_CREATE"
+
+assert_pattern_in_file "exec devpod up \"\\\$repo_root\"" \
+	"VSCodium launcher must delegate workspace creation to DevPod" "$DEVCONTAINER_VSCODIUM_LAUNCHER"
+
+assert_fixed_string_in_file '--provider docker' \
+	"VSCodium launcher must use DevPod's local Docker provider" "$DEVCONTAINER_VSCODIUM_LAUNCHER"
+
+assert_fixed_string_in_file '--ide codium' \
+	"VSCodium launcher must open the workspace in VSCodium" "$DEVCONTAINER_VSCODIUM_LAUNCHER"
+
+assert_fixed_string_in_file 'codium --list-extensions' \
+	"VSCodium launcher must verify the Remote SSH extension before building" "$DEVCONTAINER_VSCODIUM_LAUNCHER"
+
+assert_fixed_string_in_file 'jeanp413.open-remote-ssh' \
+	"VSCodium launcher must require the Open VSX Remote SSH extension" "$DEVCONTAINER_VSCODIUM_LAUNCHER"
+
+assert_fixed_string_in_file 'codium --install-extension' \
+	"VSCodium launcher must provide Remote SSH installation guidance" "$DEVCONTAINER_VSCODIUM_LAUNCHER"
+
+assert_fixed_string_in_file 'devpod provider add docker' \
+	"VSCodium launcher must provide Docker provider recovery guidance" "$DEVCONTAINER_VSCODIUM_LAUNCHER"
+
+assert_absent_pattern_in_file 'ms-python\.vscode-pylance|github\.copilot-chat|github\.remotehub' \
+	"devcontainer extension recommendations must be available from Open VSX" "$DEVCONTAINER_JSON"
 
 assert_on_create_node_workspace_install_fatal "$DEVCONTAINER_ON_CREATE"
 assert_on_create_writable_volume_preflight "$DEVCONTAINER_ON_CREATE"
