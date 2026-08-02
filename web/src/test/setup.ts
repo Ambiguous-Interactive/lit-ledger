@@ -229,11 +229,13 @@ export function setNotificationPermission(value: NotificationPermission): void {
   }
 }
 
-// Stub URL.createObjectURL + revokeObjectURL — pages that export files use
-// them and jsdom 29 still lacks a default implementation in some setups.
-if (hasDOM && typeof URL.createObjectURL !== "function") {
-  URL.createObjectURL = vi.fn(() => "blob:stub");
-}
-if (hasDOM && typeof URL.revokeObjectURL !== "function") {
+// Stub URL.createObjectURL + revokeObjectURL — pages that export files and
+// every authenticated media surface (covers, downloads) use them, and jsdom
+// still lacks an implementation. Each call yields a DISTINCT url so tests can
+// tell one blob from another (a cover rotating on a cache-bust change) and can
+// assert the matching revoke.
+if (hasDOM) {
+  let objectUrlSeq = 0;
+  URL.createObjectURL = vi.fn(() => `blob:stub-${++objectUrlSeq}`);
   URL.revokeObjectURL = vi.fn();
 }

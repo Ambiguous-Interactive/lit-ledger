@@ -254,6 +254,36 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Fix broken book downloads and cover images. Every authenticated `/api/**`
+  route requires an `Authorization: Bearer` header, but the download links and
+  cover images were plain `<a href>` / `<img src>` elements, which the browser
+  issues itself and cannot attach that header to — so downloads answered 401
+  and covers silently fell back to generated art. Book format downloads, backup
+  downloads, JSON/CSV exports, and covers now fetch through the authenticated
+  path and save or render from a blob. A build-failing contract test rejects any
+  new `src` / `href` / `window.open` pointed at an `/api/` route. Covers hosted
+  on a remote URL load from that URL directly, since the cover endpoint only
+  redirects there anyway and reading a redirected cross-origin body would
+  require CORS headers cover CDNs do not send; the URL is validated to the same
+  rule the server applies and is now requested with `referrerPolicy`
+  `no-referrer`. List responses now carry only validated remote cover URLs so
+  library-grid cards preserve CDN covers without following the authenticated
+  redirect; embedded URL credentials are rejected without erasing an unrelated
+  valid remote cover. A failed JSON/CSV export reports the error instead of
+  silently doing nothing.
+
+- Fix book downloads and covers resolving against the wrong Calibre library. A
+  format's stored path is relative to the library its book synced from, but the
+  server resolved every book against the first active library, so with more than
+  one active library a book in any other one 404'd — and, where two libraries
+  used the same relative layout, the endpoint could serve the other library's
+  file. Both surfaces now resolve against the libraries the book is actually
+  mapped to, trying them in a deterministic order. Only a book with no Calibre
+  mapping at all keeps the previous first-active-library behaviour: a book whose
+  libraries have all been deactivated resolves to nothing rather than falling
+  back to a library it was never synced from. Failed media lookups now log which
+  of the six branches refused, while the response body stays opaque.
+
 - Let compact empty states wrap. A compact empty state laid its icon, title, and
   action on a single non-wrapping row, so one whose title echoes user input —
   such as the settings search zero-results state — could overflow its container
@@ -295,6 +325,18 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   not create empty ARIA description wrappers.
 
 ### Changed
+
+- Bump the pinned GitHub Actions used by CI and the release workflow
+  (`actions/checkout`, `actions/setup-go`, `actions/setup-node`,
+  `actions/cache`, `actions/setup-python`) to `v7`, and the devcontainer Node
+  feature to `2.1.0`. Release artifacts are unchanged; the build steps that
+  produce them run on newer action majors.
+
+- Bump Ollama `0.32.0` to `0.32.5` and the bundled OTel LGTM collector `0.29.0`
+  to `0.29.2`. Operators pull different images on the next dependency start.
+  All eight pinned Ollama locations move together, so the supervisor, `docker
+compose`, a bare `docker run` of the supervisor image, and the standalone
+  `ollama` profile all agree.
 
 - Bump the auto-hosted dependency images: Calibre `9.9.0` to `9.11.0`, Ollama
   `0.30.8` to `0.32.0`, and the bundled OTel LGTM collector `0.28.0` to

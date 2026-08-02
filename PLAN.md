@@ -3675,7 +3675,23 @@ S3 storage.
   - range support.
   - content-disposition sanitization.
   - no raw local path/storage key leakage.
+- [x] Keep legacy Calibre media resolution scoped to the libraries mapped to
+      the book. Inactive mappings must not enter the unmapped-book fallback;
+      only a book with no mapping row may use the first active library. ✅
+      Regression coverage: `internal/api/books_multi_library_test.go`,
+      `internal/api/calibre_library_roots_test.go`, and
+      `internal/db/calibre_library_roots_test.go` (session 190).
 - Add quotas and upload size limits per server/library role.
+- Decide how the browser authenticates a media request (owner decision, blocks
+  range support above). Bearer-only auth means an `<img src>` / `<a href>` /
+  `window.open` cannot reach an authenticated route at all. Session 190 fixed
+  the resulting broken downloads and covers by fetching the bytes and
+  rendering/saving from a blob; that works, but it gives up native
+  lazy-loading and HTTP caching for library-file covers and cannot express a
+  range request, since a blob fetch reads the whole object. The alternative is
+  a short-lived signed media URL — minted by an authenticated call, accepted
+  as a query parameter on media routes only. That changes the auth boundary,
+  so it is deferred here rather than assumed.
 
 ### Public Interfaces
 

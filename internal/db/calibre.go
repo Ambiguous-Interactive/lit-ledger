@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -525,6 +526,84 @@ func (r *CalibreRepository) GetBookMappingByBookID(ctx context.Context, bookID i
 		return nil, fmt.Errorf("scanning calibre book mapping: %w", err)
 	}
 	return &m, nil
+}
+
+// BookLibraryRoots is the Calibre-library view of a single book: which active
+// library roots may hold its files, and whether it is Calibre-mapped at all.
+//
+// The two are reported together because "no active roots" and "not a Calibre
+// book" require opposite handling, and an empty slice alone cannot tell them
+// apart.
+type BookLibraryRoots struct {
+	// ActiveRoots are the on-disk roots of the ACTIVE libraries the book is
+	// mapped to, deduplicated and ordered by library id.
+	ActiveRoots []string
+	// Mapped reports whether any calibre_book_mappings row exists for the
+	// book, including rows whose library is deactivated.
+	Mapped bool
+}
+
+// ListLibraryRootsForBook returns the on-disk roots of the active Calibre
+// libraries a book is mapped to, ordered by library id so resolution is
+// deterministic.
+//
+// book_formats.relative_path is relative to the library the book was synced
+// from and the row does not record which one, so callers that resolve a book's
+// files MUST scope the root to the book rather than picking a library
+// instance-wide: with two active libraries, the wrong root fails containment
+// and the file appears missing. A book present in several libraries (the
+// overlap case) yields several roots; callers try them in order.
+//
+// Only ACTIVE libraries appear in ActiveRoots, matching the pre-multi-library
+// resolver: deactivating a library stops it backing downloads. Mapped reports
+// whether the book has any mapping at all, active or not — callers MUST NOT
+// treat an empty ActiveRoots as "this book was never synced from Calibre",
+// because a book whose libraries have all been deactivated would then fall
+// back to an unrelated library and serve its file at the same relative path.
+func (r *CalibreRepository) ListLibraryRootsForBook(ctx context.Context, bookID int64) (BookLibraryRoots, error) {
+	query := r.rewrite(
+		`SELECT cl.library_path, cl.is_active
+		FROM calibre_book_mappings cbm
+		JOIN calibre_libraries cl ON cl.id = cbm.library_id
+		WHERE cbm.book_id = ?
+		ORDER BY cl.id`)
+	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+	rows, err := r.db.Reader().QueryContext(ctx, query, bookID)
+	if err != nil {
+		return BookLibraryRoots{}, fmt.Errorf("listing calibre library roots for book: %w", err)
+	}
+	defer rows.Close()
+
+	var result BookLibraryRoots
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var root string
+		var isActive sql.NullInt64
+		if err := rows.Scan(&root, &isActive); err != nil {
+			return BookLibraryRoots{}, fmt.Errorf("scanning calibre library root row: %w", err)
+		}
+		// Any row at all means the book is Calibre-mapped, even when its
+		// library is deactivated or its path has been blanked.
+		result.Mapped = true
+		if isActive.Int64 != 1 {
+			continue
+		}
+		// A book can map into the same library twice (two calibre_book_ids),
+		// which would otherwise make the caller probe the same root twice.
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		if _, dup := seen[root]; dup {
+			continue
+		}
+		seen[root] = struct{}{}
+		result.ActiveRoots = append(result.ActiveRoots, root)
+	}
+	if err := rows.Err(); err != nil {
+		return BookLibraryRoots{}, fmt.Errorf("iterating calibre library root rows: %w", err)
+	}
+	return result, nil
 }
 
 // UpdateBookMappingLastSync updates the last_sync_at timestamp for a book mapping.

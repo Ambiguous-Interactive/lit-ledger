@@ -102,24 +102,21 @@ describe("BookDetail row lists", () => {
     });
     expect(availableAs).toHaveAttribute("role", "list");
     expect(within(availableAs).getAllByRole("listitem")).toHaveLength(2);
-    const availableDownload = within(availableAs).getByRole("link", {
+    // A button rather than a link: the download endpoint needs a bearer
+    // session, which a browser-issued navigation cannot carry.
+    const availableDownload = within(availableAs).getByRole("button", {
       name: /download/i,
     });
-    expect(availableDownload).toHaveAttribute(
-      "href",
-      "/api/books/1/formats/epub/download",
-    );
-    expect(availableDownload).toHaveAttribute("download");
+    expect(availableDownload).toHaveAccessibleName("Download epub");
     expect(availableDownload).toHaveClass("h-8", "px-3");
 
     const copies = screen.getByRole("list", { name: /edition copies/i });
     expect(copies).toHaveAttribute("role", "list");
     expect(within(copies).getAllByRole("listitem")).toHaveLength(1);
     expect(within(copies).getByText("2.0 KB")).toBeInTheDocument();
-    expect(within(copies).getByRole("link", { name: /download/i })).toHaveClass(
-      "h-8",
-      "px-3",
-    );
+    expect(
+      within(copies).getByRole("button", { name: /download/i }),
+    ).toHaveClass("h-8", "px-3");
   });
 
   it("renders populated loan history as a named markerless list", async () => {

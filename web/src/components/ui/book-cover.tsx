@@ -2,7 +2,8 @@ import { useState } from "react";
 import { BookOpen } from "lucide-react";
 
 import type { Book } from "@/lib/types";
-import { coverUrlFor } from "@/lib/cover-url";
+import { coverUrlFor, externalCoverUrlFor } from "@/lib/cover-url";
+import { useAuthedMediaUrl } from "@/hooks/useAuthedMediaUrl";
 import { cn } from "@/lib/utils";
 
 type BookCoverSize = "card" | "detail";
@@ -270,8 +271,29 @@ function BookCover({
 
   const accessibleAlt = alt ?? book.title;
   const sizes = SIZE_CLASSES[size];
-  const coverUrl = coverUrlFor(book);
-  const showImage = hasAnyCoverSignal(book) && failedCoverUrl !== coverUrl;
+  // A remote cover loads directly: the API would only 302 to this same URL,
+  // and the authenticated path below has to READ the redirected body, which
+  // needs CORS headers cover CDNs do not send. The URL is validated to the
+  // same rule the server applies before it reaches the DOM.
+  const externalCoverUrl = externalCoverUrlFor(book);
+  // Everything else is a file inside the Calibre library, served by an
+  // endpoint that requires a bearer token — which a browser-issued
+  // `<img src>` request cannot carry, so the bytes come through the
+  // authenticated fetch path as a blob instead.
+  const coverPath =
+    externalCoverUrl === null && hasAnyCoverSignal(book)
+      ? coverUrlFor(book)
+      : null;
+  const { url: fetchedCoverUrl, status: coverStatus } =
+    useAuthedMediaUrl(coverPath);
+  const coverUrl = externalCoverUrl ?? fetchedCoverUrl;
+  const showImage = coverUrl !== null && failedCoverUrl !== coverUrl;
+  // Hold a neutral surface while the cover is in flight rather than painting
+  // generated art we are about to replace. Once the request settles, any
+  // non-image outcome (fetch failure, or a decode error on the blob) falls
+  // through to the generated placeholder.
+  const showPendingSurface =
+    coverPath !== null && !showImage && coverStatus === "loading";
   const selectedCoverStyle = generatedCoverStyle(book, coverStyle);
   const [coverBg, coverFg] = generatedCoverPalette(book);
   const fallbackSubtitle = book.subtitle ?? "";
@@ -284,7 +306,7 @@ function BookCover({
     "vintage-tech",
   ].includes(selectedCoverStyle);
 
-  if (showImage) {
+  if (showImage || showPendingSurface) {
     return (
       <div
         className={cn(
@@ -292,16 +314,20 @@ function BookCover({
           "overflow-hidden bg-card shadow-[inset_1px_0_0_rgba(255,255,255,0.06),inset_-2px_0_4px_rgba(0,0,0,0.18)]",
           className,
         )}
+        data-testid={showImage ? undefined : "cover-pending"}
       >
-        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
-        <img
-          src={coverUrl}
-          alt={accessibleAlt}
-          loading="lazy"
-          decoding="async"
-          className={sizes.image}
-          onError={() => setFailedCoverUrl(coverUrl)}
-        />
+        {showImage && (
+          /* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */
+          <img
+            src={coverUrl}
+            alt={accessibleAlt}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className={sizes.image}
+            onError={() => setFailedCoverUrl(coverUrl)}
+          />
+        )}
       </div>
     );
   }

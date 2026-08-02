@@ -113,7 +113,7 @@ services:
       SUPERVISOR_CALIBRE_HOST_PORT: ${SUPERVISOR_CALIBRE_HOST_PORT:-8181}
       SUPERVISOR_OLLAMA_HOST_PORT: ${SUPERVISOR_OLLAMA_HOST_PORT:-11434}
       SUPERVISOR_IMAGE_CALIBRE: ${SUPERVISOR_IMAGE_CALIBRE:-linuxserver/calibre:9.11.0}
-      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.32.0}
+      SUPERVISOR_IMAGE_OLLAMA: ${SUPERVISOR_IMAGE_OLLAMA:-ollama/ollama:0.32.5}
       # Host filesystem paths the supervisor will forward to the host
       # docker daemon as bind sources for the calibre and ollama dep
       # containers. These MUST resolve on the host filesystem (the

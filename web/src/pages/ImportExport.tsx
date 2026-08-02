@@ -20,7 +20,7 @@ import {
   CardDescription,
 } from "@/components/ui/card";
 import { Banner } from "@/components/ui/banner";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
 import DataErrorState from "@/components/DataErrorState";
@@ -41,7 +41,7 @@ import {
   exportJsonUrl,
   exportCsvUrl,
 } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { downloadMediaFile } from "@/lib/authed-media";
 import { formatDate } from "@/lib/format";
 import type { ImportHistory } from "@/lib/types";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
@@ -554,12 +554,24 @@ function ImportOutcome({ outcome }: { outcome: ImportCardResult }) {
 // ---- Export Section ----
 
 function ExportSection() {
+  // Exports need a bearer session, so a browser-issued `<a href download>`
+  // navigation always 401s — fetch the bytes and save them from a blob.
+  const exportMutation = useMutation({
+    mutationFn: ({ path, filename }: { path: string; filename: string }) =>
+      downloadMediaFile(path, filename),
+  });
+
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2">
         <Download className="h-5 w-5 text-primary" />
         <h2 className="text-lg font-semibold">Export</h2>
       </div>
+      {exportMutation.isError && (
+        <Banner tone="error" title="Failed to download export">
+          {exportMutation.error.message ?? "Unknown error"}
+        </Banner>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         <Card>
           <CardHeader>
@@ -573,14 +585,19 @@ function ExportSection() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <a
-              href={exportJsonUrl()}
-              download
-              className={cn(buttonVariants(), "w-full")}
+            <Button
+              className="w-full"
+              disabled={exportMutation.isPending}
+              onClick={() =>
+                exportMutation.mutate({
+                  path: exportJsonUrl(),
+                  filename: "lit-ledger-export.json",
+                })
+              }
             >
               <Download className="mr-2 h-4 w-4" />
               Download JSON
-            </a>
+            </Button>
           </CardContent>
         </Card>
 
@@ -596,14 +613,19 @@ function ExportSection() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <a
-              href={exportCsvUrl()}
-              download
-              className={cn(buttonVariants(), "w-full")}
+            <Button
+              className="w-full"
+              disabled={exportMutation.isPending}
+              onClick={() =>
+                exportMutation.mutate({
+                  path: exportCsvUrl(),
+                  filename: "lit-ledger-export.csv",
+                })
+              }
             >
               <Download className="mr-2 h-4 w-4" />
               Download CSV
-            </a>
+            </Button>
           </CardContent>
         </Card>
       </div>

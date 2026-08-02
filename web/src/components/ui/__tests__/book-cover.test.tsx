@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { BookCover } from "@/components/ui/book-cover";
+import {
+  captureCoverRequests,
+  type CapturedCoverRequests,
+} from "@/test/cover-requests";
 import type { Book } from "@/lib/types";
-import { requireElement } from "@/test/dom-assertions";
 
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
@@ -17,25 +20,32 @@ function makeBook(overrides: Partial<Book> = {}): Book {
   };
 }
 
-function assertCoverSrc(src: string | null, bookID: number): void {
-  expect(src).toMatch(new RegExp(`^/api/books/${bookID}/cover\\?v=[^&]+$`));
+// The cover endpoint needs a bearer session, so the component fetches the
+// bytes and renders a blob — the hardened-endpoint contract is asserted on the
+// request url rather than on `img.src`.
+function assertCoverRequest(url: string, bookID: number): void {
+  expect(url).toMatch(new RegExp(`^/api/books/${bookID}/cover\\?v=[^&]+$`));
 }
 
+let covers: CapturedCoverRequests;
+
+beforeEach(() => {
+  covers = captureCoverRequests();
+});
+
 describe("ui BookCover", () => {
-  it("routes real covers through the hardened backend endpoint", () => {
+  it("routes library-file covers through the hardened backend endpoint", async () => {
     const { container } = render(
       <BookCover
-        book={makeBook({
-          coverImageUrl: "https://example.com/raw-cover.jpg",
-        })}
+        book={makeBook({ coverImagePath: "Author/Book/cover.jpg" })}
         coverStyle="starfield"
       />,
     );
 
-    const img = requireElement(container.querySelector("img"), "cover image");
-    assertCoverSrc(img.getAttribute("src"), 7);
-    expect(img.getAttribute("src")).not.toContain("example.com");
-    expect(img).toHaveAttribute("loading", "lazy");
+    assertCoverRequest(await covers.nth(0), 7);
+    const img = await screen.findByRole("img");
+    expect(container.innerHTML).not.toContain("Author/Book/cover.jpg");
+    expect(img.getAttribute("src")).toMatch(/^blob:/);
     expect(img).toHaveAttribute("decoding", "async");
     expect(screen.queryByTestId("cover-generated-art")).toBeNull();
   });
@@ -76,15 +86,14 @@ describe("ui BookCover", () => {
     );
   });
 
-  it("falls back from an errored image to generated art using the requested style", () => {
+  it("falls back from an errored image to generated art using the requested style", async () => {
     const { container } = render(
       <BookCover book={makeBook({ hasCover: true })} coverStyle="watercolor" />,
     );
 
-    const img = requireElement(container.querySelector("img"), "cover image");
-    fireEvent.error(img);
+    fireEvent.error(await screen.findByRole("img"));
 
-    expect(container.querySelector("img")).toBeNull();
+    await waitFor(() => expect(container.querySelector("img")).toBeNull());
     expect(screen.getByTestId("cover-placeholder")).toHaveAttribute(
       "data-cover-style",
       "watercolor",

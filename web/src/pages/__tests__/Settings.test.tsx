@@ -452,10 +452,12 @@ describe("Settings", () => {
       const titles = await screen.findAllByText(/database backups/i);
       expect(titles.length).toBeGreaterThan(0);
       await screen.findByText("db-2026-01-01.sqlite");
-      const downloadLink = screen.getByTitle(/download backup/i);
-      expect(downloadLink.getAttribute("href")).toContain(
-        "/backups/1/download",
-      );
+      // A button rather than a link: the backup download endpoint needs a
+      // bearer session, which a browser-issued navigation cannot carry.
+      // `Settings.backup-download.test.tsx` pins the request it issues.
+      const downloadControl = screen.getByTitle(/download backup/i);
+      expect(downloadControl.tagName).toBe("BUTTON");
+      expect(downloadControl).toHaveAccessibleName("Download backup");
       expect(screen.getByTitle(/verify integrity/i)).toBeInTheDocument();
       expect(screen.getByTitle(/delete backup/i)).toBeInTheDocument();
       expect(

@@ -9,7 +9,6 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   BookOpen,
-  Download,
   History,
   Pencil,
   Trash2,
@@ -68,6 +67,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { CalibreBookHistoryDialog } from "@/components/CalibreBookHistoryDialog";
+import { DownloadFormatButton } from "@/components/DownloadFormatButton";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 function BookDetailBackAction() {
@@ -585,16 +585,12 @@ function BookDetail() {
                         </Badge>
                       )}
                     </div>
-                    {canDownload && (
-                      <Button variant="outline" size="sm" asChild>
-                        <a
-                          href={`/api/books/${book.id}/formats/${ed.format}/download`}
-                          download
-                        >
-                          <Download className="h-4 w-4" />
-                          Download
-                        </a>
-                      </Button>
+                    {canDownload && ed.format && (
+                      <DownloadFormatButton
+                        bookId={book.id}
+                        format={ed.format}
+                        bookTitle={book.title}
+                      />
                     )}
                   </li>
                 );
@@ -633,15 +629,11 @@ function BookDetail() {
                       </span>
                     ) : null}
                   </div>
-                  <Button variant="outline" size="sm" asChild>
-                    <a
-                      href={`/api/books/${book.id}/formats/${fmt.format}/download`}
-                      download
-                    >
-                      <Download className="h-4 w-4" />
-                      Download
-                    </a>
-                  </Button>
+                  <DownloadFormatButton
+                    bookId={book.id}
+                    format={fmt.format}
+                    bookTitle={book.title}
+                  />
                 </li>
               ))}
             </ul>

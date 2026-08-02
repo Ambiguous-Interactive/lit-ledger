@@ -190,6 +190,7 @@ func TestBookCover_RejectsMalformedURL(t *testing.T) {
 		{"malformed_http", "http:/malformed"},
 		{"scheme_relative", "//evil.com/cover.jpg"},
 		{"https_opaque", "https:opaque"},
+		{"embedded_credentials", "https://user:password@example.com/cover.jpg"},
 	}
 
 	for _, tc := range cases {

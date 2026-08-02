@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 
 import { routeCoverValue } from "@/lib/cover-routing";
+import { externalCoverUrlFor } from "@/lib/cover-url";
 
 /**
  * Cover-routing contract: URL-shaped strings land on `coverImageUrl`,
@@ -125,6 +126,26 @@ describe("routeCoverValue", () => {
     const result = routeCoverValue("HTTPS://x.example/c.jpg");
     expect(result.coverImageUrl).toBe("HTTPS://x.example/c.jpg");
     expect(result.coverImagePath).toBeNull();
+  });
+
+  it.each([
+    "https://user:password@example.com/cover.jpg",
+    "https://user@example.com/cover.jpg",
+  ])("rejects embedded credentials in %s", (url) => {
+    const routed = routeCoverValue(url);
+    expect(routed.coverImageUrl).toBeNull();
+    expect(routed.coverImagePath).toBeNull();
+    expect(
+      externalCoverUrlFor({
+        id: 1,
+        libraryId: 1,
+        title: "Credentials",
+        source: "manual",
+        createdAt: "2024-01-01T00:00:00Z",
+        updatedAt: "2024-01-01T00:00:00Z",
+        coverImageUrl: url,
+      }),
+    ).toBeNull();
   });
 
   it("returns plain object with both keys present (so payload spread sets both columns)", () => {

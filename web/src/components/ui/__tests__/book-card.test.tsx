@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { Link } from "react-router-dom";
 
@@ -6,7 +6,10 @@ import { BookCard } from "@/components/ui/book-card";
 import { Button } from "@/components/ui/button";
 import type { Book } from "@/lib/types";
 import { renderWithProviders, screen } from "@/test/test-utils";
-import { requireElement } from "@/test/dom-assertions";
+import {
+  captureCoverRequests,
+  type CapturedCoverRequests,
+} from "@/test/cover-requests";
 
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
@@ -21,6 +24,12 @@ function makeBook(overrides: Partial<Book> = {}): Book {
 }
 
 const COVER_RE = /^\/api\/books\/42\/cover\?v=[^&]+$/;
+
+let covers: CapturedCoverRequests;
+
+beforeEach(() => {
+  covers = captureCoverRequests();
+});
 
 describe("ui BookCard", () => {
   it("renders a uniform clickable catalog card", () => {
@@ -59,19 +68,21 @@ describe("ui BookCard", () => {
     expect(screen.getByText("Digital")).toBeInTheDocument();
   });
 
-  it("preserves cover endpoint hardening inside the promoted primitive", () => {
+  it("preserves cover endpoint hardening inside the promoted primitive", async () => {
     const { container } = renderWithProviders(
       <BookCard
         book={makeBook({
-          coverImageUrl: "https://example.com/raw-cover.jpg",
+          coverImagePath: "Author/Book/raw-cover.jpg",
         })}
       />,
     );
 
-    const img = requireElement(container.querySelector("img"), "book cover");
-    expect(img.getAttribute("src")).toMatch(COVER_RE);
-    expect(img.getAttribute("src")).not.toContain("example.com");
-    expect(img).toHaveAttribute("loading", "lazy");
+    // The cover is fetched with the bearer token and rendered as a blob, so
+    // the hardened-endpoint contract is pinned on the request url.
+    expect(await covers.nth(0)).toMatch(COVER_RE);
+    const img = await screen.findByRole("img");
+    expect(container.innerHTML).not.toContain("Author/Book/raw-cover.jpg");
+    expect(img.getAttribute("src")).toMatch(/^blob:/);
     expect(img).toHaveAttribute("decoding", "async");
   });
 

@@ -117,7 +117,44 @@ export async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit,
 ): Promise<T> {
-  return fetchApiInternal<T>(endpoint, options, false);
+  const response = await fetchApiResponse(endpoint, options);
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return response.json() as Promise<T>;
+}
+
+/**
+ * Authenticated fetch that hands back the raw `Response`.
+ *
+ * Same bearer-session interceptor and error contract as {@link fetchApi}, but
+ * without the JSON decode, so binary callers can read the body themselves.
+ * Media surfaces (`/books/{id}/cover`, `/books/{id}/formats/{fmt}/download`,
+ * `/backups/{id}/download`) MUST come through here rather than being handed to
+ * the browser as an `<img src>` / `<a href>`: those requests are issued by the
+ * browser itself and cannot carry an `Authorization` header, so every one of
+ * them 401s. See `authed-media.ts`.
+ */
+export async function fetchApiResponse(
+  endpoint: string,
+  options?: RequestInit,
+): Promise<Response> {
+  const response = await fetchApiInternal(endpoint, options, false);
+
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const body = await response.json();
+      if (body?.error?.message) {
+        message = `${response.status}: ${body.error.message}`;
+      }
+    } catch {
+      // response body was not JSON, use default message
+    }
+    throw new Error(message);
+  }
+
+  return response;
 }
 
 /**
@@ -135,11 +172,11 @@ export async function fetchApi<T>(
  * Only legacy `fetchApi` data calls are wrapped — auth calls go through the
  * generated client / auth-api and must never be intercepted.
  */
-async function fetchApiInternal<T>(
+async function fetchApiInternal(
   endpoint: string,
   options: RequestInit | undefined,
   isRetry: boolean,
-): Promise<T> {
+): Promise<Response> {
   const url = `${BASE_URL}${endpoint}`;
   const headers = headersToPlainObject(options?.headers);
   if (options?.body && !(options.body instanceof FormData)) {
@@ -167,7 +204,7 @@ async function fetchApiInternal<T>(
         const retryHeaders = headersToPlainObject(options?.headers);
         deleteHeader(retryHeaders, "Authorization");
         setHeader(retryHeaders, "Authorization", `Bearer ${currentToken}`);
-        return fetchApiInternal<T>(
+        return fetchApiInternal(
           endpoint,
           { ...options, headers: retryHeaders },
           true,
@@ -180,7 +217,7 @@ async function fetchApiInternal<T>(
           const retryHeaders = headersToPlainObject(options?.headers);
           deleteHeader(retryHeaders, "Authorization");
           setHeader(retryHeaders, "Authorization", `Bearer ${newToken}`);
-          return fetchApiInternal<T>(
+          return fetchApiInternal(
             endpoint,
             { ...options, headers: retryHeaders },
             true,
@@ -192,24 +229,7 @@ async function fetchApiInternal<T>(
     // and surface the original 401 to the caller.
   }
 
-  if (!response.ok) {
-    let message = `${response.status} ${response.statusText}`;
-    try {
-      const body = await response.json();
-      if (body?.error?.message) {
-        message = `${response.status}: ${body.error.message}`;
-      }
-    } catch {
-      // response body was not JSON, use default message
-    }
-    throw new Error(message);
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return response.json() as Promise<T>;
+  return response;
 }
 
 // Libraries and memberships

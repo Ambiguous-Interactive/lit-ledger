@@ -39,6 +39,7 @@ import {
   CardDescription,
 } from "@/components/ui/card";
 import { Banner } from "@/components/ui/banner";
+import { downloadMediaFile } from "@/lib/authed-media";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -557,6 +558,17 @@ function Settings() {
     onError: () => {
       setVerifyingId(null);
     },
+  });
+
+  // The backup download endpoint needs a bearer session, which a browser-issued
+  // `<a href download>` navigation cannot carry — fetch the bytes through the
+  // authenticated path and save them from a blob instead.
+  const downloadBackupMutation = useMutation({
+    mutationFn: (backup: BackupRecord) =>
+      downloadMediaFile(
+        downloadBackupUrl(backup.id),
+        `lit-ledger-backup-${backup.id}.zip`,
+      ),
   });
 
   const backups = backupsQuery.data?.data ?? [];
@@ -1374,6 +1386,16 @@ function Settings() {
               </Banner>
             )}
 
+            {downloadBackupMutation.isError && (
+              <Banner
+                className="mb-4"
+                tone="error"
+                title="Failed to download backup"
+              >
+                {downloadBackupMutation.error.message ?? "Unknown error"}
+              </Banner>
+            )}
+
             {backupsQuery.isLoading ? (
               <div className="flex items-center justify-center py-8 text-muted-foreground">
                 <Loader2 className="h-5 w-5 animate-spin mr-2" />
@@ -1431,14 +1453,28 @@ function Settings() {
                           <div className="flex items-center justify-end gap-1">
                             {backup.status === "completed" && (
                               <>
-                                <a
-                                  href={downloadBackupUrl(backup.id)}
-                                  download
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
                                   title="Download backup"
-                                  className="inline-flex items-center justify-center h-9 rounded-md px-3 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground"
+                                  aria-label="Download backup"
+                                  disabled={
+                                    downloadBackupMutation.isPending &&
+                                    downloadBackupMutation.variables?.id ===
+                                      backup.id
+                                  }
+                                  onClick={() =>
+                                    downloadBackupMutation.mutate(backup)
+                                  }
                                 >
-                                  <Download className="h-4 w-4" />
-                                </a>
+                                  {downloadBackupMutation.isPending &&
+                                  downloadBackupMutation.variables?.id ===
+                                    backup.id ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                  ) : (
+                                    <Download className="h-4 w-4" />
+                                  )}
+                                </Button>
                                 <Button
                                   variant="ghost"
                                   size="sm"

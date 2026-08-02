@@ -17,15 +17,29 @@ import { AppBody } from "@/App";
 import { AuthProvider } from "@/lib/auth-context";
 import { rememberLibrarySeedTarget } from "@/lib/onboarding";
 
-function mount(initialEntries: string[]) {
+function PathRecorder({ history }: { history: string[] }) {
+  const location = useLocation();
+  useEffect(() => {
+    history.push(location.pathname);
+  }, [history, location.pathname]);
+  return null;
+}
+
+function mount(
+  initialEntries: string[],
+  history?: string[],
+  queryClient = makeTestQueryClient(),
+) {
   // The global auth gate now wraps AppBody; seed an authenticated session so
   // the onboard subtree under test renders.
   seedAuthenticatedSession();
-  const queryClient = makeTestQueryClient();
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={initialEntries}>
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          {history ? <PathRecorder history={history} /> : null}
+          {children}
+        </AuthProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -246,15 +260,28 @@ describe("AppBody onboard gate", () => {
   it.each(["/onboard", "/onboard/", "/Onboard"])(
     "redirects %s to / when already seeded (bookmark case)",
     async (initialPath) => {
-      server.use(
-        http.get("/api/config/wizard_completed", () => wizardComplete()),
-        http.get("/api/config/library_seeded", () => librarySeeded()),
-        http.get("/api/books", () => emptyBooks()),
-      );
+      // Seed the gate queries directly instead of mutating the process-wide
+      // MSW handler registry. Vitest runs this suite beside other files, and
+      // a handler override can otherwise be reset while this async redirect
+      // is waiting on React Query. The auth/dashboard requests still use the
+      // shared default handlers.
+      const queryClient = makeTestQueryClient();
+      queryClient.setQueryData(["config", "wizard_completed"], {
+        data: { key: "wizard_completed", value: "true" },
+      });
+      queryClient.setQueryData(["config", "library_seeded"], {
+        data: { key: "library_seeded", value: "true" },
+      });
+      queryClient.setQueryData(["books", "count-for-onboard-gate"], {
+        data: [],
+        meta: { total: 0, limit: 1, offset: 0 },
+      });
 
-      mount([initialPath]);
+      const pathHistory: string[] = [];
+      mount([initialPath], pathHistory, queryClient);
 
       await waitFor(() => {
+        expect(pathHistory).toContain("/");
         expect(screen.getByTestId("dashboard-root")).toBeInTheDocument();
       });
       expect(screen.queryByTestId("library-seed-wizard-root")).toBeNull();

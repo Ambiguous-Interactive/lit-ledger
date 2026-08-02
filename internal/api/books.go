@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -128,13 +129,13 @@ type bookDetailDTO struct {
 // bookListDTO is the wire format for entries of GET /api/books. It
 // INTENTIONALLY does NOT embed models.Book — the detail DTO does, but
 // the list endpoint must not leak `coverImagePath` (filesystem layout
-// detail) or `coverImageUrl` (raw source-supplied URL) to clients.
-// The library grid renders covers exclusively through
-// `/api/books/{id}/cover`, which owns scheme validation and the
-// symlink-escape guard; the `hasCover` boolean is all the UI needs to
-// decide whether to request that endpoint. Every scalar field the
-// library grid actually renders is enumerated here explicitly so new
-// columns on the Book model cannot silently escape to the list wire.
+// detail) or an unvalidated `coverImageUrl` to clients. A validated remote
+// cover URL is included because the browser must load it directly: fetching
+// the authenticated cover endpoint follows its redirect and requires CORS
+// from the remote host. Local covers still use the authenticated endpoint.
+// Every scalar field the library grid actually renders is enumerated here
+// explicitly so new columns on the Book model cannot silently escape to the
+// list wire.
 //
 // The detail DTO keeps the raw paths for the admin edit flow
 // (`GET /api/books/{id}` is consumed by BookForm.tsx which needs to
@@ -158,6 +159,7 @@ type bookListDTO struct {
 	CreatedAt       models.UnixTime `json:"createdAt"`
 	UpdatedAt       models.UnixTime `json:"updatedAt"`
 	HasCover        bool            `json:"hasCover"`
+	CoverImageURL   string          `json:"coverImageUrl,omitempty"`
 	// CoverGeneration is the additive cache-bust counter the
 	// frontend cover URL bakes into `?v=${updatedAt}.${gen}` so the
 	// browser refetches the cover image even on no-op apply paths.
@@ -188,6 +190,7 @@ func toListDTO(b models.Book) bookListDTO {
 		CreatedAt:       b.CreatedAt,
 		UpdatedAt:       b.UpdatedAt,
 		HasCover:        bookHasCover(b),
+		CoverImageURL:   safeExternalCoverURL(b.CoverImageURL),
 		CoverGeneration: b.CoverGeneration,
 	}
 }
@@ -209,7 +212,24 @@ var validMediaTypes = map[string]struct{}{
 // for wire-level DTOs. No filesystem access.
 func bookHasCover(b models.Book) bool {
 	return strings.TrimSpace(b.CoverImagePath) != "" ||
-		strings.TrimSpace(b.CoverImageURL) != ""
+		safeExternalCoverURL(b.CoverImageURL) != ""
+}
+
+// safeExternalCoverURL returns only redirect-safe remote cover URLs. The
+// list DTO uses this value to let browsers load remote covers directly,
+// without exposing filesystem paths or propagating embedded credentials.
+func safeExternalCoverURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil ||
+		(u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || u.Opaque != "" || u.User != nil {
+		return ""
+	}
+	return u.String()
 }
 
 // BookHandler handles HTTP requests for book resources.
@@ -230,18 +250,34 @@ type BookHandler struct {
 	trustProxyHeaders      bool
 	trustedProxyCIDRs      []netip.Prefix
 	calibreLibraryResolver calibreLibraryResolver
+	logger                 *slog.Logger
 }
 
-// calibreLibraryResolver returns the on-disk root path of the "active"
-// Calibre library or ("", false) when no library is configured. The
-// router wires the canonical resolver (first active library via
-// calibreRepo.ListLibraries); tests can inject a fake.
-type calibreLibraryResolver func(ctx context.Context) (string, bool)
+// calibreLibraryResolver returns the on-disk Calibre library roots that may
+// hold a book's files, ordered most-likely-first, or nil when no library is
+// configured.
+//
+// It is per-book rather than instance-wide because book_formats.relative_path
+// is relative to the library the book synced from: resolving every book
+// against one library root serves nothing for books in any other active
+// library. The router wires the canonical resolver
+// (newCalibreLibraryRootResolver); tests can inject a fake.
+type calibreLibraryResolver func(ctx context.Context, bookID int64) []string
 
 // NewBookHandler returns a BookHandler backed by the given service.
 func NewBookHandler(svc *services.BookService) *BookHandler {
 	requireNonNilDependency("NewBookHandler", "BookService", svc)
-	return &BookHandler{svc: svc}
+	return &BookHandler{svc: svc, logger: slog.New(slog.DiscardHandler)}
+}
+
+// WithLogger installs the slog.Logger used for the warn-level diagnostics that
+// name which branch collapsed a cover / download request to 404. A nil logger
+// is silently ignored.
+func (h *BookHandler) WithLogger(logger *slog.Logger) *BookHandler {
+	if logger != nil {
+		h.logger = logger
+	}
+	return h
 }
 
 // WithFormats wires the optional book-format surfaces (cover / formats /
@@ -545,7 +581,7 @@ func (h *BookHandler) Cover(c echo.Context) error {
 		// collapsed to 404.
 		if perr != nil || u == nil ||
 			(u.Scheme != "http" && u.Scheme != "https") ||
-			u.Host == "" || u.Opaque != "" {
+			u.Host == "" || u.Opaque != "" || u.User != nil {
 			return c.JSON(http.StatusNotFound, ErrorResponse{
 				Error: ErrorDetail{Code: http.StatusNotFound, Message: "no cover"},
 			})
@@ -560,26 +596,11 @@ func (h *BookHandler) Cover(c echo.Context) error {
 		})
 	}
 
-	libraryRoot, ok := h.resolveLibraryRoot(ctx)
-	if !ok {
-		return c.JSON(http.StatusNotFound, ErrorResponse{
-			Error: ErrorDetail{Code: http.StatusNotFound, Message: "no cover"},
-		})
-	}
-
-	absPath, err := resolveSafeLibraryFile(libraryRoot, relRaw)
-	if err != nil {
-		// Never leak filesystem detail — collapse every resolution
-		// failure (traversal, missing file, symlink-escape, permission
-		// error) to 404.
-		return c.JSON(http.StatusNotFound, ErrorResponse{
-			Error: ErrorDetail{Code: http.StatusNotFound, Message: "no cover"},
-		})
-	}
-
-	//#nosec G304 -- absPath is the return of resolveSafeLibraryFile which Abs-normalizes, applies SafeRelativeLibraryPath, and verifies symlink containment under libraryRoot
-	f, err := os.Open(absPath)
-	if err != nil {
+	// Never leak filesystem detail — every resolution failure (traversal,
+	// missing file, symlink-escape, permission error) collapses to 404.
+	f, absPath, reason := h.openBookLibraryFile(ctx, id, relRaw)
+	if reason != "" {
+		h.logMediaMiss(ctx, "cover", reason, id)
 		return c.JSON(http.StatusNotFound, ErrorResponse{
 			Error: ErrorDetail{Code: http.StatusNotFound, Message: "no cover"},
 		})
@@ -662,25 +683,14 @@ func (h *BookHandler) DownloadFormat(c echo.Context) error {
 	}
 	relRaw := strings.TrimSpace(bf.RelativePath)
 	if relRaw == "" {
+		h.logMediaMiss(ctx, "download", "empty-relative-path", id, slog.String("format", format))
 		return c.JSON(http.StatusNotFound, ErrorResponse{
 			Error: ErrorDetail{Code: http.StatusNotFound, Message: "format not found"},
 		})
 	}
-	libraryRoot, ok := h.resolveLibraryRoot(ctx)
-	if !ok {
-		return c.JSON(http.StatusNotFound, ErrorResponse{
-			Error: ErrorDetail{Code: http.StatusNotFound, Message: "format not found"},
-		})
-	}
-	absPath, err := resolveSafeLibraryFile(libraryRoot, relRaw)
-	if err != nil {
-		return c.JSON(http.StatusNotFound, ErrorResponse{
-			Error: ErrorDetail{Code: http.StatusNotFound, Message: "format not found"},
-		})
-	}
-	//#nosec G304 -- absPath is the return of resolveSafeLibraryFile which Abs-normalizes, applies SafeRelativeLibraryPath, and verifies symlink containment under libraryRoot
-	f, err := os.Open(absPath)
-	if err != nil {
+	f, _, reason := h.openBookLibraryFile(ctx, id, relRaw)
+	if reason != "" {
+		h.logMediaMiss(ctx, "download", reason, id, slog.String("format", format))
 		return c.JSON(http.StatusNotFound, ErrorResponse{
 			Error: ErrorDetail{Code: http.StatusNotFound, Message: "format not found"},
 		})
@@ -714,16 +724,79 @@ func (h *BookHandler) DownloadFormat(c echo.Context) error {
 	return nil
 }
 
-// resolveLibraryRoot returns the configured Calibre library root path.
-func (h *BookHandler) resolveLibraryRoot(ctx context.Context) (string, bool) {
+// openBookLibraryFile opens rel under the first Calibre library root for
+// bookID where the path safely resolves to a readable file.
+//
+// Containment is enforced per-root by resolveSafeLibraryFile, so probing
+// several roots does not widen the path-safety boundary: each candidate is
+// independently required to stay inside its own library.
+//
+// The returned reason names which branch refused so the caller can log it;
+// the HTTP body stays opaque either way (rule 15).
+func (h *BookHandler) openBookLibraryFile(
+	ctx context.Context,
+	bookID int64,
+	rel string,
+) (*os.File, string, string) {
+	roots := h.resolveLibraryRoots(ctx, bookID)
+	if len(roots) == 0 {
+		return nil, "", "no-library-root"
+	}
+	for _, root := range roots {
+		absPath, err := resolveSafeLibraryFile(root, rel)
+		if err != nil {
+			continue
+		}
+		//#nosec G304 -- absPath is the return of resolveSafeLibraryFile which Abs-normalizes, applies SafeRelativeLibraryPath, and verifies symlink containment under root
+		f, err := os.Open(absPath)
+		if err != nil {
+			continue
+		}
+		return f, absPath, ""
+	}
+	return nil, "", "unresolvable-in-any-library-root"
+}
+
+// resolveLibraryRoots returns the deduplicated, non-empty candidate Calibre
+// library roots for a book.
+func (h *BookHandler) resolveLibraryRoots(ctx context.Context, bookID int64) []string {
 	if h.calibreLibraryResolver == nil {
-		return "", false
+		return nil
 	}
-	root, ok := h.calibreLibraryResolver(ctx)
-	if !ok {
-		return "", false
+	raw := h.calibreLibraryResolver(ctx, bookID)
+	roots := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, root := range raw {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		if _, dup := seen[root]; dup {
+			continue
+		}
+		seen[root] = struct{}{}
+		roots = append(roots, root)
 	}
-	return strings.TrimSpace(root), strings.TrimSpace(root) != ""
+	return roots
+}
+
+// logMediaMiss records which branch collapsed a media request to 404.
+//
+// Every failure path on these endpoints returns the same opaque body, which is
+// correct (it leaks neither existence nor path layout) but leaves an operator
+// with nothing to diagnose. The reason goes to the log only.
+func (h *BookHandler) logMediaMiss(
+	ctx context.Context,
+	surface, reason string,
+	bookID int64,
+	attrs ...slog.Attr,
+) {
+	all := append([]slog.Attr{
+		slog.String("surface", surface),
+		slog.String("reason", reason),
+		slog.Int64("bookId", bookID),
+	}, attrs...)
+	h.logger.LogAttrs(ctx, slog.LevelWarn, "book media request not served", all...)
 }
 
 // resolveSafeLibraryFile joins a Calibre-relative path under root and

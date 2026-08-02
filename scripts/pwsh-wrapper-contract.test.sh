@@ -125,7 +125,12 @@ assert_fixed_string_in_file 'name: Dev Script Reliability (Windows ARM64)' \
     "dev-script-reliability-windows job must publish the Windows ARM64 reliability name" "$CI_WORKFLOW"
 assert_pattern_in_file 'runs-on:[[:space:]]*windows-11-arm' \
     "dev-script-reliability-windows must run on windows-11-arm" "$CI_WORKFLOW"
-assert_fixed_string_in_file 'uses: actions/setup-node@v6' \
+# Version-agnostic on purpose: the invariant is that the lane sets Node up at
+# all, not which major it pins. A literal `@v6` here made every routine
+# Dependabot actions bump fail a contract that has nothing to say about action
+# versions. This matches how check-ci-workflow-guards.mjs already tests it
+# (`stepUses(step).startsWith("actions/setup-node@")`).
+assert_pattern_in_file 'uses:[[:space:]]*actions/setup-node@v[0-9]+' \
     "dev-script-reliability-windows must setup Node.js" "$CI_WORKFLOW"
 assert_fixed_string_in_file 'run: npm ci' \
     "dev-script-reliability-windows must run npm ci" "$CI_WORKFLOW"

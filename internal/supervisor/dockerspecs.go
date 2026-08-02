@@ -30,7 +30,7 @@ const (
 // operator who deploys the supervisor container can set.
 const (
 	defaultCalibreImage = "linuxserver/calibre:9.11.0"
-	defaultOllamaImage  = "ollama/ollama:0.32.0"
+	defaultOllamaImage  = "ollama/ollama:0.32.5"
 )
 
 // managedByLabel and depLabel let `Stop`/`Status` recognize containers we
@@ -111,7 +111,7 @@ type ServiceSpec struct {
 // previous releases shipped *_PATH variants that are no longer recognised.
 //
 //   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.11.0)
-//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.32.0)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.32.5)
 //   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path
 //     the calibre dep should bind-mount; the supervisor forwards this to
 //     the host docker daemon, never reads it itself)

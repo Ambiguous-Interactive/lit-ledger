@@ -313,6 +313,21 @@ export const handlers = [
     ),
   ),
   http.delete("/api/books/:id", () => ok()),
+  // Authenticated media. Both are fetched (not browser-issued) so they can
+  // carry the bearer token; the component turns the bytes into a blob URL.
+  http.get("/api/books/:id/cover", () =>
+    HttpResponse.arrayBuffer(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]).buffer, {
+      headers: { "Content-Type": "image/jpeg" },
+    }),
+  ),
+  http.get("/api/books/:id/formats/:format/download", ({ params }) =>
+    HttpResponse.arrayBuffer(new TextEncoder().encode("book-bytes").buffer, {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="book.${String(params.format)}"`,
+      },
+    }),
+  ),
   http.get("/api/books/:id/relationships", () =>
     HttpResponse.json({ authors: [], categoryIds: [], tagIds: [] }),
   ),

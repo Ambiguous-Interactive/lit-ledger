@@ -61,6 +61,9 @@ func RouteCoverFields(book *models.Book, update CoverFieldUpdate) {
 	urlSetExplicit := update.CoverImageURL != nil && strings.TrimSpace(*update.CoverImageURL) != ""
 
 	if urlSetExplicit {
+		if hasEmbeddedCredentials(*update.CoverImageURL) {
+			book.CoverImageURL = ""
+		}
 		// Honour the explicit URL set; defend the path column against
 		// a URL-shaped value the field-merge wrote into it in the
 		// same request. A legitimate path is trimmed in place.
@@ -81,6 +84,11 @@ func RouteCoverFields(book *models.Book, update CoverFieldUpdate) {
 
 	pathTrimmed := strings.TrimSpace(book.CoverImagePath)
 	if pathTrimmed == "" {
+		book.CoverImagePath = ""
+		return
+	}
+
+	if hasEmbeddedCredentials(pathTrimmed) {
 		book.CoverImagePath = ""
 		return
 	}
@@ -115,5 +123,13 @@ func isURLShapedForCover(s string) bool {
 	if u.Host == "" || u.Opaque != "" {
 		return false
 	}
+	if u.User != nil {
+		return false
+	}
 	return true
+}
+
+func hasEmbeddedCredentials(s string) bool {
+	u, err := url.Parse(strings.TrimSpace(s))
+	return err == nil && u != nil && u.User != nil
 }

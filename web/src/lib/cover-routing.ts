@@ -78,6 +78,9 @@ export function routeCoverValue(raw: string | null | undefined): CoverRouting {
     parsed.host !== "" &&
     hasSchemeSeparator
   ) {
+    if (parsed.username !== "" || parsed.password !== "") {
+      return { coverImagePath: null, coverImageUrl: null };
+    }
     return { coverImageUrl: trimmed, coverImagePath: null };
   }
 

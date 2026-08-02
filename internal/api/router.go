@@ -440,22 +440,13 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	calibreHandler := NewCalibreHandler(calibreSvc)
 
 	// Wire the BookHandler's cover/formats/download endpoints now that
-	// the Calibre repository exists. The resolver picks the first active
-	// Calibre library as the authoritative library root.
+	// the Calibre repository exists. The resolver scopes library roots to
+	// the book being served, since a format's relative path only means
+	// anything under the library that book synced from.
 	books.WithEditions(editionsRepo)
 	books.WithAudit(auditRepo, cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
-	books.WithFormats(bookFormatRepo, func(ctx context.Context) (string, bool) {
-		libs, err := calibreRepo.ListLibraries(ctx)
-		if err != nil {
-			return "", false
-		}
-		for i := range libs {
-			if libs[i].IsActive && strings.TrimSpace(libs[i].LibraryPath) != "" {
-				return libs[i].LibraryPath, true
-			}
-		}
-		return "", false
-	})
+	books.WithLogger(routerLogger)
+	books.WithFormats(bookFormatRepo, newCalibreLibraryRootResolver(calibreRepo, routerLogger))
 
 	// Source connectors: register the Calibre adapter + LibraryThing import
 	// adapter with the shared registry so /api/source-connectors and

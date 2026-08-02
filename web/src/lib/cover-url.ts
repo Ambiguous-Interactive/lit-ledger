@@ -65,3 +65,39 @@ export function coverBustValue(book: Book): string {
 export function coverUrlFor(book: Book): string {
   return `/api/books/${book.id}/cover?v=${coverBustValue(book)}`;
 }
+
+/**
+ * Returns the book's externally-hosted cover URL when it is a fully-qualified
+ * `http(s)` URL, or null.
+ *
+ * Books whose cover lives on a remote host must load it directly rather than
+ * through `/api/books/{id}/cover`. That endpoint answers such a book with a
+ * 302 to this same URL — fine for a browser-issued `<img>`, but the cover is
+ * now fetched with the bearer token so the blob can be rendered, and `fetch`
+ * must READ the redirected cross-origin body, which requires CORS headers that
+ * cover CDNs do not send. Loading it directly reaches the same host the
+ * redirect would have, so network exposure is unchanged, and callers pair it
+ * with `referrerPolicy="no-referrer"`.
+ *
+ * The validation mirrors the server's (`BookHandler.Cover`): an explicit
+ * http/https scheme and a non-empty host, so scheme-relative, path-only, and
+ * opaque forms are all refused and never reach the DOM. The two parsers
+ * normalise a few malformed inputs differently (WHATWG resolves `http:/x` to
+ * host `x`; Go's leaves the host empty); either way the result is a
+ * well-formed absolute http(s) URL or null.
+ */
+export function externalCoverUrlFor(book: Book): string | null {
+  const raw = book.coverImageUrl?.trim() ?? "";
+  if (raw === "") return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.host === "" || parsed.username !== "" || parsed.password !== "") {
+    return null;
+  }
+  return parsed.toString();
+}

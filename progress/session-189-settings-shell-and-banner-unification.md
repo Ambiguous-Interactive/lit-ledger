@@ -199,6 +199,41 @@ updated. #112 should close as superseded once this lands.
   deadlock). The rationale and the run IDs are recorded in the workflow comment
   so the next person sizing this has the evidence rather than a bare number.
 
+### Red CI Success: three called vulnerabilities
+
+The `govulncheck` job failed the `CI Success` gate on the PR while every other
+check passed. Not caused by the PR — no Go module was touched. These are newly
+published advisories against already-present dependencies, so `main` is equally
+affected; its last green CI predates them.
+
+| Advisory     | Module                   | Fixed in  |
+| ------------ | ------------------------ | --------- |
+| GO-2026-5856 | stdlib `crypto/tls`      | Go 1.26.5 |
+| GO-2026-5970 | `golang.org/x/text`      | v0.39.0   |
+| GO-2026-6061 | `google.golang.org/grpc` | v1.82.1   |
+
+Bumped toolchain `go1.26.4` → `go1.26.5`, `x/text` → v0.40.0 (matching
+Dependabot #119 so that PR stays mergeable rather than conflicting), grpc →
+v1.82.1; `go mod tidy` carried `x/sync` to v0.22.0.
+
+The go.mod toolchain is itself a multi-anchor pin, and the repo's toolchain-pin
+contract caught it during staging: `docker/Dockerfile` and
+`docker/Dockerfile.supervisor` both pin `golang:1.26.4-alpine` and must match
+go.mod. Same failure mode as rule 28's dep images, and the guardrail fired
+exactly as designed. The `go.mod` inside
+`scripts/preflight-agent-contracts.test.sh` is a synthetic fixture, not a real
+pin, and was correctly left alone.
+
+Removed two suppressions the wrapper reported as matching no called finding
+(GO-2026-5617, GO-2026-5746), per the suppress file's own removal procedure. A
+finding that becomes called again fails closed rather than passing silently.
+
+Left alone deliberately: GO-2026-5668 is still actively suppressed and its
+`review_by` lapsed on 2026-07-26. It only warns inside the 90-day grace window,
+but extending that date is accepting security risk, and upstream was not
+re-verified here. Owner decision. GO-2026-4883 and GO-2026-4887 come due
+2026-08-01.
+
 ## Follow-ups
 
 - Settings section bodies still render legacy layouts: theme picker/custom-color
@@ -209,9 +244,14 @@ updated. #112 should close as superseded once this lands.
   bump to a repo-side generator (the rule-54 mirror-contract pattern already
   exists for exactly this shape) or to ignore `/docker` in the Dependabot
   config and bump these by hand.
-- PRs #117 and #120 were not evaluated: both need a full `npm ci` against a
-  changed lockfile. #120 carries 36 updates and a 3159-line lockfile diff, so
-  it is the one most likely to trip the eslint-major and peer-dep guards.
+- PR #120 was evaluated and is red for two independent reasons, written up on
+  the PR and (for the TypeScript half) on issue #124: TypeScript 7's npm package
+  is the Go-native rewrite and exposes only 3 symbols, so the compiler API three
+  source-parsing contract tests depend on is gone; and a Radix slider bump trips
+  a jsdom computed-style path that breaks any `getByRole` query. PR #117 remains
+  unevaluated.
+- `GO-2026-5668`'s suppression `review_by` is overdue and needs an owner
+  decision (re-verify upstream, or accept and extend).
 - Screenshot-baseline visual-regression coverage and four-theme route coverage
   for the remaining routes remain open Phase 6.6 items.
 - `web/dist/index.html` is tracked (`web/.gitignore` un-ignores it with

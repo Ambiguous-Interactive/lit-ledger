@@ -8,6 +8,10 @@ import {
   within,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import {
+  captureCoverRequests,
+  type CapturedCoverRequests,
+} from "@/test/cover-requests";
 import BookDetail from "@/pages/BookDetail";
 import realtimeManager, { type RealtimeEvent } from "@/lib/realtime";
 
@@ -98,10 +102,13 @@ function realtimeEvent(overrides: Partial<RealtimeEvent>): RealtimeEvent {
   };
 }
 
+let covers: CapturedCoverRequests;
+
 beforeEach(() => {
   mockEventSources.length = 0;
   realtimeManager.__resetForTests();
   vi.stubGlobal("EventSource", MockEventSourceCtor);
+  covers = captureCoverRequests();
 });
 
 afterEach(() => {
@@ -141,7 +148,7 @@ describe("BookDetail", () => {
     expect(container.querySelectorAll("*").length).toBeGreaterThan(0);
   });
 
-  it("renders the cover via /api/books/:id/cover when coverImageUrl is set (never the raw URL)", async () => {
+  it("loads a fully-qualified remote cover directly", async () => {
     server.use(
       http.get("/api/books/:id", () =>
         HttpResponse.json(
@@ -154,16 +161,32 @@ describe("BookDetail", () => {
       routePath: "/books/:id",
     });
     const img = await screen.findByAltText("Sample Book");
-    // BookDetail must route every cover through the hardened backend
-    // endpoint so SSRF / scheme validation is enforced. The raw
-    // source-supplied URL must NEVER reach the <img src>. The src
-    // also carries a `?v=<bust>` cache-bust segment (Fix 2) — the
-    // bust derivation itself is covered in BookCover.test.tsx.
-    expect(img.getAttribute("src")).toMatch(
-      /^\/api\/books\/1\/cover\?v=[^&]+$/,
+    // The endpoint would only 302 to this host, and the authenticated fetch
+    // has to read the redirected cross-origin body (CORS cover CDNs do not
+    // send). The URL is validated to the server's own rule before use.
+    expect(img.getAttribute("src")).toBe("https://example.com/cover.jpg");
+    expect(img).toHaveAttribute("referrerPolicy", "no-referrer");
+    expect(covers.urls).toHaveLength(0);
+  });
+
+  it("refuses a non-absolute cover url and falls back to the endpoint", async () => {
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({ coverImageUrl: "//evil.example/cover.jpg" }),
+        ),
+      ),
     );
-    expect(img.getAttribute("src")).not.toContain("example.com");
-    expect(img).toHaveAttribute("loading", "lazy");
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    const img = await screen.findByAltText("Sample Book");
+    // The request carries a `?v=<bust>` cache-bust segment (Fix 2) — the bust
+    // derivation itself is covered in BookCover.test.tsx.
+    expect(await covers.nth(0)).toMatch(/^\/api\/books\/1\/cover\?v=[^&]+$/);
+    expect(img.getAttribute("src")).toMatch(/^blob:/);
+    expect(covers.urls.join(" ")).not.toContain("evil.example");
   });
 
   it("renders the cover via /api/books/:id/cover when only coverImagePath is set", async () => {
@@ -179,9 +202,8 @@ describe("BookDetail", () => {
       routePath: "/books/:id",
     });
     const img = await screen.findByAltText("Sample Book");
-    expect(img.getAttribute("src")).toMatch(
-      /^\/api\/books\/1\/cover\?v=[^&]+$/,
-    );
+    expect(await covers.nth(0)).toMatch(/^\/api\/books\/1\/cover\?v=[^&]+$/);
+    expect(img.getAttribute("src")).toMatch(/^blob:/);
   });
 
   it("shows the placeholder when neither cover source is set", async () => {
@@ -249,12 +271,19 @@ describe("BookDetail", () => {
     // Badges render with uppercase CSS but the DOM text is lowercase.
     await screen.findByText("epub");
     expect(screen.getByText("pdf")).toBeInTheDocument();
-    const links = screen.getAllByRole("link", { name: /Download/i });
-    // Two format rows → two download links.
-    expect(links.length).toBeGreaterThanOrEqual(2);
-    const hrefs = links.map((a) => a.getAttribute("href"));
-    expect(hrefs).toContain("/api/books/1/formats/epub/download");
-    expect(hrefs).toContain("/api/books/1/formats/pdf/download");
+    // Two format rows → two download controls. These are buttons, not links:
+    // the download endpoint needs a bearer session and a browser-issued
+    // navigation cannot carry one, so the bytes are fetched and saved from a
+    // blob. `DownloadFormatButton.test.tsx` pins the request itself.
+    expect(
+      screen.getAllByRole("button", { name: /Download/i }).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      screen.getByRole("button", { name: "Download epub" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Download pdf" }),
+    ).toBeInTheDocument();
   });
 
   it("shows 'No editions yet' when the formats list is empty", async () => {

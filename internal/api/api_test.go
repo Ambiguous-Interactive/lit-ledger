@@ -548,6 +548,19 @@ func TestBookListAndDetailIncludeHasCover(t *testing.T) {
 	}
 	idD, _ := resD.LastInsertId()
 
+	// Book E has a credential-bearing URL left by an older writer. It is not a
+	// usable remote cover and must not make the client issue a known-404 media
+	// request or receive credentials in the list DTO.
+	resE, err := database.Writer().ExecContext(ctx, `INSERT INTO books
+		(title, cover_image_url, source, created_at, updated_at)
+		VALUES (?, ?, 'manual', ?, ?)`,
+		"Credential URL", "https://user:password@example.test/cover.jpg",
+		time.Now().UnixMilli(), time.Now().UnixMilli())
+	if err != nil {
+		t.Fatalf("insert E: %v", err)
+	}
+	idE, _ := resE.LastInsertId()
+
 	// List: expect hasCover present on every row with the correct value.
 	rec := doRequest(t, e, http.MethodGet, "/api/books", "")
 	if rec.Code != http.StatusOK {
@@ -555,8 +568,9 @@ func TestBookListAndDetailIncludeHasCover(t *testing.T) {
 	}
 	var listResp struct {
 		Data []struct {
-			ID       int64 `json:"id"`
-			HasCover bool  `json:"hasCover"`
+			ID            int64  `json:"id"`
+			HasCover      bool   `json:"hasCover"`
+			CoverImageURL string `json:"coverImageUrl"`
 		} `json:"data"`
 	}
 	parseJSON(t, rec.Body, &listResp)
@@ -575,6 +589,24 @@ func TestBookListAndDetailIncludeHasCover(t *testing.T) {
 	}
 	if v, ok := got[idD]; !ok || v {
 		t.Errorf("list hasCover for whitespace-only path = %v (present=%v), want false", v, ok)
+	}
+	if v, ok := got[idE]; !ok || v {
+		t.Errorf("list hasCover for credential URL = %v (present=%v), want false", v, ok)
+	}
+	var remoteURL string
+	for _, row := range listResp.Data {
+		if row.ID == idA {
+			remoteURL = row.CoverImageURL
+			break
+		}
+	}
+	if remoteURL != "https://example.test/cover.jpg" {
+		t.Errorf("list coverImageUrl = %q, want validated remote URL", remoteURL)
+	}
+	for _, row := range listResp.Data {
+		if row.ID == idE && row.CoverImageURL != "" {
+			t.Errorf("credential URL leaked through list coverImageUrl: %q", row.CoverImageURL)
+		}
 	}
 
 	// Detail: each book's /api/books/{id} response must also carry hasCover

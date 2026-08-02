@@ -84,9 +84,9 @@ services:
     restart: unless-stopped
 
   ollama:
-    # ollama/ollama 0.32.0 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
+    # ollama/ollama 0.32.5 — keep in lockstep with SUPERVISOR_IMAGE_OLLAMA
     # default in internal/supervisor/dockerspecs.go.
-    image: ollama/ollama:0.32.0
+    image: ollama/ollama:0.32.5
     container_name: lit-ledger-ollama
     labels:
       managed-by: lit-ledger-supervisor

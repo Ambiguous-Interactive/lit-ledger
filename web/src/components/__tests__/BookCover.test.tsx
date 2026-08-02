@@ -1,8 +1,21 @@
-import { describe, it, expect, afterEach } from "vitest";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 
 import BookCover from "@/components/BookCover";
 import { coverBustValue, coverUrlFor } from "@/lib/cover-url";
+import { setAuthToken } from "@/lib/auth-token";
+import { server } from "@/test/msw-server";
+import {
+  captureCoverRequests,
+  type CapturedCoverRequests,
+} from "@/test/cover-requests";
 import type { Book } from "@/lib/types";
 import { requireElement } from "@/test/dom-assertions";
 
@@ -18,46 +31,99 @@ function makeBook(overrides: Partial<Book> = {}): Book {
   };
 }
 
+// The cover endpoint requires a bearer session, so the bytes are fetched
+// rather than handed to the browser as an `<img src>` (a browser-issued image
+// request cannot carry the Authorization header — that is the whole reason
+// covers 401'd). The component renders a blob URL, so the cache-bust contract
+// now lives on the REQUEST url.
+let covers: CapturedCoverRequests;
+
+beforeEach(() => {
+  covers = captureCoverRequests();
+});
+
 afterEach(() => {
   cleanup();
+  setAuthToken(null);
 });
+
+async function findCoverImage(): Promise<HTMLImageElement> {
+  return (await screen.findByRole("img")) as HTMLImageElement;
+}
+
+function nextCoverRequest(index: number): Promise<string> {
+  return covers.nth(index);
+}
 
 // The cache-bust query value is allowed to be any non-empty token (an
 // ISO timestamp, the book id when updatedAt is missing, etc.). The path
 // segment is always `/api/books/{id}/cover` followed by `?v=<bust>` —
 // asserting on the full string would couple the test to the bust scheme
 // unnecessarily; a regex pins the contract instead.
-function assertCoverSrc(src: string | null, bookID: number): string {
-  expect(src).not.toBeNull();
+function assertCoverRequest(url: string, bookID: number): string {
   const re = new RegExp(`^/api/books/${bookID}/cover\\?v=([^&]+)$`);
-  const m = src!.match(re);
-  expect(m, `cover src ${src} does not match ${re}`).not.toBeNull();
+  const m = url.match(re);
+  expect(m, `cover request ${url} does not match ${re}`).not.toBeNull();
   return decodeURIComponent(m![1]);
 }
 
 describe("BookCover", () => {
-  it("requests /api/books/{id}/cover (with cache-bust) when hasCover=true (size=card)", () => {
-    const { container } = render(
-      <BookCover book={makeBook({ hasCover: true })} size="card" />,
-    );
-    const img = requireElement(container.querySelector("img"), "cover image");
+  it("requests /api/books/{id}/cover (with cache-bust) when hasCover=true (size=card)", async () => {
+    render(<BookCover book={makeBook({ hasCover: true })} size="card" />);
     // Hardened endpoint — never the raw cover URL from the source.
-    assertCoverSrc(img.getAttribute("src"), 7);
-    expect(img).toHaveAttribute("loading", "lazy");
+    assertCoverRequest(await nextCoverRequest(0), 7);
+    const img = await findCoverImage();
+    expect(img.getAttribute("src")).toMatch(/^blob:/);
     expect(img).toHaveAttribute("decoding", "async");
   });
 
-  it("requests /api/books/{id}/cover even when only coverImageUrl is set", () => {
-    const { container } = render(
+  it("sends the bearer token with the cover request", async () => {
+    // The regression this component exists to prevent: an `<img src>` cannot
+    // carry Authorization, so the cover endpoint answered 401 and every book
+    // fell back to generated art.
+    setAuthToken("cover-token");
+    render(<BookCover book={makeBook({ hasCover: true })} />);
+    await nextCoverRequest(0);
+    expect(covers.authHeaders[0]).toBe("Bearer cover-token");
+  });
+
+  it("loads a fully-qualified remote cover directly, not through the API", async () => {
+    // The API would only 302 to this same host, and the authenticated path
+    // has to READ the redirected cross-origin body, which needs CORS headers
+    // cover CDNs do not send. Loading it directly reaches the same host the
+    // redirect would have.
+    render(
       <BookCover
-        book={makeBook({ coverImageUrl: "https://evil.example/xss" })}
+        book={makeBook({ coverImageUrl: "https://cdn.example/cover.jpg" })}
       />,
     );
-    const img = requireElement(container.querySelector("img"), "cover image");
-    assertCoverSrc(img.getAttribute("src"), 7);
-    // Critical: the raw URL must not reach the DOM.
-    expect(img.getAttribute("src")).not.toContain("evil.example");
+    const img = await findCoverImage();
+    expect(img.getAttribute("src")).toBe("https://cdn.example/cover.jpg");
+    expect(img).toHaveAttribute("referrerPolicy", "no-referrer");
+    expect(covers.urls).toHaveLength(0);
   });
+
+  it.each([
+    { name: "scheme-relative", url: "//evil.example/xss" },
+    { name: "path-only", url: "/evil.example/xss" },
+    { name: "javascript scheme", url: "javascript:alert(1)" },
+    { name: "data scheme", url: "data:image/svg+xml,<svg/>" },
+    { name: "not a url", url: "definitely not a url" },
+  ])(
+    "refuses a $name cover url and falls back to the API endpoint",
+    async ({ url }) => {
+      // Anything that is not an absolute http(s) URL must never reach the
+      // DOM; the server applies the same rule and answers 404.
+      const { container } = render(
+        <BookCover book={makeBook({ coverImageUrl: url })} />,
+      );
+      assertCoverRequest(await nextCoverRequest(0), 7);
+      await findCoverImage();
+      expect(container.innerHTML).not.toContain("evil.example");
+      expect(container.innerHTML).not.toContain("javascript:");
+      expect(container.innerHTML).not.toContain("data:image");
+    },
+  );
 
   it("renders the placeholder with role=img and aria-label when no cover signal", () => {
     const { container, getByTestId } = render(<BookCover book={makeBook()} />);
@@ -72,15 +138,23 @@ describe("BookCover", () => {
     expect(icon.className.baseVal).toContain("text-current");
   });
 
-  it("uses the supplied alt for both <img alt> and placeholder aria-label", () => {
-    const { rerender, getByAltText, getByTestId } = render(
+  it("never requests the cover endpoint when the book has no cover signal", async () => {
+    render(<BookCover book={makeBook()} />);
+    // No cover signal means no bytes to fetch — a library grid of coverless
+    // books must not issue one request per card.
+    await waitFor(() => expect(screen.getByTestId("cover-placeholder")));
+    expect(covers.urls).toHaveLength(0);
+  });
+
+  it("uses the supplied alt for both <img alt> and placeholder aria-label", async () => {
+    const { rerender, getByTestId } = render(
       <BookCover
         book={makeBook({ hasCover: true })}
         alt="Frankenstein: The Modern Prometheus"
       />,
     );
     expect(
-      getByAltText("Frankenstein: The Modern Prometheus"),
+      await screen.findByAltText("Frankenstein: The Modern Prometheus"),
     ).toBeInTheDocument();
     rerender(
       <BookCover book={makeBook()} alt="Frankenstein: The Modern Prometheus" />,
@@ -90,33 +164,40 @@ describe("BookCover", () => {
     );
   });
 
-  it("stickily falls back to the placeholder on <img> error", () => {
+  it("falls back to the placeholder when the cover request fails", async () => {
+    // A 404 (no cover on disk) or a 401 must degrade to generated art rather
+    // than a broken image.
+    server.use(
+      http.get("/api/books/:id/cover", () =>
+        HttpResponse.json(
+          { error: { code: 404, message: "no cover" } },
+          { status: 404 },
+        ),
+      ),
+    );
+    render(<BookCover book={makeBook({ hasCover: true })} />);
+    expect(await screen.findByTestId("cover-placeholder")).not.toBeNull();
+  });
+
+  it("stickily falls back to the placeholder on <img> error", async () => {
     const { container, getByTestId } = render(
       <BookCover book={makeBook({ hasCover: true })} />,
     );
-    const img = requireElement(
-      container.querySelector("img"),
-      "cover image before error",
-    ) as HTMLImageElement;
-    fireEvent.error(img);
+    fireEvent.error(await findCoverImage());
     // Sticky: re-render within the same instance must keep the placeholder.
-    expect(container.querySelector("img")).toBeNull();
+    await waitFor(() => expect(container.querySelector("img")).toBeNull());
     expect(getByTestId("cover-placeholder")).not.toBeNull();
   });
 
-  it("retries the image after an error when the cache-busted cover URL changes", () => {
+  it("retries the image after an error when the cache-busted cover URL changes", async () => {
     const updatedAt = "2024-06-01T12:34:56Z";
     const { container, rerender } = render(
       <BookCover
         book={makeBook({ hasCover: true, updatedAt, coverGeneration: 1 })}
       />,
     );
-    const before = requireElement(
-      container.querySelector("img"),
-      "cover image before error",
-    ) as HTMLImageElement;
-    fireEvent.error(before);
-    expect(container.querySelector("img")).toBeNull();
+    fireEvent.error(await findCoverImage());
+    await waitFor(() => expect(container.querySelector("img")).toBeNull());
 
     rerender(
       <BookCover
@@ -124,18 +205,15 @@ describe("BookCover", () => {
       />,
     );
 
-    const after = requireElement(
-      container.querySelector("img"),
-      "cover image after generation bump",
-    );
-    assertCoverSrc(after.getAttribute("src"), 7);
-    expect(after.getAttribute("src")).toMatch(/\.2$/);
+    expect(await nextCoverRequest(1)).toMatch(/\.2$/);
+    expect(await findCoverImage()).not.toBeNull();
   });
 
-  it("applies the detail size class (h-72) when size=detail", () => {
+  it("applies the detail size class (h-72) when size=detail", async () => {
     const { container } = render(
       <BookCover book={makeBook({ hasCover: true })} size="detail" />,
     );
+    await findCoverImage();
     // The outer wrapper carries the h-72 size marker. Assert it so
     // layout regressions between card/detail sizing surface as a test
     // failure rather than a visual-only regression.
@@ -146,26 +224,22 @@ describe("BookCover", () => {
 });
 
 // Fix 2: cache-bust contract. The cover endpoint sends
-// `Cache-Control: private, max-age=3600`, so the only way to force the
-// browser to re-fetch after a metadata apply changes the cover is to
-// vary the URL. The query param `?v={updatedAt}` is the agreed bust
-// value; these cases lock in the bust derivation so a refactor (e.g. to
-// a different timestamp source) is a deliberate decision visible in the
-// diff to this file.
+// `Cache-Control: private, max-age=3600`, so the only way to force a
+// re-fetch after a metadata apply changes the cover is to vary the URL. The
+// query param `?v={updatedAt}.{gen}` is the agreed bust value; these cases
+// lock in the bust derivation so a refactor (e.g. to a different timestamp
+// source) is a deliberate decision visible in the diff to this file.
 describe("BookCover cache-bust (Fix 2)", () => {
-  it("appends ?v=<encoded updatedAt>.<gen> to the cover src", () => {
+  it("appends ?v=<encoded updatedAt>.<gen> to the cover request", async () => {
     const updatedAt = "2024-06-01T12:34:56Z";
-    const { container } = render(
-      <BookCover book={makeBook({ hasCover: true, updatedAt })} />,
-    );
-    const img = requireElement(container.querySelector("img"), "cover image");
-    const bust = assertCoverSrc(img.getAttribute("src"), 7);
+    render(<BookCover book={makeBook({ hasCover: true, updatedAt })} />);
+    const bust = assertCoverRequest(await nextCoverRequest(0), 7);
     // Generation defaults to 0 when omitted; the bust value composes
     // both signals so a future no-op apply still varies the URL.
     expect(bust).toBe(`${updatedAt}.0`);
   });
 
-  it("falls back to book.id when updatedAt is missing/empty and gen is 0", () => {
+  it("falls back to book.id when updatedAt is missing/empty and gen is 0", async () => {
     // Force updatedAt to "" to exercise the fallback. The book.id is
     // a stable bust value — it changes only when the row identity
     // changes, which is functionally equivalent to "no cache hit".
@@ -173,43 +247,26 @@ describe("BookCover cache-bust (Fix 2)", () => {
     // is still well-formed and can never produce a literal `?v=`
     // segment with no value (which a proxy might collapse to no
     // query param at all, defeating the bust).
-    const { container } = render(
-      <BookCover book={makeBook({ hasCover: true, updatedAt: "" })} />,
-    );
-    const img = requireElement(container.querySelector("img"), "cover image");
-    const bust = assertCoverSrc(img.getAttribute("src"), 7);
-    expect(bust).toBe("7");
+    render(<BookCover book={makeBook({ hasCover: true, updatedAt: "" })} />);
+    expect(assertCoverRequest(await nextCoverRequest(0), 7)).toBe("7");
   });
 
-  it("changes the src between two renders with different updatedAt values", () => {
+  it("changes the request url between two renders with different updatedAt values", async () => {
     // The whole point of the bust: when the book's updatedAt advances
-    // (post-apply), the next render produces a NEW URL the browser
-    // treats as a fresh resource — sidestepping the 1-hour
-    // Cache-Control on the cover endpoint.
-    const { container, rerender } = render(
+    // (post-apply), the next render produces a NEW URL that misses the
+    // 1-hour Cache-Control on the cover endpoint.
+    const { rerender } = render(
       <BookCover
-        book={makeBook({
-          hasCover: true,
-          updatedAt: "2024-01-01T00:00:00Z",
-        })}
+        book={makeBook({ hasCover: true, updatedAt: "2024-01-01T00:00:00Z" })}
       />,
     );
-    const before = requireElement(
-      container.querySelector("img"),
-      "cover image before rerender",
-    ).getAttribute("src");
+    const before = await nextCoverRequest(0);
     rerender(
       <BookCover
-        book={makeBook({
-          hasCover: true,
-          updatedAt: "2024-06-15T08:00:00Z",
-        })}
+        book={makeBook({ hasCover: true, updatedAt: "2024-06-15T08:00:00Z" })}
       />,
     );
-    const after = requireElement(
-      container.querySelector("img"),
-      "cover image after rerender",
-    ).getAttribute("src");
+    const after = await nextCoverRequest(1);
     expect(after).not.toBe(before);
     // Both still point at the same hardened endpoint — the change is
     // strictly in the bust query param.
@@ -228,34 +285,26 @@ describe("BookCover cache-bust (Fix 2)", () => {
       "2024-06-01T12%3A34%3A56%2B00%3A00.0",
     );
     const url = coverUrlFor(makeBook({ updatedAt, hasCover: true }));
-    expect(url).toBe(
-      "/api/books/7/cover?v=2024-06-01T12%3A34%3A56%2B00%3A00.0",
-    );
+    expect(url).toBe("/api/books/7/cover?v=2024-06-01T12%3A34%3A56%2B00%3A00.0");
   });
 
   // Migration 026 contract: the additive `coverGeneration` counter is
   // the no-op-apply cache-bust signal. Two renders with the SAME
   // updatedAt but different generations MUST produce different URLs.
-  it("no-op apply still rotates URL via coverGeneration bump", () => {
+  it("no-op apply still rotates the request url via coverGeneration bump", async () => {
     const updatedAt = "2024-06-01T12:34:56Z";
-    const { container, rerender } = render(
+    const { rerender } = render(
       <BookCover
         book={makeBook({ hasCover: true, updatedAt, coverGeneration: 1 })}
       />,
     );
-    const before = requireElement(
-      container.querySelector("img"),
-      "cover image before generation bump",
-    ).getAttribute("src");
+    const before = await nextCoverRequest(0);
     rerender(
       <BookCover
         book={makeBook({ hasCover: true, updatedAt, coverGeneration: 2 })}
       />,
     );
-    const after = requireElement(
-      container.querySelector("img"),
-      "cover image after generation bump",
-    ).getAttribute("src");
+    const after = await nextCoverRequest(1);
     expect(after).not.toBe(before);
     // Same id, same updatedAt — only the bust suffix moved.
     expect(before).toMatch(/\.1$/);
