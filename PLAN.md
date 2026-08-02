@@ -3627,7 +3627,7 @@ S3 storage.
     an explicit single-node escape hatch outside the managed AWS deployment.
   - credentials come from AWS task roles/instance identity, not persisted
     access keys in app config.
-- Implement local provider for dev/single-node.
+- [ ] Implement local provider for dev/single-node.
 - Implement S3 provider for AWS:
   - private buckets with public access blocked.
   - least-privilege IAM for object read/write/delete/list by configured prefix.
@@ -3656,7 +3656,7 @@ S3 storage.
   - library ID.
   - scan status.
   - created/updated timestamps.
-- Keep durable asset metadata in the database and durable bytes in the storage
+- [ ] Keep durable asset metadata in the database and durable bytes in the storage
   provider:
   - RDS/Postgres stores upload sessions, asset rows, ownership, authorization,
     scan state, checksums, sizes, and provider keys.
@@ -3690,8 +3690,8 @@ S3 storage.
       Regression coverage: `internal/api/books_multi_library_test.go`,
       `internal/api/calibre_library_roots_test.go`, and
       `internal/db/calibre_library_roots_test.go` (session 190).
-- Add quotas and upload size limits per server/library role.
-- Decide how the browser authenticates a media request (owner decision, blocks
+- [ ] Add quotas and upload size limits per server/library role.
+- [ ] Decide how the browser authenticates a media request (owner decision, blocks
   range support above). Bearer-only auth means an `<img src>` / `<a href>` /
   `window.open` cannot reach an authenticated route at all. Session 190 fixed
   the resulting broken downloads and covers by fetching the bytes and
@@ -4238,8 +4238,8 @@ Make the platform and mobile apps safe to publish and operate.
   - backup/restore path.
   - secret rotation path.
   - audit trail for admin/security events.
-- AWS production must avoid Docker socket control from the app.
-- Calibre/Ollama auto-hosting remains local/dev until explicitly redesigned as
+- [ ] AWS production must avoid Docker socket control from the app.
+- [ ] Calibre/Ollama auto-hosting remains local/dev until explicitly redesigned as
   separate production workers/services.
 - [x] Provide a supported macOS/VSCodium development-container path. ✅ The
       `scripts/devcontainer-vscodium.sh` launcher uses DevPod's Docker provider

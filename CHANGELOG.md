@@ -10,6 +10,14 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Migrate Settings theme choices and custom-color disclosure controls onto the
+  shared accessible button primitive, including pressed and expanded state
+  semantics.
+- Preserve theme-card stacking and narrow-width disclosure text wrapping after
+  the shared button migration.
+- Preserve the disclosure header's card typography and icon sizing when using
+  the shared button primitive.
+
 - Add a deterministic dependency-image tag generator and mirror gate so
   Calibre/Ollama supervisor defaults stay synchronized with Compose,
   Dockerfile, and operator-facing deployment anchors.

@@ -267,7 +267,7 @@ const baseWorkflow = () => ({
           run: [
             "Remove-Item -LiteralPath node_modules/@lit-ledger -Recurse -Force",
             "& ./scripts/clean-node-modules.ps1",
-            "& npm install --workspaces --include-workspace-root --include=dev --include=optional",
+            "& npm install --workspaces --include-workspace-root --include=dev --include=optional --prefer-offline --no-audit --no-fund",
             "$probeScript = \"const url = import.meta.resolve('@lit-ledger/api-client'); if (!url) { process.exit(2); }\"",
             "& node --input-type=module -e $probeScript",
           ].join("\n"),

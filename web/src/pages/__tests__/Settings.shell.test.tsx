@@ -75,4 +75,20 @@ describe("Settings page shell", () => {
       screen.getByRole("searchbox", { name: "Search settings" }),
     ).toHaveValue("");
   });
+
+  it("exposes theme choices as pressed-state shared buttons", async () => {
+    renderWithProviders(<Settings />);
+
+    await screen.findByTestId("settings-root");
+
+    const warm = screen.getByRole("button", { name: "Warm" });
+    expect(warm).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Paper" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(
+      screen.getByRole("button", { name: /customize colors/i }),
+    ).toHaveAttribute("aria-expanded", "false");
+  });
 });

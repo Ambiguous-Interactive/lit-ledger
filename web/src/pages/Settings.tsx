@@ -1183,10 +1183,13 @@ function Settings() {
             {builtInThemes.map((theme) => {
               const active = isActiveBuiltIn(theme);
               return (
-                <button
+                <Button
                   key={theme.name}
+                  type="button"
+                  variant="ghost"
+                  aria-pressed={active}
                   onClick={() => selectTheme(theme)}
-                  className={`relative rounded-lg border-2 p-4 text-left transition-all hover:shadow-md ${
+                  className={`relative flex min-h-24 w-full flex-col items-start justify-start rounded-lg border-2 p-4 text-left transition-all hover:shadow-md ${
                     active
                       ? "border-primary ring-2 ring-primary ring-offset-2"
                       : "border-border hover:border-primary/50"
@@ -1219,7 +1222,7 @@ function Settings() {
                       />
                     ))}
                   </div>
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -1237,17 +1240,19 @@ function Settings() {
       {/* Custom Colors (Advanced) */}
       <Card>
         <CardHeader>
-          <button
+          <Button
+            type="button"
+            variant="ghost"
             onClick={() => setShowCustomize(!showCustomize)}
-            className="flex w-full items-center justify-between text-left"
+            className="h-auto w-full justify-between whitespace-normal p-0 text-left font-normal text-card-foreground hover:bg-transparent [&_svg]:size-5"
             aria-expanded={showCustomize}
           >
-            <div>
+            <div className="min-w-0 flex-1">
               <CardTitle className="flex items-center gap-2">
                 <Palette className="h-5 w-5" />
                 Customize Colors
               </CardTitle>
-              <CardDescription className="mt-1.5">
+              <CardDescription className="mt-1.5 whitespace-normal">
                 Fine-tune individual colors for a custom look.
               </CardDescription>
             </div>
@@ -1256,7 +1261,7 @@ function Settings() {
             ) : (
               <ChevronDown className="h-5 w-5 text-muted-foreground" />
             )}
-          </button>
+          </Button>
         </CardHeader>
         {showCustomize && (
           <CardContent>

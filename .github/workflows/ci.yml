@@ -997,7 +997,7 @@ jobs:
           }
 
           Write-Host 'Step 4: reinstalling workspaces (matches Invoke-WorkspaceHeal)'
-          & npm install --workspaces --include-workspace-root --include=dev --include=optional
+          & npm install --workspaces --include-workspace-root --include=dev --include=optional --prefer-offline --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) {
             throw "npm install after clean failed (exit=$LASTEXITCODE)"
           }
