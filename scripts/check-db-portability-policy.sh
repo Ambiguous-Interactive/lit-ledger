@@ -7,7 +7,7 @@ REPO_ROOT="${DB_PORTABILITY_REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 BASELINE_MIGRATION="${DB_PORTABILITY_BASELINE:-026_book_cover_generation.sql}"
 
 ADR_FILE="$REPO_ROOT/docs/adr/0003-database-portability-strategy.md"
-PLAN_FILE="$REPO_ROOT/PLAN.md"
+INVARIANTS_FILE="$REPO_ROOT/.llm/skills/platform-invariants.md"
 MIGRATION_DIR="$REPO_ROOT/internal/db/migrations"
 
 BASELINE_MIGRATIONS=(
@@ -254,7 +254,7 @@ validate_transaction_directives() {
 }
 
 require_file "$ADR_FILE" "database portability ADR"
-require_file "$PLAN_FILE" "PLAN.md"
+require_file "$INVARIANTS_FILE" "platform invariants skill"
 if [[ ! -d "$MIGRATION_DIR" ]]; then
     record_failure "migration directory missing: $MIGRATION_DIR"
 fi
@@ -266,8 +266,13 @@ if [[ -f "$ADR_FILE" ]]; then
     require_fixed_present "lit-ledger:db-portability postgres-only-approved ADR-0003" "$ADR_FILE" "Postgres-only marker" "ADR 0003 must document the Postgres-only exception marker"
 fi
 
-if [[ -f "$PLAN_FILE" ]]; then
-    require_fixed_present "Introduce a database portability strategy" "$PLAN_FILE" "PLAN.md portability item" "PLAN.md Phase 3 must keep the database portability strategy item visible"
+# The strategy's durable home is the invariants skill, not PLAN.md: PLAN.md is a
+# remaining-work backlog that must delete landed items (see
+# .llm/skills/lean-planning-docs.md), so anchoring discoverability there breaks
+# as soon as the phase lands.
+if [[ -f "$INVARIANTS_FILE" ]]; then
+    require_fixed_present "docs/adr/0003-database-portability-strategy.md" "$INVARIANTS_FILE" "portability ADR pointer" "platform-invariants.md must keep the database portability strategy discoverable by naming ADR 0003"
+    require_fixed_present "lit-ledger:db-portability" "$INVARIANTS_FILE" "portability marker rule" "platform-invariants.md must state the lit-ledger:db-portability migration marker rule"
 fi
 
 if [[ -d "$MIGRATION_DIR" ]]; then

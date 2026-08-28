@@ -2,8 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import parser from "@babel/parser";
-import traverseModule from "@babel/traverse";
+// Babel 8 is ESM-native and no longer ships a CJS default export on
+// @babel/parser; `parse` is a named export. @babel/traverse still exposes its
+// visitor entrypoint as `default`, so it keeps the namespace-import shape.
+import { parse as parseSource, parseExpression } from "@babel/parser";
+import * as traverseModule from "@babel/traverse";
 
 import { isMainModule } from "./lib/esm-entrypoint.mjs";
 
@@ -145,7 +148,7 @@ export function isKebabCaseHtmlEntrypointName(fileName) {
 }
 
 function parseJSX(filePath) {
-  return parser.parse(read(filePath), {
+  return parseSource(read(filePath), {
     sourceType: "script",
     plugins: ["jsx"],
     errorRecovery: false,
@@ -496,7 +499,7 @@ function adminDashboardActiveStatUsesActiveLoansLength(filePath) {
 }
 
 function parseProductionSource(filePath) {
-  return parser.parse(read(filePath), {
+  return parseSource(read(filePath), {
     sourceType: "unambiguous",
     plugins: ["jsx", "typescript"],
     errorRecovery: false,
@@ -1240,7 +1243,7 @@ function checkTweaksAffectCanvas() {
 
   let defaultsExpression;
   try {
-    defaultsExpression = parser.parseExpression(
+    defaultsExpression = parseExpression(
       match[1].trim().replace(/;$/, ""),
       { plugins: ["jsx"] },
     );

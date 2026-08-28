@@ -6,6 +6,15 @@
 set -uo pipefail
 
 FAILED=()
+workspace_root=""
+
+if workspace_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"; then
+  if ! git config --global --get-all safe.directory 2>/dev/null | grep -Fxq -- "$workspace_root"; then
+    git config --global --add safe.directory "$workspace_root" || FAILED+=("git safe.directory: workspace")
+  fi
+else
+  FAILED+=("git safe.directory: resolve workspace")
+fi
 
 # ---------------------------------------------------------------------------
 # Git aliases (container-scoped, global within container is fine)
@@ -20,7 +29,7 @@ git config --global alias.last "log -1 HEAD --stat" || FAILED+=("git alias: last
 git config --global alias.unstage "reset HEAD --" || FAILED+=("git alias: unstage")
 
 # Repo-scoped preferences (don't override user's global prefs)
-git config --local pull.rebase true 2>/dev/null || true
+git config --local pull.rebase true || FAILED+=("git config: pull.rebase")
 
 echo "   Git configured."
 
@@ -58,6 +67,12 @@ fi
 if command -v codex &>/dev/null; then
   available_ai_tools+=(codex)
 fi
+if command -v opencode &>/dev/null; then
+  available_ai_tools+=(opencode)
+fi
+if command -v nanocoder &>/dev/null; then
+  available_ai_tools+=(nanocoder)
+fi
 
 ai_tools_label="none"
 if (( ${#available_ai_tools[@]} > 0 )); then
@@ -70,7 +85,7 @@ if (( ${#available_ai_tools[@]} > 0 )); then
   done
   ai_tools_label="$joined_ai_tools"
 fi
-printf "║    %-41s ║\n" "AI CLIs: ${ai_tools_label}"
+printf "║    %-41s ║\n" "AI: ${ai_tools_label}"
 printf "║    %-41s ║\n" "gh, sqlite3, shellcheck, pwsh"
 echo "║                                              ║"
 echo "║  Theme: Catppuccin Mocha                     ║"

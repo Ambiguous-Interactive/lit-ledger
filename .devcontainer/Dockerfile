@@ -23,15 +23,63 @@
 # clean the apt lists cache so every subsequent `apt-get update` starts from
 # a known-good state.
 #
-# Node.js (which includes Yarn/npm) is installed by the devcontainer Node feature
-# declared in devcontainer.json, so removing the Yarn apt source
-# has no functional impact.
+# Node.js (node/npm/npx/corepack) is installed below from the official
+# nodejs.org tarball, so removing the Yarn apt source has no functional impact.
 # =============================================================================
 
 # Keep the Go version segment in major.minor form (for example 1.26):
 # mcr devcontainer Go tags like 2-1.26-bookworm exist, while patch variants
 # like 2-1.26.2-bookworm may not.
 FROM mcr.microsoft.com/devcontainers/go:2-1.26-bookworm
+
+# Node.js runtime at a fixed system path (replaces the nvm-based devcontainer
+# feature). nvm is documented-incompatible with BOTH the NPM_CONFIG_PREFIX
+# environment variable and the `prefix` setting in ~/.npmrc that on-create.sh
+# configures for the user-owned npm prefix (see nvm README "Compatibility
+# Issues"), and it only exposes node to shells that source it — non-login
+# interactive shells and non-interactive processes (VS Code tasks, spawned
+# agents) would find no node at all. A pinned /usr/local install keeps
+# node/npm/npx/corepack resolvable in every execution context, independent of
+# shell initialization or environment variables.
+# Bump NODE_VERSION to move Node lines; the SHA256 verification is mandatory.
+ARG NODE_VERSION=22.23.2
+RUN set -eu; \
+	node_arch="$(dpkg --print-architecture)"; \
+	case "$node_arch" in \
+		amd64) node_dist_arch="x64" ;; \
+		arm64) node_dist_arch="arm64" ;; \
+		*) echo "unsupported architecture: $node_arch" >&2; exit 1 ;; \
+	esac; \
+	node_dir="/usr/local/lib/nodejs/node-v${NODE_VERSION}-linux-${node_dist_arch}"; \
+	work_dir="$(mktemp -d)"; \
+	tarball_name="node-v${NODE_VERSION}-linux-${node_dist_arch}.tar.gz"; \
+	curl -fsSL --retry 3 -o "${work_dir}/${tarball_name}" \
+		"https://nodejs.org/dist/v${NODE_VERSION}/${tarball_name}"; \
+	curl -fsSL --retry 3 -o "${work_dir}/SHASUMS256.txt" \
+		"https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"; \
+	# sha256sum -c resolves the listed filename relative to the cwd, so the
+	# verification runs inside the download directory with the canonical name.
+	(cd "$work_dir" && grep " ${tarball_name}$" SHASUMS256.txt | sha256sum -c -); \
+	mkdir -p /usr/local/lib/nodejs; \
+	tar -xzf "${work_dir}/${tarball_name}" -C /usr/local/lib/nodejs; \
+	ln -sfn "$node_dir/bin/node" /usr/local/bin/node; \
+	ln -sfn "$node_dir/bin/npm" /usr/local/bin/npm; \
+	ln -sfn "$node_dir/bin/npx" /usr/local/bin/npx; \
+	ln -sfn "$node_dir/bin/corepack" /usr/local/bin/corepack; \
+	rm -f "${work_dir}/${tarball_name}" "${work_dir}/SHASUMS256.txt"; \
+	rmdir "$work_dir"; \
+	node --version && npm --version
+
+# Keep user-installed npm CLIs and their configuration outside root-owned
+# system prefixes. Lifecycle scripts reinforce these permissions after named
+# volumes are mounted, but the base directories must also be correct before
+# VS Code attaches for the first time.
+RUN install -d -m 0755 -o vscode -g vscode \
+    /home/vscode/.local \
+    /home/vscode/.local/bin \
+    /home/vscode/.npm \
+    && install -d -m 0700 -o vscode -g vscode \
+    /home/vscode/.config/lit-ledger
 
 # Remove the broken Yarn apt repository that ships inside the base image via
 # the Oryx SDK manager.  The missing GPG key causes every downstream

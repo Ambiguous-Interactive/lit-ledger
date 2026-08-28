@@ -1,8 +1,23 @@
 import "@testing-library/jest-dom/vitest";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { server } from "./msw-server";
 import { __resetAuthTokenForTests } from "@/lib/auth-token";
+
+// ---------------------------------------------------------------------------
+// Async wait budget
+// ---------------------------------------------------------------------------
+//
+// testing-library's `waitFor` defaults to 1000ms, independent of vitest's
+// `testTimeout`. That mismatch is a latent flake source: vitest.config.ts
+// declares a 15s budget, so the suite reads as generous while every individual
+// wait actually gives up after one second. Tests that mount a lazy route and
+// wait on an MSW-backed fetch sit close to that line and tip over on the
+// slowest runner (windows-latest) whenever dependency timing shifts.
+//
+// 5s is comfortably inside the 15s test timeout, so a genuinely broken
+// assertion still fails within the test's own budget rather than hanging.
+configure({ asyncUtilTimeout: 5_000 });
 
 // ---------------------------------------------------------------------------
 // MSW lifecycle

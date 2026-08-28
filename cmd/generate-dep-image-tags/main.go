@@ -20,15 +20,41 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/wallstop/lit-ledger/internal/supervisor"
 )
 
-var imagePatterns = map[string]*regexp.Regexp{
-	"calibre": regexp.MustCompile(`linuxserver/calibre:[A-Za-z0-9._-]+`),
-	"ollama":  regexp.MustCompile(`ollama/ollama:[A-Za-z0-9._-]+`),
+// Each image is referenced in two spellings: the deployable `repo:tag` form
+// and the operator-facing `repo tag` prose form used in lockstep comments.
+// Both must move together — a stale prose tag next to a "keep in lockstep"
+// comment is exactly the drift this generator exists to prevent.
+//
+// The prose pattern requires the token after the space to START WITH A DIGIT
+// so ordinary prose ("the linuxserver/calibre image") is not rewritten into a
+// version reference.
+type imageAnchor struct {
+	repo      string
+	reference *regexp.Regexp
+	prose     *regexp.Regexp
 }
 
+var imageAnchors = map[string]imageAnchor{
+	"calibre": {
+		repo:      "linuxserver/calibre",
+		reference: regexp.MustCompile(`linuxserver/calibre:[A-Za-z0-9._-]+`),
+		prose:     regexp.MustCompile(`linuxserver/calibre [0-9][A-Za-z0-9._-]*`),
+	},
+	"ollama": {
+		repo:      "ollama/ollama",
+		reference: regexp.MustCompile(`ollama/ollama:[A-Za-z0-9._-]+`),
+		prose:     regexp.MustCompile(`ollama/ollama [0-9][A-Za-z0-9._-]*`),
+	},
+}
+
+// dockerspecs.go holds the canonical consts and is governed too: rewriting the
+// consts is a no-op, but its own package docstring mirrors the same tags and
+// would otherwise be the one anchor nothing regenerates.
 var governedFiles = []string{
 	"cmd/supervisor/main.go",
 	"docker/Dockerfile.supervisor",
@@ -36,6 +62,7 @@ var governedFiles = []string{
 	"docker/docker-compose.dependencies.yml",
 	"docker/docker-compose.yml",
 	"internal/supervisor/dockerdriver.go",
+	"internal/supervisor/dockerspecs.go",
 }
 
 func main() {
@@ -75,16 +102,26 @@ func generated(path string) ([]byte, error) {
 	}
 	contents = normalizeLineEndings(contents)
 
-	for name, pattern := range imagePatterns {
+	for name, anchor := range imageAnchors {
 		image := supervisor.DefaultCalibreImage
 		if name == "ollama" {
 			image = supervisor.DefaultOllamaImage
 		}
-		if !pattern.Match(contents) {
+		tag, ok := strings.CutPrefix(image, anchor.repo+":")
+		if !ok {
+			return nil, fmt.Errorf("%s image %q does not use the %q repository", name, image, anchor.repo)
+		}
+
+		// The prose form is optional per file; the reference form is not the
+		// only accepted spelling, so require at least one of them to appear.
+		hasReference := anchor.reference.Match(contents)
+		hasProse := anchor.prose.Match(contents)
+		if !hasReference && !hasProse {
 			return nil, fmt.Errorf("missing %s image reference", name)
 		}
-		updated := pattern.ReplaceAll(contents, []byte(image))
-		contents = updated
+
+		contents = anchor.reference.ReplaceAll(contents, []byte(image))
+		contents = anchor.prose.ReplaceAll(contents, []byte(anchor.repo+" "+tag))
 	}
 	return contents, nil
 }

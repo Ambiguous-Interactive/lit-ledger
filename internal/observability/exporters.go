@@ -7,7 +7,6 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -137,8 +136,8 @@ func (e *ringLogExporter) ForceFlush(_ context.Context) error {
 
 func logToRecord(rec *log.Record) ringbuf.LogRecord {
 	attrs := make(map[string]any)
-	rec.WalkAttributes(func(kv otellog.KeyValue) bool {
-		attrs[string(kv.Key)] = logValueToAny(kv.Value)
+	rec.WalkAttributes(func(kv attribute.KeyValue) bool {
+		attrs[string(kv.Key)] = kv.Value.AsInterface()
 		return true
 	})
 	if len(attrs) == 0 {
@@ -299,21 +298,4 @@ func attributeSetToMap(set attribute.Set) map[string]any {
 		out[string(kv.Key)] = kv.Value.AsInterface()
 	}
 	return out
-}
-
-func logValueToAny(v otellog.Value) any {
-	switch v.Kind() {
-	case otellog.KindBool:
-		return v.AsBool()
-	case otellog.KindInt64:
-		return v.AsInt64()
-	case otellog.KindFloat64:
-		return v.AsFloat64()
-	case otellog.KindString:
-		return v.AsString()
-	case otellog.KindBytes:
-		return v.AsBytes()
-	default:
-		return v.AsString()
-	}
 }

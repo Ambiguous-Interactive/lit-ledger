@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -92,11 +93,35 @@ func TestRingLogExporter_Export(t *testing.T) {
 	provider := log.NewLoggerProvider(log.WithProcessor(log.NewSimpleProcessor(exp)))
 	logger := provider.Logger("ring-test")
 
+	// One case per attribute.Value kind the SDK can carry, so the
+	// Value.AsInterface() conversion in logToRecord stays pinned to a
+	// concrete Go type per kind rather than collapsing to strings.
+	attrs := []attribute.KeyValue{
+		attribute.String("user", "alice"),
+		attribute.Bool("admin", true),
+		attribute.Int64("attempt", 3),
+		attribute.Float64("elapsed", 1.5),
+		attribute.StringSlice("tags", []string{"a", "b"}),
+		attribute.BoolSlice("flags", []bool{true, false}),
+		attribute.Int64Slice("codes", []int64{7, 8}),
+		attribute.Float64Slice("ratios", []float64{0.5, 2.5}),
+	}
+	want := map[string]any{
+		"user":    "alice",
+		"admin":   true,
+		"attempt": int64(3),
+		"elapsed": 1.5,
+		"tags":    []string{"a", "b"},
+		"flags":   []bool{true, false},
+		"codes":   []int64{7, 8},
+		"ratios":  []float64{0.5, 2.5},
+	}
+
 	var rec otellog.Record
 	rec.SetTimestamp(time.Unix(1700000000, 0).UTC())
 	rec.SetSeverity(otellog.SeverityInfo1)
-	rec.SetBody(otellog.StringValue("hello"))
-	rec.AddAttributes(otellog.String("user", "alice"))
+	rec.SetBody(attribute.StringValue("hello"))
+	rec.AddAttributes(attrs...)
 	logger.Emit(context.Background(), rec)
 
 	if err := provider.Shutdown(context.Background()); err != nil {
@@ -113,8 +138,18 @@ func TestRingLogExporter_Export(t *testing.T) {
 	if got[0].Severity != "INFO" {
 		t.Fatalf("Severity = %q, want INFO", got[0].Severity)
 	}
-	if got[0].Attributes["user"] != "alice" {
-		t.Fatalf("Attributes[user] = %v, want alice", got[0].Attributes["user"])
+	if len(got[0].Attributes) != len(want) {
+		t.Fatalf("Attributes = %v, want %d entries", got[0].Attributes, len(want))
+	}
+	for key, wantValue := range want {
+		gotValue, ok := got[0].Attributes[key]
+		if !ok {
+			t.Errorf("Attributes[%q] missing", key)
+			continue
+		}
+		if !reflect.DeepEqual(gotValue, wantValue) {
+			t.Errorf("Attributes[%q] = %#v, want %#v", key, gotValue, wantValue)
+		}
 	}
 }
 

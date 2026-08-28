@@ -22,7 +22,7 @@ tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/db-portability-policy-XXXXXX")"
 
 write_minimal_repo() {
     local root="$1"
-    mkdir -p "$root/docs/adr" "$root/internal/db/migrations"
+    mkdir -p "$root/docs/adr" "$root/internal/db/migrations" "$root/.llm/skills"
     cat > "$root/docs/adr/0003-database-portability-strategy.md" <<'EOF'
 # 0003 - Database portability strategy
 
@@ -36,10 +36,14 @@ Markers:
 -- lit-ledger:db-portability postgres-only-approved ADR-0003
 ```
 EOF
-    cat > "$root/PLAN.md" <<'EOF'
-# Plan
+    cat > "$root/.llm/skills/platform-invariants.md" <<'EOF'
+# Skill: Platform Invariants
 
-- [x] Introduce a database portability strategy.
+## Database Portability
+
+The database portability strategy is
+[ADR 0003](../../docs/adr/0003-database-portability-strategy.md): every
+migration after the baseline declares a `lit-ledger:db-portability` marker.
 EOF
     cat > "$root/internal/db/migrations/026_book_cover_generation.sql" <<'EOF'
 ALTER TABLE books ADD COLUMN cover_generated_at INTEGER;
@@ -404,6 +408,29 @@ cat > "$case_root/internal/db/migrations/postgres/027_accounts.sql" <<'EOF'
 CREATE INDEX CONCURRENTLY idx_users_name ON users (name);
 EOF
 expect_policy_pass "$case_root" "Postgres-only migration with transaction directive should pass"
+
+case_root="$tmp_root/missing-invariants-file"
+write_minimal_repo "$case_root"
+rm -f "$case_root/.llm/skills/platform-invariants.md"
+expect_policy_fail "$case_root" "missing platform-invariants.md should fail"
+
+case_root="$tmp_root/invariants-without-adr-pointer"
+write_minimal_repo "$case_root"
+cat > "$case_root/.llm/skills/platform-invariants.md" <<'EOF'
+# Skill: Platform Invariants
+
+Migrations declare a `lit-ledger:db-portability` marker.
+EOF
+expect_policy_fail "$case_root" "invariants without the ADR 0003 pointer should fail"
+
+case_root="$tmp_root/invariants-without-marker-rule"
+write_minimal_repo "$case_root"
+cat > "$case_root/.llm/skills/platform-invariants.md" <<'EOF'
+# Skill: Platform Invariants
+
+See [ADR 0003](../../docs/adr/0003-database-portability-strategy.md).
+EOF
+expect_policy_fail "$case_root" "invariants without the marker rule should fail"
 
 expect_policy_pass "$REPO_ROOT" "repository policy should pass"
 

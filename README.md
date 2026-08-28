@@ -39,6 +39,33 @@ export FS_BROWSE_ROOTS="/Volumes/Archive:/Users/Shared/Library"
 
 Security note: any directory listed in `FS_BROWSE_ROOTS` is reachable through the file-picker UI for any authenticated operator. Only expose directories you are comfortable letting UI users enumerate.
 
+### Media storage
+
+Uploaded library files are stored through a provider chosen at startup.
+
+| Variable                            | Default            | Description                                                                                                |
+| ----------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `STORAGE_PROVIDER`                  | `local`            | `local` for filesystem storage, `s3` for an S3 bucket. Case-insensitive.                                   |
+| `STORAGE_LOCAL_ROOT`                | `<DATA_DIR>/media` | Directory the `local` provider stores objects under. Created owner-only if missing.                        |
+| `STORAGE_S3_BUCKET`                 | —                  | Bucket name. Required when `STORAGE_PROVIDER=s3`.                                                          |
+| `STORAGE_S3_REGION`                 | —                  | Bucket region. Required when `STORAGE_PROVIDER=s3`.                                                        |
+| `STORAGE_S3_PREFIX`                 | —                  | Optional key prefix scoping every object to a bucket sub-path. Surrounding slashes are trimmed.            |
+| `STORAGE_S3_ENDPOINT`               | —                  | Service endpoint override, for pointing tests at an S3-compatible server. Leave unset in production.       |
+| `STORAGE_S3_KMS_KEY_ID`             | —                  | Selects SSE-KMS. Unset means SSE-S3.                                                                       |
+| `STORAGE_PRESIGN_TTL`               | `15m`              | Lifetime of presigned upload/download URLs. Must be positive and at most 7 days (the SigV4 ceiling).       |
+| `STORAGE_PRODUCTION`                | `false`            | Marks this process as the managed AWS deployment, where task-local disk is not durable.                    |
+| `STORAGE_ALLOW_LOCAL_IN_PRODUCTION` | `false`            | Explicit escape hatch for running a production build on durable local disk outside the managed deployment. |
+
+Durability note: with `STORAGE_PRODUCTION=true`, the server refuses to start on
+`local` storage unless `STORAGE_ALLOW_LOCAL_IN_PRODUCTION=true`. The managed AWS
+runtime is disposable, so local media there would be discarded on every
+replacement; failing at boot turns silent data loss into an obvious
+misconfiguration. Self-hosted single-node installs on durable disk set both
+flags deliberately.
+
+S3 credentials are never read from application config — they come from the AWS
+task role or instance identity.
+
 ## Configuration
 
 Runtime configuration is persisted in the `app_config` SQLite table and can be edited via the Settings page or the `PUT /api/config/:key` endpoint. Notable keys:
@@ -82,6 +109,15 @@ definition with:
 ```sh
 bash scripts/devcontainer-vscodium.sh --recreate
 ```
+
+The same container definition works with VS Code's Dev Containers extension.
+It keeps npm's cache and global prefix under the `vscode` user's home directory,
+so both workspace `npm install` and global CLI installs run without `sudo`.
+Codex, OpenCode, and Nanocoder are installed from their npm `latest` tags on
+create/rebuild and refreshed on each later container start. Restart refreshes
+use bounded npm network retries; if the registry is temporarily unavailable,
+the container remains usable only when each previously installed CLI and its
+package version can still be verified. A missing or broken CLI remains fatal.
 
 Use `DEVPOD_WORKSPACE_ID` when working with more than one checkout. The
 launcher defaults to `lit-ledger`.

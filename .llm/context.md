@@ -194,7 +194,9 @@ Significant changes go through multi-stage review:
 - OpenAPI object schemas closed with `additionalProperties: false` MUST NOT be extended via `allOf`; flatten the final schema or close only the final object.
 - All exported Go symbols require doc comments
 - Markdown code blocks require language specifiers
-- PLAN.md / docs: `- [x]` claims full completion. If a sub-item is deferred, split into shipped `[x]` + deferred `[ ]` halves; never check a parent whose body says "deferred / TODO / still needs / remains Phase N". Linter also flags sibling-style mixing and plain-parents with all-`[x]` descendants. See [apply-completeness](./skills/apply-completeness.md). Run `make lint-plan-checkboxes`.
+- PLAN.md is remaining work only — a backlog, not a work log. Completing an item means recording it in `progress/session-NNN-*.md` (+ `CHANGELOG.md` if user-visible) and **deleting** it from PLAN.md, never checking a box. No `- [x]`, no `✅` evidence, no bullet body over 10 lines, 800-line budget. See [lean-planning-docs](./skills/lean-planning-docs.md). Run `make lint-plan-leanness`.
+- Docs checkboxes: `- [x]` claims full completion. If a sub-item is deferred, split into shipped `[x]` + deferred `[ ]` halves; never check a parent whose body says "deferred / TODO / still needs / remains Phase N". Linter also flags sibling-style mixing and plain-parents with all-`[x]` descendants. See [apply-completeness](./skills/apply-completeness.md). Run `make lint-plan-checkboxes`.
+- Cross-cutting platform rules are not restated in PLAN.md: see [platform-invariants](./skills/platform-invariants.md) and [platform-test-matrix](./skills/platform-test-matrix.md).
 
 ### Changelog Rules
 

@@ -13,15 +13,24 @@
     "dockerfile": "Dockerfile"
   },
   "remoteUser": "vscode",
+  "updateRemoteUserUID": true,
+  "remoteEnv": {
+    "PATH": "/home/vscode/.local/bin:${containerEnv:PATH}",
+    "NPM_CONFIG_CACHE": "/home/vscode/.npm"
+    // NOTE: do not export NPM_CONFIG_PREFIX here. The user-owned npm prefix
+    // (/home/vscode/.local) is configured in ~/.npmrc by on-create.sh.
+    // Exporting the variable globally breaks node version managers (nvm
+    // refuses to initialize) and overrides the npm user config.
+  },
   // --------------------------------------------------------------------------
   // Features — languages, runtimes, and CLI tools
   // --------------------------------------------------------------------------
   // Python comes from the Bookworm base image. The Python Feature adds
   // Microsoft-only Pylance metadata that VSCodium cannot install from Open VSX.
+  // Node.js is installed at a fixed /usr/local path by the Dockerfile (the
+  // nvm-based node feature is incompatible with the user-owned npm prefix
+  // configured in ~/.npmrc and leaves non-interactive shells without node).
   "features": {
-    "ghcr.io/devcontainers/features/node:2": {
-      "version": "22"
-    },
     "ghcr.io/devcontainers/features/github-cli:1": {},
     "ghcr.io/devcontainers/features/powershell:2": {}
   },
@@ -45,6 +54,8 @@
   // --------------------------------------------------------------------------
   "onCreateCommand": "bash .devcontainer/on-create.sh",
   "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "postStartCommand": "bash .devcontainer/post-start.sh",
+  "waitFor": "postCreateCommand",
   // --------------------------------------------------------------------------
   // VS Code customizations
   // --------------------------------------------------------------------------

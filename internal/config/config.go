@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wallstop/lit-ledger/internal/oidcurl"
 	"github.com/wallstop/lit-ledger/internal/pathutil"
+	"github.com/wallstop/lit-ledger/internal/storage"
 )
 
 type writableProbe interface {
@@ -81,6 +83,11 @@ type Config struct {
 	// Populated by LIBRARYTHING_REST_BASE so integration tests can point
 	// the client at an httptest.Server.
 	LibraryThingRestBase string
+	// Storage selects and configures the blob backend for uploaded library
+	// files. It is validated during Load, so a deployment that would silently
+	// write user media onto disposable disk fails to boot instead.
+	Storage storage.Config
+
 	// LibraryThingRssBase overrides the LibraryThing RSS base URL
 	// consumed by the connector's Sync path. Empty means use the
 	// production default (https://www.librarything.com). Populated by
@@ -105,6 +112,10 @@ func Load() (*Config, error) {
 		OllamaURL:            "http://localhost:11434",
 		OllamaModel:          "llama3.2",
 		OllamaEmbedModel:     "nomic-embed-text",
+		Storage: storage.Config{
+			Kind:       storage.KindLocal,
+			PresignTTL: storage.DefaultPresignTTL,
+		},
 	}
 
 	if v := os.Getenv("PORT"); v != "" {
@@ -242,6 +253,10 @@ func Load() (*Config, error) {
 	}
 	if v := os.Getenv("LIBRARYTHING_RSS_BASE"); v != "" {
 		cfg.LibraryThingRssBase = v
+	}
+
+	if err := loadStorageConfig(cfg); err != nil {
+		return nil, err
 	}
 
 	if err := ensureDirectorySettingPath(cfg.DataDir, "DATA_DIR", cfg.DataDir); err != nil {
@@ -684,9 +699,85 @@ func ApplyDataDirOverride(cfg *Config, override string) error {
 		}
 	}
 
+	newLocalRoot, err := reanchorStorageRoot(cfg.Storage.LocalRoot, previousDataDir, cleanOverride)
+	if err != nil {
+		return fmt.Errorf("%s: %w", AppConfigKeyDataDirectoryOverride, err)
+	}
+
 	cfg.DataDir = cleanOverride
 	cfg.DBPath = newDBPath
+	cfg.Storage.LocalRoot = newLocalRoot
 	return nil
+}
+
+// reanchorStorageRoot decides whether the local media root follows a data
+// directory override, mirroring the DBPath rules above.
+//
+// The default root is derived from DataDir (`<DATA_DIR>/media`), so leaving it
+// behind on an override would silently split library files away from the active
+// data directory — new uploads would land beside the old database. A root the
+// operator set explicitly OUTSIDE the previous data directory is deliberate and
+// is preserved.
+//
+// The sub-path is preserved rather than rebuilt from the base name, so a
+// configured `<DATA_DIR>/nested/media` re-anchors as `<override>/nested/media`.
+//
+// Containment and suffix extraction MUST use the same case semantics.
+// pathutil.HasPathPrefix folds case on Windows and macOS; filepath.Rel does
+// not. Mixing them lets a root that differs from the data directory only by
+// case pass containment and then produce a `..`-prefixed suffix — for example
+// Rel("/srv/data", "/srv/Data/media") is "../Data/media", which rejoins to
+// "/srv/Data/media" and silently pins the media root back to the OLD location
+// the override was meant to leave. The suffix is therefore taken by dropping
+// the data directory's segment count, and the result is re-checked for
+// containment so an unexpected shape fails closed instead of escaping.
+func reanchorStorageRoot(localRoot, previousDataDir, override string) (string, error) {
+	if localRoot == "" || previousDataDir == "" {
+		return localRoot, nil
+	}
+	if !pathutil.HasPathPrefix(localRoot, previousDataDir) {
+		return localRoot, nil
+	}
+
+	absRoot, err := filepath.Abs(localRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolving absolute storage root %q: %w", localRoot, err)
+	}
+	absPrevious, err := filepath.Abs(previousDataDir)
+	if err != nil {
+		return "", fmt.Errorf("resolving absolute data directory %q: %w", previousDataDir, err)
+	}
+
+	rootSegments := pathSegments(absRoot)
+	previousSegments := pathSegments(absPrevious)
+	if len(rootSegments) < len(previousSegments) {
+		return "", fmt.Errorf(
+			"storage root %q is shorter than data directory %q despite being contained in it",
+			localRoot, previousDataDir,
+		)
+	}
+
+	reanchored := filepath.Join(append([]string{override}, rootSegments[len(previousSegments):]...)...)
+	if !pathutil.HasPathPrefix(reanchored, override) {
+		return "", fmt.Errorf(
+			"re-anchoring storage root %q under %q escaped the target directory (got %q)",
+			localRoot, override, reanchored,
+		)
+	}
+	return reanchored, nil
+}
+
+// pathSegments splits a cleaned absolute path into its non-empty path
+// components, excluding any volume name, so two paths can be compared and
+// sliced by depth rather than by byte length (which case folding does not
+// preserve).
+func pathSegments(path string) []string {
+	trimmed := strings.TrimPrefix(path, filepath.VolumeName(path))
+	trimmed = strings.Trim(filepath.ToSlash(filepath.Clean(trimmed)), "/")
+	if trimmed == "" || trimmed == "." {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
 }
 
 // dbPathIsUnderDir reports whether dbPath is lexically contained within dir.
@@ -713,4 +804,67 @@ func dbPathIsUnderDir(dbPath, dir string) (bool, error) {
 		return false, nil
 	}
 	return pathutil.HasPathPrefix(absDB, absDir), nil
+}
+
+// loadStorageConfig reads the STORAGE_* environment contract into cfg.Storage
+// and validates it.
+//
+// The default is local storage rooted under DATA_DIR, which is what a
+// development or single-node self-hosted install wants. Production deployments
+// must opt into S3 (or explicitly acknowledge durable local disk) — see
+// [storage.Config.Validate].
+func loadStorageConfig(cfg *Config) error {
+	if v := strings.TrimSpace(os.Getenv("STORAGE_PROVIDER")); v != "" {
+		cfg.Storage.Kind = storage.Kind(strings.ToLower(v))
+	}
+	if v := strings.TrimSpace(os.Getenv("STORAGE_LOCAL_ROOT")); v != "" {
+		cfg.Storage.LocalRoot = v
+	}
+	if cfg.Storage.LocalRoot == "" {
+		cfg.Storage.LocalRoot = filepath.Join(cfg.DataDir, "media")
+	}
+
+	if v := strings.TrimSpace(os.Getenv("STORAGE_S3_BUCKET")); v != "" {
+		cfg.Storage.Bucket = v
+	}
+	if v := strings.TrimSpace(os.Getenv("STORAGE_S3_REGION")); v != "" {
+		cfg.Storage.Region = v
+	}
+	if v := os.Getenv("STORAGE_S3_PREFIX"); v != "" {
+		cfg.Storage.Prefix = storage.NormalizePrefix(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("STORAGE_S3_ENDPOINT")); v != "" {
+		cfg.Storage.Endpoint = v
+	}
+	if v := strings.TrimSpace(os.Getenv("STORAGE_S3_KMS_KEY_ID")); v != "" {
+		cfg.Storage.KMSKeyID = v
+	}
+
+	if v := strings.TrimSpace(os.Getenv("STORAGE_PRESIGN_TTL")); v != "" {
+		ttl, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("parsing STORAGE_PRESIGN_TTL: %w", err)
+		}
+		cfg.Storage.PresignTTL = ttl
+	}
+
+	if v := os.Getenv("STORAGE_PRODUCTION"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("parsing STORAGE_PRODUCTION: %w", err)
+		}
+		cfg.Storage.Production = b
+	}
+	if v := os.Getenv("STORAGE_ALLOW_LOCAL_IN_PRODUCTION"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("parsing STORAGE_ALLOW_LOCAL_IN_PRODUCTION: %w", err)
+		}
+		cfg.Storage.AllowLocalInProduction = b
+	}
+
+	if err := cfg.Storage.Validate(); err != nil {
+		return fmt.Errorf("invalid storage configuration: %w", err)
+	}
+	return nil
 }

@@ -80,7 +80,8 @@ jobs:
     name: PLAN.md Contracts
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The checkbox linter is warning-only; the low-cost AWS contract is strict.
+    # The checkbox linter is warning-only; the low-cost AWS and leanness
+    # contracts are strict.
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -101,6 +102,12 @@ jobs:
 
       - name: Run PLAN.md low-cost AWS contract tests
         run: node --test scripts/check-plan-aws-lowcost.test.mjs
+
+      - name: Run PLAN.md leanness contract
+        run: node scripts/check-plan-leanness.mjs
+
+      - name: Run PLAN.md leanness contract tests
+        run: node --test scripts/check-plan-leanness.test.mjs
 
   lint-backend:
     name: Lint Backend

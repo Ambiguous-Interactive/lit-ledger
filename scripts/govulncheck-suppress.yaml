@@ -65,7 +65,11 @@ suppressions:
       patched release.
     tracking_url: https://pkg.go.dev/vuln/GO-2026-4887
     accepted_at: 2026-05-01
-    review_by: 2026-08-01
+    review_by: 2026-09-30
+    # Re-checked 2026-08-28: `go list -m -versions github.com/docker/docker`
+    # tops out at v28.5.2+incompatible, which go.mod already pins, so no fixed
+    # Go-importable release exists yet. The unreachability rationale above is
+    # unchanged.
 
   - id: GO-2026-4883
     module: github.com/docker/docker
@@ -80,22 +84,8 @@ suppressions:
       upstream for a published patched release.
     tracking_url: https://pkg.go.dev/vuln/GO-2026-4883
     accepted_at: 2026-05-01
-    review_by: 2026-08-01
-
-  - id: GO-2026-5668
-    module: github.com/docker/docker
-    reason: |
-      Docker cp mountpoint creation race that can create empty files or
-      directories on the host. The vulnerable behavior requires docker cp or
-      direct calls to PUT/HEAD /containers/{id}/archive against a running
-      container. lit-ledger's supervisor SDK adapter deliberately has no
-      archive/copy methods and the RPC surface only reconciles the pinned
-      Calibre/Ollama dependency containers through lifecycle, logs, image
-      pull/inspect, and health probes. No user-controlled API reaches Docker
-      archive endpoints. The current github.com/docker/docker module remains
-      v28.5.2+incompatible with no patched release published; re-check upstream
-      and remove this suppression once a fixed Go-importable release is
-      available.
-    tracking_url: https://pkg.go.dev/vuln/GO-2026-5668
-    accepted_at: 2026-06-26
-    review_by: 2026-07-26
+    review_by: 2026-09-30
+    # Re-checked 2026-08-28: `go list -m -versions github.com/docker/docker`
+    # tops out at v28.5.2+incompatible, which go.mod already pins, so no fixed
+    # Go-importable release exists yet. The unreachability rationale above is
+    # unchanged.

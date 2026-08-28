@@ -10,11 +10,718 @@ readonly DEVCONTAINER_LOCK=".devcontainer/devcontainer-lock.json"
 readonly DEVCONTAINER_DOCKERFILE=".devcontainer/Dockerfile"
 readonly DEVCONTAINER_ON_CREATE=".devcontainer/on-create.sh"
 readonly DEVCONTAINER_POST_CREATE=".devcontainer/post-create.sh"
+readonly DEVCONTAINER_POST_START=".devcontainer/post-start.sh"
 readonly DEVCONTAINER_VSCODIUM_LAUNCHER="scripts/devcontainer-vscodium.sh"
 
-assert_devcontainer_node_feature() {
+assert_ai_cli_restart_behavior() {
+	local fixture_dir=""
+	local fake_bin=""
+	local config_dir=""
+	local online_sentinel=""
+	local broken_sentinel=""
+	local repair_sentinel=""
+	local marker_observed_sentinel=""
+	local moving_tag_state_dir=""
+	local install_log=""
+	local install_requests=""
+	local output=""
+	local rc=0
+	local binary=""
+	local expected_spec=""
+
+	if ! contract_assign_temp_dir \
+		fixture_dir \
+		"devcontainer AI CLI restart fixture must be creatable" \
+		"$DEVCONTAINER_ON_CREATE" \
+		"tempdir"; then
+		return 0
+	fi
+
+	fake_bin="$fixture_dir/bin"
+	config_dir="$fixture_dir/config"
+	online_sentinel="$fixture_dir/online-attempted"
+	broken_sentinel="$fixture_dir/nanocoder-broken"
+	repair_sentinel="$fixture_dir/nanocoder-repaired"
+	marker_observed_sentinel="$fixture_dir/marker-observed-during-verification"
+	moving_tag_state_dir="$fixture_dir/moving-tag-state"
+	install_log="$fixture_dir/install-requests"
+	mkdir -p "$fake_bin" "$config_dir" "$fixture_dir/home" "$moving_tag_state_dir"
+
+	cat >"$fake_bin/npm" <<'SH'
+#!/usr/bin/env bash
+set -u
+
+case "${1:-}" in
+config)
+	exit 0
+	;;
+list)
+	package_name="${3:-unknown}"
+	version="1.0.0"
+	if [[ "${FAKE_NPM_MODE:-unavailable}" == "moving-tag" ]]; then
+		case "$package_name" in
+		"@anthropic-ai/claude-code") package_key="claude" ;;
+		"@openai/codex") package_key="codex" ;;
+		"opencode-ai") package_key="opencode" ;;
+		"@nanocollective/nanocoder") package_key="nanocoder" ;;
+		*) exit 1 ;;
+		esac
+		state_file="${FAKE_NPM_STATE_DIR:?}/${package_key}"
+		version="0.9.0"
+		if [[ -f "$state_file" ]]; then
+			version="$(<"$state_file")"
+		fi
+	elif [[ "$package_name" == "@nanocollective/nanocoder" && -e "${FAKE_NPM_REPAIR_SENTINEL:-}" ]]; then
+		version="2.0.0"
+	fi
+	printf '{"dependencies":{"%s":{"version":"%s"}}}\n' "$package_name" "$version"
+	exit 0
+	;;
+view)
+	: >"${FAKE_NPM_ONLINE_SENTINEL:?}"
+	if [[ "${FAKE_NPM_MODE:-unavailable}" == "moving-tag" ]]; then
+		printf '1.0.0\n'
+		exit 0
+	fi
+	if [[ "${FAKE_NPM_MODE:-unavailable}" == "repair" ]]; then
+		if [[ "${2:-}" == "@nanocollective/nanocoder@latest" ]]; then
+			printf '2.0.0\n'
+		else
+			printf '1.0.0\n'
+		fi
+		exit 0
+	fi
+	exit 1
+	;;
+install)
+	: >"${FAKE_NPM_ONLINE_SENTINEL:?}"
+	if [[ "${FAKE_NPM_MODE:-unavailable}" == "moving-tag" ]]; then
+		package_spec="${!#}"
+		printf '%s\n' "$package_spec" >>"${FAKE_NPM_INSTALL_LOG:?}"
+		case "$package_spec" in
+		"@anthropic-ai/claude-code@1.0.0") package_key="claude"; version="1.0.0" ;;
+		"@openai/codex@1.0.0") package_key="codex"; version="1.0.0" ;;
+		"opencode-ai@1.0.0") package_key="opencode"; version="1.0.0" ;;
+		"@nanocollective/nanocoder@1.0.0") package_key="nanocoder"; version="1.0.0" ;;
+		"@anthropic-ai/claude-code@latest") package_key="claude"; version="2.0.0" ;;
+		"@openai/codex@latest") package_key="codex"; version="2.0.0" ;;
+		"opencode-ai@latest") package_key="opencode"; version="2.0.0" ;;
+		"@nanocollective/nanocoder@latest") package_key="nanocoder"; version="2.0.0" ;;
+		*) exit 1 ;;
+		esac
+		printf '%s\n' "$version" >"${FAKE_NPM_STATE_DIR:?}/${package_key}"
+		exit 0
+	fi
+	if [[ "${FAKE_NPM_MODE:-unavailable}" == "repair" ]]; then
+		package_spec="${!#}"
+		if [[ "$package_spec" == "@nanocollective/nanocoder@2.0.0" ]]; then
+			: >"${FAKE_NPM_REPAIR_SENTINEL:?}"
+			rm -f "${FAKE_NANOCODER_BROKEN_SENTINEL:?}"
+		fi
+		exit 0
+	fi
+	exit 1
+	;;
+*)
+	exit 2
+	;;
+esac
+SH
+
+	cat >"$fake_bin/fake-ai-cli" <<'SH'
+#!/usr/bin/env bash
+set -u
+
+binary_name="${0##*/}"
+if [[ -n "${FAKE_AI_CREATE_MARKER:-}" && -e "$FAKE_AI_CREATE_MARKER" ]]; then
+	: >"${FAKE_MARKER_OBSERVED_SENTINEL:?}"
+fi
+if [[ "$binary_name" == "nanocoder" && -n "${FAKE_NANOCODER_BROKEN_SENTINEL:-}" && -e "$FAKE_NANOCODER_BROKEN_SENTINEL" ]]; then
+	exit 1
+fi
+printf '%s 1.0.0\n' "$binary_name"
+SH
+
+	for binary in claude codex opencode nanocoder; do
+		cp "$fake_bin/fake-ai-cli" "$fake_bin/$binary"
+	done
+	chmod 0755 "$fake_bin/npm" "$fake_bin/fake-ai-cli" "$fake_bin/claude" "$fake_bin/codex" "$fake_bin/opencode" "$fake_bin/nanocoder"
+
+	: >"$config_dir/.ai-clis-on-create-complete"
+	set +e
+	output="$(
+		HOME="$fixture_dir/home" \
+			PATH="$fake_bin:$PATH" \
+			NPM_CONFIG_PREFIX="$fixture_dir/home/npm-prefix" \
+			NPM_CONFIG_CACHE="$fixture_dir/home/npm-cache" \
+			LIT_LEDGER_AI_CONFIG_DIR="$config_dir" \
+			FAKE_NPM_ONLINE_SENTINEL="$online_sentinel" \
+			FAKE_NPM_REPAIR_SENTINEL="$repair_sentinel" \
+			FAKE_NANOCODER_BROKEN_SENTINEL="$broken_sentinel" \
+			FAKE_AI_CREATE_MARKER="$config_dir/.ai-clis-on-create-complete" \
+			FAKE_MARKER_OBSERVED_SENTINEL="$marker_observed_sentinel" \
+			bash "$DEVCONTAINER_POST_START" 2>&1
+	)"
+	rc=$?
+	set -e
+	if ((rc != 0)); then
+		contract_record_failure \
+			"first post-start after create must verify installed AI CLIs without a redundant registry request" \
+			"$DEVCONTAINER_POST_START" \
+			"exit" \
+			"exit=${rc}: ${output}"
+	elif [[ -e "$online_sentinel" ]]; then
+		contract_record_failure \
+			"first post-start after create must skip the redundant online AI CLI refresh" \
+			"$DEVCONTAINER_POST_START" \
+			"online-request" \
+			"npm view/install was invoked"
+	elif [[ -e "$config_dir/.ai-clis-on-create-complete" ]]; then
+		contract_record_failure \
+			"first post-start must consume the successful on-create marker" \
+			"$DEVCONTAINER_POST_START" \
+			"marker" \
+			"marker remains"
+	elif [[ -e "$marker_observed_sentinel" ]]; then
+		contract_record_failure \
+			"first post-start must consume the on-create marker before verifying AI CLIs" \
+			"$DEVCONTAINER_POST_START" \
+			"marker-order" \
+			"an AI CLI observed the marker during verification"
+	fi
+
+	set +e
+	output="$(
+		HOME="$fixture_dir/home" \
+			PATH="$fake_bin:$PATH" \
+			NPM_CONFIG_PREFIX="$fixture_dir/home/npm-prefix" \
+			NPM_CONFIG_CACHE="$fixture_dir/home/npm-cache" \
+			LIT_LEDGER_AI_CONFIG_DIR="$config_dir" \
+			FAKE_NPM_ONLINE_SENTINEL="$online_sentinel" \
+			FAKE_NPM_REPAIR_SENTINEL="$repair_sentinel" \
+			FAKE_NANOCODER_BROKEN_SENTINEL="$broken_sentinel" \
+			FAKE_AI_CREATE_MARKER="$config_dir/.ai-clis-on-create-complete" \
+			FAKE_MARKER_OBSERVED_SENTINEL="$marker_observed_sentinel" \
+			bash "$DEVCONTAINER_POST_START" 2>&1
+	)"
+	rc=$?
+	set -e
+	if ((rc != 0)) || [[ "$output" != *"using verified installed version 1.0.0"* ]]; then
+		contract_record_failure \
+			"later post-start must keep verified installed AI CLIs when the npm registry is unavailable" \
+			"$DEVCONTAINER_POST_START" \
+			"offline-fallback" \
+			"exit=${rc}: ${output}"
+	fi
+
+	rm -f "$online_sentinel" "$repair_sentinel" "$marker_observed_sentinel"
+	: >"$config_dir/.ai-clis-on-create-complete"
+	: >"$broken_sentinel"
+	set +e
+	output="$(
+		HOME="$fixture_dir/home" \
+			PATH="$fake_bin:$PATH" \
+			NPM_CONFIG_PREFIX="$fixture_dir/home/npm-prefix" \
+			NPM_CONFIG_CACHE="$fixture_dir/home/npm-cache" \
+			LIT_LEDGER_AI_CONFIG_DIR="$config_dir" \
+			FAKE_NPM_MODE=repair \
+			FAKE_NPM_ONLINE_SENTINEL="$online_sentinel" \
+			FAKE_NPM_REPAIR_SENTINEL="$repair_sentinel" \
+			FAKE_NANOCODER_BROKEN_SENTINEL="$broken_sentinel" \
+			FAKE_AI_CREATE_MARKER="$config_dir/.ai-clis-on-create-complete" \
+			FAKE_MARKER_OBSERVED_SENTINEL="$marker_observed_sentinel" \
+			bash "$DEVCONTAINER_POST_START" 2>&1
+	)"
+	rc=$?
+	set -e
+	if ((rc != 0)); then
+		contract_record_failure \
+			"failed first AI CLI verification must transition to a successful bounded online repair" \
+			"$DEVCONTAINER_POST_START" \
+			"repair-exit" \
+			"exit=${rc}: ${output}"
+	elif [[ -e "$config_dir/.ai-clis-on-create-complete" ]]; then
+		contract_record_failure \
+			"failed first AI CLI verification must still consume the on-create marker" \
+			"$DEVCONTAINER_POST_START" \
+			"marker" \
+			"marker remains"
+	elif [[ -e "$marker_observed_sentinel" ]]; then
+		contract_record_failure \
+			"failed first AI CLI verification must consume the marker before verification starts" \
+			"$DEVCONTAINER_POST_START" \
+			"marker-order" \
+			"an AI CLI observed the marker during failed verification"
+	elif [[ ! -e "$online_sentinel" || ! -e "$repair_sentinel" || -e "$broken_sentinel" ]]; then
+		contract_record_failure \
+			"failed first AI CLI verification must perform and verify an online repair" \
+			"$DEVCONTAINER_POST_START" \
+			"repair" \
+			"online=$(test -e "$online_sentinel" && echo yes || echo no), repaired=$(test -e "$repair_sentinel" && echo yes || echo no), broken=$(test -e "$broken_sentinel" && echo yes || echo no): ${output}"
+	elif [[ "$output" != *"Initial AI CLI verification failed; attempting a bounded online repair"* ]]; then
+		contract_record_failure \
+			"failed first AI CLI verification must make the repair transition observable" \
+			"$DEVCONTAINER_POST_START" \
+			"repair-log" \
+			"$output"
+	fi
+
+	rm -f "$online_sentinel" "$repair_sentinel" "$marker_observed_sentinel"
+	: >"$config_dir/.ai-clis-on-create-complete"
+	: >"$broken_sentinel"
+	set +e
+	output="$(
+		HOME="$fixture_dir/home" \
+			PATH="$fake_bin:$PATH" \
+			NPM_CONFIG_PREFIX="$fixture_dir/home/npm-prefix" \
+			NPM_CONFIG_CACHE="$fixture_dir/home/npm-cache" \
+			LIT_LEDGER_AI_CONFIG_DIR="$config_dir" \
+			FAKE_NPM_ONLINE_SENTINEL="$online_sentinel" \
+			FAKE_NPM_REPAIR_SENTINEL="$repair_sentinel" \
+			FAKE_NANOCODER_BROKEN_SENTINEL="$broken_sentinel" \
+			FAKE_AI_CREATE_MARKER="$config_dir/.ai-clis-on-create-complete" \
+			FAKE_MARKER_OBSERVED_SENTINEL="$marker_observed_sentinel" \
+			bash "$DEVCONTAINER_POST_START" 2>&1
+	)"
+	rc=$?
+	set -e
+	if ((rc == 0)); then
+		contract_record_failure \
+			"failed first AI CLI verification must remain fatal when online repair fails" \
+			"$DEVCONTAINER_POST_START" \
+			"missing-cli" \
+			"unexpected success: ${output}"
+	elif [[ -e "$config_dir/.ai-clis-on-create-complete" ]]; then
+		contract_record_failure \
+			"failed first AI CLI verification must consume the on-create marker even when repair fails" \
+			"$DEVCONTAINER_POST_START" \
+			"marker" \
+			"marker remains after fatal repair failure: ${output}"
+	elif [[ -e "$marker_observed_sentinel" ]]; then
+		contract_record_failure \
+			"fatal first AI CLI verification must consume the marker before verification starts" \
+			"$DEVCONTAINER_POST_START" \
+			"marker-order" \
+			"an AI CLI observed the marker during fatal verification: ${output}"
+	fi
+
+	set +e
+	output="$(
+		HOME="$fixture_dir/home" \
+			PATH="$fake_bin:$PATH" \
+			NPM_CONFIG_PREFIX="$fixture_dir/home/npm-prefix" \
+			NPM_CONFIG_CACHE="$fixture_dir/home/npm-cache" \
+			LIT_LEDGER_AI_CONFIG_DIR="$config_dir" \
+			FAKE_NPM_ONLINE_SENTINEL="$online_sentinel" \
+			FAKE_NPM_REPAIR_SENTINEL="$repair_sentinel" \
+			FAKE_NANOCODER_BROKEN_SENTINEL="$broken_sentinel" \
+			FAKE_AI_CREATE_MARKER="$config_dir/.ai-clis-on-create-complete" \
+			FAKE_MARKER_OBSERVED_SENTINEL="$marker_observed_sentinel" \
+			bash "$DEVCONTAINER_ON_CREATE" --ai-clis-only 2>&1
+	)"
+	rc=$?
+	set -e
+	if ((rc == 0)); then
+		contract_record_failure \
+			"strict create/rebuild AI CLI installs must fail when latest-version lookup is unavailable" \
+			"$DEVCONTAINER_ON_CREATE" \
+			"strict-offline" \
+			"unexpected success: ${output}"
+	fi
+
+	rm -f "$online_sentinel" "$broken_sentinel" "$repair_sentinel" "$install_log"
+	set +e
+	output="$(
+		HOME="$fixture_dir/home" \
+			PATH="$fake_bin:$PATH" \
+			NPM_CONFIG_PREFIX="$fixture_dir/home/npm-prefix" \
+			NPM_CONFIG_CACHE="$fixture_dir/home/npm-cache" \
+			LIT_LEDGER_AI_CONFIG_DIR="$config_dir" \
+			FAKE_NPM_MODE=moving-tag \
+			FAKE_NPM_STATE_DIR="$moving_tag_state_dir" \
+			FAKE_NPM_INSTALL_LOG="$install_log" \
+			FAKE_NPM_ONLINE_SENTINEL="$online_sentinel" \
+			FAKE_NPM_REPAIR_SENTINEL="$repair_sentinel" \
+			FAKE_NANOCODER_BROKEN_SENTINEL="$broken_sentinel" \
+			FAKE_AI_CREATE_MARKER="$config_dir/.ai-clis-on-create-complete" \
+			FAKE_MARKER_OBSERVED_SENTINEL="$marker_observed_sentinel" \
+			bash "$DEVCONTAINER_ON_CREATE" --ai-clis-only 2>&1
+	)"
+	rc=$?
+	set -e
+	if ((rc != 0)); then
+		contract_record_failure \
+			"AI CLI installs must use the version resolved before a moving latest-tag race" \
+			"$DEVCONTAINER_ON_CREATE" \
+			"moving-latest-exit" \
+			"exit=${rc}: ${output}"
+	else
+		if [[ -f "$install_log" ]]; then
+			install_requests="$(<"$install_log")"
+		fi
+		for expected_spec in \
+			"@anthropic-ai/claude-code@1.0.0" \
+			"@openai/codex@1.0.0" \
+			"opencode-ai@1.0.0" \
+			"@nanocollective/nanocoder@1.0.0"; do
+			if [[ "$install_requests" != *"$expected_spec"* ]]; then
+				contract_record_failure \
+					"AI CLI installs must request the exact version returned by npm view" \
+					"$DEVCONTAINER_ON_CREATE" \
+					"missing-exact-install" \
+					"missing=${expected_spec}: ${install_requests}"
+			fi
+		done
+		if [[ "$install_requests" == *"@latest"* ]]; then
+			contract_record_failure \
+				"AI CLI installs must not re-resolve a moving latest tag" \
+				"$DEVCONTAINER_ON_CREATE" \
+				"moving-latest" \
+				"$install_requests"
+		fi
+	fi
+
+	rm -f \
+		"$config_dir/.ai-clis-on-create-complete" \
+		"$online_sentinel" \
+		"$broken_sentinel" \
+		"$repair_sentinel" \
+		"$marker_observed_sentinel" \
+		"$install_log" \
+		"$moving_tag_state_dir/claude" \
+		"$moving_tag_state_dir/codex" \
+		"$moving_tag_state_dir/opencode" \
+		"$moving_tag_state_dir/nanocoder" \
+		"$fake_bin/npm" \
+		"$fake_bin/fake-ai-cli" \
+		"$fake_bin/claude" \
+		"$fake_bin/codex" \
+		"$fake_bin/opencode" \
+		"$fake_bin/nanocoder"
+	rmdir "$fake_bin" "$config_dir" "$moving_tag_state_dir" "$fixture_dir/home/.local/bin" "$fixture_dir/home/.local" "$fixture_dir/home/npm-prefix/bin" "$fixture_dir/home/npm-prefix" "$fixture_dir/home/npm-cache" "$fixture_dir/home" "$fixture_dir" 2>/dev/null || true
+}
+
+assert_nested_managed_tree_repair_behavior() {
+	local fixture_dir=""
+	local helper_script=""
+	local output=""
+	local rc=0
+	local managed_tree=""
+	local owner_uid=""
+	local owner_gid=""
+	local outside_target=""
+	local outside_owner=""
+	local outside_mode=""
+	local tree_index=0
+	local -a managed_trees=()
+	owner_uid="$(id -u)"
+	owner_gid="$(id -g)"
+
+	if [[ "$(uname -s)" != "Linux" || "$owner_uid" == "0" ]] || ! command -v sudo &>/dev/null || ! sudo -n true 2>/dev/null; then
+		printf 'SKIP: nested managed-tree ownership behavior requires a non-root Linux user with passwordless sudo\n'
+		return 0
+	fi
+
+	if ! contract_assign_temp_dir \
+		fixture_dir \
+		"devcontainer managed trees must repair nested non-owned content" \
+		"$DEVCONTAINER_ON_CREATE" \
+		"tempdir"; then
+		return 0
+	fi
+
+	helper_script="$fixture_dir/writable-helpers.sh"
+	managed_trees=(
+		"$fixture_dir/npm-prefix"
+		"$fixture_dir/npm-cache"
+		"$fixture_dir/workspace/node_modules"
+	)
+
+	awk '
+		/^ensure_writable_path\(\)/ { emit = 1 }
+		/^configure_user_npm_environment\(\)/ { exit }
+		emit { print }
+	' "$DEVCONTAINER_ON_CREATE" >"$helper_script"
+
+	# The fixture is extracted from the production script above.
+	# shellcheck disable=SC1090
+	source "$helper_script"
+
+	for managed_tree in "${managed_trees[@]}"; do
+		tree_index=$((tree_index + 1))
+		mkdir -p "$managed_tree"
+		if [[ ! -w "$managed_tree" ]]; then
+			contract_record_failure \
+				"managed-tree regression fixture must begin with a writable top directory" \
+				"$managed_tree" \
+				"fixture-root" \
+				"top directory is not writable"
+			continue
+		fi
+		sudo mkdir -p "$managed_tree/root-owned/nested"
+		sudo touch "$managed_tree/root-owned/nested/package-entry"
+		sudo chmod 0500 "$managed_tree/root-owned/nested"
+		sudo chmod 0400 "$managed_tree/root-owned/nested/package-entry"
+		outside_target="$fixture_dir/outside-target-${tree_index}"
+		sudo touch "$outside_target"
+		sudo chown root:root "$outside_target"
+		sudo chmod 0400 "$outside_target"
+		sudo ln -s "$outside_target" "$managed_tree/root-owned/outside-link"
+		outside_owner="$(stat -c '%u:%g' "$outside_target")"
+		outside_mode="$(stat -c '%a' "$outside_target")"
+		if [[ -O "$managed_tree/root-owned/nested/package-entry" ]]; then
+			contract_record_failure \
+				"managed-tree regression fixture must contain a non-owned nested entry" \
+				"$managed_tree" \
+				"fixture-descendant" \
+				"nested entry unexpectedly belongs to the invoking user"
+		fi
+		set +e
+		output="$(ensure_writable_tree "$managed_tree" "managed tree regression fixture" 2>&1)"
+		rc=$?
+		set -e
+		if ((rc != 0)); then
+			contract_record_failure \
+				"managed trees must repair nested non-owned content even when their top directory is writable" \
+				"$managed_tree" \
+				"nested-repair-exit" \
+				"exit=${rc}: ${output}"
+		elif managed_tree_needs_repair "$managed_tree"; then
+			contract_record_failure \
+				"managed-tree repair must leave every non-symlink descendant owned and writable" \
+				"$managed_tree" \
+				"nested-repair-result" \
+				"tree still requires repair"
+		elif ! touch "$managed_tree/root-owned/nested/user-write-probe"; then
+			contract_record_failure \
+				"managed-tree repair must permit normal non-admin writes below repaired descendants" \
+				"$managed_tree" \
+				"nested-write" \
+				"write probe failed"
+		elif [[ "$(stat -c '%u:%g' "$outside_target")" != "$outside_owner" || "$(stat -c '%a' "$outside_target")" != "$outside_mode" ]]; then
+			contract_record_failure \
+				"managed-tree repair must not follow symlinks into outside targets" \
+				"$outside_target" \
+				"symlink-target-mutated" \
+				"outside symlink target ownership or mode changed"
+		fi
+	done
+
+	sudo find -P "$fixture_dir" -xdev -exec chown --no-dereference "${owner_uid}:${owner_gid}" {} + 2>/dev/null || true
+	sudo find -P "$fixture_dir" -xdev -type d -exec chmod u+rwx {} + 2>/dev/null || true
+	sudo find -P "$fixture_dir" -xdev ! -type d ! -type l -exec chmod u+rw {} + 2>/dev/null || true
+	tree_index=0
+	for managed_tree in "${managed_trees[@]}"; do
+		tree_index=$((tree_index + 1))
+		rm -f "$managed_tree/root-owned/nested/user-write-probe" "$managed_tree/root-owned/nested/package-entry" "$managed_tree/root-owned/outside-link"
+		rmdir "$managed_tree/root-owned/nested" "$managed_tree/root-owned" "$managed_tree" 2>/dev/null || true
+		rm -f "$fixture_dir/outside-target-${tree_index}"
+	done
+	rmdir "$fixture_dir/workspace" 2>/dev/null || true
+	rm -f "$helper_script"
+	rmdir "$fixture_dir" 2>/dev/null || true
+}
+
+assert_managed_npm_path_safety_behavior() {
+	local fixture_dir=""
+	local helper_script=""
+	local fake_bin=""
+	local fake_sudo_log=""
+	local fake_npm_log=""
+	local case_home=""
+	local outside_dir=""
+	local outside_sentinel=""
+	local workspace_dir=""
+	local output_file=""
+	local output=""
+	local rc=0
+
+	if [[ "$(uname -s)" != "Linux" ]]; then
+		printf 'SKIP: managed npm path safety behavior requires Linux realpath semantics\n'
+		return 0
+	fi
+
+	if ! contract_assign_temp_dir \
+		fixture_dir \
+		"devcontainer npm ownership repair paths must fail closed" \
+		"$DEVCONTAINER_ON_CREATE" \
+		"tempdir"; then
+		return 0
+	fi
+
+	helper_script="$fixture_dir/writable-helpers.sh"
+	fake_bin="$fixture_dir/bin"
+	fake_sudo_log="$fixture_dir/sudo.log"
+	fake_npm_log="$fixture_dir/npm.log"
+	case_home="$fixture_dir/home"
+	outside_dir="$fixture_dir/outside"
+	outside_sentinel="$outside_dir/untouched"
+	workspace_dir="$fixture_dir/workspace"
+	output_file="$fixture_dir/case-output"
+	mkdir -p "$fake_bin" "$case_home" "$outside_dir" "$workspace_dir"
+	printf 'unchanged\n' >"$outside_sentinel"
+	chmod 0444 "$outside_sentinel"
+
+	awk '
+		/^ensure_writable_path\(\)/ { emit = 1 }
+		/^install_ai_clis_latest\(\)/ { exit }
+		emit { print }
+	' "$DEVCONTAINER_ON_CREATE" >"$helper_script"
+
+	cat >"$fake_bin/sudo" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_SUDO_LOG:?}"
+exit 97
+SH
+	cat >"$fake_bin/npm" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_NPM_LOG:?}"
+exit 0
+SH
+	chmod +x "$fake_bin/sudo" "$fake_bin/npm"
+
+	# The fixture is extracted from the production script above.
+	# shellcheck disable=SC1090
+	source "$helper_script"
+
+	run_rejected_case() {
+		local case_label="$1"
+		local prefix="$2"
+		local cache="$3"
+
+		: >"$fake_sudo_log"
+		: >"$fake_npm_log"
+		set +e
+		# The fixture environment must not leak between cases.
+		# shellcheck disable=SC2030,SC2031
+		(
+			export HOME="$case_home"
+			export PATH="$fake_bin:${PATH}"
+			export FAKE_SUDO_LOG="$fake_sudo_log"
+			export FAKE_NPM_LOG="$fake_npm_log"
+			export NPM_CONFIG_PREFIX="$prefix"
+			export NPM_CONFIG_CACHE="$cache"
+			configure_user_npm_environment
+		) >"$output_file" 2>&1
+		rc=$?
+		set -e
+		output="$(<"$output_file")"
+
+		if ((rc == 0)); then
+			contract_record_failure \
+				"unsafe npm managed paths must fail closed (${case_label})" \
+				"$DEVCONTAINER_ON_CREATE" \
+				"unsafe-path-accepted" \
+				"configure_user_npm_environment unexpectedly succeeded"
+		elif [[ -s "$fake_sudo_log" ]]; then
+			contract_record_failure \
+				"unsafe npm managed paths must be rejected before sudo repair (${case_label})" \
+				"$DEVCONTAINER_ON_CREATE" \
+				"sudo-invoked" \
+				"$(<"$fake_sudo_log")"
+		elif [[ -s "$fake_npm_log" ]]; then
+			contract_record_failure \
+				"unsafe npm managed paths must be rejected before npm configuration (${case_label})" \
+				"$DEVCONTAINER_ON_CREATE" \
+				"npm-invoked" \
+				"$(<"$fake_npm_log")"
+		fi
+	}
+
+	run_rejected_case "prefix is filesystem root" "/" "$case_home/.npm"
+	run_rejected_case "cache is HOME" "$case_home/.local" "$case_home"
+
+	: >"$fake_sudo_log"
+	set +e
+	# The fixture environment must not leak between cases.
+	# shellcheck disable=SC2030,SC2031
+	(
+		export PATH="$fake_bin:${PATH}"
+		export FAKE_SUDO_LOG="$fake_sudo_log"
+		ensure_contained_writable_tree "$outside_dir/node_modules" "$workspace_dir" "outside workspace node_modules"
+	) >"$output_file" 2>&1
+	rc=$?
+	set -e
+	output="$(<"$output_file")"
+	if ((rc == 0)); then
+		contract_record_failure \
+			"node_modules repair targets must remain contained in the canonical workspace" \
+			"$outside_dir/node_modules" \
+			"outside-workspace-accepted" \
+			"ensure_contained_writable_tree unexpectedly succeeded"
+	elif [[ -s "$fake_sudo_log" ]]; then
+		contract_record_failure \
+			"outside-workspace node_modules targets must be rejected before sudo repair" \
+			"$outside_dir/node_modules" \
+			"sudo-invoked" \
+			"$(<"$fake_sudo_log")"
+	elif [[ -e "$outside_dir/node_modules" ]]; then
+		contract_record_failure \
+			"rejected outside-workspace node_modules targets must not be created" \
+			"$outside_dir/node_modules" \
+			"outside-target-created" \
+			"directory unexpectedly exists"
+	fi
+
+	if ln -s "$outside_dir" "$case_home/prefix-escape" 2>/dev/null; then
+		run_rejected_case "prefix symlink escapes HOME" "$case_home/prefix-escape" "$case_home/.npm"
+		if [[ "$(<"$outside_sentinel")" != "unchanged" || "$(stat -c '%a' "$outside_sentinel")" != "444" ]]; then
+			contract_record_failure \
+				"rejected npm symlink escapes must leave outside targets untouched" \
+				"$outside_sentinel" \
+				"outside-target-mutated" \
+				"outside sentinel content or mode changed"
+		fi
+	else
+		contract_record_failure \
+			"npm path safety contract must exercise a symlink escape" \
+			"$case_home/prefix-escape" \
+			"fixture-symlink" \
+			"could not create symlink fixture"
+	fi
+
+	if ln -s "$outside_dir" "$workspace_dir/node-modules-escape" 2>/dev/null; then
+		: >"$fake_sudo_log"
+		set +e
+		# The fixture environment must not leak between cases.
+		# shellcheck disable=SC2030,SC2031
+		(
+			export PATH="$fake_bin:${PATH}"
+			export FAKE_SUDO_LOG="$fake_sudo_log"
+			ensure_contained_writable_tree "$workspace_dir/node-modules-escape/node_modules" "$workspace_dir" "workspace symlink escape"
+		) >"$output_file" 2>&1
+		rc=$?
+		set -e
+		output="$(<"$output_file")"
+		if ((rc == 0)); then
+			contract_record_failure \
+				"workspace node_modules symlink escapes must fail closed" \
+				"$workspace_dir/node-modules-escape" \
+				"workspace-symlink-accepted" \
+				"ensure_contained_writable_tree unexpectedly succeeded"
+		elif [[ -s "$fake_sudo_log" ]]; then
+			contract_record_failure \
+				"workspace node_modules symlink escapes must be rejected before sudo repair" \
+				"$workspace_dir/node-modules-escape" \
+				"sudo-invoked" \
+				"$(<"$fake_sudo_log")"
+		fi
+	else
+		contract_record_failure \
+			"workspace path safety contract must exercise a symlink escape" \
+			"$workspace_dir/node-modules-escape" \
+			"fixture-symlink" \
+			"could not create symlink fixture"
+	fi
+
+	chmod 0644 "$outside_sentinel"
+	rm -f "$case_home/prefix-escape" "$workspace_dir/node-modules-escape" "$outside_sentinel" "$fake_sudo_log" "$fake_npm_log" "$fake_bin/sudo" "$fake_bin/npm" "$helper_script" "$output_file"
+	rmdir "$fake_bin" "$case_home" "$outside_dir" "$workspace_dir" "$fixture_dir" 2>/dev/null || true
+}
+
+assert_devcontainer_runtime_configuration() {
 	local file="$1"
-	local description="devcontainer.json must include the official devcontainers Node feature with a version option"
+	local description="devcontainer must preserve the non-root runtime environment"
 	local status rc=0
 
 	if _contract_file_missing "$file"; then
@@ -43,37 +750,46 @@ try {
   process.exit(0);
 }
 
-if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-  console.log("invalid-shape: root is not an object");
-  process.exit(0);
+const failures = [];
+if (parsed?.remoteUser !== "vscode") {
+  failures.push("remoteUser must equal vscode");
+}
+if (parsed?.updateRemoteUserUID !== true) {
+  failures.push("updateRemoteUserUID must equal true");
+}
+if (parsed?.onCreateCommand !== "bash .devcontainer/on-create.sh") {
+  failures.push("onCreateCommand has drifted");
+}
+if (parsed?.postCreateCommand !== "bash .devcontainer/post-create.sh") {
+  failures.push("postCreateCommand has drifted");
+}
+if (parsed?.postStartCommand !== "bash .devcontainer/post-start.sh") {
+  failures.push("postStartCommand has drifted");
 }
 
-const features = parsed.features;
-if (!features || typeof features !== "object" || Array.isArray(features)) {
-  console.log("missing-features-map");
-  process.exit(0);
+const remoteEnv = parsed?.remoteEnv;
+if (!remoteEnv || typeof remoteEnv !== "object" || Array.isArray(remoteEnv)) {
+  failures.push("remoteEnv must be an object");
+} else {
+  const pathEntries = typeof remoteEnv.PATH === "string" ? remoteEnv.PATH.split(":") : [];
+  if (!pathEntries.includes("/home/vscode/.local/bin")) {
+    failures.push("remoteEnv.PATH must include /home/vscode/.local/bin");
+  }
+  if ("NPM_CONFIG_PREFIX" in remoteEnv) {
+    failures.push(
+      "remoteEnv.NPM_CONFIG_PREFIX must not be exported: it breaks node version managers and overrides the ~/.npmrc user prefix that on-create configures"
+    );
+  }
+  if (remoteEnv.NPM_CONFIG_CACHE !== "/home/vscode/.npm") {
+    failures.push("remoteEnv.NPM_CONFIG_CACHE has drifted");
+  }
 }
 
-const nodeFeaturePattern = /^ghcr\.io\/devcontainers\/features\/node:[0-9]+(?:\.[0-9]+){0,2}$/;
-const nodeFeatureKey = Object.keys(features).find((key) => nodeFeaturePattern.test(key));
-
-if (!nodeFeatureKey) {
-  console.log("missing-official-devcontainers-node-feature");
-  process.exit(0);
+if (parsed?.waitFor !== "postCreateCommand") {
+  failures.push("waitFor must equal postCreateCommand");
 }
 
-const nodeOptions = features[nodeFeatureKey];
-if (!nodeOptions || typeof nodeOptions !== "object" || Array.isArray(nodeOptions)) {
-  console.log(`invalid-node-feature-options: ${nodeFeatureKey}`);
-  process.exit(0);
-}
-
-if (typeof nodeOptions.version !== "string" || nodeOptions.version.length === 0) {
-  console.log(`missing-node-version-option: ${nodeFeatureKey}`);
-  process.exit(0);
-}
-
-console.log("ok");
+console.log(failures.length === 0 ? "ok" : failures.join("; "));
 NODE
 	)"
 	rc=$?
@@ -85,7 +801,7 @@ NODE
 	fi
 
 	if [[ "$status" != "ok" ]]; then
-		contract_record_failure "$description" "$file" "jsonc-features" "$status"
+		contract_record_failure "$description" "$file" "runtime-config" "$status"
 	fi
 }
 
@@ -616,22 +1332,22 @@ NODE
 }
 
 assert_on_create_writable_volume_preflight() {
-  local file="$1"
-  local description="on-create must repair writable cache/node_modules volumes before npm workspace install"
-  local status rc=0
+	local file="$1"
+	local description="on-create must repair writable cache/node_modules volumes before npm workspace install"
+	local status rc=0
 
-  if _contract_file_missing "$file"; then
-    return 0
-  fi
-  if [[ ! -f "$file" ]]; then
-    contract_record_failure "$description" "$file" "status" "missing"
-    _contract_record_missing_auto "$file"
-    return 0
-  fi
+	if _contract_file_missing "$file"; then
+		return 0
+	fi
+	if [[ ! -f "$file" ]]; then
+		contract_record_failure "$description" "$file" "status" "missing"
+		_contract_record_missing_auto "$file"
+		return 0
+	fi
 
-  set +e
-  status="$(
-    node - "$file" <<'NODE'
+	set +e
+	status="$(
+		node - "$file" <<'NODE'
 const fs = require("fs");
 
 const file = process.argv[2];
@@ -640,9 +1356,10 @@ const source = fs.readFileSync(file, "utf8");
 const requiredSnippets = [
   ">> Ensuring writable workspace caches and node_modules volumes...",
   "ensure_writable_path()",
+  "ensure_writable_tree()",
   "discover_node_modules_mount_targets()",
-  "/home/vscode/.cache/Microsoft",
-  "/home/vscode/.npm",
+  "${HOME}/.cache/Microsoft",
+  "${HOME}/.npm",
   "find \"$workspace_root\"",
   "-type d -name node_modules -print0",
   "package_label=\"repo root\"",
@@ -669,18 +1386,115 @@ if (preflightIndex === -1 || npmIndex === -1 || preflightIndex > npmIndex) {
 
 console.log("ok");
 NODE
-  )"
-  rc=$?
-  set -e
+	)"
+	rc=$?
+	set -e
 
-  if ((rc != 0)); then
-    contract_record_failure "$description" "$file" "node-error" "exit=${rc}"
-    return 0
-  fi
+	if ((rc != 0)); then
+		contract_record_failure "$description" "$file" "node-error" "exit=${rc}"
+		return 0
+	fi
 
-  if [[ "$status" != "ok" ]]; then
-    contract_record_failure "$description" "$file" "writable-preflight" "$status"
-  fi
+	if [[ "$status" != "ok" ]]; then
+		contract_record_failure "$description" "$file" "writable-preflight" "$status"
+	fi
+}
+
+assert_volume_mounts_use_recursive_repair() {
+	local on_create_file="$1"
+	local devcontainer_file="$2"
+	local description="every type=volume mount must be ownership-repaired recursively, not just at its mount point"
+	local status rc=0
+
+	if _contract_file_missing "$on_create_file" || _contract_file_missing "$devcontainer_file"; then
+		return 0
+	fi
+	for candidate in "$on_create_file" "$devcontainer_file"; do
+		if [[ ! -f "$candidate" ]]; then
+			contract_record_failure "$description" "$candidate" "status" "missing"
+			_contract_record_missing_auto "$candidate"
+			return 0
+		fi
+	done
+
+	set +e
+	status="$(
+		node --input-type=module - "$on_create_file" "$devcontainer_file" <<'NODE'
+import fs from "node:fs";
+import { parseJsonc } from "./scripts/lib/jsonc.mjs";
+
+// A named volume is populated by the image build under the image's UID, and
+// `updateRemoteUserUID` can renumber the container user afterwards. Repairing
+// only the mount point then leaves every nested file owned by a UID that no
+// longer exists — which is how the Go module and build caches started failing
+// `go build` after a rebuild. The shallow helper is therefore never correct for
+// a volume target.
+const onCreateFile = process.argv[2];
+const devcontainerFile = process.argv[3];
+const onCreate = fs.readFileSync(onCreateFile, "utf8");
+
+let parsed;
+try {
+  parsed = parseJsonc(fs.readFileSync(devcontainerFile, "utf8"));
+} catch (error) {
+  console.log(`invalid-jsonc: ${error.message}`);
+  process.exit(0);
+}
+
+const mounts = Array.isArray(parsed?.mounts) ? parsed.mounts : [];
+if (mounts.length === 0) {
+  console.log("no-mounts");
+  process.exit(0);
+}
+
+// Shell writes ${HOME}; devcontainer.json writes the literal home path.
+const normalize = (value) =>
+  value
+    .replace("${containerWorkspaceFolder}", "$workspace_root")
+    .replace(/^\/home\/vscode\b/, "${HOME}");
+
+const volumeTargets = new Set();
+for (const mount of mounts) {
+  if (typeof mount !== "string") continue;
+  const fields = new Map(
+    mount
+      .split(",")
+      .map((part) => part.split("="))
+      .filter((pair) => pair.length === 2)
+      .map(([key, value]) => [key.trim(), value.trim()]),
+  );
+  if (fields.get("type") !== "volume") continue;
+  const target = fields.get("target");
+  if (target) volumeTargets.add(normalize(target));
+}
+
+// Only literal-path call sites are inspected; node_modules volumes are
+// repaired through dynamically discovered paths, which this cannot see and
+// must not flag.
+const shallowLiterals = [...onCreate.matchAll(/ensure_contained_writable_path\s+"([^"]+)"/g)].map(
+  (match) => match[1],
+);
+
+const violations = shallowLiterals.filter((literal) => volumeTargets.has(literal));
+if (violations.length > 0) {
+  console.log(`shallow-repair-on-volume: ${violations.join(",")}`);
+  process.exit(0);
+}
+
+console.log("ok");
+NODE
+	)"
+	rc=$?
+	set -e
+
+	if ((rc != 0)); then
+		contract_record_failure "$description" "$on_create_file" "node-error" "exit=${rc}"
+		return 0
+	fi
+
+	if [[ "$status" != "ok" ]]; then
+		contract_record_failure "$description" "$on_create_file" "volume-repair-depth" "$status"
+	fi
 }
 
 run_devcontainer_contract_self_tests() {
@@ -695,101 +1509,91 @@ run_devcontainer_contract_self_tests() {
 	fi
 	trap 'rm -rf "$tmp_dir"' RETURN
 
-	write_devcontainer_fixture() {
-		local path="$1"
-		local feature_key="$2"
-		cat >"$path" <<EOF
+	file="$tmp_dir/valid-runtime-config.jsonc"
+	cat >"$file" <<'EOF'
 {
-  // JSONC comments and trailing commas are intentional self-test coverage.
-  "features": {
-    /* Block comments before a property must be fully stripped. */
-    "$feature_key": {
-      "version": "22",
-    },
+  // JSONC parsing is part of this semantic contract.
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true,
+  "onCreateCommand": "bash .devcontainer/on-create.sh",
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "postStartCommand": "bash .devcontainer/post-start.sh",
+  "remoteEnv": {
+    "PATH": "/home/vscode/.local/bin:${containerEnv:PATH}",
+    "NPM_CONFIG_CACHE": "/home/vscode/.npm",
   },
+  "waitFor": "postCreateCommand",
 }
 EOF
-	}
+	contract_init "devcontainer runtime configuration self-test valid"
+	assert_devcontainer_runtime_configuration "$file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -ne 0 ]]; then
+		printf 'FAIL: expected valid runtime configuration to pass, got %s failures\n' "$failures" >&2
+		return 1
+	fi
 
-	for feature_key in \
-		"ghcr.io/devcontainers/features/node:1" \
-		"ghcr.io/devcontainers/features/node:2" \
-		"ghcr.io/devcontainers/features/node:12.3" \
-		"ghcr.io/devcontainers/features/node:12.3.4"; do
-		file="$tmp_dir/valid-${feature_key##*:}.jsonc"
-		write_devcontainer_fixture "$file" "$feature_key"
-		contract_init "devcontainer node feature self-test valid $feature_key"
-		assert_devcontainer_node_feature "$file"
-		failures="${#CONTRACT_FAILURES[@]}"
-		if [[ "$failures" -ne 0 ]]; then
-			printf 'FAIL: expected %s to pass, got %s failures\n' "$feature_key" "$failures" >&2
-			return 1
-		fi
-	done
+	local mutation
+	for mutation in \
+		remote-user \
+		update-remote-user-uid \
+		on-create-command \
+		post-create-command \
+		post-start-command \
+		path \
+		npm-prefix-export \
+		npm-cache \
+		wait-for; do
+		file="$tmp_dir/invalid-runtime-config-$mutation.json"
+		node --input-type=module - "$tmp_dir/valid-runtime-config.jsonc" "$file" "$mutation" <<'NODE'
+import fs from "node:fs";
+import { parseJsonc } from "./scripts/lib/jsonc.mjs";
 
-	for feature_key in \
-		"ghcr.io/devcontainers/features/node:latest" \
-		"ghcr.io/other/features/node:2" \
-		"ghcr.io/devcontainers/features/python:1"; do
-		file="$tmp_dir/invalid-${feature_key##*/}.jsonc"
-		write_devcontainer_fixture "$file" "$feature_key"
-		contract_init "devcontainer node feature self-test invalid $feature_key"
-		assert_devcontainer_node_feature "$file"
+const [sourceFile, destinationFile, mutation] = process.argv.slice(2);
+const parsed = parseJsonc(fs.readFileSync(sourceFile, "utf8"));
+
+switch (mutation) {
+  case "remote-user":
+    parsed.remoteUser = "root";
+    break;
+  case "update-remote-user-uid":
+    parsed.updateRemoteUserUID = false;
+    break;
+  case "on-create-command":
+    parsed.onCreateCommand = "bash .devcontainer/wrong-on-create.sh";
+    break;
+  case "post-create-command":
+    parsed.postCreateCommand = "bash .devcontainer/wrong-post-create.sh";
+    break;
+  case "post-start-command":
+    parsed.postStartCommand = "bash .devcontainer/wrong-post-start.sh";
+    break;
+  case "path":
+    parsed.remoteEnv.PATH = "${containerEnv:PATH}";
+    break;
+  case "npm-prefix-export":
+    parsed.remoteEnv.NPM_CONFIG_PREFIX = "/home/vscode/.local";
+    break;
+  case "npm-cache":
+    delete parsed.remoteEnv.NPM_CONFIG_CACHE;
+    break;
+  case "wait-for":
+    parsed.waitFor = "postStartCommand";
+    break;
+  default:
+    throw new Error(`unknown runtime configuration mutation: ${mutation}`);
+}
+
+fs.writeFileSync(destinationFile, `${JSON.stringify(parsed, null, 2)}\n`);
+NODE
+		contract_init "devcontainer runtime configuration self-test invalid $mutation"
+		assert_devcontainer_runtime_configuration "$file"
 		failures="${#CONTRACT_FAILURES[@]}"
 		if [[ "$failures" -eq 0 ]]; then
-			printf 'FAIL: expected %s to fail\n' "$feature_key" >&2
+			printf 'FAIL: expected isolated runtime configuration mutation %s to fail\n' "$mutation" >&2
 			return 1
 		fi
 	done
-
-	file="$tmp_dir/comment-only-node.jsonc"
-	cat >"$file" <<'EOF'
-{
-  // "ghcr.io/devcontainers/features/node:1": { "version": "22" }
-  "features": {
-    "ghcr.io/devcontainers/features/python:1": {}
-  }
-}
-EOF
-	contract_init "devcontainer node feature self-test comment-only node"
-	assert_devcontainer_node_feature "$file"
-	failures="${#CONTRACT_FAILURES[@]}"
-	if [[ "$failures" -eq 0 ]]; then
-		printf 'FAIL: expected comment-only node feature fixture to fail\n' >&2
-		return 1
-	fi
-
-	file="$tmp_dir/null-node-options.jsonc"
-	cat >"$file" <<'EOF'
-{
-  "features": {
-    "ghcr.io/devcontainers/features/node:2": null
-  }
-}
-EOF
-	contract_init "devcontainer node feature self-test null options"
-	assert_devcontainer_node_feature "$file"
-	failures="${#CONTRACT_FAILURES[@]}"
-	if [[ "$failures" -eq 0 ]]; then
-		printf 'FAIL: expected null node feature options fixture to fail\n' >&2
-		return 1
-	fi
-
-	file="$tmp_dir/missing-node-version.jsonc"
-	cat >"$file" <<'EOF'
-{
-  "features": {
-    "ghcr.io/devcontainers/features/node:2": {}
-  }
-}
-EOF
-	contract_init "devcontainer node feature self-test missing version"
-	assert_devcontainer_node_feature "$file"
-	failures="${#CONTRACT_FAILURES[@]}"
-	if [[ "$failures" -eq 0 ]]; then
-		printf 'FAIL: expected missing node version fixture to fail\n' >&2
-		return 1
-	fi
 
 	file="$tmp_dir/devcontainer.jsonc"
 	cat >"$file" <<'EOF'
@@ -1086,10 +1890,22 @@ EOF
 		return 1
 	fi
 
-  file="$tmp_dir/on-create-writable-volume-preflight-valid.sh"
-  cat >"$file" <<'EOF'
+	file="$tmp_dir/on-create-writable-volume-preflight-valid.sh"
+	cat >"$file" <<'EOF'
 #!/usr/bin/env bash
 ensure_writable_path() {
+  return 0
+}
+
+ensure_writable_tree() {
+  return 0
+}
+
+ensure_contained_writable_path() {
+  return 0
+}
+
+ensure_contained_writable_tree() {
   return 0
 }
 
@@ -1099,12 +1915,12 @@ ensure_writable_path() {
 
 workspace_root="/workspaces/lit-ledger"
 echo ">> Ensuring writable workspace caches and node_modules volumes..."
-ensure_writable_path "/home/vscode/.cache/Microsoft" "vscode cache"
-ensure_writable_path "/home/vscode/.npm" "npm cache"
+ensure_contained_writable_path "${HOME}/.cache/Microsoft" "$HOME" "vscode cache"
+ensure_contained_writable_tree "${HOME}/.npm" "$HOME" "npm cache"
 package_label="repo root"
-ensure_writable_path "${workspace_root}/node_modules" "node_modules volume (${package_label})"
+ensure_writable_tree "${workspace_root}/node_modules" "node_modules volume (${package_label})"
   mount_target_label="repo-root/node_modules"
-  ensure_writable_path "${workspace_root}/node_modules" "node_modules mount (${mount_target_label})"
+  ensure_writable_tree "${workspace_root}/node_modules" "node_modules mount (${mount_target_label})"
 find "$workspace_root" -path '*/node_modules' -prune -o -name package.json -print0 >/dev/null
   find "$workspace_root" -type d -name node_modules -print0 >/dev/null
   echo "   Writable volume preflight FAILED (devcontainer mount discovery failed)."
@@ -1114,29 +1930,29 @@ if npm ci --workspaces --include-workspace-root --include=dev --include=optional
   echo "ok"
 fi
 EOF
-  contract_init "devcontainer writable-volume preflight self-test valid"
-  assert_on_create_writable_volume_preflight "$file"
-  failures="${#CONTRACT_FAILURES[@]}"
-  if [[ "$failures" -ne 0 ]]; then
-    printf 'FAIL: expected writable-volume preflight fixture to pass, got %s failures\n' "$failures" >&2
-    return 1
-  fi
+	contract_init "devcontainer writable-volume preflight self-test valid"
+	assert_on_create_writable_volume_preflight "$file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -ne 0 ]]; then
+		printf 'FAIL: expected writable-volume preflight fixture to pass, got %s failures\n' "$failures" >&2
+		return 1
+	fi
 
-  file="$tmp_dir/on-create-writable-volume-preflight-missing.sh"
-  cat >"$file" <<'EOF'
+	file="$tmp_dir/on-create-writable-volume-preflight-missing.sh"
+	cat >"$file" <<'EOF'
 #!/usr/bin/env bash
 echo ">> Installing Node workspace dependencies..."
 if npm ci --workspaces --include-workspace-root --include=dev --include=optional; then
   echo "ok"
 fi
 EOF
-	  contract_init "devcontainer writable-volume preflight self-test missing"
-	  assert_on_create_writable_volume_preflight "$file"
-	  failures="${#CONTRACT_FAILURES[@]}"
-	  if [[ "$failures" -eq 0 ]]; then
-	    printf 'FAIL: expected missing writable-volume preflight fixture to fail\n' >&2
-	    return 1
-	  fi
+	contract_init "devcontainer writable-volume preflight self-test missing"
+	assert_on_create_writable_volume_preflight "$file"
+	failures="${#CONTRACT_FAILURES[@]}"
+	if [[ "$failures" -eq 0 ]]; then
+		printf 'FAIL: expected missing writable-volume preflight fixture to fail\n' >&2
+		return 1
+	fi
 
 	file="$tmp_dir/on-create-shared-jsonc-parser-valid.sh"
 	cat >"$file" <<'EOF'
@@ -1172,7 +1988,7 @@ EOF
 		return 1
 	fi
 
-		echo "PASS: devcontainer contract self-tests"
+	echo "PASS: devcontainer contract self-tests"
 }
 
 if [[ "${DEVCONTAINER_CONTRACT_SELF_TEST:-}" == "1" ]]; then
@@ -1189,6 +2005,7 @@ contract_assert_file_exists "$DEVCONTAINER_LOCK" "devcontainer-lock.json must ex
 contract_assert_file_exists "$DEVCONTAINER_DOCKERFILE" "devcontainer Dockerfile must exist"
 contract_assert_file_exists "$DEVCONTAINER_ON_CREATE" "devcontainer on-create.sh must exist"
 contract_assert_file_exists "$DEVCONTAINER_POST_CREATE" "devcontainer post-create.sh must exist"
+contract_assert_file_exists "$DEVCONTAINER_POST_START" "devcontainer post-start.sh must exist"
 contract_assert_file_exists "$DEVCONTAINER_VSCODIUM_LAUNCHER" "VSCodium devcontainer launcher must exist"
 
 assert_pattern_in_file '^FROM mcr\.microsoft\.com/devcontainers/go:[0-9]+(\.[0-9]+){0,2}-1\.[0-9]+-bookworm$' \
@@ -1197,11 +2014,77 @@ assert_pattern_in_file '^FROM mcr\.microsoft\.com/devcontainers/go:[0-9]+(\.[0-9
 assert_absent_pattern_in_file '^FROM mcr\.microsoft\.com/devcontainers/go:[0-9]+(\.[0-9]+){0,2}-1\.[0-9]+\.[0-9]+-bookworm$' \
 	"devcontainer Dockerfile must not use a patch-level Go tag segment (for example 1.26.2)" "$DEVCONTAINER_DOCKERFILE"
 
+assert_pattern_in_file '^ARG NODE_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' \
+	"devcontainer Dockerfile must pin an exact Node.js version" "$DEVCONTAINER_DOCKERFILE"
+
+assert_fixed_string_in_file 'nodejs.org/dist' \
+	"devcontainer Dockerfile must install Node.js from the official nodejs.org distribution" "$DEVCONTAINER_DOCKERFILE"
+
+assert_fixed_string_in_file 'SHASUMS256.txt' \
+	"devcontainer Dockerfile must verify the Node.js tarball against SHASUMS256.txt" "$DEVCONTAINER_DOCKERFILE"
+
+assert_fixed_string_in_file 'sha256sum -c' \
+	"devcontainer Dockerfile must enforce the Node.js SHA256 checksum" "$DEVCONTAINER_DOCKERFILE"
+
+assert_fixed_string_in_file "ln -sfn \"\$node_dir/bin/node\" /usr/local/bin/node" \
+	"devcontainer Dockerfile must expose node at a fixed /usr/local/bin path for every shell context" "$DEVCONTAINER_DOCKERFILE"
+
 assert_fixed_string_in_file 'install_npm_cli_latest "@anthropic-ai/claude-code" "claude" "Claude Code CLI"' \
 	"on-create must install Claude Code CLI via shared npm helper" "$DEVCONTAINER_ON_CREATE"
 
 assert_fixed_string_in_file 'install_npm_cli_latest "@openai/codex" "codex" "Codex CLI"' \
 	"on-create must install Codex CLI from npm" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file 'install_npm_cli_latest "opencode-ai" "opencode" "OpenCode CLI"' \
+	"on-create must install OpenCode CLI from npm" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file 'install_npm_cli_latest "@nanocollective/nanocoder" "nanocoder" "Nanocoder CLI"' \
+	"on-create must install Nanocoder CLI from npm" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file "npm config set prefix \"\$npm_prefix\" --location=user" \
+	"on-create must persist a user-owned npm global prefix" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file "canonical_strict_descendant \"\$npm_prefix_requested\" \"\$HOME\" \"npm user prefix\"" \
+	"on-create must canonicalize and contain the configured npm prefix below HOME" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file "canonical_strict_descendant \"\$npm_cache_requested\" \"\$HOME\" \"npm cache\"" \
+	"on-create must canonicalize and contain the configured npm cache below HOME" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file "ensure_writable_tree \"\$npm_prefix\" \"npm user prefix\" \"\$npm_prefix\"" \
+	"on-create must repair nested ownership in the managed npm prefix" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file "ensure_writable_tree \"\$npm_cache\" \"npm cache\" \"\$npm_cache\"" \
+	"on-create must repair nested ownership in the managed npm cache" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file "ensure_contained_writable_tree \"\${package_dir}/node_modules\" \"\$workspace_root\"" \
+	"on-create must repair nested ownership in workspace node_modules trees" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file "find -P \"\$path\" -xdev" \
+	"managed-tree repair discovery must not follow symlinks or cross nested filesystems" "$DEVCONTAINER_ON_CREATE"
+
+assert_absent_pattern_in_file 'sudo[[:space:]]+(chown|chmod)[[:space:]]+-R|sudo[[:space:]]+(chown|chmod)[[:space:]].*--recursive' \
+	"managed-tree ownership repair must not use unrestricted recursive chown or chmod" "$DEVCONTAINER_ON_CREATE"
+
+assert_absent_pattern_in_file '"NPM_CONFIG_PREFIX"' \
+	"devcontainer must not export NPM_CONFIG_PREFIX (breaks node version managers and overrides the ~/.npmrc user prefix)" "$DEVCONTAINER_JSON"
+
+assert_fixed_string_in_file '"postStartCommand": "bash .devcontainer/post-start.sh"' \
+	"devcontainer must refresh AI CLIs on every start" "$DEVCONTAINER_JSON"
+
+assert_absent_pattern_in_file 'sudo[[:space:]]+npm([[:space:]]|$)' \
+	"devcontainer npm commands must not require administrator privileges" "$DEVCONTAINER_ON_CREATE" "$DEVCONTAINER_POST_START"
+
+assert_fixed_string_in_file 'on-create.sh" --ai-clis-only' \
+	"post-start must reuse the focused AI CLI installer" "$DEVCONTAINER_POST_START"
+
+assert_fixed_string_in_file '--allow-offline-fallback' \
+	"post-start must allow verified installed AI CLIs when the npm registry is temporarily unavailable" "$DEVCONTAINER_POST_START"
+
+assert_fixed_string_in_file '--fetch-timeout=10000' \
+	"AI CLI registry access must use a bounded npm fetch timeout" "$DEVCONTAINER_ON_CREATE"
+
+assert_fixed_string_in_file '--fetch-retries=1' \
+	"AI CLI registry access must use bounded npm retries" "$DEVCONTAINER_ON_CREATE"
 
 assert_pattern_in_file "exec devpod up \"\\\$repo_root\"" \
 	"VSCodium launcher must delegate workspace creation to DevPod" "$DEVCONTAINER_VSCODIUM_LAUNCHER"
@@ -1230,9 +2113,20 @@ assert_absent_pattern_in_file 'ms-python\.vscode-pylance|github\.copilot-chat|gi
 assert_on_create_node_workspace_install_fatal "$DEVCONTAINER_ON_CREATE"
 assert_on_create_writable_volume_preflight "$DEVCONTAINER_ON_CREATE"
 assert_on_create_uses_shared_jsonc_parser "$DEVCONTAINER_ON_CREATE"
+assert_nested_managed_tree_repair_behavior
+assert_managed_npm_path_safety_behavior
 
 assert_fixed_string_in_file 'Sign in with ChatGPT' \
 	"post-create must include Codex first-run login guidance" "$DEVCONTAINER_POST_CREATE"
+
+assert_fixed_string_in_file "workspace_root=\"\$(cd \"\$(dirname \"\${BASH_SOURCE[0]}\")/..\" && pwd)\"" \
+	"post-create must resolve the exact bind-mounted workspace" "$DEVCONTAINER_POST_CREATE"
+
+assert_fixed_string_in_file "git config --global --add safe.directory \"\$workspace_root\"" \
+	"post-create must trust the exact bind-mounted workspace for Git" "$DEVCONTAINER_POST_CREATE"
+
+assert_absent_pattern_in_file 'safe\.directory.*\*' \
+	"post-create must never trust every directory globally" "$DEVCONTAINER_POST_CREATE"
 
 assert_pattern_in_file '"onCreateCommand"[[:space:]]*:[[:space:]]*"bash \.devcontainer/on-create\.sh"' \
 	"devcontainer.json must invoke .devcontainer/on-create.sh" "$DEVCONTAINER_JSON"
@@ -1240,9 +2134,16 @@ assert_pattern_in_file '"onCreateCommand"[[:space:]]*:[[:space:]]*"bash \.devcon
 assert_pattern_in_file '"postCreateCommand"[[:space:]]*:[[:space:]]*"bash \.devcontainer/post-create\.sh"' \
 	"devcontainer.json must invoke .devcontainer/post-create.sh" "$DEVCONTAINER_JSON"
 
-assert_devcontainer_node_feature "$DEVCONTAINER_JSON"
+assert_pattern_in_file '"postStartCommand"[[:space:]]*:[[:space:]]*"bash \.devcontainer/post-start\.sh"' \
+	"devcontainer.json must invoke .devcontainer/post-start.sh" "$DEVCONTAINER_JSON"
+
+assert_absent_pattern_in_file 'devcontainers/features/node' \
+	"devcontainer must not install the nvm-based node feature (incompatible with the user-owned npm prefix)" "$DEVCONTAINER_JSON"
+assert_devcontainer_runtime_configuration "$DEVCONTAINER_JSON"
 assert_devcontainer_node_modules_volume_mount "$DEVCONTAINER_JSON" "package.json"
+assert_volume_mounts_use_recursive_repair "$DEVCONTAINER_ON_CREATE" "$DEVCONTAINER_JSON"
 assert_devcontainer_lock_feature_ids_match "$DEVCONTAINER_JSON" "$DEVCONTAINER_LOCK"
 assert_devcontainer_lock_metadata_matches_feature_tags "$DEVCONTAINER_LOCK"
+assert_ai_cli_restart_behavior
 
 contract_finish

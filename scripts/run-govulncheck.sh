@@ -30,12 +30,14 @@
 #        finding's call-graph modules.
 #
 # Environment variables:
-#   GOTOOLCHAIN_OVERRIDE         - if "1", do NOT force GOTOOLCHAIN=auto.
-#                                  Default behaviour pins GOTOOLCHAIN=auto so
-#                                  the patched stdlib in go.mod's `toolchain`
-#                                  directive is the one analysed (this is what
-#                                  eliminates stdlib findings fixed after the
-#                                  base Go minor release). Set to "1" only when you
+#   GOTOOLCHAIN_OVERRIDE         - if "1", do NOT pin GOTOOLCHAIN. Default
+#                                  behaviour exports the EXACT toolchain from
+#                                  go.mod so the analysed stdlib matches CI's.
+#                                  GOTOOLCHAIN=auto would not do this: it only
+#                                  upgrades an older local toolchain, so a
+#                                  developer on a NEWER Go than the pin would
+#                                  scan a stdlib nobody deploys and see fewer
+#                                  findings than CI. Set to "1" only when you
 #                                  intentionally want to scan against the host
 #                                  runtime's own stdlib.
 #   GOVULNCHECK_STALE_FAIL_DAYS  - hard-fail threshold (default 90). When a
@@ -69,15 +71,27 @@ if [[ ! -f "$SUPPRESS_FILE" ]]; then
   exit 1
 fi
 
-# Force GOTOOLCHAIN=auto so the toolchain pinned in go.mod
-# (`toolchain go1.26.5`) drives the stdlib version govulncheck analyses,
-# even when the host has GOTOOLCHAIN=local set globally (devcontainers
-# and CI runners often do — we MUST override). Operators who genuinely
-# want to scan against the host runtime can set GOTOOLCHAIN_OVERRIDE=1
-# and re-export GOTOOLCHAIN themselves before invoking; the default is
-# "always honour go.mod" because that is what fixes stdlib vulns.
+# Pin GOTOOLCHAIN to the EXACT toolchain in go.mod so the stdlib govulncheck
+# analyses is the one CI analyses.
+#
+# GOTOOLCHAIN=auto is NOT sufficient and was an active footgun: `auto` only
+# switches toolchains when the local one is OLDER than the directive, so a
+# developer whose Go is NEWER than the pin scans a stdlib nobody deploys. CI
+# installs exactly the pinned toolchain (`setup-go` with `go-version-file:
+# go.mod`), so the gate passed locally on go1.26.7 while failing in CI on
+# go1.26.5 with seven stdlib findings. Pinning the exact version makes local
+# and CI analyse the same stdlib, in both directions.
+#
+# Operators who genuinely want to scan against the host runtime can set
+# GOTOOLCHAIN_OVERRIDE=1 and export GOTOOLCHAIN themselves before invoking.
 if [[ "${GOTOOLCHAIN_OVERRIDE:-0}" != "1" ]]; then
-  export GOTOOLCHAIN=auto
+  pinned_toolchain="$(awk '/^toolchain[[:space:]]+/ {print $2; exit}' "$REPO_ROOT/go.mod")"
+  if [[ -z "$pinned_toolchain" ]]; then
+    echo "ERROR: go.mod has no toolchain directive; cannot pin the stdlib under analysis." >&2
+    echo "Add one (for example 'toolchain go1.26.7') so this gate is reproducible between local and CI." >&2
+    exit 1
+  fi
+  export GOTOOLCHAIN="$pinned_toolchain"
 fi
 
 cd "$REPO_ROOT"

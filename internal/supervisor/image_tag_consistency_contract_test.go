@@ -77,6 +77,10 @@ func TestImageTagConsistencyContract(t *testing.T) {
 	}
 
 	violations := make([]string, 0)
+	// dockerspecs.go is scanned against its OWN consts: the const literals
+	// trivially match, but its package docstring mirrors the same tags and was
+	// the one anchor no scanner covered.
+	violations = append(violations, scanGoDocstringForTags(t, filepath.Join(repoRoot, "internal", "supervisor", "dockerspecs.go"), canonicalCalibre, canonicalOllama)...)
 	violations = append(violations, scanGoDocstringForTags(t, filepath.Join(repoRoot, "internal", "supervisor", "dockerdriver.go"), canonicalCalibre, canonicalOllama)...)
 	violations = append(violations, scanGoDocstringForTags(t, filepath.Join(repoRoot, "cmd", "supervisor", "main.go"), canonicalCalibre, canonicalOllama)...)
 	violations = append(violations, scanComposeProductionForTags(t, filepath.Join(repoRoot, "docker", "docker-compose.yml"), canonicalCalibre, canonicalOllama)...)
@@ -319,7 +323,62 @@ func findTagDrifts(content, path, canonicalCalibre, canonicalOllama string) []st
 	out := make([]string, 0)
 	out = append(out, findRefDrifts(content, path, "linuxserver/calibre:", canonicalCalibre)...)
 	out = append(out, findRefDrifts(content, path, "ollama/ollama:", canonicalOllama)...)
+	out = append(out, findProseDrifts(content, path, "linuxserver/calibre", canonicalCalibre)...)
+	out = append(out, findProseDrifts(content, path, "ollama/ollama", canonicalOllama)...)
 	return out
+}
+
+// findProseDrifts catches the operator-facing `repo tag` spelling used in the
+// "keep in lockstep with ..." comments above each dependencies.yml service.
+// findRefDrifts only sees the deployable `repo:tag` form, so a bump that
+// updated `image:` but not the comment directly above it left a stale version
+// sitting next to the instruction telling the reader it is authoritative.
+//
+// Only a token starting with a digit is treated as a version, so ordinary
+// prose ("the linuxserver/calibre image") is not misread as a drifted tag.
+func findProseDrifts(content, path, repo, want string) []string {
+	wantTag, ok := strings.CutPrefix(want, repo+":")
+	if !ok {
+		return []string{path + ": canonical image " + strconv.Quote(want) + " does not use repository " + strconv.Quote(repo)}
+	}
+
+	out := make([]string, 0)
+	prefix := repo + " "
+	idx := 0
+	for {
+		hit := strings.Index(content[idx:], prefix)
+		if hit < 0 {
+			break
+		}
+		absStart := idx + hit
+		tagStart := absStart + len(prefix)
+		idx = tagStart
+		if tagStart >= len(content) || content[tagStart] < '0' || content[tagStart] > '9' {
+			continue
+		}
+		tagEnd := tagStart
+		for tagEnd < len(content) && isProseTagByte(content[tagEnd]) {
+			tagEnd++
+		}
+		got := content[tagStart:tagEnd]
+		idx = tagEnd
+		if got != wantTag {
+			line := 1 + strings.Count(content[:absStart], "\n")
+			out = append(out, path+":"+strconv.Itoa(line)+": found "+strconv.Quote(repo+" "+got)+" (want "+strconv.Quote(repo+" "+wantTag)+")")
+		}
+	}
+	return out
+}
+
+func isProseTagByte(c byte) bool {
+	switch {
+	case c >= '0' && c <= '9', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+		return true
+	case c == '.' || c == '_' || c == '-':
+		return true
+	default:
+		return false
+	}
 }
 
 // findRefDrifts is the per-prefix worker for findTagDrifts. It walks
@@ -362,4 +421,69 @@ func findRefDrifts(content, path, repoPrefix, want string) []string {
 		idx = tagEnd
 	}
 	return out
+}
+
+// The scanners are the contract: if they cannot see a drifted tag, the contract
+// reports green while an anchor rots. Both spellings get direct coverage.
+//
+// The tags below are synthetic fixtures, deliberately unrelated to the real
+// pinned versions, so a repo-wide grep for a real tag never lands here.
+func TestFindTagDriftsDetectsBothSpellings(t *testing.T) {
+	t.Parallel()
+
+	const (
+		canonicalCalibre = "linuxserver/calibre:1.0.0"
+		canonicalOllama  = "ollama/ollama:2.0.0"
+	)
+
+	tests := []struct {
+		name        string
+		content     string
+		wantDrifts  int
+		wantContain string
+	}{
+		{
+			name:    "canonical repo:tag references are clean",
+			content: "image: " + canonicalCalibre + "\nimage: " + canonicalOllama + "\n",
+		},
+		{
+			name:    "canonical prose references are clean",
+			content: "# linuxserver/calibre 1.0.0 — keep in lockstep\n# ollama/ollama 2.0.0 — keep in lockstep\n",
+		},
+		{
+			name:        "drifted repo:tag reference is flagged",
+			content:     "image: linuxserver/calibre:0.9.0\nimage: " + canonicalOllama + "\n",
+			wantDrifts:  1,
+			wantContain: "linuxserver/calibre:0.9.0",
+		},
+		{
+			name:        "drifted prose reference is flagged",
+			content:     "# linuxserver/calibre 0.9.0 — keep in lockstep\nimage: " + canonicalCalibre + "\nimage: " + canonicalOllama + "\n",
+			wantDrifts:  1,
+			wantContain: "linuxserver/calibre 0.9.0",
+		},
+		{
+			name:        "drifted ollama prose reference is flagged",
+			content:     "# ollama/ollama 1.9.0 — keep in lockstep\nimage: " + canonicalCalibre + "\nimage: " + canonicalOllama + "\n",
+			wantDrifts:  1,
+			wantContain: "ollama/ollama 1.9.0",
+		},
+		{
+			name:    "non-version prose mentions are not tags",
+			content: "the linuxserver/calibre image and the ollama/ollama image\n",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := findTagDrifts(tc.content, "fixture.yml", canonicalCalibre, canonicalOllama)
+			if len(got) != tc.wantDrifts {
+				t.Fatalf("findTagDrifts() = %v, want %d drift(s)", got, tc.wantDrifts)
+			}
+			if tc.wantContain != "" && !strings.Contains(strings.Join(got, "\n"), tc.wantContain) {
+				t.Fatalf("findTagDrifts() = %v, want a drift naming %q", got, tc.wantContain)
+			}
+		})
+	}
 }

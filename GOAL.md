@@ -4,6 +4,7 @@ Advance PLAN.md to a Green PR
 
 ## Objective
 
+- Merge latest origin/main
 - Carry forward any in-progress work.
 - Address any [Open Issues](https://github.com/Ambiguous-Interactive/lit-ledger/issues), ordered by most-gameplay impacting first.
 - Drive any open dependency to green (incorporate) if relevant.
@@ -17,15 +18,14 @@ Advance PLAN.md to a Green PR
 
 - **Task-based, red-green, data-backed, exploratory, science-driven.**
 - Commit and push freely. Small, coherent commits.
-- After each push, explicitly trigger and await review feedback from all available reviewers (Cursor Bugbot, GitHub Copilot, human) via all reliable mechanisms (API, tagged comments).
 - Address all non-trivial reviewer feedback and CI failures before moving to the next task.
 
 ## Fix Philosophy
 
-| Failure type | Fix target |
-| --- | --- |
-| Production bug | Production code |
-| Test bug | Test code |
+| Failure type                | Fix target           |
+| --------------------------- | -------------------- |
+| Production bug              | Production code      |
+| Test bug                    | Test code            |
 | Fragile / unnecessary check | Remove or rewrite it |
 
 - Prefer **data-driven tests** over repeated similar test cases.
@@ -47,7 +47,7 @@ Target: consensus among all reviewers that the result needs zero revisions.
 
 - Log work in `progress/session-NNN-brief-description.md` (literal `progress/` at repo root).
 - Unified formatting; descriptive names for easy discovery.
-- Keep `PLAN.md` current: remove completed or obsolete items after each session.
+- Keep `PLAN.md` lean: it tracks remaining work only. Delete completed or obsolete items after each session rather than checking them off — the detail belongs in the session file. Enforced by `make lint-plan-leanness`; see [.llm/skills/lean-planning-docs.md](./.llm/skills/lean-planning-docs.md).
 
 ## Sub-agent Loop
 

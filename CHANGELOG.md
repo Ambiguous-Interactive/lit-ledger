@@ -10,6 +10,24 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add the media storage boundary: a provider-agnostic `Provider` interface with
+  optional multipart and presign capabilities, a local filesystem provider with
+  atomic owner-only writes, storage-key validation that refuses traversal
+  shapes, and the `STORAGE_*` environment contract. The local provider confines
+  every filesystem operation to its root directory handle, so neither a crafted
+  key nor a symlink planted inside the media tree can read or write outside it.
+  Production deployments refuse to start on local storage unless an operator
+  sets the explicit single-node escape hatch, so uploads cannot silently land on
+  disposable disk. `storage.New` is the single constructor that turns the
+  validated configuration into a running backend. Note that the owner-only
+  permissions on the local media tree are a Unix guarantee: Go does not
+  translate mode bits into Windows ACLs, so on Windows the tree inherits its
+  parent's ACL.
+
+- Make the VS Code development container consistently user-writable for npm,
+  install or refresh the latest Codex, OpenCode, and Nanocoder CLIs during
+  create/rebuild and every launch with bounded offline restart fallback.
+
 - Migrate Settings theme choices and custom-color disclosure controls onto the
   shared accessible button primitive, including pressed and expanded state
   semantics.
@@ -256,7 +274,42 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   styling. `DependencyModeToggle` now uses it for auto/external dependency mode
   selection.
 
+### Changed
+
+- Stop tracking `web/dist/index.html`. The build output no longer dirties the
+  working tree, and a tracked `web/dist/.gitkeep` now anchors the embedded
+  frontend so `go build` still works on a fresh clone. The frontend build clears
+  only `dist/assets` instead of emptying the whole directory.
+- Bump the auto-hosted dependency images: Calibre `9.11.0` to `9.13.0` and
+  Ollama `0.32.5` to `0.32.6`, across every pinned anchor. The bundled OTel
+  LGTM collector moves from `0.29.2` to `0.30.1`.
+- Update the backend OpenTelemetry stack to `otel` 1.45 / `otel/log` 0.21.
+  The log SDK replaced its bespoke `log.Value`/`log.KeyValue` types with the
+  shared `attribute` equivalents, so ring-buffer log attributes are now
+  converted through `attribute.Value.AsInterface()`.
+
+- Update the frontend dependency stack: React 19.2.8, Vite 8.2, Vitest 4.1.10,
+  ESLint 10.8, jsdom 30, Babel 8, and the Radix/Recharts/Lucide/React Router
+  lines. TypeScript stays on 6.x and the Expo/React Native majors stay on the
+  56 / 0.86 line; see the session notes for why.
+- Adopt Vite's native config loader shapes in `web/vite.config.ts` and
+  `web/vitest.config.ts` (`import.meta.dirname`, explicit config extension), so
+  the build no longer warns about the loader default planned for the next major.
+
 ### Security
+
+- Move the Go toolchain to 1.26.7, resolving seven called stdlib
+  vulnerabilities: GO-2026-5026 (`golang.org/x/net/idna` Punycode label
+  rejection), GO-2026-5972 (`encoding/asn1` recursion depth), GO-2026-6088
+  (`encoding/xml` recursion depth), GO-2026-6089 (`net/http` ReadHeaderTimeout
+  on the unencrypted HTTP/2 check), GO-2026-6090 (`crypto/tls` post-handshake
+  message limit), GO-2026-6091 (`html/template` JavaScript regexp context
+  tracking), and GO-2026-6218 (`net/url` quadratic `resolvePath`). The release
+  and supervisor images move in lockstep.
+- Make the vulnerability gate reproducible: it now analyses the exact toolchain
+  pinned in `go.mod` rather than deferring to `GOTOOLCHAIN=auto`, which only
+  upgrades an older local toolchain and therefore let a developer on a newer Go
+  see fewer findings than CI.
 
 - Resolve three called vulnerabilities reported by `govulncheck`: the Go
   toolchain moves to 1.26.5 (GO-2026-5856, an Encrypted Client Hello privacy
@@ -265,6 +318,34 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- Carry the media storage root along with a data-directory override. The
+  default root is derived from the data directory, but the override rewrote
+  only the data directory and database path, so after a move new library files
+  would have been written beside the old database. An explicitly externalised
+  root is still preserved, and on case-insensitive filesystems a root differing
+  from the data directory only by case now re-anchors correctly instead of
+  resolving back to the old location.
+- Repair development-container Go module and build caches recursively. Both are
+  named volumes populated under the image's UID, and `updateRemoteUserUID` can
+  renumber the container user afterwards, so repairing only the mount point left
+  `go build` and `go test` failing on the cache contents after a rebuild.
+
+- Restore Git-backed checks in bind-mounted development containers by trusting
+  only the resolved workspace path instead of silently ignoring Git's dubious
+  ownership protection.
+
+- Fix devcontainer shells losing Node.js after a fresh rebuild: the exported
+  `NPM_CONFIG_PREFIX` environment variable made nvm (from the devcontainer Node
+  feature) abort initialization in interactive shells, so `node` was unresolvable
+  and every npm-installed AI CLI (`codex`, `claude`, `opencode`, `nanocoder`)
+  failed with `/usr/bin/env: 'node': No such file or directory`. The devcontainer
+  now installs a pinned, SHA256-verified Node.js 22 LTS directly at a fixed
+  `/usr/local` path instead of nvm (which is documented-incompatible with both
+  the environment variable and the `~/.npmrc` user prefix this container relies
+  on), removes the `NPM_CONFIG_PREFIX` export (the user-owned npm prefix stays
+  configured through `~/.npmrc`), and keeps node/npm resolvable in interactive,
+  login, and non-interactive shells alike.
 
 - Fix broken book downloads and cover images. Every authenticated `/api/**`
   route requires an `Authorization: Bearer` header, but the download links and

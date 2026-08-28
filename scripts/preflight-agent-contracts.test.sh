@@ -88,10 +88,13 @@ assert_pattern_in_file 'scripts/check-design-system-contracts\.mjs' "preflight a
 assert_pattern_in_file 'scripts/check-design-system-contracts\.test\.mjs' "preflight agent contracts must be able to run design-system contract unit tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'is_design_system_contract_path\(\)' "preflight agent contracts must define the design-system contract dispatcher" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'design-system/\*\|web/src/\*\|apps/\*\|packages/\*\|scripts/check-design-system-contracts\.mjs\|scripts/check-design-system-contracts\.test\.mjs\|\.llm/design-system\.md\|Makefile' "preflight agent contracts must dispatch design-system contracts and unit tests for design-system/production sources and Makefile wiring changes" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file 'is_plan_aws_lowcost_contract_path\(\)' "preflight agent contracts must define the PLAN low-cost AWS dispatcher" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file 'PLAN\.md\|\.github/workflows/ci\.yml\|scripts/check-plan-aws-lowcost\.mjs\|scripts/check-plan-aws-lowcost\.test\.mjs\|Makefile\|package\.json' "preflight agent contracts must dispatch PLAN low-cost AWS contracts for plan/checker/CI/wiring changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'is_plan_contract_path\(\)' "preflight agent contracts must define the PLAN contract dispatcher" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/check-plan-aws-lowcost\.mjs|scripts/check-plan-aws-lowcost\.test\.mjs' "preflight agent contracts must dispatch PLAN contracts for low-cost AWS checker changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'scripts/check-plan-leanness\.mjs|scripts/check-plan-leanness\.test\.mjs' "preflight agent contracts must dispatch PLAN contracts for leanness checker changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'lint-plan-aws-lowcost' "preflight agent contracts must run the PLAN low-cost AWS contract target" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'test-plan-aws-lowcost' "preflight agent contracts must run the PLAN low-cost AWS contract unit tests" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'lint-plan-leanness' "preflight agent contracts must run the PLAN leanness contract target" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'test-plan-leanness' "preflight agent contracts must run the PLAN leanness contract unit tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/ruleset-contracts\.test\.sh' "preflight agent contracts must be able to run ruleset contracts" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/ruleset-status-checks\.test\.sh' "preflight agent contracts must be able to run ruleset parser tests" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/apply-rulesets\.test\.sh' "preflight agent contracts must be able to run apply-rulesets tests" "$PREFLIGHT_SCRIPT"
@@ -122,7 +125,7 @@ assert_pattern_in_file 'docker/Dockerfile\|package\.json\|package-lock\.json\|sc
 assert_pattern_in_file 'web/package\.json\|packages/\*/package\.json\|apps/\*/package\.json' "preflight agent contracts must dispatch Docker workspace manifest contracts for workspace package manifest changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'go\.mod\|docker/Dockerfile\|docker/Dockerfile\.supervisor\|\.devcontainer/Dockerfile\|scripts/go-mod-version\.test\.sh' "preflight agent contracts must dispatch Go toolchain/runtime pin contracts for all runtime pin sources" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'internal/db/migrations/\*\.sql' "preflight agent contracts must dispatch DB portability policy checks for migration SQL changes" "$PREFLIGHT_SCRIPT"
-assert_pattern_in_file 'docs/adr/0003-database-portability-strategy\.md\|docs/db-portability/migration-rules\.md\|PLAN\.md' "preflight agent contracts must dispatch DB portability policy checks for portability docs/plan changes" "$PREFLIGHT_SCRIPT"
+assert_pattern_in_file 'docs/adr/0003-database-portability-strategy\.md\|docs/db-portability/migration-rules\.md\|\.llm/skills/platform-invariants\.md' "preflight agent contracts must dispatch DB portability policy checks for portability docs/invariant changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/check-db-portability-policy\.sh\|scripts/check-db-portability-policy\.test\.sh' "preflight agent contracts must dispatch DB portability policy checks for policy script changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lib/contract-assertions\.sh' "preflight agent contracts must dispatch contract-assertions lib self-test when the shared library changes" "$PREFLIGHT_SCRIPT"
 assert_pattern_in_file 'scripts/lint-shell-files\.sh' "preflight agent contracts must dispatch shell lint contracts when shell lint helper wiring changes" "$PREFLIGHT_SCRIPT"
@@ -454,6 +457,9 @@ EOF
 cat > "$tmp_repo/.llm/skills/otel-first-logging.md" <<'EOF'
 # baseline
 EOF
+cat > "$tmp_repo/.llm/skills/platform-invariants.md" <<'EOF'
+# baseline
+EOF
 cat > "$tmp_repo/.githooks/pre-commit" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -706,12 +712,24 @@ EOF
 
     git reset --hard HEAD >/dev/null 2>&1
 
-    echo "# portability plan edit" >> PLAN.md
+    echo "# portability invariant edit" >> .llm/skills/platform-invariants.md
     : > "$contract_log"
-    run_preflight "preflight agent contracts must pass for DB portability PLAN.md changes"
-    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for PLAN.md changes"
+    run_preflight "preflight agent contracts must pass for DB portability invariant changes"
+    assert_log_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts must run DB portability policy checks for platform-invariants.md changes"
+
+    git reset --hard HEAD >/dev/null 2>&1
+
+    # PLAN.md is a remaining-work backlog and no longer anchors the DB
+    # portability strategy, so editing it must run the PLAN contracts without
+    # dragging in the portability policy gate.
+    echo "# plan edit" >> PLAN.md
+    : > "$contract_log"
+    run_preflight "preflight agent contracts must pass for PLAN.md changes"
     assert_log_contains "$contract_log" "lint-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS checks for PLAN.md changes"
     assert_log_contains "$contract_log" "test-plan-aws-lowcost" "preflight agent contracts must run PLAN low-cost AWS unit tests for PLAN.md changes"
+    assert_log_contains "$contract_log" "lint-plan-leanness" "preflight agent contracts must run PLAN leanness checks for PLAN.md changes"
+    assert_log_contains "$contract_log" "test-plan-leanness" "preflight agent contracts must run PLAN leanness unit tests for PLAN.md changes"
+    assert_log_not_contains "$contract_log" "check-db-portability-policy" "preflight agent contracts should not run DB portability policy checks for PLAN.md changes"
 
     git reset --hard HEAD >/dev/null 2>&1
 
