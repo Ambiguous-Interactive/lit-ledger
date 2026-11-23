@@ -33,6 +33,9 @@ Remaining phase work lives in `PLAN.md`.
   hosted/public deployments.
 - Observability exports are admin-only.
 - Invite tokens, integration tokens, and sessions must be revocable and audited.
+- Resolve principal fields before committing session issuance, or return the
+  needed fields from the committing transaction. A failed response read after
+  commit can strand an invitee or leave a reader without a usable bearer.
 - Logs must not expose secrets, raw tokens, filesystem paths to unauthorized
   clients, or private user content.
 

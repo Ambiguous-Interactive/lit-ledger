@@ -11,6 +11,8 @@ Library Management Software!
 - **In-app filesystem picker**: every path input across the wizard, settings, sync, and backup flows uses the allowlisted server-side file browser, so users never hand-type paths.
 - **Library invitations**: open Lit Ledger at an address the recipient can reach. In Memberships, select a library and create an invitation. Choose **Copy invitation link** and share the single-use link with the recipient. Opening it fills in the invitation code. Choose **Redeem invitation** to sign in with the granted library role. If clipboard access is unavailable, select and copy the link from the field.
 
+If session renewal fails because the server cannot load your roles, retry once the service recovers. Your current session remains usable until it expires or is revoked.
+
 ## Setup / First Run
 
 On first launch, the app presents a setup wizard that lets operators:

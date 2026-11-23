@@ -509,7 +509,12 @@ func (s *IdentityService) AuthenticateBearerToken(ctx context.Context, rawToken 
 		return nil, err
 	}
 
-	return s.principalForUserSession(ctx, user, session)
+	principal, err := s.principalForUser(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	principal.Session = sessionView(*session)
+	return principal, nil
 }
 
 // CreateRecoverySession issues a short-lived bearer session for an existing
@@ -670,6 +675,11 @@ func (s *IdentityService) RefreshSession(ctx context.Context, principal *AuthPri
 		IPAddress:         strings.TrimSpace(input.IPAddress),
 	}
 
+	// A principal read failure must leave the caller's current bearer usable.
+	p, err := s.principalForUser(ctx, user)
+	if err != nil {
+		return nil, err
+	}
 	rotated, err := s.sessionRepo.RotateWithAudit(ctx, current.ID, successor, now)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -678,10 +688,7 @@ func (s *IdentityService) RefreshSession(ctx context.Context, principal *AuthPri
 		return nil, err
 	}
 
-	p, err := s.principalForUserSession(ctx, user, rotated)
-	if err != nil {
-		return nil, err
-	}
+	p.Session = sessionView(*rotated)
 	return &RefreshSessionResult{Principal: *p, SessionToken: rawToken}, nil
 }
 
@@ -843,13 +850,18 @@ func (s *IdentityService) completeOIDCIdentityLogin(ctx context.Context, provide
 			UserAgent:         strings.TrimSpace(userAgent),
 			IPAddress:         strings.TrimSpace(ipAddress),
 		}
+		principal, err := s.principalForUser(ctx, user)
+		if err != nil {
+			return nil, err
+		}
 		if err := s.identityRepo.CompleteOIDCLoginWithAudit(ctx, existing.ID, providerIdentity.Email, now, session); err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				return nil, ErrUnauthenticated
 			}
 			return nil, err
 		}
-		return s.principalForUserSession(ctx, user, session)
+		principal.Session = sessionView(*session)
+		return principal, nil
 	}
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, ErrUnauthenticated
@@ -871,7 +883,7 @@ func (s *IdentityService) activeAuthUserByID(ctx context.Context, userID int64) 
 	return user, nil
 }
 
-func (s *IdentityService) principalForUserSession(ctx context.Context, user *models.User, session *models.Session) (*AuthPrincipal, error) {
+func (s *IdentityService) principalForUser(ctx context.Context, user *models.User) (*AuthPrincipal, error) {
 	_, adminErr := s.adminRepo.GetByUserID(ctx, user.ID)
 	if adminErr != nil && !errors.Is(adminErr, db.ErrNotFound) {
 		return nil, adminErr
@@ -882,7 +894,6 @@ func (s *IdentityService) principalForUserSession(ctx context.Context, user *mod
 	}
 	return &AuthPrincipal{
 		User:          userView(*user),
-		Session:       sessionView(*session),
 		InstanceAdmin: adminErr == nil,
 		LibraryRoles:  libraryRoles,
 	}, nil

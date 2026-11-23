@@ -3,26 +3,13 @@ package services
 import (
 	"context"
 	"errors"
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
-
-// newRefreshTestService builds an IdentityService alongside the backing DB so
-// refresh/reuse tests can assert persisted session state directly.
-func newRefreshTestService(t *testing.T) (*IdentityService, *db.DB) {
-	t.Helper()
-	database := newTestIdentityDB(t)
-	svc := NewIdentityService(
-		db.NewIdentityBootstrapRepository(database),
-		db.NewUserRepository(database),
-		db.NewSessionRepository(database),
-		db.NewInstanceAdminRepository(database),
-		db.NewInvitationRepository(database),
-	)
-	return svc, database
-}
 
 // bumpSessionExpiry forces a session's expires_at forward via SQL so a test
 // can isolate the absolute-cap branch (active session, clock past the cap).
@@ -57,7 +44,7 @@ func TestIdentityServiceRefreshSessionRotatesAndCapsExpiry(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	svc, database := newRefreshTestService(t)
+	svc, database := newTestIdentityServiceWithDB(t)
 
 	createdAt := models.FromUnixMilli(1_700_000_000_000)
 	bootstrap := bootstrapRefreshPrincipal(t, svc, createdAt, "refresh-rotate-bootstrap-token")
@@ -116,11 +103,106 @@ func TestIdentityServiceRefreshSessionRotatesAndCapsExpiry(t *testing.T) {
 	}
 }
 
+func TestIdentityServiceRefreshSessionPreservesBearerOnPrincipalReadFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, database := newTestIdentityServiceWithDB(t)
+	bootstrap := bootstrapRefreshPrincipal(t, svc, models.Now(), "refresh-reader-bootstrap")
+	libraries := db.NewLibraryRepository(database)
+	memberships := db.NewLibraryMembershipRepository(database)
+	svc.WithLibraries(libraries).WithMemberships(memberships)
+	library := &models.Library{Name: "Reader library"}
+	if _, err := libraries.Create(ctx, library); err != nil {
+		t.Fatal(err)
+	}
+	svc.token = func() (string, error) { return "refresh-reader-invitation", nil }
+	invite, err := svc.CreateInvitation(ctx, CreateInvitationInput{
+		Label:        "Invited Reader",
+		Role:         models.InvitationRoleReader,
+		LibraryScope: models.FormatLibraryScope(library.ID),
+		CreatedByID:  bootstrap.Principal.User.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.token = func() (string, error) { return "refresh-reader-original", nil }
+	reader, err := svc.RedeemInvitation(ctx, RedeemInvitationInput{InvitationToken: invite.InvitationToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := svc.AuthenticateBearerToken(ctx, reader.SessionToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unavailable := newTestIdentityDB(t)
+	if err := unavailable.Reader().Close(); err != nil {
+		t.Fatal(err)
+	}
+	svc.WithMemberships(db.NewLibraryMembershipRepository(unavailable))
+	svc.token = func() (string, error) { return "refresh-reader-successor", nil }
+	result, err := svc.RefreshSession(ctx, current, RefreshSessionInput{})
+	if result != nil || err == nil || errors.Is(err, ErrUnauthenticated) || !strings.Contains(err.Error(), "loading library memberships") {
+		t.Fatalf("RefreshSession with unavailable memberships returned result=%+v, err=%v, want membership read failure", result, err)
+	}
+
+	svc.WithMemberships(memberships)
+	current, err = svc.AuthenticateBearerToken(ctx, reader.SessionToken)
+	if err != nil {
+		t.Fatalf("original bearer after failed refresh: %v", err)
+	}
+	refreshed, err := svc.RefreshSession(ctx, current, RefreshSessionInput{})
+	if err != nil {
+		t.Fatalf("retrying refresh: %v", err)
+	}
+	wantRoles := map[int64]string{library.ID: models.InvitationRoleReader}
+	if refreshed.Principal.InstanceAdmin || !maps.Equal(refreshed.Principal.LibraryRoles, wantRoles) {
+		t.Fatalf("refreshed principal admin=%t, roles=%v, want reader roles %v",
+			refreshed.Principal.InstanceAdmin, refreshed.Principal.LibraryRoles, wantRoles)
+	}
+	active, err := svc.AuthenticateBearerToken(ctx, refreshed.SessionToken)
+	if err != nil {
+		t.Fatalf("authenticating refreshed bearer: %v", err)
+	}
+	if active.Session.ID != refreshed.Principal.Session.ID || !maps.Equal(active.LibraryRoles, wantRoles) {
+		t.Fatalf("active session=%d, roles=%v, want session=%d and roles=%v",
+			active.Session.ID, active.LibraryRoles, refreshed.Principal.Session.ID, wantRoles)
+	}
+
+	audit := db.NewAuditEventRepository(database)
+	events, total, err := audit.List(ctx, db.AuditEventListFilter{
+		EventType:   models.AuditEventSessionRefreshed,
+		ActorUserID: current.User.ID,
+	})
+	if err != nil || total != 1 || len(events) != 1 {
+		t.Fatalf("refresh audit events=%d, total=%d, err=%v, want one successful rotation", len(events), total, err)
+	}
+
+	membership, err := memberships.Get(ctx, library.ID, current.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := svc.now()
+	membership.Role = models.InvitationRoleRevoked
+	membership.RevokedAt = &now
+	if err := memberships.Upsert(ctx, membership); err != nil {
+		t.Fatal(err)
+	}
+	active, err = svc.AuthenticateBearerToken(ctx, refreshed.SessionToken)
+	if err != nil {
+		t.Fatalf("authenticating refreshed bearer after membership revocation: %v", err)
+	}
+	if len(active.LibraryRoles) != 0 {
+		t.Fatalf("revoked reader still has library roles %v", active.LibraryRoles)
+	}
+}
+
 func TestIdentityServiceRefreshSessionClampsToAbsoluteCap(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	svc, database := newRefreshTestService(t)
+	svc, database := newTestIdentityServiceWithDB(t)
 
 	createdAt := models.FromUnixMilli(1_700_000_000_000)
 	bootstrap := bootstrapRefreshPrincipal(t, svc, createdAt, "refresh-clamp-bootstrap-token")
@@ -224,7 +306,7 @@ func TestIdentityServiceRefreshSessionRejectsTerminalAndMissingSessions(t *testi
 
 	t.Run("past absolute cap", func(t *testing.T) {
 		t.Parallel()
-		svc, database := newRefreshTestService(t)
+		svc, database := newTestIdentityServiceWithDB(t)
 		createdAt := models.FromUnixMilli(1_700_000_000_000)
 		bootstrap := bootstrapRefreshPrincipal(t, svc, createdAt, "refresh-absolute-bootstrap-token")
 
@@ -249,7 +331,7 @@ func TestIdentityServiceAuthenticateBearerTokenReuseDetectionCollapsesFamily(t *
 	t.Parallel()
 
 	ctx := context.Background()
-	svc, database := newRefreshTestService(t)
+	svc, database := newTestIdentityServiceWithDB(t)
 
 	createdAt := models.FromUnixMilli(1_700_000_000_000)
 	bootstrap := bootstrapRefreshPrincipal(t, svc, createdAt, "reuse-original-token")
@@ -301,7 +383,7 @@ func TestIdentityServiceRefreshMultiGenerationLineageCollapsesEntireFamily(t *te
 	t.Parallel()
 
 	ctx := context.Background()
-	svc, database := newRefreshTestService(t)
+	svc, database := newTestIdentityServiceWithDB(t)
 	sessionRepo := db.NewSessionRepository(database)
 
 	// gen-0: bootstrap the original refreshable session.

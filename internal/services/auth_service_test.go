@@ -762,6 +762,46 @@ func TestIdentityServiceOIDCLogin(t *testing.T) {
 	}
 }
 
+func TestIdentityServiceOIDCLoginDoesNotIssueSessionOnPrincipalReadFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	svc, database := newTestIdentityServiceWithDB(t)
+	identityRepo := db.NewExternalIdentityRepository(database)
+	svc.identityRepo = identityRepo
+	user := &models.User{DisplayName: "OIDC Reader", Status: models.UserStatusActive}
+	if _, err := svc.userRepo.Create(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	identity := OIDCProviderIdentity{Issuer: "https://issuer.example.test", Subject: "reader", Email: "reader@example.test"}
+	if _, err := identityRepo.Create(ctx, &models.ExternalIdentity{
+		UserID: user.ID, Provider: "oidc", Issuer: identity.Issuer, Subject: identity.Subject,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tokenHash, err := models.HashSessionToken("oidc-principal-read-failure")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailable := newTestIdentityDB(t)
+	if err := unavailable.Reader().Close(); err != nil {
+		t.Fatal(err)
+	}
+	svc.WithMemberships(db.NewLibraryMembershipRepository(unavailable))
+
+	principal, err := svc.completeOIDCIdentityLogin(ctx, identity, tokenHash, "", "")
+	if principal != nil || err == nil || errors.Is(err, ErrUnauthenticated) || !strings.Contains(err.Error(), "loading library memberships") {
+		t.Fatalf("OIDC login with unavailable memberships returned principal=%+v, err=%v, want membership read failure", principal, err)
+	}
+	if _, err := svc.sessionRepo.GetByTokenHash(ctx, tokenHash); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("lookup of session from failed OIDC login returned %v, want ErrNotFound", err)
+	}
+	events, total, err := db.NewAuditEventRepository(database).List(ctx, db.AuditEventListFilter{ActorUserID: user.ID})
+	if err != nil || total != 0 || len(events) != 0 {
+		t.Fatalf("audit events=%d, total=%d, err=%v, want no successful login", len(events), total, err)
+	}
+}
+
 func TestIdentityServiceOIDCCallbackAllowsStateToExpireDuringExchange(t *testing.T) {
 	t.Parallel()
 
@@ -1303,14 +1343,21 @@ func (p *fakeOIDCProvider) Exchange(ctx context.Context, input OIDCExchangeInput
 
 func newTestIdentityService(t *testing.T) *IdentityService {
 	t.Helper()
+	svc, _ := newTestIdentityServiceWithDB(t)
+	return svc
+}
+
+func newTestIdentityServiceWithDB(t *testing.T) (*IdentityService, *db.DB) {
+	t.Helper()
 	database := newTestIdentityDB(t)
-	return NewIdentityService(
+	svc := NewIdentityService(
 		db.NewIdentityBootstrapRepository(database),
 		db.NewUserRepository(database),
 		db.NewSessionRepository(database),
 		db.NewInstanceAdminRepository(database),
 		db.NewInvitationRepository(database),
 	)
+	return svc, database
 }
 
 func newTestIdentityDB(t *testing.T) *db.DB {

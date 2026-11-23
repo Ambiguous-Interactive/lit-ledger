@@ -232,8 +232,7 @@ type out struct{ S models.Session }`,
 			want: 0,
 		},
 		{
-			// Mirrors the real principalForUserSession: a verifier model passed
-			// IN as a param is fine; only RETURNING it is a leak.
+			// A verifier model passed as a parameter is outside the return-value contract.
 			name: "exported method taking *models.Session as a param is NOT flagged",
 			src: `package services
 import "github.com/wallstop/lit-ledger/internal/models"

@@ -327,6 +327,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Keep the current bearer session usable when renewal cannot load the user's roles. OIDC login also avoids creating an undisclosed session when the same lookup fails.
+
 - Preserve access for invited readers when a membership read is unavailable after account creation. Successful redemption returns the issued session and the committed library role.
 
 - Keep distinct ISBN-less provider matches selectable across writing systems, including titles that start with meaningful symbols. Check ISBN checksums before grouping matches. Bulk enrichment fills edition details only from compatible candidates and skips books when no provider can verify the requested ISBN.
