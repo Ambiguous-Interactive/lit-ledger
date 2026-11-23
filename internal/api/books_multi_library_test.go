@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -210,5 +211,58 @@ func TestBookMediaFallsBackToFirstActiveLibraryForUnmappedBooks(t *testing.T) {
 	}
 	if got := rec.Body.String(); got != "manual epub" {
 		t.Fatalf("download body = %q, want %q", got, "manual epub")
+	}
+}
+
+func TestMixedCalibreDownloadVerifiesLegacyBytes(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	e, legacyRoot, database := setupCoverTestServer(t)
+	trackedID, trackedRoot := seedSecondCalibreLibrary(t, database, "tracked")
+	bookID := seedBookRow(t, database, &models.Book{Title: "Mixed copies", Source: "calibre"})
+	repo := db.NewCalibreRepository(database)
+	legacy, err := repo.GetLibraryByPath(ctx, legacyRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapBookToCalibreLibrary(t, database, legacy.ID, 1, bookID)
+	tracked := &models.CalibreBookMapping{LibraryID: trackedID, CalibreBookID: 2, BookID: bookID, SourceBookUUID: "tracked-uuid"}
+	if _, err := repo.CreateBookMapping(ctx, tracked); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.RefreshMappedBook(ctx, tracked.ID, trackedRoot, "Mixed copies", tracked.SourceBookUUID, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	editionID, err := db.NewEditionsRepository(database).UpsertByBookSourceFormat(ctx, &models.Edition{
+		BookID: bookID, SourceID: "calibre", Format: "epub",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("Book", "original.epub")
+	original := []byte("observed epub bytes")
+	hash := fmt.Sprintf("%x", sha256.Sum256(original))
+	if _, err := repo.InsertDigitalFileForEdition(ctx, editionID, path, hash, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, copy := range []struct {
+		location string
+		content  []byte
+		status   int
+	}{
+		{location: legacyRoot, content: original, status: http.StatusOK},
+		{location: t.TempDir(), content: []byte("unrelated epub bytes"), status: http.StatusNotFound},
+	} {
+		legacy.LibraryPath = copy.location
+		if err := repo.UpdateLibrary(ctx, legacy); err != nil {
+			t.Fatal(err)
+		}
+		writeLibraryFile(t, copy.location, path, copy.content)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/books/%d/formats/epub/download", bookID), nil))
+		if rec.Code != copy.status || (copy.status == http.StatusOK && rec.Body.String() != string(original)) {
+			t.Fatalf("download status = %d, want %d. body = %q", rec.Code, copy.status, rec.Body.String())
+		}
 	}
 }

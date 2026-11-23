@@ -159,6 +159,14 @@ func canonicalEditionFormat(raw string) string {
 // UpsertByBookSourceFormat's contract is "resolve to a stable id", not
 // "merge metadata".
 func (r *EditionsRepository) UpsertByBookSourceFormat(ctx context.Context, e *models.Edition) (int64, error) {
+	return r.upsertByBookSourceFormat(ctx, e, r.db.Writer(), r.db.Reader())
+}
+
+type editionQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (r *EditionsRepository) upsertByBookSourceFormat(ctx context.Context, e *models.Edition, writer, reader editionQueryer) (int64, error) {
 	if strings.TrimSpace(e.SourceID) == "" {
 		return 0, errors.New("upsert edition: source_id must not be empty")
 	}
@@ -186,7 +194,7 @@ func (r *EditionsRepository) UpsertByBookSourceFormat(ctx context.Context, e *mo
 
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; edition fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err := writer.QueryRowContext(ctx,
 		insertQuery,
 		e.BookID, e.SourceID, isPhys, format, external, e.CreatedAt,
 	).Scan(&id)
@@ -213,7 +221,7 @@ func (r *EditionsRepository) UpsertByBookSourceFormat(ctx context.Context, e *mo
 		  LIMIT 1`)
 	var existingID int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; edition coordinates are still bound as parameters
-	err = r.db.Reader().QueryRowContext(ctx,
+	err = reader.QueryRowContext(ctx,
 		selectQuery,
 		e.BookID, e.SourceID, format,
 	).Scan(&existingID)

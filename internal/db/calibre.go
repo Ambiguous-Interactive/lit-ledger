@@ -602,9 +602,10 @@ type BookLibraryRoots struct {
 // back to an unrelated library and serve its file at the same relative path.
 func (r *CalibreRepository) ListLibraryRootsForBook(ctx context.Context, bookID int64) (BookLibraryRoots, error) {
 	query := r.rewrite(
-		`SELECT cl.library_path, cl.is_active
+		`SELECT cl.library_path, cl.is_active, cbm.asset_root, b.library_id = cl.owner_library_id
 		FROM calibre_book_mappings cbm
 		JOIN calibre_libraries cl ON cl.id = cbm.library_id
+		JOIN books b ON b.id = cbm.book_id
 		WHERE cbm.book_id = ?
 		ORDER BY cl.id`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
@@ -619,13 +620,15 @@ func (r *CalibreRepository) ListLibraryRootsForBook(ctx context.Context, bookID 
 	for rows.Next() {
 		var root string
 		var isActive sql.NullInt64
-		if err := rows.Scan(&root, &isActive); err != nil {
+		var assetRoot sql.NullString
+		var sameOwner bool
+		if err := rows.Scan(&root, &isActive, &assetRoot, &sameOwner); err != nil {
 			return BookLibraryRoots{}, fmt.Errorf("scanning calibre library root row: %w", err)
 		}
 		// Any row at all means the book is Calibre-mapped, even when its
 		// library is deactivated or its path has been blanked.
 		result.Mapped = true
-		if isActive.Int64 != 1 {
+		if isActive.Int64 != 1 || !sameOwner || (assetRoot.Valid && assetRoot.String != root) {
 			continue
 		}
 		// A book can map into the same library twice (two calibre_book_ids),

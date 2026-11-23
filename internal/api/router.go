@@ -450,7 +450,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	books.WithEditions(editionsRepo)
 	books.WithAudit(auditRepo, cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
 	books.WithLogger(routerLogger)
-	books.WithFormats(bookFormatRepo, newCalibreLibraryRootResolver(calibreRepo, routerLogger))
+	books.WithFormats(bookFormatRepo, newCalibreLibraryRootResolver(calibreRepo, routerLogger)).WithCalibreAssets(calibreRepo)
 
 	// Source connectors: register the Calibre adapter + LibraryThing import
 	// adapter with the shared registry so /api/source-connectors and

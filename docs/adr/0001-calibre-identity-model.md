@@ -149,6 +149,21 @@ The normative Do-Not-Regress list lives in
 `.llm/skills/calibre-multi-library.md`; this ADR captures the
 rationale.
 
+## Source locations for repeat sync
+
+A Calibre book UUID identifies the source record across directory and format
+filename changes. Each observed download location belongs to that book's
+Calibre mapping and format. Calibre copies can share an edition and a byte hash
+while retaining different paths and roots. The legacy digest uniqueness rule
+continues to apply to rows without a recorded mapping.
+
+Sync commits format paths, digests, and cover paths together. A source update
+can move the catalog cover when the catalog still references the previous
+source cover. Downloads resolve each path under its recorded root. A changed
+source UUID withdraws that mapping from media resolution and keeps other copies
+available. A legacy file can be adopted in place when its book, integer Calibre
+ID, and extension identify a single file and mapping.
+
 ## Consequences
 
 ### Positive

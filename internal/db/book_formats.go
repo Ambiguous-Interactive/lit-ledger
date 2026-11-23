@@ -9,12 +9,13 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
+const insertBookFormat = `INSERT INTO book_formats (book_id, format, relative_path, size_bytes)
+	VALUES (?, ?, ?, ?) `
+
 // BookFormatRepository provides database operations for book_formats rows.
 //
-// The Calibre sync service owns these rows: each sync replaces the full
-// per-book format set so the table always reflects Calibre's current view.
-// Callers outside the sync path should only ListByBook — mutating formats
-// from elsewhere would be overwritten on the next sync.
+// These rows summarize the formats in the catalog. Verified Calibre
+// copies keep their own download locations in digital_files.
 type BookFormatRepository struct {
 	db *DB
 }
@@ -39,6 +40,15 @@ func NewBookFormatRepository(db *DB) *BookFormatRepository {
 // anyway; the contract is simply "0 means size unknown or zero". See the
 // BookFormat model doc for the shared invariant.
 func (r *BookFormatRepository) Replace(ctx context.Context, bookID int64, formats []models.BookFormat) error {
+	return r.writeFormats(ctx, bookID, formats, true)
+}
+
+// Merge reports additional formats without overwriting existing copies.
+func (r *BookFormatRepository) Merge(ctx context.Context, bookID int64, formats []models.BookFormat) error {
+	return r.writeFormats(ctx, bookID, formats, false)
+}
+
+func (r *BookFormatRepository) writeFormats(ctx context.Context, bookID int64, formats []models.BookFormat, replace bool) error {
 	tx, err := r.db.Writer().BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("beginning book_formats tx for book %d: %w", bookID, err)
@@ -48,15 +58,19 @@ func (r *BookFormatRepository) Replace(ctx context.Context, bookID int64, format
 		_ = tx.Rollback()
 	}()
 
-	deleteQuery := r.db.Dialect().RewritePlaceholders(`DELETE FROM book_formats WHERE book_id = ?`)
-	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
-	if _, err := tx.ExecContext(ctx, deleteQuery, bookID); err != nil {
-		return fmt.Errorf("deleting existing formats for book %d: %w", bookID, err)
+	if replace {
+		deleteQuery := r.db.Dialect().RewritePlaceholders(`DELETE FROM book_formats WHERE book_id = ?`)
+		//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
+		if _, err := tx.ExecContext(ctx, deleteQuery, bookID); err != nil {
+			return fmt.Errorf("deleting existing formats for book %d: %w", bookID, err)
+		}
 	}
 
-	insertQuery := r.db.Dialect().RewritePlaceholders(
-		`INSERT INTO book_formats (book_id, format, relative_path, size_bytes)
-		 VALUES (?, ?, ?, ?)`)
+	insertSQL := insertBookFormat
+	if !replace {
+		insertSQL += r.db.Dialect().OnConflictDoNothing(" (book_id, format)")
+	}
+	insertQuery := r.db.Dialect().RewritePlaceholders(insertSQL)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book format fields are still bound as parameters
 	stmt, err := tx.PrepareContext(ctx, insertQuery)
 	if err != nil {

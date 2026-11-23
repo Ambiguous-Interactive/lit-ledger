@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,7 +21,6 @@ import (
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
-	"github.com/wallstop/lit-ledger/internal/pathutil"
 	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/sources"
 )
@@ -250,6 +250,7 @@ type BookHandler struct {
 	trustProxyHeaders      bool
 	trustedProxyCIDRs      []netip.Prefix
 	calibreLibraryResolver calibreLibraryResolver
+	calibreAssets          *db.CalibreRepository
 	logger                 *slog.Logger
 }
 
@@ -287,6 +288,12 @@ func (h *BookHandler) WithLogger(logger *slog.Logger) *BookHandler {
 func (h *BookHandler) WithFormats(repo *db.BookFormatRepository, resolver calibreLibraryResolver) *BookHandler {
 	h.formatRepo = repo
 	h.calibreLibraryResolver = resolver
+	return h
+}
+
+// WithCalibreAssets wires source-specific cover and format resolution.
+func (h *BookHandler) WithCalibreAssets(repo *db.CalibreRepository) *BookHandler {
+	h.calibreAssets = repo
 	return h
 }
 
@@ -598,7 +605,7 @@ func (h *BookHandler) Cover(c *echo.Context) error {
 
 	// Never leak filesystem detail — every resolution failure (traversal,
 	// missing file, symlink-escape, permission error) collapses to 404.
-	f, absPath, reason := h.openBookLibraryFile(ctx, id, relRaw)
+	f, absPath, _, reason := h.openBookMedia(ctx, id, "", relRaw, 0)
 	if reason != "" {
 		h.logMediaMiss(ctx, "cover", reason, id)
 		return c.JSON(http.StatusNotFound, ErrorResponse{
@@ -651,9 +658,7 @@ func (h *BookHandler) ListFormats(c *echo.Context) error {
 }
 
 // DownloadFormat streams the file backing a book's format to the client
-// as an attachment. Uses the same safe-join + symlink-escape guards as
-// Cover so this endpoint can never serve anything outside the Calibre
-// library root.
+// as an attachment, using the same source-rooted file resolution as Cover.
 func (h *BookHandler) DownloadFormat(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
@@ -675,20 +680,15 @@ func (h *BookHandler) DownloadFormat(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	var relRaw string
+	var legacySize int64
 	bf, err := h.formatRepo.GetByBookAndFormat(ctx, id, format)
-	if err != nil {
-		return c.JSON(http.StatusNotFound, ErrorResponse{
-			Error: ErrorDetail{Code: http.StatusNotFound, Message: "format not found"},
-		})
+	if err == nil {
+		relRaw, legacySize = strings.TrimSpace(bf.RelativePath), bf.SizeBytes
+	} else if !errors.Is(err, db.ErrNotFound) {
+		return handleError(c, err)
 	}
-	relRaw := strings.TrimSpace(bf.RelativePath)
-	if relRaw == "" {
-		h.logMediaMiss(ctx, "download", "empty-relative-path", id, slog.String("format", format))
-		return c.JSON(http.StatusNotFound, ErrorResponse{
-			Error: ErrorDetail{Code: http.StatusNotFound, Message: "format not found"},
-		})
-	}
-	f, _, reason := h.openBookLibraryFile(ctx, id, relRaw)
+	f, _, size, reason := h.openBookMedia(ctx, id, format, relRaw, legacySize)
 	if reason != "" {
 		h.logMediaMiss(ctx, "download", reason, id, slog.String("format", format))
 		return c.JSON(http.StatusNotFound, ErrorResponse{
@@ -706,7 +706,7 @@ func (h *BookHandler) DownloadFormat(c *echo.Context) error {
 		TargetID:   fmt.Sprintf("%d:%s", id, format),
 		Metadata: map[string]string{
 			"format":    format,
-			"sizeBytes": strconv.FormatInt(bf.SizeBytes, 10),
+			"sizeBytes": strconv.FormatInt(size, 10),
 		},
 	}, h.trustProxyHeaders, h.trustedProxyCIDRs); err != nil {
 		return handleError(c, err)
@@ -724,37 +724,62 @@ func (h *BookHandler) DownloadFormat(c *echo.Context) error {
 	return nil
 }
 
-// openBookLibraryFile opens rel under the first Calibre library root for
-// bookID where the path safely resolves to a readable file.
-//
-// Containment is enforced per-root by resolveSafeLibraryFile, so probing
-// several roots does not widen the path-safety boundary: each candidate is
-// independently required to stay inside its own library.
-//
-// The returned reason names which branch refused so the caller can log it;
-// the HTTP body stays opaque either way (rule 15).
-func (h *BookHandler) openBookLibraryFile(
-	ctx context.Context,
-	bookID int64,
-	rel string,
-) (*os.File, string, string) {
-	roots := h.resolveLibraryRoots(ctx, bookID)
-	if len(roots) == 0 {
-		return nil, "", "no-library-root"
+// openBookMedia resolves verified Calibre assets under their own roots and
+// uses the saved catalog path for media that predates source tracking.
+func (h *BookHandler) openBookMedia(ctx context.Context, bookID int64, format, rel string, size int64) (*os.File, string, int64, string) {
+	var locations []db.CalibreMediaLocation
+	var managed bool
+	if h.calibreAssets != nil {
+		var err error
+		cover, legacyPath := "", rel
+		if format == "" {
+			cover, legacyPath = rel, ""
+		}
+		locations, managed, err = h.calibreAssets.ListMediaLocations(ctx, bookID, format, cover, legacyPath, size)
+		if err != nil {
+			return nil, "", 0, "asset-lookup-failed"
+		}
 	}
-	for _, root := range roots {
-		absPath, err := resolveSafeLibraryFile(root, rel)
+	if !managed {
+		locations = nil
+		if rel != "" {
+			for _, root := range h.resolveLibraryRoots(ctx, bookID) {
+				locations = append(locations, db.CalibreMediaLocation{Root: root, Path: rel, Size: size})
+			}
+		}
+	}
+	for _, location := range locations {
+		relative, absPath, err := calibre.ResolveLibraryFile(location.Root, location.Path)
 		if err != nil {
 			continue
 		}
-		//#nosec G304 -- absPath is the return of resolveSafeLibraryFile which Abs-normalizes, applies SafeRelativeLibraryPath, and verifies symlink containment under root
-		f, err := os.Open(absPath)
+		root, err := os.OpenRoot(location.Root)
 		if err != nil {
 			continue
 		}
-		return f, absPath, ""
+		file, err := calibre.OpenLibraryFile(root, relative)
+		_ = root.Close()
+		if err != nil {
+			continue
+		}
+		if location.ExpectedHash != "" && !verifyLegacyMediaFile(ctx, file, location.ExpectedHash) {
+			_ = file.Close()
+			continue
+		}
+		return file, absPath, location.Size, ""
 	}
-	return nil, "", "unresolvable-in-any-library-root"
+	return nil, "", 0, "unresolvable-in-any-library-root"
+}
+
+// Verify and rewind the same open handle so a legacy root change cannot
+// substitute different bytes at the saved relative path.
+func verifyLegacyMediaFile(ctx context.Context, file *os.File, expectedHash string) bool {
+	actual, err := calibre.NewHasher().HashReader(ctx, file)
+	if err != nil || actual != expectedHash {
+		return false
+	}
+	_, err = file.Seek(0, io.SeekStart)
+	return err == nil
 }
 
 // resolveLibraryRoots returns the deduplicated, non-empty candidate Calibre
@@ -797,47 +822,6 @@ func (h *BookHandler) logMediaMiss(
 		slog.Int64("bookId", bookID),
 	}, attrs...)
 	h.logger.LogAttrs(ctx, slog.LevelWarn, "book media request not served", all...)
-}
-
-// resolveSafeLibraryFile joins a Calibre-relative path under root and
-// verifies the resulting absolute path resolves (after symlink expansion)
-// inside the root. It returns an error on any safety violation or
-// filesystem failure; callers collapse every error to 404.
-func resolveSafeLibraryFile(root, rel string) (string, error) {
-	safeRel, ok := calibre.SafeRelativeLibraryPath(rel)
-	if !ok {
-		return "", fmt.Errorf("unsafe relative path %q", rel)
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", fmt.Errorf("abs root: %w", err)
-	}
-	candidate := filepath.Join(absRoot, safeRel)
-	absCandidate, err := filepath.Abs(candidate)
-	if err != nil {
-		return "", fmt.Errorf("abs candidate: %w", err)
-	}
-	if !isPathInside(absCandidate, absRoot) {
-		return "", fmt.Errorf("candidate escapes library root")
-	}
-	// Resolve symlinks then re-check so a symlink inside the library
-	// cannot escape out.
-	resolved, err := filepath.EvalSymlinks(absCandidate)
-	if err != nil {
-		return "", fmt.Errorf("eval symlinks: %w", err)
-	}
-	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return "", fmt.Errorf("eval root symlinks: %w", err)
-	}
-	if !isPathInside(resolved, resolvedRoot) {
-		return "", fmt.Errorf("symlink escapes library root")
-	}
-	return resolved, nil
-}
-
-func isPathInside(child, parent string) bool {
-	return pathutil.HasPathPrefix(child, parent)
 }
 
 // coverContentType returns the MIME type for a cover file based on its

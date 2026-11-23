@@ -325,6 +325,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Refresh moved Calibre covers and download paths on repeat sync. Keep copies
+  in overlapping sources available and withdraw a source when its book UUID
+  changes.
+
 - Refresh mapped book titles on repeat Calibre sync when only the source changed.
   Keep curator edits and show both titles for conflicts in Calibre sync history.
 

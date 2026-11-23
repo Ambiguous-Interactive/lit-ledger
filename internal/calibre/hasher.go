@@ -111,3 +111,12 @@ func (h *Hasher) hashReadCloser(ctx context.Context, rc io.ReadCloser) (string, 
 	}
 	return sum, nil
 }
+
+// HashLibraryFile hashes a regular file confined to the configured library.
+func (h *Hasher) HashLibraryFile(ctx context.Context, root *os.Root, path string) (string, error) {
+	f, err := OpenLibraryFile(root, path)
+	if err != nil {
+		return "", err
+	}
+	return h.hashReadCloser(ctx, f)
+}

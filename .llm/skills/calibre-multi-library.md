@@ -34,7 +34,8 @@ Two layered identities. Do not collapse them.
 
 1. **Version identity — SHA-256 of file bytes.**
    - Canonical form: lowercase 64 hex chars. No `0x` prefix. No uppercase.
-   - Stored in `digital_files.file_hash` (UNIQUE partial index, `NULL` allowed).
+   - Stored in `digital_files.file_hash` (`NULL` allowed). The partial unique
+     index applies to unscoped legacy rows. Distinct source copies can share a digest.
    - On write, validate with `db.IsCanonicalSHA256Hex` or rely on the
      migration 013 BEFORE INSERT/UPDATE triggers (equivalent to CHECK;
      SQLite cannot add a CHECK to an existing column, see the migration
@@ -49,6 +50,16 @@ Two layered identities. Do not collapse them.
    `file_hash`. Migration 013 enforces this; tests assert rejection.
 
 ---
+
+## Source Asset Locations
+
+- Scope format paths by Calibre mapping and format. Each resolved path carries
+  the root that supplied it.
+- Keep source identity and catalog cover ownership when a file becomes
+  unavailable. Withdraw a source if its UUID changes. Require a previously
+  observed digest to bind a legacy mapping that lacks a UUID.
+- Publish a moved cover, format path and digest in the same transaction as
+  any title change for that mapping.
 
 ## Presence and Tombstone Semantics
 

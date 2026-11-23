@@ -371,6 +371,232 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		}
 	})
 
+	t.Run("refresh assets", func(t *testing.T) {
+		assetLibrary := &models.CalibreLibrary{Name: calibreContractLibraryNamePrefix + "Assets", LibraryPath: calibreContractPathPrefix + "assets", IsActive: true}
+		if _, err := repo.CreateLibrary(ctx, assetLibrary); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := repo.DeleteLibrary(ctx, assetLibrary.ID); err != nil {
+				t.Error(err)
+			}
+		})
+		bookID := createCalibreContractBook(t, database, "Asset refresh")
+		mapping := &models.CalibreBookMapping{LibraryID: assetLibrary.ID, CalibreBookID: 778, BookID: bookID, SourceBookUUID: "asset-uuid"}
+		if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
+			t.Fatal(err)
+		}
+		legacyLibrary := &models.CalibreLibrary{
+			Name: calibreContractLibraryNamePrefix + "Unscoped overlap", LibraryPath: calibreContractPathPrefix + "unscoped-overlap", IsActive: true,
+		}
+		if _, err := repo.CreateLibrary(ctx, legacyLibrary); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := repo.DeleteLibrary(ctx, legacyLibrary.ID); err != nil {
+				t.Error(err)
+			}
+		})
+		if _, err := repo.CreateBookMapping(ctx, &models.CalibreBookMapping{
+			LibraryID: legacyLibrary.ID, CalibreBookID: 888, BookID: bookID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		legacyPath := "old/book.epub"
+		legacyLocations, mapped, err := repo.ListMediaLocations(ctx, bookID, "epub", "", legacyPath, 99)
+		wantLegacy := []CalibreMediaLocation{
+			{Root: assetLibrary.LibraryPath, Path: legacyPath, Size: 99},
+			{Root: legacyLibrary.LibraryPath, Path: legacyPath, Size: 99},
+		}
+		if err != nil || !mapped || !reflect.DeepEqual(legacyLocations, wantLegacy) {
+			t.Fatalf("wholly legacy locations = %+v, mapped=%v, err=%v", legacyLocations, mapped, err)
+		}
+		editionID := createCalibreContractEdition(t, database, bookID)
+		oldHash, newHash := strings.Repeat("7", 64), strings.Repeat("8", 64)
+		fileID, err := repo.InsertDigitalFileForEdition(ctx, editionID, "old/book.epub", oldHash, mapping.CalibreBookID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bookRepo := NewBookRepository(database)
+		book, err := bookRepo.GetByID(ctx, bookID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		book.CoverImagePath = "old/cover.jpg"
+		if err := bookRepo.Update(ctx, book); err != nil {
+			t.Fatal(err)
+		}
+		format := CalibreFormatAsset{Format: "epub", EditionFormat: "epub", Path: "new/renamed.epub", Hash: newHash, Size: 100}
+		for _, wantChanged := range []bool{true, false} {
+			_, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, book.Title, mapping.SourceBookUUID, "new/cover.jpg", []CalibreFormatAsset{format})
+			if err != nil || changed != wantChanged {
+				t.Fatalf("asset refresh changed = %v, err = %v, want changed = %v", changed, err, wantChanged)
+			}
+		}
+		query := database.Dialect().RewritePlaceholders(`SELECT edition_id, file_path, file_hash FROM digital_files WHERE id = ?`)
+		var gotEditionID int64
+		var gotPath, gotHash string
+		//#nosec G701 -- file identifier is bound
+		if err := database.Reader().QueryRowContext(ctx, query, fileID).Scan(&gotEditionID, &gotPath, &gotHash); err != nil {
+			t.Fatal(err)
+		}
+		if gotEditionID != editionID || gotPath != format.Path || gotHash != newHash {
+			t.Fatalf("refreshed legacy file = edition %d, path %q, hash %q", gotEditionID, gotPath, gotHash)
+		}
+		book, err = bookRepo.GetByID(ctx, bookID)
+		if err != nil || book.CoverImagePath != "new/cover.jpg" {
+			t.Fatalf("refreshed cover = %+v, err = %v", book, err)
+		}
+		locations, mapped, err := repo.ListMediaLocations(ctx, bookID, format.Format, "", "old/book.epub", 99)
+		want := []CalibreMediaLocation{{Root: assetLibrary.LibraryPath, Path: format.Path, Size: format.Size}}
+		if err != nil || !mapped || !reflect.DeepEqual(locations, want) {
+			t.Fatalf("mapped locations = %+v, mapped=%v, err=%v", locations, mapped, err)
+		}
+
+		// A later observation at a new root omits both files. Even if the
+		// old relative coordinates exist at that root, no lookup can use them.
+		assetLibrary.LibraryPath = calibreContractPathPrefix + "asset-root-moved"
+		assetLibrary.IsActive = false
+		if err := repo.UpdateLibrary(ctx, assetLibrary); err != nil {
+			t.Fatal(err)
+		}
+		_, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, book.Title, mapping.SourceBookUUID, "", nil)
+		if err != nil || !changed {
+			t.Fatalf("inactive-library asset refresh changed = %v, err = %v", changed, err)
+		}
+		assetLibrary.IsActive = true
+		if err := repo.UpdateLibrary(ctx, assetLibrary); err != nil {
+			t.Fatal(err)
+		}
+		assertNoMappedAsset := func(format, cover string) {
+			t.Helper()
+			locations, managed, err := repo.ListMediaLocations(ctx, bookID, format, cover, "old/book.epub", 99)
+			if err != nil || !managed || len(locations) != 0 {
+				t.Fatalf("withdrawn media format=%q cover=%q: locations = %+v, managed=%v, err=%v", format, cover, locations, managed, err)
+			}
+		}
+		assertNoMappedAsset(format.Format, "")
+		assertNoMappedAsset("", book.CoverImagePath)
+
+		// An unsuccessful format write rolls back a simultaneous title
+		// correction. A valid later observation reuses the existing file ID
+		// and can move the catalog cover after availability was lost.
+		newTitle := book.Title + " corrected"
+		invalid := format
+		invalid.Hash = "invalid"
+		_, _, err = repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, newTitle, mapping.SourceBookUUID, "returned/cover.jpg", []CalibreFormatAsset{invalid})
+		if err == nil {
+			t.Fatal("expected failure from invalid format hash")
+		}
+		if got, err := bookRepo.GetByID(ctx, bookID); err != nil || got.Title != book.Title {
+			t.Fatalf("failed refresh left book %+v, err=%v", got, err)
+		}
+
+		format.Path = "returned/renamed.epub"
+		title, changed, err := repo.RefreshMappedBook(ctx, mapping.ID, assetLibrary.LibraryPath, newTitle, mapping.SourceBookUUID, "returned/cover.jpg", []CalibreFormatAsset{format})
+		if err != nil || !changed || !title.Updated {
+			t.Fatalf("restoring assets and changing title returned %+v, changed=%v, err=%v", title, changed, err)
+		}
+		//#nosec G701 -- file identifier is bound
+		if err := database.Reader().QueryRowContext(ctx, query, fileID).Scan(&gotEditionID, &gotPath, &gotHash); err != nil {
+			t.Fatal(err)
+		}
+		if gotEditionID != editionID || gotPath != format.Path || gotHash != newHash {
+			t.Fatalf("restored file = edition %d, path %q, hash %q", gotEditionID, gotPath, gotHash)
+		}
+		if got, err := bookRepo.GetByID(ctx, bookID); err != nil || got.CoverImagePath != "returned/cover.jpg" {
+			t.Fatalf("restored cover left book %+v, err=%v", got, err)
+		}
+		assetLibrary.OwnerLibraryID = ownerLibrary.ID
+		if err := repo.UpdateLibrary(ctx, assetLibrary); err != nil {
+			t.Fatal(err)
+		}
+		assertNoMappedAsset(format.Format, "")
+	})
+
+	t.Run("resolve a uniquely attributable legacy copy alongside tracked assets", func(t *testing.T) {
+		bookID := createCalibreContractBook(t, database, "Mixed asset locations")
+		newSource := func(name string, calibreBookID int64, uuid string) (*models.CalibreLibrary, *models.CalibreBookMapping) {
+			t.Helper()
+			source := &models.CalibreLibrary{
+				Name: calibreContractLibraryNamePrefix + name, LibraryPath: calibreContractPathPrefix + name, IsActive: true,
+			}
+			if _, err := repo.CreateLibrary(ctx, source); err != nil {
+				t.Fatal(err)
+			}
+			mapping := &models.CalibreBookMapping{
+				LibraryID: source.ID, CalibreBookID: calibreBookID, BookID: bookID, SourceBookUUID: uuid,
+			}
+			if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
+				t.Fatal(err)
+			}
+			return source, mapping
+		}
+		legacySource, legacyMapping := newSource("Legacy EPUB", 781, "")
+		trackedSource, trackedMapping := newSource("Tracked PDF", 782, "tracked-pdf-uuid")
+		editionID := createCalibreContractEdition(t, database, bookID)
+		if _, err := repo.InsertDigitalFileForEdition(ctx, editionID, "actual/legacy.EPUB", strings.Repeat("a1", 32), legacyMapping.CalibreBookID); err != nil {
+			t.Fatal(err)
+		}
+		format := CalibreFormatAsset{Format: "pdf", EditionFormat: "pdf", Path: "tracked/book.pdf", Hash: strings.Repeat("b1", 32), Size: 100}
+		if _, _, err := repo.RefreshMappedBook(ctx, trackedMapping.ID, trackedSource.LibraryPath, calibreContractBookTitlePrefix+"Mixed asset locations",
+			trackedMapping.SourceBookUUID, "", []CalibreFormatAsset{format}); err != nil {
+			t.Fatal(err)
+		}
+
+		assertLocations := func(format string, want []CalibreMediaLocation) {
+			t.Helper()
+			locations, managed, err := repo.ListMediaLocations(ctx, bookID, format, "", "summary/other.epub", 99)
+			if err != nil || !managed || !reflect.DeepEqual(locations, want) {
+				t.Fatalf("locations for %q = %+v, managed=%v, err=%v, want %+v", format, locations, managed, err, want)
+			}
+		}
+		assertLocations("pdf", []CalibreMediaLocation{{Root: trackedSource.LibraryPath, Path: format.Path, Size: format.Size}})
+		assertLocations("epub", []CalibreMediaLocation{{Root: legacySource.LibraryPath, Path: "actual/legacy.EPUB", ExpectedHash: strings.Repeat("a1", 32)}})
+
+		newSource("Ambiguous legacy EPUB", legacyMapping.CalibreBookID, "")
+		assertLocations("epub", nil)
+	})
+
+	t.Run("verify legacy asset source", func(t *testing.T) {
+		bookID := createCalibreContractBook(t, database, "Legacy assets")
+		title := calibreContractBookTitlePrefix + "Legacy assets"
+		mapping := &models.CalibreBookMapping{LibraryID: beta.ID, CalibreBookID: 779, BookID: bookID, SourceTitleBaseline: &title}
+		if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
+			t.Fatal(err)
+		}
+		format := CalibreFormatAsset{Format: "epub", EditionFormat: "epub", Path: "legacy/book.epub", Hash: strings.Repeat("9", 64), Size: 100}
+		newUUID := "upstream-uuid"
+		started := models.Now()
+		for _, status := range []string{"failed", "completed"} {
+			log := &models.CalibreSyncLog{LibraryID: beta.ID, StartedAt: started, Status: status}
+			if _, err := repo.CreateSyncLog(ctx, log); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.CreateBookPresence(ctx, &models.CalibreBookPresence{
+				SyncLogID: log.ID, LibraryID: beta.ID, CalibreBookID: mapping.CalibreBookID,
+				BookID: &bookID, ObservedAt: started, FileHash: &format.Hash,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			changedTitle, changedAssets, err := repo.RefreshMappedBook(ctx, mapping.ID, beta.LibraryPath, title, newUUID, "", []CalibreFormatAsset{format})
+			if err != nil || changedTitle.Updated {
+				t.Fatalf("%s history returned title %+v, err=%v", status, changedTitle, err)
+			}
+			after, err := repo.GetBookMappingByCalibreID(ctx, beta.ID, mapping.CalibreBookID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status == "failed" {
+				if changedTitle.Conflict == nil || !changedTitle.Conflict.SourceIdentityChanged || changedAssets || after.SourceBookUUID != "" {
+					t.Fatalf("failed history bound a same-title observation: title=%+v, assets=%v, mapping=%+v", changedTitle, changedAssets, after)
+				}
+			} else if changedTitle.Conflict != nil || !changedAssets || after.SourceBookUUID != newUUID {
+				t.Fatalf("completed history did not prove the source: title=%+v, assets=%v, mapping=%+v", changedTitle, changedAssets, after)
+			}
+		}
+	})
+
 	// --- Presence, tombstones, overlap, versions -----------------------
 
 	latestSync := secondLog.ID

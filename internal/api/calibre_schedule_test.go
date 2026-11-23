@@ -130,7 +130,7 @@ func seedScheduleLibrary(t *testing.T, database *db.DB, name string) int64 {
 	repo := db.NewCalibreRepository(database)
 	lib := &models.CalibreLibrary{
 		Name:        name,
-		LibraryPath: "/tmp/schedule-test-" + name,
+		LibraryPath: t.TempDir(),
 		IsActive:    true,
 	}
 	id, err := repo.CreateLibrary(context.Background(), lib)

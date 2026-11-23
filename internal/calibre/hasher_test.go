@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
 var hashFormat = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -408,3 +410,48 @@ func (s *stubReadCloser) Close() error {
 }
 
 var _ io.ReadCloser = (*stubReadCloser)(nil)
+
+func TestHashLibraryFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cover := []byte("format bytes")
+	if err := os.WriteFile(filepath.Join(dir, "book.epub"), cover, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	expected := sha256.Sum256(cover)
+	hasher := NewHasher()
+
+	t.Run("regular file", func(t *testing.T) {
+		got, err := hasher.HashLibraryFile(t.Context(), root, "book.epub")
+		if err != nil || got != hex.EncodeToString(expected[:]) {
+			t.Fatalf("hash = %q, err = %v", got, err)
+		}
+	})
+	t.Run("invalid paths", func(t *testing.T) {
+		for _, path := range []string{"", ".", "../book.epub", "missing.epub"} {
+			if _, err := hasher.HashLibraryFile(t.Context(), root, path); err == nil {
+				t.Errorf("hashing %q succeeded", path)
+			}
+		}
+	})
+	t.Run("absolute symlinks", func(t *testing.T) {
+		inside := filepath.Join(dir, "inside.epub")
+		testutil.RequireSymlink(t, filepath.Join(dir, "book.epub"), inside)
+		outside := filepath.Join(t.TempDir(), "outer.epub")
+		if err := os.WriteFile(outside, cover, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testutil.RequireSymlink(t, outside, filepath.Join(dir, "outside.epub"))
+		if got, err := hasher.HashLibraryFile(t.Context(), root, "inside.epub"); err != nil || got != hex.EncodeToString(expected[:]) {
+			t.Fatalf("hash for in-root link = %q, err = %v", got, err)
+		}
+		if _, err := hasher.HashLibraryFile(t.Context(), root, "outside.epub"); err == nil {
+			t.Fatal("hashing a link outside the library succeeded")
+		}
+	})
+}

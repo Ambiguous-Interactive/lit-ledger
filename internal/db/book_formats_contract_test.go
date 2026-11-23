@@ -70,6 +70,32 @@ func runBookFormatRepositoryContract(t *testing.T, database *DB) {
 	ctx := context.Background()
 	repo := NewBookFormatRepository(database)
 
+	t.Run("merge keeps overlapping formats", func(t *testing.T) {
+		bookID := createBookFormatContractBook(t, database, bookFormatContractTitlePrefix+"Merge")
+		original := models.BookFormat{Format: "epub", RelativePath: "first/book.epub", SizeBytes: 10}
+		if err := repo.Replace(ctx, bookID, []models.BookFormat{original}); err != nil {
+			t.Fatal(err)
+		}
+		tracked, err := repo.GetByBookAndFormat(ctx, bookID, original.Format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.Merge(ctx, bookID, []models.BookFormat{
+			{Format: "epub", RelativePath: "overlap/book.epub", SizeBytes: 20},
+			{Format: "pdf", RelativePath: "overlap/book.pdf", SizeBytes: 30},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		listed, err := repo.ListByBook(ctx, bookID)
+		if err != nil || len(listed) != 2 {
+			t.Fatalf("managed formats = %+v, err=%v", listed, err)
+		}
+		assertBookFormatFields(t, &listed[0], tracked)
+		assertBookFormatFields(t, &listed[1], &models.BookFormat{
+			BookID: bookID, Format: "pdf", RelativePath: "overlap/book.pdf", SizeBytes: 30,
+		})
+	})
+
 	// missing book lookups: ListByBook returns an empty slice + nil error,
 	// GetByBookAndFormat returns ErrNotFound.
 	missingList, err := repo.ListByBook(ctx, -1)

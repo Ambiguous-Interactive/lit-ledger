@@ -149,33 +149,34 @@ func TestBookCover_ContentTypeByExtension(t *testing.T) {
 	}
 }
 
-func TestBookCover_RejectsSymlinkEscape(t *testing.T) {
+func TestBookCover_AbsoluteSymlinkStaysWithinLibrary(t *testing.T) {
 	t.Parallel()
 
-	e, libraryRoot, database := setupCoverTestServer(t)
+	for _, test := range []struct {
+		name    string
+		outside bool
+		status  int
+	}{
+		{name: "inside", status: http.StatusOK},
+		{name: "outside", outside: true, status: http.StatusNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			e, root, database := setupCoverTestServer(t)
+			target := filepath.Join(root, "target")
+			if test.outside {
+				target = t.TempDir()
+			}
+			writeLibraryFile(t, target, "cover.jpg", []byte("cover bytes"))
+			testutil.RequireSymlink(t, target, filepath.Join(root, "link"))
+			id := seedBookRow(t, database, &models.Book{Title: "Link", CoverImagePath: filepath.Join("link", "cover.jpg")})
 
-	// Outside tempdir holding a real cover file; the library contains a
-	// symlink named "link" pointing at it. Any attempt to read
-	// "link/cover.jpg" through the cover endpoint must be rejected
-	// because the resolved path escapes libraryRoot.
-	outside := t.TempDir()
-	if err := os.WriteFile(filepath.Join(outside, "cover.jpg"), []byte("secret"), 0o644); err != nil {
-		t.Fatalf("seed outside cover: %v", err)
-	}
-	linkPath := filepath.Join(libraryRoot, "link")
-	testutil.RequireSymlink(t, outside, linkPath)
-
-	id := seedBookRow(t, database, &models.Book{
-		Title:          "Escape",
-		CoverImagePath: filepath.Join("link", "cover.jpg"),
-	})
-
-	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/books/%d/cover", id), nil)
-	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404; body=%s", rec.Code, rec.Body.String())
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/books/%d/cover", id), nil))
+			if rec.Code != test.status || (test.status == http.StatusOK && rec.Body.String() != "cover bytes") {
+				t.Fatalf("cover status = %d, want %d. body=%s", rec.Code, test.status, rec.Body.String())
+			}
+		})
 	}
 }
 
