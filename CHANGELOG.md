@@ -278,6 +278,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Changed
 
+- Update the library interface to Lucide React 1.78.0, refresh the backend's
+  PostgreSQL and telemetry support modules, and use TypeScript 7 for mobile
+  type checking.
+
 - Stop tracking `web/dist/index.html`. The build output no longer dirties the
   working tree, and a tracked `web/dist/.gitkeep` now anchors the embedded
   frontend so `go build` still works on a fresh clone. The frontend build clears

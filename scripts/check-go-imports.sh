@@ -13,7 +13,7 @@ trap cleanup EXIT
 
 if ! command -v goimports >/dev/null 2>&1; then
   echo "FAIL: goimports is required but not installed"
-  echo "Install with: go install golang.org/x/tools/cmd/goimports@v0.44.0"
+  echo "Install with: go install golang.org/x/tools/cmd/goimports@v0.53.0"
   exit 1
 fi
 
