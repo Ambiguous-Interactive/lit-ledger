@@ -905,6 +905,25 @@ func TestEnrichmentJobService_LowConfidenceMarksSkipped(t *testing.T) {
 	}
 }
 
+func TestEnrichmentJobService_UnverifiedISBNMarksSkipped(t *testing.T) {
+	t.Parallel()
+	enricher := &fakeBookEnricher{fn: func(int64) error { return ErrUnverifiedISBN }}
+	svc, repo := newTestEnrichmentService(t, []int64{1}, enricher)
+	jobID, policy, err := svc.Enqueue(t.Context(), EnqueueRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.processOne(t.Context(), jobID, 1, policy)
+	books, _, err := repo.ListJobBooks(t.Context(), jobID, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(books) != 1 || books[0].Status != models.EnrichmentJobBookStatusSkipped ||
+		books[0].Error == nil || *books[0].Error != ErrUnverifiedISBN.Error() {
+		t.Errorf("expected one unverified ISBN skip, got %+v", books)
+	}
+}
+
 func TestEnrichmentJobService_ResolvesAtEnqueueTime(t *testing.T) {
 	t.Parallel()
 	enricher := &fakeBookEnricher{}

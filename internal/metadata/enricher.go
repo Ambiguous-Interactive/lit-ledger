@@ -11,8 +11,8 @@ import (
 )
 
 // providerResult holds the outcome of a single provider query. ISBN
-// lookups synthesize a one-element candidate slice with confidence 1.0
-// (ISBN is exact); title lookups carry the provider's ranked top-K.
+// lookups synthesize a one-element candidate slice. Title lookups
+// carry the provider's ranked top-K.
 type providerResult struct {
 	source     string
 	candidates []Candidate
@@ -40,8 +40,7 @@ func WithLogger(logger *slog.Logger) EnricherOption {
 }
 
 // NewEnricher returns an Enricher that queries the given providers in the order
-// specified (first provider has highest merge priority). It panics if duplicate
-// provider names are detected.
+// specified. It panics if duplicate provider names are detected.
 func NewEnricher(providers ...Provider) *Enricher {
 	seen := make(map[string]bool, len(providers))
 	for _, p := range providers {
@@ -68,7 +67,7 @@ func (e *Enricher) SetLogger(logger *slog.Logger) {
 
 // Enrich queries all providers in parallel using isbn, title, and author.
 // If isbn is non-empty, SearchByISBN is used; otherwise SearchByTitle is used.
-// Results are merged with earlier providers taking priority.
+// Results are merged by confidence, with verified ISBN evidence breaking ties.
 func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*EnrichmentResult, error) {
 	if isbn == "" && title == "" {
 		return nil, fmt.Errorf("enricher: at least isbn or title must be provided")
@@ -108,6 +107,7 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 	}()
 
 	var sourceResults []SourceResult
+	var hasCandidates, hasVerifiedISBN bool
 	for r := range results {
 		sr := SourceResult{
 			Source:  r.source,
@@ -120,6 +120,8 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 			sr.Candidates = r.candidates
 			top := r.candidates[0].Metadata
 			sr.Metadata = &top
+			hasCandidates = true
+			hasVerifiedISBN = hasVerifiedISBN || r.candidates[0].Reason == ReasonISBN
 		}
 		sourceResults = append(sourceResults, sr)
 	}
@@ -136,6 +138,10 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 		return providerIndex[sourceResults[i].Source] < providerIndex[sourceResults[j].Source]
 	})
 
+	if isbn != "" && hasCandidates && !hasVerifiedISBN {
+		return &EnrichmentResult{Sources: sourceResults, NeedsISBNReview: true}, nil
+	}
+
 	merged, topConf, contribSources, contribByField := mergeBestCandidate(sourceResults)
 
 	return &EnrichmentResult{
@@ -149,13 +155,18 @@ func (e *Enricher) Enrich(ctx context.Context, isbn, title, author string) (*Enr
 
 // runProvider invokes the appropriate Provider method based on whether
 // isbn is set and normalises both shapes onto a Candidate slice. ISBN
-// hits are confidence 1.0 by convention because the lookup is exact.
+// lookups retain their score, with ReasonISBN reserved for hits that verify
+// the requested edition. Keyword search providers can return unverified hits.
 func runProvider(ctx context.Context, p Provider, name, isbn, title, author string) providerResult {
 	if isbn != "" {
 		md, raw, err := p.SearchByISBN(ctx, isbn)
 		pr := providerResult{source: name, rawData: raw, err: err}
 		if md != nil {
-			pr.candidates = []Candidate{{Metadata: *md, Confidence: 1.0, Reason: ReasonISBN}}
+			candidate := Candidate{Metadata: *md, Confidence: 1.0}
+			if verifiesRequestedISBN(*md, isbn) {
+				candidate.Reason = ReasonISBN
+			}
+			pr.candidates = []Candidate{candidate}
 		}
 		return pr
 	}

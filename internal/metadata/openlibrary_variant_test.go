@@ -26,6 +26,98 @@ func newOpenLibraryTestServer(t *testing.T, handler http.HandlerFunc) (*OpenLibr
 	return p, srv
 }
 
+func TestOpenLibrary_ISBNLookupEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, requested, response, want10, want13, wantTitle string
+		wantError                                            bool
+	}{
+		{
+			name:      "dedicated route without ISBNs in the body",
+			requested: "9780441172719",
+			response:  `{"key":"/books/OL123M","title":"Dune"}`,
+			want13:    "9780441172719",
+		},
+		{
+			name:      "equivalent ISBN in the body",
+			requested: "0441172717",
+			response:  `{"key":"/books/OL123M","title":"Dune","isbn_13":["9780593099322","9780441172719"]}`,
+			want10:    "0441172717", want13: "9780441172719",
+		},
+		{
+			name:      "conflicting valid ISBNs in the body",
+			requested: "9780441172719",
+			response:  `{"key":"/books/OL123M","title":"Found a different edition","isbn_13":["9780593099322"],"isbn_10":["059309932X"]}`,
+			wantTitle: "Found a different edition",
+		},
+		{
+			name:      "missing key leaves meaningful metadata unverified",
+			requested: "9780441172719",
+			response:  `{"title":"Dune"}`,
+			wantTitle: "Dune",
+		},
+		{
+			name:      "malformed edition key leaves meaningful metadata unverified",
+			requested: "9780441172719",
+			response:  `{"key":"/books/OLinvalidM","title":"Dune"}`,
+			wantTitle: "Dune",
+		},
+		{
+			name:      "work key leaves meaningful metadata unverified",
+			requested: "9780441172719",
+			response:  `{"key":"/works/OL123W","title":"Dune"}`,
+			wantTitle: "Dune",
+		},
+		{
+			name:      "matching ISBN verifies without a key",
+			requested: "9780441172719",
+			response:  `{"title":"Dune","isbn_13":["9780441172719"]}`,
+			want13:    "9780441172719",
+		},
+		{
+			name:      "empty edition object",
+			requested: "9780441172719",
+			response:  `{}`,
+			wantError: true,
+		},
+		{
+			name:      "null edition",
+			requested: "9780441172719",
+			response:  `null`,
+			wantError: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, _ := newOpenLibraryTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, tc.response)
+			})
+			got, _, err := p.SearchByISBN(context.Background(), tc.requested)
+			if tc.wantError {
+				if err == nil || got != nil {
+					t.Errorf("expected a provider error and no metadata, got %+v, err %v", got, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == nil {
+				t.Fatal("provider returned no metadata")
+			}
+			if got.ISBN10 != tc.want10 || got.ISBN13 != tc.want13 {
+				t.Errorf("ISBNs = (%q, %q), want (%q, %q)", got.ISBN10, got.ISBN13, tc.want10, tc.want13)
+			}
+			if tc.wantTitle != "" && got.Title != tc.wantTitle {
+				t.Errorf("candidate title = %q, want %q", got.Title, tc.wantTitle)
+			}
+			if tc.want10 == "" && tc.want13 == "" && got.CoverURL != "" {
+				t.Errorf("unverified candidate has a cover derived from the requested ISBN: %q", got.CoverURL)
+			}
+		})
+	}
+}
+
 func TestOpenLibrary_SearchByTitle_CleanTitleOneCall(t *testing.T) {
 	t.Parallel()
 

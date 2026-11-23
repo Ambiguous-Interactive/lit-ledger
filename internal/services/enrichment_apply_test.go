@@ -3,12 +3,94 @@ package services
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/metadata"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
+
+type unverifiedISBNProvider struct{}
+
+func (unverifiedISBNProvider) Name() string { return "loc" }
+
+func (unverifiedISBNProvider) SearchByISBN(_ context.Context, _ string) (*metadata.BookMetadata, string, error) {
+	return &metadata.BookMetadata{
+		Title: "Another Edition", PageCount: 512, LCCN: "12345",
+	}, `{"title":"Another Edition"}`, nil
+}
+
+func (unverifiedISBNProvider) SearchByTitle(_ context.Context, _, _ string) ([]metadata.Candidate, string, error) {
+	return nil, "", errors.New("unexpected title lookup")
+}
+
+func TestEnrichBookAndApply_UnverifiedISBNPreservesBookAndSources(t *testing.T) {
+	t.Parallel()
+	for _, strategy := range []string{MergeStrategyBlankWins, MergeStrategyConfidentOverwrite} {
+		t.Run(strategy, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			svc, database := newTestEnrichmentSvc(t)
+			svc.enricher = metadata.NewEnricher(unverifiedISBNProvider{})
+			id := seedBlankBook(t, database, "Requested Edition")
+			if _, err := svc.metadataRepo.CreateIdentifier(ctx, &models.Identifier{
+				BookID: id, Type: "isbn13", Value: "9780441172719",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sourceID, err := svc.metadataRepo.CreateSource(ctx, &models.MetadataSource{
+				BookID: id, Source: "loc", ExternalID: "existing", FetchedAt: models.Now(), RawData: `{"title":"Requested Edition"}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := svc.bookRepo.GetByID(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, changed, err := svc.EnrichBookAndApply(ctx, id, BulkApplyPolicy{Floor: 0, Strategy: strategy})
+			if changed || !errors.Is(err, ErrUnverifiedISBN) {
+				t.Errorf("unverified automatic apply changed = %v, err = %v; want intentional skip", changed, err)
+			}
+			requireManualISBNCandidate(t, result)
+
+			after, err := svc.bookRepo.GetByID(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Errorf("book changed from %+v to %+v", before, after)
+			}
+			manualResult, err := svc.EnrichBook(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireManualISBNCandidate(t, manualResult)
+			sources, err := svc.GetEnrichmentSources(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(sources) != 1 || sources[0].ID != sourceID || sources[0].ExternalID != "existing" {
+				t.Errorf("stored metadata sources changed: %+v", sources)
+			}
+		})
+	}
+}
+
+func requireManualISBNCandidate(t *testing.T, result *metadata.EnrichmentResult) {
+	t.Helper()
+	if result == nil || len(result.Sources) != 1 || len(result.Sources[0].Candidates) != 1 {
+		t.Fatalf("expected a manual candidate, got %+v", result)
+	}
+	if got := result.Sources[0].Candidates[0].Metadata.Title; got != "Another Edition" {
+		t.Errorf("manual candidate title = %q", got)
+	}
+	if !reflect.DeepEqual(result.Merged, metadata.BookMetadata{}) || result.TopConfidence != 0 ||
+		len(result.ContributingSources) != 0 || len(result.ContributingByField) != 0 {
+		t.Errorf("unverified source contributed automatic metadata or confidence: %+v", result)
+	}
+}
 
 // newTestEnrichmentSvc spins up an EnrichmentService backed by the
 // real BookRepository / MetadataRepository / AuthorRepository against

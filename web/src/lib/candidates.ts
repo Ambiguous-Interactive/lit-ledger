@@ -4,11 +4,9 @@
  * fast-refresh the component file — `react-refresh/only-export-components`
  * forbids non-component exports from a file that exports a component.
  *
- * Mirrors the dedup + auto-expand rules in the
- * `metadata-enrichment-ux` skill and the
- * `internal/metadata/querynorm` package on the backend.
+ * Mirrors the candidate identity rules in internal/metadata/merge_best.go.
  */
-import type { Candidate, EnrichmentResult } from "@/lib/types";
+import type { Candidate, EnrichmentResult, SourceResult } from "@/lib/types";
 
 /** Confidence threshold below which the picker auto-expands. */
 export const CANDIDATE_CONFIDENCE_THRESHOLD = 0.85;
@@ -28,38 +26,97 @@ export interface CandidateGroup {
   sources: string[];
 }
 
-/**
- * normalizeTitleAuthorKey produces a frontend mirror of
- * `querynorm.NormalizeForCompare(title) + '|' + NormalizeForCompare(author)`.
- * Used as the secondary dedup key when ISBN-13 is missing. The
- * normalisation strips punctuation, collapses whitespace, lowercases,
- * and folds ASCII-equivalent diacritics.
- */
-export function normalizeTitleAuthorKey(title: string, author: string): string {
-  const norm = (s: string): string =>
-    s
-      .normalize("NFKD")
-      // Strip combining marks (the diacritics dropped by NFKD).
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase()
-      // Replace any non-alphanumeric with a single space, then collapse.
-      .replace(/[^a-z0-9]+/g, " ")
-      .trim();
-  return `${norm(title)}|${norm(author)}`;
+// Match normalizeCandidateText in internal/metadata/merge_best.go.
+function normalizeCandidateText(value: string): string {
+  let normalized = "";
+  let inWord = false;
+  let hasIdentity = false;
+  for (const char of value.normalize("NFD")) {
+    if (/[\p{L}\p{N}]/u.test(char)) {
+      normalized += char === "ς" ? "σ" : char.toLowerCase();
+      inWord = true;
+      hasIdentity = true;
+    } else if (char === "+" || char === "#") {
+      normalized += char;
+      inWord = true;
+    } else if (char === "\u034f") {
+      // Go's normalizer inserts this marker to bound long mark runs.
+      continue;
+    } else if (/\p{M}/u.test(char)) {
+      if (inWord) {
+        normalized += char;
+      }
+    } else if (inWord) {
+      normalized += " ";
+      inWord = false;
+    }
+  }
+  return hasIdentity ? normalized.trimEnd().normalize("NFC") : "";
 }
 
-/**
- * dedupKeyForCandidate prefers ISBN-13 (the precise key), then ISBN-10,
- * then the normalized title-author. Per the source-query-resilience
- * skill: ISBN presence is part of the key so two candidates that share
- * a title but differ on ISBN don't collapse.
- */
+function normalizedISBN(value: string | undefined): string {
+  return (value ?? "").replace(/[ -]/g, "").toUpperCase();
+}
+
+function validISBN10(isbn: string): boolean {
+  if (isbn.length !== 10 || !/^[0-9]{9}[0-9X]$/.test(isbn)) return false;
+  let sum = 0;
+  for (let i = 0; i < isbn.length; i++) {
+    const digit = isbn[i] === "X" ? 10 : Number(isbn[i]);
+    sum += (10 - i) * digit;
+  }
+  return sum % 11 === 0;
+}
+
+function validISBN13(isbn: string): boolean {
+  if (isbn.length !== 13 || !/^97[89][0-9]{10}$/.test(isbn)) return false;
+  let sum = 0;
+  for (let i = 0; i < isbn.length; i++) {
+    sum += (1 + 2 * (i % 2)) * Number(isbn[i]);
+  }
+  return sum % 10 === 0;
+}
+
+/** An empty key means there is insufficient evidence to group the result. */
 export function dedupKeyForCandidate(c: Candidate): string {
-  if (c.metadata.isbn13) return `isbn13:${c.metadata.isbn13}`;
-  if (c.metadata.isbn10) return `isbn10:${c.metadata.isbn10}`;
-  const title = c.metadata.title ?? "";
-  const author = c.metadata.authors?.[0] ?? "";
-  return `tk:${normalizeTitleAuthorKey(title, author)}`;
+  const metadata = c.metadata;
+  if (!metadata.openLibraryId?.startsWith("/works/")) {
+    const isbn13 = normalizedISBN(metadata.isbn13);
+    const isbn10 = normalizedISBN(metadata.isbn10);
+    const valid13 = validISBN13(isbn13);
+    const valid10 = validISBN10(isbn10);
+    if (
+      valid10 &&
+      valid13 &&
+      `978${isbn10.slice(0, 9)}` !== isbn13.slice(0, 12)
+    ) {
+      return "";
+    }
+    if (valid13) return `isbn13:${isbn13}`;
+    if (valid10) return `isbn10:${isbn10}`;
+  }
+  const title = normalizeCandidateText(metadata.title ?? "");
+  const author = normalizeCandidateText(metadata.authors?.[0] ?? "");
+  if (!title || !author) return "";
+
+  const key = `tk:${title}|${author}`;
+  const edition = [
+    metadata.language ?? "",
+    metadata.publicationDate ?? "",
+    metadata.publishers?.[0] ?? "",
+  ].map(normalizeCandidateText);
+  return edition.some(Boolean) ? `${key}|${edition.join("|")}` : key;
+}
+
+/** Use the position within this result to keep unidentified candidates selectable. */
+function candidateSelectionKey(
+  candidate: Candidate,
+  source: Pick<SourceResult, "source">,
+  index: number,
+): string {
+  return (
+    dedupKeyForCandidate(candidate) || `unidentified:${source.source}:${index}`
+  );
 }
 
 /**
@@ -71,47 +128,50 @@ export function dedupKeyForCandidate(c: Candidate): string {
 export function collectCandidateGroups(
   result: EnrichmentResult,
 ): CandidateGroup[] {
+  const ranked = result.sources.flatMap((source) =>
+    (source.candidates ?? []).map((candidate, index) => ({
+      key: candidateSelectionKey(candidate, source, index),
+      candidate,
+      source: source.source,
+    })),
+  );
+  ranked.sort((a, b) => {
+    const difference = b.candidate.confidence - a.candidate.confidence;
+    if (difference) return difference;
+    const verifiedDifference =
+      Number(b.candidate.reason === "isbn") -
+      Number(a.candidate.reason === "isbn");
+    if (verifiedDifference) return verifiedDifference;
+    return a.source < b.source ? -1 : Number(a.source > b.source);
+  });
+
   const byKey = new Map<string, CandidateGroup>();
-  for (const source of result.sources) {
-    const cands = source.candidates ?? [];
-    for (const c of cands) {
-      const key = dedupKeyForCandidate(c);
-      const existing = byKey.get(key);
-      if (existing) {
-        // Keep the highest-confidence representative; record this
-        // source as having returned this candidate too.
-        if (c.confidence > existing.candidate.confidence) {
-          existing.candidate = c;
-        }
-        if (!existing.sources.includes(source.source)) {
-          existing.sources.push(source.source);
-        }
-      } else {
-        byKey.set(key, {
-          dedupKey: key,
-          candidate: c,
-          sources: [source.source],
-        });
-      }
+  for (const { key, candidate, source } of ranked) {
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { dedupKey: key, candidate, sources: [source] });
+    } else if (!existing.sources.includes(source)) {
+      existing.sources.push(source);
     }
   }
-  return Array.from(byKey.values()).sort(
-    (a, b) => b.candidate.confidence - a.candidate.confidence,
-  );
+  return Array.from(byKey.values());
 }
 
 /**
  * shouldAutoExpand returns true when (a) any source's top candidate
  * has confidence < CANDIDATE_CONFIDENCE_THRESHOLD, OR (b) different
- * sources' top candidates disagree by ISBN-13 or by normalized
- * title-author key.
+ * sources' top candidates have different selection keys.
  */
 export function shouldAutoExpand(result: EnrichmentResult): boolean {
   const tops: Array<{ source: string; candidate: Candidate; key: string }> = [];
   for (const s of result.sources) {
     const c = s.candidates?.[0];
     if (!c) continue;
-    tops.push({ source: s.source, candidate: c, key: dedupKeyForCandidate(c) });
+    tops.push({
+      source: s.source,
+      candidate: c,
+      key: candidateSelectionKey(c, s, 0),
+    });
   }
   if (tops.length === 0) return false;
   for (const t of tops) {

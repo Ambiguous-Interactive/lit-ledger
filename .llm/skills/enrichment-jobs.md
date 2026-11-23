@@ -240,7 +240,10 @@ mandatory whenever a new migration lands under
   tests, AST contract tests, terminal-state polling assertions.
 - [metadata-enrichment-ux](./metadata-enrichment-ux.md) — companion
   surface for per-book provider-source picking. Bulk enrichment uses
-  the merged result (first non-empty per field) for auto-apply because
+  the merged result from compatible candidates for auto-apply. When ISBN
+  lookup returns only unverified candidates, the job records a skip and keeps
+  the existing catalog fields and source records. The per-book picker still
+  offers the results for manual review. Bulk apply uses defaults because
   a per-field picker UI cannot scale to hundreds of books at once;
   operators who need per-field control should run individual
   enrichments after the bulk pass.

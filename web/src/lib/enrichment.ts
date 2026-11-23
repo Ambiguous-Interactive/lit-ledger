@@ -5,13 +5,8 @@
  * users must be able to cherry-pick the source for every applicable field,
  * and the UI must preview current-vs-proposed values before apply.
  */
-import type {
-  BookMetadata,
-  Candidate,
-  EnrichmentResult,
-  SourceResult,
-} from "@/lib/types";
-import { dedupKeyForCandidate } from "@/lib/candidates";
+import type { BookMetadata, EnrichmentResult, SourceResult } from "@/lib/types";
+import { collectCandidateGroups } from "@/lib/candidates";
 
 /**
  * SourceSelection is a discriminated union describing which source the user
@@ -20,9 +15,7 @@ import { dedupKeyForCandidate } from "@/lib/candidates";
  * longest array), and `source` points at one specific source key.
  */
 export type SourceSelection =
-  | { kind: "keep" }
-  | { kind: "merged" }
-  | { kind: "source"; sourceKey: string };
+  { kind: "keep" } | { kind: "merged" } | { kind: "source"; sourceKey: string };
 
 /** Fields that can be applied to the Book model from enrichment metadata. */
 export const APPLICABLE_FIELD_KEYS = [
@@ -355,24 +348,17 @@ export function deriveEffectiveResult(
 ): EnrichmentResult | null {
   if (!enrichmentResult) return null;
   if (!selectedCandidateKey) return enrichmentResult;
-  let chosen: Candidate | null = null;
-  const sourcesWithChosen = new Set<string>();
-  for (const s of enrichmentResult.sources) {
-    for (const c of s.candidates ?? []) {
-      if (dedupKeyForCandidate(c) === selectedCandidateKey) {
-        if (!chosen) chosen = c;
-        sourcesWithChosen.add(s.source);
-      }
-    }
-  }
+  const chosen = collectCandidateGroups(enrichmentResult).find(
+    ({ dedupKey }) => dedupKey === selectedCandidateKey,
+  );
   if (!chosen) return enrichmentResult;
-  // Capture the chosen metadata in a const to side-step the
-  // narrowing-loss when the closure inside .map() reads `chosen`.
-  const chosenMetadata = chosen.metadata;
+  const chosenMetadata = chosen.candidate.metadata;
   return {
     merged: chosenMetadata,
     sources: enrichmentResult.sources.map((s) =>
-      sourcesWithChosen.has(s.source) ? { ...s, metadata: chosenMetadata } : s,
+      chosen.sources.includes(s.source)
+        ? { ...s, metadata: chosenMetadata }
+        : s,
     ),
   };
 }

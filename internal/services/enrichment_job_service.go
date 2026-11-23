@@ -956,6 +956,7 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 // enricher returns ErrBelowConfidenceFloor, the audit row is recorded
 // as Skipped with a reason prefixed by LowConfidenceSkipReasonPrefix
 // so operators can filter the per-book table by confidence skips.
+// An unverified ISBN lookup is also skipped for manual review.
 //
 // After the audit row lands, processOne reads the parent job's running
 // counters from the repo and emits a TopicJobs ActionProgress event
@@ -967,6 +968,9 @@ func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int
 	auditCtx, auditCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer auditCancel()
 	switch {
+	case errors.Is(enrichErr, ErrUnverifiedISBN):
+		_ = s.repo.MarkBookProcessed(auditCtx, jobID, bookID,
+			models.EnrichmentJobBookStatusSkipped, ErrUnverifiedISBN.Error())
 	case errors.Is(enrichErr, ErrBelowConfidenceFloor):
 		// Below-floor is intentional, not an error: record Skipped with
 		// a structured reason so the per-book audit table tells

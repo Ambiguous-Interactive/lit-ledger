@@ -221,14 +221,14 @@ five rules below fails the test.
 
 1. **Show expanded** when ANY of the following is true:
    - Any source's top candidate has `confidence < 0.85`, OR
-   - Different sources' top candidates disagree by ISBN-13 OR by
-     normalized-title-author key (`querynorm.NormalizeForCompare`
-     mirrored on the frontend).
+   - Different sources' top candidates have different candidate identity keys,
+     or lack evidence to group them.
 2. **Show collapsed** with an "Other matches (N)" expand link when all
    sources' top candidates agree above the threshold. The common case
    stays one click.
 3. **Render one row per unique candidate** (deduped across sources by
-   ISBN-13, then by normalized-title-author key) showing thumbnail,
+   ISBN-13, then ISBN-10, then normalized title, first author and known
+   edition details) showing thumbnail,
    title, author, year, a confidence badge with `aria-label`, and the
    set of source(s) that returned this candidate.
 4. **Default-select the top-1 across all sources**. Switching the
@@ -259,15 +259,19 @@ backend treats a single picker selection as two separate sources.
 
 Enforcement: `web/src/lib/__tests__/candidates.test.ts::"dedupKeyForCandidate parity with backend"`
 and `internal/metadata/merge_best_test.go::TestDedupKey_MirrorsFrontend`
-share a literal-string fixture table. A regression on either side
-fails the corresponding test loudly with the mismatched output.
+read the same labeled fixture in `testdata/metadata-candidate-identity.json`.
+Candidates without enough identity evidence retain their own selection key.
+Bulk enrichment only fills edition fields from candidates with matching ISBN
+evidence. Confidence scoring has its own normalization policy.
 
 ## Related Skills
 
 - [enrichment-jobs](./enrichment-jobs.md) — Bulk enrichment counterpart. The
   per-book panel documented here is for cherry-picking per-field source values
   one book at a time; the bulk job's auto-apply path uses the merged result
-  (first non-empty per field) to land the same write across many books.
+  to apply the same field policy across many books. An unverified ISBN
+  lookup can still provide manual choices while leaving the merged suggestion
+  empty.
 - [source-query-resilience](./source-query-resilience.md) — backend
   contract that produces the ranked `SourceResult.Candidates` this UI
   consumes.

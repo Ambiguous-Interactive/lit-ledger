@@ -196,7 +196,7 @@ func (s *EnrichmentService) publishBookUpdated(ctx context.Context, bookID int64
 }
 
 // EnrichBook fetches metadata from all configured providers for the given book,
-// stores the results in the database, and returns the enrichment result.
+// stores sources for eligible results, and returns the enrichment result.
 func (s *EnrichmentService) EnrichBook(ctx context.Context, bookID int64) (*metadata.EnrichmentResult, error) {
 	book, err := s.bookRepo.GetByID(ctx, bookID)
 	if err != nil {
@@ -237,6 +237,9 @@ func (s *EnrichmentService) EnrichBook(ctx context.Context, bookID int64) (*meta
 	result, err := s.enricher.Enrich(ctx, isbn, book.Title, firstAuthor)
 	if err != nil {
 		return nil, fmt.Errorf("enriching book %d: %w", bookID, err)
+	}
+	if result.NeedsISBNReview {
+		return result, nil
 	}
 
 	// Atomically replace metadata sources

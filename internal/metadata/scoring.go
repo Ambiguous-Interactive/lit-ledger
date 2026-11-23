@@ -32,8 +32,8 @@ type Candidate struct {
 
 // Reason* are the closed set of Candidate.Reason values. They mirror
 // querynorm.QueryVariant.Label one-for-one for the four cascade
-// variants, plus ReasonISBN for ISBN-direct lookups (where no
-// title-cascade applies). A unit test (TestReasonValues_Closed) asserts
+// variants, plus ReasonISBN for lookups verified by ISBN. A unit test
+// (TestReasonValues_Closed) asserts
 // every Candidate.Reason set in the metadata package belongs to this
 // enum, so a typo or stale literal can't escape into wire payloads.
 const (

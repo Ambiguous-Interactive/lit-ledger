@@ -325,6 +325,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Keep distinct ISBN-less provider matches selectable across writing systems, including titles that start with meaningful symbols. Check ISBN checksums before grouping matches. Bulk enrichment fills edition details only from compatible candidates and skips books when no provider can verify the requested ISBN.
+
 - Refresh moved Calibre covers and download paths on repeat sync. Keep copies
   in overlapping sources available and withdraw a source when its book UUID
   changes.

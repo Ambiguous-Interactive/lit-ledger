@@ -1,371 +1,280 @@
 package metadata
 
 import (
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 )
 
-// mergeBestCandidate flattens every Candidate from every provider into a
-// single confidence-ranked list, deduplicates by [DedupKeyForCandidate]
-// (ISBN-13 → ISBN-10 → normalized title|author key), keeps the highest-
-// confidence representative per dedup group (ties broken by source name
-// lexicographically for deterministic test output), and merges them: the
-// top-confidence candidate is the skeleton, lower-confidence candidates
-// fill blank scalar fields and replace shorter-than-theirs slice fields.
-//
-// The function returns the merged result along with three pieces of
-// provenance:
-//
-//   - merged BookMetadata is the assembled best-of-the-best blend.
-//   - topConfidence is the winning candidate's [Candidate.Confidence],
-//     or 0 when the input has no candidates.
-//   - contributingSources is the unique-by-first-appearance ordered list
-//     of source names whose values appear in merged.
-//   - contributingByField maps the JSON tag of a [BookMetadata] field
-//     ("title", "isbn13", "coverUrl", etc.) to the confidence of the
-//     candidate whose value landed there. The bulk-apply path uses this
-//     to decide whether a high-confidence contributor may overwrite a
-//     curated value under `confident-overwrite` strategy.
-//
-// Matches the dedup rules implemented by the frontend candidate picker
-// at web/src/lib/candidates.ts so the two surfaces never disagree on
-// which two candidates are "the same book". Pure function: deterministic
-// for the same input, no I/O.
+// mergeBestCandidate ranks candidates by confidence, breaking ties by
+// verified ISBN, source name, and provider order within that source.
+// Only candidates matching the top candidate's identity can contribute.
+// A verified lookup can draw fields only from other verified results.
 func mergeBestCandidate(sources []SourceResult) (BookMetadata, float64, []string, map[string]float64) {
 	type entry struct {
-		md         BookMetadata
-		confidence float64
-		source     string
+		candidate Candidate
+		source    string
 	}
-
-	var flat []entry
-	for _, sr := range sources {
-		for _, c := range sr.Candidates {
-			flat = append(flat, entry{
-				md:         c.Metadata,
-				confidence: c.Confidence,
-				source:     sr.Source,
-			})
+	var ranked []entry
+	for _, source := range sources {
+		for _, candidate := range source.Candidates {
+			ranked = append(ranked, entry{candidate, source.Source})
 		}
 	}
-	if len(flat) == 0 {
+	if len(ranked) == 0 {
 		return BookMetadata{}, 0, nil, nil
 	}
 
-	// Bucket by dedup key, keeping the highest-confidence representative.
-	// Tie-break by source name lexicographically for deterministic output.
-	type bucket struct {
-		entry      entry
-		firstOrder int // insertion order so we can stable-sort when confidences tie
-	}
-	buckets := make(map[string]*bucket, len(flat))
-	order := 0
-	for _, e := range flat {
-		key := dedupKeyForBookMetadata(e.md)
-		existing, ok := buckets[key]
-		if !ok {
-			buckets[key] = &bucket{entry: e, firstOrder: order}
-			order++
-			continue
+	sort.SliceStable(ranked, func(i, j int) bool {
+		left, right := ranked[i].candidate, ranked[j].candidate
+		if left.Confidence != right.Confidence {
+			return left.Confidence > right.Confidence
 		}
-		switch {
-		case e.confidence > existing.entry.confidence:
-			existing.entry = e
-		case e.confidence == existing.entry.confidence && e.source < existing.entry.source:
-			existing.entry = e
+		if (left.Reason == ReasonISBN) != (right.Reason == ReasonISBN) {
+			return left.Reason == ReasonISBN
 		}
-	}
-
-	winners := make([]entry, 0, len(buckets))
-	winnerOrder := make(map[string]int, len(buckets))
-	for k, b := range buckets {
-		winners = append(winners, b.entry)
-		winnerOrder[k] = b.firstOrder
-	}
-	sort.SliceStable(winners, func(i, j int) bool {
-		if winners[i].confidence != winners[j].confidence {
-			return winners[i].confidence > winners[j].confidence
-		}
-		// Confidence tie: lexicographic source name keeps the order
-		// deterministic across runs and is independent of map iteration
-		// order. Falls back to insertion order when the source names
-		// also tie (same provider returned both — exotic but possible).
-		if winners[i].source != winners[j].source {
-			return winners[i].source < winners[j].source
-		}
-		return winnerOrder[dedupKeyForBookMetadata(winners[i].md)] <
-			winnerOrder[dedupKeyForBookMetadata(winners[j].md)]
+		return ranked[i].source < ranked[j].source
 	})
 
-	top := winners[0]
-	merged := top.md
-	contributingByField := map[string]float64{}
-	contributingSources := []string{}
-	seenSource := map[string]bool{}
-
-	recordSource := func(src string) {
-		if seenSource[src] {
-			return
+	top := ranked[0]
+	key := DedupKeyForCandidate(top.candidate)
+	merged := BookMetadata{}
+	byField := make(map[string]float64)
+	var contributingSources []string
+	seen := make(map[string]bool)
+	add := func(e entry, sameEdition bool) {
+		md := e.candidate.Metadata
+		// Placeholders and contradictory numbers never become catalog identifiers.
+		md.ISBN10, md.ISBN13 = editionISBNs(md)
+		if fillFrom(&merged, md, e.candidate.Confidence, byField, sameEdition) && !seen[e.source] {
+			seen[e.source] = true
+			contributingSources = append(contributingSources, e.source)
 		}
-		seenSource[src] = true
-		contributingSources = append(contributingSources, src)
 	}
 
-	// Seed provenance from the top candidate. fillFrom mutates merged in
-	// place and records (field → confidence) the first time a value lands
-	// in a previously-empty field. The top candidate gets first crack at
-	// every field.
-	fillFrom(&merged, top.md, top.confidence, top.source, contributingByField, recordSource, true /*seedAll*/)
-	for _, w := range winners[1:] {
-		fillFrom(&merged, w.md, w.confidence, w.source, contributingByField, recordSource, false)
+	topMetadata := top.candidate.Metadata
+	topISBN10, topISBN13 := metadataISBNs(topMetadata)
+	// Open Library search fields can summarize multiple editions. A
+	// contradictory pair likewise cannot justify applying edition fields.
+	add(top, !isOpenLibraryWork(topMetadata) && !contradictoryISBNs(topISBN10, topISBN13))
+	if key != "" {
+		for _, e := range ranked[1:] {
+			if top.candidate.Reason == ReasonISBN && e.candidate.Reason != ReasonISBN {
+				continue
+			}
+			isbn10, isbn13 := editionISBNs(e.candidate.Metadata)
+			switch {
+			case matchingISBNs(merged.ISBN10, merged.ISBN13, isbn10, isbn13):
+				add(e, true)
+			case strings.HasPrefix(key, "tk:") && DedupKeyForCandidate(e.candidate) == key:
+				add(e, false)
+			}
+		}
 	}
-
-	return merged, top.confidence, contributingSources, contributingByField
+	return merged, top.candidate.Confidence, contributingSources, byField
 }
 
-// fillFrom copies values from src into dst when dst's field is empty.
-// When seedAll is true, every non-empty value on src is recorded in
-// contributingByField and src's source is appended to contributing
-// sources — used for the top winner so the skeleton's fields are
-// attributed to it. When seedAll is false, only fields that dst
-// previously had blank are recorded (the standard fill-in behavior).
-//
-// Slice fields are replaced when src's slice is longer than dst's; this
-// matches the legacy [merge] behavior for provider-flavored arrays
-// (Authors, Publishers, Categories) where the longer slice is the more
-// complete record.
-func fillFrom(
-	dst *BookMetadata,
-	src BookMetadata,
-	confidence float64,
-	source string,
-	contributingByField map[string]float64,
-	recordSource func(string),
-	seedAll bool,
-) {
-	contributed := false
-	// mark records this candidate as the provenance owner of fieldTag
-	// the FIRST time the field is seen. Subsequent calls are no-ops so
-	// the per-field confidence reflects the candidate whose value
-	// actually landed in the merged skeleton (the top winner under
-	// seedAll, the first-fill candidate otherwise). Used for scalar
-	// fields and PageCount where the "blank-wins" rule means the
-	// landed value cannot change after the first non-empty fill.
-	mark := func(fieldTag string) {
-		if _, set := contributingByField[fieldTag]; !set {
-			contributingByField[fieldTag] = confidence
-			contributed = true
-		}
+var (
+	isbn10Pattern  = regexp.MustCompile(`^[0-9]{9}[0-9X]$`)
+	isbn13Pattern  = regexp.MustCompile(`^97[89][0-9]{10}$`)
+	isbnSeparators = strings.NewReplacer(" ", "", "-", "")
+)
+
+func normalizeISBN(raw string) (isbn10, isbn13 string) {
+	isbn := strings.ToUpper(isbnSeparators.Replace(raw))
+	switch {
+	case isbn10Pattern.MatchString(isbn) && validISBN10Checksum(isbn):
+		return isbn, ""
+	case isbn13Pattern.MatchString(isbn) && validISBN13Checksum(isbn):
+		return "", isbn
+	default:
+		return "", ""
 	}
-	// markSliceReplaced is the slice-field analogue: it ALWAYS writes
-	// the contributing confidence and source for fieldTag, even when a
-	// previous candidate already provenance-owned it. The bulk-apply
-	// path's confident-overwrite gate consults
-	// `contributingByField[fieldTag]` to decide whether to replace a
-	// curated value, so a runner-up that REPLACES a top winner's
-	// shorter slice MUST become the new provenance owner — otherwise
-	// the gate sees the top winner's higher confidence and overwrites
-	// based on the wrong candidate's score. Without this distinction,
-	// `confident-overwrite` for slice fields (a future contract on
-	// this gate) would silently use stale provenance.
-	markSliceReplaced := func(fieldTag string) {
-		contributingByField[fieldTag] = confidence
+}
+
+func validISBN10Checksum(isbn string) bool {
+	sum := 0
+	for i := 0; i < len(isbn); i++ {
+		digit := int(isbn[i] - '0')
+		if isbn[i] == 'X' {
+			digit = 10
+		}
+		sum += (10 - i) * digit
+	}
+	return sum%11 == 0
+}
+
+func validISBN13Checksum(isbn string) bool {
+	sum := 0
+	for i := 0; i < len(isbn); i++ {
+		sum += (1 + 2*(i%2)) * int(isbn[i]-'0')
+	}
+	return sum%10 == 0
+}
+
+// ISBN-10s correspond to the 978 range only. The formats have different
+// check digits, so compare the shared nine-digit body.
+func equivalentISBNs(isbn10, isbn13 string) bool {
+	return len(isbn10) == 10 && len(isbn13) == 13 && strings.HasPrefix(isbn13, "978") && isbn10[:9] == isbn13[3:12]
+}
+
+func metadataISBNs(md BookMetadata) (isbn10, isbn13 string) {
+	isbn10, _ = normalizeISBN(md.ISBN10)
+	_, isbn13 = normalizeISBN(md.ISBN13)
+	return isbn10, isbn13
+}
+
+func editionISBNs(md BookMetadata) (isbn10, isbn13 string) {
+	isbn10, isbn13 = metadataISBNs(md)
+	if isOpenLibraryWork(md) || contradictoryISBNs(isbn10, isbn13) {
+		return "", ""
+	}
+	return isbn10, isbn13
+}
+
+func contradictoryISBNs(isbn10, isbn13 string) bool {
+	return isbn10 != "" && isbn13 != "" && !equivalentISBNs(isbn10, isbn13)
+}
+
+func verifiesRequestedISBN(md BookMetadata, requested string) bool {
+	isbn10, isbn13 := editionISBNs(md)
+	query10, query13 := normalizeISBN(requested)
+	return matchingISBNs(isbn10, isbn13, query10, query13)
+}
+
+func matchingISBNs(a10, a13, b10, b13 string) bool {
+	if (a10 != "" && b10 != "" && a10 != b10) || (a13 != "" && b13 != "" && a13 != b13) {
+		return false
+	}
+	return (a10 != "" && a10 == b10) ||
+		(a13 != "" && a13 == b13) ||
+		equivalentISBNs(a10, b13) ||
+		equivalentISBNs(b10, a13)
+}
+
+// fillFrom fills empty scalars and prefers more complete lists, tracking the
+// confidence of each value actually written. A title-author match can support
+// work-level fields. It cannot establish the edition for publication details,
+// cover art, descriptions, or external edition identifiers.
+func fillFrom(dst *BookMetadata, src BookMetadata, confidence float64, byField map[string]float64, sameEdition bool) bool {
+	contributed := false
+	mark := func(field string) {
+		byField[field] = confidence
 		contributed = true
 	}
-
-	type stringField struct {
-		dstPtr *string
-		srcVal string
-		tag    string
-	}
-	stringFields := []stringField{
-		{&dst.Title, src.Title, "title"},
-		{&dst.Subtitle, src.Subtitle, "subtitle"},
-		{&dst.Description, src.Description, "description"},
-		{&dst.PublicationDate, src.PublicationDate, "publicationDate"},
-		{&dst.Language, src.Language, "language"},
-		{&dst.CoverURL, src.CoverURL, "coverUrl"},
-		{&dst.ISBN10, src.ISBN10, "isbn10"},
-		{&dst.ISBN13, src.ISBN13, "isbn13"},
-		{&dst.LCCN, src.LCCN, "lccn"},
-		{&dst.OCLC, src.OCLC, "oclc"},
-		{&dst.OpenLibraryID, src.OpenLibraryID, "openLibraryId"},
-		{&dst.GoogleID, src.GoogleID, "googleId"},
-	}
-	for _, f := range stringFields {
-		if seedAll {
-			if f.srcVal != "" {
-				if *f.dstPtr == "" {
-					*f.dstPtr = f.srcVal
-				}
-				mark(f.tag)
-			}
-			continue
+	fillString := func(dst *string, src, field string) {
+		if *dst == "" && src != "" {
+			*dst = src
+			mark(field)
 		}
-		if *f.dstPtr == "" && f.srcVal != "" {
-			*f.dstPtr = f.srcVal
-			mark(f.tag)
+	}
+	fillList := func(dst *[]string, src []string, field string) {
+		if len(src) > len(*dst) {
+			*dst = slices.Clone(src)
+			mark(field)
 		}
 	}
 
-	// PageCount is the only int field. Treat 0 as empty so a candidate
-	// with PageCount=0 cannot overwrite a non-zero existing value.
-	if seedAll {
-		if src.PageCount > 0 {
-			if dst.PageCount == 0 {
-				dst.PageCount = src.PageCount
-			}
+	fillString(&dst.Title, src.Title, "title")
+	fillList(&dst.Authors, src.Authors, "authors")
+	fillList(&dst.Categories, src.Categories, "categories")
+	if sameEdition {
+		fillString(&dst.Subtitle, src.Subtitle, "subtitle")
+		fillString(&dst.Description, src.Description, "description")
+		fillString(&dst.PublicationDate, src.PublicationDate, "publicationDate")
+		fillString(&dst.Language, src.Language, "language")
+		fillString(&dst.CoverURL, src.CoverURL, "coverUrl")
+		fillString(&dst.ISBN10, src.ISBN10, "isbn10")
+		fillString(&dst.ISBN13, src.ISBN13, "isbn13")
+		fillString(&dst.LCCN, src.LCCN, "lccn")
+		fillString(&dst.OCLC, src.OCLC, "oclc")
+		fillString(&dst.OpenLibraryID, src.OpenLibraryID, "openLibraryId")
+		fillString(&dst.GoogleID, src.GoogleID, "googleId")
+		fillList(&dst.Publishers, src.Publishers, "publishers")
+		if dst.PageCount == 0 && src.PageCount > 0 {
+			dst.PageCount = src.PageCount
 			mark("pageCount")
 		}
-	} else if dst.PageCount == 0 && src.PageCount > 0 {
-		dst.PageCount = src.PageCount
-		mark("pageCount")
 	}
-
-	type sliceField struct {
-		dstPtr *[]string
-		srcVal []string
-		tag    string
-	}
-	sliceFields := []sliceField{
-		{&dst.Authors, src.Authors, "authors"},
-		{&dst.Publishers, src.Publishers, "publishers"},
-		{&dst.Categories, src.Categories, "categories"},
-	}
-	for _, f := range sliceFields {
-		if seedAll {
-			if len(f.srcVal) > 0 {
-				if len(*f.dstPtr) == 0 {
-					*f.dstPtr = append((*f.dstPtr)[:0], f.srcVal...)
-				}
-				mark(f.tag)
-			}
-			continue
-		}
-		if len(f.srcVal) > len(*f.dstPtr) {
-			*f.dstPtr = append((*f.dstPtr)[:0], f.srcVal...)
-			// Slice REPLACEMENT path: this candidate's longer slice
-			// is now the landed value, so it MUST become the new
-			// provenance owner — `mark` would no-op when the top
-			// winner already wrote the slot, leaving stale (and
-			// incorrect) confidence for the gating check downstream.
-			markSliceReplaced(f.tag)
-		}
-	}
-
-	if contributed {
-		recordSource(source)
-	}
+	return contributed
 }
 
-// DedupKeyForCandidate returns the cross-provider dedup key for c.
-// Mirrors web/src/lib/candidates.ts::dedupKeyForCandidate so the
-// frontend picker and the backend merger never disagree on which
-// candidates collapse into one group.
-//
-// Order: ISBN-13 (precise) → ISBN-10 → normalized title|author. The
-// `tk:` prefix is the third-tier shape (matches the JS); the `isbn13:`
-// / `isbn10:` prefixes namespace the precise keys so a title that
-// happens to look like an ISBN cannot collide with the precise lookup.
+// DedupKeyForCandidate returns the same identity key as the web candidate
+// picker. An empty key means the candidate has insufficient identity evidence
+// to group with another result.
 func DedupKeyForCandidate(c Candidate) string {
 	return dedupKeyForBookMetadata(c.Metadata)
 }
 
 func dedupKeyForBookMetadata(md BookMetadata) string {
-	if md.ISBN13 != "" {
-		return "isbn13:" + md.ISBN13
+	if !isOpenLibraryWork(md) {
+		isbn10, isbn13 := metadataISBNs(md)
+		switch {
+		case contradictoryISBNs(isbn10, isbn13):
+			return ""
+		case isbn13 != "":
+			return "isbn13:" + isbn13
+		case isbn10 != "":
+			return "isbn10:" + isbn10
+		}
 	}
-	if md.ISBN10 != "" {
-		return "isbn10:" + md.ISBN10
-	}
-	var firstAuthor string
-	if len(md.Authors) > 0 {
-		firstAuthor = md.Authors[0]
-	}
-	return "tk:" + normalizeTitleAuthorKey(md.Title, firstAuthor)
-}
-
-// normalizeTitleAuthorKey produces the backend mirror of
-// `web/src/lib/candidates.ts::normalizeTitleAuthorKey`. The two surfaces
-// MUST agree byte-for-byte so a candidate the frontend renders as one
-// row is the same group the backend merger collapses to one entry.
-//
-// The transform is: NFKD-decompose, drop combining marks, lowercase,
-// replace any non-ASCII-alphanumeric run with a single space, trim,
-// then join title and first author with a literal `|`. Matches the JS
-// regex `/[^a-z0-9]+/g` literally — i.e. ONLY ASCII a-z and 0-9 are
-// kept; non-ASCII letters (Cyrillic, CJK, Greek, emoji, etc.) collapse
-// to spaces and ultimately drop out of the key. This is a deliberate
-// ASCII-strict mirror of the JS character class — using
-// `unicode.IsLetter` / `unicode.IsDigit` here would diverge from the JS
-// path on non-ASCII input and break the cross-language dedup contract.
-//
-// We deliberately do NOT delegate to [querynorm.NormalizeForCompare],
-// which keeps non-ASCII letters (the scoring layer wants those for
-// fuzzy match quality). The dedup-key parity contract is local to this
-// file so a future scoring-layer change cannot silently break it.
-func normalizeTitleAuthorKey(title, author string) string {
-	return dedupKeyNormalizeASCII(title) + "|" + dedupKeyNormalizeASCII(author)
-}
-
-// dedupKeyNormalizeASCII is the strict-ASCII normalizer that backs
-// [normalizeTitleAuthorKey]. It mirrors the JS pipeline in
-// `web/src/lib/candidates.ts::normalizeTitleAuthorKey` byte-for-byte:
-//
-//  1. NFKD-decompose so accented letters split into base + combining mark.
-//  2. Drop combining marks (Unicode category Mn) so "café" → "cafe".
-//  3. Lowercase ASCII letters (other code points are not lowercased
-//     because they are about to be dropped — JS's `toLowerCase()`
-//     similarly does not affect characters that get filtered by the
-//     subsequent `[^a-z0-9]+` regex).
-//  4. Keep only ASCII a-z and 0-9; everything else becomes a single
-//     space (runs of non-alphanumeric collapse via [strings.Fields]).
-//  5. Trim and rejoin with single spaces.
-//
-// Returns "" for input that contains no ASCII alphanumeric characters
-// after normalization (e.g. "日本", "🚀", "αβγ"). This empty-string
-// outcome is the contract the JS regex produces and the parity tests
-// pin in both languages.
-func dedupKeyNormalizeASCII(s string) string {
-	if s == "" {
+	if len(md.Authors) == 0 {
 		return ""
 	}
-	decomposed := norm.NFKD.String(s)
-	var b strings.Builder
-	b.Grow(len(decomposed))
-	prevSpace := false
-	for _, r := range decomposed {
-		// Drop combining marks (the diacritics dropped by NFKD).
-		// `unicode.Is(unicode.Mn, r)` is the same predicate the
-		// querynorm scoring path uses; we keep the local copy so the
-		// dedup-key contract is fully self-contained.
-		if r >= 0x0300 && r <= 0x036F {
-			continue
-		}
-		var keep byte
-		switch {
-		case r >= 'a' && r <= 'z':
-			keep = byte(r)
-		case r >= 'A' && r <= 'Z':
-			keep = byte(r - 'A' + 'a')
-		case r >= '0' && r <= '9':
-			keep = byte(r)
-		default:
-			// Anything else (non-ASCII letter, punctuation, whitespace,
-			// emoji, ...) becomes the separator. Adjacent runs collapse
-			// to one space via the prevSpace guard so the output is
-			// already normalized and the subsequent strings.Fields trim
-			// is purely a leading/trailing whitespace cleanup.
-			if !prevSpace {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		b.WriteByte(keep)
-		prevSpace = false
+	title := normalizeCandidateText(md.Title)
+	author := normalizeCandidateText(md.Authors[0])
+	if title == "" || author == "" {
+		return ""
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	key := "tk:" + title + "|" + author
+	language := normalizeCandidateText(md.Language)
+	publication := normalizeCandidateText(md.PublicationDate)
+	var publisher string
+	if len(md.Publishers) > 0 {
+		publisher = normalizeCandidateText(md.Publishers[0])
+	}
+	if language != "" || publication != "" || publisher != "" {
+		key += "|" + language + "|" + publication + "|" + publisher
+	}
+	return key
+}
+
+// Keep this in sync with web/src/lib/candidates.ts. Canonical normalization
+// equates spellings that differ only in Unicode composition.
+func normalizeCandidateText(s string) string {
+	var normalized strings.Builder
+	inWord, hasIdentity := false, false
+	for _, r := range norm.NFD.String(s) {
+		switch {
+		case unicode.IsLetter(r), unicode.IsNumber(r):
+			r = unicode.ToLower(r)
+			if r == 'ς' {
+				r = 'σ'
+			}
+			normalized.WriteRune(r)
+			inWord, hasIdentity = true, true
+		case r == '+' || r == '#':
+			normalized.WriteRune(r)
+			inWord = true
+		case r == '\u034f':
+			// Go's normalizer inserts this marker to bound long mark runs.
+		case unicode.IsMark(r):
+			if inWord {
+				normalized.WriteRune(r)
+			}
+		default:
+			if inWord {
+				normalized.WriteByte(' ')
+				inWord = false
+			}
+		}
+	}
+	if !hasIdentity {
+		return ""
+	}
+	return norm.NFC.String(strings.TrimSuffix(normalized.String(), " "))
 }

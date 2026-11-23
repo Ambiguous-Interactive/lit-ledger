@@ -1,0 +1,388 @@
+[
+  {
+    "name": "distinct Japanese and Chinese books",
+    "left": {
+      "title": "雪国",
+      "authors": ["川端康成"]
+    },
+    "right": {
+      "title": "三体",
+      "authors": ["刘慈欣"]
+    },
+    "keys": ["tk:雪国|川端康成", "tk:三体|刘慈欣"],
+    "groups": 2
+  },
+  {
+    "name": "different English books",
+    "left": {
+      "title": "Snow Country",
+      "authors": ["Yasunari Kawabata"]
+    },
+    "right": {
+      "title": "The Three-Body Problem",
+      "authors": ["Liu Cixin"]
+    },
+    "keys": [
+      "tk:snow country|yasunari kawabata",
+      "tk:the three body problem|liu cixin"
+    ],
+    "groups": 2
+  },
+  {
+    "name": "canonical accent and punctuation variants",
+    "left": {
+      "title": "Café—Noir",
+      "authors": ["Jürgen"]
+    },
+    "right": {
+      "title": "Café noir",
+      "authors": ["Jürgen"]
+    },
+    "keys": ["tk:café noir|jürgen", "tk:café noir|jürgen"],
+    "groups": 1
+  },
+  {
+    "name": "Cyrillic case and punctuation variants",
+    "left": {
+      "title": "ВОЙНА И МИР!",
+      "authors": ["Лев Толстой"]
+    },
+    "right": {
+      "title": "Война и мир",
+      "authors": ["ЛЕВ ТОЛСТОЙ"]
+    },
+    "keys": ["tk:война и мир|лев толстой", "tk:война и мир|лев толстой"],
+    "groups": 1
+  },
+  {
+    "name": "Greek final sigma",
+    "left": {
+      "title": "ΟΔΥΣΣΕΙΑ",
+      "authors": ["ΟΜΗΡΟΣ"]
+    },
+    "right": {
+      "title": "Οδυσσεια",
+      "authors": ["Ομηρος"]
+    },
+    "keys": ["tk:οδυσσεια|ομηροσ", "tk:οδυσσεια|ομηροσ"],
+    "groups": 1
+  },
+  {
+    "name": "Indic vowel marks and digits distinguish books",
+    "left": {
+      "title": "दिन १",
+      "authors": ["लेखक"]
+    },
+    "right": {
+      "title": "दान २",
+      "authors": ["लेखक"]
+    },
+    "keys": ["tk:दिन १|लेखक", "tk:दान २|लेखक"],
+    "groups": 2
+  },
+  {
+    "name": "mixed scripts retain their meaning",
+    "left": {
+      "title": "Vol. 2 日本",
+      "authors": ["Tom"]
+    },
+    "right": {
+      "title": "Vol. 2 中国",
+      "authors": ["Tom"]
+    },
+    "keys": ["tk:vol 2 日本|tom", "tk:vol 2 中国|tom"],
+    "groups": 2
+  },
+  {
+    "name": "missing identity stays separate",
+    "left": {
+      "description": "One result"
+    },
+    "right": {
+      "description": "Another result"
+    },
+    "keys": ["", ""],
+    "groups": 2
+  },
+  {
+    "name": "a shared title without an author is ambiguous",
+    "left": {
+      "title": "Home"
+    },
+    "right": {
+      "title": "Home"
+    },
+    "keys": ["", ""],
+    "groups": 2
+  },
+  {
+    "name": "symbols alone do not identify a title",
+    "left": {
+      "title": "🚀",
+      "authors": ["Bob"]
+    },
+    "right": {
+      "title": "🎉",
+      "authors": ["Bob"]
+    },
+    "keys": ["", ""],
+    "groups": 2
+  },
+  {
+    "name": "translated titles stay separate",
+    "left": {
+      "title": "三体",
+      "authors": ["刘慈欣"]
+    },
+    "right": {
+      "title": "The Three-Body Problem",
+      "authors": ["刘慈欣"]
+    },
+    "keys": ["tk:三体|刘慈欣", "tk:the three body problem|刘慈欣"],
+    "groups": 2
+  },
+  {
+    "name": "different ISBNs identify different editions",
+    "left": {
+      "title": "Dune",
+      "isbn13": "9780441172719"
+    },
+    "right": {
+      "title": "Dune",
+      "isbn13": "9780593099322"
+    },
+    "keys": ["isbn13:9780441172719", "isbn13:9780593099322"],
+    "groups": 2
+  },
+  {
+    "name": "matching ISBN takes precedence over transcription",
+    "left": {
+      "title": "Dune",
+      "isbn13": "9780441172719",
+      "isbn10": "0441172717"
+    },
+    "right": {
+      "title": "Dune!",
+      "isbn13": "9780441172719"
+    },
+    "keys": ["isbn13:9780441172719", "isbn13:9780441172719"],
+    "groups": 1
+  },
+  {
+    "name": "ISBN-10 fallback",
+    "left": {
+      "title": "Dune",
+      "isbn10": "0441172717"
+    },
+    "right": {
+      "title": "Dune!",
+      "isbn10": "0441172717"
+    },
+    "keys": ["isbn10:0441172717", "isbn10:0441172717"],
+    "groups": 1
+  },
+  {
+    "name": "same title for two translated editions",
+    "left": {
+      "title": "Inferno",
+      "authors": ["Dante"],
+      "language": "it"
+    },
+    "right": {
+      "title": "Inferno",
+      "authors": ["Dante"],
+      "language": "en"
+    },
+    "keys": ["tk:inferno|dante|it||", "tk:inferno|dante|en||"],
+    "groups": 2
+  },
+  {
+    "name": "same title and author with different publication details",
+    "left": {
+      "title": "Dune",
+      "authors": ["Frank Herbert"],
+      "publicationDate": "1965",
+      "publishers": ["Chilton Books"]
+    },
+    "right": {
+      "title": "Dune",
+      "authors": ["Frank Herbert"],
+      "publicationDate": "2023",
+      "publishers": ["Ace"]
+    },
+    "keys": [
+      "tk:dune|frank herbert||1965|chilton books",
+      "tk:dune|frank herbert||2023|ace"
+    ],
+    "groups": 2
+  },
+  {
+    "name": "meaningful Latin accents distinguish titles",
+    "left": {
+      "title": "Ma",
+      "authors": ["Hồ"]
+    },
+    "right": {
+      "title": "Má",
+      "authors": ["Hồ"]
+    },
+    "keys": ["tk:ma|hồ", "tk:má|hồ"],
+    "groups": 2
+  },
+  {
+    "name": "Roman numeral volumes stay separate",
+    "left": {
+      "title": "Chronicle Ⅲ",
+      "authors": ["A"]
+    },
+    "right": {
+      "title": "Chronicle Ⅳ",
+      "authors": ["A"]
+    },
+    "keys": ["tk:chronicle ⅲ|a", "tk:chronicle ⅳ|a"],
+    "groups": 2
+  },
+  {
+    "name": "technical title symbols stay distinct",
+    "left": {
+      "title": "C++ Primer",
+      "authors": ["A"]
+    },
+    "right": {
+      "title": "C# Primer",
+      "authors": ["A"]
+    },
+    "keys": ["tk:c++ primer|a", "tk:c# primer|a"],
+    "groups": 2
+  },
+  {
+    "name": "a placeholder ISBN is insufficient evidence",
+    "left": {
+      "title": "Home",
+      "isbn13": "N/A"
+    },
+    "right": {
+      "title": "Away",
+      "isbn13": "N/A"
+    },
+    "keys": ["", ""],
+    "groups": 2
+  },
+  {
+    "name": "ISBN formatting is equivalent",
+    "left": {
+      "isbn13": "978-0-441-17271-9"
+    },
+    "right": {
+      "isbn13": "9780441172719"
+    },
+    "keys": ["isbn13:9780441172719", "isbn13:9780441172719"],
+    "groups": 1
+  },
+  {
+    "name": "a contradictory dual ISBN keeps its own choice",
+    "left": {
+      "title": "Dune",
+      "isbn13": "9780441172719",
+      "isbn10": "059309932X",
+      "authors": ["Frank Herbert"]
+    },
+    "right": {
+      "isbn13": "9780441172719"
+    },
+    "keys": ["", "isbn13:9780441172719"],
+    "groups": 2
+  },
+  {
+    "name": "an Open Library work cannot identify a specific edition",
+    "left": {
+      "title": "Dune",
+      "authors": ["Frank Herbert"],
+      "isbn13": "9780441172719",
+      "openLibraryId": "/works/OL893415W"
+    },
+    "right": {
+      "title": "Dune",
+      "isbn13": "9780441172719"
+    },
+    "keys": ["tk:dune|frank herbert", "isbn13:9780441172719"],
+    "groups": 2
+  },
+  {
+    "name": "a trailing newline does not belong in an ISBN",
+    "left": {
+      "isbn13": "9780441172719\n"
+    },
+    "right": {
+      "isbn13": "9780441172719"
+    },
+    "keys": ["", "isbn13:9780441172719"],
+    "groups": 2
+  },
+  {
+    "name": "a shared invalid ISBN-13 does not group different books",
+    "left": {
+      "title": "Home",
+      "authors": ["Jane"],
+      "isbn13": "9780000000000"
+    },
+    "right": {
+      "title": "Away",
+      "authors": ["Jane"],
+      "isbn13": "9780000000000"
+    },
+    "keys": ["tk:home|jane", "tk:away|jane"],
+    "groups": 2
+  },
+  {
+    "name": "a shared invalid ISBN-10 does not group different books",
+    "left": {
+      "title": "Home",
+      "isbn10": "0441172710"
+    },
+    "right": {
+      "title": "Away",
+      "isbn10": "0441172710"
+    },
+    "keys": ["", ""],
+    "groups": 2
+  },
+  {
+    "name": "a valid ISBN-10 can identify a candidate with an invalid ISBN-13",
+    "left": {
+      "isbn10": "0441172717",
+      "isbn13": "9780441172718"
+    },
+    "right": {
+      "isbn10": "0441172717"
+    },
+    "keys": ["isbn10:0441172717", "isbn10:0441172717"],
+    "groups": 1
+  },
+  {
+    "name": "leading technical title symbols stay distinct",
+    "left": {
+      "title": "#1",
+      "authors": ["Jane"]
+    },
+    "right": {
+      "title": "1",
+      "authors": ["Jane"]
+    },
+    "keys": ["tk:#1|jane", "tk:1|jane"],
+    "groups": 2
+  },
+  {
+    "name": "technical symbols alone do not identify a title",
+    "left": {
+      "title": "#",
+      "authors": ["Jane"]
+    },
+    "right": {
+      "title": "+",
+      "authors": ["Jane"]
+    },
+    "keys": ["", ""],
+    "groups": 2
+  }
+]

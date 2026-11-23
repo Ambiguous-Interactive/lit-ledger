@@ -130,13 +130,13 @@ const DISAGREE_RESULT: EnrichmentResult = {
     },
     {
       source: "loc",
-      metadata: { title: "Foundation: A Wholly Different Book", isbn13: "9780000000001" },
+      metadata: { title: "Foundation: A Wholly Different Book", isbn13: "9780593099322" },
       candidates: [
         {
           metadata: {
             title: "Foundation: A Wholly Different Book",
             authors: ["Other Author"],
-            isbn13: "9780000000001",
+            isbn13: "9780593099322",
             publicationDate: "2010",
           },
           confidence: 0.88,
@@ -182,7 +182,7 @@ const MULTI_CANDIDATE_RESULT: EnrichmentResult = {
           metadata: {
             title: "Foundation (Lower-Confidence Variant)",
             authors: ["Other"],
-            isbn13: "9780000000099",
+            isbn13: "9780306406157",
             pageCount: 800,
             publicationDate: "2020",
           },
@@ -275,6 +275,78 @@ describe("EnrichmentPanel CandidatePicker", () => {
     });
   });
 
+  it.each([
+    {
+      first: { title: "雪国", authors: ["川端康成"] },
+      second: { title: "三体", authors: ["刘慈欣"] },
+    },
+    {
+      first: { title: "Home", description: "First provider result" },
+      second: { title: "Home", description: "Second provider result" },
+    },
+  ])(
+    "applies the selected ISBN-less candidate ($second.title)",
+    async ({ first, second }) => {
+      const candidates = [
+        { metadata: { ...first, pageCount: 120 }, confidence: 0.95 },
+        { metadata: { ...second, pageCount: 360 }, confidence: 0.9 },
+      ];
+      stubEnrich({
+        merged: candidates[0].metadata,
+        sources: [
+          { source: "google", candidates, metadata: candidates[0].metadata },
+        ],
+      });
+      const user = userEvent.setup();
+      renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+      await user.click(screen.getByRole("button", { name: /enrich/i }));
+      const pageCount = await screen.findByTestId("enrichment-row-pageCount");
+      expect(pageCount).toHaveTextContent("120");
+
+      await user.click(
+        await screen.findByRole("button", { name: /other matches/i }),
+      );
+      const other = within(
+        screen.getByTestId("candidate-picker-others"),
+      ).getByRole("button");
+      expect(other).toHaveTextContent(second.title);
+      await user.click(other);
+
+      expect(other).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("enrichment-row-pageCount")).toHaveTextContent(
+        "360",
+      );
+    },
+  );
+
+  it("keeps an unverified ISBN candidate available for manual review", async () => {
+    const metadata = { title: "Another Edition", pageCount: 512 };
+    stubEnrich({
+      merged: {},
+      sources: [
+        {
+          source: "loc",
+          metadata,
+          candidates: [{ metadata, confidence: 1 }],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+
+    const picker = await screen.findByTestId("candidate-picker");
+    expect(
+      within(picker).getByRole("button", { name: /another edition/i }),
+    ).toBeInTheDocument();
+    const source = screen.getByTestId("enrichment-select-pageCount");
+    expect(source).toHaveValue("keep");
+    await user.selectOptions(source, "loc");
+    expect(screen.getByTestId("enrichment-row-pageCount")).toHaveTextContent(
+      "512",
+    );
+  });
+
   // (v) deriveEffectiveResult is referentially stable for the
   // memoization the panel wraps it in. The panel uses
   // useMemo([enrichmentResult, selectedCandidateKey]) — verifying
@@ -292,8 +364,15 @@ describe("EnrichmentPanel CandidatePicker", () => {
     // equal results (the helper itself is pure). The wrapping
     // useMemo dedups by reference; we verify the structural
     // contract here so the dedup is safe.
-    const a = deriveEffectiveResult(MULTI_CANDIDATE_RESULT, "isbn:9780553293357");
-    const b = deriveEffectiveResult(MULTI_CANDIDATE_RESULT, "isbn:9780553293357");
+    const a = deriveEffectiveResult(
+      MULTI_CANDIDATE_RESULT,
+      "isbn13:9780553293357",
+    );
+    const b = deriveEffectiveResult(
+      MULTI_CANDIDATE_RESULT,
+      "isbn13:9780553293357",
+    );
+    expect(a).not.toBe(MULTI_CANDIDATE_RESULT);
     expect(a).toEqual(b);
 
     // A null result short-circuits cleanly.

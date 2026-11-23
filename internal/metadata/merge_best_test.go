@@ -1,6 +1,8 @@
 package metadata
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"testing"
 )
@@ -18,7 +20,7 @@ func TestMergeBestCandidate_PicksHighestConfidenceAcrossProviders(t *testing.T) 
 			Source: "providerB",
 			Candidates: []Candidate{
 				{Metadata: BookMetadata{Title: "Foo"}, Confidence: 0.65},
-				{Metadata: BookMetadata{Title: "Foo: A Novel", ISBN13: "123"}, Confidence: 0.95},
+				{Metadata: BookMetadata{Title: "Foo: A Novel", ISBN13: "9780441172719"}, Confidence: 0.95},
 			},
 		},
 	}
@@ -26,35 +28,35 @@ func TestMergeBestCandidate_PicksHighestConfidenceAcrossProviders(t *testing.T) 
 	if merged.Title != "Foo: A Novel" {
 		t.Errorf("Title = %q, want %q", merged.Title, "Foo: A Novel")
 	}
-	if merged.ISBN13 != "123" {
-		t.Errorf("ISBN13 = %q, want %q", merged.ISBN13, "123")
+	if merged.ISBN13 != "9780441172719" {
+		t.Errorf("ISBN13 = %q, want %q", merged.ISBN13, "9780441172719")
 	}
 	if top != 0.95 {
 		t.Errorf("topConfidence = %v, want 0.95", top)
 	}
 }
 
-func TestMergeBestCandidate_SecondaryFillsBlankFields(t *testing.T) {
+func TestMergeBestCandidate_RejectsOtherEditionFields(t *testing.T) {
 	t.Parallel()
 	sources := []SourceResult{
 		{
 			Source: "providerA",
 			Candidates: []Candidate{{
-				Metadata:   BookMetadata{Title: "Foo: A Novel", ISBN13: "111"},
+				Metadata:   BookMetadata{Title: "Foo: A Novel", ISBN13: "9780441172719"},
 				Confidence: 0.95,
 			}},
 		},
 		{
 			Source: "providerB",
 			Candidates: []Candidate{{
-				Metadata:   BookMetadata{Title: "Foo: A Novel", ISBN13: "222", OCLC: "oc-42"},
+				Metadata:   BookMetadata{Title: "Foo: A Novel", ISBN13: "9780593099322", OCLC: "oc-42"},
 				Confidence: 0.80,
 			}},
 		},
 	}
 	merged, _, _, _ := mergeBestCandidate(sources)
-	if merged.OCLC != "oc-42" {
-		t.Errorf("OCLC = %q, want %q (runner-up should fill the blank)", merged.OCLC, "oc-42")
+	if merged.OCLC != "" {
+		t.Errorf("OCLC = %q, want empty because the runner-up has a different ISBN", merged.OCLC)
 	}
 }
 
@@ -64,14 +66,14 @@ func TestMergeBestCandidate_DedupesByISBN13(t *testing.T) {
 		{
 			Source: "providerA",
 			Candidates: []Candidate{{
-				Metadata:   BookMetadata{Title: "Same Book", ISBN13: "9780000000001"},
+				Metadata:   BookMetadata{Title: "Same Book", ISBN13: "9780441172719"},
 				Confidence: 0.70,
 			}},
 		},
 		{
 			Source: "providerB",
 			Candidates: []Candidate{{
-				Metadata:   BookMetadata{Title: "Same Book (Diff Edition)", ISBN13: "9780000000001"},
+				Metadata:   BookMetadata{Title: "Same Book (Diff Edition)", ISBN13: "9780441172719"},
 				Confidence: 0.90,
 			}},
 		},
@@ -174,7 +176,7 @@ func TestMergeBestCandidate_SliceReplacementUpdatesProvenance(t *testing.T) {
 		{
 			Source: "bravo",
 			Candidates: []Candidate{{
-				Metadata:   BookMetadata{Title: "Foo: Diff", Authors: []string{"A", "B", "C"}},
+				Metadata:   BookMetadata{Title: "Foo!", Authors: []string{"A", "B", "C"}},
 				Confidence: 0.70,
 			}},
 		},
@@ -212,123 +214,177 @@ func TestMergeBestCandidate_ContributingSources(t *testing.T) {
 		{
 			Source: "alpha",
 			Candidates: []Candidate{{
-				Metadata:   BookMetadata{Title: "Foo", ISBN13: "111"},
+				Metadata:   BookMetadata{Title: "Foo", ISBN13: "9780441172719"},
 				Confidence: 0.90,
 			}},
 		},
 		{
 			Source: "bravo",
 			Candidates: []Candidate{{
-				Metadata:   BookMetadata{Title: "Bar", ISBN13: "222", OCLC: "oc-42"},
+				Metadata:   BookMetadata{Title: "Foo", ISBN13: "9780441172719", OCLC: "oc-42"},
 				Confidence: 0.80,
 			}},
 		},
 		{
 			Source: "charlie",
 			Candidates: []Candidate{{
-				Metadata:   BookMetadata{Title: "Baz", ISBN13: "333", LCCN: "lc-99"},
+				Metadata:   BookMetadata{Title: "Foo", ISBN13: "9780441172719", LCCN: "lc-99"},
 				Confidence: 0.70,
 			}},
 		},
 	}
-	_, _, contribs, _ := mergeBestCandidate(sources)
+	merged, _, contribs, fields := mergeBestCandidate(sources)
+	if merged.OCLC != "oc-42" || merged.LCCN != "lc-99" || fields["oclc"] != 0.80 || fields["lccn"] != 0.70 {
+		t.Errorf("compatible editions should contribute identifiers with their own confidence, got %+v (%v)", merged, fields)
+	}
 	want := []string{"alpha", "bravo", "charlie"}
 	if !reflect.DeepEqual(contribs, want) {
 		t.Errorf("contributingSources = %v, want %v (first-appearance order)", contribs, want)
 	}
 }
 
-// TestDedupKey_MirrorsFrontend pins the cross-language dedup contract:
-// the backend [DedupKeyForCandidate] and the frontend
-// `dedupKeyForCandidate` (web/src/lib/candidates.ts) MUST emit
-// byte-identical outputs for the same input. The literal expected
-// outputs in this table are duplicated in
-// `web/src/lib/__tests__/candidates.test.ts`; updating one without the
-// other surfaces as a parity drift the next test run catches.
-func TestDedupKey_MirrorsFrontend(t *testing.T) {
+func TestMergeBestCandidate_RequiresEvidenceForEditionFields(t *testing.T) {
 	t.Parallel()
-	cases := []struct {
-		name     string
-		md       BookMetadata
-		expected string
+	const (
+		isbn13 = "9780441172719"
+		isbn10 = "0441172717"
+	)
+	for _, tc := range []struct {
+		name                      string
+		winner, runnerUp          BookMetadata
+		wantCategory, wantEdition bool
 	}{
 		{
-			name:     "isbn13 wins precision",
-			md:       BookMetadata{Title: "Foo", ISBN13: "9781234567897", ISBN10: "1234567890"},
-			expected: "isbn13:9781234567897",
+			name:     "unrelated books",
+			winner:   BookMetadata{Title: "雪国", Authors: []string{"川端康成"}},
+			runnerUp: BookMetadata{Title: "三体", Authors: []string{"刘慈欣"}},
 		},
 		{
-			name:     "isbn10 fallback",
-			md:       BookMetadata{Title: "Foo", ISBN10: "1234567890"},
-			expected: "isbn10:1234567890",
+			name:     "insufficient evidence",
+			winner:   BookMetadata{Title: "Home"},
+			runnerUp: BookMetadata{Title: "Home"},
 		},
 		{
-			name:     "title-author fallback",
-			md:       BookMetadata{Title: "The Hobbit", Authors: []string{"J.R.R. Tolkien"}},
-			expected: "tk:the hobbit|j r r tolkien",
+			name:         "same title and author without an ISBN",
+			winner:       BookMetadata{Title: "Dune", Authors: []string{"Frank Herbert"}},
+			runnerUp:     BookMetadata{Title: "Dune!", Authors: []string{"Frank Herbert"}},
+			wantCategory: true,
 		},
 		{
-			name:     "diacritics normalize",
-			md:       BookMetadata{Title: "Café", Authors: []string{"Jürgen"}},
-			expected: "tk:cafe|jurgen",
+			name:         "same ISBN can fill missing fields",
+			winner:       BookMetadata{Title: "Dune", ISBN13: isbn13},
+			runnerUp:     BookMetadata{Title: "Dune!", ISBN13: isbn13, ISBN10: isbn10},
+			wantCategory: true,
+			wantEdition:  true,
 		},
 		{
-			name:     "no author",
-			md:       BookMetadata{Title: "Solo"},
-			expected: "tk:solo|",
+			name:     "conflicting secondary ISBN",
+			winner:   BookMetadata{Title: "Dune", ISBN13: isbn13},
+			runnerUp: BookMetadata{Title: "Dune!", ISBN13: isbn13, ISBN10: "059309932X"},
 		},
 		{
-			name:     "empty",
-			md:       BookMetadata{},
-			expected: "tk:|",
-		},
-		// Non-ASCII parity rows. The JS regex `/[^a-z0-9]+/g` strips
-		// every non-ASCII letter, so Cyrillic / CJK / Greek titles
-		// collapse to the empty string after normalization. The Go
-		// dedup-key normalizer in `merge_best.go` mirrors that exact
-		// behaviour (NOT querynorm.NormalizeForCompare, which keeps
-		// non-ASCII letters for fuzzy scoring). The expected strings
-		// below are duplicated VERBATIM in
-		// `web/src/lib/__tests__/candidates.test.ts` — drift surfaces
-		// as a literal-string mismatch in either suite.
-		{
-			name:     "ascii-only baseline",
-			md:       BookMetadata{Title: "Foo Bar", Authors: []string{"Baz"}},
-			expected: "tk:foo bar|baz",
+			name:         "equivalent ISBN formats can fill missing fields",
+			winner:       BookMetadata{Title: "Dune", ISBN13: isbn13},
+			runnerUp:     BookMetadata{Title: "Dune!", ISBN10: isbn10},
+			wantCategory: true,
+			wantEdition:  true,
 		},
 		{
-			name:     "cyrillic drops to empty",
-			md:       BookMetadata{Title: "Привет", Authors: []string{"Лев"}},
-			expected: "tk:|",
+			name:     "an Open Library work cannot donate edition fields",
+			winner:   BookMetadata{Title: "Dune", ISBN13: isbn13},
+			runnerUp: BookMetadata{Title: "Dune!", ISBN13: isbn13, OpenLibraryID: "/works/OL893415W"},
 		},
-		{
-			name:     "cjk drops to empty",
-			md:       BookMetadata{Title: "日本の本", Authors: []string{"村上"}},
-			expected: "tk:|",
-		},
-		{
-			name:     "greek drops to empty",
-			md:       BookMetadata{Title: "αβγ", Authors: []string{"Πλάτων"}},
-			expected: "tk:|",
-		},
-		{
-			name:     "emoji collapses to space, ascii survives",
-			md:       BookMetadata{Title: "Hello 🚀", Authors: []string{"Bob"}},
-			expected: "tk:hello|bob",
-		},
-		{
-			name:     "mixed ascii + cjk keeps ascii",
-			md:       BookMetadata{Title: "Foo 日本", Authors: []string{"Tom"}},
-			expected: "tk:foo|tom",
-		},
-	}
-	for _, tc := range cases {
-		tc := tc
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := DedupKeyForCandidate(Candidate{Metadata: tc.md})
-			if got != tc.expected {
-				t.Errorf("DedupKeyForCandidate = %q, want %q", got, tc.expected)
+			runnerUp := tc.runnerUp
+			runnerUp.Categories = []string{"Fiction"}
+			runnerUp.CoverURL = "https://example.com/cover.jpg"
+			runnerUp.PageCount = 400
+			if runnerUp.OpenLibraryID == "" {
+				runnerUp.OpenLibraryID = "OL123M"
+			}
+			merged, confidence, _, fields := mergeBestCandidate([]SourceResult{
+				{Source: "winner", Candidates: []Candidate{{Metadata: tc.winner, Confidence: 0.95}}},
+				{Source: "runner-up", Candidates: []Candidate{{Metadata: runnerUp, Confidence: 0.90}}},
+			})
+			if merged.Title != tc.winner.Title || confidence != 0.95 {
+				t.Errorf("winner and score changed: %q at %v", merged.Title, confidence)
+			}
+			if got := len(merged.Categories) > 0; got != tc.wantCategory {
+				t.Errorf("category contribution = %v, want %v", got, tc.wantCategory)
+			}
+			for field, populated := range map[string]bool{
+				"coverUrl":      merged.CoverURL != "",
+				"pageCount":     merged.PageCount > 0,
+				"openLibraryId": merged.OpenLibraryID != "",
+			} {
+				score, recorded := fields[field]
+				if populated != tc.wantEdition || recorded != tc.wantEdition || (recorded && score != 0.90) {
+					t.Errorf("%s populated = %v, recorded = %v at %v, want contribution %v", field, populated, recorded, score, tc.wantEdition)
+				}
+			}
+		})
+	}
+}
+
+func TestMergeBestCandidate_WinningUnsupportedEditionFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, isbn10, openLibraryID string
+	}{
+		{name: "internally inconsistent ISBNs", isbn10: "059309932X"},
+		{name: "Open Library work aggregates editions", openLibraryID: "/works/OL893415W"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			merged, score, _, fields := mergeBestCandidate([]SourceResult{{
+				Source: "source",
+				Candidates: []Candidate{{
+					Metadata: BookMetadata{
+						Title: "Dune", Authors: []string{"Frank Herbert"},
+						ISBN13: "9780441172719", ISBN10: tc.isbn10, OpenLibraryID: tc.openLibraryID,
+						PageCount: 420, CoverURL: "https://example.com/cover.jpg",
+					},
+					Confidence: 0.95,
+				}},
+			}})
+			if merged.Title != "Dune" || score != 0.95 {
+				t.Fatalf("work title and score should remain, got %+v at %v", merged, score)
+			}
+			if merged.ISBN13 != "" || merged.ISBN10 != "" || merged.PageCount != 0 || merged.CoverURL != "" || merged.OpenLibraryID != "" {
+				t.Errorf("found unsupported edition fields: %+v", merged)
+			}
+			if _, ok := fields["pageCount"]; ok {
+				t.Errorf("unsupported page count has provenance: %v", fields)
+			}
+		})
+	}
+}
+
+func TestDedupKey_MirrorsFrontend(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("../../testdata/metadata-candidate-identity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name        string
+		Left, Right BookMetadata
+		Keys        [2]string
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+			got := [2]string{
+				DedupKeyForCandidate(Candidate{Metadata: tc.Left}),
+				DedupKeyForCandidate(Candidate{Metadata: tc.Right}),
+			}
+			if got != tc.Keys {
+				t.Errorf("candidate keys = %q, want %q", got, tc.Keys)
 			}
 		})
 	}

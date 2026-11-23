@@ -100,9 +100,9 @@ orders delivery across curation, invitations, intake, and reader access.
 - [ ] Restore moved covers for legacy Calibre mappings that lack source
       evidence, after the operator verifies the intended copy.
       [Legacy Calibre covers](https://github.com/Ambiguous-Interactive/lit-ledger/issues/192)
-- [ ] Keep distinct ISBN-less books selectable across scripts and measure false
-      merges and missed matches before changing automatic matching thresholds.
-      [Candidate matching](https://github.com/Ambiguous-Interactive/lit-ledger/issues/185)
+- [ ] Measure false merges, missed matches, and review volume on a held-out
+      sample before tuning automatic metadata matching thresholds.
+      [Matching evaluation](https://github.com/Ambiguous-Interactive/lit-ledger/issues/194)
 
 ### Auth and identity (Phase 4)
 

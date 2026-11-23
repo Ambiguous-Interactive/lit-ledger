@@ -387,11 +387,8 @@ export interface EnrichmentResult {
   merged: BookMetadata;
   sources: SourceResult[];
   /**
-   * Confidence of the top winning candidate across every provider's
-   * Candidates list, after the cross-provider dedup + ranking applied
-   * by `internal/metadata/merge_best.go::mergeBestCandidate`. The
-   * bulk-apply path compares this against the per-job confidence
-   * floor; the per-book picker reads it for the auto-expand heuristic.
+   * Confidence of the winning candidate when the backend could merge a
+   * result. The bulk-apply path compares it with the per-job confidence floor.
    */
   topConfidence?: number;
   /**

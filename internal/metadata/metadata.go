@@ -41,12 +41,10 @@ type SourceResult struct {
 
 // EnrichmentResult aggregates results from all queried providers.
 //
-// Merged is the cross-provider best-of-the-best blend produced by
-// [mergeBestCandidate]: candidates from every provider are flattened,
-// deduplicated, ranked by confidence, and the highest-confidence
-// representative becomes the skeleton onto which lower-confidence
-// candidates fill blank fields. TopConfidence is the winning candidate's
-// confidence (0 when no candidates were produced); ContributingSources
+// Merged starts with the highest-confidence candidate from all providers.
+// [mergeBestCandidate] uses compatible results to fill blank fields and
+// prefers more complete lists. TopConfidence is the winning candidate's
+// confidence (0 when no candidate can be merged); ContributingSources
 // is the unique-by-first-appearance ordered list of source names whose
 // values are present in Merged. ContributingByField maps a [BookMetadata]
 // field name (matching the JSON tag — e.g. "title", "isbn13", "coverUrl")
@@ -60,6 +58,9 @@ type EnrichmentResult struct {
 	TopConfidence       float64            `json:"topConfidence,omitempty"`
 	ContributingSources []string           `json:"contributingSources,omitempty"`
 	ContributingByField map[string]float64 `json:"contributingByField,omitempty"`
+	// NeedsISBNReview identifies an ISBN lookup with candidates that could
+	// only be returned for manual review.
+	NeedsISBNReview bool `json:"-"`
 }
 
 // Provider fetches book metadata from an external source.

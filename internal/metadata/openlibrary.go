@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,8 @@ const (
 	openLibraryBaseURL   = "https://openlibrary.org"
 	openLibraryCoverURL  = "https://covers.openlibrary.org/b/isbn/%s-L.jpg"
 )
+
+var openLibraryEditionKeyPattern = regexp.MustCompile(`^/books/OL[0-9]+M$`)
 
 // OpenLibraryProvider fetches book metadata from the OpenLibrary API.
 type OpenLibraryProvider struct {
@@ -112,16 +115,20 @@ func (p *OpenLibraryProvider) SearchByISBN(ctx context.Context, isbn string) (*B
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, "", fmt.Errorf("openlibrary parsing response: %w", err)
 	}
-
-	md := &BookMetadata{
-		CoverURL: fmt.Sprintf(openLibraryCoverURL, isbn),
+	if len(raw) == 0 {
+		return nil, string(body), fmt.Errorf("openlibrary isbn lookup returned an empty edition")
 	}
 
+	md := &BookMetadata{}
 	md.Title = jsonString(raw, "title")
 	md.Publishers = jsonStringArray(raw, "publishers")
 	md.PublicationDate = jsonString(raw, "publish_date")
 	md.PageCount = jsonInt(raw, "number_of_pages")
 	md.OpenLibraryID = jsonString(raw, "key")
+	md.ISBN10, md.ISBN13 = openLibraryLookupISBNs(raw, isbn, md.OpenLibraryID)
+	if md.ISBN10 != "" || md.ISBN13 != "" {
+		md.CoverURL = fmt.Sprintf(openLibraryCoverURL, isbn)
+	}
 
 	md.Description = extractDescription(raw)
 	md.Categories = jsonStringArray(raw, "subjects")
@@ -145,6 +152,35 @@ func (p *OpenLibraryProvider) SearchByISBN(ctx context.Context, isbn string) (*B
 	}
 
 	return md, string(body), nil
+}
+
+func isOpenLibraryWork(md BookMetadata) bool {
+	return strings.HasPrefix(md.OpenLibraryID, "/works/")
+}
+
+func openLibraryLookupISBNs(raw map[string]json.RawMessage, requestedISBN, editionKey string) (string, string) {
+	requested10, requested13 := normalizeISBN(requestedISBN)
+	isbn10, isbn13 := requested10, requested13
+	seen, matched := false, false
+	for _, rawISBN := range append(jsonStringArray(raw, "isbn_10"), jsonStringArray(raw, "isbn_13")...) {
+		candidate10, candidate13 := normalizeISBN(rawISBN)
+		seen = seen || candidate10 != "" || candidate13 != ""
+		if !matchingISBNs(isbn10, isbn13, candidate10, candidate13) {
+			continue
+		}
+		matched = true
+		if candidate10 != "" {
+			isbn10 = candidate10
+		}
+		if candidate13 != "" {
+			isbn13 = candidate13
+		}
+	}
+	// An edition key confirms the lookup route resolved when the body omits ISBNs.
+	if !matched && (seen || !openLibraryEditionKeyPattern.MatchString(editionKey)) {
+		return "", ""
+	}
+	return isbn10, isbn13
 }
 
 // SearchByTitle looks up a book by title and optional author on

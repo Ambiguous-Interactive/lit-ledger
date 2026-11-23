@@ -19,6 +19,9 @@ import (
 // than a misleading generic failure.
 var ErrBelowConfidenceFloor = errors.New("enrichment: top candidate confidence below configured floor")
 
+// ErrUnverifiedISBN identifies an ISBN lookup whose candidates require manual review.
+var ErrUnverifiedISBN = errors.New("enrichment: no provider verified the requested ISBN")
+
 // LowConfidenceSkipReasonPrefix is the literal prefix the bulk job
 // worker uses when recording a per-book skip caused by
 // [ErrBelowConfidenceFloor]. Tests assert on this prefix; production
@@ -50,10 +53,14 @@ const LowConfidenceSkipReasonPrefix = "low-confidence:"
 // Returns changed=true when the book row was actually mutated, false
 // (no error) when no merged result exists OR every field is a no-op.
 // Returns (false, ErrBelowConfidenceFloor) when the policy floor
-// rejects the apply.
+// rejects the apply, or (false, ErrUnverifiedISBN) if the ISBN needs
+// manual review.
 func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64, result *metadata.EnrichmentResult, policy BulkApplyPolicy) (bool, error) {
 	if result == nil {
 		return false, nil
+	}
+	if result.NeedsISBNReview {
+		return false, ErrUnverifiedISBN
 	}
 	if policy.Floor > 0 && result.TopConfidence < policy.Floor {
 		return false, ErrBelowConfidenceFloor
