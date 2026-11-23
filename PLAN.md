@@ -92,9 +92,21 @@ Standing constraints that apply to every phase are **not** repeated here:
 
 ## Carried-Forward Work From Landed Phases
 
+### Family library curation
+
+The [family-library workflow tracker](https://github.com/Ambiguous-Interactive/lit-ledger/issues/183)
+orders delivery across curation, invitations, intake, and reader access.
+
+- [ ] Make the second Calibre sync trustworthy. Apply upstream-only title edits,
+      preserve curator edits, and report divergent edits for resolution.
+      [Calibre refresh and conflict handling](https://github.com/Ambiguous-Interactive/lit-ledger/issues/184)
+- [ ] Keep distinct ISBN-less books selectable across scripts and measure false
+      merges and missed matches before changing automatic matching thresholds.
+      [Candidate matching](https://github.com/Ambiguous-Interactive/lit-ledger/issues/185)
+
 ### Auth and identity (Phase 4)
 
-- [ ] Bind invite redemption to OIDC. The invitation token is still the redeem
+- [ ] [Bind invite redemption to OIDC](https://github.com/Ambiguous-Interactive/lit-ledger/issues/186). The invitation token is still the redeem
       credential, and OIDC login supports only already-bound external
       identities.
 - [ ] Add invite-landing public routes, once the frontend invite landing and
@@ -197,7 +209,8 @@ S3 storage.
 
 ### Acceptance Criteria
 
-- A contributor can upload a file to an authorized library.
+- A contributor can upload a file to an authorized library. Verify interruption
+  and retry during [reviewed EPUB intake](https://github.com/Ambiguous-Interactive/lit-ledger/issues/187).
 - The file is invisible until processing marks it clean.
 - Failed/infected/quarantined files cannot be downloaded or indexed.
 - S3 uploads do not proxy large file bodies through the Go server.
@@ -255,7 +268,8 @@ Calibre imports, and user uploads.
 - Two users can upload different files for the same book without duplicate
   canonical book rows.
 - A book detail view shows available digital variants and physical holdings
-  according to the viewer's permissions.
+  according to the viewer's permissions, including a
+  [reviewed EPUB alongside its loaned print counterpart](https://github.com/Ambiguous-Interactive/lit-ledger/issues/187).
 - A library admin can mark one variant as superseded or duplicate.
 - Calibre re-sync remains idempotent.
 - Variant, asset, and holding UI follows the design-system book-detail pattern:
@@ -297,7 +311,8 @@ scoped protocols.
 
 ### Acceptance Criteria
 
-- A reader app can browse authorized catalog entries through OPDS.
+- A reader app can browse authorized catalog entries through OPDS. Verify that a
+  [KOReader user can acquire an EPUB and resume it on a second client](https://github.com/Ambiguous-Interactive/lit-ledger/issues/188).
 - OPDS never exposes unauthorized or unclean assets.
 - Progress updates are user-owned and device-aware.
 - Revoking an integration token blocks future plugin access.
