@@ -13,6 +13,7 @@ readonly PRE_PUSH=".githooks/pre-push"
 readonly MAKEFILE="Makefile"
 readonly PACKAGE_JSON="package.json"
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
+readonly WINDOWS_RECOVERY_SCRIPT="scripts/test-windows-workspace-recovery.ps1"
 readonly RUN_PWSH_SCRIPT="scripts/run-pwsh.sh"
 
 contract_init "pwsh wrapper contract"
@@ -132,10 +133,12 @@ assert_pattern_in_file 'runs-on:[[:space:]]*windows-11-arm' \
 # (`stepUses(step).startsWith("actions/setup-node@")`).
 assert_pattern_in_file 'uses:[[:space:]]*actions/setup-node@v[0-9]+' \
     "dev-script-reliability-windows must setup Node.js" "$CI_WORKFLOW"
-assert_fixed_string_in_file 'run: npm ci' \
-    "dev-script-reliability-windows must run npm ci" "$CI_WORKFLOW"
-assert_fixed_string_in_file 'run: npm exec --no --workspace web -- vite --version' \
-    "dev-script-reliability-windows must smoke-check the Vite workspace executable" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'run: ./scripts/test-windows-workspace-recovery.ps1 -Full' \
+    "Windows CI must invoke full recovery on installation-sensitive changes" "$CI_WORKFLOW"
+assert_pattern_in_file '^[[:space:]]*& npm ci[[:space:]]*$' \
+    "recovery must start with a real lockfile installation" "$WINDOWS_RECOVERY_SCRIPT"
+assert_fixed_string_in_file "Assert-FrontendDepsUsable -RepoRoot \$testRoot" \
+    "full recovery must invoke the launcher's Vite executable probe" "$WINDOWS_RECOVERY_SCRIPT"
 # The Windows lane MUST drive the dev.ps1 tests through `shell: pwsh` + a bare
 # script path so GitHub injects the pwsh invocation; the absent-pattern check
 # above (line ~31) already proves no `pwsh -NoProfile` token leaked into the

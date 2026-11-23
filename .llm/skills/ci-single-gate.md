@@ -81,26 +81,19 @@ the PR number, push on `github.ref`, merge_group on its unique queued
 ref, so those keyspaces are disjoint and `true` never cross-cancels PR vs
 push vs merge-queue runs.
 
-Jobs with a prerequisite diagnostics step use `if: ${{ !cancelled() }}`.
-That status check reports upstream failures and lets a new push cancel
-superseded backend, Postgres, frontend, and Windows ARM64 jobs. GitHub
-reevaluates job conditions when it cancels a run. An unconditional
-`always()` would allow those jobs to keep running. The gate itself stays
-unconditional and treats canceled or skipped dependencies as failures.
-Normal jobs use GitHub's implicit `success()` condition. Every job
-declares `timeout-minutes` to bound runaway hangs.
+The Windows ARM64 job uses `if: ${{ !cancelled() }}` to report prerequisite
+failures and stop superseded work. Independent lint and test jobs start as
+soon as runners are available. Binary builds and Playwright consume the
+same frontend artifact. Each producer and consumer is a direct dependency
+of `CI Success`, so a failed producer also blocks the merge. Every job
+declares `timeout-minutes` to bound hangs.
 
-WHY a single aggregation gate instead of requiring each job directly:
+Reasons for requiring a single aggregation gate include the following.
 
-- Matrix legs publish dynamic, leg-suffixed check names. GitHub appends
-  the matrix combination to a matrixed job's check name even when `name:`
-  is set explicitly — so `test-backend` (`name: Test Backend`, single-axis
-  `os` matrix) publishes `Test Backend (ubuntu-latest)`, and `build`
-  (`name: Build Artifacts`, 5-leg `include` matrix) publishes
-  `Build Artifacts (linux-amd64, linux, amd64)` etc., NOT a bare
-  `Build Artifacts`. You cannot reliably require a matrix check by name —
-  the OS/target axis can change and required-check names must be static, so
-  the protection silently stops matching.
+- Matrix legs publish dynamic check names. The backend matrix includes
+  OS and shard, while the binary matrix includes target, OS and architecture.
+  GitHub branch protection needs a stable check name. If an axis changes,
+  the aggregate check continues to cover every leg.
 - Path-filtered separate workflows (jobs that only run when certain paths
   change) cannot be required directly: on a PR that doesn't touch those
   paths the check never reports, and GitHub hangs the PR in

@@ -119,7 +119,9 @@ const normalizeExpression = (value) => {
 const normalizeJobIf = (value) => normalizeExpression(value);
 
 const expectedAlwaysGuard = normalizeExpression(EXPECTED_ALWAYS_GUARD);
-const expectedDiagnosticsGuard = normalizeExpression(EXPECTED_DIAGNOSTICS_GUARD);
+const expectedDiagnosticsGuard = normalizeExpression(
+  EXPECTED_DIAGNOSTICS_GUARD,
+);
 
 // A job `if:` is forbidden if it references any pull_request-falsifiable token.
 const ifReferencesForbiddenToken = (value) => {
@@ -250,6 +252,39 @@ const requireUsesStep = (job, errors, { jobId, name, uses, message }) => {
   return index;
 };
 
+const validateShardInventories = (jobs, errors) => {
+  const expected = [
+    "macos-latest:1/1",
+    "ubuntu-latest:1/1",
+    "windows-latest:1/2",
+    "windows-latest:2/2",
+  ];
+  for (const jobId of [
+    TEST_BACKEND_JOB_ID,
+    TEST_FRONTEND_JOB_ID,
+    "dev-script-reliability",
+  ]) {
+    const job = jobs[jobId];
+    if (!job) continue;
+    const matrix = job.strategy?.matrix ?? {};
+    const isReliability = jobId === "dev-script-reliability";
+    const axis = isReliability ? "group" : "include";
+    const labels = asArray(matrix[axis])
+      .map((entry) => (isReliability ? entry : `${entry?.os}:${entry?.shard}`))
+      .sort();
+    const targets = isReliability ? ["backend", "launcher", "shell"] : expected;
+    if (
+      Object.keys(matrix).length !== 1 ||
+      JSON.stringify(labels) !== JSON.stringify(targets)
+    ) {
+      record(
+        errors,
+        `jobs.${jobId} matrix must cover the complete shard inventory exactly once`,
+      );
+    }
+  }
+};
+
 const validateFrontendJobs = (jobs, errors) => {
   const lintJob = jobs[LINT_FRONTEND_JOB_ID];
   if (!lintJob || typeof lintJob !== "object" || Array.isArray(lintJob)) {
@@ -276,12 +311,6 @@ const validateFrontendJobs = (jobs, errors) => {
   if (!testJob || typeof testJob !== "object" || Array.isArray(testJob)) {
     record(errors, `jobs.${TEST_FRONTEND_JOB_ID} must exist`);
   } else {
-    if (!needsIncludes(testJob, LINT_FRONTEND_JOB_ID)) {
-      record(
-        errors,
-        `jobs.${TEST_FRONTEND_JOB_ID}.needs must include ${LINT_FRONTEND_JOB_ID}`,
-      );
-    }
     requireRunStep(testJob, errors, {
       jobId: TEST_FRONTEND_JOB_ID,
       name: "Typecheck test sources",
@@ -291,7 +320,7 @@ const validateFrontendJobs = (jobs, errors) => {
     const unitTestIndex = requireRunStep(testJob, errors, {
       jobId: TEST_FRONTEND_JOB_ID,
       name: "Run tests",
-      line: "npm run test --workspace web",
+      line: "npm run test --workspace web -- --shard=${{ matrix.shard }}",
       message: `jobs.${TEST_FRONTEND_JOB_ID} must run Vitest on non-Linux matrix legs`,
     });
     if (
@@ -326,16 +355,15 @@ const validateFrontendJobs = (jobs, errors) => {
   if (!e2eJob || typeof e2eJob !== "object" || Array.isArray(e2eJob)) {
     record(errors, `jobs.${TEST_FRONTEND_E2E_JOB_ID} must exist`);
   } else {
-    if (!needsIncludes(e2eJob, LINT_FRONTEND_JOB_ID)) {
+    if (!needsIncludes(e2eJob, "frontend-assets")) {
       record(
         errors,
-        `jobs.${TEST_FRONTEND_E2E_JOB_ID}.needs must include ${LINT_FRONTEND_JOB_ID}`,
+        `jobs.${TEST_FRONTEND_E2E_JOB_ID}.needs must include frontend-assets`,
       );
     }
     const e2eRunStepIndexes = new Map();
     for (const [name, line] of [
       ["Typecheck Playwright specs", "npm run typecheck:e2e --workspace web"],
-      ["Build frontend", "npm run build --workspace web"],
       [
         "Install Playwright browser",
         "npm exec --workspace web -- playwright install --with-deps chromium",
@@ -488,160 +516,39 @@ const validateWindowsDevReliabilityJob = (jobs, errors) => {
     );
   }
 
-  const setupNodeIndex = findStepIndex(
-    job,
-    (step) =>
-      stepName(step) === "Setup Node.js" &&
-      stepUses(step).startsWith("actions/setup-node@"),
-  );
-  const npmCiIndex = findStepIndex(
-    job,
-    (step) =>
-      stepName(step) === "Install Node workspace dependencies" &&
-      runContainsLine(stepRun(step), "npm ci"),
-  );
-  // Layer 4 (Plan 17): the Windows lane MUST run an import.meta.resolve probe
-  // from web/ against @lit-ledger/api-client so a silent npm-ci workspace-
-  // symlink failure on Windows (the exact bug the user reported: Vite
-  // "Failed to resolve import @lit-ledger/api-client" while the launcher
-  // declared STATE: running) becomes a CI red instead of a runtime surprise.
-  // The probe lives BEFORE the vite-smoke step because a broken workspace
-  // makes the vite-smoke pass misleading. The contract pins both the probe
-  // existence and its placement (before vite-smoke).
-  const workspaceProbeIndex = findStepIndex(
-    job,
-    (step) =>
-      stepName(step) === "Verify workspace resolution from web" &&
-      runContainsText(stepRun(step), "node --input-type=module -e") &&
-      runContainsText(stepRun(step), "import.meta.resolve") &&
-      runContainsText(stepRun(step), "@lit-ledger/api-client"),
-  );
-  // Layer 4 (Plan 17): the Windows lane MUST also exercise the launcher's
-  // auto-heal path end-to-end on a real Windows runner: delete
-  // node_modules/@lit-ledger/, confirm the probe fails (sanity), invoke
-  // scripts/clean-node-modules.ps1 + reinstall, and re-probe. This proves
-  // the heal code WORKS (not just that it exists in the launcher source).
-  // Pinned BEFORE vite-smoke so the heal restores workspace state before
-  // the smoke runs; matches the launcher's verify-then-heal flow.
-  const workspaceHealIndex = findStepIndex(
-    job,
-    (step) =>
-      stepName(step) === "Verify auto-heal restores workspace packages" &&
-      runContainsText(stepRun(step), "node_modules/@lit-ledger") &&
-      runContainsText(stepRun(step), "./scripts/clean-node-modules.ps1") &&
-      runContainsText(stepRun(step), "import.meta.resolve"),
-  );
-  const viteSmokeIndex = findStepIndex(
-    job,
-    (step) =>
-      stepName(step) === "Verify Vite workspace executable" &&
-      runContainsLine(
-        stepRun(step),
-        "npm exec --no --workspace web -- vite --version",
-      ),
-  );
-  const ps1TestIndex = findStepIndex(
-    job,
-    (step) =>
-      stepName(step) === "Run dev.ps1 PowerShell tests" &&
-      runContainsLine(stepRun(step), "./scripts/dev.ps1.test.ps1"),
-  );
-
-  if (setupNodeIndex === -1) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must setup Node.js before npm-based Windows launcher checks`,
-    );
-  }
-  if (npmCiIndex === -1) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before Windows launcher checks`,
-    );
-  }
-  if (workspaceProbeIndex === -1) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run a 'Verify workspace resolution from web' step that probes import.meta.resolve('@lit-ledger/api-client') via node --input-type=module -e (mirrors the launcher's Test-WorkspaceResolution; required so a silent npm-ci workspace-symlink failure on Windows is caught in CI)`,
-    );
-  }
-  if (workspaceHealIndex === -1) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run a 'Verify auto-heal restores workspace packages' step that deletes node_modules/@lit-ledger, invokes ./scripts/clean-node-modules.ps1, and re-probes import.meta.resolve (proves the launcher's auto-heal path works end-to-end on Windows)`,
-    );
-  }
-  if (viteSmokeIndex === -1) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm exec --no --workspace web -- vite --version`,
-    );
-  }
-  if (ps1TestIndex === -1) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run ./scripts/dev.ps1.test.ps1`,
-    );
-  }
-
+  const jobId = DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID;
   if (
-    setupNodeIndex !== -1 &&
-    npmCiIndex !== -1 &&
-    setupNodeIndex > npmCiIndex
+    findStepIndex(
+      job,
+      (step) =>
+        stepName(step) === "Setup Node.js" &&
+        stepUses(step).startsWith("actions/setup-node@"),
+    ) === -1
+  ) {
+    record(errors, `jobs.${jobId} must include step 'Setup Node.js'`);
+  }
+  requireStrictRunStep(job, errors, {
+    jobId,
+    name: "Exercise workspace recovery fixture",
+    line: "./scripts/test-windows-workspace-recovery.ps1",
+  });
+  requireStrictRunStep(job, errors, {
+    jobId,
+    name: "Run dev.ps1 PowerShell tests",
+    line: "./scripts/dev.ps1.test.ps1",
+  });
+  const fullCheck = asArray(job.steps).find(
+    (step) =>
+      stepRun(step) === "./scripts/test-windows-workspace-recovery.ps1 -Full",
+  );
+  if (
+    !fullCheck ||
+    hasOwn(fullCheck, "continue-on-error") ||
+    normalizeExpression(fullCheck.if) !== "steps.scope.outputs.full != 'false'"
   ) {
     record(
       errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must setup Node.js before npm ci`,
-    );
-  }
-  if (
-    npmCiIndex !== -1 &&
-    workspaceProbeIndex !== -1 &&
-    npmCiIndex > workspaceProbeIndex
-  ) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before the workspace-resolution probe`,
-    );
-  }
-  if (
-    workspaceProbeIndex !== -1 &&
-    viteSmokeIndex !== -1 &&
-    workspaceProbeIndex > viteSmokeIndex
-  ) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run the workspace-resolution probe before the Vite workspace smoke check (otherwise a broken workspace makes the vite-smoke pass misleading)`,
-    );
-  }
-  if (
-    workspaceHealIndex !== -1 &&
-    viteSmokeIndex !== -1 &&
-    workspaceHealIndex > viteSmokeIndex
-  ) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run the auto-heal smoke before the Vite workspace smoke check (the heal restores workspace state before downstream steps run)`,
-    );
-  }
-  if (
-    npmCiIndex !== -1 &&
-    viteSmokeIndex !== -1 &&
-    npmCiIndex > viteSmokeIndex
-  ) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before the Vite workspace smoke check`,
-    );
-  }
-  if (
-    viteSmokeIndex !== -1 &&
-    ps1TestIndex !== -1 &&
-    viteSmokeIndex > ps1TestIndex
-  ) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must verify Vite before dev.ps1 tests`,
+      `jobs.${jobId} must run full workspace recovery unless the diff proves it unnecessary`,
     );
   }
 };
@@ -799,6 +706,17 @@ const validateTestBackendShape = (jobs, errors) => {
       `jobs.${TEST_BACKEND_JOB_ID} must include a 'Run tests' step`,
     );
     return;
+  }
+  if (
+    !runContainsLine(
+      stepRun(runStep),
+      'if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh "${{ matrix.shard }}")"; then',
+    )
+  ) {
+    record(
+      errors,
+      `jobs.${TEST_BACKEND_JOB_ID} must select packages for matrix.shard`,
+    );
   }
   // Only inspect the actual `go test ...` invocation lines (comments in the
   // run-block legitimately mention these flags to explain the policy). We
@@ -1064,7 +982,10 @@ export const checkCiWorkflowGuards = (workflow) => {
     // and a superseding run can stop the job. Normal jobs carry no `if:`.
     if (jobRequiresDiagnosticsGuard(job)) {
       if (normalizeJobIf(job.if) !== expectedDiagnosticsGuard) {
-        record(errors, `jobs.${jobId}.if must be ${EXPECTED_DIAGNOSTICS_GUARD}`);
+        record(
+          errors,
+          `jobs.${jobId}.if must be ${EXPECTED_DIAGNOSTICS_GUARD}`,
+        );
       }
     } else if (Object.hasOwn(job, "if")) {
       record(
@@ -1106,7 +1027,11 @@ export const checkCiWorkflowGuards = (workflow) => {
       devReliabilityJob,
       (step) =>
         stepName(step) === "Run dev reliability checks" &&
-        runContainsLine(stepRun(step), "make dev-reliability"),
+        step.env?.RELIABILITY_GROUP === "${{ matrix.group }}" &&
+        runContainsLine(
+          stepRun(step),
+          'make "dev-reliability-${RELIABILITY_GROUP}"',
+        ),
     );
 
     if (setupNodeIndex === -1) {
@@ -1118,19 +1043,19 @@ export const checkCiWorkflowGuards = (workflow) => {
     if (installNodeDepsIndex === -1) {
       record(
         errors,
-        "jobs.dev-script-reliability must run npm ci before make dev-reliability",
+        "jobs.dev-script-reliability must run npm ci before the selected reliability group",
       );
     }
     if (diagnosticsIndex === -1) {
       record(
         errors,
-        "jobs.dev-script-reliability must verify yaml imports before make dev-reliability",
+        "jobs.dev-script-reliability must verify yaml imports before the selected reliability group",
       );
     }
     if (runReliabilityIndex === -1) {
       record(
         errors,
-        "jobs.dev-script-reliability must run make dev-reliability",
+        "jobs.dev-script-reliability must run the selected reliability group",
       );
     }
     if (
@@ -1160,7 +1085,7 @@ export const checkCiWorkflowGuards = (workflow) => {
     ) {
       record(
         errors,
-        "jobs.dev-script-reliability must run npm ci before make dev-reliability",
+        "jobs.dev-script-reliability must run npm ci before the selected reliability group",
       );
     }
     if (
@@ -1170,11 +1095,12 @@ export const checkCiWorkflowGuards = (workflow) => {
     ) {
       record(
         errors,
-        "jobs.dev-script-reliability must verify yaml imports before make dev-reliability",
+        "jobs.dev-script-reliability must verify yaml imports before the selected reliability group",
       );
     }
   }
 
+  validateShardInventories(jobs, errors);
   validateFrontendJobs(jobs, errors);
   validatePlanDocConsistencyJob(jobs, errors);
   validateWindowsDevReliabilityJob(jobs, errors);

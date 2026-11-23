@@ -46,6 +46,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Test CI tooling
+        run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Test review evidence, calibration and publishing
         run: python3 -B -m unittest discover -s scripts/weekly-review
 
@@ -112,13 +115,45 @@ jobs:
       - name: Run PLAN.md leanness contract tests
         run: node --test scripts/check-plan-leanness.test.mjs
 
+  vet-backend:
+    name: Vet Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run go vet
+        run: |
+          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
+            echo "::error::Failed to list backend Go packages for go vet"
+            exit 1
+          fi
+
+          backend_packages=()
+          while IFS= read -r pkg; do
+            pkg="${pkg%$'\r'}"
+            [[ -z "$pkg" ]] && continue
+            backend_packages+=("$pkg")
+          done <<< "$backend_packages_raw"
+
+          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
+            echo "::error::No backend Go packages found to vet"
+            exit 1
+          fi
+
+          echo "go vet diagnostics: package_count=${#backend_packages[@]}"
+          go vet -tags fts5 "${backend_packages[@]}"
+
   lint-backend:
     name: Lint Backend
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    needs:
-      - lint-workflows
-      - changelog-gate
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -174,28 +209,6 @@ jobs:
             go install golang.org/x/tools/cmd/goimports@v0.53.0
           fi
           bash scripts/check-go-imports.sh
-
-      - name: Run go vet
-        run: |
-          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
-            echo "::error::Failed to list backend Go packages for go vet"
-            exit 1
-          fi
-
-          backend_packages=()
-          while IFS= read -r pkg; do
-            pkg="${pkg%$'\r'}"
-            [[ -z "$pkg" ]] && continue
-            backend_packages+=("$pkg")
-          done <<< "$backend_packages_raw"
-
-          if [[ "${#backend_packages[@]}" -eq 0 ]]; then
-            echo "::error::No backend Go packages found to vet"
-            exit 1
-          fi
-
-          echo "go vet diagnostics: package_count=${#backend_packages[@]}"
-          go vet -tags fts5 "${backend_packages[@]}"
 
       - name: Run staticcheck
         shell: bash
@@ -302,7 +315,7 @@ jobs:
           if-no-files-found: warn
 
   test-backend:
-    name: Test Backend (${{ matrix.os }})
+    name: Test Backend (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     # PR/push/merge_group cadence: tests run WITHOUT -race and WITHOUT
     # -coverprofile so feedback is fast. The race detector adds ~10x CPU
@@ -319,44 +332,19 @@ jobs:
     # 20m bounds a runaway hang; without -race the heavy packages
     # legitimately finish well under this on every supported OS.
     timeout-minutes: 20
-    # Report prerequisite failures and let a superseding run cancel this matrix.
-    if: ${{ !cancelled() }}
-    needs:
-      - lint-workflows
-      - changelog-gate
-      - lint-backend
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        include:
+          - os: ubuntu-latest
+            shard: 1/1
+          - os: macos-latest
+            shard: 1/1
+          - os: windows-latest
+            shard: 1/2
+          - os: windows-latest
+            shard: 2/2
     steps:
-      - name: Verify lint prerequisite
-        # The ::error:: annotation already carries per-job attribution (it
-        # surfaces against this job in the GitHub UI and the run's annotations
-        # list), so the upstream results are inlined here as key=value pairs
-        # and the previously duplicated $GITHUB_STEP_SUMMARY block was dropped.
-        # If lint-backend is "skipped", inspect upstream needs
-        # (lint-workflows/changelog-gate); otherwise inspect Lint Backend logs
-        # and artifacts for the actual lint failure.
-        if: ${{ needs.lint-backend.result != 'success' }}
-        shell: bash
-        run: |
-          lint_backend_result="${{ needs.lint-backend.result }}"
-          lint_backend_guidance="inspect the Lint Backend job logs/artifacts"
-          if [[ "$lint_backend_result" == "skipped" ]]; then
-            lint_backend_guidance="inspect lint-workflows/changelog-gate for the upstream skip"
-          fi
-          echo "::error::lint-backend must pass before backend tests can run \
-            (Backend matrix diagnostics: matrix.os=${{ matrix.os }} \
-            lint-workflows.result=${{ needs.lint-workflows.result }} \
-            changelog-gate.result=${{ needs.changelog-gate.result }} \
-            lint-backend.result=${lint_backend_result}); \
-            ${lint_backend_guidance}"
-          exit 1
-
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -385,7 +373,7 @@ jobs:
           echo "Backend test diagnostics: matrix.os=${{ matrix.os }} race=disabled CGO_ENABLED=$CGO_ENABLED shuffle=on count=1"
           go env GOOS GOARCH CGO_ENABLED
 
-          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh)"; then
+          if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh "${{ matrix.shard }}")"; then
             echo "::error::Failed to list backend Go packages for tests"
             exit 1
           fi
@@ -410,7 +398,14 @@ jobs:
           # supported OS (Windows baseline: internal/db 107s, internal/api
           # 86s, internal/services 118s). 10m bounds a hang while leaving
           # headroom for a slow runner.
-          go test -timeout=10m -shuffle=on -count=1 -tags fts5 "${backend_packages[@]}"
+          events="$RUNNER_TEMP/go-test-events.jsonl"
+          status=0
+          go test -json -timeout=10m -shuffle=on -count=1 -tags fts5 "${backend_packages[@]}" > "$events" || status=$?
+          if (( status != 0 )); then
+            jq -jr 'select(.Output) | .Output' "$events"
+            exit "$status"
+          fi
+          jq -rc 'select(.Test == null and (.Action == "pass" or .Action == "skip")) | {Package, Action, Elapsed}' "$events"
 
   test-backend-coverage:
     name: Test Backend Coverage
@@ -421,34 +416,7 @@ jobs:
     # 30m bounds a hang; the suite legitimately finishes well under this on
     # a healthy runner.
     timeout-minutes: 30
-    # Report prerequisite failures and allow superseding runs to cancel coverage.
-    if: ${{ !cancelled() }}
-    needs:
-      - lint-workflows
-      - changelog-gate
-      - lint-backend
     steps:
-      - name: Verify lint prerequisite
-        # ::error:: provides the per-job attribution; upstream results are
-        # inlined as key=value pairs. The duplicated $GITHUB_STEP_SUMMARY block
-        # was dropped (it restated the annotation). See the matching note on
-        # test-backend's guard.
-        if: ${{ needs.lint-backend.result != 'success' }}
-        shell: bash
-        run: |
-          lint_backend_result="${{ needs.lint-backend.result }}"
-          lint_backend_guidance="inspect the Lint Backend job logs/artifacts"
-          if [[ "$lint_backend_result" == "skipped" ]]; then
-            lint_backend_guidance="inspect lint-workflows/changelog-gate for the upstream skip"
-          fi
-          echo "::error::lint-backend must pass before backend coverage can run \
-            (Backend coverage diagnostics: \
-            lint-workflows.result=${{ needs.lint-workflows.result }} \
-            changelog-gate.result=${{ needs.changelog-gate.result }} \
-            lint-backend.result=${lint_backend_result}); \
-            ${lint_backend_guidance}"
-          exit 1
-
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -510,12 +478,6 @@ jobs:
     name: Postgres Migration-Up And Repository Contracts
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # Report prerequisite failures and let a superseding run cancel this job.
-    if: ${{ !cancelled() }}
-    needs:
-      - lint-workflows
-      - changelog-gate
-      - lint-backend
     services:
       postgres:
         image: postgres:19-alpine
@@ -531,17 +493,6 @@ jobs:
           --health-timeout 5s
           --health-retries 6
     steps:
-      - name: Verify lint prerequisite
-        if: ${{ needs.lint-backend.result != 'success' }}
-        shell: bash
-        run: |
-          echo "::error::lint-backend must pass before Postgres migration-up and repository contracts checks can run"
-          echo "Postgres migration-up and repository contracts prerequisite diagnostics: \
-            lint-workflows.result=${{ needs.lint-workflows.result }} \
-            changelog-gate.result=${{ needs.changelog-gate.result }} \
-            lint-backend.result=${{ needs.lint-backend.result }}"
-          exit 1
-
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -681,33 +632,22 @@ jobs:
           if-no-files-found: warn
 
   test-frontend:
-    name: Test Frontend (${{ matrix.os }})
+    name: Test Frontend (${{ matrix.os }}, ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    # Report prerequisite failures and let a superseding run cancel this matrix.
-    if: ${{ !cancelled() }}
-    needs: lint-frontend
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        include:
+          - os: ubuntu-latest
+            shard: 1/1
+          - os: macos-latest
+            shard: 1/1
+          - os: windows-latest
+            shard: 1/2
+          - os: windows-latest
+            shard: 2/2
     steps:
-      - name: Verify lint prerequisite
-        # ::error:: provides the per-job attribution; the matrix + upstream
-        # result are inlined. The duplicated $GITHUB_STEP_SUMMARY block was
-        # dropped. See the matching note on test-backend's guard.
-        if: ${{ needs.lint-frontend.result != 'success' }}
-        shell: bash
-        run: |
-          echo "::error::lint-frontend must pass before frontend tests can run \
-            (Frontend matrix diagnostics: matrix.os=${{ matrix.os }} \
-            lint-frontend.result=${{ needs.lint-frontend.result }}); \
-            inspect the Lint Frontend job and frontend-eslint-report artifact"
-          exit 1
-
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -736,7 +676,7 @@ jobs:
 
       - name: Run tests
         if: ${{ matrix.os != 'ubuntu-latest' }}
-        run: npm run test --workspace web
+        run: npm run test --workspace web -- --shard=${{ matrix.shard }}
 
       - name: Run tests with coverage
         if: ${{ matrix.os == 'ubuntu-latest' }}
@@ -746,7 +686,7 @@ jobs:
     name: Test Frontend E2E
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: lint-frontend
+    needs: frontend-assets
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -767,8 +707,12 @@ jobs:
       - name: Typecheck Playwright specs
         run: npm run typecheck:e2e --workspace web
 
-      - name: Build frontend
-        run: npm run build --workspace web
+      - name: Download frontend assets
+        # actions/download-artifact v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: frontend-dist
+          path: web/dist
 
       - name: Install Playwright browser
         run: npm exec --workspace web -- playwright install --with-deps chromium
@@ -790,9 +734,6 @@ jobs:
     name: API Contracts
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    needs:
-      - lint-workflows
-      - changelog-gate
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -843,12 +784,21 @@ jobs:
         run: go test -tags fts5 ./internal/api -run TestDocumentedOpenAPIRoutesAreRegistered -count=1
 
   dev-script-reliability:
-    name: Dev Script Reliability
+    name: Dev Script Reliability (${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [launcher, backend, shell]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -861,12 +811,14 @@ jobs:
         run: npm ci
 
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
-
-      - name: Validate PowerShell runtime
-        run: bash scripts/run-pwsh.sh --check
+        run: |
+          if ! command -v shellcheck; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
 
       - name: Validate Docker runtime (required by compose reliability tests)
+        if: ${{ matrix.group == 'launcher' }}
         run: |
           docker --version
           docker compose version
@@ -879,7 +831,12 @@ jobs:
           node --input-type=module -e 'await import("yaml"); console.log("yaml package import ok")'
 
       - name: Run dev reliability checks
-        run: make dev-reliability
+        env:
+          RELIABILITY_GROUP: ${{ matrix.group }}
+        run: |
+          export GOCACHE
+          GOCACHE="$(go env GOCACHE)"
+          make "dev-reliability-${RELIABILITY_GROUP}"
 
   dev-script-reliability-windows:
     name: Dev Script Reliability (Windows ARM64)
@@ -907,6 +864,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -915,102 +874,30 @@ jobs:
           cache: "npm"
           cache-dependency-path: package-lock.json
 
-      - name: Install Node workspace dependencies
-        run: npm ci
-
-      - name: Verify workspace resolution from web
+      - name: Exercise workspace recovery fixture
         shell: pwsh
-        run: |
-          # Mirrors the launcher's post-install probe (Test-WorkspaceResolution
-          # in scripts/dev.ps1, verify_workspace_packages in scripts/dev.sh):
-          # node --input-type=module -e "import.meta.resolve('<pkg>')" from the
-          # web/ workspace. If npm ci ever silently fails to materialize the
-          # @lit-ledger/* workspace symlinks on Windows (junction failure under
-          # cross-platform install state churn — the exact failure mode
-          # reported by users running scripts\dev.ps1 from native Windows), this
-          # step turns that silent failure into a CI red instead of a runtime
-          # Vite "Failed to resolve import" surprise.
-          $ErrorActionPreference = 'Stop'
-          Push-Location web
-          try {
-            $packages = @('@lit-ledger/api-client', '@lit-ledger/domain')
-            foreach ($pkg in $packages) {
-              $script = "const url = import.meta.resolve('$pkg'); if (!url) process.exit(2);"
-              & node --input-type=module -e $script
-              if ($LASTEXITCODE -ne 0) {
-                throw "Workspace package '$pkg' did not resolve from web/ (node exit=$LASTEXITCODE) - npm ci did not materialize the workspace symlink"
-              }
-              Write-Host "OK: $pkg resolved from web/"
-            }
-          } finally {
-            Pop-Location
-          }
+        run: ./scripts/test-windows-workspace-recovery.ps1
 
-      - name: Verify auto-heal restores workspace packages
+      - name: Determine full recovery scope
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          full=true
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && git diff --quiet --no-renames "$BASE_SHA" HEAD -- \
+            ':(glob)**/package.json' ':(glob)**/package-lock.json' ':(glob)**/.npmrc' \
+            ':(glob)**/npm-shrinkwrap.json' .nvmrc .node-version patches/ .github/workflows/ \
+            .github/actions/ 'scripts/dev*' 'scripts/clean-node-modules*' scripts/test-windows-workspace-recovery.ps1 \
+            'web/vite.config.*'; then
+            full=false
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
+      - name: Exercise full workspace recovery
+        if: ${{ steps.scope.outputs.full != 'false' }}
         shell: pwsh
-        run: |
-          # End-to-end smoke of the launcher's auto-heal path on a real Windows
-          # runner: deliberately delete node_modules/@lit-ledger/ to simulate
-          # the broken-symlink scenario the user reported, confirm the probe
-          # fails (sanity-checks the test itself), invoke clean-node-modules.ps1
-          # + npm install (the same sequence Invoke-WorkspaceHeal in
-          # scripts/dev.ps1 runs), and re-probe to assert the heal actually
-          # restored the workspace. Proves the heal code path WORKS, not just
-          # that it EXISTS in the launcher source.
-          $ErrorActionPreference = 'Stop'
-
-          $scopeDir = Join-Path (Get-Location) 'node_modules/@lit-ledger'
-          Write-Host "Step 1: deleting $scopeDir to simulate broken workspace state"
-          if (Test-Path -LiteralPath $scopeDir) {
-            Remove-Item -LiteralPath $scopeDir -Recurse -Force
-          } else {
-            Write-Host "note: $scopeDir was already absent"
-          }
-
-          Write-Host 'Step 2: confirming the workspace-resolution probe fails after deletion (sanity check)'
-          Push-Location web
-          try {
-            $probeScript = "const url = import.meta.resolve('@lit-ledger/api-client'); if (!url) process.exit(2);"
-            & node --input-type=module -e $probeScript 2>$null
-            $probeExit = $LASTEXITCODE
-          } finally {
-            Pop-Location
-          }
-          if ($probeExit -eq 0) {
-            throw "Sanity check failed: probe still succeeded after deleting node_modules/@lit-ledger/ (heal-path test cannot prove anything)"
-          }
-          Write-Host "OK: probe failed as expected (exit=$probeExit)"
-
-          Write-Host 'Step 3: invoking scripts/clean-node-modules.ps1 (matches Invoke-WorkspaceHeal)'
-          & ./scripts/clean-node-modules.ps1
-          if ($LASTEXITCODE -ne 0) {
-            throw "clean-node-modules.ps1 failed (exit=$LASTEXITCODE)"
-          }
-
-          Write-Host 'Step 4: reinstalling workspaces (matches Invoke-WorkspaceHeal)'
-          & npm install --workspaces --include-workspace-root --include=dev --include=optional --prefer-offline --no-audit --no-fund
-          if ($LASTEXITCODE -ne 0) {
-            throw "npm install after clean failed (exit=$LASTEXITCODE)"
-          }
-
-          Write-Host 'Step 5: re-running the workspace-resolution probe; it must now succeed'
-          Push-Location web
-          try {
-            $packages = @('@lit-ledger/api-client', '@lit-ledger/domain')
-            foreach ($pkg in $packages) {
-              $script = "const url = import.meta.resolve('$pkg'); if (!url) process.exit(2);"
-              & node --input-type=module -e $script
-              if ($LASTEXITCODE -ne 0) {
-                throw "Auto-heal failed: '$pkg' still does not resolve from web/ after clean + reinstall (node exit=$LASTEXITCODE)"
-              }
-              Write-Host "OK: $pkg resolved from web/ after heal"
-            }
-          } finally {
-            Pop-Location
-          }
-
-      - name: Verify Vite workspace executable
-        run: npm exec --no --workspace web -- vite --version
+        run: ./scripts/test-windows-workspace-recovery.ps1 -Full
 
       - name: Run dev.ps1 PowerShell tests
         shell: pwsh
@@ -1020,7 +907,6 @@ jobs:
     name: Vulnerability Scan (govulncheck)
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    needs: lint-backend
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1097,7 +983,6 @@ jobs:
     name: Supervisor Compose Integration
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: lint-backend
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1120,44 +1005,13 @@ jobs:
             -run='^TestSupervisorComposeSocket' \
             ./internal/supervisor/...
 
-  build:
-    name: Build Artifacts
+  frontend-assets:
+    name: Build Frontend Assets
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    needs:
-      - test-backend
-      - postgres-migrations
-      - test-frontend
-      - api-contracts
-      - dev-script-reliability
-      - supervisor-integration
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-amd64
-            goos: linux
-            goarch: amd64
-          - target: linux-arm64
-            goos: linux
-            goarch: arm64
-          - target: darwin-amd64
-            goos: darwin
-            goarch: amd64
-          - target: darwin-arm64
-            goos: darwin
-            goarch: arm64
-          - target: windows-amd64
-            goos: windows
-            goarch: amd64
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -1189,6 +1043,58 @@ jobs:
           echo "::endgroup::"
           npm run build --workspace web
 
+      - name: Verify frontend assets
+        run: python3 scripts/verify-frontend-dist.py web/dist
+
+      - name: Upload frontend assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 30
+          include-hidden-files: true
+
+  build:
+    name: Build Artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: frontend-assets
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            goos: linux
+            goarch: amd64
+          - target: linux-arm64
+            goos: linux
+            goarch: arm64
+          - target: darwin-amd64
+            goos: darwin
+            goarch: amd64
+          - target: darwin-arm64
+            goos: darwin
+            goarch: arm64
+          - target: windows-amd64
+            goos: windows
+            goarch: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Download frontend assets
+        # actions/download-artifact v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: frontend-dist
+          path: web/dist
+
       - name: Diagnostics (build matrix target)
         run: |
           echo "target=${{ matrix.target }}"
@@ -1219,6 +1125,7 @@ jobs:
             echo "::error::expected build output missing: ${out}"
             exit 1
           fi
+          python3 scripts/verify-frontend-dist.py web/dist "${out}"
           echo "artifact_path=${out}" >> "${GITHUB_OUTPUT}"
 
       - name: Upload binary artifact
@@ -1270,6 +1177,7 @@ jobs:
       - changelog-gate
       - plan-doc-consistency
       - lint-backend
+      - vet-backend
       - test-backend
       - test-backend-coverage
       - postgres-migrations
@@ -1281,6 +1189,7 @@ jobs:
       - dev-script-reliability-windows
       - vulncheck-backend
       - supervisor-integration
+      - frontend-assets
       - build
       - lint-llm
     steps:

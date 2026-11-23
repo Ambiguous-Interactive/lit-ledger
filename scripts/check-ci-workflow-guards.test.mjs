@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 import test from "node:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse } from "yaml";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 import {
   API_CONTRACTS_JOB_ID,
@@ -30,6 +40,8 @@ import {
 
 // The fixture models cancellable diagnostics and an unconditional gate.
 // Ruleset drift runs in its own workflow.
+const shardSelector =
+  'if ! backend_packages_raw="$(bash scripts/list-backend-packages.sh "${{ matrix.shard }}")"; then\n  exit 1\nfi';
 const baseWorkflow = () => ({
   on: {
     pull_request: {
@@ -50,7 +62,16 @@ const baseWorkflow = () => ({
       if: EXPECTED_DIAGNOSTICS_GUARD,
       needs: ["lint-workflows"],
       "runs-on": "${{ matrix.os }}",
-      strategy: { matrix: { os: ["ubuntu-latest", "windows-latest"] } },
+      strategy: {
+        matrix: {
+          include: [
+            { os: "ubuntu-latest", shard: "1/1" },
+            { os: "macos-latest", shard: "1/1" },
+            { os: "windows-latest", shard: "1/2" },
+            { os: "windows-latest", shard: "2/2" },
+          ],
+        },
+      },
       steps: [
         {
           name: "Verify lint prerequisite",
@@ -59,7 +80,10 @@ const baseWorkflow = () => ({
         },
         {
           name: "Run tests",
-          run: "go test -timeout=10m -shuffle=on -count=1 -tags fts5 ./...",
+          run: [
+            shardSelector,
+            "go test -timeout=10m -shuffle=on -count=1 -tags fts5 ./...",
+          ].join("\n"),
         },
       ],
     },
@@ -135,7 +159,16 @@ const baseWorkflow = () => ({
       if: EXPECTED_DIAGNOSTICS_GUARD,
       needs: "lint-frontend",
       "runs-on": "${{ matrix.os }}",
-      strategy: { matrix: { os: ["ubuntu-latest", "windows-latest"] } },
+      strategy: {
+        matrix: {
+          include: [
+            { os: "ubuntu-latest", shard: "1/1" },
+            { os: "macos-latest", shard: "1/1" },
+            { os: "windows-latest", shard: "1/2" },
+            { os: "windows-latest", shard: "2/2" },
+          ],
+        },
+      },
       steps: [
         {
           name: "Verify lint prerequisite",
@@ -149,7 +182,7 @@ const baseWorkflow = () => ({
         {
           name: "Run tests",
           if: "${{ matrix.os != 'ubuntu-latest' }}",
-          run: "npm run test --workspace web",
+          run: "npm run test --workspace web -- --shard=${{ matrix.shard }}",
         },
         {
           name: "Run tests with coverage",
@@ -158,9 +191,14 @@ const baseWorkflow = () => ({
         },
       ],
     },
+    "frontend-assets": {
+      "timeout-minutes": 15,
+      "runs-on": "ubuntu-latest",
+      steps: [{ run: "make build-frontend" }],
+    },
     "test-frontend-e2e": {
       "timeout-minutes": 30,
-      needs: "lint-frontend",
+      needs: "frontend-assets",
       "runs-on": "ubuntu-latest",
       steps: [
         {
@@ -189,6 +227,7 @@ const baseWorkflow = () => ({
       ],
     },
     "dev-script-reliability": {
+      strategy: { matrix: { group: ["launcher", "backend", "shell"] } },
       "timeout-minutes": 30,
       "runs-on": "ubuntu-latest",
       steps: [
@@ -206,7 +245,8 @@ const baseWorkflow = () => ({
         },
         {
           name: "Run dev reliability checks",
-          run: "make dev-reliability",
+          env: { RELIABILITY_GROUP: "${{ matrix.group }}" },
+          run: 'make "dev-reliability-${RELIABILITY_GROUP}"',
         },
       ],
     },
@@ -240,40 +280,15 @@ const baseWorkflow = () => ({
           if: "${{ needs.lint-workflows.result != 'success' }}",
           run: "exit 1",
         },
+        { name: "Setup Node.js", uses: "actions/setup-node@v7" },
         {
-          name: "Setup Node.js",
-          uses: "actions/setup-node@v6",
+          name: "Exercise workspace recovery fixture",
+          run: "./scripts/test-windows-workspace-recovery.ps1",
         },
         {
-          name: "Install Node workspace dependencies",
-          run: "npm ci",
-        },
-        {
-          // Layer 4 (Plan 17): mirrors the launcher's Test-WorkspaceResolution
-          // probe. Must come BEFORE the vite-smoke (so a broken workspace
-          // doesn't mask a misleading vite-smoke pass).
-          name: "Verify workspace resolution from web",
-          run: [
-            "Push-Location web",
-            "$script = \"const url = import.meta.resolve('@lit-ledger/api-client'); if (!url) { process.exit(2); }\"",
-            "& node --input-type=module -e $script",
-          ].join("\n"),
-        },
-        {
-          // Layer 4 (Plan 17): exercises the launcher's auto-heal path
-          // end-to-end on the real Windows runner.
-          name: "Verify auto-heal restores workspace packages",
-          run: [
-            "Remove-Item -LiteralPath node_modules/@lit-ledger -Recurse -Force",
-            "& ./scripts/clean-node-modules.ps1",
-            "& npm install --workspaces --include-workspace-root --include=dev --include=optional --prefer-offline --no-audit --no-fund",
-            "$probeScript = \"const url = import.meta.resolve('@lit-ledger/api-client'); if (!url) { process.exit(2); }\"",
-            "& node --input-type=module -e $probeScript",
-          ].join("\n"),
-        },
-        {
-          name: "Verify Vite workspace executable",
-          run: "npm exec --no --workspace web -- vite --version",
+          name: "Exercise full workspace recovery",
+          if: "${{ steps.scope.outputs.full != 'false' }}",
+          run: "./scripts/test-windows-workspace-recovery.ps1 -Full",
         },
         {
           name: "Run dev.ps1 PowerShell tests",
@@ -292,6 +307,7 @@ const baseWorkflow = () => ({
         PLAN_DOC_CONSISTENCY_JOB_ID,
         "test-frontend",
         "test-frontend-e2e",
+        "frontend-assets",
         "dev-script-reliability",
         API_CONTRACTS_JOB_ID,
         DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID,
@@ -520,6 +536,25 @@ test("expression normalization tolerates multiline guards", () => {
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });
 
+test("every platform shard and reliability group must run exactly once", () => {
+  for (const jobId of [
+    "test-backend",
+    "test-frontend",
+    "dev-script-reliability",
+  ]) {
+    const workflow = baseWorkflow();
+    const matrix = workflow.jobs[jobId].strategy.matrix;
+    const axis = matrix.include ?? matrix.group;
+    axis[axis.length - 1] = axis[0];
+    assert.ok(
+      checkCiWorkflowGuards(workflow).some(
+        (error) => error.includes(jobId) && error.includes("inventory"),
+      ),
+      jobId,
+    );
+  }
+});
+
 test("dev reliability job must prepare Node dependencies before script contracts", () => {
   const cases = [
     {
@@ -532,7 +567,7 @@ test("dev reliability job must prepare Node dependencies before script contracts
         );
       },
       want: [
-        "jobs.dev-script-reliability must run npm ci before make dev-reliability",
+        "jobs.dev-script-reliability must run npm ci before the selected reliability group",
       ],
     },
     {
@@ -545,7 +580,7 @@ test("dev reliability job must prepare Node dependencies before script contracts
         );
       },
       want: [
-        "jobs.dev-script-reliability must verify yaml imports before make dev-reliability",
+        "jobs.dev-script-reliability must verify yaml imports before the selected reliability group",
       ],
     },
     {
@@ -557,7 +592,7 @@ test("dev reliability job must prepare Node dependencies before script contracts
       },
       want: [
         "jobs.dev-script-reliability must run npm ci before yaml import diagnostics",
-        "jobs.dev-script-reliability must run npm ci before make dev-reliability",
+        "jobs.dev-script-reliability must run npm ci before the selected reliability group",
       ],
     },
     {
@@ -584,7 +619,7 @@ test("dev reliability job must prepare Node dependencies before script contracts
   }
 });
 
-test("Windows ARM64 dev reliability job must verify workspace Vite before dev.ps1 tests", () => {
+test("Windows ARM64 dev reliability checks must retain required recovery coverage", () => {
   const cases = [
     {
       name: "wrong runner",
@@ -607,184 +642,32 @@ test("Windows ARM64 dev reliability job must verify workspace Vite before dev.ps
         `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.timeout-minutes must be at least ${DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES} because the Windows ARM64 lane performs npm ci plus an auto-heal clean/reinstall smoke`,
       ],
     },
-    {
-      name: "missing setup-node",
+    ...[
+      "Setup Node.js",
+      "Exercise workspace recovery fixture",
+      "Run dev.ps1 PowerShell tests",
+    ].map((stepName) => ({
+      name: `missing ${stepName}`,
       mutate: (workflow) => {
-        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.filter(
-            (step) => step.name !== "Setup Node.js",
-          );
+        const job = workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
+        job.steps = job.steps.filter((step) => step.name !== stepName);
       },
       want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must setup Node.js before npm-based Windows launcher checks`,
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must include step '${stepName}'`,
       ],
-    },
+    })),
     {
-      name: "missing npm ci",
+      name: "full recovery skipped when scope unknown",
       mutate: (workflow) => {
-        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.filter(
-            (step) => step.name !== "Install Node workspace dependencies",
-          );
-      },
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before Windows launcher checks`,
-      ],
-    },
-    {
-      name: "missing vite smoke",
-      mutate: (workflow) => {
-        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.filter(
-            (step) => step.name !== "Verify Vite workspace executable",
-          );
-      },
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm exec --no --workspace web -- vite --version`,
-      ],
-    },
-    {
-      name: "missing dev ps1 tests",
-      mutate: (workflow) => {
-        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.filter(
-            (step) => step.name !== "Run dev.ps1 PowerShell tests",
-          );
-      },
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run ./scripts/dev.ps1.test.ps1`,
-      ],
-    },
-    {
-      name: "npm ci after vite smoke",
-      mutate: (workflow) => {
-        const steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps;
-        const install = steps.splice(
-          steps.findIndex(
-            (step) => step.name === "Install Node workspace dependencies",
-          ),
-          1,
-        )[0];
-        steps.splice(
-          steps.findIndex(
-            (step) => step.name === "Verify Vite workspace executable",
-          ) + 1,
-          0,
-          install,
+        const step = workflow.jobs[
+          DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID
+        ].steps.find(
+          (item) => item.name === "Exercise full workspace recovery",
         );
-      },
-      // The workspace-resolution probe (Layer 4) lives BEFORE the vite-smoke
-      // step, so moving npm ci past vite-smoke also moves it past the probe.
-      // The guard reports both ordering violations so the diagnostic points
-      // at the load-bearing dependency (the probe) AND the historical one
-      // (the vite-smoke) — fix-it-once visibility is intentional.
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before the workspace-resolution probe`,
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run npm ci before the Vite workspace smoke check`,
-      ],
-    },
-    {
-      // Layer 4 (Plan 17): the workspace-resolution probe step is mandatory.
-      // Its absence makes a silent npm-ci workspace-symlink failure on Windows
-      // (the user-reported Vite "Failed to resolve import" bug) invisible to
-      // CI; the contract pins it to fail loudly.
-      name: "missing workspace resolution probe",
-      mutate: (workflow) => {
-        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.filter(
-            (step) => step.name !== "Verify workspace resolution from web",
-          );
+        step.if = "${{ steps.scope.outputs.full == 'true' }}";
       },
       want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run a 'Verify workspace resolution from web' step that probes import.meta.resolve('@lit-ledger/api-client') via node --input-type=module -e (mirrors the launcher's Test-WorkspaceResolution; required so a silent npm-ci workspace-symlink failure on Windows is caught in CI)`,
-      ],
-    },
-    {
-      // Layer 4 (Plan 17): the auto-heal smoke step is mandatory. Its absence
-      // means a regression in the launcher's heal path (Invoke-WorkspaceHeal /
-      // heal_workspace_packages) only surfaces in production, not in CI.
-      name: "missing auto-heal smoke",
-      mutate: (workflow) => {
-        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.filter(
-            (step) =>
-              step.name !== "Verify auto-heal restores workspace packages",
-          );
-      },
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run a 'Verify auto-heal restores workspace packages' step that deletes node_modules/@lit-ledger, invokes ./scripts/clean-node-modules.ps1, and re-probes import.meta.resolve (proves the launcher's auto-heal path works end-to-end on Windows)`,
-      ],
-    },
-    {
-      // Layer 4 (Plan 17): probe placement matters. If the probe lives AFTER
-      // vite-smoke, the vite-smoke can pass against a broken workspace (the
-      // exact misleading-pass mode the user reported), so the probe must
-      // gate the smoke.
-      name: "workspace probe after vite smoke",
-      mutate: (workflow) => {
-        const steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps;
-        const probe = steps.splice(
-          steps.findIndex(
-            (step) => step.name === "Verify workspace resolution from web",
-          ),
-          1,
-        )[0];
-        steps.splice(
-          steps.findIndex(
-            (step) => step.name === "Verify Vite workspace executable",
-          ) + 1,
-          0,
-          probe,
-        );
-      },
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run the workspace-resolution probe before the Vite workspace smoke check (otherwise a broken workspace makes the vite-smoke pass misleading)`,
-      ],
-    },
-    {
-      // Layer 4 (Plan 17): heal smoke placement matters. The heal restores
-      // workspace state and must run before vite-smoke so downstream steps
-      // see a healthy workspace.
-      name: "auto-heal smoke after vite smoke",
-      mutate: (workflow) => {
-        const steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps;
-        const heal = steps.splice(
-          steps.findIndex(
-            (step) =>
-              step.name === "Verify auto-heal restores workspace packages",
-          ),
-          1,
-        )[0];
-        steps.splice(
-          steps.findIndex(
-            (step) => step.name === "Verify Vite workspace executable",
-          ) + 1,
-          0,
-          heal,
-        );
-      },
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run the auto-heal smoke before the Vite workspace smoke check (the heal restores workspace state before downstream steps run)`,
-      ],
-    },
-    {
-      name: "vite smoke after dev ps1 tests",
-      mutate: (workflow) => {
-        const steps =
-          workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps;
-        const smoke = steps.splice(
-          steps.findIndex(
-            (step) => step.name === "Verify Vite workspace executable",
-          ),
-          1,
-        )[0];
-        steps.push(smoke);
-      },
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must verify Vite before dev.ps1 tests`,
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run full workspace recovery unless the diff proves it unnecessary`,
       ],
     },
     {
@@ -1338,6 +1221,7 @@ test("test-backend may carry the race/coverage policy comments and diagnostic ec
   workflow.jobs[TEST_BACKEND_JOB_ID].steps.push({
     name: "Run tests",
     run: [
+      shardSelector,
       "# PR/push/merge_group cadence intentionally runs WITHOUT -race and",
       "# WITHOUT -coverprofile (atomic mode); both moved off the hot path.",
       'echo "Backend test diagnostics: race=disabled CGO_ENABLED=0 shuffle=on count=1"',
@@ -1518,7 +1402,7 @@ test("CLI validates explicit nightly race workflow with the nightly checker", ()
       "scripts/check-ci-workflow-guards.mjs",
       "--file=.github/workflows/ci-nightly-race.yml",
     ],
-    { encoding: "utf8" },
+    { cwd: new URL("..", import.meta.url), encoding: "utf8" },
   );
   assert.equal(
     result.status,
@@ -1756,7 +1640,10 @@ test("test-backend tolerates =value style: -tags=fts5 is not confused with a for
   );
   // Sanity: the `-tags=fts5` form (which is shell-equivalent to `-tags fts5`)
   // and benign args do NOT register as -race or -coverprofile.
-  runStep.run = "go test -timeout=10m -shuffle=on -count=1 -tags=fts5 ./...";
+  runStep.run = [
+    shardSelector,
+    "go test -timeout=10m -shuffle=on -count=1 -tags=fts5 ./...",
+  ].join("\n");
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });
 
@@ -1847,8 +1734,167 @@ test("`cargo test` and similar non-go-test commands do NOT trigger the policy", 
     (step) => step.name === "Run tests",
   );
   runStep.run = [
+    shardSelector,
     "cargo test --release -- --include-ignored # -race here is irrelevant",
     "go test -timeout=10m -shuffle=on -count=1 -tags fts5 ./...",
   ].join("\n");
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
+});
+
+test("CI starts independent checks immediately and shares one same-run frontend build", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  for (const job of [
+    "lint-backend",
+    "vet-backend",
+    "test-backend",
+    "test-backend-coverage",
+    "postgres-migrations",
+    "test-frontend",
+    "frontend-assets",
+  ]) {
+    assert.ok(jobs[job], job);
+    assert.equal(jobs[job].needs, undefined, job);
+  }
+  const vetJobs = Object.keys(jobs).filter((job) =>
+    jobs[job].steps.some((step) => /^\s*go vet /m.test(step.run ?? "")),
+  );
+  assert.deepEqual(vetJobs, ["vet-backend"]);
+  const vet = jobs["vet-backend"].steps.find(
+    (step) => step.name === "Run go vet",
+  );
+  assert.equal(vet.if, undefined);
+  assert.equal(vet["continue-on-error"], undefined);
+  assert.ok(vet.run.includes("$(bash scripts/list-backend-packages.sh)"));
+  assert.ok(
+    vet.run.trimEnd().endsWith('go vet -tags fts5 "${backend_packages[@]}"'),
+  );
+  const producer = jobs["frontend-assets"].steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(producer.with.path, "web/dist");
+  assert.ok(producer.with["retention-days"] >= 30);
+  assert.equal(producer.with["if-no-files-found"], "error");
+  for (const consumer of ["build", "test-frontend-e2e"]) {
+    assert.equal(jobs[consumer].needs, "frontend-assets");
+    const download = jobs[consumer].steps.find((step) =>
+      step.uses?.startsWith("actions/download-artifact@"),
+    );
+    assert.deepEqual(download.with, {
+      name: producer.with.name,
+      path: "web/dist",
+    });
+  }
+  assert.deepEqual(
+    new Set(jobs["ci-success"].needs),
+    new Set(Object.keys(jobs).filter((job) => job !== "ci-success")),
+  );
+});
+
+test("Windows recovery exercises a real fixture and the full repository nightly", () => {
+  const jobs = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  ).jobs;
+  const steps = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps;
+  const fixture = steps.find(
+    (step) => step.run === "./scripts/test-windows-workspace-recovery.ps1",
+  );
+  assert.ok(fixture);
+  assert.equal(fixture.if, undefined);
+  const full = steps.find(
+    (step) =>
+      step.run === "./scripts/test-windows-workspace-recovery.ps1 -Full",
+  );
+  assert.equal(full?.if, "${{ steps.scope.outputs.full != 'false' }}");
+  const nightly = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci-nightly-race.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.ok(nightly.on.schedule.length);
+  assert.ok(
+    Object.values(nightly.jobs).some(
+      (job) =>
+        job["runs-on"] === DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER &&
+        !job.if &&
+        job.steps.some((step) => step.run === full.run && !step.if),
+    ),
+  );
+});
+
+test("Windows full recovery diff includes manifest deletions and defaults to full on unknown revisions", (t) => {
+  const jobs = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  ).jobs;
+  const selector = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.find(
+    (s) => s.id === "scope",
+  );
+  const cwd = mkdtempSync(join(tmpdir(), "lit-recovery-scope-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        ...args,
+      ],
+      { cwd, encoding: "utf8" },
+    ).trim();
+  git("init", "--quiet");
+  const check = (base, expected) => {
+    const output = join(cwd, ".git", "scope-output");
+    writeFileSync(output, "");
+    execFileSync("bash", ["-eu", "-c", selector.run], {
+      cwd,
+      env: { ...process.env, BASE_SHA: base, GITHUB_OUTPUT: output },
+      stdio: "pipe",
+    });
+    assert.equal(readFileSync(output, "utf8").trim(), `full=${expected}`);
+  };
+  mkdirSync(join(cwd, "packages/example"), { recursive: true });
+  writeFileSync(join(cwd, "packages/example/package.json"), "{}");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  writeFileSync(join(cwd, "README.md"), "edit");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "ordinary edit");
+  check(base, false);
+  check("", true);
+  check("0".repeat(40), true);
+  git("mv", "packages/example/package.json", "old-manifest");
+  git("commit", "--quiet", "-m", "rename away from dependency manifest");
+  check(base, true);
+});
+
+test("Go matrix dispatch rejects a fixed package shard", () => {
+  const workflow = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  const run = workflow.jobs[TEST_BACKEND_JOB_ID].steps.find(
+    (step) => step.name === "Run tests",
+  );
+  run.run = run.run.replaceAll("${{ matrix.shard }}", "1/2");
+  assert.ok(
+    checkCiWorkflowGuards(workflow).some((error) =>
+      error.includes("select packages for matrix.shard"),
+    ),
+  );
 });

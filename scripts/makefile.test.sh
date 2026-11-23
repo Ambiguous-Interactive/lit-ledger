@@ -581,11 +581,30 @@ if [[ "$plan_aws_lowcost_contract_lint_block" != *"node scripts/check-plan-aws-l
     "missing node scripts/check-plan-aws-lowcost.mjs"
 fi
 
-assign_deps test_scripts_deps "test-scripts"
-test_scripts_block="$(extract_target_block "test-scripts")"
+# The sorted concatenation differs for either a missing or a repeated package.
+all_packages="$(bash "$SCRIPT_DIR/list-backend-packages.sh")"
+first_shard="$(bash "$SCRIPT_DIR/list-backend-packages.sh" 1/2)"
+second_shard="$(bash "$SCRIPT_DIR/list-backend-packages.sh" 2/2)"
+combined_packages="$(printf '%s\n' "$first_shard" "$second_shard" | LC_ALL=C sort)"
+if [[ -z "$first_shard" || -z "$second_shard" || "$combined_packages" != "$all_packages" ]]; then
+  contract_record_failure "Windows Go shards must partition the full package inventory" "$MAKEFILE" "shard-coverage" "$combined_packages"
+fi
+
+groups=""
+for entry in test-scripts dev-reliability; do
+  assign_deps groups "$entry"
+  for group in launcher backend shell; do
+    if [[ " $groups " != *" $entry-$group "* ]]; then
+      record_dep_failure "$entry must run the $group group" "$groups"
+    fi
+  done
+done
+
+assign_deps test_scripts_deps "test-scripts-launcher"
+test_scripts_block="$(extract_target_block "test-scripts-launcher")"
 if [[ -z "$test_scripts_block" ]]; then
-  contract_record_failure "could not locate test-scripts target in Makefile" \
-      "$MAKEFILE" "pattern" '^test-scripts:[[:space:]]'
+  contract_record_failure "could not locate test-scripts-launcher target in Makefile" \
+      "$MAKEFILE" "pattern" '^test-scripts-launcher:[[:space:]]'
 fi
 
 for test_scripts_dep in $test_scripts_deps; do

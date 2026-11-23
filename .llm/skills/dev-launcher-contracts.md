@@ -85,8 +85,10 @@ surfaces:
   sometimes falls back to copy/pack-extract under cross-platform install state).
   Locked in by `scripts/workspace-dep-spec-contracts.test.sh`.
 - The Windows dev-script reliability lane MUST run on `windows-11-arm`, remain
-  in `ci-success.needs`, and run setup-node, `npm ci`, the Vite smoke check, and
-  `./scripts/dev.ps1.test.ps1`.
+  in `ci-success.needs`, and run the isolated npm recovery fixture and
+  `./scripts/dev.ps1.test.ps1`. The full-repo clean reinstall and Vite smoke
+  run for dependency, launcher and workflow changes, unknown diff scope, and
+  nightly. Both fixtures exercise the launcher’s production workspace probe and heal functions.
 
 ## Validation
 
@@ -107,9 +109,9 @@ readiness/install tests in `scripts/dev.ps1.test.ps1` and
 `scripts/dev.test.sh`, `scripts/npmrc-workspace-contracts.test.sh`,
 `scripts/dev-launcher-workspace-resolution-contracts.test.sh` (locks in
 verify+heal launcher invariants), `scripts/workspace-dep-spec-contracts.test.sh`
-(locks in `"*"` dep spec form), `scripts/clean-node-modules-contracts.test.sh`
-+ `scripts/clean-node-modules-behavior.test.sh` (locks in the recovery
-helpers), and `scripts/check-ci-workflow-guards.test.mjs`.
+(locks in `"*"` dep spec form), both `scripts/clean-node-modules-contracts.test.sh` and
+`scripts/clean-node-modules-behavior.test.sh` (recovery helpers), and
+`scripts/check-ci-workflow-guards.test.mjs`.
 
 For handoff on launcher/deps changes, run:
 

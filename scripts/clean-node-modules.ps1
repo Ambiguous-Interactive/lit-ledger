@@ -270,3 +270,6 @@ foreach ($target in $targets) {
 }
 
 Write-Status "done (deleted=$deleted, skipped=$skipped). Run 'npm install' to rebuild."
+# The optional rimraf probe can leave a nonzero native exit code after a
+# successful Remove-Item fallback. Report the cleanup result to the launcher.
+exit 0

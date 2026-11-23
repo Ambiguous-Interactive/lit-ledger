@@ -257,8 +257,72 @@ agent-workflow-checks: check-agent-workflow-preflights check-runtime-contracts-e
 quick-launch: ## Start dev servers with auto-port selection (Bash)
 	bash scripts/dev.sh
 
-test-scripts: test-ci-workflow-guards test-live-required-check test-design-system-contracts test-plan-aws-lowcost ## Run script self-tests
-	bash scripts/dev.test.sh && bash scripts/dev-deps.test.sh && bash scripts/dev-deps-otel-required.test.sh && bash scripts/makefile.test.sh && bash scripts/go-format-scope.test.sh && bash scripts/docker-compose.test.sh && bash scripts/docker-workspace-manifests.test.sh && bash scripts/build-artifacts.test.sh && bash scripts/go-mod-version.test.sh && bash scripts/private-dir-permissions.test.sh && bash scripts/webhook-auth-order.test.sh && bash scripts/byte-size-units.test.sh && bash scripts/byte-size-units-lib.test.sh && bash scripts/sqlite-dsn-contracts.test.sh && bash scripts/sqlite-driver-registration-contract.test.sh && bash scripts/pgx-driver-registration-contract.test.sh && bash scripts/error-format-pointer-contract.test.sh && bash scripts/api-logger-usage.test.sh && bash scripts/api-response-write-errors.test.sh && bash scripts/check-db-portability-policy.test.sh && bash scripts/workflow-contracts.test.sh && bash scripts/mirror-contracts.test.sh && bash scripts/dependabot-contracts.test.sh && bash scripts/actionlint-install-contracts.test.sh && $(MAKE) test-devcontainer-contracts && bash scripts/install-hooks-contracts.test.sh && bash scripts/hook-change-categories.test.sh && bash scripts/hook-preflight-contracts.test.sh && bash scripts/shell-lint-contracts.test.sh && bash scripts/npmrc-workspace-contracts.test.sh && bash scripts/clean-node-modules-contracts.test.sh && bash scripts/clean-node-modules-behavior.test.sh && bash scripts/workspace-dep-spec-contracts.test.sh && bash scripts/dev-launcher-workspace-resolution-contracts.test.sh && bash scripts/release-contracts.test.sh && bash scripts/changelog-contracts.test.sh && bash scripts/preflight-agent-contracts.test.sh && bash scripts/contract-assertions-lib.test.sh && bash scripts/pwsh-wrapper-contract.test.sh && bash scripts/eslint-major-guard.test.sh && bash scripts/supervisor-dockerfile-gid-contract.test.sh && bash scripts/lint-path-inputs.test.sh && bash scripts/lint-source-coverage.test.sh && bash scripts/lint-media-type-coverage.test.sh && bash scripts/lint-stat-card-link.test.sh && node scripts/check-design-system-contracts.mjs && node scripts/check-plan-aws-lowcost.mjs && bash scripts/ruleset-contracts.test.sh && bash scripts/ruleset-status-checks.test.sh && bash scripts/apply-rulesets.test.sh && bash scripts/line-endings-contracts.test.sh && bash scripts/exec-bit-contracts.test.sh && bash scripts/exec-bit-contracts-unit.test.sh && bash scripts/ps1-array-unrolling-contracts.test.sh && bash scripts/ps1-getcontent-null-safety-contracts.test.sh && bash scripts/editor-safety-contracts.test.sh && node --test scripts/esm-entrypoint-contracts.test.mjs
+.PHONY: test-scripts-launcher test-scripts-backend test-scripts-shell dev-reliability-launcher dev-reliability-backend dev-reliability-shell
+
+test-scripts: test-scripts-launcher test-scripts-backend test-scripts-shell ## Run script self-tests
+
+test-scripts-launcher: test-ci-workflow-guards test-live-required-check test-design-system-contracts test-plan-aws-lowcost
+	bash scripts/dev.test.sh
+	bash scripts/dev-deps.test.sh
+	bash scripts/dev-deps-otel-required.test.sh
+	bash scripts/makefile.test.sh
+	bash scripts/docker-compose.test.sh
+	bash scripts/docker-workspace-manifests.test.sh
+	bash scripts/npmrc-workspace-contracts.test.sh
+	bash scripts/clean-node-modules-contracts.test.sh
+	bash scripts/clean-node-modules-behavior.test.sh
+	bash scripts/workspace-dep-spec-contracts.test.sh
+	bash scripts/dev-launcher-workspace-resolution-contracts.test.sh
+	bash scripts/release-contracts.test.sh
+	bash scripts/pwsh-wrapper-contract.test.sh
+	bash scripts/eslint-major-guard.test.sh
+	bash scripts/supervisor-dockerfile-gid-contract.test.sh
+	bash scripts/lint-path-inputs.test.sh
+	bash scripts/lint-media-type-coverage.test.sh
+	bash scripts/lint-stat-card-link.test.sh
+	node scripts/check-design-system-contracts.mjs
+	node scripts/check-plan-aws-lowcost.mjs
+	bash scripts/ruleset-contracts.test.sh
+	bash scripts/ruleset-status-checks.test.sh
+	bash scripts/apply-rulesets.test.sh
+	bash scripts/line-endings-contracts.test.sh
+	bash scripts/ps1-array-unrolling-contracts.test.sh
+	bash scripts/ps1-getcontent-null-safety-contracts.test.sh
+	bash scripts/editor-safety-contracts.test.sh
+	node --test scripts/esm-entrypoint-contracts.test.mjs
+
+test-scripts-backend:
+	bash scripts/go-format-scope.test.sh
+	bash scripts/build-artifacts.test.sh
+	bash scripts/go-mod-version.test.sh
+	bash scripts/private-dir-permissions.test.sh
+	bash scripts/webhook-auth-order.test.sh
+	bash scripts/byte-size-units.test.sh
+	bash scripts/byte-size-units-lib.test.sh
+	bash scripts/sqlite-dsn-contracts.test.sh
+	bash scripts/sqlite-driver-registration-contract.test.sh
+	bash scripts/pgx-driver-registration-contract.test.sh
+	bash scripts/error-format-pointer-contract.test.sh
+	bash scripts/api-logger-usage.test.sh
+	bash scripts/api-response-write-errors.test.sh
+	bash scripts/check-db-portability-policy.test.sh
+	bash scripts/workflow-contracts.test.sh
+	bash scripts/mirror-contracts.test.sh
+	bash scripts/dependabot-contracts.test.sh
+	bash scripts/actionlint-install-contracts.test.sh
+	$(MAKE) test-devcontainer-contracts
+	bash scripts/lint-source-coverage.test.sh
+
+test-scripts-shell:
+	bash scripts/install-hooks-contracts.test.sh
+	bash scripts/hook-change-categories.test.sh
+	bash scripts/hook-preflight-contracts.test.sh
+	bash scripts/shell-lint-contracts.test.sh
+	bash scripts/changelog-contracts.test.sh
+	bash scripts/preflight-agent-contracts.test.sh
+	bash scripts/contract-assertions-lib.test.sh
+	bash scripts/exec-bit-contracts.test.sh
+	bash scripts/exec-bit-contracts-unit.test.sh
 
 test-line-endings-contracts: ## Verify tracked text files have LF endings in the git index
 	bash scripts/line-endings-contracts.test.sh
@@ -459,7 +523,13 @@ check-dev-ps1: ## Parse-check PowerShell dev startup script
 test-dev-ps1: ## Run non-interactive PowerShell behavior test for dev.ps1
 	bash scripts/run-pwsh.sh -NoProfile -File scripts/dev.ps1.test.ps1
 
-dev-reliability: check-dev-reliability-deps lint-dev-scripts test-scripts check-dev-ps1 test-dev-ps1 ## Run dev startup reliability checks
+dev-reliability: dev-reliability-launcher dev-reliability-backend dev-reliability-shell ## Run dev startup reliability checks
+
+dev-reliability-launcher: check-dev-reliability-deps test-scripts-launcher check-dev-ps1 test-dev-ps1
+
+dev-reliability-backend: check-dev-reliability-deps test-scripts-backend
+
+dev-reliability-shell: check-dev-reliability-deps test-scripts-shell
 
 dev-reliability-after-preflight: SKIP_DEV_RELIABILITY_DEPS=1
 dev-reliability-after-preflight: dev-reliability ## Run dev startup reliability checks after dependency preflight already passed

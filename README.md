@@ -77,6 +77,27 @@ Runtime configuration is persisted in the `app_config` SQLite table and can be e
 
 The `data_directory_override` key is read by the server at startup via a minimal read-only peek at the SQLite config table before opening the primary connection. Changes take effect on the next process restart, and the UI surfaces a restart-required banner when a pending override is detected. To apply a `data_directory_override`, restart the lit-ledger server process (e.g. `systemctl restart lit-ledger`, `docker compose restart`, or re-run the binary). See the Settings page for the full list of persisted config keys.
 
+## Focused development checks
+
+Run the smallest test that exercises the behavior you are changing. From the repository root, for example:
+
+```bash
+go test -tags fts5 -count=1 -run '^TestNormalizeKey$' ./internal/pathutil
+go test -tags fts5 -count=1 -run '^TestRunMigrationsCreatesSchemaTable$' ./internal/db
+npm run test:watch --workspace web -- src/lib/__tests__/auth-context.test.tsx
+node --test scripts/check-ci-workflow-guards.test.mjs
+```
+
+Go reuses compiled dependencies and executes the selected test on each invocation. Vitest watch reruns the selected suite when a dependency changes. Confirm the named test ran, see the new assertion fail, then make it pass. Use the existing staging preflights and full merge gates for broader verification.
+
+To measure a rollout with authenticated GitHub CLI access, set `ROLLOUT_UTC` to the UTC timestamp of the merge and run the reporter.
+
+```bash
+python3 scripts/ci_timings.py --repo Ambiguous-Interactive/lit-ledger --since "${ROLLOUT_UTC:?Set the merge timestamp in UTC}" --cache-logs --nightly-workflow ci-nightly-race.yml > ci-timings.json
+```
+
+The report samples the latest green run for each of 20 distinct PRs and includes failed, retried and cancelled runs in that time window. The five-minute target uses p95 from workflow creation through the successful required gate, including queueing. Job and step timings, initial queue, runner-minutes, time to first failure, optional cache observations and scheduled run outcomes support comparisons. Runner-minutes are elapsed job time summed across attempts before billing multipliers. A nightly failure requires inspection to determine whether PR coverage would have caught it.
+
 ## Automated reviews
 
 Configure the OpenAI pull request reviewer and inspect weekly browser findings in the [automated reviews guide](docs/automated-reviews.md).

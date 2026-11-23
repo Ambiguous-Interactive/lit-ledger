@@ -1,4 +1,4 @@
-name: CI Nightly (Race)
+name: CI Nightly (Race and Windows Recovery)
 
 # Nightly race detector + cross-OS test run. The race detector adds ~10x CPU
 # overhead and a per-goroutine memory tax. Combined with atomic-mode coverage
@@ -97,3 +97,18 @@ jobs:
           # need with margin while still bounding a genuine deadlock.
           go test -race -timeout=50m -shuffle=on -count=1 -tags fts5 \
             "${backend_packages[@]}"
+
+  windows-workspace-recovery:
+    name: Full Windows ARM64 Workspace Recovery
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+      - name: Exercise full workspace recovery
+        shell: pwsh
+        run: ./scripts/test-windows-workspace-recovery.ps1 -Full

@@ -87,7 +87,9 @@ assert_pattern_in_file 'bash -n -- "[$]REPO_ROOT/[$]f"' "pre-commit shell syntax
 assert_absent_pattern_in_file 'bash scripts/lint-shell-files\.sh' "pre-commit must defer full ShellCheck to preflight" "$PRE_COMMIT"
 assert_pattern_in_file 'hook_is_shell_path "[$]f"' "pre-commit staged shell lint selection must include hook files through shared classifier" "$PRE_COMMIT"
 assert_pattern_in_file 'bash scripts/lint-shell-files\.sh scripts \.devcontainer \.githooks/pre-commit \.githooks/pre-push' "lint-dev-scripts target must use shared shell lint helper" "$MAKEFILE"
-assert_pattern_in_file '^dev-reliability:.*lint-dev-scripts' "dev-reliability target must include lint-dev-scripts" "$MAKEFILE"
+# This suite executes the full lint target below. Scheduling a second copy on
+# any reliability runner adds the entire repository scan to each edit cycle.
+assert_absent_pattern_in_file '^dev-reliability[^:]*:.*[[:space:]]lint-dev-scripts([[:space:]]|$)' "reliability groups must avoid repeating the shell contract's full lint run" "$MAKEFILE"
 assert_pattern_in_file '"preflight:shell-lint"' "package.json must expose preflight:shell-lint script" "$PACKAGE_JSON"
 assert_pattern_in_file '"preflight:all-early"[[:space:]]*:[[:space:]]*"[^"]*preflight:agent-workflow' "preflight:all-early must include agent workflow preflights that run shell lint" "$PACKAGE_JSON"
 assert_pattern_in_file '^/scripts/\.tmp-shell-lint-untracked-\*/$' "gitignore must hide interrupted shell-lint untracked fixtures from changed-file preflight" "$GITIGNORE"

@@ -321,6 +321,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Fix Windows launcher workspace recovery when the optional rimraf tool is missing and native cleanup succeeds.
+
 - Preserve keyboard focus while an open dialog rerenders.
 
 - Upgrade to Echo v5 and its current OpenTelemetry middleware. Move the

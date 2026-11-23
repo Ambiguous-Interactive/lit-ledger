@@ -104,18 +104,8 @@ pipestatus=\("\$\{PIPESTATUS\[@\]\}"\)|ci workflow must snapshot PIPESTATUS in o
 staticcheck_rc=\$\{pipestatus\[0\]\}|staticcheck step must read its rc from the local pipestatus snapshot
 tee_rc=\$\{pipestatus\[1\]\}|staticcheck/npm ci steps must read tee rc from the local pipestatus snapshot
 npm_ci_rc=\$\{pipestatus\[0\]\}|frontend npm ci diagnostics step must read npm ci rc from the local pipestatus snapshot
-^[[:space:]]*name:[[:space:]]+Test Backend \(\$\{\{ matrix\.os \}\}\)[[:space:]]*$|backend test job name must include matrix os interpolation
-^[[:space:]]*name:[[:space:]]+Test Frontend \(\$\{\{ matrix\.os \}\}\)[[:space:]]*$|frontend test job name must include matrix os interpolation
-Backend matrix diagnostics: matrix\.os=\$\{\{ matrix\.os \}\}|backend matrix tests must emit matrix diagnostics
-lint-workflows\.result=\$\{\{ needs\.lint-workflows\.result \}\}|backend matrix diagnostics must include lint-workflows result
-changelog-gate\.result=\$\{\{ needs\.changelog-gate\.result \}\}|backend matrix diagnostics must include changelog-gate result
-Frontend matrix diagnostics: matrix\.os=\$\{\{ matrix\.os \}\}|frontend matrix tests must emit matrix diagnostics
-needs\.lint-backend\.result|backend tests must gate on lint-backend result diagnostics
-needs\.lint-frontend\.result|frontend tests must gate on lint-frontend result diagnostics
-lint_backend_result="\$\{\{ needs\.lint-backend\.result \}\}"|backend matrix gate must store lint-backend result before diagnostic branching
-inspect lint-workflows/changelog-gate for the upstream skip|backend matrix gate must explain skipped-lint upstream dependency failures
-inspect the Lint Backend job logs/artifacts|backend matrix gate must direct real lint failures to lint-backend diagnostics
-^[[:space:]]*if:[[:space:]]*\$\{\{ !cancelled\(\) \}\}[[:space:]]*$|matrix test jobs must use the exact !cancelled() guard so prerequisite diagnostics run when needs fail
+^[[:space:]]*name:[[:space:]]+Test Backend \(\$\{\{ matrix\.os \}\}, \$\{\{ matrix\.shard \}\}\)[[:space:]]*$|backend test job name must include matrix os interpolation
+^[[:space:]]*name:[[:space:]]+Test Frontend \(\$\{\{ matrix\.os \}\}, \$\{\{ matrix\.shard \}\}\)[[:space:]]*$|frontend test job name must include matrix os interpolation
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
 npm run guard:eslint-major --workspace web|frontend lint must execute eslint major guard command from the root workspace
 make lint-design-system-contracts|frontend lint must run design-system source-of-truth contracts for production source changes
@@ -419,124 +409,6 @@ extract_ci_job_block() {
     ' "$CI_WORKFLOW"
 }
 
-extract_ci_named_step_run_block() {
-    local job_name="$1"
-    local step_name="$2"
-    __CONTRACT_AWK_JOB_NAME="$job_name" __CONTRACT_AWK_STEP_NAME="$step_name" awk '
-        function leading_spaces(value, copy) {
-            copy = value
-            sub(/[^ ].*$/, "", copy)
-            return length(copy)
-        }
-        BEGIN {
-            in_job = 0
-            in_step = 0
-            in_run = 0
-            job_name = ENVIRON["__CONTRACT_AWK_JOB_NAME"]
-            step_name = ENVIRON["__CONTRACT_AWK_STEP_NAME"]
-        }
-        $0 ~ "^  " job_name ":[[:space:]]*$" {
-            in_job = 1
-            next
-        }
-        in_job == 1 && $0 ~ /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
-            exit
-        }
-        in_job == 0 {
-            next
-        }
-        in_run == 1 {
-            if ($0 ~ /^[[:space:]]*$/) {
-                print
-                next
-            }
-            if (leading_spaces($0) <= run_indent) {
-                exit
-            }
-            print
-            next
-        }
-        $0 ~ /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
-            line = $0
-            sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "", line)
-            sub(/[[:space:]]*$/, "", line)
-            in_step = (line == step_name)
-            next
-        }
-        in_step == 1 && $0 ~ /^[[:space:]]*run:[[:space:]]*\|[[:space:]]*$/ {
-            run_indent = leading_spaces($0)
-            in_run = 1
-            next
-        }
-    ' "$CI_WORKFLOW"
-}
-
-assert_pattern_in_text() {
-    local pattern="$1"
-    local description="$2"
-    local text="$3"
-    local failure_key="$4"
-    local rc=0
-    grep -Eq -- "$pattern" <<< "$text" || rc=$?
-    case "$rc" in
-        0)
-            ;;
-        1)
-            contract_record_failure "$description" "$CI_WORKFLOW" "$failure_key" "$pattern"
-            ;;
-        *)
-            contract_record_failure \
-                "${description} (grep error while evaluating pattern)" \
-                "$CI_WORKFLOW" \
-                "$failure_key-grep-error" \
-                "$pattern"
-            ;;
-    esac
-}
-
-assert_backend_lint_guard_block() {
-    local job_name="$1"
-    local run_label="$2"
-    local block run_block
-    block="$(extract_ci_job_block "$job_name")"
-    if [[ -z "$block" ]]; then
-        contract_record_failure \
-            "ci workflow must include ${job_name} job for lint prerequisite diagnostics" \
-            "$CI_WORKFLOW" \
-            "backend-lint-guard-${job_name}-missing-job" \
-            "$job_name"
-        return
-    fi
-    assert_pattern_in_text '^[[:space:]]*-[[:space:]]*name:[[:space:]]+Verify lint prerequisite[[:space:]]*$' \
-        "${job_name} must define a Verify lint prerequisite step" "$block" "backend-lint-guard-${job_name}-step"
-    run_block="$(extract_ci_named_step_run_block "$job_name" "Verify lint prerequisite")"
-    if [[ -z "$run_block" ]]; then
-        contract_record_failure \
-            "${job_name} Verify lint prerequisite step must define a run block" \
-            "$CI_WORKFLOW" \
-            "backend-lint-guard-${job_name}-run-block" \
-            "run: |"
-        return
-    fi
-    assert_pattern_in_text 'lint_backend_result="\$\{\{ needs\.lint-backend\.result \}\}"' \
-        "${job_name} guard must snapshot lint-backend result for conditional diagnostics" "$run_block" "backend-lint-guard-${job_name}-result"
-    assert_pattern_in_text 'lint_backend_guidance="inspect the Lint Backend job logs/artifacts"' \
-        "${job_name} guard must direct real lint failures to lint-backend logs/artifacts" "$run_block" "backend-lint-guard-${job_name}-failed-guidance"
-    assert_pattern_in_text "if \\[\\[ \"\\\$lint_backend_result\" == \"skipped\" \\]\\]; then" \
-        "${job_name} guard must branch only skipped results to upstream guidance" "$run_block" "backend-lint-guard-${job_name}-skip-branch"
-    assert_pattern_in_text 'lint_backend_guidance="inspect lint-workflows/changelog-gate for the upstream skip"' \
-        "${job_name} guard must explain skipped lint-backend via upstream needs" "$run_block" "backend-lint-guard-${job_name}-skipped-guidance"
-    assert_pattern_in_text "lint-backend must pass before ${run_label} can run" \
-        "${job_name} guard must name the blocked backend job surface" "$run_block" "backend-lint-guard-${job_name}-surface"
-    assert_pattern_in_text 'lint-backend\.result=\$\{lint_backend_result\}' \
-        "${job_name} guard must report the actual lint-backend result" "$run_block" "backend-lint-guard-${job_name}-reported-result"
-    assert_pattern_in_text '\$\{lint_backend_guidance\}' \
-        "${job_name} guard must emit the conditional guidance string" "$run_block" "backend-lint-guard-${job_name}-guidance-emit"
-}
-
-assert_backend_lint_guard_block "test-backend" "backend tests"
-assert_backend_lint_guard_block "test-backend-coverage" "backend coverage"
-
 postgres_migrations_block="$(extract_ci_job_block "postgres-migrations")"
 if [[ -z "$postgres_migrations_block" ]]; then
     contract_record_failure \
@@ -555,10 +427,6 @@ else
     done <<'EOF'
 ^  postgres-migrations:[[:space:]]*$|Postgres migration-up and repository contracts job must be scoped to the postgres-migrations job key|postgres-migrations:
 ^[[:space:]]*name:[[:space:]]+Postgres Migration-Up And Repository Contracts[[:space:]]*$|Postgres migration-up and repository contracts job must have a stable check name|name: Postgres Migration-Up And Repository Contracts
-^[[:space:]]*if:[[:space:]]*\$\{\{ !cancelled\(\) \}\}[[:space:]]*$|Postgres migration-up and repository contracts job must use the exact !cancelled() guard so prerequisite diagnostics run when needs fail|if: ${{ !cancelled() }}
-^[[:space:]]*-[[:space:]]*lint-workflows[[:space:]]*$|Postgres migration-up and repository contracts job must depend on workflow lint|lint-workflows
-^[[:space:]]*-[[:space:]]*changelog-gate[[:space:]]*$|Postgres migration-up and repository contracts job must depend on changelog gate|changelog-gate
-^[[:space:]]*-[[:space:]]*lint-backend[[:space:]]*$|Postgres migration-up and repository contracts job must depend on backend lint|lint-backend
 ^[[:space:]]*services:[[:space:]]*$|Postgres migration-up and repository contracts job must define a service container|services:
 ^[[:space:]]*postgres:[[:space:]]*$|Postgres migration-up and repository contracts job must define the postgres service|postgres:
 ^[[:space:]]*image:[[:space:]]*postgres:19-alpine[[:space:]]*$|Postgres migration-up and repository contracts job must use an explicit Postgres service image tag|image: postgres:19-alpine
@@ -596,8 +464,6 @@ EOF
             "go run ./cmd/generate-postgres-contract-step -print"
         contract_finish
     fi
-    postgres_contract_expected_job_if="\${{ !cancelled() }}"
-
     # Keep the scanner in one reusable program so production checks and
     # adversarial fixtures exercise identical parsing.
     # shellcheck disable=SC2016
@@ -614,17 +480,6 @@ EOF
                 }
                 function collect_run_body_line(line) {
                     body[++body_count] = line
-                }
-                function collect_job_if_value(value) {
-                    value = trim(value)
-                    if (value == "") {
-                        return
-                    }
-                    if (job_if_value == "") {
-                        job_if_value = value
-                    } else {
-                        job_if_value = job_if_value " " value
-                    }
                 }
                 function clear_body(    i) {
                     for (i in body) {
@@ -918,10 +773,6 @@ EOF
                     saw_job_continue_on_error = 0
                     saw_job_env = 0
                     saw_job_merge_key = 0
-                    job_if_count = 0
-                    job_if_value = ""
-                    in_job_if = 0
-                    job_if_indent = 0
                     saw_job_defaults_run_working_directory = 0
                     in_job_defaults = 0
                     in_job_defaults_run = 0
@@ -948,15 +799,6 @@ EOF
 
                     if (has_explicit_mapping_key_syntax(line)) {
                         saw_explicit_mapping_key = 1
-                    }
-
-                    if (in_job_if == 1) {
-                        if (trimmed != "" && leading_spaces(line) <= job_if_indent) {
-                            in_job_if = 0
-                        } else {
-                            collect_job_if_value(line)
-                            next
-                        }
                     }
 
                     update_job_defaults_scope(line)
@@ -1004,14 +846,7 @@ EOF
                     if (job_key_indent >= 0 &&
                         leading_spaces(line) == job_key_indent &&
                         yaml_key_from_mapping(line, 0) == "if") {
-                        job_if_count++
-                        value = yaml_mapping_value(line, 0)
-                        if (value == "") {
-                            in_job_if = 1
-                            job_if_indent = leading_spaces(line)
-                        } else {
-                            collect_job_if_value(value)
-                        }
+                        saw_job_if = 1
                     }
 
                     if (in_steps != 1) {
@@ -1047,11 +882,7 @@ EOF
                         print "STATUS:HAS_DEFAULTS_MERGE_KEY"
                     } else if (saw_alias_or_anchor_defaults_value == 1) {
                         print "STATUS:HAS_ALIAS_OR_ANCHOR_DEFAULTS_VALUE"
-                    } else if (job_if_count == 0) {
-                        print "STATUS:MISSING_JOB_IF"
-                    } else if (job_if_count > 1) {
-                        print "STATUS:DUPLICATE_JOB_IF"
-                    } else if (job_if_value != ENVIRON["POSTGRES_CONTRACT_EXPECTED_JOB_IF"]) {
+                    } else if (saw_job_if) {
                         print "STATUS:HAS_INVALID_JOB_IF"
                     } else if (step_count == 0) {
                         print "STATUS:MISSING_STEP"
@@ -1086,8 +917,7 @@ EOF
 '
     scan_postgres_contract_block() {
         local block="$1"
-        POSTGRES_CONTRACT_EXPECTED_JOB_IF="$postgres_contract_expected_job_if" \
-            POSTGRES_CONTRACT_STEP_NAME="$postgres_contract_step_name" \
+        POSTGRES_CONTRACT_STEP_NAME="$postgres_contract_step_name" \
             awk "$postgres_contract_awk" <<< "$block"
     }
 
@@ -1442,26 +1272,12 @@ EOF
                 "postgres-contract-job-defaults-run-working-directory" \
                 "defaults.run.working-directory"
             ;;
-        STATUS:MISSING_JOB_IF)
-            contract_record_failure \
-                "Postgres migration-up and repository contracts job must declare the required job-level if guard" \
-                "$CI_WORKFLOW" \
-                "postgres-contract-job-if" \
-                "$postgres_contract_expected_job_if"
-            ;;
-        STATUS:DUPLICATE_JOB_IF)
-            contract_record_failure \
-                "Postgres migration-up and repository contracts job must declare exactly one job-level if guard" \
-                "$CI_WORKFLOW" \
-                "postgres-contract-job-if" \
-                "$postgres_contract_expected_job_if"
-            ;;
         STATUS:HAS_INVALID_JOB_IF)
             contract_record_failure \
-                "Postgres migration-up and repository contracts job-level if guard must exactly preserve the required expression" \
+                "Postgres migration-up and repository contracts job must run unconditionally" \
                 "$CI_WORKFLOW" \
                 "postgres-contract-job-if" \
-                "$postgres_contract_expected_job_if"
+                "if:"
             ;;
         STATUS:HAS_STEP_ENV)
             contract_record_failure \
@@ -1741,20 +1557,12 @@ EOF
         local fixture="$1"
         local expected_status="$2"
         local fixture_name="$3"
-        local fixture_with_job_if
         local probe_output
         local probe_status
         if ! expand_postgres_contract_selftest_fixture_body "$fixture" "$fixture_name" "scanner"; then
             return
         fi
-        fixture_with_job_if="$POSTGRES_CONTRACT_SELFTEST_EXPANDED_FIXTURE"
-        if [[ "$fixture_with_job_if" != *$'\n    if:'* ]]; then
-            fixture_with_job_if="${fixture_with_job_if/$'  postgres-migrations:\n'/"  postgres-migrations:
-    if:
-      $postgres_contract_expected_job_if
-"}"
-        fi
-        probe_output="$(scan_postgres_contract_block "$fixture_with_job_if")"
+        probe_output="$(scan_postgres_contract_block "$POSTGRES_CONTRACT_SELFTEST_EXPANDED_FIXTURE")"
         probe_status="${probe_output%%$'\n'*}"
         if [[ "$probe_status" != "$expected_status" ]]; then
             contract_record_failure \
@@ -2336,34 +2144,6 @@ jobs:
           __POSTGRES_CONTRACT_EXPECTED_BODY__
 YAML
 )" "STATUS:HAS_WORKFLOW_DEFAULTS_EXPLICIT_MAPPING_KEY" "explicit workflow-level defaults key"
-fi
-
-build_job_block="$(extract_ci_job_block "build")"
-if [[ -z "$build_job_block" ]]; then
-    contract_record_failure \
-        "ci workflow must include the build job" \
-        "$CI_WORKFLOW" \
-        "job-block" \
-        "build"
-else
-    contract_check_pattern_in_block \
-        "$build_job_block" \
-        '^[[:space:]]*-[[:space:]]*postgres-migrations[[:space:]]*$' \
-        "build job must depend on Postgres migration-up and repository contracts coverage" \
-        "$CI_WORKFLOW" \
-        "postgres-migrations" || true
-    if assert_pattern_in_block \
-        "$build_job_block" \
-        '^[[:space:]]*-[[:space:]]*vulncheck-backend[[:space:]]*$' \
-        "build job must not depend on vulncheck-backend; ci-success already gates both jobs" \
-        "$CI_WORKFLOW" \
-        "vulncheck-backend"; then
-        contract_record_failure \
-            "build job must not depend on vulncheck-backend; ci-success already gates both jobs" \
-            "$CI_WORKFLOW" \
-            "forbidden-need" \
-            "vulncheck-backend"
-    fi
 fi
 
 # The staticcheck step uses PIPESTATUS and must run under bash. A global
