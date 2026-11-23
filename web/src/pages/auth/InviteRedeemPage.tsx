@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   Link,
   useLocation,
@@ -6,6 +6,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { ApiError } from "@lit-ledger/api-client";
+import type { RedeemInvitationRequest } from "@lit-ledger/domain";
 import { Loader2, Ticket } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -38,17 +39,69 @@ function redeemErrorMessage(error: unknown): string {
 
 export function InviteRedeemPage() {
   const [params] = useSearchParams();
-  const navigate = useNavigate();
   const location = useLocation();
+  const navigate = useNavigate();
   const { applySession } = useAuth();
   const destination = authDestinationFromState(location.state);
-
-  const [invitationToken, setInvitationToken] = useState(
-    params.get("token") ?? "",
+  const fragmentToken = new URLSearchParams(location.hash.slice(1)).get(
+    "token",
   );
+  const code = fragmentToken?.trim() || params.get("token") || "";
+  const activeCode = useRef<string | null>(null);
+  const pendingRedemption = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  useLayoutEffect(() => {
+    activeCode.current = code;
+    return () => {
+      activeCode.current = null;
+    };
+  }, [code]);
+
+  async function submitInvitation(request: RedeemInvitationRequest) {
+    if (pendingRedemption.current) return;
+
+    pendingRedemption.current = true;
+    setSubmitting(true);
+    try {
+      const payload = await redeemInvitation(request);
+      // The server has consumed the code, so retain the session even if the
+      // reader has opened another invitation while the request was pending.
+      applySession(payload);
+      if (activeCode.current === code) {
+        void navigate(destination, { replace: true });
+      }
+    } finally {
+      pendingRedemption.current = false;
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <InviteRedeemForm
+      key={code}
+      code={code}
+      destination={destination}
+      submitting={submitting}
+      submitInvitation={submitInvitation}
+    />
+  );
+}
+
+function InviteRedeemForm({
+  code,
+  destination,
+  submitting,
+  submitInvitation,
+}: {
+  code: string;
+  destination: string;
+  submitting: boolean;
+  submitInvitation: (request: RedeemInvitationRequest) => Promise<void>;
+}) {
+  const [invitationToken, setInvitationToken] = useState(code);
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
-  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const onSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -59,20 +112,16 @@ export function InviteRedeemPage() {
       setError("Please enter your invitation code.");
       return;
     }
-    setSubmitting(true);
     try {
       const trimmedName = displayName.trim();
       const trimmedEmail = email.trim();
-      const payload = await redeemInvitation({
+      await submitInvitation({
         invitationToken: trimmedToken,
         ...(trimmedName !== "" ? { displayName: trimmedName } : {}),
         ...(trimmedEmail !== "" ? { email: trimmedEmail } : {}),
       });
-      applySession(payload);
-      void navigate(destination, { replace: true });
     } catch (caught) {
       setError(redeemErrorMessage(caught));
-      setSubmitting(false);
     }
   };
 

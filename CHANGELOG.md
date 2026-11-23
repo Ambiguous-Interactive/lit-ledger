@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Show a copyable invitation link in Memberships. Opening it pre-fills the invitation code on the redemption page.
+
 - Add advisory OpenAI pull request reviews and a weekly evidence-based review of synthetic library journeys.
 
 - Add the media storage boundary: a provider-agnostic `Provider` interface with

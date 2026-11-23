@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw/http";
 
@@ -249,7 +249,7 @@ describe("Memberships", () => {
     ).toBeDisabled();
   });
 
-  it("creates a library invitation and shows the one-time token", async () => {
+  it("creates a library invitation and copies its redemption link", async () => {
     const user = userEvent.setup();
     const invites: unknown[] = [];
 
@@ -312,6 +312,16 @@ describe("Memberships", () => {
     expect(await screen.findByLabelText("Invitation token")).toHaveValue(
       "invite-token-91",
     );
+    const link = new URL(
+      "/invite#token=invite-token-91",
+      window.location.origin,
+    );
+    expect(screen.getByLabelText("Invitation link")).toHaveValue(link.href);
+    await user.click(
+      screen.getByRole("button", { name: "Copy invitation link" }),
+    );
+    expect(await navigator.clipboard.readText()).toBe(link.href);
+    expect(await screen.findByText("Invitation link copied.")).toBeVisible();
     await waitFor(() => {
       expect(invites).toEqual([
         {
@@ -704,6 +714,28 @@ describe("Memberships", () => {
     expect(await screen.findByLabelText("Invitation token")).toHaveValue(
       "invite-token-92",
     );
+    const linkInput = screen.getByLabelText("Invitation link");
+    const copy = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockRejectedValueOnce(
+        new DOMException("Permission denied", "NotAllowedError"),
+      );
+    try {
+      await user.click(
+        screen.getByRole("button", { name: "Copy invitation link" }),
+      );
+      expect(
+        await screen.findByText(
+          "Select and copy the invitation link manually.",
+        ),
+      ).toBeVisible();
+      expect(linkInput).toHaveValue(
+        new URL("/invite#token=invite-token-92", window.location.origin).href,
+      );
+      expect(linkInput).toHaveAttribute("readonly");
+    } finally {
+      copy.mockRestore();
+    }
     await waitFor(() => {
       expect(invites).toEqual([
         {

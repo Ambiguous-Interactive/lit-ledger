@@ -87,6 +87,35 @@ function MembershipsLoading() {
   );
 }
 
+function InvitationLink({ token }: { token: string }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const link = new URL("/invite", window.location.origin);
+  link.hash = new URLSearchParams({ token }).toString();
+
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(link.href);
+      setCopyStatus("Invitation link copied.");
+    } catch {
+      setCopyStatus("Select and copy the invitation link manually.");
+    }
+  }
+
+  return (
+    <div className="mt-3 space-y-2">
+      <FormField id="membership-invite-link" label="Invitation link">
+        <Input value={link.href} readOnly />
+      </FormField>
+      <Button type="button" variant="outline" onClick={() => void copyLink()}>
+        Copy invitation link
+      </Button>
+      <div role="status" className="text-sm text-muted-foreground">
+        {copyStatus}
+      </div>
+    </div>
+  );
+}
+
 function Memberships() {
   const auth = useAuth();
   const queryClient = useQueryClient();
@@ -554,18 +583,23 @@ function Memberships() {
                 </Banner>
               )}
               {visibleInviteToken && (
-                <FormField
-                  id="membership-invite-token"
-                  label="Invitation token"
-                  className="mt-3"
-                >
-                  <Input
+                <>
+                  <FormField
                     id="membership-invite-token"
-                    value={visibleInviteToken}
-                    readOnly
-                    data-testid="membership-invite-token"
+                    label="Invitation token"
+                    className="mt-3"
+                  >
+                    <Input
+                      value={visibleInviteToken}
+                      readOnly
+                      data-testid="membership-invite-token"
+                    />
+                  </FormField>
+                  <InvitationLink
+                    key={visibleInviteToken}
+                    token={visibleInviteToken}
                   />
-                </FormField>
+                </>
               )}
             </section>
           )}

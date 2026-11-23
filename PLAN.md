@@ -106,11 +106,9 @@ orders delivery across curation, invitations, intake, and reader access.
 
 ### Auth and identity (Phase 4)
 
-- [ ] [Bind invite redemption to OIDC](https://github.com/Ambiguous-Interactive/lit-ledger/issues/186). The invitation token is still the redeem
-      credential, and OIDC login supports only already-bound external
-      identities.
-- [ ] Add invite-landing public routes, once the frontend invite landing and
-      OIDC invite binding exist.
+- [ ] [Bind invite redemption to OIDC](https://github.com/Ambiguous-Interactive/lit-ledger/issues/186) from the public `/invite` page.
+      The invitation token is still the redeem credential, and OIDC login
+      supports only already-bound external identities.
 - [ ] Constrain OIDC subject/audience at invite redemption, with tests.
 - [ ] Decide a CSRF/session strategy only if cookie sessions are ever adopted;
       N/A while the platform is bearer-token based.

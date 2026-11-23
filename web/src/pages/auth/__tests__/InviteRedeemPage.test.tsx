@@ -1,14 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw/http";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   MemoryRouter,
+  Link,
   Route,
   Routes,
   useLocation,
   type InitialEntry,
 } from "react-router-dom";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 
 import {
   clickWhenEnabled,
@@ -20,6 +21,7 @@ import {
 import { server } from "@/test/msw-server";
 import { testPrincipal } from "@/test/msw-handlers";
 import InviteRedeemPage from "@/pages/auth/InviteRedeemPage";
+import * as authApi from "@/lib/auth-api";
 import { AuthProvider } from "@/lib/auth-context";
 import { __resetAuthTokenForTests } from "@/lib/auth-token";
 
@@ -44,6 +46,7 @@ function mountInvite(initialEntry: InitialEntry = "/invite") {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <AuthProvider>
+          <Link to="/invite#token=next-code">Open another invitation</Link>
           <Routes>
             <Route path="/invite" element={<InviteRedeemPage />} />
             <Route path="/" element={<div data-testid="home" />} />
@@ -82,7 +85,12 @@ describe("InviteRedeemPage", () => {
     ).toBeInTheDocument();
   });
 
-  it("prefills the token from the query string and redeems on submit", async () => {
+  it.each([
+    ["/invite?token=prefilled-code", "prefilled-code"],
+    ["/invite#token=shared%2Bcode", "shared+code"],
+    ["/invite?token=old#token=new", "new"],
+    ["/invite?token=old#token=", "old"],
+  ])("prefills the token from %s and redeems on submit", async (url, token) => {
     let seenToken: string | null = null;
     server.use(
       http.post("/api/auth/invitations/redeem", async ({ request }) => {
@@ -95,14 +103,10 @@ describe("InviteRedeemPage", () => {
     );
 
     const user = userEvent.setup();
-    mountInvite("/invite?token=prefilled-code");
+    mountInvite(url);
 
-    // The page seeds the token from the query string synchronously in
-    // useState(params.get("token")), so it is present on the first render that
-    // findByLabelText resolves. Assert the prefill before submitting so the
-    // POST provably carries it.
     const tokenInput = await screen.findByLabelText(/invitation code/i);
-    expect(tokenInput).toHaveValue("prefilled-code");
+    expect(tokenInput).toHaveValue(token);
 
     await clickWhenEnabled(
       user,
@@ -112,10 +116,76 @@ describe("InviteRedeemPage", () => {
     await waitFor(() => {
       expect(screen.getByTestId("home")).toBeInTheDocument();
     });
-    expect(seenToken).toBe("prefilled-code");
+    expect(seenToken).toBe(token);
     expect(localStorage.getItem("lit-ledger.session")).toContain(
       "invite-session",
     );
+  });
+
+  it("uses the next invitation code when the same landing route stays open", async () => {
+    const user = userEvent.setup();
+    mountInvite("/invite#token=first-code");
+
+    expect(await screen.findByLabelText(/invitation code/i)).toHaveValue(
+      "first-code",
+    );
+    await user.click(
+      screen.getByRole("link", { name: "Open another invitation" }),
+    );
+    expect(screen.getByLabelText(/invitation code/i)).toHaveValue("next-code");
+  });
+
+  it("keeps the next invitation open and retains the earlier redemption session", async () => {
+    let releaseResponse!: () => void;
+    const pendingResponse = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    server.use(
+      http.post("/api/auth/invitations/redeem", async () => {
+        await pendingResponse;
+        return HttpResponse.json(
+          item({ ...testPrincipal, sessionToken: "earlier-invite-session" }),
+        );
+      }),
+    );
+    const redeem = vi.spyOn(authApi, "redeemInvitation");
+    try {
+      const user = userEvent.setup();
+      mountInvite("/invite#token=first-code");
+      await clickWhenEnabled(
+        user,
+        await screen.findByRole("button", { name: /redeem invitation/i }),
+      );
+      expect(redeem).toHaveBeenCalledTimes(1);
+
+      await user.click(
+        screen.getByRole("link", { name: "Open another invitation" }),
+      );
+      expect(screen.getByLabelText(/invitation code/i)).toHaveValue(
+        "next-code",
+      );
+      const nextSubmit = screen.getByRole("button", {
+        name: /redeem invitation/i,
+      });
+      expect(nextSubmit).toBeDisabled();
+      await user.click(nextSubmit);
+      expect(redeem).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        releaseResponse();
+        await Promise.allSettled([redeem.mock.results[0].value]);
+      });
+      expect(screen.getByLabelText(/invitation code/i)).toHaveValue(
+        "next-code",
+      );
+      expect(nextSubmit).toBeEnabled();
+      expect(localStorage.getItem("lit-ledger.session")).toContain(
+        "earlier-invite-session",
+      );
+    } finally {
+      releaseResponse();
+      redeem.mockRestore();
+    }
   });
 
   it("returns redeemed invite users to the full attempted URL", async () => {
