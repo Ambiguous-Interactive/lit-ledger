@@ -53,29 +53,6 @@ func newTestDB(t *testing.T) *DB {
 	return database
 }
 
-func TestRunMigrationsCreatesSchemaTable(t *testing.T) {
-	t.Parallel()
-
-	database := newTestDB(t)
-	writer := database.Writer()
-
-	if err := RunMigrations(context.Background(), writer); err != nil {
-		t.Fatalf("RunMigrations() returned unexpected error: %v", err)
-	}
-
-	// Verify schema_migrations table exists.
-	var tableName string
-	err := writer.QueryRow(
-		"SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
-	).Scan(&tableName)
-	if err != nil {
-		t.Fatalf("schema_migrations table not found: %v", err)
-	}
-	if tableName != "schema_migrations" {
-		t.Errorf("table name = %q, want %q", tableName, "schema_migrations")
-	}
-}
-
 func TestRunMigrationsIdempotent(t *testing.T) {
 	t.Parallel()
 

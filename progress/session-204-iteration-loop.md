@@ -13,6 +13,34 @@ Each measurement started immediately before saving an assertion edit and stopped
 
 For each red, the experiment changed a known expected result. It restored the correct result for green. For example, the SQLite test queried a migrated database and compared the schema table name against an incorrect name. New dependency installations, cold builds, the time to write the code and full staging checks are outside this warm feedback measurement. The README lists the focused commands.
 
+## Subsecond follow-up
+
+A disposable checkout of `245ef93` on Linux ARM64 used Go 1.27.4, Node 22.23.2 and Vitest 5.1.1 with installed dependencies. Each row uses ten red/green pairs and a distinct file revision for every save. Timing starts before the write and ends at the expected verdict. Vitest stays open after its first successful run. The React source edit changes the no-session boot path, and the Go path source edit changes the public normalization result. The other rows edit test assertions. The experiment verifies each expected failure and successful recovery.
+
+| Check                                                  | Median | Nearest-rank p95 | Maximum |
+| ------------------------------------------------------ | -----: | ---------------: | ------: |
+| Go path test, source edit                              | 0.205s |           0.393s |  0.445s |
+| Go path test, assertion edit                           | 0.185s |           0.234s |  0.273s |
+| All 74 workflow guard tests                            | 0.258s |           0.287s |  0.320s |
+| One React auth test in watch mode, source edit         | 0.735s |           0.933s |  0.965s |
+| One React auth test in watch mode, assertion edit      | 0.665s |           0.762s |  0.772s |
+| All 20 React auth tests in watch mode                  | 2.113s |           2.431s |  2.518s |
+| SQLite migration test                                  | 2.556s |           2.952s |  3.605s |
+| SQLite migration test with `-vet=off`                  | 2.235s |           2.351s |  2.798s |
+| SQLite migration test with `-vet=off -ldflags='-s -w'` | 2.287s |           2.687s |  3.196s |
+
+The SQLite test body took about 50ms on a sampled run. The full-package invocation still exceeded one second with vet disabled and with stripped debug symbols. The React command selects one test in the existing environment, using Vitest's watch mode to reuse transformed modules. Drop the name filter for the full file. [Vitest performance guide](https://vitest.dev/guide/improving-performance) · [Go test flags](https://pkg.go.dev/cmd/go#hdr-Testing_flags)
+
+The implementation uses Go's named-file invocation for the self-contained SQLite smoke test. The Go command still compiles the production database package with the current embedded SQL and executes the test against a fresh SQLite database. The normal database package suite also discovers it. The web test script explicitly passes `--watch`. Before the change, the npm command in a non-interactive session executed once and exited. The installed npm script now watches and picks up source changes in that session. [Go named-file mode](https://pkg.go.dev/cmd/go#hdr-Compile_packages_and_dependencies)
+
+| Implemented command and edit                       | Median | Nearest-rank p95 | Maximum |
+| -------------------------------------------------- | -----: | ---------------: | ------: |
+| SQLite smoke test, assertion edit                  | 0.421s |           0.499s |  0.575s |
+| SQLite smoke test, embedded migration SQL edit     | 0.865s |           0.957s |  0.961s |
+| npm watch, one React auth test after a source edit | 0.595s |           0.710s |  1.125s |
+
+Each implementation sample comprised ten red/green pairs. The SQL red edit added a statement that queried a missing table, and the green edit restored valid SQL. Each save used a fresh revision to avoid reusing a compiled build for the same SQL. An earlier pilot of the named-file SQL loop measured 1.247s p95. The migration edit and React watch samples show how close these tasks are to the one-second budget.
+
 ## Hosted baseline
 
 GitHub Actions REST run and job records supplied UTC creation, start and completion timestamps. The sample uses the latest successful PR run per distinct PR, counts each PR once, and includes dependency changes. The 20th distinct green PR took the window back to June 29. The latest completed PR run was November 23 at 00:45:22 UTC. These runs span several workflow and dependency revisions. Use a rollout timestamp with the timing reporter to isolate subsequent samples.

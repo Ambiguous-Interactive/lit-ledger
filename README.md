@@ -79,16 +79,16 @@ The `data_directory_override` key is read by the server at startup via a minimal
 
 ## Focused development checks
 
-Run the smallest test that exercises the behavior you are changing. From the repository root, for example:
+For a warm edit loop under one second, start with the smallest test that exercises the behavior you are changing. Keep Vitest open between saves and use `-t` to select a test by name.
 
 ```bash
 go test -tags fts5 -count=1 -run '^TestNormalizeKey$' ./internal/pathutil
-go test -tags fts5 -count=1 -run '^TestRunMigrationsCreatesSchemaTable$' ./internal/db
-npm run test:watch --workspace web -- src/lib/__tests__/auth-context.test.tsx
+go test -tags fts5 -count=1 ./internal/db/migrate_smoke_test.go
+npm run test:watch --workspace web -- src/lib/__tests__/auth-context.test.tsx -t 'boots to unauthenticated when no token is stored'
 node --test scripts/check-ci-workflow-guards.test.mjs
 ```
 
-Go reuses compiled dependencies and executes the selected test on each invocation. Vitest watch reruns the selected suite when a dependency changes. Confirm the named test ran, see the new assertion fail, then make it pass. Use the existing staging preflights and full merge gates for broader verification.
+Confirm that the selected test ran, fails on your new assertion, and then passes with the fix. Run the whole React test file by dropping `-t` and its argument. The SQLite smoke test applies the real embedded migrations to a fresh database. Run the full database suite with `go test -tags fts5 -count=1 ./internal/db`. Cold starts and wider checks can take longer. Use the existing staging preflights and full merge gates for broader verification.
 
 Every PR runs the native Windows ARM64 workspace recovery fixture and PowerShell launcher tests, including PRs that change dependencies. The complete repository install, recovery and Vite smoke run nightly at 08:17 UTC. To request an extra full check, use **Actions → CI Nightly (Race and Windows Recovery) → Run workflow** or run:
 
