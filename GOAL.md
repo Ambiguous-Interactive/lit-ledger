@@ -1,58 +1,33 @@
 # Goal
 
-Land verified work from PLAN.md
+Land verified improvements to Lit Ledger from the [remaining work in PLAN.md](./PLAN.md) and [open issues](https://github.com/Ambiguous-Interactive/lit-ledger/issues).
 
-## Objective
+## Choose the session's work
 
-- Merge latest origin/main
-- Carry forward any in-progress work.
-- Address any [Open Issues](https://github.com/Ambiguous-Interactive/lit-ledger/issues), ordered by most-gameplay impacting first.
-- Drive any open dependency to green (incorporate) if relevant.
-- Ensure main CI is green; if it is not, RCA the issue and implement a comprehensive fix.
-- See if there were any draft/in-progress PRs from previous sessions and drive those to completion.
-- Advance `PLAN.md` toward the next milestones. Open a PR, drive its current revision to green, and merge it when [the pre-merge gates](.llm/skills/mandatory-gates.md#tier-3-full-verify--pre-merge) pass. This is standing authorization to merge in-scope PRs without owner approval. Confirm the merge in GitHub and inspect CI on the resulting main commit.
-- Aggregate all of one session's work into one PR, do not stack PRs.
-- Open detailed issues for any issues or follow-up items.
+- Bring the working branch up to date with `origin/main`. Check CI on main. If it is red, identify the cause, fix it, and verify recovery.
+- Resume unfinished work, including draft PRs. Review dependency updates against the current manifests and `CI Success` before incorporating them.
+- Prioritize issues by their impact on readers, librarians, and operators. Give data loss, access failures, and broken library workflows priority. Use the next milestone in the plan to select work when no higher-impact issue needs attention.
+- Choose one bounded outcome at a time. Before editing, state what someone should be able to observe when the task succeeds.
 
-## Work Style
+## Work from evidence
 
-- **Task-based, red-green, data-backed, exploratory, science-driven.**
-- Commit and push freely. Small, coherent commits.
-- Address all non-trivial reviewer feedback and CI failures before moving to the next task.
+Inspect the affected path, existing tests, and relevant repository skills first. When a decision depends on current upstream behavior, an unfamiliar technique, or competing approaches, consult current primary sources. Record the finding that informed the choice and how it applies here.
 
-## Fix Philosophy
+| Task                                 | How to verify the change                                                                                                                                                                                                                            |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bug or new behavior                  | Exercise the affected path with a focused test. Observe it fail for the expected reason, make the change, then rerun the same test and observe it pass.                                                                                             |
+| Behavior-preserving refactor         | Find or add a characterization test for observable behavior. Run it successfully before editing and again after the refactor.                                                                                                                       |
+| Uncertain cause or performance claim | State a hypothesis and what result would disprove it. Gather a baseline, change one factor where feasible, and repeat the measurement under comparable conditions. If the evidence contradicts the hypothesis, revise it before broadening the fix. |
+| Documentation correction             | Give the reader a concrete task. Identify the missing or misleading instruction, then repeat the same task using the revised text.                                                                                                                  |
 
-| Failure type                | Fix target           |
-| --------------------------- | -------------------- |
-| Production bug              | Production code      |
-| Test bug                    | Test code            |
-| Fragile / unnecessary check | Remove or rewrite it |
+Fix production defects in production code and test defects in tests. Rewrite or remove fragile checks while preserving coverage of the behavior that matters. Search for other instances of a confirmed failure mode and fix those with the same cause. Use table-driven cases for repeated examples and add diagnostics when they would distinguish plausible causes.
 
-- Prefer **data-driven tests** over repeated similar test cases.
-- Add **diagnostics** when an issue is hard to understand without them.
-- When a bug is found, **sweep the codebase** for the same class of problem and fix all instances — eliminate the entire failure mode, not just the immediate symptom.
-- **Simplify aggressively.** Do not add tests, scripts, or abstractions unless they prevent a real, recurring issue.
+## Review and delivery
 
-## Quality Bar
+- Review the changed path for simplifications that preserve behavior. Can the layer that owns a rule eliminate duplicated checks or scattered branches? Does a wrapper clarify a contract? If related writes fail partway, what state can the user see? Prioritize findings by concrete consequence and rerun the behavior checks after simplifying.
+- Commit and push small, coherent changes in one PR per session. Address actionable feedback and CI failures before starting the next task. For large changes and explicit adversarial reviews, follow the [bounded retrospective](./.llm/skills/agentic-retrospective-loop.md), including its recheck and escalation rules.
+- Merge an in-scope PR once review feedback is resolved and the current revision passes the [pre-merge gates](./.llm/skills/mandatory-gates.md#tier-3-full-verify--pre-merge), including an explicit successful `CI Success`. If the head changes, verify the new revision before merging. Use the protected squash merge under standing authorization. Confirm the merge in GitHub and inspect CI on the resulting main commit.
 
-Every change must be:
+## Record the outcome
 
-- **Robust and reliable** — not fragile or coupled to implementation details.
-- **Complete** — the whole class of problem is addressed, not just the one example.
-- **Non-bloating** — no unnecessary files, tests, or scaffolding.
-
-Target: consensus among all reviewers that the result needs zero revisions.
-
-## Progress Tracking
-
-- Log work in `progress/session-NNN-brief-description.md` (literal `progress/` at repo root).
-- Unified formatting; descriptive names for easy discovery.
-- Keep `PLAN.md` lean: it tracks remaining work only. Delete completed or obsolete items after each session rather than checking them off — the detail belongs in the session file. Enforced by `make lint-plan-leanness`; see [.llm/skills/lean-planning-docs.md](./.llm/skills/lean-planning-docs.md).
-
-## Sub-agent Loop
-
-1. Use sub-agents for parallel or specialized work.
-2. After a sub-agent completes, have an **adversarial sub-agent** review it critically.
-3. If recommendations exist, have another sub-agent evaluate and implement them.
-4. Repeat until all sub-agents agree the result is exceptional with zero issues (minor or otherwise).
-5. If not using sub-agents, apply this adversarial review loop on the main thread.
+Record the outcome, the command or reading scenario, and the observed before-and-after results in `progress/session-NNN-brief-description.md`. Open detailed issues for follow-up work. Remove completed or obsolete items from `PLAN.md` so it contains only remaining work. See the [planning document guidelines](./.llm/skills/lean-planning-docs.md).
