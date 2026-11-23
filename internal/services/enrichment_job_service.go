@@ -811,7 +811,7 @@ func (s *EnrichmentJobService) runOnePending() error {
 	// per-book goroutine is racing the per-row state, so the bulk
 	// UPDATE is unambiguous (vs the prior per-id loop that could race
 	// with workers still completing).
-	if cancelled || ctx.Err() != nil {
+	if cancelled {
 		if _, err := s.repo.MarkRemainingSkipped(auditCtx, job.ID); err != nil {
 			s.logger.Info("enrichment job service: mark remaining skipped",
 				"jobID", job.ID,
@@ -913,7 +913,7 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 			// in runOnePending handles the audit cleanup with a
 			// non-cancelled context.
 			wg.Wait()
-			return isCancelled()
+			return true
 		}
 		wg.Add(1)
 		go func(id int64) {
@@ -942,7 +942,7 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 		}(bookID)
 	}
 	wg.Wait()
-	return isCancelled()
+	return isCancelled() || ctx.Err() != nil
 }
 
 // processOne runs a single per-book enrichment call and records the

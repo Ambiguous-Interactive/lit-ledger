@@ -1,24 +1,15 @@
 #!/usr/bin/env node
 import test from "node:test";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 
 import {
   API_CONTRACTS_JOB_ID,
   EXPECTED_ALWAYS_GUARD,
   EXPECTED_DIAGNOSTICS_GUARD,
   EXPECTED_CANCEL_IN_PROGRESS,
-  DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES,
   DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID,
   DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
   FORBIDDEN_PULL_REQUEST_TYPE,
@@ -75,6 +66,7 @@ const baseWorkflow = () => ({
       steps: [
         {
           name: "Verify lint prerequisite",
+          shell: "bash",
           if: "${{ needs.lint-workflows.result != 'success' }}",
           run: "exit 1",
         },
@@ -95,6 +87,7 @@ const baseWorkflow = () => ({
       steps: [
         {
           name: "Verify lint prerequisite",
+          shell: "bash",
           if: "${{ needs.lint-workflows.result != 'success' }}",
           run: "exit 1",
         },
@@ -172,6 +165,7 @@ const baseWorkflow = () => ({
       steps: [
         {
           name: "Verify lint prerequisite",
+          shell: "bash",
           if: "${{ needs.lint-frontend.result != 'success' }}",
           run: "exit 1",
         },
@@ -270,25 +264,13 @@ const baseWorkflow = () => ({
       ],
     },
     [DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID]: {
-      "timeout-minutes": DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES,
-      if: EXPECTED_DIAGNOSTICS_GUARD,
-      needs: ["lint-workflows"],
+      "timeout-minutes": 10,
       "runs-on": DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
       steps: [
-        {
-          name: "Verify lint prerequisite",
-          if: "${{ needs.lint-workflows.result != 'success' }}",
-          run: "exit 1",
-        },
         { name: "Setup Node.js", uses: "actions/setup-node@v7" },
         {
           name: "Exercise workspace recovery fixture",
           run: "./scripts/test-windows-workspace-recovery.ps1",
-        },
-        {
-          name: "Exercise full workspace recovery",
-          if: "${{ steps.scope.outputs.full != 'false' }}",
-          run: "./scripts/test-windows-workspace-recovery.ps1 -Full",
         },
         {
           name: "Run dev.ps1 PowerShell tests",
@@ -392,11 +374,25 @@ test("normal job with no if and a timeout passes", () => {
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });
 
+test("each lint prerequisite diagnostic explicitly runs in Bash on matrix runners", () => {
+  for (const shell of [undefined, "pwsh"]) {
+    const workflow = baseWorkflow();
+    const steps = workflow.jobs["test-backend"].steps;
+    const diagnostic = { ...steps[0], run: '[[ "$result" == success ]]' };
+    if (shell === undefined) delete diagnostic.shell;
+    else diagnostic.shell = shell;
+    steps.push(diagnostic);
+    assert.deepEqual(checkCiWorkflowGuards(workflow), [
+      "jobs.test-backend Verify lint prerequisite steps must declare shell: bash",
+    ]);
+  }
+});
+
 test("diagnostics jobs must stop on cancellation", () => {
   const workflow = baseWorkflow();
-  workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].if = "${{ always() }}";
+  workflow.jobs["test-backend"].if = "${{ always() }}";
   assert.deepEqual(checkCiWorkflowGuards(workflow), [
-    `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.if must be ${EXPECTED_DIAGNOSTICS_GUARD}`,
+    `jobs.test-backend.if must be ${EXPECTED_DIAGNOSTICS_GUARD}`,
   ]);
 });
 
@@ -631,17 +627,6 @@ test("Windows ARM64 dev reliability checks must retain required recovery coverag
         `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
       ],
     },
-    {
-      name: "timeout too low for double install smoke",
-      mutate: (workflow) => {
-        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID][
-          "timeout-minutes"
-        ] = DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES - 1;
-      },
-      want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.timeout-minutes must be at least ${DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES} because the Windows ARM64 lane performs npm ci plus an auto-heal clean/reinstall smoke`,
-      ],
-    },
     ...[
       "Setup Node.js",
       "Exercise workspace recovery fixture",
@@ -657,17 +642,14 @@ test("Windows ARM64 dev reliability checks must retain required recovery coverag
       ],
     })),
     {
-      name: "full recovery skipped when scope unknown",
+      name: "full reinstall on the required path",
       mutate: (workflow) => {
-        const step = workflow.jobs[
-          DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID
-        ].steps.find(
-          (item) => item.name === "Exercise full workspace recovery",
-        );
-        step.if = "${{ steps.scope.outputs.full == 'true' }}";
+        workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.push({
+          run: "./scripts/test-windows-workspace-recovery.ps1 -Full",
+        });
       },
       want: [
-        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run full workspace recovery unless the diff proves it unnecessary`,
+        `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must leave full workspace recovery to the nightly workflow`,
       ],
     },
     {
@@ -1377,6 +1359,15 @@ const baseNightlyWorkflow = () => ({
     workflow_dispatch: {},
   },
   jobs: {
+    "windows-workspace-recovery": {
+      "runs-on": DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
+      steps: [
+        {
+          name: "Exercise full workspace recovery",
+          run: "./scripts/test-windows-workspace-recovery.ps1 -Full",
+        },
+      ],
+    },
     "test-backend-race": {
       "timeout-minutes": 60,
       "runs-on": "${{ matrix.os }}",
@@ -1741,6 +1732,77 @@ test("`cargo test` and similar non-go-test commands do NOT trigger the policy", 
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });
 
+test("Go tool caches belong to the job and exact install pins they restore", () => {
+  const { jobs } = parse(
+    readFileSync(
+      new URL("../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    ),
+  );
+  function verify(job, expectedTools) {
+    const cache = job.steps.find((s) => s.uses?.startsWith("actions/cache@"));
+    const legacy = job.steps.find((s) =>
+      s.uses?.startsWith("actions/cache/restore@"),
+    );
+    const commands = job.steps.flatMap((step) => (step.run ?? "").split("\n"));
+    const installs = commands
+      .map((line) =>
+        line
+          .trim()
+          .match(
+            /^(?:bash scripts\/ensure-go-lint-tool\.sh|go install) \S+\/([^/@]+)@([^\s]+)$/,
+          ),
+      )
+      .filter(Boolean);
+    assert.deepEqual(
+      installs.map(([, tool]) => tool),
+      expectedTools,
+    );
+    assert.equal(cache.with["restore-keys"], undefined);
+    if (expectedTools.includes("govulncheck")) {
+      assert.equal(
+        cache.with.key,
+        "${{ runner.os }}-go-govulncheck-" + installs[0][2],
+      );
+      return;
+    }
+    const prefix =
+      "${{ runner.os }}-${{ runner.arch }}-go-${{ steps.go.outputs.go-version }}-";
+    assert.equal(
+      cache.with.key,
+      prefix + installs.map(([, tool, pin]) => tool + "-" + pin).join("-"),
+    );
+    assert.deepEqual(
+      cache.with.path.trim().split("\n"),
+      expectedTools.map((tool) => "~/go/bin/" + tool),
+    );
+    assert.equal(legacy.if, "${{ steps.tools.outputs.cache-hit != 'true' }}");
+    assert.deepEqual(legacy.with, {
+      path: "~/go/bin",
+      key: "${{ runner.os }}-go-lint-tools-staticcheck-v0.8.2-golangci-lint-v2.15.0-goimports-v0.53.0",
+    });
+  }
+  for (const [jobId, tools] of [
+    ["staticcheck-backend", ["staticcheck"]],
+    ["lint-backend", ["golangci-lint", "goimports"]],
+    ["vulncheck-backend", ["govulncheck"]],
+  ]) {
+    verify(jobs[jobId], tools);
+    const drifted = structuredClone(jobs[jobId]);
+    drifted.steps.find((s) => s.uses?.startsWith("actions/cache@")).with.key +=
+      "0";
+    assert.throws(() => verify(drifted, tools), assert.AssertionError);
+  }
+  const wrongPath = structuredClone(jobs["lint-backend"]);
+  wrongPath.steps.find((s) =>
+    s.uses?.startsWith("actions/cache/restore@"),
+  ).with.path = "~/go/bin/golangci-lint";
+  assert.throws(
+    () => verify(wrongPath, ["golangci-lint", "goimports"]),
+    assert.AssertionError,
+  );
+});
+
 test("CI starts independent checks immediately and shares one same-run frontend build", () => {
   const { jobs } = parse(
     readFileSync(
@@ -1750,6 +1812,7 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   );
   for (const job of [
     "lint-backend",
+    "staticcheck-backend",
     "vet-backend",
     "test-backend",
     "test-backend-coverage",
@@ -1760,6 +1823,19 @@ test("CI starts independent checks immediately and shares one same-run frontend 
     assert.ok(jobs[job], job);
     assert.equal(jobs[job].needs, undefined, job);
   }
+  const staticcheckSteps = jobs["staticcheck-backend"].steps;
+  const lintSteps = jobs["lint-backend"].steps;
+  assert.ok(staticcheckSteps.some((step) => step.name === "Run staticcheck"));
+  assert.ok(
+    staticcheckSteps.some(
+      (step) => step.with?.name === "backend-staticcheck-report",
+    ),
+  );
+  assert.ok(lintSteps.some((step) => step.name === "Run golangci-lint"));
+  assert.ok(!lintSteps.some((step) => step.name === "Run staticcheck"));
+  assert.ok(
+    !staticcheckSteps.some((step) => step.name === "Run golangci-lint"),
+  );
   const vetJobs = Object.keys(jobs).filter((job) =>
     jobs[job].steps.some((step) => /^\s*go vet /m.test(step.run ?? "")),
   );
@@ -1795,90 +1871,73 @@ test("CI starts independent checks immediately and shares one same-run frontend 
   );
 });
 
-test("Windows recovery exercises a real fixture and the full repository nightly", () => {
+test("Windows PR recovery runs its fixture and PowerShell suite independently", () => {
   const jobs = parse(
     readFileSync(
       new URL("../.github/workflows/ci.yml", import.meta.url),
       "utf8",
     ),
   ).jobs;
-  const steps = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps;
-  const fixture = steps.find(
-    (step) => step.run === "./scripts/test-windows-workspace-recovery.ps1",
+  const job = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
+  assert.equal(job.needs, undefined);
+  assert.equal(job.if, undefined);
+  const commands = job.steps.filter((step) => step.run).map((step) => step.run);
+  assert.deepEqual(commands, [
+    "./scripts/test-windows-workspace-recovery.ps1",
+    "./scripts/dev.ps1.test.ps1",
+  ]);
+  const setup = job.steps.find((step) =>
+    step.uses?.startsWith("actions/setup-node@"),
   );
-  assert.ok(fixture);
-  assert.equal(fixture.if, undefined);
-  const full = steps.find(
-    (step) =>
-      step.run === "./scripts/test-windows-workspace-recovery.ps1 -Full",
-  );
-  assert.equal(full?.if, "${{ steps.scope.outputs.full != 'false' }}");
-  const nightly = parse(
-    readFileSync(
-      new URL("../.github/workflows/ci-nightly-race.yml", import.meta.url),
-      "utf8",
-    ),
-  );
-  assert.ok(nightly.on.schedule.length);
-  assert.ok(
-    Object.values(nightly.jobs).some(
-      (job) =>
-        job["runs-on"] === DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER &&
-        !job.if &&
-        job.steps.some((step) => step.run === full.run && !step.if),
-    ),
-  );
+  assert.equal(setup.with["package-manager-cache"], false);
+  assert.equal(setup.with.cache, undefined);
 });
 
-test("Windows full recovery diff includes manifest deletions and defaults to full on unknown revisions", (t) => {
-  const jobs = parse(
-    readFileSync(
-      new URL("../.github/workflows/ci.yml", import.meta.url),
-      "utf8",
-    ),
-  ).jobs;
-  const selector = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].steps.find(
-    (s) => s.id === "scope",
+test("nightly full Windows recovery cannot skip or ignore failures", () => {
+  const yaml = readFileSync(
+    new URL("../.github/workflows/ci-nightly-race.yml", import.meta.url),
+    "utf8",
   );
-  const cwd = mkdtempSync(join(tmpdir(), "lit-recovery-scope-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const git = (...args) =>
-    execFileSync(
-      "git",
-      [
-        "-c",
-        "user.name=test",
-        "-c",
-        "user.email=test@example.invalid",
-        ...args,
-      ],
-      { cwd, encoding: "utf8" },
-    ).trim();
-  git("init", "--quiet");
-  const check = (base, expected) => {
-    const output = join(cwd, ".git", "scope-output");
-    writeFileSync(output, "");
-    execFileSync("bash", ["-eu", "-c", selector.run], {
-      cwd,
-      env: { ...process.env, BASE_SHA: base, GITHUB_OUTPUT: output },
-      stdio: "pipe",
-    });
-    assert.equal(readFileSync(output, "utf8").trim(), `full=${expected}`);
-  };
-  mkdirSync(join(cwd, "packages/example"), { recursive: true });
-  writeFileSync(join(cwd, "packages/example/package.json"), "{}");
-  git("add", ".");
-  git("commit", "--quiet", "-m", "base");
-  const base = git("rev-parse", "HEAD");
-  writeFileSync(join(cwd, "README.md"), "edit");
-  git("add", ".");
-  git("commit", "--quiet", "-m", "ordinary edit");
-  check(base, false);
-  check("", true);
-  check("0".repeat(40), true);
-  git("mv", "packages/example/package.json", "old-manifest");
-  git("commit", "--quiet", "-m", "rename away from dependency manifest");
-  check(base, true);
+  for (const mutate of [
+    (workflow) => {
+      delete workflow.jobs["windows-workspace-recovery"];
+    },
+    (workflow) => {
+      workflow.on.pull_request = {};
+    },
+    (workflow) => {
+      workflow.on.schedule = [{ cron: "0 0 1 1 *" }];
+    },
+    (workflow) => {
+      workflow.jobs["windows-workspace-recovery"]["runs-on"] = "windows-latest";
+    },
+    (workflow) => {
+      workflow.jobs["windows-workspace-recovery"].needs = "test-backend-race";
+    },
+    (workflow) => {
+      workflow.jobs["windows-workspace-recovery"].if = "${{ false }}";
+    },
+    (workflow) => {
+      workflow.jobs["windows-workspace-recovery"]["continue-on-error"] = true;
+    },
+    (workflow) => {
+      workflow.jobs["windows-workspace-recovery"].steps.at(-1).if =
+        "${{ false }}";
+    },
+    (workflow) => {
+      workflow.jobs["windows-workspace-recovery"].steps.at(-1)[
+        "continue-on-error"
+      ] = true;
+    },
+    (workflow) => {
+      workflow.jobs["windows-workspace-recovery"].steps.at(-1).run =
+        "./scripts/test-windows-workspace-recovery.ps1";
+    },
+  ]) {
+    const workflow = parse(yaml);
+    mutate(workflow);
+    assert.ok(checkCiNightlyRaceWorkflow(workflow).length, mutate.toString());
+  }
 });
 
 test("Go matrix dispatch rejects a fixed package shard", () => {

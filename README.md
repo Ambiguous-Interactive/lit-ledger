@@ -90,6 +90,12 @@ node --test scripts/check-ci-workflow-guards.test.mjs
 
 Go reuses compiled dependencies and executes the selected test on each invocation. Vitest watch reruns the selected suite when a dependency changes. Confirm the named test ran, see the new assertion fail, then make it pass. Use the existing staging preflights and full merge gates for broader verification.
 
+Every PR runs the native Windows ARM64 workspace recovery fixture and PowerShell launcher tests, including PRs that change dependencies. The complete repository install, recovery and Vite smoke run nightly at 08:17 UTC. To request an extra full check, use **Actions → CI Nightly (Race and Windows Recovery) → Run workflow** or run:
+
+```bash
+gh workflow run ci-nightly-race.yml --ref main
+```
+
 To measure a rollout with authenticated GitHub CLI access, set `ROLLOUT_UTC` to the UTC timestamp of the merge and run the reporter.
 
 ```bash

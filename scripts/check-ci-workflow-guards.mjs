@@ -88,7 +88,7 @@ export const TEST_FRONTEND_E2E_DIAGNOSTICS_ACTION_REF =
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID =
   "dev-script-reliability-windows";
 export const DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER = "windows-11-arm";
-export const DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES = 30;
+const WINDOWS_NIGHTLY_RECOVERY_JOB_ID = "windows-workspace-recovery";
 export const API_CONTRACTS_JOB_ID = "api-contracts";
 // Race/coverage cadence policy (see .llm/context.md rule 53). The PR/push/
 // merge_group `test-backend` job MUST NOT pass -race or -coverprofile (their
@@ -477,22 +477,6 @@ const validatePlanDocConsistencyJob = (jobs, errors) => {
   }
 };
 
-const jobRunsOnWindowsArm64 = (job) => {
-  const runsOn = job?.["runs-on"];
-  if (runsOn === DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER) {
-    return true;
-  }
-  if (typeof runsOn === "string" && runsOn.includes("matrix.")) {
-    const matrix = job?.strategy?.matrix;
-    const osValues = asArray(matrix?.os);
-    return osValues.includes(DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER);
-  }
-  if (Array.isArray(runsOn)) {
-    return runsOn.includes(DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER);
-  }
-  return false;
-};
-
 const validateWindowsDevReliabilityJob = (jobs, errors) => {
   const job = jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID];
   if (!job || typeof job !== "object" || Array.isArray(job)) {
@@ -500,23 +484,16 @@ const validateWindowsDevReliabilityJob = (jobs, errors) => {
     return;
   }
 
-  if (!jobRunsOnWindowsArm64(job)) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID} must run on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
-    );
-  }
-  if (
-    typeof job["timeout-minutes"] === "number" &&
-    job["timeout-minutes"] < DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES
-  ) {
-    record(
-      errors,
-      `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.timeout-minutes must be at least ${DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES} because the Windows ARM64 lane performs npm ci plus an auto-heal clean/reinstall smoke`,
-    );
-  }
-
   const jobId = DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID;
+  if (job["runs-on"] !== DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER) {
+    record(
+      errors,
+      `jobs.${jobId} must run on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
+    );
+  }
+  for (const key of ["needs", "continue-on-error"]) {
+    if (hasOwn(job, key)) record(errors, `jobs.${jobId} must not set ${key}`);
+  }
   if (
     findStepIndex(
       job,
@@ -537,18 +514,14 @@ const validateWindowsDevReliabilityJob = (jobs, errors) => {
     name: "Run dev.ps1 PowerShell tests",
     line: "./scripts/dev.ps1.test.ps1",
   });
-  const fullCheck = asArray(job.steps).find(
-    (step) =>
-      stepRun(step) === "./scripts/test-windows-workspace-recovery.ps1 -Full",
-  );
   if (
-    !fullCheck ||
-    hasOwn(fullCheck, "continue-on-error") ||
-    normalizeExpression(fullCheck.if) !== "steps.scope.outputs.full != 'false'"
+    asArray(job.steps).some((step) =>
+      /test-windows-workspace-recovery\.ps1[^\n]*-full/i.test(stepRun(step)),
+    )
   ) {
     record(
       errors,
-      `jobs.${jobId} must run full workspace recovery unless the diff proves it unnecessary`,
+      `jobs.${jobId} must leave full workspace recovery to the nightly workflow`,
     );
   }
 };
@@ -977,6 +950,18 @@ export const checkCiWorkflowGuards = (workflow) => {
       );
       continue;
     }
+    if (
+      asArray(job.steps).some(
+        (step) =>
+          stepName(step) === "Verify lint prerequisite" &&
+          step.shell !== "bash",
+      )
+    ) {
+      record(
+        errors,
+        `jobs.${jobId} Verify lint prerequisite steps must declare shell: bash`,
+      );
+    }
     // Diagnostics jobs (a "Verify ... prerequisite" step) carry exactly
     // `${{ !cancelled() }}` so an upstream failure still gets diagnostics
     // and a superseding run can stop the job. Normal jobs carry no `if:`.
@@ -1151,11 +1136,23 @@ export const checkCiNightlyRaceWorkflow = (workflow) => {
       "nightly race workflow `on` must be a mapping with schedule + workflow_dispatch",
     );
   } else {
-    const schedules = asArray(trigger.schedule);
-    if (schedules.length === 0) {
+    if (
+      Object.keys(trigger).some(
+        (event) => !["schedule", "workflow_dispatch"].includes(event),
+      )
+    ) {
       record(
         errors,
-        "nightly race workflow `on.schedule` must define at least one cron entry (otherwise -race never runs)",
+        "full Windows recovery may only run on schedule or workflow_dispatch",
+      );
+    }
+    const schedules = asArray(trigger.schedule);
+    if (
+      !schedules.some((entry) => /^\d+\s+\d+\s+\*\s+\*\s+\*$/.test(entry?.cron))
+    ) {
+      record(
+        errors,
+        "nightly race workflow `on.schedule` must define a daily cron for race and full Windows recovery",
       );
     }
     if (!Object.hasOwn(trigger, "workflow_dispatch")) {
@@ -1169,6 +1166,29 @@ export const checkCiNightlyRaceWorkflow = (workflow) => {
   if (!jobs || typeof jobs !== "object" || Array.isArray(jobs)) {
     record(errors, "nightly race workflow jobs must be a mapping");
     return errors;
+  }
+  const recovery = jobs[WINDOWS_NIGHTLY_RECOVERY_JOB_ID];
+  if (
+    !recovery ||
+    recovery["runs-on"] !== DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER
+  ) {
+    record(
+      errors,
+      `nightly workflow must run ${WINDOWS_NIGHTLY_RECOVERY_JOB_ID} on ${DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER}`,
+    );
+  } else {
+    for (const key of ["needs", "if", "continue-on-error"]) {
+      if (hasOwn(recovery, key))
+        record(
+          errors,
+          `jobs.${WINDOWS_NIGHTLY_RECOVERY_JOB_ID} must not set ${key}`,
+        );
+    }
+    requireStrictRunStep(recovery, errors, {
+      jobId: WINDOWS_NIGHTLY_RECOVERY_JOB_ID,
+      name: "Exercise full workspace recovery",
+      line: "./scripts/test-windows-workspace-recovery.ps1 -Full",
+    });
   }
   const job = jobs[CI_NIGHTLY_RACE_JOB_ID];
   if (!job || typeof job !== "object" || Array.isArray(job)) {

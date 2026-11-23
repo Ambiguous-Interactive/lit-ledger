@@ -81,8 +81,8 @@ the PR number, push on `github.ref`, merge_group on its unique queued
 ref, so those keyspaces are disjoint and `true` never cross-cancels PR vs
 push vs merge-queue runs.
 
-The Windows ARM64 job uses `if: ${{ !cancelled() }}` to report prerequisite
-failures and stop superseded work. Independent lint and test jobs start as
+The Windows ARM64 workspace fixture and PowerShell tests start alongside
+independent lint and test jobs. All start as
 soon as runners are available. Binary builds and Playwright consume the
 same frontend artifact. Each producer and consumer is a direct dependency
 of `CI Success`, so a failed producer also blocks the merge. Every job

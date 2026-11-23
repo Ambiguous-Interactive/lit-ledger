@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -624,56 +625,73 @@ func TestEnrichmentJobService_CancelObservedBetweenBooks(t *testing.T) {
 	t.Fatalf("job did not reach cancelled state")
 }
 
-// TestEnrichmentJobService_StopMidJobMarksAuditRows pins M4: when Stop
-// is called mid-execution, the per-book audit rows MUST land in a
-// terminal status (skipped/failed/succeeded) — the post-Stop write path
-// uses a Background-derived ctx specifically to avoid the
-// cancelled-ctx-leaks-pending-rows failure mode.
 func TestEnrichmentJobService_StopMidJobMarksAuditRows(t *testing.T) {
 	t.Parallel()
-	// Block forever in the enricher so Stop is observed mid-flight.
-	block := make(chan struct{})
-	enricher := &fakeBookEnricher{fn: func(int64) error {
-		<-block
-		return nil
-	}}
-	svc, repo := newTestEnrichmentService(t, []int64{1, 2, 3, 4, 5, 6, 7, 8}, enricher)
-	if err := svc.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	id, _, err := svc.Enqueue(context.Background(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
-	if err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
-	// Wait until the worker is actually mid-flight.
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if enricher.callCount() > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if enricher.callCount() == 0 {
-		close(block)
-		t.Fatalf("worker did not start before Stop")
-	}
-	// Unblock the in-flight goroutines so wg.Wait() in runJob can return.
-	close(block)
-	stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := svc.Stop(stopCtx); err != nil {
-		t.Fatalf("Stop: %v", err)
-	}
+	for _, tc := range []struct {
+		name       string
+		books      []int64
+		lateCancel bool
+	}{
+		{name: "last book in flight when context cancelled", books: []int64{1}},
+		{name: "stop signal before context cancellation", books: []int64{1, 2}, lateCancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				block := make(chan struct{})
+				enricher := &fakeBookEnricher{fn: func(int64) error {
+					<-block
+					return nil
+				}}
+				svc, repo := newTestEnrichmentService(t, tc.books, enricher)
+				svc.workerLimit = 1
+				if err := svc.Start(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				id, _, err := svc.Enqueue(t.Context(), EnqueueRequest{Filter: models.EnrichmentFilter{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if got := enricher.callCount(); got != 1 {
+					t.Fatalf("in-flight books = %d, want 1", got)
+				}
 
-	// Verify no per-book row is left at 'pending'.
-	books, _, err := repo.ListJobBooks(context.Background(), id, 100, 0)
-	if err != nil {
-		t.Fatalf("ListJobBooks: %v", err)
-	}
-	for _, b := range books {
-		if b.Status == models.EnrichmentJobBookStatusPending {
-			t.Errorf("book %d left at pending after Stop", b.BookID)
-		}
+				// Stop signals the scheduler and cancels the provider context.
+				// Let the scheduler drain on either side of context cancellation.
+				cancel := svc.cancelCtx
+				svc.cancelCtx = func() {
+					if !tc.lateCancel {
+						cancel()
+					}
+					synctest.Wait()
+					close(block)
+					synctest.Wait()
+					cancel()
+				}
+				if err := svc.Stop(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				books, _, err := repo.ListJobBooks(t.Context(), id, 100, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				counts := make(map[models.EnrichmentJobBookStatus]int)
+				for _, book := range books {
+					counts[book.Status]++
+				}
+				wantSkipped := len(tc.books) - 1
+				if len(books) != len(tc.books) || counts[models.EnrichmentJobBookStatusSucceeded] != 1 || counts[models.EnrichmentJobBookStatusSkipped] != wantSkipped {
+					t.Errorf("book outcomes = %v, want 1 succeeded and %d skipped", counts, wantSkipped)
+				}
+				job, err := repo.GetJob(t.Context(), id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if job.Status != models.EnrichmentJobStatusCancelled {
+					t.Errorf("job status = %s, want cancelled", job.Status)
+				}
+			})
+		})
 	}
 }
 

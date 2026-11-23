@@ -117,7 +117,7 @@ if [[ -f "$MAKEFILE" ]]; then
 fi
 
 # Windows dev-script reliability lane: a dedicated Windows ARM64 job must run
-# the dev.ps1 PowerShell tests and Vite workspace smoke check on a real Windows
+# the dev.ps1 PowerShell tests and workspace fixture on a real Windows
 # kernel. The lane must be wired into the single-gate ci-success aggregation so
 # a red Windows lane cannot launder green.
 assert_fixed_string_in_file '  dev-script-reliability-windows:' \
@@ -133,8 +133,8 @@ assert_pattern_in_file 'runs-on:[[:space:]]*windows-11-arm' \
 # (`stepUses(step).startsWith("actions/setup-node@")`).
 assert_pattern_in_file 'uses:[[:space:]]*actions/setup-node@v[0-9]+' \
     "dev-script-reliability-windows must setup Node.js" "$CI_WORKFLOW"
-assert_fixed_string_in_file 'run: ./scripts/test-windows-workspace-recovery.ps1 -Full' \
-    "Windows CI must invoke full recovery on installation-sensitive changes" "$CI_WORKFLOW"
+assert_fixed_string_in_file 'run: ./scripts/test-windows-workspace-recovery.ps1' \
+    "Windows CI must exercise the workspace recovery fixture" "$CI_WORKFLOW"
 assert_pattern_in_file '^[[:space:]]*& npm ci[[:space:]]*$' \
     "recovery must start with a real lockfile installation" "$WINDOWS_RECOVERY_SCRIPT"
 assert_fixed_string_in_file "Assert-FrontendDepsUsable -RepoRoot \$testRoot" \

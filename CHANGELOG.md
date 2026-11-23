@@ -321,6 +321,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Mark remaining books as skipped when shutdown interrupts a bulk enrichment job.
+
 - Fix Windows launcher workspace recovery when the optional rimraf tool is missing and native cleanup succeeds.
 
 - Preserve keyboard focus while an open dialog rerenders.

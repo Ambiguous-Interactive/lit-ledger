@@ -87,8 +87,7 @@ surfaces:
 - The Windows dev-script reliability lane MUST run on `windows-11-arm`, remain
   in `ci-success.needs`, and run the isolated npm recovery fixture and
   `./scripts/dev.ps1.test.ps1`. The full-repo clean reinstall and Vite smoke
-  run for dependency, launcher and workflow changes, unknown diff scope, and
-  nightly. Both fixtures exercise the launcher’s production workspace probe and heal functions.
+  run nightly and on manual dispatch. Both fixtures exercise the launcher’s production workspace probe and heal functions.
 
 ## Validation
 
