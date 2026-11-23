@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -271,6 +272,50 @@ func TestIdentityServiceRedeemInvitation(t *testing.T) {
 		}
 		if result.Principal.Session.UserAgent != "redeem-library-test" {
 			t.Fatalf("Session UserAgent = %q, want redeem-library-test", result.Principal.Session.UserAgent)
+		}
+	})
+
+	t.Run("returns the committed role when membership reads are unavailable", func(t *testing.T) {
+		t.Parallel()
+		s := newSetup(t, "redeem-without-membership-reader")
+		library := &models.Library{Name: "Invitation reader"}
+		if _, err := db.NewLibraryRepository(s.database).Create(ctx, library); err != nil {
+			t.Fatal(err)
+		}
+		rawInvite := s.issuedRawInviteToken(models.InvitationRoleReader, "Reader", models.FormatLibraryScope(library.ID), "")
+		readUnavailable := newTestIdentityDB(t)
+		if err := readUnavailable.Reader().Close(); err != nil {
+			t.Fatal(err)
+		}
+		s.svc.WithMemberships(db.NewLibraryMembershipRepository(readUnavailable))
+		s.svc.token = func() (string, error) { return "redeem-without-membership-reader", nil }
+		result, err := s.svc.RedeemInvitation(ctx, RedeemInvitationInput{InvitationToken: rawInvite})
+		tokenHash, hashErr := models.HashInvitationToken(rawInvite)
+		if hashErr != nil {
+			t.Fatal(hashErr)
+		}
+		redeemed, lookupErr := db.NewInvitationRepository(s.database).GetByTokenHash(ctx, tokenHash)
+		if lookupErr != nil || redeemed.RedeemedByUserID == nil {
+			t.Fatalf("redemption did not commit: invitation = %+v, err = %v", redeemed, lookupErr)
+		}
+		if err != nil {
+			t.Fatalf("RedeemInvitation with unavailable membership reader: %v", err)
+		}
+		if result.Principal.User.ID != *redeemed.RedeemedByUserID {
+			t.Fatalf("response user = %d, want redeemed user %d", result.Principal.User.ID, *redeemed.RedeemedByUserID)
+		}
+		want := map[int64]string{library.ID: models.InvitationRoleReader}
+		if !maps.Equal(result.Principal.LibraryRoles, want) {
+			t.Fatalf("redemption roles = %v, want %v", result.Principal.LibraryRoles, want)
+		}
+
+		s.svc.WithMemberships(db.NewLibraryMembershipRepository(s.database))
+		principal, err := s.svc.AuthenticateBearerToken(ctx, result.SessionToken)
+		if err != nil {
+			t.Fatalf("authenticating the returned session: %v", err)
+		}
+		if principal.User.ID != result.Principal.User.ID || !maps.Equal(principal.LibraryRoles, want) {
+			t.Fatalf("session user = %d, roles = %v, want user %d and roles %v", principal.User.ID, principal.LibraryRoles, result.Principal.User.ID, want)
 		}
 	})
 

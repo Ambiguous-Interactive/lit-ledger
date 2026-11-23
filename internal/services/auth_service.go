@@ -984,7 +984,7 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 	grantInstanceAdmin := invitation.Role == models.InvitationRoleInstanceAdmin
 	grantedBy := invitation.CreatedByUserID
 
-	admin, err := s.bootstrapRepo.RedeemInvitation(ctx, tokenHash, user, session, grantInstanceAdmin, grantedBy)
+	grant, err := s.bootstrapRepo.RedeemInvitation(ctx, tokenHash, user, session, grantInstanceAdmin, grantedBy)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			// Concurrent redemption (or a state change between pre-fetch
@@ -1017,16 +1017,18 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 		}
 		return nil, err
 	}
-	libraryRoles, err := s.loadLibraryRoles(ctx, user.ID)
-	if err != nil {
-		return nil, err
+	// The new account only has the grant created during redemption. Reading
+	// it again could fail after the invitation has already been consumed.
+	var libraryRoles map[int64]string
+	if membership := grant.LibraryMembership; membership != nil {
+		libraryRoles = map[int64]string{membership.LibraryID: membership.Role}
 	}
 
 	return &RedeemInvitationResult{
 		Principal: AuthPrincipal{
 			User:          userView(*user),
 			Session:       sessionView(*session),
-			InstanceAdmin: grantInstanceAdmin && admin != nil,
+			InstanceAdmin: grant.InstanceAdmin != nil,
 			LibraryRoles:  libraryRoles,
 		},
 		Invitation:   invitationView(*invitation),

@@ -82,6 +82,14 @@ if errors.As(err, &ve) {
 5. **Use custom types** when callers need structured error data
 6. **Never panic** in library code
 
+## One-use operations
+
+Before committing a write that consumes an invitation or rotates a session, make
+sure the response needs no further fallible database reads. Return the committed
+grant and session details from the write path when the transaction already has
+them. Test a read failure and check which credential the caller can still use.
+See the [invitation redemption regression](../../progress/session-212-invitation-redemption.md).
+
 ---
 
 ## Related Skills

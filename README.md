@@ -9,7 +9,7 @@ Library Management Software!
 - **Calibre Library Backup**: integrated into `/settings#backups` alongside manual database backups, with verification, retention, and bandwidth controls. The legacy `/backup/calibre` URL and `mega-backup` API prefix keep working for one release as redirects.
 - **Metadata enrichment**: open a book and choose Enrich to review provider matches. Use Other matches to compare ISBN-less results across writing systems. Bulk enrichment fills missing edition details from candidates with matching ISBN evidence. Review the matches manually if no provider verifies the book’s ISBN.
 - **In-app filesystem picker**: every path input across the wizard, settings, sync, and backup flows uses the allowlisted server-side file browser, so users never hand-type paths.
-- **Library invitations**: open Lit Ledger at an address the recipient can reach. In Memberships, select a library and create an invitation. Choose **Copy invitation link** and share the single-use link with the recipient. Opening it fills in the invitation code. If clipboard access is unavailable, select and copy the link from the field.
+- **Library invitations**: open Lit Ledger at an address the recipient can reach. In Memberships, select a library and create an invitation. Choose **Copy invitation link** and share the single-use link with the recipient. Opening it fills in the invitation code. Choose **Redeem invitation** to sign in with the granted library role. If clipboard access is unavailable, select and copy the link from the field.
 
 ## Setup / First Run
 

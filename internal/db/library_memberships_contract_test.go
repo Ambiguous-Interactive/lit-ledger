@@ -666,13 +666,14 @@ func runLibraryInvitationRedemptionMembershipContract(
 		TokenHash: mustIdentityContractSessionHash(t, "library-redemption-membership-session"),
 		ExpiresAt: farFuture,
 	}
-	admin, err := bootstrapRepo.RedeemInvitation(ctx, invite.TokenHash, user, session, false, &inviterUserID)
+	grant, err := bootstrapRepo.RedeemInvitation(ctx, invite.TokenHash, user, session, false, &inviterUserID)
 	if err != nil {
 		t.Fatalf("RedeemInvitation(library membership) returned error: %v", err)
 	}
-	if admin != nil {
-		t.Fatalf("RedeemInvitation(library membership) admin = %+v, want nil", admin)
+	if grant.InstanceAdmin != nil || grant.LibraryMembership == nil {
+		t.Fatalf("RedeemInvitation(library membership) grant = %+v, want library membership only", grant)
 	}
+	assertLibraryMembership(t, grant.LibraryMembership, library.ID, user.ID, models.InvitationRoleContributor, &inviterUserID)
 	membership, err := membershipRepo.Get(ctx, library.ID, user.ID)
 	if err != nil {
 		t.Fatalf("Get(redemption membership) returned error: %v", err)

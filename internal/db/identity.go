@@ -871,13 +871,18 @@ func (r *IdentityBootstrapRepository) BootstrapFirstAdmin(ctx context.Context, u
 	return admin, nil
 }
 
+// InvitationRedemptionGrant is the grant committed for a newly invited account.
+type InvitationRedemptionGrant struct {
+	InstanceAdmin     *models.InstanceAdmin
+	LibraryMembership *models.LibraryMembership
+}
+
 // RedeemInvitation atomically materializes an invited account from a
-// single-use invitation: it inserts the user, optionally inserts an
-// instance-admin grant, guards the invitation update (so concurrent
-// redemptions collapse to one winner), and inserts the initial bearer
-// session. All inserts share one transaction so a guard miss
-// (already-redeemed, revoked, or expired invitation) rolls back the
-// freshly-inserted user/admin/session rows.
+// single-use invitation: it inserts the user and the library membership or
+// instance-admin grant, guards the invitation update, and inserts the initial
+// bearer session. An already-redeemed, revoked, or expired invitation rolls
+// back the new rows. The returned grant and the IDs on user and session
+// describe the committed transaction.
 //
 // Concurrency guarantee: the UPDATE on `invitations` is the single
 // source of truth for redemption uniqueness. Two concurrent
@@ -894,7 +899,7 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	session *models.Session,
 	grantInstanceAdmin bool,
 	grantedByUserID *int64,
-) (*models.InstanceAdmin, error) {
+) (*InvitationRedemptionGrant, error) {
 	if user == nil {
 		return nil, fmt.Errorf("user is nil")
 	}
@@ -1096,7 +1101,7 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	user.ID = userID
 	session.UserID = userID
 	session.ID = sessionID
-	return admin, nil
+	return &InvitationRedemptionGrant{InstanceAdmin: admin, LibraryMembership: libraryMembership}, nil
 }
 
 func isIdentityBootstrapSingletonErr(err error) bool {

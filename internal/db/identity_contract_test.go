@@ -723,12 +723,12 @@ func runIdentityRedemptionSubCases(
 		UserAgent: "identity-contract-redeem-library",
 		IPAddress: "127.0.0.1",
 	}
-	gotAdmin, err := bootstrapRepo.RedeemInvitation(ctx, libraryInvite.TokenHash, libraryUser, librarySession, false, &inviterUserID)
+	libraryGrant, err := bootstrapRepo.RedeemInvitation(ctx, libraryInvite.TokenHash, libraryUser, librarySession, false, &inviterUserID)
 	if err != nil {
 		t.Fatalf("RedeemInvitation(library) returned error: %v", err)
 	}
-	if gotAdmin != nil {
-		t.Fatalf("RedeemInvitation(library) admin = %+v, want nil for library role", gotAdmin)
+	if libraryGrant.InstanceAdmin != nil || libraryGrant.LibraryMembership == nil {
+		t.Fatalf("RedeemInvitation(library) grant = %+v, want library membership only", libraryGrant)
 	}
 	if libraryUser.ID <= 0 || librarySession.ID <= 0 || librarySession.UserID != libraryUser.ID {
 		t.Fatalf("library redemption IDs not populated: user=%+v session=%+v", libraryUser, librarySession)
@@ -785,10 +785,14 @@ func runIdentityRedemptionSubCases(
 		TokenHash: mustIdentityContractSessionHash(t, "redeem-admin-session-token-hash"),
 		ExpiresAt: farFuture,
 	}
-	gotAdminGrant, err := bootstrapRepo.RedeemInvitation(ctx, adminInvite.TokenHash, adminUser, adminSession, true, &inviterUserID)
+	adminGrant, err := bootstrapRepo.RedeemInvitation(ctx, adminInvite.TokenHash, adminUser, adminSession, true, &inviterUserID)
 	if err != nil {
 		t.Fatalf("RedeemInvitation(admin) returned error: %v", err)
 	}
+	if adminGrant.LibraryMembership != nil {
+		t.Fatalf("RedeemInvitation(admin) returned a library grant: %+v", adminGrant.LibraryMembership)
+	}
+	gotAdminGrant := adminGrant.InstanceAdmin
 	if gotAdminGrant == nil || gotAdminGrant.UserID != adminUser.ID || gotAdminGrant.Bootstrap || gotAdminGrant.GrantedByUserID == nil || *gotAdminGrant.GrantedByUserID != inviterUserID {
 		t.Fatalf("admin redemption grant = %+v, want non-bootstrap grant for user %d granted by %d", gotAdminGrant, adminUser.ID, inviterUserID)
 	}
