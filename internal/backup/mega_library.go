@@ -227,7 +227,7 @@ func (e *MegaLibraryEngine) Verify(ctx context.Context, destPath string, manifes
 			sampleSize = len(manifest)
 		}
 
-		// Pick random sample indices.
+		//#nosec G404 -- statistical spot-check sampling requires no cryptographic randomness
 		indices := rand.Perm(len(manifest))[:sampleSize]
 
 		for _, idx := range indices {

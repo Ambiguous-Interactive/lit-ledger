@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/notifications"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -22,7 +22,7 @@ func NewPushHandler(svc *notifications.WebPushService) *PushHandler {
 }
 
 // GetVAPIDKey returns the public VAPID key for frontend subscription.
-func (h *PushHandler) GetVAPIDKey(c echo.Context) error {
+func (h *PushHandler) GetVAPIDKey(c *echo.Context) error {
 	key, err := h.svc.GetVAPIDPublicKey(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -33,7 +33,7 @@ func (h *PushHandler) GetVAPIDKey(c echo.Context) error {
 }
 
 // Subscribe registers a new push subscription.
-func (h *PushHandler) Subscribe(c echo.Context) error {
+func (h *PushHandler) Subscribe(c *echo.Context) error {
 	var req struct {
 		Endpoint  string `json:"endpoint"`
 		KeyP256dh string `json:"keyP256dh"`
@@ -75,7 +75,7 @@ func (h *PushHandler) Subscribe(c echo.Context) error {
 }
 
 // Unsubscribe removes a push subscription by endpoint.
-func (h *PushHandler) Unsubscribe(c echo.Context) error {
+func (h *PushHandler) Unsubscribe(c *echo.Context) error {
 	var req struct {
 		Endpoint string `json:"endpoint"`
 	}
@@ -109,7 +109,7 @@ type subscriptionSummary struct {
 }
 
 // ListSubscriptions returns the caller's own push subscriptions with keys redacted.
-func (h *PushHandler) ListSubscriptions(c echo.Context) error {
+func (h *PushHandler) ListSubscriptions(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -139,7 +139,7 @@ func (h *PushHandler) ListSubscriptions(c echo.Context) error {
 // TestPush sends a test notification to push-enabled subscribers.
 // Route middleware protects this endpoint with unsafe-admin access checks and
 // rate limiting; see RegisterRoutes for policy configuration.
-func (h *PushHandler) TestPush(c echo.Context) error {
+func (h *PushHandler) TestPush(c *echo.Context) error {
 	payload := &notifications.PushPayload{
 		Title:    "Test Notification",
 		Body:     "Web push is working!",

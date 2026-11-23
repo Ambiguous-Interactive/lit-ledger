@@ -61,7 +61,7 @@ func TestHostBindSourceContract(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parser.ParseFile(%q): %v", path, err)
 			}
-			mountNames, _, imported := testutil.ImportLocalNames(fileAST, "github.com/docker/docker/api/types/mount")
+			mountNames, _, imported := testutil.ImportLocalNames(fileAST, "github.com/moby/moby/api/types/mount")
 			if !imported {
 				continue
 			}
@@ -199,7 +199,7 @@ func TestHostBindSourceContract(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parser.ParseFile(%q): %v", path, err)
 			}
-			mountNames, _, imported := testutil.ImportLocalNames(fileAST, "github.com/docker/docker/api/types/mount")
+			mountNames, _, imported := testutil.ImportLocalNames(fileAST, "github.com/moby/moby/api/types/mount")
 			if !imported {
 				continue
 			}
@@ -351,7 +351,7 @@ func TestHostBindSourceContract(t *testing.T) {
 }
 
 // isMountMountType reports whether expr names mount.Mount under any of
-// the local import names bound to github.com/docker/docker/api/types/mount.
+// the local import names bound to github.com/moby/moby/api/types/mount.
 func isMountMountType(expr ast.Expr, mountNames map[string]struct{}) bool {
 	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok || sel.Sel == nil || sel.Sel.Name != "Mount" {

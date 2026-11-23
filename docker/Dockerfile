@@ -1,5 +1,5 @@
 # Stage 1: Build frontend assets
-FROM node:22-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
 
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -14,10 +14,10 @@ COPY web/ ./web/
 RUN npm run build --workspace web
 
 # Stage 2: Build Go backend with embedded frontend
-# Pinned to 1.26.7 (matches `toolchain go1.26.7` in go.mod) so the runtime
+# Pinned to 1.27.4 (matches `toolchain go1.27.4` in go.mod) so the runtime
 # image is built with the patched stdlib. Bump in lockstep with go.mod's
 # toolchain directive and docker/Dockerfile.supervisor.
-FROM golang:1.26.7-alpine AS backend-builder
+FROM golang:1.27.4-alpine AS backend-builder
 
 WORKDIR /app
 COPY go.mod go.sum ./
@@ -29,7 +29,7 @@ ENV CGO_ENABLED=0
 RUN go build -tags fts5 -ldflags="-s -w" -o /app/bin/lit-ledger ./cmd/server
 
 # Stage 3: Minimal runtime image
-FROM alpine:3.21
+FROM alpine:3.24
 
 # RUNTIME_GID is the explicit gid of the shared 'runtime' group used by both
 # this image and lit-ledger-supervisor. The supervisor sidecar chowns the

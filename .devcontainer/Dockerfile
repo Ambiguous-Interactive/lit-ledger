@@ -3,7 +3,7 @@
 # =============================================================================
 # WHY THIS FILE EXISTS (do not remove without understanding the issue):
 #
-# The base image mcr.microsoft.com/devcontainers/go:2-1.26-bookworm ships with
+# The base image mcr.microsoft.com/devcontainers/go:2.3.7-1.27-bookworm ships with
 # the Oryx SDK manager, which registers a Yarn apt repository at:
 #   /etc/apt/sources.list.d/yarn.list
 #
@@ -28,9 +28,9 @@
 # =============================================================================
 
 # Keep the Go version segment in major.minor form (for example 1.26):
-# mcr devcontainer Go tags like 2-1.26-bookworm exist, while patch variants
+# mcr devcontainer Go tags like 2.3.7-1.27-bookworm exist, while patch variants
 # like 2-1.26.2-bookworm may not.
-FROM mcr.microsoft.com/devcontainers/go:2-1.26-bookworm
+FROM mcr.microsoft.com/devcontainers/go:2.3.7-1.27-bookworm
 
 # Node.js runtime at a fixed system path (replaces the nvm-based devcontainer
 # feature). nvm is documented-incompatible with BOTH the NPM_CONFIG_PREFIX
@@ -42,7 +42,9 @@ FROM mcr.microsoft.com/devcontainers/go:2-1.26-bookworm
 # node/npm/npx/corepack resolvable in every execution context, independent of
 # shell initialization or environment variables.
 # Bump NODE_VERSION to move Node lines; the SHA256 verification is mandatory.
-ARG NODE_VERSION=22.23.2
+ARG NODE_VERSION=26.13.1
+# Node 25 and newer ship npm and npx without Corepack.
+ARG COREPACK_VERSION=0.36.0
 RUN set -eu; \
 	node_arch="$(dpkg --print-architecture)"; \
 	case "$node_arch" in \
@@ -65,10 +67,11 @@ RUN set -eu; \
 	ln -sfn "$node_dir/bin/node" /usr/local/bin/node; \
 	ln -sfn "$node_dir/bin/npm" /usr/local/bin/npm; \
 	ln -sfn "$node_dir/bin/npx" /usr/local/bin/npx; \
+	PATH="$node_dir/bin:$PATH" npm install --global --prefix "$node_dir" --no-audit --no-fund "corepack@${COREPACK_VERSION}"; \
 	ln -sfn "$node_dir/bin/corepack" /usr/local/bin/corepack; \
 	rm -f "${work_dir}/${tarball_name}" "${work_dir}/SHASUMS256.txt"; \
 	rmdir "$work_dir"; \
-	node --version && npm --version
+	node --version && npm --version && corepack --version
 
 # Keep user-installed npm CLIs and their configuration outside root-owned
 # system prefixes. Lifecycle scripts reinforce these permissions after named

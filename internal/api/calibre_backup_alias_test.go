@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 )
 
 // TestCalibreBackupAliasRoutes asserts the Stage 2 rename contract:
@@ -36,7 +36,7 @@ func TestCalibreBackupAliasRoutes(t *testing.T) {
 	var invocationsMu sync.Mutex
 	invocations := map[string]int{}
 	makeHandler := func(key string) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			invocationsMu.Lock()
 			invocations[key]++
 			invocationsMu.Unlock()

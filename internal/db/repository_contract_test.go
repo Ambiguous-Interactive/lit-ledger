@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 )
 
@@ -272,8 +274,13 @@ func repositoryContractPostgresDSNWithSearchPathValue(dsn, schemaName string) (s
 				return "", errors.New("Postgres repository contract DSN must not set options or search_path; test adds isolated search_path itself")
 			}
 		}
-		query.Set("options", "-c search_path="+schemaName)
-		parsed.RawQuery = query.Encode()
+		// libpq treats '+' as a literal. Encode only the added option so
+		// existing parameters retain their caller-supplied encoding.
+		parsed.RawQuery = strings.TrimRight(parsed.RawQuery, "&")
+		if parsed.RawQuery != "" {
+			parsed.RawQuery += "&"
+		}
+		parsed.RawQuery += "options=" + strings.ReplaceAll(url.QueryEscape("-c search_path="+schemaName), "+", "%20")
 		return parsed.String(), nil
 	}
 
@@ -408,7 +415,7 @@ func TestRepositoryContractPostgresDSNWithSearchPathGuard(t *testing.T) {
 
 	t.Run("accepts URL DSN without caller search path controls", func(t *testing.T) {
 		got, err := repositoryContractPostgresDSNWithSearchPathValue(
-			"postgres://lit_ledger:secret@localhost:5432/lit_ledger_test?sslmode=disable",
+			"postgres://lit_ledger:secret@localhost:5432/lit_ledger_test?sslmode=disable&application_name=repo+contract%2Btest",
 			schemaName,
 		)
 		if err != nil {
@@ -420,6 +427,16 @@ func TestRepositoryContractPostgresDSNWithSearchPathGuard(t *testing.T) {
 		}
 		if gotOptions := parsed.Query().Get("options"); gotOptions != "-c search_path="+schemaName {
 			t.Fatalf("options query value = %q, want isolated search_path", gotOptions)
+		}
+		config, err := pgconn.ParseConfig(got)
+		if err != nil {
+			t.Fatalf("parse DSN with pgx: %v", err)
+		}
+		if gotOptions := config.RuntimeParams["options"]; gotOptions != "-c search_path="+schemaName {
+			t.Fatalf("pgx options = %q, want isolated search_path", gotOptions)
+		}
+		if appName := config.RuntimeParams["application_name"]; appName != "repo+contract+test" {
+			t.Fatalf("application name = %q, want caller's literal plus characters", appName)
 		}
 	})
 

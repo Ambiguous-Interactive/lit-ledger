@@ -100,8 +100,7 @@ interface BookCardProps extends Omit<
   book: Book;
   to?: LinkProps["to"];
   /**
-   * Non-interactive footer content for badges or status text. Avoid buttons,
-   * links, menus, or form controls because the whole card is already a link.
+   * Non-interactive badges or status text. The title link covers the card.
    */
   footer?: React.ReactNode;
   cardClassName?: string;
@@ -130,72 +129,73 @@ function BookCard({
   const labelledBy = book.subtitle ? `${titleId} ${subtitleId}` : titleId;
 
   return (
-    <Link
-      to={to}
-      aria-label={ariaLabel}
-      aria-labelledby={ariaLabel ? undefined : labelledBy}
-      className={cn("group block h-full focus-visible:outline-none", className)}
-      {...props}
+    <Card
+      data-testid="book-card-surface"
+      className={cn(
+        "group relative flex h-full flex-col overflow-hidden transition-[box-shadow,transform] duration-150 ease-out hover:shadow-lg has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-background",
+        cardClassName,
+      )}
     >
-      <Card
-        data-testid="book-card-surface"
+      <div
+        data-testid="book-card-cover"
         className={cn(
-          "flex h-full flex-col overflow-hidden transition-[box-shadow,transform] duration-150 ease-out group-hover:shadow-lg group-focus-visible:ring-2 group-focus-visible:ring-primary group-focus-visible:ring-offset-2 group-focus-visible:ring-offset-background",
-          cardClassName,
+          "aspect-[2/3] w-full overflow-hidden bg-card [&_img]:h-full [&_img]:w-full",
+          coverClassName,
         )}
       >
-        <div
-          data-testid="book-card-cover"
-          className={cn(
-            "aspect-[2/3] w-full overflow-hidden bg-card [&_img]:h-full [&_img]:w-full",
-            coverClassName,
-          )}
-        >
-          <BookCover
-            book={book}
-            alt={book.subtitle ? `${book.title}: ${book.subtitle}` : book.title}
-            size="card"
-            className="h-full w-full rounded-none"
-          />
-        </div>
+        <BookCover
+          book={book}
+          alt={book.subtitle ? `${book.title}: ${book.subtitle}` : book.title}
+          size="card"
+          className="h-full w-full rounded-none"
+        />
+      </div>
 
-        <div className={cn("flex flex-1 flex-col gap-1 p-4", contentClassName)}>
-          <h3
-            id={titleId}
-            className="line-clamp-2 min-h-[2.75rem] font-bold leading-snug text-card-foreground"
+      <div className={cn("flex flex-1 flex-col gap-1 p-4", contentClassName)}>
+        <h3
+          id={titleId}
+          className="line-clamp-2 min-h-[2.75rem] font-bold leading-snug text-card-foreground"
+        >
+          <Link
+            to={to}
+            aria-label={ariaLabel}
+            aria-labelledby={ariaLabel ? undefined : labelledBy}
+            className={cn(
+              "focus-visible:outline-none after:absolute after:inset-0",
+              className,
+            )}
+            {...props}
           >
             {book.title}
-          </h3>
-          <p
-            id={book.subtitle ? subtitleId : undefined}
-            data-testid="book-card-subtitle"
-            aria-hidden={book.subtitle ? undefined : "true"}
-            className="line-clamp-1 min-h-5 text-sm text-muted-foreground"
-          >
-            {book.subtitle}
-          </p>
-          <div
-            data-testid="book-card-footer"
-            className="mt-auto flex min-h-7 flex-wrap items-center gap-2 pt-2"
-          >
-            {footer ?? (
-              <>
-                {book.language && (
-                  <Badge variant="secondary">{book.language}</Badge>
-                )}
-                {book.source && <SourceBadge source={book.source} />}
-                {book.mediaType && (
-                  <MediaTypeBadge mediaType={book.mediaType} />
-                )}
-                <span className="ml-auto text-xs text-muted-foreground">
-                  Added {formatRelativeTime(book.createdAt)}
-                </span>
-              </>
-            )}
-          </div>
+          </Link>
+        </h3>
+        <p
+          id={book.subtitle ? subtitleId : undefined}
+          data-testid="book-card-subtitle"
+          aria-hidden={book.subtitle ? undefined : "true"}
+          className="line-clamp-1 min-h-5 text-sm text-muted-foreground"
+        >
+          {book.subtitle}
+        </p>
+        <div
+          data-testid="book-card-footer"
+          className="mt-auto flex min-h-7 flex-wrap items-center gap-2 pt-2"
+        >
+          {footer ?? (
+            <>
+              {book.language && (
+                <Badge variant="secondary">{book.language}</Badge>
+              )}
+              {book.source && <SourceBadge source={book.source} />}
+              {book.mediaType && <MediaTypeBadge mediaType={book.mediaType} />}
+              <span className="ml-auto text-xs text-muted-foreground">
+                Added {formatRelativeTime(book.createdAt)}
+              </span>
+            </>
+          )}
         </div>
-      </Card>
-    </Link>
+      </div>
+    </Card>
   );
 }
 

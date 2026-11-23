@@ -5,14 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
-	glog "github.com/labstack/gommon/log"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
@@ -275,8 +275,7 @@ func TestHandleErrorValidationDetailLoggedButNotReturned(t *testing.T) {
 
 	e := echo.New()
 	var buf bytes.Buffer
-	e.Logger.SetOutput(&buf)
-	e.Logger.SetLevel(glog.DEBUG)
+	e.Logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
@@ -322,8 +321,7 @@ func TestHandleErrorValidationEmptyDetailDoesNotLog(t *testing.T) {
 
 	e := echo.New()
 	var buf bytes.Buffer
-	e.Logger.SetOutput(&buf)
-	e.Logger.SetLevel(glog.DEBUG)
+	e.Logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()

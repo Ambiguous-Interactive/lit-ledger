@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -60,7 +60,7 @@ func (h *FeedHandler) WithBookService(bookSvc *services.BookService) *FeedHandle
 }
 
 // RecentBooks returns an Atom feed of recently added books.
-func (h *FeedHandler) RecentBooks(c echo.Context) error {
+func (h *FeedHandler) RecentBooks(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -115,11 +115,11 @@ func (h *FeedHandler) RecentBooks(c echo.Context) error {
 	return c.Blob(http.StatusOK, "application/atom+xml; charset=utf-8", result)
 }
 
-func requestBaseURL(c echo.Context) string {
+func requestBaseURL(c *echo.Context) string {
 	return requestBaseURLWithTrust(c, false)
 }
 
-func requestBaseURLWithTrust(c echo.Context, trustProxyHeaders bool) string {
+func requestBaseURLWithTrust(c *echo.Context, trustProxyHeaders bool) string {
 	request := c.Request()
 
 	scheme := "http"
@@ -130,21 +130,21 @@ func requestBaseURLWithTrust(c echo.Context, trustProxyHeaders bool) string {
 	host := strings.TrimSpace(request.Host)
 	rawForwardedProto := request.Header.Get("X-Forwarded-Proto")
 	if len(rawForwardedProto) > maxForwardedHeaderBytes {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"feed request had oversized X-Forwarded-Proto header length=%d limit=%d; ignoring value",
 			len(rawForwardedProto),
 			maxForwardedHeaderBytes,
-		)
+		))
 		rawForwardedProto = ""
 	}
 
 	rawForwardedHost := request.Header.Get("X-Forwarded-Host")
 	if len(rawForwardedHost) > maxForwardedHeaderBytes {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"feed request had oversized X-Forwarded-Host header length=%d limit=%d; ignoring value",
 			len(rawForwardedHost),
 			maxForwardedHeaderBytes,
-		)
+		))
 		rawForwardedHost = ""
 	}
 
@@ -157,7 +157,7 @@ func requestBaseURLWithTrust(c echo.Context, trustProxyHeaders bool) string {
 			if normalizedProto == "http" || normalizedProto == "https" {
 				scheme = normalizedProto
 			} else {
-				c.Logger().Warnf("feed request had unsupported X-Forwarded-Proto value %q; keeping detected scheme %q", forwardedProto, scheme)
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("feed request had unsupported X-Forwarded-Proto value %q; keeping detected scheme %q", forwardedProto, scheme))
 			}
 		}
 
@@ -165,7 +165,7 @@ func requestBaseURLWithTrust(c echo.Context, trustProxyHeaders bool) string {
 			if isValidForwardedHost(forwardedHost) {
 				host = forwardedHost
 			} else {
-				c.Logger().Warnf("feed request had invalid X-Forwarded-Host value %q; keeping request host %q", forwardedHost, host)
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("feed request had invalid X-Forwarded-Host value %q; keeping request host %q", forwardedHost, host))
 			}
 		}
 	} else if forwardedProto != "" || forwardedHost != "" {

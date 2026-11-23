@@ -46,6 +46,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Test review evidence, calibration and publishing
+        run: python3 -B -m unittest discover -s scripts/weekly-review
+
       - name: Warm workflow lint tool cache
         # Tool resolution is hermetic and version-pinned via
         # scripts/tools/registry.json + scripts/tools/tool-dispatch.sh:
@@ -57,7 +60,7 @@ jobs:
         # Pinned references retained for actionlint-install-contracts.test.sh
         # and as the documented manual fallback when dispatch fails:
         #   actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-        #   yamllint:   python3 -m pip install --user yamllint==1.37.1
+        #   yamllint:   python3 -m pip install --user yamllint==1.38.0
         run: bash scripts/tools/tool-dispatch.sh warm actionlint yamllint
 
       - name: Run workflow lint checks
@@ -89,7 +92,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
 
       - name: Run PLAN.md checkbox-consistency linter (warning-only)
         run: node scripts/check-plan-checkbox-consistency.mjs
@@ -138,14 +141,14 @@ jobs:
         # SINGLE SOURCE OF TRUTH: the pinned versions live in the `go install`
         # commands below; this key MUST list the same version strings. The
         # workflow-contracts data-driven guard pins each install literal
-        # (`staticcheck@v0.7.0`, `golangci-lint@v2.11.4`), so a version bump
+        # (`staticcheck@v0.8.2`, `golangci-lint@v2.15.0`), so a version bump
         # that forgets to update this key stays localized and visible. Bumping
         # any tool version invalidates the cache (new key), so a stale binary
         # can never be served for a newer pin.
         uses: actions/cache@v6
         with:
           path: ~/go/bin
-          key: ${{ runner.os }}-go-lint-tools-staticcheck-v0.7.0-golangci-lint-v2.11.4-goimports-v0.44.0
+          key: ${{ runner.os }}-go-lint-tools-staticcheck-v0.8.2-golangci-lint-v2.15.0-goimports-v0.53.0
 
       - name: Install staticcheck
         # Skip the recompile when the cache restored a working binary onto PATH
@@ -153,13 +156,13 @@ jobs:
         # before and repopulates ~/go/bin for the next run.
         run: |
           if ! command -v staticcheck >/dev/null 2>&1; then
-            go install honnef.co/go/tools/cmd/staticcheck@v0.7.0
+            go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
           fi
 
       - name: Install golangci-lint
         run: |
           if ! command -v golangci-lint >/dev/null 2>&1; then
-            go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
+            go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
           fi
 
       - name: Check formatting
@@ -168,7 +171,7 @@ jobs:
       - name: Check goimports
         run: |
           if ! command -v goimports >/dev/null 2>&1; then
-            go install golang.org/x/tools/cmd/goimports@v0.44.0
+            go install golang.org/x/tools/cmd/goimports@v0.53.0
           fi
           bash scripts/check-go-imports.sh
 
@@ -290,7 +293,7 @@ jobs:
           GOLANGCI_LINT_CACHE="$PWD/.cache/golangci-lint" golangci-lint run --timeout=5m "${backend_targets[@]}"
 
       - name: Upload staticcheck report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: backend-staticcheck-report
@@ -316,13 +319,8 @@ jobs:
     # 20m bounds a runaway hang; without -race the heavy packages
     # legitimately finish well under this on every supported OS.
     timeout-minutes: 20
-    # always() so this job still RUNS and fails loudly with attribution (via the
-    # "Verify lint prerequisite" step) when an upstream lint fails, instead of
-    # being skipped-in-needs. It must NEVER carry a job-level if that can be
-    # false on a pull_request: a skipped required check counts as passing and
-    # the latest run on a SHA wins, so a falsifiable guard could launder a red
-    # gate into a false green.
-    if: ${{ always() }}
+    # Report prerequisite failures and let a superseding run cancel this matrix.
+    if: ${{ !cancelled() }}
     needs:
       - lint-workflows
       - changelog-gate
@@ -423,11 +421,8 @@ jobs:
     # 30m bounds a hang; the suite legitimately finishes well under this on
     # a healthy runner.
     timeout-minutes: 30
-    # always() + "Verify lint prerequisite" diagnostics step: same pattern as
-    # test-backend so an upstream lint failure surfaces with attribution
-    # instead of being silently skipped (which would launder a red gate into
-    # a false green on a required check). See .llm/context.md rule 53.
-    if: ${{ always() }}
+    # Report prerequisite failures and allow superseding runs to cancel coverage.
+    if: ${{ !cancelled() }}
     needs:
       - lint-workflows
       - changelog-gate
@@ -515,18 +510,15 @@ jobs:
     name: Postgres Migration-Up And Repository Contracts
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # always() so this job still RUNS and fails loudly with attribution (via the
-    # "Verify lint prerequisite" step) when an upstream lint fails, instead of
-    # being skipped-in-needs. It must NEVER carry a job-level if that can be
-    # false on a pull_request (a skipped required check counts as passing).
-    if: ${{ always() }}
+    # Report prerequisite failures and let a superseding run cancel this job.
+    if: ${{ !cancelled() }}
     needs:
       - lint-workflows
       - changelog-gate
       - lint-backend
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:19-alpine
         env:
           POSTGRES_DB: lit_ledger_test
           POSTGRES_PASSWORD: lit_ledger_test
@@ -590,7 +582,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
 
@@ -675,7 +667,7 @@ jobs:
           eslint-report.json
 
       - name: Upload ESLint report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: frontend-eslint-report
@@ -692,11 +684,8 @@ jobs:
     name: Test Frontend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    # always() so this job still RUNS and fails loudly with attribution (via the
-    # "Verify lint prerequisite" step) when lint-frontend fails, instead of
-    # being skipped-in-needs. It must NEVER carry a job-level if that can be
-    # false on a pull_request (a skipped required check counts as passing).
-    if: ${{ always() }}
+    # Report prerequisite failures and let a superseding run cancel this matrix.
+    if: ${{ !cancelled() }}
     needs: lint-frontend
     strategy:
       fail-fast: false
@@ -725,7 +714,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
 
@@ -765,7 +754,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
 
@@ -811,7 +800,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
 
@@ -864,7 +853,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
 
@@ -896,13 +885,8 @@ jobs:
     name: Dev Script Reliability (Windows ARM64)
     runs-on: windows-11-arm
     timeout-minutes: 30
-    # always() so this job still RUNS and fails loudly with attribution (via the
-    # "Verify lint prerequisite" step) when an upstream prerequisite fails,
-    # instead of being skipped-in-needs. It must NEVER carry a job-level if that
-    # can be false on a pull_request: a skipped required check counts as passing
-    # and the latest run on a SHA wins, so a falsifiable guard could launder a
-    # red gate into a false green. Mirrors the existing Windows matrix legs.
-    if: ${{ always() }}
+    # Report prerequisite failures and let a superseding run cancel this job.
+    if: ${{ !cancelled() }}
     needs:
       - lint-workflows
       - changelog-gate
@@ -927,7 +911,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
 
@@ -1049,10 +1033,10 @@ jobs:
       - name: Setup Python (for govulncheck wrapper JSON/YAML parser)
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.15"
 
       - name: Install PyYAML (suppression file parser)
-        run: python3 -m pip install --user "PyYAML==6.0.3"
+        run: python3 -m pip install --user "PyYAML==6.0.4"
 
       - name: Cache govulncheck binary
         # govulncheck is a standalone `go install`'d binary in ~/go/bin (which
@@ -1065,18 +1049,18 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/go/bin
-          key: ${{ runner.os }}-go-govulncheck-0782b76014f15f24e22a438f30f308df42899ba1
+          key: ${{ runner.os }}-go-govulncheck-ef4cb2f7cae47fe3e21fc596455f694951867b29
 
       - name: Install govulncheck
-        # Pinned to the immutable commit SHA underlying the v1.3.0 tag of
+        # Pinned to the immutable commit SHA underlying the v1.10.0 tag of
         # github.com/golang/vuln so a moved tag (or a hostile module-proxy
-        # cache that re-aliases v1.3.0 to a different tree) cannot swap the
+        # cache that re-aliases v1.10.0 to a different tree) cannot swap the
         # binary out from under CI. The tag-name comment alongside is for
         # human readability only — the SHA is the contract. Bump
         # intentionally + reproducibly via PR after re-resolving the new
         # tag's underlying commit (gh api repos/golang/vuln/git/refs/tags/<tag>).
         # The Go module checksum DB (sum.golang.org) is the secondary
-        # backstop on top of the SHA pin. Current tag: v1.3.0.
+        # backstop on top of the SHA pin. Current tag: v1.10.0.
         #
         # The `command -v` guard skips the recompile when the cache above
         # restored the binary onto PATH; on a miss this installs exactly as
@@ -1084,7 +1068,7 @@ jobs:
         # always the SHA-pinned build.
         run: |
           if ! command -v govulncheck >/dev/null 2>&1; then
-            go install golang.org/x/vuln/cmd/govulncheck@0782b76014f15f24e22a438f30f308df42899ba1
+            go install golang.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29
           fi
 
       - name: Diagnostics (vuln scanner toolchain)
@@ -1101,7 +1085,7 @@ jobs:
           make check-vuln 2>&1 | tee vulncheck-report.txt
 
       - name: Upload vulncheck report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: backend-vulncheck-report
@@ -1178,7 +1162,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
 
@@ -1255,7 +1239,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "26"
           cache: "npm"
           cache-dependency-path: package-lock.json
 

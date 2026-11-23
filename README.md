@@ -77,6 +77,10 @@ Runtime configuration is persisted in the `app_config` SQLite table and can be e
 
 The `data_directory_override` key is read by the server at startup via a minimal read-only peek at the SQLite config table before opening the primary connection. Changes take effect on the next process restart, and the UI surfaces a restart-required banner when a pending override is detected. To apply a `data_directory_override`, restart the lit-ledger server process (e.g. `systemctl restart lit-ledger`, `docker compose restart`, or re-run the binary). See the Settings page for the full list of persisted config keys.
 
+## Automated reviews
+
+Configure the OpenAI pull request reviewer and inspect weekly browser findings in the [automated reviews guide](docs/automated-reviews.md).
+
 ## Development container with VSCodium on macOS
 
 VSCodium uses the Open VSX extension registry and cannot use Microsoft's

@@ -287,6 +287,6 @@ or function documents the exception. In particular:
   and CI-provisioned dual-DB tests remain open Phase 3 work.
 - 2026-05-13: Added CI-provisioned live Postgres migration-up coverage for the
   dedicated migration stream. The workflow starts an explicit
-  `postgres:17-alpine` service and runs `TestPostgresMigrationUpWithDSN`
+  `postgres:19-alpine` service and runs `TestPostgresMigrationUpWithDSN`
   before build artifacts. This validates migration-up against a live Postgres
   database, not the full dual-DB repository/service contract harness.

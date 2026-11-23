@@ -12,7 +12,7 @@ readonly CHECK_WORKFLOW_LINT_DEPS_PS1="scripts/check-workflow-lint-deps.ps1"
 readonly DEVCONTAINER_ON_CREATE=".devcontainer/on-create.sh"
 readonly CI_WORKFLOW=".github/workflows/ci.yml"
 readonly PINNED_ACTIONLINT_INSTALL='go install github\.com/rhysd/actionlint/cmd/actionlint@v1\.7\.12'
-readonly PINNED_YAMLLINT_VERSION='yamllint==1\.37\.1'
+readonly PINNED_YAMLLINT_VERSION='yamllint==1\.38\.0'
 
 contract_init "actionlint install contracts"
 

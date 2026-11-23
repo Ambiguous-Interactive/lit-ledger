@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 type openAPIContract struct {
@@ -208,7 +208,7 @@ func echoLocalNames(file *ast.File) map[string]struct{} {
 			continue
 		}
 		unquoted, err := strconv.Unquote(imp.Path.Value)
-		if err != nil || unquoted != "github.com/labstack/echo/v4" {
+		if err != nil || unquoted != "github.com/labstack/echo/v5" {
 			continue
 		}
 		if imp.Name == nil {

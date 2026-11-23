@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import {
   API_CONTRACTS_JOB_ID,
   EXPECTED_ALWAYS_GUARD,
+  EXPECTED_DIAGNOSTICS_GUARD,
   EXPECTED_CANCEL_IN_PROGRESS,
   DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES,
   DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID,
@@ -24,13 +25,11 @@ import {
   TEST_FRONTEND_JOB_ID,
   checkCiNightlyRaceWorkflow,
   checkCiWorkflowGuards,
-  jobRequiresAlwaysGuard,
+  jobRequiresDiagnosticsGuard,
 } from "./check-ci-workflow-guards.mjs";
 
-// The base fixture is the NEW correct shape: no `edited` trigger,
-// cancel-in-progress: true, normal jobs carry NO `if`, diagnostics + gate jobs
-// carry exactly `${{ always() }}`, every job declares timeout-minutes, and
-// there is no live-required-check job (it moved to ruleset-drift.yml).
+// The fixture models cancellable diagnostics and an unconditional gate.
+// Ruleset drift runs in its own workflow.
 const baseWorkflow = () => ({
   on: {
     pull_request: {
@@ -48,7 +47,7 @@ const baseWorkflow = () => ({
     },
     "test-backend": {
       "timeout-minutes": 60,
-      if: EXPECTED_ALWAYS_GUARD,
+      if: EXPECTED_DIAGNOSTICS_GUARD,
       needs: ["lint-workflows"],
       "runs-on": "${{ matrix.os }}",
       strategy: { matrix: { os: ["ubuntu-latest", "windows-latest"] } },
@@ -66,7 +65,7 @@ const baseWorkflow = () => ({
     },
     "test-backend-coverage": {
       "timeout-minutes": 30,
-      if: EXPECTED_ALWAYS_GUARD,
+      if: EXPECTED_DIAGNOSTICS_GUARD,
       needs: ["lint-workflows"],
       "runs-on": "ubuntu-latest",
       steps: [
@@ -133,7 +132,7 @@ const baseWorkflow = () => ({
     },
     "test-frontend": {
       "timeout-minutes": 30,
-      if: EXPECTED_ALWAYS_GUARD,
+      if: EXPECTED_DIAGNOSTICS_GUARD,
       needs: "lint-frontend",
       "runs-on": "${{ matrix.os }}",
       strategy: { matrix: { os: ["ubuntu-latest", "windows-latest"] } },
@@ -232,7 +231,7 @@ const baseWorkflow = () => ({
     },
     [DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID]: {
       "timeout-minutes": DEV_SCRIPT_RELIABILITY_WINDOWS_MIN_TIMEOUT_MINUTES,
-      if: EXPECTED_ALWAYS_GUARD,
+      if: EXPECTED_DIAGNOSTICS_GUARD,
       needs: ["lint-workflows"],
       "runs-on": DEV_SCRIPT_RELIABILITY_WINDOWS_RUNNER,
       steps: [
@@ -377,19 +376,27 @@ test("normal job with no if and a timeout passes", () => {
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });
 
-test("diagnostics jobs must use exactly the always guard", () => {
+test("diagnostics jobs must stop on cancellation", () => {
   const workflow = baseWorkflow();
-  workflow.jobs["test-backend"].if = "${{ always() && success() }}";
+  workflow.jobs[DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID].if = "${{ always() }}";
   assert.deepEqual(checkCiWorkflowGuards(workflow), [
-    `jobs.test-backend.if must be ${EXPECTED_ALWAYS_GUARD}`,
+    `jobs.${DEV_SCRIPT_RELIABILITY_WINDOWS_JOB_ID}.if must be ${EXPECTED_DIAGNOSTICS_GUARD}`,
   ]);
 });
 
-test("diagnostics jobs without an always guard are rejected", () => {
+test("diagnostics jobs must run on prerequisite failure", () => {
+  const workflow = baseWorkflow();
+  workflow.jobs["test-backend"].if = "${{ !cancelled() && success() }}";
+  assert.deepEqual(checkCiWorkflowGuards(workflow), [
+    `jobs.test-backend.if must be ${EXPECTED_DIAGNOSTICS_GUARD}`,
+  ]);
+});
+
+test("diagnostics jobs must declare their cancellation guard", () => {
   const workflow = baseWorkflow();
   delete workflow.jobs["test-backend"].if;
   assert.deepEqual(checkCiWorkflowGuards(workflow), [
-    `jobs.test-backend.if must be ${EXPECTED_ALWAYS_GUARD}`,
+    `jobs.test-backend.if must be ${EXPECTED_DIAGNOSTICS_GUARD}`,
   ]);
 });
 
@@ -497,18 +504,18 @@ test("ci.yml must not define a live-required-check job", () => {
 
 test("diagnostic-job classification is structural", () => {
   assert.equal(
-    jobRequiresAlwaysGuard(baseWorkflow().jobs["test-backend"]),
+    jobRequiresDiagnosticsGuard(baseWorkflow().jobs["test-backend"]),
     true,
   );
   assert.equal(
-    jobRequiresAlwaysGuard(baseWorkflow().jobs["lint-workflows"]),
+    jobRequiresDiagnosticsGuard(baseWorkflow().jobs["lint-workflows"]),
     false,
   );
 });
 
-test("expression normalization tolerates multiline always() guards", () => {
+test("expression normalization tolerates multiline guards", () => {
   const workflow = baseWorkflow();
-  workflow.jobs["test-backend"].if = "${{ always()\n      }}";
+  workflow.jobs["test-backend"].if = "${{ !cancelled()\n      }}";
   workflow.jobs["ci-success"].if = "${{\n      always() }}";
   assert.deepEqual(checkCiWorkflowGuards(workflow), []);
 });

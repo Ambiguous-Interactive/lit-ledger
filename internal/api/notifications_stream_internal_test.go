@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -75,7 +75,7 @@ func TestNotificationStreamDeliversOnlyVisibleFrames(t *testing.T) {
 	e := echo.New()
 	e.HTTPErrorHandler = ErrorHandler
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			c.Set(authPrincipalContextKey, memberPrincipal)
 			return next(c)
 		}

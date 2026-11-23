@@ -51,7 +51,7 @@ func TestRuntimeAPIDisallowsStdlibLogImport(t *testing.T) {
 	if len(violations) > 0 {
 		sort.Strings(violations)
 		t.Fatalf(
-			"API logger usage contract violations:\n%s\n\nFix: remove stdlib log imports and use c.Logger() or an injected echo.Logger",
+			"API logger usage contract violations:\n%s\n\nFix: remove stdlib log imports and use c.Logger() or an injected *slog.Logger",
 			strings.Join(violations, "\n"),
 		)
 	}

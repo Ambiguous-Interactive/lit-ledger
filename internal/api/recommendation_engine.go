@@ -1,10 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/recommendations"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -28,7 +29,7 @@ func (h *RecommendationEngineHandler) WithBookService(bookSvc *services.BookServ
 }
 
 // Recommend returns recommendations for a book from the specified source(s).
-func (h *RecommendationEngineHandler) Recommend(c echo.Context) error {
+func (h *RecommendationEngineHandler) Recommend(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -63,7 +64,7 @@ func (h *RecommendationEngineHandler) Recommend(c echo.Context) error {
 }
 
 // DiscoverAwards returns award-winning books not in the library.
-func (h *RecommendationEngineHandler) DiscoverAwards(c echo.Context) error {
+func (h *RecommendationEngineHandler) DiscoverAwards(c *echo.Context) error {
 	limit, offset, fetchLimit, err := parseWindowedPagination(c, MaxLimit, "recommendation_engine.discover_awards")
 	if err != nil {
 		return handleError(c, err)
@@ -85,7 +86,7 @@ func (h *RecommendationEngineHandler) DiscoverAwards(c echo.Context) error {
 }
 
 // GetCachedRecommendations returns cached recommendations for a book.
-func (h *RecommendationEngineHandler) GetCachedRecommendations(c echo.Context) error {
+func (h *RecommendationEngineHandler) GetCachedRecommendations(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -103,14 +104,14 @@ func (h *RecommendationEngineHandler) GetCachedRecommendations(c echo.Context) e
 		results = []recommendations.EngineResult{}
 	}
 
-	c.Logger().Debugf(
+	c.Logger().DebugContext(c.Request().Context(), fmt.Sprintf(
 		"cached recommendations page served: book_id=%d total=%d limit=%d offset=%d returned=%d",
 		bookID,
 		total,
 		limit,
 		offset,
 		len(results),
-	)
+	))
 
 	return c.JSON(http.StatusOK, ListResponse[recommendations.EngineResult]{
 		Data: results,
@@ -118,7 +119,7 @@ func (h *RecommendationEngineHandler) GetCachedRecommendations(c echo.Context) e
 	})
 }
 
-func (h *RecommendationEngineHandler) requireVisibleBook(c echo.Context, bookID int64) error {
+func (h *RecommendationEngineHandler) requireVisibleBook(c *echo.Context, bookID int64) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return err
@@ -131,7 +132,7 @@ func (h *RecommendationEngineHandler) requireVisibleBook(c echo.Context, bookID 
 }
 
 // ListAwards returns all available award lists.
-func (h *RecommendationEngineHandler) ListAwards(c echo.Context) error {
+func (h *RecommendationEngineHandler) ListAwards(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}

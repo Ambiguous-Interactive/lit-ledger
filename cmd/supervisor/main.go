@@ -16,8 +16,8 @@
 // docker-compose.dev-deps.yml set these):
 //
 //   - SUPERVISOR_SOCKET_PATH               (default: /run/lit-ledger/supervisor.sock)
-//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.13.0)
-//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.32.6)
+//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.19.0)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.40.17)
 //   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path the
 //     calibre dep container should bind-mount; the supervisor forwards this
 //     to the host docker daemon, never reads it itself)

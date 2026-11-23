@@ -22,14 +22,12 @@ import (
 	"sync"
 
 	cerrdefs "github.com/containerd/errdefs"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/mount"
-	networktypes "github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/mount"
+	networktypes "github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -43,21 +41,20 @@ import (
 type dockerAPI interface {
 	ContainerCreate(ctx context.Context, config *container.Config, hostConfig *container.HostConfig, networkingConfig *networktypes.NetworkingConfig, platform *ocispec.Platform, containerName string) (container.CreateResponse, error)
 	ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error)
-	ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error)
-	ContainerStart(ctx context.Context, containerID string, options container.StartOptions) error
-	ContainerStop(ctx context.Context, containerID string, options container.StopOptions) error
-	ContainerRestart(ctx context.Context, containerID string, options container.StopOptions) error
-	ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error
-	ContainerLogs(ctx context.Context, containerID string, options container.LogsOptions) (io.ReadCloser, error)
+	ContainerList(ctx context.Context, options client.ContainerListOptions) ([]container.Summary, error)
+	ContainerStart(ctx context.Context, containerID string, options client.ContainerStartOptions) error
+	ContainerStop(ctx context.Context, containerID string, options client.ContainerStopOptions) error
+	ContainerRestart(ctx context.Context, containerID string, options client.ContainerStopOptions) error
+	ContainerRemove(ctx context.Context, containerID string, options client.ContainerRemoveOptions) error
+	ContainerLogs(ctx context.Context, containerID string, options client.ContainerLogsOptions) (io.ReadCloser, error)
 	// ImageInspect probes whether an image already exists in the local
 	// docker store. Returning a not-found error (cerrdefs.IsNotFound) is
-	// the prePullImage signal to invoke ImagePull. The variadic option
-	// shape mirrors the SDK; the supervisor never passes options.
+	// the prePullImage signal to invoke ImagePull.
 	ImageInspect(ctx context.Context, imageID string) (image.InspectResponse, error)
 	// ImagePull streams a pull progress body. Callers MUST drain (and
 	// close) the returned ReadCloser; the docker daemon does not finish
 	// the pull until the stream is consumed end-to-end.
-	ImagePull(ctx context.Context, refStr string, options image.PullOptions) (io.ReadCloser, error)
+	ImagePull(ctx context.Context, refStr string, options client.ImagePullOptions) (io.ReadCloser, error)
 	// Ping is the cheapest "is the daemon alive" probe the SDK exposes;
 	// /health uses it to refuse 200 when docker is unreachable. Tests that
 	// stub dockerAPI must implement it (the in-memory fake just returns nil).
@@ -166,8 +163,8 @@ func (d *DockerDriver) lockFor(depID string) *depLock {
 // Required environment variables (production docker-compose.yml /
 // docker-compose.dev-deps.yml set these on the supervisor container):
 //
-//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.13.0)
-//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.32.6)
+//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.19.0)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.40.17)
 //   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path
 //     bind-mounted into /config on the Calibre container; the
 //     supervisor forwards this to the host docker daemon, never reads it
@@ -185,10 +182,7 @@ func (d *DockerDriver) lockFor(depID string) *depLock {
 // Returns an error if the Docker SDK client fails to construct or if the
 // supervisor's bind-mount paths are invalid.
 func NewDockerDriver() (*DockerDriver, error) {
-	cli, err := client.NewClientWithOpts(
-		client.FromEnv,
-		client.WithAPIVersionNegotiation(),
-	)
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("supervisor: docker client: %w", err)
 	}
@@ -256,7 +250,7 @@ func (d *DockerDriver) Ensure(ctx context.Context, depID string) (bool, string, 
 		if existing.State == "running" {
 			return true, spec.Image, endpointFor(spec), nil
 		}
-		if err := d.cli.ContainerStart(ctx, existing.ID, container.StartOptions{}); err != nil {
+		if err := d.cli.ContainerStart(ctx, existing.ID, client.ContainerStartOptions{}); err != nil {
 			if isStaleNetworkErr(err) {
 				d.logger.Warn(
 					"supervisor: recreating managed dependency container after stale docker network attachment",
@@ -293,7 +287,7 @@ func (d *DockerDriver) Ensure(ctx context.Context, depID string) (bool, string, 
 
 // prePullImage ensures the image is present in the local docker store
 // before ContainerCreate runs. imageRef is a Docker image reference
-// (e.g. "linuxserver/calibre:9.13.0") — same shape ImagePull's refStr
+// (e.g. "linuxserver/calibre:9.19.0") — same shape ImagePull's refStr
 // expects. A successful ImageInspect short-circuits (image already
 // cached); a not-found error triggers a streaming ImagePull whose
 // progress body is fully drained before return so the daemon finishes
@@ -314,7 +308,7 @@ func (d *DockerDriver) prePullImage(ctx context.Context, imageRef string) error 
 		return fmt.Errorf("supervisor: image %q not pullable: %w", imageRef, err)
 	}
 
-	rc, err := d.cli.ImagePull(ctx, imageRef, image.PullOptions{})
+	rc, err := d.cli.ImagePull(ctx, imageRef, client.ImagePullOptions{})
 	if err != nil {
 		return fmt.Errorf("supervisor: image %q not pullable: %w", imageRef, err)
 	}
@@ -409,7 +403,7 @@ func (d *DockerDriver) Stop(ctx context.Context, depID string) error {
 	}
 
 	timeout := defaultStopTimeoutSeconds
-	if err := d.cli.ContainerStop(ctx, existing.ID, container.StopOptions{Timeout: &timeout}); err != nil {
+	if err := d.cli.ContainerStop(ctx, existing.ID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		return fmt.Errorf("supervisor: stopping container %q: %w", spec.ContainerName, err)
 	}
 	return nil
@@ -447,7 +441,7 @@ func (d *DockerDriver) Restart(ctx context.Context, depID string) error {
 		return d.create(ctx, spec)
 	}
 	timeout := defaultStopTimeoutSeconds
-	if err := d.cli.ContainerRestart(ctx, existing.ID, container.StopOptions{Timeout: &timeout}); err != nil {
+	if err := d.cli.ContainerRestart(ctx, existing.ID, client.ContainerStopOptions{Timeout: &timeout}); err != nil {
 		return fmt.Errorf("supervisor: restarting container %q: %w", spec.ContainerName, err)
 	}
 	return nil
@@ -521,7 +515,7 @@ func (d *DockerDriver) AllowedDepIDs() []string {
 }
 
 func (d *DockerDriver) findContainer(ctx context.Context, spec ServiceSpec) (*container.Summary, error) {
-	args := filters.NewArgs()
+	args := make(client.Filters)
 	// The "name" filter in ContainerList is a substring match (e.g.
 	// "lit-ledger-calibre" would also surface "lit-ledger-calibre-evil"
 	// if such a container existed). The label filter narrows to ones we
@@ -531,7 +525,7 @@ func (d *DockerDriver) findContainer(ctx context.Context, spec ServiceSpec) (*co
 	args.Add("name", spec.ContainerName)
 	args.Add("label", fmt.Sprintf("%s=%s", managedByLabel, managedByValue))
 
-	list, err := d.cli.ContainerList(ctx, container.ListOptions{
+	list, err := d.cli.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: args,
 	})
@@ -601,7 +595,7 @@ func (d *DockerDriver) create(ctx context.Context, spec ServiceSpec) error {
 		}
 		return fmt.Errorf("supervisor: creating container %q: %w", spec.ContainerName, err)
 	}
-	if err := d.cli.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
+	if err := d.cli.ContainerStart(ctx, resp.ID, client.ContainerStartOptions{}); err != nil {
 		// Best-effort: leave the container in place so the operator can
 		// docker logs it; we just report the start failure upward.
 		return fmt.Errorf("supervisor: starting container %q: %w", spec.ContainerName, err)
@@ -617,7 +611,7 @@ func (d *DockerDriver) recreate(ctx context.Context, containerID string, spec Se
 	if err := d.prePullImage(ctx, spec.Image); err != nil {
 		return err
 	}
-	if err := d.cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true}); err != nil {
+	if err := d.cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true}); err != nil {
 		return fmt.Errorf("supervisor: removing stale container %q: %w", spec.ContainerName, err)
 	}
 	if err := d.create(ctx, spec); err != nil {
@@ -831,7 +825,7 @@ func containerLogTail(inspect container.InspectResponse) string {
 }
 
 func (d *DockerDriver) fetchContainerLogTail(ctx context.Context, containerID string) string {
-	rc, err := d.cli.ContainerLogs(ctx, containerID, container.LogsOptions{
+	rc, err := d.cli.ContainerLogs(ctx, containerID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Tail:       defaultContainerLogTailLines,
@@ -969,7 +963,11 @@ func endpointFor(spec ServiceSpec) string {
 		scheme = "http"
 	}
 	if spec.EndpointMode == endpointModeHost {
-		bindings := spec.PortBindings[nat.Port(port+"/tcp")]
+		tcpPort, err := networktypes.ParsePort(port + "/tcp")
+		if err != nil {
+			return ""
+		}
+		bindings := spec.PortBindings[tcpPort]
 		if len(bindings) == 0 || strings.TrimSpace(bindings[0].HostPort) == "" {
 			return ""
 		}
@@ -985,13 +983,13 @@ func endpointFor(spec ServiceSpec) string {
 	return fmt.Sprintf("%s://%s:%s", scheme, spec.ContainerName, port)
 }
 
-func firstTCPPort(set nat.PortSet) string {
+func firstTCPPort(set networktypes.PortSet) string {
 	if len(set) == 0 {
 		return ""
 	}
 	keys := make([]string, 0, len(set))
 	for p := range set {
-		keys = append(keys, string(p))
+		keys = append(keys, p.String())
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
@@ -1027,13 +1025,13 @@ func cloneStringMap(in map[string]string) map[string]string {
 	return out
 }
 
-func clonePortMap(in nat.PortMap) nat.PortMap {
+func clonePortMap(in networktypes.PortMap) networktypes.PortMap {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make(nat.PortMap, len(in))
+	out := make(networktypes.PortMap, len(in))
 	for port, bindings := range in {
-		out[port] = append([]nat.PortBinding(nil), bindings...)
+		out[port] = append([]networktypes.PortBinding(nil), bindings...)
 	}
 	return out
 }
@@ -1105,7 +1103,7 @@ func envContainsRequiredEntries(have, want []string) bool {
 	return true
 }
 
-func portSetsEqual(a, b nat.PortSet) bool {
+func portSetsEqual(a, b networktypes.PortSet) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -1148,7 +1146,7 @@ func mountsEqual(a, b []mount.Mount) bool {
 	return true
 }
 
-func portMapsEqual(a, b nat.PortMap) bool {
+func portMapsEqual(a, b networktypes.PortMap) bool {
 	if len(a) != len(b) {
 		return false
 	}

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import Library from "@/pages/Library";
 import { server } from "@/test/msw-server";

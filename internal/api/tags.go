@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -27,7 +27,7 @@ func NewTagHandler(svc *services.TagService) *TagHandler {
 }
 
 // List returns all tags.
-func (h *TagHandler) List(c echo.Context) error {
+func (h *TagHandler) List(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -45,7 +45,7 @@ func (h *TagHandler) List(c echo.Context) error {
 }
 
 // Create inserts a new tag and returns it.
-func (h *TagHandler) Create(c echo.Context) error {
+func (h *TagHandler) Create(c *echo.Context) error {
 	var req createTagRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -70,7 +70,7 @@ func (h *TagHandler) Create(c echo.Context) error {
 }
 
 // GetByID returns a single tag by ID.
-func (h *TagHandler) GetByID(c echo.Context) error {
+func (h *TagHandler) GetByID(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -85,7 +85,7 @@ func (h *TagHandler) GetByID(c echo.Context) error {
 }
 
 // Update modifies an existing tag and returns the updated version.
-func (h *TagHandler) Update(c echo.Context) error {
+func (h *TagHandler) Update(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -115,7 +115,7 @@ func (h *TagHandler) Update(c echo.Context) error {
 }
 
 // Delete removes a tag by ID.
-func (h *TagHandler) Delete(c echo.Context) error {
+func (h *TagHandler) Delete(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

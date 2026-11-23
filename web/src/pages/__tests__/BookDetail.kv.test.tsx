@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import { renderWithProviders, screen, within } from "@/test/test-utils";
 import { server } from "@/test/msw-server";

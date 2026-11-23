@@ -3,7 +3,7 @@
 <!-- trigger: github, pull request, pr, issue, gh cli, vscode github extension, connector, remote, refs/pull, dependabot, review feedback | Reaching GitHub for PRs, issues, CI status, or review feedback — try the VSCode connector, then git, then gh | Core -->
 
 **Trigger**: Any task that needs GitHub state — opening or updating a PR,
-reading issues, checking CI status, or collecting reviewer feedback.
+reading issues, checking CI status, collecting reviewer feedback, or merging.
 
 ---
 
@@ -100,12 +100,32 @@ The push response prints a ready-made compare URL for the new branch.
 
 ### What Git Cannot Do
 
-Creating or commenting on PRs, reading issues, and reading CI check status all
-require the API. When only git is available, finish the work, push the branch,
+Creating, merging, or commenting on PRs, reading issues, and reading CI
+check status all require GitHub access. When only git is available, finish the work, push the branch,
 and hand the user the compare URL plus what still needs a credentialed step.
 Say so plainly rather than reporting the task as complete.
 
 ---
+
+## Merge a green PR
+
+Standing authorization covers in-scope PRs. Continue through the merge when
+the PR is open and ready, all [pre-merge gates](./mandatory-gates.md#tier-3-full-verify--pre-merge)
+pass on the current revision, and review feedback is resolved.
+
+1. Read the PR's current head SHA, its required check conclusions, and its
+   review threads through the connector. Confirm that `CI Success` explicitly
+   succeeded and that GitHub allows merging.
+2. Squash-merge through the connector with that SHA as the expected head. If
+   the connector cannot merge, use the authenticated fallback below. GitHub's
+   branch protections apply in both cases.
+3. Fetch the PR again to confirm it is merged and record the merge commit.
+   If the revision changed, check the new revision before retrying. If access
+   or branch protection blocks the merge, report the specific blocker.
+
+```bash
+gh pr merge "$pr_number" --repo "$repository" --squash --match-head-commit "$verified_sha"
+```
 
 ## Handing Off To The VSCode Extension
 

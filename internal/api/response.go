@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
@@ -70,7 +70,7 @@ const (
 
 // parseID parses a path parameter as an int64. It returns a ValidationError
 // if the value is missing or not a valid integer.
-func parseID(c echo.Context, param string) (int64, error) {
+func parseID(c *echo.Context, param string) (int64, error) {
 	raw := c.Param(param)
 	if raw == "" {
 		return 0, &services.ValidationError{Field: apiValidationField(param), Message: "is required"}
@@ -88,7 +88,7 @@ func parseID(c echo.Context, param string) (int64, error) {
 // parsePagination reads limit and offset query parameters, applying defaults
 // and clamping to safe bounds. Invalid values are treated as missing to keep
 // handlers resilient and return consistent pagination behavior.
-func parsePagination(c echo.Context) (limit, offset int) {
+func parsePagination(c *echo.Context) (limit, offset int) {
 	limit = DefaultLimit
 	offset = 0
 
@@ -118,25 +118,25 @@ func parsePagination(c echo.Context) (limit, offset int) {
 // parsePagination already clamps limit to MaxLimit.
 //
 // Invariant enforced: offset + limit <= windowSize.
-func parseWindowedPagination(c echo.Context, windowSize int, endpoint string) (limit, offset, fetchLimit int, err error) {
+func parseWindowedPagination(c *echo.Context, windowSize int, endpoint string) (limit, offset, fetchLimit int, err error) {
 	if windowSize <= 0 {
-		c.Logger().Errorf(
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf(
 			"invalid pagination window configuration: endpoint=%q windowSize=%d",
 			endpoint,
 			windowSize,
-		)
+		))
 		return 0, 0, 0, fmt.Errorf("invalid pagination window size %d for endpoint %s", windowSize, endpoint)
 	}
 
 	limit, offset = parsePagination(c)
 
 	if limit > windowSize {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"pagination limit exceeds window: endpoint=%q limit=%d windowSize=%d",
 			endpoint,
 			limit,
 			windowSize,
-		)
+		))
 		return 0, 0, 0, &services.ValidationError{
 			Field: "limit",
 			// windowSize is a compile-time/configured integer with no
@@ -155,14 +155,14 @@ func parseWindowedPagination(c echo.Context, windowSize int, endpoint string) (l
 	}
 
 	if offset > maxOffset {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"pagination window exceeded: endpoint=%q limit=%d offset=%d maxOffset=%d windowSize=%d",
 			endpoint,
 			limit,
 			offset,
 			maxOffset,
 			windowSize,
-		)
+		))
 		return 0, 0, 0, &services.ValidationError{
 			Field: "offset",
 			// maxOffset / limit / windowSize are integer scalars derived
@@ -189,7 +189,7 @@ func parseWindowedPagination(c echo.Context, windowSize int, endpoint string) (l
 // returns "" for both shapes and clients that accidentally emit a
 // trailing `?offset=` (common output of a templated URL with an empty
 // variable) get the same semantics as omitting the param entirely.
-func rejectOffsetParam(c echo.Context) error {
+func rejectOffsetParam(c *echo.Context) error {
 	return rejectPaginationKey(c, "offset")
 }
 
@@ -201,7 +201,7 @@ func rejectOffsetParam(c echo.Context) error {
 //
 // An empty value (`?limit=`) is treated as absent, matching the
 // behavior of rejectOffsetParam.
-func rejectLimitParam(c echo.Context) error {
+func rejectLimitParam(c *echo.Context) error {
 	return rejectPaginationKey(c, "limit")
 }
 
@@ -211,7 +211,7 @@ func rejectLimitParam(c echo.Context) error {
 //
 // An empty value (`?offset=` / `?limit=`) is treated as absent, inherited
 // from rejectOffsetParam / rejectLimitParam.
-func rejectPaginationParams(c echo.Context) error {
+func rejectPaginationParams(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return err
 	}
@@ -225,7 +225,7 @@ func rejectPaginationParams(c echo.Context) error {
 // surfaced as a structured ValidationError. The limit case rejects any
 // present value — there is no "default" for limit on unpaginated
 // endpoints because the endpoint advertises Limit=len(data).
-func rejectPaginationKey(c echo.Context, key string) error {
+func rejectPaginationKey(c *echo.Context, key string) error {
 	raw := c.QueryParam(key)
 	if raw == "" {
 		return nil

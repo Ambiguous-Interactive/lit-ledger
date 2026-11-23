@@ -82,14 +82,14 @@ if not isinstance(y, dict):
     print('MISSING'); sys.exit(0)
 if y.get('kind') != 'python-module':
     print('KIND:' + str(y.get('kind'))); sys.exit(0)
-if y.get('version') != '1.37.1':
+if y.get('version') != '1.38.0':
     print('VERSION:' + str(y.get('version'))); sys.exit(0)
 print('OK')
 PY
 )"
     if [[ "$yamllint_check" != "OK" ]]; then
         contract_record_failure \
-            "registry.json yamllint entry must be kind=python-module version=1.37.1" \
+            "registry.json yamllint entry must be kind=python-module version=1.38.0" \
             "$REGISTRY_JSON" \
             "registry-shape" \
             "yamllint: $yamllint_check"
@@ -231,8 +231,8 @@ behavioral_failures=()
 if ! version_out="$(bash "$REPO_ROOT/$TD_SH" run yamllint --version 2>&1)"; then
     behavioral_failures+=("tool-dispatch.sh run yamllint --version exited non-zero")
     behavioral_failures+=("  output: $version_out")
-elif [[ "$version_out" != *"1.37.1"* ]]; then
-    behavioral_failures+=("tool-dispatch.sh run yamllint --version did not contain literal 1.37.1")
+elif [[ "$version_out" != *"1.38.0"* ]]; then
+    behavioral_failures+=("tool-dispatch.sh run yamllint --version did not contain literal 1.38.0")
     behavioral_failures+=("  output: $version_out")
 fi
 

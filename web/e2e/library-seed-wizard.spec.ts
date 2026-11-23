@@ -1,3 +1,4 @@
+import { activateByKeyboard, weeklyJourney } from "./helpers/weekly-evidence";
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { seedAuthenticatedSession } from "./helpers/auth";
 import { expectNoSeriousOrCriticalAxeViolations } from "./helpers/a11y";
@@ -173,15 +174,21 @@ test.describe("Library seed wizard flow", () => {
     const state: SeedState = { librarySeeded: false, totalBooks: 0 };
     await stubApi(page, state);
     await page.goto("/onboard");
-    await page.getByTestId("seed-skip-button").click();
-    await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByTestId("dashboard-root")).toBeVisible();
-
-    // Reloading must not bounce the user back to /onboard because
-    // library_seeded is now true on the server side.
-    await page.reload();
-    await expect(page).toHaveURL(/\/$/);
-    await expect(page.getByTestId("dashboard-root")).toBeVisible();
+    await weeklyJourney(
+      page,
+      "onboarding-complete",
+      "Finish onboarding by keyboard and remain on dashboard after reload",
+      async (step) => {
+        step("Activate Skip with Enter");
+        const skip = page.getByTestId("seed-skip-button");
+        await activateByKeyboard(page, skip);
+        await expect(page).toHaveURL(/\/$/);
+        step("Reload and find dashboard");
+        await page.reload();
+        await expect(page.getByTestId("dashboard-root")).toBeVisible();
+        return "Tab reached Skip and Enter activated it; dashboard visible after reload";
+      },
+    );
   });
 
   test("wizard page has no critical or serious axe violations", async ({

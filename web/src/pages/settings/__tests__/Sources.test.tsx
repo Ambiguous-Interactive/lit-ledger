@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import {
+  act,
   clickWhenEnabled,
   renderWithProviders,
   screen,
@@ -263,8 +264,18 @@ describe("Sources page", () => {
     const librarySelect = (await screen.findByLabelText(
       /^library$/i,
     )) as HTMLSelectElement;
+    // Let the opening frame focus the dialog before interacting with a control.
+    await act(async () => {
+      await new Promise<number>(requestAnimationFrame);
+    });
     await user.selectOptions(librarySelect, "11");
     expect(librarySelect.value).toBe("11");
+    // Selecting a library rerenders the dialog. Its open autofocus must not
+    // fire again or the next interaction can lose focus mid-type.
+    await act(async () => {
+      await new Promise<number>(requestAnimationFrame);
+    });
+    expect(librarySelect).toHaveFocus();
     steps.push(`library selected: ${librarySelect.value}`);
 
     await screen.findByLabelText(/^label$/i);

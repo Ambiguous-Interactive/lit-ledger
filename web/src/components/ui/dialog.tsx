@@ -195,16 +195,23 @@ function DialogContent({
     if (open) {
       document.addEventListener("keydown", handleKeyDown);
       document.body.style.overflow = "hidden";
-      // Focus the dialog content on open
-      requestAnimationFrame(() => {
-        contentRef.current?.focus();
-      });
     }
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = "";
     };
   }, [open, setOpen]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    // Opening moves focus into the dialog. Rerenders can change setOpen but
+    // must leave the user's current control focused.
+    const frame = requestAnimationFrame(() => {
+      const content = contentRef.current;
+      if (content && !content.contains(document.activeElement)) content.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
 
   if (!open) return null;
 

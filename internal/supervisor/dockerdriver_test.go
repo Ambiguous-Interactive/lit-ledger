@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"reflect"
 	"sort"
@@ -15,11 +16,11 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/mount"
-	networktypes "github.com/docker/docker/api/types/network"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/mount"
+	networktypes "github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -41,9 +42,9 @@ type fakeDockerAPI struct {
 	logTails       map[string]string
 	startCalls     []string
 	stopCalls      []string
-	stopOptions    []container.StopOptions
+	stopOptions    []client.ContainerStopOptions
 	restartCalls   []string
-	restartOptions []container.StopOptions
+	restartOptions []client.ContainerStopOptions
 	listCalls      int
 	pingCalls      int
 	pullCalls      []string
@@ -137,7 +138,7 @@ func cloneContainerConfig(in *container.Config) *container.Config {
 	out.Env = append([]string(nil), in.Env...)
 	out.Labels = cloneLabels(in.Labels)
 	if len(in.ExposedPorts) > 0 {
-		out.ExposedPorts = make(nat.PortSet, len(in.ExposedPorts))
+		out.ExposedPorts = make(networktypes.PortSet, len(in.ExposedPorts))
 		for port := range in.ExposedPorts {
 			out.ExposedPorts[port] = struct{}{}
 		}
@@ -215,12 +216,10 @@ func (f *fakeDockerAPI) ContainerInspect(_ context.Context, id string) (containe
 			state.Health = f.health[id]
 		}
 		return container.InspectResponse{
-			ContainerJSONBase: &container.ContainerJSONBase{
-				ID:           c.ID,
-				State:        state,
-				HostConfig:   f.hostCfgs[id],
-				RestartCount: f.restartCounts[id],
-			},
+			ID:              c.ID,
+			State:           state,
+			HostConfig:      f.hostCfgs[id],
+			RestartCount:    f.restartCounts[id],
 			Config:          cloneContainerConfig(f.containerCfgs[id]),
 			NetworkSettings: f.networkCfgs[id],
 			Mounts:          append([]container.MountPoint(nil), f.inspectMounts[id]...),
@@ -229,13 +228,13 @@ func (f *fakeDockerAPI) ContainerInspect(_ context.Context, id string) (containe
 	return container.InspectResponse{}, errors.New("not found")
 }
 
-func (f *fakeDockerAPI) ContainerLogs(_ context.Context, id string, _ container.LogsOptions) (io.ReadCloser, error) {
+func (f *fakeDockerAPI) ContainerLogs(_ context.Context, id string, _ client.ContainerLogsOptions) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return io.NopCloser(strings.NewReader(f.logTails[id])), nil
 }
 
-func (f *fakeDockerAPI) ContainerList(_ context.Context, opts container.ListOptions) ([]container.Summary, error) {
+func (f *fakeDockerAPI) ContainerList(_ context.Context, opts client.ContainerListOptions) ([]container.Summary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listCalls++
@@ -247,13 +246,11 @@ func (f *fakeDockerAPI) ContainerList(_ context.Context, opts container.ListOpti
 	// findContainer's substring-safety produce realistic results.
 	wantName := ""
 	wantLabel := ""
-	if opts.Filters.Len() > 0 {
-		for _, v := range opts.Filters.Get("name") {
-			wantName = v
-		}
-		for _, v := range opts.Filters.Get("label") {
-			wantLabel = v
-		}
+	for v := range opts.Filters["name"] {
+		wantName = v
+	}
+	for v := range opts.Filters["label"] {
+		wantLabel = v
 	}
 	for _, c := range f.containers {
 		if wantName != "" {
@@ -281,7 +278,7 @@ func (f *fakeDockerAPI) ContainerList(_ context.Context, opts container.ListOpti
 	return out, nil
 }
 
-func (f *fakeDockerAPI) ContainerStart(_ context.Context, id string, _ container.StartOptions) error {
+func (f *fakeDockerAPI) ContainerStart(_ context.Context, id string, _ client.ContainerStartOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.startErr != nil {
@@ -303,7 +300,7 @@ func (f *fakeDockerAPI) ContainerStart(_ context.Context, id string, _ container
 	return nil
 }
 
-func (f *fakeDockerAPI) ContainerStop(_ context.Context, id string, opts container.StopOptions) error {
+func (f *fakeDockerAPI) ContainerStop(_ context.Context, id string, opts client.ContainerStopOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.stopErr != nil {
@@ -322,7 +319,7 @@ func (f *fakeDockerAPI) ContainerStop(_ context.Context, id string, opts contain
 	return nil
 }
 
-func (f *fakeDockerAPI) ContainerRestart(_ context.Context, id string, opts container.StopOptions) error {
+func (f *fakeDockerAPI) ContainerRestart(_ context.Context, id string, opts client.ContainerStopOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.restartErr != nil {
@@ -343,7 +340,7 @@ func (f *fakeDockerAPI) ContainerRestart(_ context.Context, id string, opts cont
 	return nil
 }
 
-func (f *fakeDockerAPI) ContainerRemove(_ context.Context, id string, _ container.RemoveOptions) error {
+func (f *fakeDockerAPI) ContainerRemove(_ context.Context, id string, _ client.ContainerRemoveOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.containers, id)
@@ -370,7 +367,7 @@ func (f *fakeDockerAPI) ImageInspect(_ context.Context, ref string) (image.Inspe
 	return image.InspectResponse{}, cerrdefs.ErrNotFound
 }
 
-func (f *fakeDockerAPI) ImagePull(_ context.Context, ref string, _ image.PullOptions) (io.ReadCloser, error) {
+func (f *fakeDockerAPI) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.pullErr != nil {
@@ -941,8 +938,8 @@ func TestDockerDriver_EnsureRecreatesHostModeContainerReusedUnderNetworkMode(t *
 	}
 	api.hostCfgs["old-host-ollama"] = &container.HostConfig{
 		NetworkMode: container.NetworkMode(networkName()),
-		PortBindings: nat.PortMap{
-			"11434/tcp": []nat.PortBinding{{HostIP: "127.0.0.1", HostPort: "11434"}},
+		PortBindings: networktypes.PortMap{
+			networktypes.MustParsePort("11434/tcp"): {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: "11434"}},
 		},
 		ReadonlyRootfs: d.services[OllamaDepID].ReadOnlyRootFS,
 		Tmpfs:          cloneStringMap(d.services[OllamaDepID].Tmpfs),
@@ -1150,11 +1147,11 @@ func TestDockerDriver_CreateUsesHostPortBindingsInHostEndpointMode(t *testing.T)
 	if len(api.createHostCfgs) != 1 {
 		t.Fatalf("createHostCfgs = %d, want 1", len(api.createHostCfgs))
 	}
-	bindings := api.createHostCfgs[0].PortBindings["11434/tcp"]
+	bindings := api.createHostCfgs[0].PortBindings[networktypes.MustParsePort("11434/tcp")]
 	if len(bindings) != 1 {
 		t.Fatalf("PortBindings[11434/tcp] = %#v, want one binding", bindings)
 	}
-	if bindings[0].HostIP != "127.0.0.1" || bindings[0].HostPort != "18081" {
+	if bindings[0].HostIP != netip.MustParseAddr("127.0.0.1") || bindings[0].HostPort != "18081" {
 		t.Fatalf("binding = %#v, want 127.0.0.1:18081", bindings[0])
 	}
 }
@@ -1663,7 +1660,7 @@ type fakePullingDocker struct {
 	body io.ReadCloser
 }
 
-func (f *fakePullingDocker) ImagePull(_ context.Context, ref string, _ image.PullOptions) (io.ReadCloser, error) {
+func (f *fakePullingDocker) ImagePull(_ context.Context, ref string, _ client.ImagePullOptions) (io.ReadCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pullCalls = append(f.pullCalls, ref)

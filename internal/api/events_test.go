@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
@@ -164,8 +165,7 @@ func TestEventsHandlerStreamCancellationClosesStream(t *testing.T) {
 		t.Fatalf("client.Do: %v", err)
 	}
 
-	// Read the initial keepalive then cancel; the body read must EOF
-	// promptly once the server-side handler observes the cancellation.
+	// Read the initial keepalive then cancel; the body read must finish promptly.
 	reader := bufio.NewReader(resp.Body)
 	if _, err := testutil.ReadSSEFrame(reader); err != nil {
 		_ = resp.Body.Close()
@@ -180,8 +180,10 @@ func TestEventsHandlerStreamCancellationClosesStream(t *testing.T) {
 	}()
 
 	select {
-	case <-done:
-		// success: the stream closed in response to the cancellation
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("stream read after cancellation: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		_ = resp.Body.Close()
 		t.Fatal("stream did not close within 2s of context cancellation")

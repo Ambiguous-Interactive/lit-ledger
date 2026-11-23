@@ -10,19 +10,18 @@ import (
 	"testing"
 	"time"
 
-	networktypes "github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
 
 func dockerReachable(t *testing.T) *client.Client {
 	t.Helper()
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		t.Skipf("docker SDK not constructible: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := cli.Ping(ctx); err != nil {
+	if _, err := cli.Ping(ctx, client.PingOptions{}); err != nil {
 		_ = cli.Close()
 		t.Skipf("docker daemon not reachable: %v", err)
 	}
@@ -44,14 +43,14 @@ func TestDockerDriver_Integration_CalibrePinnedImageSpec(t *testing.T) {
 
 	networkCtx, networkCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer networkCancel()
-	if _, err := cli.NetworkCreate(networkCtx, networkName, networktypes.CreateOptions{Driver: "bridge"}); err != nil {
+	if _, err := cli.NetworkCreate(networkCtx, networkName, client.NetworkCreateOptions{Driver: "bridge"}); err != nil {
 		t.Fatalf("NetworkCreate(%q): %v", networkName, err)
 	}
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = cli.VolumeRemove(cleanupCtx, ollamaVolumeName, true)
-		_ = cli.NetworkRemove(cleanupCtx, networkName)
+		_, _ = cli.VolumeRemove(cleanupCtx, ollamaVolumeName, client.VolumeRemoveOptions{Force: true})
+		_, _ = cli.NetworkRemove(cleanupCtx, networkName, client.NetworkRemoveOptions{})
 	}()
 
 	driver, err := NewDockerDriver()
@@ -81,10 +80,11 @@ func TestDockerDriver_Integration_CalibrePinnedImageSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inspect, err := cli.ContainerInspect(ctx, "lit-ledger-calibre")
+	inspected, err := cli.ContainerInspect(ctx, "lit-ledger-calibre", client.ContainerInspectOptions{})
 	if err != nil {
 		t.Fatalf("ContainerInspect(calibre): %v", err)
 	}
+	inspect := inspected.Container
 	if len(inspect.Mounts) != 1 {
 		t.Fatalf("calibre mounts = %#v, want exactly one /config bind mount", inspect.Mounts)
 	}

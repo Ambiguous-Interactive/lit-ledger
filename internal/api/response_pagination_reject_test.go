@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
@@ -165,7 +165,7 @@ func TestRejectPaginationKey_DetailIsKeySpecific(t *testing.T) {
 	tests := []struct {
 		name           string
 		rawQuery       string
-		guard          func(echo.Context) error
+		guard          func(*echo.Context) error
 		wantField      string
 		mustContain    []string
 		mustNotContain []string
@@ -220,10 +220,10 @@ func TestRejectPaginationKey_DetailIsKeySpecific(t *testing.T) {
 	}
 }
 
-// runPaginationGuard runs the given guard against a fresh echo.Context
+// runPaginationGuard runs the given guard against a fresh *echo.Context
 // whose request carries the provided raw query. It returns the guard's
 // error (possibly nil).
-func runPaginationGuard(t *testing.T, rawQuery string, guard func(echo.Context) error) error {
+func runPaginationGuard(t *testing.T, rawQuery string, guard func(*echo.Context) error) error {
 	t.Helper()
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/?"+rawQuery, nil)

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -27,7 +27,7 @@ func TestRouteAuthenticationMiddlewareRejectsNonAdminForEveryAdminScopedRoute(t 
 			e := echo.New()
 			e.Use(routeAuthenticationMiddleware(identitySvc))
 			handlerReached := false
-			e.Add(route.Method, route.Path, func(c echo.Context) error {
+			e.Add(route.Method, route.Path, func(c *echo.Context) error {
 				handlerReached = true
 				return c.NoContent(http.StatusNoContent)
 			})

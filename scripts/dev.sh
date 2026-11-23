@@ -1651,7 +1651,7 @@ install_frontend_deps() {
 # Vite's cwd at runtime - so probing here mirrors the actual import graph.
 #
 # Uses `import.meta.resolve(...)` (stable in node 20.6+, unflagged in 21+;
-# project CI pins node 22) instead of `await import(...)`. The latter would
+# project CI pins Node 26) instead of `await import(...)`. The latter would
 # actually EXECUTE the target module: packages/api-client/package.json
 # declares `"main": "./src/index.ts"`, and importing a .ts file requires
 # node 22+ TypeScript stripping or a loader. import.meta.resolve only

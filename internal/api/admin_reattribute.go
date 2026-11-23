@@ -2,11 +2,12 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -61,7 +62,7 @@ type reattributeSourceResponse struct {
 // matching `import_history` row exists. Operators should confirm that the
 // window does not overlap periods of genuine manual book creation before
 // running.
-func (h *AdminHandler) ReattributeSource(c echo.Context) error {
+func (h *AdminHandler) ReattributeSource(c *echo.Context) error {
 	var req reattributeSourceRequest
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, ErrorResponse{
@@ -107,14 +108,14 @@ func (h *AdminHandler) ReattributeSource(c echo.Context) error {
 	// and having a log line per invocation lets operators reconstruct what
 	// happened without having to replay DB state. Caller identity is the
 	// admin-token prefix when configured, otherwise the remote IP.
-	c.Logger().Infof(
+	c.Logger().InfoContext(c.Request().Context(), fmt.Sprintf(
 		"admin reattribute-source: caller=%q target=%q from=%q to=%q updated=%d",
 		adminCallerIdentifier(c),
 		req.Source,
 		from.UTC().Format(time.RFC3339Nano),
 		to.UTC().Format(time.RFC3339Nano),
 		n,
-	)
+	))
 
 	return c.JSON(http.StatusOK, reattributeSourceResponse{
 		Source:   req.Source,
@@ -127,7 +128,7 @@ func (h *AdminHandler) ReattributeSource(c echo.Context) error {
 // adminCallerIdentifier returns a short, log-safe identifier for the admin
 // caller: the first 8 characters of the X-Admin-Token header when present,
 // otherwise the remote IP. Never logs the full token.
-func adminCallerIdentifier(c echo.Context) string {
+func adminCallerIdentifier(c *echo.Context) string {
 	req := c.Request()
 	if req != nil {
 		token := strings.TrimSpace(req.Header.Get(adminTokenHeader))

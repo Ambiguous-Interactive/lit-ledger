@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -25,7 +25,7 @@ func NewAuditHandler(repo *db.AuditEventRepository) *AuditHandler {
 }
 
 // List returns newest-first audit events for instance admins.
-func (h *AuditHandler) List(c echo.Context) error {
+func (h *AuditHandler) List(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -63,7 +63,7 @@ func (h *AuditHandler) List(c echo.Context) error {
 	})
 }
 
-func parseOptionalAuditInt64Param(c echo.Context, field string) (int64, error) {
+func parseOptionalAuditInt64Param(c *echo.Context, field string) (int64, error) {
 	raw := strings.TrimSpace(c.QueryParam(field))
 	if raw == "" {
 		return 0, nil
@@ -79,7 +79,7 @@ func parseOptionalAuditInt64Param(c echo.Context, field string) (int64, error) {
 }
 
 func recordAuditEventWithClientIP(
-	c echo.Context,
+	c *echo.Context,
 	repo *db.AuditEventRepository,
 	event models.AuditEvent,
 	trustProxyHeaders bool,
@@ -110,14 +110,14 @@ func recordAuditEventWithClientIP(
 }
 
 func recordAuditEventBestEffort(
-	c echo.Context,
+	c *echo.Context,
 	repo *db.AuditEventRepository,
 	event models.AuditEvent,
 	trustProxyHeaders bool,
 	trustedProxyCIDRs []netip.Prefix,
 ) {
 	if err := recordAuditEventWithClientIP(c, repo, event, trustProxyHeaders, trustedProxyCIDRs); err != nil {
-		c.Logger().Errorf("recording audit event %q failed: %v", event.EventType, err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("recording audit event %q failed: %v", event.EventType, err))
 	}
 }
 

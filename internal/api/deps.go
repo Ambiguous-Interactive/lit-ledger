@@ -8,7 +8,7 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/deps"
 	"github.com/wallstop/lit-ledger/internal/supervisor"
 )
@@ -189,7 +189,7 @@ type DepEndpoint struct {
 //
 // The slice is already sorted by Registry.All (DependencyID lexical
 // order); the handler does not re-sort.
-func (h *DepsHandler) List(c echo.Context) error {
+func (h *DepsHandler) List(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -206,7 +206,7 @@ func (h *DepsHandler) List(c echo.Context) error {
 
 // Get handles GET /api/deps/:id. Returns 404 when no Manager is
 // registered under id. Mirror of List for a single dep.
-func (h *DepsHandler) Get(c echo.Context) error {
+func (h *DepsHandler) Get(c *echo.Context) error {
 	id := c.Param("id")
 	m, ok := h.reg.Get(id)
 	if !ok {
@@ -225,7 +225,7 @@ func (h *DepsHandler) Get(c echo.Context) error {
 // cache absorbs duplicate hits when multiple endpoints fire in close
 // succession (the Settings page mounts /api/deps and
 // /api/system/status simultaneously).
-func (h *DepsHandler) buildStatus(c echo.Context, depID string, m deps.Manager) (status DepStatus) {
+func (h *DepsHandler) buildStatus(c *echo.Context, depID string, m deps.Manager) (status DepStatus) {
 	status = DepStatus{
 		ID:       depID,
 		Health:   deps.Health{Healthy: false, Reason: "dependency manager unavailable"},
@@ -394,7 +394,7 @@ type EnsureResponse struct {
 //     error from the supervisor RPC or EnsureRunning.
 //   - 503 when the reconciler is not wired (router constructed
 //     without dep lifecycle support).
-func (h *DepsHandler) Ensure(c echo.Context) error {
+func (h *DepsHandler) Ensure(c *echo.Context) error {
 	id := c.Param("id")
 	if h.reconciler == nil {
 		return c.JSON(http.StatusServiceUnavailable, ErrorResponse{
@@ -453,7 +453,7 @@ func (h *DepsHandler) Ensure(c echo.Context) error {
 // the request — the operator clicked Restart specifically because
 // something is wrong) and then dispatches to TriggerEnsure. Responses
 // match Ensure exactly.
-func (h *DepsHandler) Restart(c echo.Context) error {
+func (h *DepsHandler) Restart(c *echo.Context) error {
 	id := c.Param("id")
 	if h.reconciler == nil {
 		return c.JSON(http.StatusServiceUnavailable, ErrorResponse{

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/notifications"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -21,7 +21,7 @@ func NewSNSHandler(svc *notifications.SNSService) *SNSHandler {
 }
 
 // RegisterDevice registers a mobile device for push notifications.
-func (h *SNSHandler) RegisterDevice(c echo.Context) error {
+func (h *SNSHandler) RegisterDevice(c *echo.Context) error {
 	var req struct {
 		DeviceToken string `json:"deviceToken"`
 		Platform    string `json:"platform"`
@@ -73,7 +73,7 @@ type deviceSummary struct {
 }
 
 // ListDevices returns the caller's own registered devices with SNS ARNs redacted.
-func (h *SNSHandler) ListDevices(c echo.Context) error {
+func (h *SNSHandler) ListDevices(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -117,7 +117,7 @@ func maskDeviceToken(token string) string {
 // DeleteDevice removes one of the caller's own device registrations by ID.
 // Another user's device id resolves to ErrNotFound (404) so devices are never
 // deletable across users.
-func (h *SNSHandler) DeleteDevice(c echo.Context) error {
+func (h *SNSHandler) DeleteDevice(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -138,7 +138,7 @@ func (h *SNSHandler) DeleteDevice(c echo.Context) error {
 // TestPush sends a test push notification to push-enabled registered devices.
 // Route middleware protects this endpoint with unsafe-admin access checks and
 // rate limiting; see RegisterRoutes for policy configuration.
-func (h *SNSHandler) TestPush(c echo.Context) error {
+func (h *SNSHandler) TestPush(c *echo.Context) error {
 	payload := &notifications.SNSPushPayload{
 		Title:    "Test Notification",
 		Body:     "Mobile push is working!",

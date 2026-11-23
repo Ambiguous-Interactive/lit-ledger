@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/metadata"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -29,7 +29,7 @@ func (h *MetadataHandler) WithBookService(bookSvc *services.BookService) *Metada
 }
 
 // EnrichBook triggers metadata enrichment for a book and returns the results.
-func (h *MetadataHandler) EnrichBook(c echo.Context) error {
+func (h *MetadataHandler) EnrichBook(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -54,7 +54,7 @@ func (h *MetadataHandler) EnrichBook(c echo.Context) error {
 }
 
 // GetSources returns stored metadata sources for a book.
-func (h *MetadataHandler) GetSources(c echo.Context) error {
+func (h *MetadataHandler) GetSources(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -88,7 +88,7 @@ func (h *MetadataHandler) GetSources(c echo.Context) error {
 }
 
 // SearchMetadata searches external providers for metadata without storing results.
-func (h *MetadataHandler) SearchMetadata(c echo.Context) error {
+func (h *MetadataHandler) SearchMetadata(c *echo.Context) error {
 	isbn := c.QueryParam("isbn")
 	title := c.QueryParam("title")
 	author := c.QueryParam("author")

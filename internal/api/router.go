@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 	"github.com/wallstop/lit-ledger/internal/backup"
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/config"
@@ -511,7 +512,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	})
 	for _, conn := range prodConnectors {
 		if err := connectorRegistry.Register(conn); err != nil {
-			e.Logger.Errorf("registering %q connector: %v", conn.SourceID(), err)
+			e.Logger.Error(fmt.Sprintf("registering %q connector: %v", conn.SourceID(), err))
 		}
 	}
 	sourcesV2Handler := NewSourcesHandlerV2(connectorRegistry, sourceConfigRepo)
@@ -783,11 +784,11 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 			Burst:     5,
 			ExpiresIn: time.Minute,
 		}),
-		IdentifierExtractor: func(c echo.Context) (string, error) {
+		IdentifierExtractor: func(c *echo.Context) (string, error) {
 			return requestRateLimitIdentifier(c.Request(), cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs), nil
 		},
-		DenyHandler: func(c echo.Context, identifier string, err error) error {
-			c.Logger().Warnf("rate limited unsafe admin endpoint request: identifier=%q", identifier)
+		DenyHandler: func(c *echo.Context, identifier string, err error) error {
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited unsafe admin endpoint request: identifier=%q", identifier))
 			return c.JSON(http.StatusTooManyRequests, ErrorResponse{
 				Error: ErrorDetail{
 					Code:    http.StatusTooManyRequests,
@@ -938,11 +939,11 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 			Burst:     20,
 			ExpiresIn: time.Minute,
 		}),
-		IdentifierExtractor: func(c echo.Context) (string, error) {
+		IdentifierExtractor: func(c *echo.Context) (string, error) {
 			return requestRateLimitIdentifier(c.Request(), cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs), nil
 		},
-		DenyHandler: func(c echo.Context, identifier string, err error) error {
-			c.Logger().Warnf("rate limited filesystem browser request: identifier=%q", identifier)
+		DenyHandler: func(c *echo.Context, identifier string, err error) error {
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited filesystem browser request: identifier=%q", identifier))
 			return c.JSON(http.StatusTooManyRequests, ErrorResponse{
 				Error: ErrorDetail{
 					Code:    http.StatusTooManyRequests,
@@ -977,7 +978,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	sourceSchedLogger := routerLogger
 	sourceSched, err := services.NewSourceSchedulerService(sourceConfigRepo, connectorRegistry, sourceSchedLogger)
 	if err != nil {
-		e.Logger.Errorf("constructing source scheduler: %v", err)
+		e.Logger.Error(fmt.Sprintf("constructing source scheduler: %v", err))
 		// Even on a scheduler construction failure, the deps registry
 		// and health cache are still useful — main.go uses them to
 		// invoke EnsureRunning / Stop on registered managers regardless

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -72,7 +72,7 @@ func NewProfileHandler(svc *services.ProfileService) *ProfileHandler {
 }
 
 // Get returns the authenticated caller's profile and resolved preferences.
-func (h *ProfileHandler) Get(c echo.Context) error {
+func (h *ProfileHandler) Get(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -90,7 +90,7 @@ func (h *ProfileHandler) Get(c echo.Context) error {
 // namespace fully replaces that namespace, so any field omitted within it takes
 // its zero value (e.g. {"notificationPreferences":{}} sets every channel to
 // false).
-func (h *ProfileHandler) Update(c echo.Context) error {
+func (h *ProfileHandler) Update(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -127,7 +127,7 @@ func (h *ProfileHandler) Update(c echo.Context) error {
 }
 
 // Export returns a full export of the caller's profile and owned content.
-func (h *ProfileHandler) Export(c echo.Context) error {
+func (h *ProfileHandler) Export(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -166,7 +166,7 @@ func (h *ProfileHandler) Export(c echo.Context) error {
 
 // Deactivate disables the caller's account and revokes every active session.
 // Returns 409 when the caller is the last active instance admin.
-func (h *ProfileHandler) Deactivate(c echo.Context) error {
+func (h *ProfileHandler) Deactivate(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -188,7 +188,7 @@ func (h *ProfileHandler) Deactivate(c echo.Context) error {
 // the bearer used for this request can no longer authenticate. Returns 409 when
 // the caller is the last active instance admin (nothing is erased) and 204 No
 // Content on success.
-func (h *ProfileHandler) Delete(c echo.Context) error {
+func (h *ProfileHandler) Delete(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)

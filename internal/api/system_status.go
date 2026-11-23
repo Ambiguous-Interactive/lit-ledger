@@ -2,9 +2,10 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/deps"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
@@ -153,7 +154,7 @@ func (h *SystemStatusHandler) WithDeps(reg *deps.Registry, cache *deps.HealthCac
 // user to set up something they have already configured. The whole
 // response stays HTTP 200: the dashboard prefers a degraded but
 // consistent view to a 5xx that masks every other subsystem's state.
-func (h *SystemStatusHandler) GetStatus(c echo.Context) error {
+func (h *SystemStatusHandler) GetStatus(c *echo.Context) error {
 	ctx := c.Request().Context()
 
 	payload := SystemStatusPayload{
@@ -165,7 +166,7 @@ func (h *SystemStatusHandler) GetStatus(c echo.Context) error {
 	libs, err := h.calibre.ListLibraries(ctx)
 	switch {
 	case err != nil:
-		c.Logger().Warnf("system status: listing calibre libraries: %v", err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("system status: listing calibre libraries: %v", err))
 		payload.Calibre = SubsystemStatus{Available: false, Reason: "temporarily unavailable"}
 	case len(libs) == 0:
 		payload.Calibre = SubsystemStatus{Available: false, Reason: "no libraries configured"}
@@ -176,7 +177,7 @@ func (h *SystemStatusHandler) GetStatus(c echo.Context) error {
 	configs, err := h.ebookSync.ListConfigs(ctx)
 	switch {
 	case err != nil:
-		c.Logger().Warnf("system status: listing ebook sync configs: %v", err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("system status: listing ebook sync configs: %v", err))
 		payload.EbookSync = SubsystemStatus{Available: false, Reason: "temporarily unavailable"}
 	case len(configs) == 0:
 		payload.EbookSync = SubsystemStatus{Available: false, Reason: "no sync configs configured"}

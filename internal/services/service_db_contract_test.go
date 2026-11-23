@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/db/dialect"
 )
@@ -43,6 +45,13 @@ func TestServiceDBContractPostgresDSNWithSearchPathValue(t *testing.T) {
 				}
 				if sslMode := parsed.Query().Get("sslmode"); sslMode != "disable" {
 					t.Fatalf("sslmode = %q, want disable", sslMode)
+				}
+				config, err := pgconn.ParseConfig(got)
+				if err != nil {
+					t.Fatalf("parse DSN with pgx: %v", err)
+				}
+				if options := config.RuntimeParams["options"]; options != "-c search_path=service_schema" {
+					t.Fatalf("pgx options = %q, want isolated service_schema search_path", options)
 				}
 			},
 		},
@@ -279,8 +288,13 @@ func serviceDBContractPostgresDSNWithSearchPathValue(dsn, schemaName string) (st
 				return "", errors.New("Postgres service DB contract DSN must not set options or search_path; test adds isolated search_path itself")
 			}
 		}
-		query.Set("options", "-c search_path="+schemaName)
-		parsed.RawQuery = query.Encode()
+		// libpq treats '+' as a literal. Encode only the added option so
+		// existing parameters retain their caller-supplied encoding.
+		parsed.RawQuery = strings.TrimRight(parsed.RawQuery, "&")
+		if parsed.RawQuery != "" {
+			parsed.RawQuery += "&"
+		}
+		parsed.RawQuery += "options=" + strings.ReplaceAll(url.QueryEscape("-c search_path="+schemaName), "+", "%20")
 		return parsed.String(), nil
 	}
 

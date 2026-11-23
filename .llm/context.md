@@ -47,13 +47,13 @@ Check existing solutions before writing new code. Search the codebase, the Go st
 
 ### Human Decides
 
-AI recommends, humans approve directional changes. For any change that alters architecture, removes functionality, modifies security boundaries, or changes user-facing behavior, present the options and let the user choose. See [Agent-Specific Rules](#agent-specific-rules).
+Get direction before making unapproved changes to architecture, functionality, security boundaries, or user-facing behavior. Once the agreed work passes the [pre-merge gates](./skills/mandatory-gates.md#tier-3-full-verify--pre-merge), merge its PR under the standing authorization below.
 
 ## Quality Gates
 
 All code must pass mandatory quality gates before landing. Gates are tiered (pre-commit, pre-push, pre-merge, post-deploy) and non-negotiable. See [mandatory-gates](./skills/mandatory-gates.md) for the full gate definitions and commands.
 
-The single `CI Success` gate (`ci-success` in `.github/workflows/ci.yml`) is the only required status check; every CI job must be wired into its `needs`, the gate uses `if: ${{ always() }}`, and no job (gate included) may carry a `pull_request`-falsifiable `if` or trigger on `pull_request: edited` (a skipped required check counts as passing, so that would launder a red gate into a false green) — all enforced by `scripts/check-ci-workflow-guards.mjs`. See [ci-single-gate](./skills/ci-single-gate.md).
+The single `CI Success` gate (`ci-success` in `.github/workflows/ci.yml`) is the only required status check; every CI job must be wired into its `needs`, the gate uses `if: ${{ always() }}`, and no job (gate included) may carry an `if` that depends on PR metadata or trigger on `pull_request: edited` (a skipped required check counts as passing, so that would launder a red gate into a false green) — all enforced by `scripts/check-ci-workflow-guards.mjs`. See [ci-single-gate](./skills/ci-single-gate.md).
 
 Before commit/push workflows for user-visible or reliability-sensitive changes, run `npm run preflight:all-early`. Required first staging action for agents: `npm run stage:safe -- <paths>` (runs `preflight:all-early`; auto-repairs staged shebang git executable modes after `git add`; agent workflow preflight includes agent contracts and shell lint for staged/unstaged/untracked shell/hook files before invoking `git add`). `preflight:all-early` also runs `lint-skill-sizes` so oversize `.llm/**/*.md` files are caught before staging.
 
@@ -247,6 +247,10 @@ Use `Makefile` and `package.json` scripts as the source of truth.
 - NEVER delete files, branches, or tags without explicit user confirmation
 - NEVER modify `.env`, secrets, or credential files without user approval
 - NEVER run commands that bypass safety checks (e.g., `--no-verify`)
+- Merge in-scope PRs without a separate owner approval once the latest revision
+  is ready for review, meets the pre-merge gates, has an explicit successful
+  `CI Success` check, and all reviewer feedback is resolved. Use GitHub's
+  protected squash merge and verify GitHub recorded the merge.
 - For GitHub work (PRs, issues, CI status, reviewer feedback), try tiers in
   order: the VSCode GitHub extension/connector, then plain `git` against the
   remote, then `gh` as a last resort — each step down adds a credential the

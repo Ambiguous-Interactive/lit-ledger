@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -36,7 +36,7 @@ func NewCollectionHandler(collectionRepo *db.CollectionRepository, libraryRepo *
 }
 
 // List returns collections in a library visible to the current principal.
-func (h *CollectionHandler) List(c echo.Context) error {
+func (h *CollectionHandler) List(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -69,7 +69,7 @@ func (h *CollectionHandler) List(c echo.Context) error {
 }
 
 // Get returns one visible collection by collectionId query parameter.
-func (h *CollectionHandler) Get(c echo.Context) error {
+func (h *CollectionHandler) Get(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -86,7 +86,7 @@ func (h *CollectionHandler) Get(c echo.Context) error {
 }
 
 // Create creates a collection in a library the principal can contribute to.
-func (h *CollectionHandler) Create(c echo.Context) error {
+func (h *CollectionHandler) Create(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -120,7 +120,7 @@ func (h *CollectionHandler) Create(c echo.Context) error {
 }
 
 // Update rewrites mutable collection metadata.
-func (h *CollectionHandler) Update(c echo.Context) error {
+func (h *CollectionHandler) Update(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -151,7 +151,7 @@ func (h *CollectionHandler) Update(c echo.Context) error {
 }
 
 // Delete removes a collection and its book assignments.
-func (h *CollectionHandler) Delete(c echo.Context) error {
+func (h *CollectionHandler) Delete(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -174,7 +174,7 @@ func (h *CollectionHandler) Delete(c echo.Context) error {
 }
 
 // ListBooks returns book assignments for one visible collection.
-func (h *CollectionHandler) ListBooks(c echo.Context) error {
+func (h *CollectionHandler) ListBooks(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -201,7 +201,7 @@ func (h *CollectionHandler) ListBooks(c echo.Context) error {
 }
 
 // AddBook assigns a same-library book to a collection.
-func (h *CollectionHandler) AddBook(c echo.Context) error {
+func (h *CollectionHandler) AddBook(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -231,7 +231,7 @@ func (h *CollectionHandler) AddBook(c echo.Context) error {
 }
 
 // RemoveBook removes a book assignment from a collection.
-func (h *CollectionHandler) RemoveBook(c echo.Context) error {
+func (h *CollectionHandler) RemoveBook(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -257,7 +257,7 @@ func (h *CollectionHandler) RemoveBook(c echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-func (h *CollectionHandler) collectionVisibleToPrincipal(c echo.Context, principal *services.AuthPrincipal, collectionID int64) (*models.Collection, error) {
+func (h *CollectionHandler) collectionVisibleToPrincipal(c *echo.Context, principal *services.AuthPrincipal, collectionID int64) (*models.Collection, error) {
 	if principal.InstanceAdmin {
 		return h.collectionRepo.GetByID(c.Request().Context(), collectionID)
 	}

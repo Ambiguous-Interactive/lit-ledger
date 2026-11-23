@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { cleanup, configure } from "@testing-library/react";
+import { HttpNetworkFrame } from "msw/experimental";
 import { server } from "./msw-server";
 import { __resetAuthTokenForTests } from "@/lib/auth-token";
 
@@ -36,10 +37,12 @@ function describeUnhandledRequest(request: Request): string {
 
 beforeAll(() => {
   server.listen({
-    onUnhandledRequest(request, print) {
-      unhandledRequests.push(describeUnhandledRequest(request));
-      // Keep MSW in strict mode semantics: do not allow passthrough.
-      print.error();
+    onUnhandledFrame({ frame, defaults }) {
+      if (frame instanceof HttpNetworkFrame) {
+        unhandledRequests.push(describeUnhandledRequest(frame.data.request));
+      }
+      // Keep all unhandled network traffic in strict mode.
+      defaults.error();
     },
   });
 });

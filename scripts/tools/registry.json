@@ -2,8 +2,8 @@
   "tools": {
     "yamllint": {
       "kind": "python-module",
-      "version": "1.37.1",
-      "package": "yamllint==1.37.1",
+      "version": "1.38.0",
+      "package": "yamllint==1.38.0",
       "module": "yamllint",
       "verify_command": ["--version"]
     },

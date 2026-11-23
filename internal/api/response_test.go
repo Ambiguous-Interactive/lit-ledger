@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
@@ -172,8 +172,7 @@ func TestParseID(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			rec := httptest.NewRecorder()
 			c := e.NewContext(req, rec)
-			c.SetParamNames(tc.paramName)
-			c.SetParamValues(tc.paramValue)
+			c.SetPathValues(echo.PathValues{{Name: tc.paramName, Value: tc.paramValue}})
 
 			gotID, err := parseID(c, tc.paramName)
 			if tc.wantErrMsg == "" {

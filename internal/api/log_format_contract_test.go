@@ -56,10 +56,17 @@ func TestRuntimeGoDisallowsRawStringVerbInFormattedLogs(t *testing.T) {
 func rawStringVerbLogViolations(path string, fileAST *ast.File, fset *token.FileSet, constStrings map[string]string) []string {
 	violations := make([]string, 0)
 	logFuncAliases := collectLogFuncAliases(fileAST)
+	fmtNames, fmtDot, _ := testutil.ImportLocalNames(fileAST, "fmt")
 
 	ast.Inspect(fileAST, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
-		if !ok || !isFormattedLogCall(call, logFuncAliases) || len(call.Args) == 0 {
+		if !ok {
+			return true
+		}
+		if !isFormattedLogCall(call, logFuncAliases) {
+			call = slogMessageFormatCall(call, fmtNames, fmtDot)
+		}
+		if call == nil || len(call.Args) == 0 {
 			return true
 		}
 
@@ -81,6 +88,47 @@ func rawStringVerbLogViolations(path string, fileAST *ast.File, fset *token.File
 	})
 
 	return violations
+}
+
+// slogMessageFormatCall catches printf formatting in the message argument of
+// structured logger calls. Unrelated formatting is outside this contract.
+func slogMessageFormatCall(call *ast.CallExpr, fmtNames map[string]struct{}, fmtDot bool) *ast.CallExpr {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || !isLoggerLikeReceiver(sel.X) {
+		return nil
+	}
+	var messageIndex int
+	switch sel.Sel.Name {
+	case "Debug", "Info", "Warn", "Error":
+		messageIndex = 0
+	case "DebugContext", "InfoContext", "WarnContext", "ErrorContext":
+		messageIndex = 1
+	case "Log", "LogAttrs":
+		messageIndex = 2
+	default:
+		return nil
+	}
+
+	if len(call.Args) <= messageIndex {
+		return nil
+	}
+	formatted, ok := call.Args[messageIndex].(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	switch f := formatted.Fun.(type) {
+	case *ast.SelectorExpr:
+		if pkg, ok := f.X.(*ast.Ident); ok && f.Sel.Name == "Sprintf" {
+			if _, imported := fmtNames[pkg.Name]; imported {
+				return formatted
+			}
+		}
+	case *ast.Ident:
+		if fmtDot && f.Name == "Sprintf" {
+			return formatted
+		}
+	}
+	return nil
 }
 
 func isFormattedLogCall(call *ast.CallExpr, logFuncAliases map[string]struct{}) bool {

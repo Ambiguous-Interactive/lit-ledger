@@ -14,7 +14,7 @@
  * data change is enough to trigger the transition.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import {
   act,

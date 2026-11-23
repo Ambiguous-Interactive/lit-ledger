@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/sources"
 )
 
@@ -23,7 +23,7 @@ func NewSourcesHandler() *SourcesHandler {
 }
 
 // List returns the canonical ordered registry of sources.
-func (h *SourcesHandler) List(c echo.Context) error {
+func (h *SourcesHandler) List(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}

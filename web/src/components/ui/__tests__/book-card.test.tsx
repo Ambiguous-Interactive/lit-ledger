@@ -47,7 +47,8 @@ describe("ui BookCard", () => {
       name: "Foundation The first Foundation novel",
     });
     expect(link).toHaveAttribute("href", "/books/42");
-    expect(link).toHaveClass("block", "h-full");
+    expect(link).toHaveClass("after:absolute", "after:inset-0");
+    expect(link).not.toContainElement(screen.getByTestId("book-card-footer"));
     expect(link).toHaveAccessibleName("Foundation The first Foundation novel");
     expect(link).not.toHaveAccessibleName(/No cover/);
     expect(link).not.toHaveAccessibleName(/Digital/);

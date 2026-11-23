@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -31,7 +31,7 @@ func NewCalibreHandler(svc *services.CalibreSyncService) *CalibreHandler {
 }
 
 // ListLibraries returns all configured Calibre libraries.
-func (h *CalibreHandler) ListLibraries(c echo.Context) error {
+func (h *CalibreHandler) ListLibraries(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -49,7 +49,7 @@ func (h *CalibreHandler) ListLibraries(c echo.Context) error {
 }
 
 // CreateLibrary adds a new Calibre library and returns it.
-func (h *CalibreHandler) CreateLibrary(c echo.Context) error {
+func (h *CalibreHandler) CreateLibrary(c *echo.Context) error {
 	var req createLibraryRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -64,7 +64,7 @@ func (h *CalibreHandler) CreateLibrary(c echo.Context) error {
 }
 
 // GetLibrary returns a single Calibre library by ID.
-func (h *CalibreHandler) GetLibrary(c echo.Context) error {
+func (h *CalibreHandler) GetLibrary(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -79,7 +79,7 @@ func (h *CalibreHandler) GetLibrary(c echo.Context) error {
 }
 
 // UpdateLibrary modifies an existing Calibre library and returns the updated version.
-func (h *CalibreHandler) UpdateLibrary(c echo.Context) error {
+func (h *CalibreHandler) UpdateLibrary(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -114,7 +114,7 @@ func (h *CalibreHandler) UpdateLibrary(c echo.Context) error {
 }
 
 // DeleteLibrary removes a Calibre library by ID.
-func (h *CalibreHandler) DeleteLibrary(c echo.Context) error {
+func (h *CalibreHandler) DeleteLibrary(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -129,7 +129,7 @@ func (h *CalibreHandler) DeleteLibrary(c echo.Context) error {
 
 // TriggerSync starts a sync operation for the specified Calibre library in the
 // background and returns the initial sync log with status "running" immediately.
-func (h *CalibreHandler) TriggerSync(c echo.Context) error {
+func (h *CalibreHandler) TriggerSync(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -144,7 +144,7 @@ func (h *CalibreHandler) TriggerSync(c echo.Context) error {
 }
 
 // GetSyncHistory returns paginated sync history for a Calibre library.
-func (h *CalibreHandler) GetSyncHistory(c echo.Context) error {
+func (h *CalibreHandler) GetSyncHistory(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

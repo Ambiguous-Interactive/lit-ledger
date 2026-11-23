@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add advisory OpenAI pull request reviews and a weekly evidence-based review of synthetic library journeys.
+
 - Add the media storage boundary: a provider-agnostic `Provider` interface with
   optional multipart and presign capabilities, a local filesystem provider with
   atomic owner-only writes, storage-key validation that refuses traversal
@@ -318,6 +320,19 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- Preserve keyboard focus while an open dialog rerenders.
+
+- Upgrade to Echo v5 and its current OpenTelemetry middleware. Move the
+  dependency supervisor to the maintained Moby client and API modules.
+- Refresh Go and Node LTS toolchains, web and mobile dependencies, development
+  tools, and container images. Run database migration contracts against PostgreSQL 19.
+
+- Let new pushes cancel superseded CI jobs while preserving the required failure check.
+
+- Pin the Go toolchain and both production builders to Go 1.26.11, incorporating the November standard-library security fixes. Update Echo to v4.16.6 and x/net to v0.60.0.
+
+- Restore readable label contrast on tinted destructive buttons, including Delete on book detail.
 
 - Carry the media storage root along with a data-directory override. The
   default root is derived from the data directory, but the override rewrote

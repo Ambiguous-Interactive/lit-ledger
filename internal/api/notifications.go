@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -23,7 +23,7 @@ func NewNotificationHandler(svc *services.NotificationService) *NotificationHand
 }
 
 // List returns a paginated list of notifications with optional unread filter.
-func (h *NotificationHandler) List(c echo.Context) error {
+func (h *NotificationHandler) List(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -49,7 +49,7 @@ func (h *NotificationHandler) List(c echo.Context) error {
 }
 
 // GetByID returns a single notification by ID.
-func (h *NotificationHandler) GetByID(c echo.Context) error {
+func (h *NotificationHandler) GetByID(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -74,7 +74,7 @@ func (h *NotificationHandler) GetByID(c echo.Context) error {
 // receive only notifications scoped to a library they are an active member of.
 // SYSTEM (NULL library) notifications are delivered only to instance admins.
 // Keepalive frames are always sent regardless of scope.
-func (h *NotificationHandler) Stream(c echo.Context) error {
+func (h *NotificationHandler) Stream(c *echo.Context) error {
 	// The route is classified `authenticated`, so routeAuthenticationMiddleware
 	// has already authenticated it before this handler runs; read the principal
 	// it attached and fail closed defensively if it is somehow absent.
@@ -97,7 +97,7 @@ func (h *NotificationHandler) Stream(c echo.Context) error {
 	clientID, ch := h.svc.Subscribe()
 	defer h.svc.Unsubscribe(clientID)
 
-	flusher, ok := c.Response().Writer.(http.Flusher)
+	flusher, ok := streamFlusher(c)
 	if !ok {
 		return echo.NewHTTPError(http.StatusInternalServerError, "streaming not supported")
 	}
@@ -112,7 +112,7 @@ func (h *NotificationHandler) Stream(c echo.Context) error {
 
 	// Send initial keepalive.
 	if err := writeSSE(": keepalive\n\n"); err != nil {
-		c.Logger().Warnf("notifications stream: initial keepalive write failed: %v", err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("notifications stream: initial keepalive write failed: %v", err))
 		return nil
 	}
 
@@ -132,16 +132,16 @@ func (h *NotificationHandler) Stream(c echo.Context) error {
 			}
 			data, err := json.Marshal(notification)
 			if err != nil {
-				c.Logger().Errorf("notifications stream: marshal notification %d failed: %v", notification.ID, err)
+				c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("notifications stream: marshal notification %d failed: %v", notification.ID, err))
 				continue
 			}
 			if err := writeSSE(fmt.Sprintf("event: notification\ndata: %s\n\n", data)); err != nil {
-				c.Logger().Warnf("notifications stream: event write failed for notification %d: %v", notification.ID, err)
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("notifications stream: event write failed for notification %d: %v", notification.ID, err))
 				return nil
 			}
 		case <-ticker.C:
 			if err := writeSSE(": keepalive\n\n"); err != nil {
-				c.Logger().Warnf("notifications stream: keepalive write failed: %v", err)
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("notifications stream: keepalive write failed: %v", err))
 				return nil
 			}
 		}
@@ -149,7 +149,7 @@ func (h *NotificationHandler) Stream(c echo.Context) error {
 }
 
 // MarkAsRead marks a single notification as read.
-func (h *NotificationHandler) MarkAsRead(c echo.Context) error {
+func (h *NotificationHandler) MarkAsRead(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -167,7 +167,7 @@ func (h *NotificationHandler) MarkAsRead(c echo.Context) error {
 }
 
 // MarkAllAsRead marks all unread notifications as read.
-func (h *NotificationHandler) MarkAllAsRead(c echo.Context) error {
+func (h *NotificationHandler) MarkAllAsRead(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -180,7 +180,7 @@ func (h *NotificationHandler) MarkAllAsRead(c echo.Context) error {
 }
 
 // Delete hides a notification by ID for the authenticated caller.
-func (h *NotificationHandler) Delete(c echo.Context) error {
+func (h *NotificationHandler) Delete(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -198,7 +198,7 @@ func (h *NotificationHandler) Delete(c echo.Context) error {
 }
 
 // UnreadCount returns the count of unread notifications.
-func (h *NotificationHandler) UnreadCount(c echo.Context) error {
+func (h *NotificationHandler) UnreadCount(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)

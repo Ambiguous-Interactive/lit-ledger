@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/recommendations"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -33,7 +33,7 @@ func (h *RecommendationHandler) WithBookService(bookSvc *services.BookService) *
 }
 
 // Status returns the LLM connection status.
-func (h *RecommendationHandler) Status(c echo.Context) error {
+func (h *RecommendationHandler) Status(c *echo.Context) error {
 	status := h.svc.Status(c.Request().Context())
 	return c.JSON(http.StatusOK, ItemResponse[models.LLMStatus]{Data: status})
 }
@@ -41,7 +41,7 @@ func (h *RecommendationHandler) Status(c echo.Context) error {
 // ListProviders returns metadata for every registered recommendation
 // provider. Used by the frontend to render the engine switcher (tabs)
 // above the Recommendations list.
-func (h *RecommendationHandler) ListProviders(c echo.Context) error {
+func (h *RecommendationHandler) ListProviders(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -58,7 +58,7 @@ func (h *RecommendationHandler) ListProviders(c echo.Context) error {
 // engine (or fanning out to every provider when engine=all). Without the
 // parameter the legacy stored-recommendations path is preserved
 // byte-for-byte.
-func (h *RecommendationHandler) GetRecommendations(c echo.Context) error {
+func (h *RecommendationHandler) GetRecommendations(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -100,12 +100,12 @@ func (h *RecommendationHandler) GetRecommendations(c echo.Context) error {
 			return handleError(c, err)
 		}
 		if len(results) > limit {
-			c.Logger().Warnf(
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 				"recommendation provider over-returned results: engine=%q limit=%d returned=%d (clamping at API boundary)",
 				engine,
 				limit,
 				len(results),
-			)
+			))
 		}
 		// Defence-in-depth: the engine already clamps to req.Limit, but the
 		// handler re-enforces the bound via clampSlice so a future code
@@ -138,7 +138,7 @@ func (h *RecommendationHandler) GetRecommendations(c echo.Context) error {
 }
 
 // GenerateRecommendations triggers LLM recommendation generation for a book.
-func (h *RecommendationHandler) GenerateRecommendations(c echo.Context) error {
+func (h *RecommendationHandler) GenerateRecommendations(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -163,7 +163,7 @@ func (h *RecommendationHandler) GenerateRecommendations(c echo.Context) error {
 }
 
 // FindSimilar returns similar books based on embeddings.
-func (h *RecommendationHandler) FindSimilar(c echo.Context) error {
+func (h *RecommendationHandler) FindSimilar(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -192,7 +192,7 @@ type embedResult struct {
 }
 
 // EmbedBook triggers embedding computation for a single book.
-func (h *RecommendationHandler) EmbedBook(c echo.Context) error {
+func (h *RecommendationHandler) EmbedBook(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -218,7 +218,7 @@ type embedAllResult struct {
 }
 
 // EmbedAllBooks triggers embedding computation for all books.
-func (h *RecommendationHandler) EmbedAllBooks(c echo.Context) error {
+func (h *RecommendationHandler) EmbedAllBooks(c *echo.Context) error {
 	ctx, cancel := context.WithTimeout(c.Request().Context(), 10*time.Minute)
 	defer cancel()
 	count, err := h.svc.EmbedAllBooks(ctx)
@@ -230,7 +230,7 @@ func (h *RecommendationHandler) EmbedAllBooks(c echo.Context) error {
 }
 
 // DismissRecommendation marks a recommendation as dismissed.
-func (h *RecommendationHandler) DismissRecommendation(c echo.Context) error {
+func (h *RecommendationHandler) DismissRecommendation(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -252,7 +252,7 @@ func (h *RecommendationHandler) DismissRecommendation(c echo.Context) error {
 // "all" or omitting the parameter returns cross-engine results. Engine
 // ids match the `source` column stamped at persistence time (e.g.
 // "llm", "tastedive", "awards").
-func (h *RecommendationHandler) ListRecent(c echo.Context) error {
+func (h *RecommendationHandler) ListRecent(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -279,7 +279,7 @@ func (h *RecommendationHandler) ListRecent(c echo.Context) error {
 }
 
 // EnhanceBook uses LLM to suggest metadata for a book.
-func (h *RecommendationHandler) EnhanceBook(c echo.Context) error {
+func (h *RecommendationHandler) EnhanceBook(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -300,7 +300,7 @@ func (h *RecommendationHandler) EnhanceBook(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[models.EnhancementResult]{Data: *result})
 }
 
-func (h *RecommendationHandler) requireVisibleBook(c echo.Context, principal *services.AuthPrincipal, bookID int64) error {
+func (h *RecommendationHandler) requireVisibleBook(c *echo.Context, principal *services.AuthPrincipal, bookID int64) error {
 	if h.bookSvc == nil {
 		return services.ErrForbidden
 	}
@@ -308,7 +308,7 @@ func (h *RecommendationHandler) requireVisibleBook(c echo.Context, principal *se
 	return err
 }
 
-func (h *RecommendationHandler) requireEditableBook(c echo.Context, principal *services.AuthPrincipal, bookID int64) error {
+func (h *RecommendationHandler) requireEditableBook(c *echo.Context, principal *services.AuthPrincipal, bookID int64) error {
 	if h.bookSvc == nil {
 		return services.ErrForbidden
 	}
@@ -322,7 +322,7 @@ type embeddingStats struct {
 }
 
 // EmbeddingStats returns statistics about stored embeddings.
-func (h *RecommendationHandler) EmbeddingStats(c echo.Context) error {
+func (h *RecommendationHandler) EmbeddingStats(c *echo.Context) error {
 	count, err := h.svc.GetEmbeddingStats(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/config"
 )
 
@@ -23,7 +23,7 @@ func TestUnsafeAdminMiddlewareAllowsValidToken(t *testing.T) {
 	c := e.NewContext(req, rec)
 
 	called := false
-	h := unsafeAdminMiddleware(&config.Config{AdminToken: "expected-token"})(func(c echo.Context) error {
+	h := unsafeAdminMiddleware(&config.Config{AdminToken: "expected-token"})(func(c *echo.Context) error {
 		called = true
 		return c.NoContent(http.StatusNoContent)
 	})
@@ -50,7 +50,7 @@ func TestUnsafeAdminMiddlewareAllowsValidTokenFromLoopback(t *testing.T) {
 	c := e.NewContext(req, rec)
 
 	called := false
-	h := unsafeAdminMiddleware(&config.Config{AdminToken: "expected-token"})(func(c echo.Context) error {
+	h := unsafeAdminMiddleware(&config.Config{AdminToken: "expected-token"})(func(c *echo.Context) error {
 		called = true
 		return c.NoContent(http.StatusNoContent)
 	})
@@ -76,7 +76,7 @@ func TestUnsafeAdminMiddlewareRejectsInvalidToken(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	h := unsafeAdminMiddleware(&config.Config{AdminToken: "expected-token"})(func(c echo.Context) error {
+	h := unsafeAdminMiddleware(&config.Config{AdminToken: "expected-token"})(func(c *echo.Context) error {
 		return c.NoContent(http.StatusNoContent)
 	})
 
@@ -101,7 +101,7 @@ func TestUnsafeAdminMiddlewareRejectsOversizedTokenHeader(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	h := unsafeAdminMiddleware(&config.Config{AdminToken: "expected-token"})(func(c echo.Context) error {
+	h := unsafeAdminMiddleware(&config.Config{AdminToken: "expected-token"})(func(c *echo.Context) error {
 		return c.NoContent(http.StatusNoContent)
 	})
 
@@ -139,7 +139,7 @@ func TestUnsafeAdminMiddlewareAllowsLoopbackAddressWithoutToken(t *testing.T) {
 			c := e.NewContext(req, rec)
 
 			called := false
-			h := unsafeAdminMiddleware(&config.Config{})(func(c echo.Context) error {
+			h := unsafeAdminMiddleware(&config.Config{})(func(c *echo.Context) error {
 				called = true
 				return c.NoContent(http.StatusNoContent)
 			})
@@ -182,7 +182,7 @@ func TestUnsafeAdminMiddlewareRejectsNonLoopbackAddressWithoutToken(t *testing.T
 			rec := httptest.NewRecorder()
 			c := e.NewContext(req, rec)
 
-			h := unsafeAdminMiddleware(&config.Config{})(func(c echo.Context) error {
+			h := unsafeAdminMiddleware(&config.Config{})(func(c *echo.Context) error {
 				return c.NoContent(http.StatusNoContent)
 			})
 
@@ -306,7 +306,7 @@ func TestUnsafeAdminMiddlewareTokenlessIgnoresForwardedFor(t *testing.T) {
 			c := e.NewContext(req, rec)
 
 			called := false
-			h := unsafeAdminMiddleware(tc.cfg)(func(c echo.Context) error {
+			h := unsafeAdminMiddleware(tc.cfg)(func(c *echo.Context) error {
 				called = true
 				return c.NoContent(http.StatusNoContent)
 			})
@@ -487,7 +487,7 @@ func TestUnsafeAdminMiddlewareTreatsWhitespaceTokenAsEmpty(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	h := unsafeAdminMiddleware(&config.Config{AdminToken: "   "})(func(c echo.Context) error {
+	h := unsafeAdminMiddleware(&config.Config{AdminToken: "   "})(func(c *echo.Context) error {
 		return c.NoContent(http.StatusNoContent)
 	})
 

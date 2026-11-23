@@ -30,9 +30,9 @@ import (
 //
 //  3. middleware.RequestLoggerWithConfig MUST NOT appear anywhere in
 //     the file. The legacy Echo log.Printf middleware was replaced by
-//     otelecho.Middleware; reintroducing it produces double logging
+//     echootel.NewMiddlewareWithConfig; reintroducing it produces double logging
 //     and breaks the canonical http.server.request.duration histogram
-//     emitted by otelecho.
+//     emitted by echootel.
 //
 //  4. slog.Default MUST NOT appear anywhere in the file. The bootstrap
 //     logger (slog.New(...)) is created explicitly before Init returns
@@ -61,7 +61,7 @@ func TestOTELInitOrderingContract(t *testing.T) {
 	const (
 		observabilityPath  = "github.com/wallstop/lit-ledger/internal/observability"
 		apiPath            = "github.com/wallstop/lit-ledger/internal/api"
-		echoMiddlewarePath = "github.com/labstack/echo/v4/middleware"
+		echoMiddlewarePath = "github.com/labstack/echo/v5/middleware"
 		stdlibSlogPath     = "log/slog"
 	)
 
@@ -140,7 +140,7 @@ func TestOTELInitOrderingContract(t *testing.T) {
 	// Rule 3: RequestLoggerWithConfig is forbidden.
 	for _, pos := range requestLoggerCalls {
 		failures = append(failures, pos.String()+
-			": middleware.RequestLoggerWithConfig is forbidden — otelecho.Middleware records the canonical http.server.request.duration histogram; running both double-counts every request")
+			": middleware.RequestLoggerWithConfig is forbidden — echootel.NewMiddlewareWithConfig records the canonical http.server.request.duration histogram; running both double-counts every request")
 	}
 
 	// Rule 4: slog.Default is forbidden anywhere in the file.

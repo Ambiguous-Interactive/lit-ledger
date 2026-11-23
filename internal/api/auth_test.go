@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -948,7 +948,7 @@ func TestRouteAuthenticationMiddlewareRejectsUnauthenticatedProtectedRoutes(t *t
 		DBPath:  filepath.Join(t.TempDir(), "route-auth.db"),
 		DataDir: t.TempDir(),
 	})
-	e.GET("/api/health", func(c echo.Context) error {
+	e.GET("/api/health", func(c *echo.Context) error {
 		return c.JSON(http.StatusOK, api.ItemResponse[api.StatusPayload]{
 			Data: api.StatusPayload{Status: "ok"},
 		})

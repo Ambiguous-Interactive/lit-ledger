@@ -8,19 +8,19 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"path"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
-	"go.opentelemetry.io/contrib/instrumentation/github.com/labstack/echo/otelecho"
+	echootel "github.com/labstack/echo-otel/v5"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 
 	litledger "github.com/wallstop/lit-ledger"
 	"github.com/wallstop/lit-ledger/internal/api"
@@ -161,12 +161,12 @@ func run() error {
 	))
 
 	e := echo.New()
-	e.HideBanner = true
+	e.Logger = otelProviders.Slog
 	e.HTTPErrorHandler = api.ErrorHandler
 
 	e.Use(api.RequestID())
 	// Replace the legacy log.Printf request logger with the OTEL semantic-
-	// convention echo middleware. otelecho records the canonical
+	// convention echo middleware. echootel records the canonical
 	// `http.server.request.duration` histogram (with `http.route`,
 	// `http.request.method`, and `http.response.status_code` attributes)
 	// and starts a server span per request, plumbed through to the OTLP
@@ -174,10 +174,11 @@ func run() error {
 	// as the request counter so no separate counter is needed; running a
 	// second middleware that recorded the same histogram would double-count
 	// every request and break dashboard `_count` math.
-	e.Use(otelecho.Middleware(observability.DefaultServiceName,
-		otelecho.WithTracerProvider(otelProviders.Tracer),
-		otelecho.WithMeterProvider(otelProviders.Meter),
-	))
+	e.Use(echootel.NewMiddlewareWithConfig(echootel.Config{
+		ServerName:     observability.DefaultServiceName,
+		TracerProvider: otelProviders.Tracer,
+		MeterProvider:  otelProviders.Meter,
+	}))
 	e.Use(middleware.Recover())
 	applyBodyLimitMiddleware(e)
 	e.Use(middleware.CORSWithConfig(newCORSConfig()))
@@ -337,7 +338,7 @@ func run() error {
 		}
 	}
 
-	e.GET("/api/health", func(c echo.Context) error {
+	e.GET("/api/health", func(c *echo.Context) error {
 		return c.JSON(http.StatusOK, api.ItemResponse[api.StatusPayload]{
 			Data: api.StatusPayload{Status: "ok"},
 		})
@@ -356,27 +357,30 @@ func run() error {
 	frontendHandler := newSPAStaticHandler(frontendFS)
 	e.GET("/*", echo.WrapHandler(frontendHandler))
 
-	addr := fmt.Sprintf(":%d", cfg.Port)
-
-	errCh := make(chan error, 1)
-	go func() {
-		if err := e.Start(addr); err != nil && err != http.ErrServerClosed {
-			errCh <- err
-		}
-	}()
-
-	select {
-	case <-ctx.Done():
-		// graceful shutdown
-	case err := <-errCh:
+	var shutdownErr error
+	server := echo.StartConfig{
+		Address:         fmt.Sprintf(":%d", cfg.Port),
+		HideBanner:      true,
+		HidePort:        true,
+		GracefulTimeout: 10 * time.Second,
+		ListenerAddrFunc: func(addr net.Addr) {
+			bootLogger.Info("http server started on", slog.String("address", addr.String()))
+		},
+		BeforeServeFunc: func(server *http.Server) error {
+			// Bound the headers independently of slow, multipart uploads.
+			server.ReadHeaderTimeout = 30 * time.Second
+			server.ReadTimeout = 0
+			return nil
+		},
+		OnShutdownError: func(err error) {
+			shutdownErr = err
+		},
+	}
+	if err := server.Start(ctx, e); err != nil && !errors.Is(err, context.Canceled) {
 		return fmt.Errorf("server error: %w", err)
 	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	if err := e.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutting down server: %w", err)
+	if shutdownErr != nil {
+		return fmt.Errorf("shutting down server: %w", shutdownErr)
 	}
 
 	return nil
@@ -465,15 +469,15 @@ func applyBodyLimitMiddleware(e *echo.Echo) {
 	// import uploads use the higher multipart-aware limit, everything else uses
 	// the default API limit.
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
-		Limit: strconv.Itoa(api.ImportUploadBodyLimitBytes),
-		Skipper: func(c echo.Context) bool {
+		LimitBytes: api.ImportUploadBodyLimitBytes,
+		Skipper: func(c *echo.Context) bool {
 			return !isImportUploadPath(c.Request().URL.Path)
 		},
 	}))
 
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
-		Limit: strconv.Itoa(defaultBodyLimitBytes),
-		Skipper: func(c echo.Context) bool {
+		LimitBytes: defaultBodyLimitBytes,
+		Skipper: func(c *echo.Context) bool {
 			return isImportUploadPath(c.Request().URL.Path)
 		},
 	}))
@@ -644,16 +648,15 @@ func (a eventBusRingAdapter) RecordEvent(rec eventbus.EventRecord) {
 // `EventSource(url, { withCredentials: true })` and the dev split-origin
 // case (Vite on :5173 → API on :8080) sends cookies cross-origin. The
 // browser refuses credentialed requests against `Access-Control-Allow-
-// Origin: *`, so the existing AllowOriginFunc — which echoes the caller
-// origin verbatim only after isAllowedLocalDevOrigin passes — must
-// continue to drive the response. We deliberately do NOT set
-// AllowOrigins:["*"] here; AllowOriginFunc never returns "*", so the
-// AllowCredentials + specific-origin pairing is well-formed.
+// Origin: *`. The origin callback returns the specific origin only
+// after it passes isAllowedLocalDevOrigin.
 func newCORSConfig() middleware.CORSConfig {
 	return middleware.CORSConfig{
-		AllowOriginFunc: func(origin string) (bool, error) {
-			// Allow localhost and 127.0.0.1 origins over HTTP or HTTPS (any port).
-			return isAllowedLocalDevOrigin(origin), nil
+		UnsafeAllowOriginFunc: func(_ *echo.Context, origin string) (string, bool, error) {
+			if !isAllowedLocalDevOrigin(origin) {
+				return "", false, nil
+			}
+			return origin, true, nil
 		},
 		AllowCredentials: true,
 		AllowMethods:     []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodOptions},

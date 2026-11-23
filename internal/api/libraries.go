@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -81,7 +81,7 @@ func (h *LibraryHandler) WithAudit(trustProxyHeaders bool, trustedProxyCIDRs []n
 
 // Create creates a shared library. Library object lifecycle is instance-admin
 // scoped; library admins manage memberships inside libraries they administer.
-func (h *LibraryHandler) Create(c echo.Context) error {
+func (h *LibraryHandler) Create(c *echo.Context) error {
 	principal, err := requireInstanceAdminPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -107,7 +107,7 @@ func (h *LibraryHandler) Create(c echo.Context) error {
 }
 
 // List returns libraries visible to the current principal.
-func (h *LibraryHandler) List(c echo.Context) error {
+func (h *LibraryHandler) List(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -135,7 +135,7 @@ func (h *LibraryHandler) List(c echo.Context) error {
 }
 
 // Update rewrites shared-library metadata.
-func (h *LibraryHandler) Update(c echo.Context) error {
+func (h *LibraryHandler) Update(c *echo.Context) error {
 	var req libraryWriteRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -163,7 +163,7 @@ func (h *LibraryHandler) Update(c echo.Context) error {
 }
 
 // ListMemberships returns memberships for one administered library.
-func (h *LibraryHandler) ListMemberships(c echo.Context) error {
+func (h *LibraryHandler) ListMemberships(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -192,7 +192,7 @@ func (h *LibraryHandler) ListMemberships(c echo.Context) error {
 
 // ListMembershipCandidates returns active users an admin can add to one
 // administered library.
-func (h *LibraryHandler) ListMembershipCandidates(c echo.Context) error {
+func (h *LibraryHandler) ListMembershipCandidates(c *echo.Context) error {
 	libraryID, err := parsePositiveInt64QueryParam(c, "libraryId")
 	if err != nil {
 		return handleError(c, err)
@@ -227,7 +227,7 @@ func (h *LibraryHandler) ListMembershipCandidates(c echo.Context) error {
 }
 
 // UpsertMembership grants, changes, or revokes one user's library membership.
-func (h *LibraryHandler) UpsertMembership(c echo.Context) error {
+func (h *LibraryHandler) UpsertMembership(c *echo.Context) error {
 	var req upsertLibraryMembershipRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -342,7 +342,7 @@ func validateLibraryWriteRequest(req libraryWriteRequest) error {
 	return nil
 }
 
-func requireInstanceAdminPrincipal(c echo.Context) (*services.AuthPrincipal, error) {
+func requireInstanceAdminPrincipal(c *echo.Context) (*services.AuthPrincipal, error) {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return nil, err
@@ -353,7 +353,7 @@ func requireInstanceAdminPrincipal(c echo.Context) (*services.AuthPrincipal, err
 	return principal, nil
 }
 
-func (h *LibraryHandler) libraryAuditEvent(c echo.Context, principal *services.AuthPrincipal, eventType string, libraryID int64) models.AuditEvent {
+func (h *LibraryHandler) libraryAuditEvent(c *echo.Context, principal *services.AuthPrincipal, eventType string, libraryID int64) models.AuditEvent {
 	event := models.AuditEvent{
 		EventType:      eventType,
 		Outcome:        models.AuditOutcomeSuccess,
@@ -377,7 +377,7 @@ func activeLibraryMembershipRoleMatches(membership *models.LibraryMembership, ro
 		membership.RevokedAt == nil
 }
 
-func parsePositiveInt64QueryParam(c echo.Context, field string) (int64, error) {
+func parsePositiveInt64QueryParam(c *echo.Context, field string) (int64, error) {
 	raw := strings.TrimSpace(c.QueryParam(field))
 	if raw == "" {
 		return 0, &services.ValidationError{Field: apiValidationField(field), Message: "is required"}

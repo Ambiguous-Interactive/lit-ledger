@@ -138,8 +138,17 @@ func TestOllamaBaseURLResolverUsesSupervisorEndpointInAutoMode(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		_ = srv.Shutdown(ctx)
-		<-errCh
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Errorf("shutdown supervisor: %v", err)
+		}
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, http.ErrServerClosed) {
+				t.Errorf("serve supervisor: got %v, want %v", err, http.ErrServerClosed)
+			}
+		case <-ctx.Done():
+			t.Errorf("supervisor did not stop: %v", ctx.Err())
+		}
 	})
 	t.Setenv(supervisorSocketEnv, socket)
 

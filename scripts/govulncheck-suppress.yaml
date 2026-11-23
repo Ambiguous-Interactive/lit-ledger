@@ -47,45 +47,4 @@
 #     in place "just in case".
 # =============================================================================
 
-suppressions:
-  - id: GO-2026-4887
-    module: github.com/docker/docker
-    reason: |
-      Moby AuthZ plugin bypass when provided oversized request bodies.
-      lit-ledger does NOT install or use any Docker AuthZ plugin in any
-      deployment. The supervisor sidecar (cmd/supervisor) is the ONLY
-      component that talks to the Docker daemon, and it does so via the
-      official Docker SDK on operator-controlled commands (container
-      create / start / stop / inspect for Calibre + Ollama dep
-      auto-hosting); no AuthZ plugin chain is configured on the
-      daemon side, so the oversized-body bypass cannot be triggered
-      regardless of which version of the SDK we link against. The
-      latest published module version is v28.5.2+incompatible and
-      Fixed-in: N/A — upstream Moby has not yet published a Go-importable
-      patched release.
-    tracking_url: https://pkg.go.dev/vuln/GO-2026-4887
-    accepted_at: 2026-05-01
-    review_by: 2026-09-30
-    # Re-checked 2026-08-28: `go list -m -versions github.com/docker/docker`
-    # tops out at v28.5.2+incompatible, which go.mod already pins, so no fixed
-    # Go-importable release exists yet. The unreachability rationale above is
-    # unchanged.
-
-  - id: GO-2026-4883
-    module: github.com/docker/docker
-    reason: |
-      Off-by-one in Moby plugin privilege validation. lit-ledger does
-      not install Docker plugins of any kind in any deployment, and
-      the supervisor never invokes plugin-install or plugin-grant-privilege
-      APIs (cmd/supervisor only uses Container, Image, Network, and
-      Volume APIs). Privilege validation is unreachable from our call
-      graph regardless of the SDK version. Latest published module
-      version is v28.5.2+incompatible and Fixed-in: N/A — track
-      upstream for a published patched release.
-    tracking_url: https://pkg.go.dev/vuln/GO-2026-4883
-    accepted_at: 2026-05-01
-    review_by: 2026-09-30
-    # Re-checked 2026-08-28: `go list -m -versions github.com/docker/docker`
-    # tops out at v28.5.2+incompatible, which go.mod already pins, so no fixed
-    # Go-importable release exists yet. The unreachability rationale above is
-    # unchanged.
+suppressions: []

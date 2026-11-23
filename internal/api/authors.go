@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -29,7 +29,7 @@ func NewAuthorHandler(svc *services.AuthorService) *AuthorHandler {
 }
 
 // List returns a paginated list of authors.
-func (h *AuthorHandler) List(c echo.Context) error {
+func (h *AuthorHandler) List(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 	authors, total, err := h.svc.List(c.Request().Context(), limit, offset)
 	if err != nil {
@@ -49,7 +49,7 @@ func (h *AuthorHandler) List(c echo.Context) error {
 }
 
 // Create inserts a new author and returns it.
-func (h *AuthorHandler) Create(c echo.Context) error {
+func (h *AuthorHandler) Create(c *echo.Context) error {
 	var req createAuthorRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -76,7 +76,7 @@ func (h *AuthorHandler) Create(c echo.Context) error {
 }
 
 // GetByID returns a single author by ID.
-func (h *AuthorHandler) GetByID(c echo.Context) error {
+func (h *AuthorHandler) GetByID(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -91,7 +91,7 @@ func (h *AuthorHandler) GetByID(c echo.Context) error {
 }
 
 // Update modifies an existing author and returns the updated version.
-func (h *AuthorHandler) Update(c echo.Context) error {
+func (h *AuthorHandler) Update(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -123,7 +123,7 @@ func (h *AuthorHandler) Update(c echo.Context) error {
 }
 
 // Delete removes an author by ID.
-func (h *AuthorHandler) Delete(c echo.Context) error {
+func (h *AuthorHandler) Delete(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

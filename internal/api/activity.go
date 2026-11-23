@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -38,7 +38,7 @@ func NewActivityHandler(svc *services.ActivityService) *ActivityHandler {
 // currently-active job. The endpoint does not paginate — the activity
 // set is bounded by the number of running jobs (handful at most), so
 // callers receive the full slice in one round trip.
-func (h *ActivityHandler) List(c echo.Context) error {
+func (h *ActivityHandler) List(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -68,7 +68,7 @@ func (h *ActivityHandler) List(c echo.Context) error {
 // subscriber sees current state without a follow-up GET, then streams
 // updates as the underlying bus publishes them. A 30s keepalive comment
 // defeats reverse-proxy idle timeouts.
-func (h *ActivityHandler) Stream(c echo.Context) error {
+func (h *ActivityHandler) Stream(c *echo.Context) error {
 	// Resolve the principal BEFORE any SSE header/body is written so an
 	// unauthenticated caller receives a clean JSON 401 rather than a
 	// half-opened event stream. The principal also scopes every frame the
@@ -77,7 +77,7 @@ func (h *ActivityHandler) Stream(c echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	flusher, ok := c.Response().Writer.(http.Flusher)
+	flusher, ok := streamFlusher(c)
 	if !ok {
 		return echo.NewHTTPError(http.StatusInternalServerError, "streaming not supported")
 	}
@@ -95,8 +95,8 @@ func (h *ActivityHandler) Stream(c echo.Context) error {
 	defer cancel()
 
 	// Initial keepalive flushes the headers + opens the wire.
-	if _, werr := c.Response().Writer.Write([]byte(": keepalive\n\n")); werr != nil {
-		c.Logger().Warnf("activity stream: initial keepalive write failed: %v", werr)
+	if _, werr := c.Response().Write([]byte(": keepalive\n\n")); werr != nil {
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("activity stream: initial keepalive write failed: %v", werr))
 		return nil
 	}
 	flusher.Flush()
@@ -108,12 +108,12 @@ func (h *ActivityHandler) Stream(c echo.Context) error {
 	if entries, lerr := h.svc.List(ctx, principal); lerr == nil {
 		for _, entry := range entries {
 			if werr := writeActivityFrameSafe(c, flusher, "activity", entry); werr != nil {
-				c.Logger().Warnf("activity stream: snapshot write failed: %v", werr)
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("activity stream: snapshot write failed: %v", werr))
 				return nil
 			}
 		}
 	} else {
-		c.Logger().Warnf("activity stream: snapshot fetch failed: %v", lerr)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("activity stream: snapshot fetch failed: %v", lerr))
 	}
 
 	ticker := time.NewTicker(activityKeepAliveInterval)
@@ -128,12 +128,12 @@ func (h *ActivityHandler) Stream(c echo.Context) error {
 				return nil
 			}
 			if werr := writeActivityFrameSafe(c, flusher, "activity", entry); werr != nil {
-				c.Logger().Warnf("activity stream: write failed: %v", werr)
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("activity stream: write failed: %v", werr))
 				return nil
 			}
 		case <-ticker.C:
-			if _, werr := c.Response().Writer.Write([]byte(": keepalive\n\n")); werr != nil {
-				c.Logger().Warnf("activity stream: keepalive write failed: %v", werr)
+			if _, werr := c.Response().Write([]byte(": keepalive\n\n")); werr != nil {
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("activity stream: keepalive write failed: %v", werr))
 				return nil
 			}
 			flusher.Flush()
@@ -144,10 +144,10 @@ func (h *ActivityHandler) Stream(c echo.Context) error {
 // writeActivityFrameSafe serializes one [services.ActivityEntry] in SSE
 // wire format with panic recovery so a malformed payload cannot crash
 // the request goroutine (rule 11).
-func writeActivityFrameSafe(c echo.Context, flusher http.Flusher, event string, entry services.ActivityEntry) (err error) {
+func writeActivityFrameSafe(c *echo.Context, flusher http.Flusher, event string, entry services.ActivityEntry) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			c.Logger().Errorf("activity stream: panic during SSE write recovered=%v stack=%q", r, string(debug.Stack()))
+			c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("activity stream: panic during SSE write recovered=%v stack=%q", r, string(debug.Stack())))
 			err = http.ErrAbortHandler
 		}
 	}()
@@ -155,7 +155,7 @@ func writeActivityFrameSafe(c echo.Context, flusher http.Flusher, event string, 
 	if mErr != nil {
 		return mErr
 	}
-	w := c.Response().Writer
+	w := c.Response()
 	id := strconv.FormatInt(time.Now().UnixNano(), 10)
 	if _, err = fmt.Fprintf(w, "event: %s\nid: %s\ndata: %s\n\n", event, id, data); err != nil {
 		return err

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/observability"
 	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
@@ -128,7 +128,7 @@ func NewOTELHandler(ring *ringbuf.Ring) *OTELHandler {
 //     Both must be non-empty to take effect; the filter compares against
 //     the span's `lit_ledger.activity.{kind,id}` attribute pair stamped
 //     by [services.WithActivity]-wrapped contexts.
-func (h *OTELHandler) Spans(c echo.Context) error {
+func (h *OTELHandler) Spans(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return handleError(c, err)
 	}
@@ -181,7 +181,7 @@ func (h *OTELHandler) Spans(c echo.Context) error {
 // `offset` is rejected via [rejectOffsetParam]. See [OTELHandler.Spans]
 // for the Meta.Total semantics: total counts matching records across
 // the full ring, the limit truncates the returned slice.
-func (h *OTELHandler) Metrics(c echo.Context) error {
+func (h *OTELHandler) Metrics(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return handleError(c, err)
 	}
@@ -235,7 +235,7 @@ func (h *OTELHandler) Metrics(c echo.Context) error {
 //     emitted under one specific in-flight activity. Both must be
 //     non-empty to take effect; matched against the log's
 //     `lit_ledger.activity.{kind,id}` attribute pair (Wave 3 stream E).
-func (h *OTELHandler) Logs(c echo.Context) error {
+func (h *OTELHandler) Logs(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return handleError(c, err)
 	}
@@ -292,7 +292,7 @@ func (h *OTELHandler) Logs(c echo.Context) error {
 //     (`enrichment_job`, `calibre_sync`, `mega_backup`, `dep`,
 //     `schedule`); generic resource events are dropped when the filter
 //     is set.
-func (h *OTELHandler) Events(c echo.Context) error {
+func (h *OTELHandler) Events(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return handleError(c, err)
 	}
@@ -390,7 +390,7 @@ const (
 // empty value defaults to scopeAll. Unknown values surface as a structured
 // validation error so the operator sees a 400 rather than a silently
 // no-op filter.
-func parseScopeFilter(c echo.Context) (scopeFilter, error) {
+func parseScopeFilter(c *echo.Context) (scopeFilter, error) {
 	raw := strings.ToLower(strings.TrimSpace(c.QueryParam("scope")))
 	switch raw {
 	case "", "all":
@@ -465,7 +465,7 @@ func logMatchesLevel(rec ringbuf.LogRecord, levels map[string]bool) bool {
 // Empty returns the zero time (no upper bound). Malformed values raise a
 // structured validation error so the dashboard's "Load older" affordance
 // surfaces a 400 instead of silently ignoring its cursor.
-func parseBefore(c echo.Context) (time.Time, error) {
+func parseBefore(c *echo.Context) (time.Time, error) {
 	raw := strings.TrimSpace(c.QueryParam("before"))
 	if raw == "" {
 		return time.Time{}, nil
@@ -486,7 +486,7 @@ func parseBefore(c echo.Context) (time.Time, error) {
 // Malformed values are surfaced as a structured [services.ValidationError]
 // so the operator sees a 400 with the offending value rather than a silent
 // "no results".
-func parseSince(c echo.Context) (time.Time, error) {
+func parseSince(c *echo.Context) (time.Time, error) {
 	raw := strings.TrimSpace(c.QueryParam("since"))
 	if raw == "" {
 		return time.Time{}, nil
@@ -506,7 +506,7 @@ func parseSince(c echo.Context) (time.Time, error) {
 // observability default and rejecting values exceeding the ring's
 // per-kind capacity. Negative or non-integer values produce a
 // [services.ValidationError].
-func parseRingLimit(c echo.Context, capacity int) (int, error) {
+func parseRingLimit(c *echo.Context, capacity int) (int, error) {
 	raw := strings.TrimSpace(c.QueryParam("limit"))
 	if raw == "" {
 		if otelDefaultLimit > capacity {
@@ -621,7 +621,7 @@ func eventActivityAttributes(rec ringbuf.EventRecord) map[string]string {
 // with no id) returns ("", "") so the call site treats it as
 // "no filter" rather than the silently-unsatisfiable
 // kind-but-no-id state.
-func parseActivityFilter(c echo.Context) (kind, id string) {
+func parseActivityFilter(c *echo.Context) (kind, id string) {
 	kind = strings.TrimSpace(c.QueryParam("activityKind"))
 	id = strings.TrimSpace(c.QueryParam("activityId"))
 	if kind == "" || id == "" {

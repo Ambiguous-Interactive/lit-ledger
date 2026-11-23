@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // TestImageTagConsistencyContract pins the runtime invariant the May 2026
@@ -32,7 +32,7 @@ import (
 // rule 23 is honoured by walking via runtime.Caller for repo-relative
 // resolution rather than re-implementing the canonical skip list (the
 // scan is path-targeted, not directory-walked). YAML files are parsed
-// via gopkg.in/yaml.v3 which already lives in go.sum (the supervisor
+// via go.yaml.in/yaml/v4 which already lives in go.sum (the supervisor
 // compose contract test uses it).
 //
 // The seven pinned locations:

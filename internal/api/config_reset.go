@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -179,20 +179,20 @@ func (h *ConfigHandler) rateLimiter() *resetRateLimiter {
 // cooldown. Using the shared helper also collapses loopback-family
 // aliases (127/8, ::1, ::ffff:127.0.0.1) into one bucket so a local
 // attacker cannot alternate between them to double the allowed rate.
-func (h *ConfigHandler) rejectIfRateLimited(c echo.Context) bool {
+func (h *ConfigHandler) rejectIfRateLimited(c *echo.Context) bool {
 	limiter := h.rateLimiter()
 	identifier := requestRateLimitIdentifier(c.Request(), false, nil)
 	if limiter.allow(identifier) {
 		return false
 	}
-	c.Logger().Warnf("rate limited config reset request: identifier=%q", identifier)
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited config reset request: identifier=%q", identifier))
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{
 			Code:    http.StatusTooManyRequests,
 			Message: "too many requests",
 		},
 	}); err != nil {
-		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON 429 response: %v", err))
 	}
 	return true
 }
@@ -225,7 +225,7 @@ func (h *ConfigHandler) rejectIfRateLimited(c echo.Context) bool {
 //
 // Rate-limited at 1 hit / 10 s per client IP via the package-level
 // resetRateLimiter; over-limit callers see HTTP 429.
-func (h *ConfigHandler) ResetAll(c echo.Context) error {
+func (h *ConfigHandler) ResetAll(c *echo.Context) error {
 	if h.rejectIfRateLimited(c) {
 		return nil
 	}
@@ -324,7 +324,7 @@ func (h *ConfigHandler) ResetAll(c echo.Context) error {
 // Rate-limit policy is identical to ResetAll — the cooldown is shared
 // across both endpoints so a caller that hits one cannot circumvent the
 // limit by cycling to the other.
-func (h *ConfigHandler) ResetKey(c echo.Context) error {
+func (h *ConfigHandler) ResetKey(c *echo.Context) error {
 	if h.rejectIfRateLimited(c) {
 		return nil
 	}
@@ -387,7 +387,7 @@ func (h *ConfigHandler) ResetKey(c echo.Context) error {
 // Returns the post-reset state via resetResponse.Reset; deletions show
 // up as empty strings so a client can distinguish "not present" from
 // "present with empty value" by cross-referencing /api/config.
-func (h *ConfigHandler) applyReset(c echo.Context, target map[string]string) error {
+func (h *ConfigHandler) applyReset(c *echo.Context, target map[string]string) error {
 	if len(target) == 0 {
 		return c.JSON(http.StatusOK, ItemResponse[resetResponse]{
 			Data: resetResponse{Reset: map[string]string{}},

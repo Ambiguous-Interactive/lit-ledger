@@ -40,8 +40,10 @@ for the whole repo. It:
   succeeded ('skipped'/'cancelled'/'failure' all FAIL it), so the gate is
   red whenever any CI job is red or skipped.
 
-It is the ONLY required status check in branch protection. A green
-`CI Success` therefore means a green CI — full stop.
+It is the only required status check in branch protection. Before merging,
+confirm an explicit `success` conclusion on the current PR revision. Once the
+remaining [pre-merge gates](./mandatory-gates.md#tier-3-full-verify--pre-merge)
+pass, merge under the standing authorization.
 
 ## The false-green-on-edit rule (DO NOT VIOLATE)
 
@@ -60,8 +62,9 @@ Therefore the required gate (and every job feeding it):
    is `[opened, synchronize, reopened, ready_for_review]` — no `edited`.
    A trivial title/body edit (cursor[bot]/Copilot/humans do this
    constantly) must not be able to start, let alone skip, the gate.
-2. MUST NEVER carry a job-level `if:` that can be FALSE on a
-   `pull_request`. The old bug combined `always()` with an
+2. MUST NEVER carry a job-level `if:` that depends on PR metadata.
+   Diagnostics jobs may check cancellation to stop superseded work. The old
+   bug combined `always()` with an
    edited/`github.event.changes.base`/`github.event.action` guard; on a
    trivial edit that expression was false, so `always() && false` skipped
    the whole workflow INCLUDING the gate, emitting `CI Success [skipped]`
@@ -78,13 +81,14 @@ the PR number, push on `github.ref`, merge_group on its unique queued
 ref, so those keyspaces are disjoint and `true` never cross-cancels PR vs
 push vs merge-queue runs.
 
-Diagnostics jobs (those with a "Verify ... prerequisite" first step:
-`test-backend`, `postgres-migrations`, `test-frontend`) also use
-`if: ${{ always() }}` so they RUN and fail LOUDLY with attribution when
-an upstream lint fails, instead of being skipped-in-needs (a skipped
-need is then non-success and reddens the gate, but with no diagnostic).
-Every other job carries NO `if:` and runs on every triggering event.
-Every job declares a generous `timeout-minutes` to bound runaway hangs.
+Jobs with a prerequisite diagnostics step use `if: ${{ !cancelled() }}`.
+That status check reports upstream failures and lets a new push cancel
+superseded backend, Postgres, frontend, and Windows ARM64 jobs. GitHub
+reevaluates job conditions when it cancels a run. An unconditional
+`always()` would allow those jobs to keep running. The gate itself stays
+unconditional and treats canceled or skipped dependencies as failures.
+Normal jobs use GitHub's implicit `success()` condition. Every job
+declares `timeout-minutes` to bound runaway hangs.
 
 WHY a single aggregation gate instead of requiring each job directly:
 

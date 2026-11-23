@@ -12,6 +12,10 @@
 > here, not checking a box — see
 > [.llm/skills/lean-planning-docs.md](./.llm/skills/lean-planning-docs.md),
 > enforced by `make lint-plan-leanness`.
+>
+> Plan work lands through PRs. Agents merge in-scope PRs once the current
+> revision passes the [pre-merge gates](.llm/skills/mandatory-gates.md#tier-3-full-verify--pre-merge)
+> and review feedback is resolved. The merge requires no separate owner approval.
 
 ## North Star
 

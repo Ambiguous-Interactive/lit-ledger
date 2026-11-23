@@ -8,9 +8,10 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
@@ -31,7 +32,7 @@ type mkdirRequest struct {
 }
 
 // ListRoots returns the server's allowlisted filesystem roots.
-func (h *FilesystemHandler) ListRoots(c echo.Context) error {
+func (h *FilesystemHandler) ListRoots(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -49,7 +50,7 @@ func (h *FilesystemHandler) ListRoots(c echo.Context) error {
 }
 
 // Browse lists directory entries under the given path.
-func (h *FilesystemHandler) Browse(c echo.Context) error {
+func (h *FilesystemHandler) Browse(c *echo.Context) error {
 	path := c.QueryParam("path")
 	showHidden := c.QueryParam("showHidden") == "true"
 
@@ -69,7 +70,7 @@ func (h *FilesystemHandler) Browse(c echo.Context) error {
 }
 
 // Stat returns metadata for a single path.
-func (h *FilesystemHandler) Stat(c echo.Context) error {
+func (h *FilesystemHandler) Stat(c *echo.Context) error {
 	path := c.QueryParam("path")
 
 	entry, err := h.svc.Stat(c.Request().Context(), path)
@@ -84,7 +85,7 @@ func (h *FilesystemHandler) Stat(c echo.Context) error {
 }
 
 // Mkdir creates a subdirectory inside an allowlisted parent.
-func (h *FilesystemHandler) Mkdir(c echo.Context) error {
+func (h *FilesystemHandler) Mkdir(c *echo.Context) error {
 	var req mkdirRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -105,7 +106,7 @@ func (h *FilesystemHandler) Mkdir(c echo.Context) error {
 // emitting a Warn-level audit log for anything that is not a plain 5xx. We
 // intentionally do NOT log successful browses to avoid filling the log with
 // routine picker traffic.
-func (h *FilesystemHandler) handleFSError(c echo.Context, op, path string, err error) error {
+func (h *FilesystemHandler) handleFSError(c *echo.Context, op, path string, err error) error {
 	var fsErr *services.FSError
 	if errors.As(err, &fsErr) {
 		// FSError.Error() is authored to be client-safe (the filesystem
@@ -134,7 +135,7 @@ func (h *FilesystemHandler) handleFSError(c echo.Context, op, path string, err e
 	return handleError(c, err)
 }
 
-func (h *FilesystemHandler) logRejection(c echo.Context, op, path, reason string) {
-	c.Logger().Warnf("fs: rejected %q request path=%q reason=%q remote=%q",
-		op, path, reason, c.RealIP())
+func (h *FilesystemHandler) logRejection(c *echo.Context, op, path, reason string) {
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("fs: rejected %q request path=%q reason=%q remote=%q",
+		op, path, reason, c.RealIP()))
 }

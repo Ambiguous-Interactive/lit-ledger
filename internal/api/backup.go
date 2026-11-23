@@ -3,8 +3,10 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -21,7 +23,7 @@ func NewBackupHandler(svc *services.BackupService) *BackupHandler {
 }
 
 // Create triggers a new backup and returns the backup record.
-func (h *BackupHandler) Create(c echo.Context) error {
+func (h *BackupHandler) Create(c *echo.Context) error {
 	record, err := h.svc.CreateBackup(c.Request().Context(), "manual")
 	if err != nil {
 		return handleError(c, err)
@@ -31,7 +33,7 @@ func (h *BackupHandler) Create(c echo.Context) error {
 }
 
 // List returns a paginated list of backup history records.
-func (h *BackupHandler) List(c echo.Context) error {
+func (h *BackupHandler) List(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 
 	records, total, err := h.svc.ListBackups(c.Request().Context(), limit, offset)
@@ -53,7 +55,7 @@ func (h *BackupHandler) List(c echo.Context) error {
 }
 
 // GetByID returns a single backup record by ID.
-func (h *BackupHandler) GetByID(c echo.Context) error {
+func (h *BackupHandler) GetByID(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -68,7 +70,7 @@ func (h *BackupHandler) GetByID(c echo.Context) error {
 }
 
 // Delete removes a backup file and its history record.
-func (h *BackupHandler) Delete(c echo.Context) error {
+func (h *BackupHandler) Delete(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -82,7 +84,7 @@ func (h *BackupHandler) Delete(c echo.Context) error {
 }
 
 // Verify checks the integrity of a backup file.
-func (h *BackupHandler) Verify(c echo.Context) error {
+func (h *BackupHandler) Verify(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -101,7 +103,7 @@ func (h *BackupHandler) Verify(c echo.Context) error {
 }
 
 // Download serves the backup archive file for download.
-func (h *BackupHandler) Download(c echo.Context) error {
+func (h *BackupHandler) Download(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -127,5 +129,5 @@ func (h *BackupHandler) Download(c echo.Context) error {
 		fmt.Sprintf("attachment; filename=%q", record.Filename))
 	c.Response().Header().Set("Content-Type", "application/gzip")
 
-	return c.File(filePath)
+	return c.FileFS(filepath.Base(filePath), os.DirFS(filepath.Dir(filePath)))
 }

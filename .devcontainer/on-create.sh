@@ -663,19 +663,19 @@ echo ">> Installing Go tools..."
 # VS Code Go extension compatibility warnings when the toolchain is newer than gopls.
 go install golang.org/x/tools/gopls@latest ||
 	FAILED+=("gopls")
-go install github.com/go-delve/delve/cmd/dlv@v1.26.1 ||
+go install github.com/go-delve/delve/cmd/dlv@v1.27.2 ||
 	FAILED+=("dlv")
-go install honnef.co/go/tools/cmd/staticcheck@v0.7.0 ||
+go install honnef.co/go/tools/cmd/staticcheck@v0.8.2 ||
 	FAILED+=("staticcheck")
-go install golang.org/x/tools/cmd/goimports@v0.44.0 ||
+go install golang.org/x/tools/cmd/goimports@v0.53.0 ||
 	FAILED+=("goimports")
-go install mvdan.cc/sh/v3/cmd/shfmt@v3.13.0 ||
+go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1 ||
 	FAILED+=("shfmt")
 echo "   Go tools done."
 
 # golangci-lint — installed via go install for cryptographic integrity verification
 echo ">> Installing golangci-lint..."
-go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4 ||
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 ||
 	FAILED+=("golangci-lint")
 echo "   golangci-lint done."
 
@@ -694,7 +694,7 @@ fi
 PYTHON_TOOLS_FAILED=0
 "${PIP_INSTALL[@]}" install --no-cache-dir \
 	--break-system-packages \
-	ruff==0.15.9 mypy==1.20.0 pytest==9.0.2 yamllint==1.37.1 ||
+	ruff==0.17.6 mypy==2.4.1 pytest==9.2.0 yamllint==1.38.0 ||
 	{
 		FAILED+=("python dev tools")
 		PYTHON_TOOLS_FAILED=1

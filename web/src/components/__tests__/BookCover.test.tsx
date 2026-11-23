@@ -6,7 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 
 import BookCover from "@/components/BookCover";
 import { coverBustValue, coverUrlFor } from "@/lib/cover-url";

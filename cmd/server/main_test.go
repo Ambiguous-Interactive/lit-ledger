@@ -17,8 +17,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -346,7 +346,7 @@ func TestCORSPreflightAllowsConfiguredHeaders(t *testing.T) {
 
 	e := echo.New()
 	e.Use(middleware.CORSWithConfig(newCORSConfig()))
-	e.POST("/api/webhooks/ebook-ready", func(c echo.Context) error {
+	e.POST("/api/webhooks/ebook-ready", func(c *echo.Context) error {
 		return c.NoContent(http.StatusOK)
 	})
 
@@ -387,7 +387,7 @@ func TestApplyBodyLimitMiddleware_AllowsLargeImportUploads(t *testing.T) {
 
 	e := echo.New()
 	applyBodyLimitMiddleware(e)
-	e.POST("/api/import/csv", func(c echo.Context) error {
+	e.POST("/api/import/csv", func(c *echo.Context) error {
 		_, err := io.Copy(io.Discard, c.Request().Body)
 		if err != nil {
 			return err
@@ -415,7 +415,7 @@ func TestApplyBodyLimitMiddleware_AllowsLargeSourceConfigImportUploads(t *testin
 	// LibraryThing TSV exports (>1 MiB) hit 413.
 	e := echo.New()
 	applyBodyLimitMiddleware(e)
-	e.POST("/api/source-configs/:id/import", func(c echo.Context) error {
+	e.POST("/api/source-configs/:id/import", func(c *echo.Context) error {
 		_, err := io.Copy(io.Discard, c.Request().Body)
 		if err != nil {
 			return err
@@ -443,7 +443,7 @@ func TestApplyBodyLimitMiddleware_RejectsLargeNonImportBodies(t *testing.T) {
 
 	e := echo.New()
 	applyBodyLimitMiddleware(e)
-	e.POST("/api/books", func(c echo.Context) error {
+	e.POST("/api/books", func(c *echo.Context) error {
 		_, err := io.Copy(io.Discard, c.Request().Body)
 		if err != nil {
 			return err

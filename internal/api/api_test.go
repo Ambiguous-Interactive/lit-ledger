@@ -14,7 +14,7 @@ import (
 
 	"path/filepath"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -90,7 +90,7 @@ func doRequestRaw(t *testing.T, e *echo.Echo, method, path, body, remoteAddr str
 func installDefaultAuthHeaderMiddlewareForTest(t *testing.T, e *echo.Echo) {
 	t.Helper()
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if c.Request().Header.Get(echo.HeaderAuthorization) == "" &&
 				testRequestUsesDefaultBearer(c.Request().Method, c.Request().URL.Path) {
 				c.Request().Header.Set(echo.HeaderAuthorization, "Bearer "+defaultAuthTokenForTest(t, e))

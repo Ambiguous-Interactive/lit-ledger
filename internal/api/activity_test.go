@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -276,7 +276,7 @@ func newActivityTestServer(t *testing.T, svc *services.ActivityService, principa
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if principal != nil {
 				c.Set("auth-principal", principal)
 			}

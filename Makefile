@@ -58,7 +58,7 @@ check-workflow-lint-deps: ## Verify dependencies required by workflow lint check
 	# binary for actionlint, runs yamllint via `<python> -m yamllint`); these
 	# literals stay here as the documented manual recovery if dispatch fails:
 	#   actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-	#   yamllint: python3 -m pip install --user yamllint==1.37.1
+	#   yamllint: python3 -m pip install --user yamllint==1.38.0
 	@bash scripts/tools/tool-dispatch.sh warm actionlint yamllint
 
 lint-workflows: check-workflow-lint-deps ## Run GitHub workflow/action YAML linters
@@ -370,7 +370,7 @@ check-llm-lint-deps: ## Verify dependencies required by LLM lint checks
 check-goimports-deps: ## Verify goimports is available for backend lint checks
 	@if ! command -v goimports >/dev/null 2>&1; then \
 		echo "goimports is required for backend lint checks" >&2; \
-		echo "Install with: go install golang.org/x/tools/cmd/goimports@v0.44.0" >&2; \
+		echo "Install with: go install golang.org/x/tools/cmd/goimports@v0.53.0" >&2; \
 		echo "If you are in a dev container, rebuild/reopen so .devcontainer/on-create.sh runs" >&2; \
 		exit 1; \
 	fi; \
@@ -425,7 +425,7 @@ lint-backend-after-preflight: lint-backend ## Run backend lint checks after depe
 check-golangci-lint-deps: ## Verify golangci-lint is available for backend lint checks
 	@if ! command -v golangci-lint >/dev/null 2>&1; then \
 		echo "golangci-lint is required for backend lint checks" >&2; \
-		echo "Install with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4" >&2; \
+		echo "Install with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0" >&2; \
 		echo "If you are in a dev container, rebuild/reopen so .devcontainer/on-create.sh runs" >&2; \
 		exit 1; \
 	fi; \
@@ -434,7 +434,7 @@ check-golangci-lint-deps: ## Verify golangci-lint is available for backend lint 
 check-staticcheck-deps: ## Verify staticcheck is available for backend lint checks
 	@if ! command -v staticcheck >/dev/null 2>&1; then \
 		echo "staticcheck is required for backend lint checks" >&2; \
-		echo "Install with: go install honnef.co/go/tools/cmd/staticcheck@v0.7.0" >&2; \
+		echo "Install with: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2" >&2; \
 		echo "If you are in a dev container, rebuild/reopen so .devcontainer/on-create.sh runs" >&2; \
 		exit 1; \
 	fi; \

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -210,7 +210,7 @@ func (h *AuthHandler) WithAudit(repo *db.AuditEventRepository) *AuthHandler {
 // validation failures (malformed JSON or a service-layer ValidationError).
 // Successful bootstrap, singleton-already-completed, and unexpected
 // internal failures all keep the cooldown so a real flood is still bounded.
-func (h *AuthHandler) BootstrapFirstAdmin(c echo.Context) error {
+func (h *AuthHandler) BootstrapFirstAdmin(c *echo.Context) error {
 	if h.rejectBootstrapRateLimited(c) {
 		h.recordAuditEventBestEffort(c, models.AuditEvent{
 			EventType:  models.AuditEventFirstAdminBootstrapped,
@@ -268,7 +268,7 @@ func (h *AuthHandler) BootstrapFirstAdmin(c echo.Context) error {
 // RedeemInvitation consumes a single-use invitation token, materializes
 // the invitee account, and returns a one-time raw bearer session token
 // for the new account.
-func (h *AuthHandler) RedeemInvitation(c echo.Context) error {
+func (h *AuthHandler) RedeemInvitation(c *echo.Context) error {
 	if h.rejectRedeemRateLimited(c) {
 		h.recordAuditEventBestEffort(c, models.AuditEvent{
 			EventType:  models.AuditEventInvitationRedeemed,
@@ -323,7 +323,7 @@ func (h *AuthHandler) RedeemInvitation(c echo.Context) error {
 // PII): whether first-admin bootstrap is still required and whether OIDC login
 // is configured. No rate limiting is applied because this is a trivial single
 // indexed read with no secrets or side effects, mirroring /api/health.
-func (h *AuthHandler) AuthStatus(c echo.Context) error {
+func (h *AuthHandler) AuthStatus(c *echo.Context) error {
 	completed, err := h.svc.BootstrapStatus(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -338,7 +338,7 @@ func (h *AuthHandler) AuthStatus(c echo.Context) error {
 }
 
 // StartOIDCLogin creates a one-use OIDC authorization-code flow.
-func (h *AuthHandler) StartOIDCLogin(c echo.Context) error {
+func (h *AuthHandler) StartOIDCLogin(c *echo.Context) error {
 	if h.rejectOIDCRateLimited(c) {
 		h.recordAuditEventBestEffort(c, models.AuditEvent{
 			EventType:  models.AuditEventOIDCLoginStarted,
@@ -366,7 +366,7 @@ func (h *AuthHandler) StartOIDCLogin(c echo.Context) error {
 
 // StartNativeOIDCLogin creates a one-use OIDC flow for an allowlisted native
 // redirect URI and returns a callback-time handoff verifier.
-func (h *AuthHandler) StartNativeOIDCLogin(c echo.Context) error {
+func (h *AuthHandler) StartNativeOIDCLogin(c *echo.Context) error {
 	if !h.nativeOIDCConfigured() {
 		return handleError(c, services.ErrOIDCNotConfigured)
 	}
@@ -440,7 +440,7 @@ func (h *AuthHandler) oidcNativeRedirectAllowed(redirectURI string) bool {
 
 // CompleteOIDCCallback exchanges an OIDC authorization code and returns a
 // one-time bearer session token.
-func (h *AuthHandler) CompleteOIDCCallback(c echo.Context) error {
+func (h *AuthHandler) CompleteOIDCCallback(c *echo.Context) error {
 	if h.rejectOIDCCallbackRateLimited(c) {
 		h.recordAuditEventBestEffort(c, models.AuditEvent{
 			EventType:  models.AuditEventOIDCLoginCompleted,
@@ -497,7 +497,7 @@ func (h *AuthHandler) CompleteOIDCCallback(c echo.Context) error {
 }
 
 // Me returns the authenticated principal for the bearer session.
-func (h *AuthHandler) Me(c echo.Context) error {
+func (h *AuthHandler) Me(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -506,9 +506,9 @@ func (h *AuthHandler) Me(c echo.Context) error {
 }
 
 // CreateRecoverySession creates a short-lived session for an active instance admin.
-func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
+func (h *AuthHandler) CreateRecoverySession(c *echo.Context) error {
 	if header, ok := forwardedClientHeader(c.Request()); ok {
-		c.Logger().Warnf("blocked recovery session request with forwarded client header %q", header)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("blocked recovery session request with forwarded client header %q", header))
 		h.recordRecoveryFailureAudit(c, "forwarded_client_header")
 		return c.JSON(http.StatusForbidden, ErrorResponse{
 			Error: ErrorDetail{
@@ -536,12 +536,12 @@ func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
 
 	rawProvided := c.Request().Header.Get(recoveryTokenHeader)
 	if len(rawProvided) > maxAdminTokenHeaderBytes {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"blocked recovery session request due to oversized %q header length=%d limit=%d",
 			recoveryTokenHeader,
 			len(rawProvided),
 			maxAdminTokenHeaderBytes,
-		)
+		))
 		h.recordRecoveryFailureAudit(c, "oversized_recovery_token_header")
 		return handleError(c, services.ErrUnauthenticated)
 	}
@@ -569,7 +569,7 @@ func (h *AuthHandler) CreateRecoverySession(c echo.Context) error {
 }
 
 // CreateInvitation creates a one-time invitation token for an authorized admin.
-func (h *AuthHandler) CreateInvitation(c echo.Context) error {
+func (h *AuthHandler) CreateInvitation(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -635,7 +635,7 @@ func requireInvitationCreatePermission(principal *services.AuthPrincipal, req cr
 }
 
 // ListInvitations lists invitations for an instance admin.
-func (h *AuthHandler) ListInvitations(c echo.Context) error {
+func (h *AuthHandler) ListInvitations(c *echo.Context) error {
 	principal, err := h.authenticateInstanceAdmin(c)
 	if err != nil {
 		return err
@@ -661,7 +661,7 @@ func (h *AuthHandler) ListInvitations(c echo.Context) error {
 }
 
 // RevokeInvitation revokes an invitation by ID.
-func (h *AuthHandler) RevokeInvitation(c echo.Context) error {
+func (h *AuthHandler) RevokeInvitation(c *echo.Context) error {
 	principal, err := h.authenticateInstanceAdmin(c)
 	if err != nil {
 		return err
@@ -689,11 +689,11 @@ func (h *AuthHandler) RevokeInvitation(c echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[StatusPayload]{Data: StatusPayload{Status: "ok"}})
 }
 
-func (h *AuthHandler) recordAuditEventBestEffort(c echo.Context, event models.AuditEvent) {
+func (h *AuthHandler) recordAuditEventBestEffort(c *echo.Context, event models.AuditEvent) {
 	recordAuditEventBestEffort(c, h.auditRepo, event, h.trustProxyHeaders, h.trustedProxyCIDRs)
 }
 
-func (h *AuthHandler) recordRecoveryFailureAudit(c echo.Context, reason string) {
+func (h *AuthHandler) recordRecoveryFailureAudit(c *echo.Context, reason string) {
 	h.recordAuditEventBestEffort(c, models.AuditEvent{
 		EventType:  models.AuditEventRecoverySessionCreated,
 		Outcome:    models.AuditOutcomeFailure,
@@ -733,7 +733,7 @@ func (h *AuthHandler) recoveryLimiter() *resetRateLimiter {
 	return h.recoveryRateLimiter
 }
 
-func (h *AuthHandler) rejectRecoveryRateLimited(c echo.Context) bool {
+func (h *AuthHandler) rejectRecoveryRateLimited(c *echo.Context) bool {
 	// Bucket-key, not raw IP: the recovery endpoint is already loopback-only
 	// and refuses forwarded headers earlier in the handler, so the canonical
 	// bucket-key collapses 127/8 and ::1 into one identifier and prevents
@@ -752,14 +752,14 @@ func (h *AuthHandler) rejectRecoveryRateLimited(c echo.Context) bool {
 	if h.recoveryLimiter().allow(identifier) {
 		return false
 	}
-	c.Logger().Warnf("rate limited recovery session request: identifier=%q", identifier)
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited recovery session request: identifier=%q", identifier))
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{
 			Code:    http.StatusTooManyRequests,
 			Message: "too many requests",
 		},
 	}); err != nil {
-		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON 429 response: %v", err))
 	}
 	return true
 }
@@ -778,19 +778,19 @@ func (h *AuthHandler) oidcLimiter() *resetRateLimiter {
 	return h.oidcRateLimiter
 }
 
-func (h *AuthHandler) rejectOIDCRateLimited(c echo.Context) bool {
+func (h *AuthHandler) rejectOIDCRateLimited(c *echo.Context) bool {
 	identifier := requestRateLimitIdentifier(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs)
 	if h.oidcLimiter().allow(identifier) {
 		return false
 	}
-	c.Logger().Warnf("rate limited oidc auth request: identifier=%q", identifier)
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited oidc auth request: identifier=%q", identifier))
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{
 			Code:    http.StatusTooManyRequests,
 			Message: "too many requests",
 		},
 	}); err != nil {
-		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON 429 response: %v", err))
 	}
 	return true
 }
@@ -802,24 +802,24 @@ func (h *AuthHandler) oidcCallbackRateLimit() *resetRateLimiter {
 	return h.oidcCallbackLimiter
 }
 
-func (h *AuthHandler) rejectOIDCCallbackRateLimited(c echo.Context) bool {
+func (h *AuthHandler) rejectOIDCCallbackRateLimited(c *echo.Context) bool {
 	identifier := requestRateLimitIdentifier(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs)
 	if h.oidcCallbackRateLimit().allow(identifier) {
 		return false
 	}
-	c.Logger().Warnf("rate limited oidc callback request: identifier=%q", identifier)
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited oidc callback request: identifier=%q", identifier))
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{
 			Code:    http.StatusTooManyRequests,
 			Message: "too many requests",
 		},
 	}); err != nil {
-		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON 429 response: %v", err))
 	}
 	return true
 }
 
-func (h *AuthHandler) rejectRedeemRateLimited(c echo.Context) bool {
+func (h *AuthHandler) rejectRedeemRateLimited(c *echo.Context) bool {
 	// Public, internet-facing endpoint: route through the handler's
 	// reverse-proxy configuration so a deployment behind a trusted proxy
 	// buckets the real client IP rather than collapsing every caller onto
@@ -830,14 +830,14 @@ func (h *AuthHandler) rejectRedeemRateLimited(c echo.Context) bool {
 	if h.redeemLimiter().allow(identifier) {
 		return false
 	}
-	c.Logger().Warnf("rate limited invitation redemption request: identifier=%q", identifier)
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited invitation redemption request: identifier=%q", identifier))
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{
 			Code:    http.StatusTooManyRequests,
 			Message: "too many requests",
 		},
 	}); err != nil {
-		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON 429 response: %v", err))
 	}
 	return true
 }
@@ -849,7 +849,7 @@ func (h *AuthHandler) bootstrapLimiter() *resetRateLimiter {
 	return h.bootstrapRateLimiter
 }
 
-func (h *AuthHandler) rejectBootstrapRateLimited(c echo.Context) bool {
+func (h *AuthHandler) rejectBootstrapRateLimited(c *echo.Context) bool {
 	// Bucket-key on the canonical helper so loopback aliases and IPv6
 	// /64 neighbours share one cooldown window. Bootstrap is single-shot
 	// in practice; the limiter still defends the pre-singleton-check
@@ -861,14 +861,14 @@ func (h *AuthHandler) rejectBootstrapRateLimited(c echo.Context) bool {
 	if h.bootstrapLimiter().allow(identifier) {
 		return false
 	}
-	c.Logger().Warnf("rate limited bootstrap request: identifier=%q", identifier)
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited bootstrap request: identifier=%q", identifier))
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{
 			Code:    http.StatusTooManyRequests,
 			Message: "too many requests",
 		},
 	}); err != nil {
-		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON 429 response: %v", err))
 	}
 	return true
 }
@@ -880,7 +880,7 @@ func (h *AuthHandler) refreshLimiter() *resetRateLimiter {
 	return h.refreshRateLimiter
 }
 
-func (h *AuthHandler) rejectRefreshRateLimited(c echo.Context, principal *services.AuthPrincipal) bool {
+func (h *AuthHandler) rejectRefreshRateLimited(c *echo.Context, principal *services.AuthPrincipal) bool {
 	// Authenticated endpoint: bucket per user, not per IP. The route is
 	// unreachable without a valid bearer principal (middleware 401s
 	// first), so the abuse subject is the principal. Per-user keying also
@@ -889,11 +889,11 @@ func (h *AuthHandler) rejectRefreshRateLimited(c echo.Context, principal *servic
 	if h.refreshLimiter().allow(identifier) {
 		return false
 	}
-	c.Logger().Warnf("rate limited session refresh request: identifier=%q", identifier)
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited session refresh request: identifier=%q", identifier))
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{Code: http.StatusTooManyRequests, Message: "too many requests"},
 	}); err != nil {
-		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON 429 response: %v", err))
 	}
 	return true
 }
@@ -925,7 +925,7 @@ func forwardedClientHeader(r *http.Request) (string, bool) {
 }
 
 // Logout revokes the current bearer session.
-func (h *AuthHandler) Logout(c echo.Context) error {
+func (h *AuthHandler) Logout(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -945,7 +945,7 @@ func (h *AuthHandler) Logout(c echo.Context) error {
 // immediately on success, so clients MUST single-flight refresh and swap
 // the stored token before issuing further requests; a concurrent request
 // carrying the superseded token triggers reuse detection and full logout.
-func (h *AuthHandler) RefreshSession(c echo.Context) error {
+func (h *AuthHandler) RefreshSession(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -980,7 +980,7 @@ func (h *AuthHandler) RefreshSession(c echo.Context) error {
 	})
 }
 
-func (h *AuthHandler) authenticateInstanceAdmin(c echo.Context) (*services.AuthPrincipal, error) {
+func (h *AuthHandler) authenticateInstanceAdmin(c *echo.Context) (*services.AuthPrincipal, error) {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return nil, handleError(c, err)
@@ -996,7 +996,7 @@ func (h *AuthHandler) authenticateInstanceAdmin(c echo.Context) (*services.AuthP
 	return principal, nil
 }
 
-func requireAuthenticatedPrincipal(c echo.Context) (*services.AuthPrincipal, error) {
+func requireAuthenticatedPrincipal(c *echo.Context) (*services.AuthPrincipal, error) {
 	principal, ok := AuthenticatedPrincipal(c)
 	if !ok {
 		return nil, services.ErrUnauthenticated
@@ -1015,7 +1015,7 @@ func requireAuthenticatedPrincipal(c echo.Context) (*services.AuthPrincipal, err
 // A cannot touch library B's source configs or imports. Returns
 // ErrUnauthenticated when no principal is attached and ErrForbidden when the
 // principal lacks the role.
-func requireLibraryAdmin(c echo.Context, libraryID int64) (*services.AuthPrincipal, error) {
+func requireLibraryAdmin(c *echo.Context, libraryID int64) (*services.AuthPrincipal, error) {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return nil, err
@@ -1041,7 +1041,7 @@ func requireLibraryAdmin(c echo.Context, libraryID int64) (*services.AuthPrincip
 // libraries (create, import-to-library) use requireLibraryAdmin, where a
 // forbidden target is a deliberate 403 — the caller chose the library and no
 // pre-existing resource's existence is being revealed.
-func authorizeExistingLibraryResource(c echo.Context, libraryID int64) error {
+func authorizeExistingLibraryResource(c *echo.Context, libraryID int64) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return err
@@ -1052,7 +1052,7 @@ func authorizeExistingLibraryResource(c echo.Context, libraryID int64) error {
 	return nil
 }
 
-func bearerToken(c echo.Context) string {
+func bearerToken(c *echo.Context) string {
 	authz := strings.TrimSpace(c.Request().Header.Get(echo.HeaderAuthorization))
 	if authz == "" {
 		return ""

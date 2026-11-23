@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { useEffect, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -43,13 +43,18 @@ describe("Library", () => {
   it("renders without crashing", async () => {
     const { container } = renderWithProviders(<Library />);
     expect(container.firstChild).toBeTruthy();
-    const headings = await screen.findAllByRole("heading");
-    expect(headings.length).toBeGreaterThan(0);
+    expect(
+      await screen.findByText("Your library is empty"),
+    ).toBeInTheDocument();
   });
 
-  it("shows loading affordance before data resolves", () => {
-    const { container } = renderWithProviders(<Library />);
-    expect(container.querySelectorAll("*").length).toBeGreaterThan(0);
+  it("shows loading affordance before data resolves", async () => {
+    renderWithProviders(<Library />);
+    expect(screen.getByTestId("library-loading-state")).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    await screen.findByText("Your library is empty");
   });
 
   // Guards the Dashboard → Library click-through contract: the strip

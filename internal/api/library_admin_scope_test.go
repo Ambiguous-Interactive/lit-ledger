@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -33,7 +33,7 @@ var instanceAdminTestPrincipal = &services.AuthPrincipal{
 // nothing, which exercises the unauthenticated (401) branch.
 func injectPrincipalMiddleware(p *services.AuthPrincipal) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if p != nil {
 				c.Set(authPrincipalContextKey, p)
 			}
@@ -221,7 +221,7 @@ func TestRouteAuthenticationMiddlewareLibraryAdminGate(t *testing.T) {
 			e := echo.New()
 			e.Use(routeAuthenticationMiddleware(identitySvc))
 			handlerReached := false
-			e.Add(route.Method, route.Path, func(c echo.Context) error {
+			e.Add(route.Method, route.Path, func(c *echo.Context) error {
 				handlerReached = true
 				return c.NoContent(http.StatusNoContent)
 			})
@@ -779,7 +779,7 @@ func newSyncAuthzEcho(t *testing.T, principalFor func(libA, libB int64) *service
 	e = echo.New()
 	e.HTTPErrorHandler = ErrorHandler
 	e.Use(injectPrincipalMiddleware(principalFor(libraryA.ID, libraryB.ID)))
-	h := NewSyncHandler(ingestSvc, syncSvc, nil)
+	h := NewSyncHandler(ingestSvc, syncSvc, e.Logger)
 	e.GET("/api/sync/configs", h.ListConfigs)
 	e.POST("/api/sync/configs", h.CreateConfig)
 	e.GET("/api/sync/configs/:id", h.GetConfig)

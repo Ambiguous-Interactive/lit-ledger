@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,8 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v4"
-	glog "github.com/labstack/gommon/log"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -449,8 +449,7 @@ func TestEventsHandlerLogsNotificationVisibilityProbeFailures(t *testing.T) {
 
 	e := echo.New()
 	var logs bytes.Buffer
-	e.Logger.SetOutput(&logs)
-	e.Logger.SetLevel(glog.DEBUG)
+	e.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/api/events", nil), httptest.NewRecorder())
 	c.Set(authPrincipalContextKey, &services.AuthPrincipal{User: services.UserView{ID: memberID}})
 
@@ -496,7 +495,7 @@ func newEventsNotificationTestServer(t *testing.T, handler *EventsHandler, princ
 	e := echo.New()
 	e.HTTPErrorHandler = ErrorHandler
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			c.Set(authPrincipalContextKey, principal)
 			return next(c)
 		}

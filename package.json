@@ -61,12 +61,18 @@
     "validate:prepush": "make lint-llm-instructions && make lint-skill-sizes"
   },
   "devDependencies": {
-    "@babel/parser": "^8.0.4",
-    "@babel/traverse": "^8.0.4",
-    "prettier": "^3.9.6",
-    "rimraf": "^6.1.3",
-    "vitest": "^4.1.10",
-    "yaml": "^2.8.2"
+    "@babel/parser": "^8.1.3",
+    "@babel/traverse": "^8.1.3",
+    "prettier": "^3.10.1",
+    "rimraf": "^6.1.4",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.1",
+    "yaml": "^2.9.1"
+  },
+  "overrides": {
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.9"
+    }
   },
   "license": "MIT"
 }

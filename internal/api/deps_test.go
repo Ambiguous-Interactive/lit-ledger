@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/deps"
 	"github.com/wallstop/lit-ledger/internal/supervisor"
@@ -590,16 +590,14 @@ func TestDepStatus_DepRuntimeSpecIncompatibleFromRealSupervisorStatusError(t *te
 	statusErr := supervisor.FormatStatusErrorForInspect(supervisor.ServiceSpec{
 		ContainerName: "lit-ledger-calibre",
 	}, container.InspectResponse{
-		ContainerJSONBase: &container.ContainerJSONBase{
-			State: &container.State{
-				Status:     "restarting",
-				Restarting: true,
-				ExitCode:   126,
-				StartedAt:  "2026-05-09T16:59:00Z",
-				FinishedAt: "2026-05-09T16:59:01Z",
-			},
-			RestartCount: 7,
+		State: &container.State{
+			Status:     "restarting",
+			Restarting: true,
+			ExitCode:   126,
+			StartedAt:  "2026-05-09T16:59:00Z",
+			FinishedAt: "2026-05-09T16:59:01Z",
 		},
+		RestartCount: 7,
 		Config: &container.Config{
 			Labels: map[string]string{
 				"lit-ledger.last-log-tail": "/package/admin/s6-overlay-3.2.1.0/libexec/stage0: 87: exec: /run/s6/basedir/bin/init: Permission denied",
@@ -689,15 +687,13 @@ func TestDepStatus_DepDataDirUnwritableFromRealSupervisorStatusError(t *testing.
 	statusErr := supervisor.FormatStatusErrorForInspect(supervisor.ServiceSpec{
 		ContainerName: "lit-ledger-ollama",
 	}, container.InspectResponse{
-		ContainerJSONBase: &container.ContainerJSONBase{
-			State: &container.State{
-				Status:     "exited",
-				ExitCode:   1,
-				StartedAt:  "2026-05-09T16:59:00Z",
-				FinishedAt: "2026-05-09T16:59:01Z",
-			},
-			RestartCount: 2,
+		State: &container.State{
+			Status:     "exited",
+			ExitCode:   1,
+			StartedAt:  "2026-05-09T16:59:00Z",
+			FinishedAt: "2026-05-09T16:59:01Z",
 		},
+		RestartCount: 2,
 		Config: &container.Config{
 			Labels: map[string]string{
 				"lit-ledger.last-log-tail": "Error: open /root/.ollama/id_ed25519: permission denied",

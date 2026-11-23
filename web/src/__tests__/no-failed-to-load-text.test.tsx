@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { http, HttpResponse, delay } from "msw";
+import { http, HttpResponse } from "msw/http";
+import { delay } from "msw/utils/delay";
 
 import {
   renderWithProviders,

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -26,7 +26,7 @@ func NewCategoryHandler(svc *services.CategoryService) *CategoryHandler {
 }
 
 // List returns all categories.
-func (h *CategoryHandler) List(c echo.Context) error {
+func (h *CategoryHandler) List(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -44,7 +44,7 @@ func (h *CategoryHandler) List(c echo.Context) error {
 }
 
 // Create inserts a new category and returns it.
-func (h *CategoryHandler) Create(c echo.Context) error {
+func (h *CategoryHandler) Create(c *echo.Context) error {
 	var req createCategoryRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -70,7 +70,7 @@ func (h *CategoryHandler) Create(c echo.Context) error {
 }
 
 // GetByID returns a single category by ID.
-func (h *CategoryHandler) GetByID(c echo.Context) error {
+func (h *CategoryHandler) GetByID(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -85,7 +85,7 @@ func (h *CategoryHandler) GetByID(c echo.Context) error {
 }
 
 // Delete removes a category by ID.
-func (h *CategoryHandler) Delete(c echo.Context) error {
+func (h *CategoryHandler) Delete(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -311,7 +311,7 @@ func (h *BookHandler) WithAudit(
 	return h
 }
 
-func (h *BookHandler) bookVisibleToPrincipal(c echo.Context, id int64) (*models.Book, error) {
+func (h *BookHandler) bookVisibleToPrincipal(c *echo.Context, id int64) (*models.Book, error) {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return nil, err
@@ -320,7 +320,7 @@ func (h *BookHandler) bookVisibleToPrincipal(c echo.Context, id int64) (*models.
 }
 
 // List returns a paginated list of books with optional filters.
-func (h *BookHandler) List(c echo.Context) error {
+func (h *BookHandler) List(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
@@ -434,7 +434,7 @@ func (h *BookHandler) List(c echo.Context) error {
 }
 
 // Create inserts a new book and returns it.
-func (h *BookHandler) Create(c echo.Context) error {
+func (h *BookHandler) Create(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -492,7 +492,7 @@ func (h *BookHandler) Create(c echo.Context) error {
 // out-of-band) are treated as "no publisher / series" and the nested object
 // is simply omitted — the bare publisherId / seriesId on the embedded Book
 // remains authoritative.
-func (h *BookHandler) GetByID(c echo.Context) error {
+func (h *BookHandler) GetByID(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -560,7 +560,7 @@ func (h *BookHandler) buildBookDetailDTO(ctx context.Context, book *models.Book)
 //
 // Cache-Control is set to "private, max-age=3600" so the browser can
 // cache per-session without a shared proxy hoarding the bytes.
-func (h *BookHandler) Cover(c echo.Context) error {
+func (h *BookHandler) Cover(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -613,13 +613,13 @@ func (h *BookHandler) Cover(c echo.Context) error {
 	resp.Header().Set("Cache-Control", "private, max-age=3600")
 	resp.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(resp, f); err != nil {
-		c.Logger().Warnf("books.Cover: streaming cover for book %d: %v", id, err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("books.Cover: streaming cover for book %d: %v", id, err))
 	}
 	return nil
 }
 
 // ListFormats returns the formats observed for a book.
-func (h *BookHandler) ListFormats(c echo.Context) error {
+func (h *BookHandler) ListFormats(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -654,7 +654,7 @@ func (h *BookHandler) ListFormats(c echo.Context) error {
 // as an attachment. Uses the same safe-join + symlink-escape guards as
 // Cover so this endpoint can never serve anything outside the Calibre
 // library root.
-func (h *BookHandler) DownloadFormat(c echo.Context) error {
+func (h *BookHandler) DownloadFormat(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -719,7 +719,7 @@ func (h *BookHandler) DownloadFormat(c echo.Context) error {
 	resp.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	resp.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(resp, f); err != nil {
-		c.Logger().Warnf("books.DownloadFormat: streaming %q for book %d: %v", format, id, err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("books.DownloadFormat: streaming %q for book %d: %v", format, id, err))
 	}
 	return nil
 }
@@ -928,7 +928,7 @@ func routeCoverFieldsForUpdate(book *models.Book, req *updateBookRequest) {
 // whatever is already persisted — without this merge, a PUT with a minimal
 // body (say, {"title":"x"}) would zero out every enrichment column because
 // the repository's UPDATE writes every column unconditionally.
-func (h *BookHandler) Update(c echo.Context) error {
+func (h *BookHandler) Update(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -1027,7 +1027,7 @@ func (h *BookHandler) Update(c echo.Context) error {
 }
 
 // Delete removes a book by ID.
-func (h *BookHandler) Delete(c echo.Context) error {
+func (h *BookHandler) Delete(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -1065,7 +1065,7 @@ type sourceCountsResponse struct {
 // rows whose `source` value is not in the registry (should be impossible
 // given the CHECK constraint, but drift is cheap to detect) are surfaced in
 // an "other" bucket and logged at warn level.
-func (h *BookHandler) SourceCounts(c echo.Context) error {
+func (h *BookHandler) SourceCounts(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -1111,7 +1111,7 @@ func (h *BookHandler) SourceCounts(c echo.Context) error {
 	}
 	if otherCount > 0 {
 		sort.Strings(driftIDs)
-		c.Logger().Warnf("books.SourceCounts: drift detected; %d row(s) carry unregistered source ids %v", otherCount, driftIDs)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("books.SourceCounts: drift detected; %d row(s) carry unregistered source ids %v", otherCount, driftIDs))
 		data = append(data, SourceCount{Source: "other", Count: otherCount})
 		sum += otherCount
 	}
@@ -1139,7 +1139,7 @@ type mediaTypeCountsResponse struct {
 // MediaTypeCounts returns a zero-baselined breakdown of books by
 // media_type. Drives the Dashboard "By media type" stat strip and lets
 // operators eyeball the ingest-classification health in one shot.
-func (h *BookHandler) MediaTypeCounts(c echo.Context) error {
+func (h *BookHandler) MediaTypeCounts(c *echo.Context) error {
 	ctx := c.Request().Context()
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
@@ -1164,7 +1164,7 @@ func (h *BookHandler) MediaTypeCounts(c echo.Context) error {
 }
 
 // Search performs full-text search for books.
-func (h *BookHandler) Search(c echo.Context) error {
+func (h *BookHandler) Search(c *echo.Context) error {
 	q := c.QueryParam("q")
 	limit, offset := parsePagination(c)
 	principal, err := requireAuthenticatedPrincipal(c)
@@ -1195,7 +1195,7 @@ func (h *BookHandler) Search(c echo.Context) error {
 }
 
 // GetRelationships returns the authors, categories, and tags linked to a book.
-func (h *BookHandler) GetRelationships(c echo.Context) error {
+func (h *BookHandler) GetRelationships(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -1238,7 +1238,7 @@ func (h *BookHandler) GetRelationships(c echo.Context) error {
 }
 
 // SetRelationships replaces the authors, categories, and tags linked to a book.
-func (h *BookHandler) SetRelationships(c echo.Context) error {
+func (h *BookHandler) SetRelationships(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -20,7 +20,7 @@ func NewMegaBackupHandler(svc *services.MegaBackupService) *MegaBackupHandler {
 }
 
 // RunBackup triggers a manual mega library backup asynchronously.
-func (h *MegaBackupHandler) RunBackup(c echo.Context) error {
+func (h *MegaBackupHandler) RunBackup(c *echo.Context) error {
 	record, err := h.svc.StartBackup(c.Request().Context(), "manual")
 	if err != nil {
 		return handleError(c, err)
@@ -30,7 +30,7 @@ func (h *MegaBackupHandler) RunBackup(c echo.Context) error {
 }
 
 // GetStatus returns the current mega backup config and the latest backup status.
-func (h *MegaBackupHandler) GetStatus(c echo.Context) error {
+func (h *MegaBackupHandler) GetStatus(c *echo.Context) error {
 	ctx := c.Request().Context()
 
 	cfg, err := h.svc.GetConfig(ctx)
@@ -57,7 +57,7 @@ func (h *MegaBackupHandler) GetStatus(c echo.Context) error {
 }
 
 // ListHistory returns paginated mega backup history.
-func (h *MegaBackupHandler) ListHistory(c echo.Context) error {
+func (h *MegaBackupHandler) ListHistory(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 
 	records, total, err := h.svc.ListHistory(c.Request().Context(), limit, offset)
@@ -79,7 +79,7 @@ func (h *MegaBackupHandler) ListHistory(c echo.Context) error {
 }
 
 // GetHistory returns a single mega backup history record.
-func (h *MegaBackupHandler) GetHistory(c echo.Context) error {
+func (h *MegaBackupHandler) GetHistory(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -94,7 +94,7 @@ func (h *MegaBackupHandler) GetHistory(c echo.Context) error {
 }
 
 // DeleteHistory removes a mega backup history record.
-func (h *MegaBackupHandler) DeleteHistory(c echo.Context) error {
+func (h *MegaBackupHandler) DeleteHistory(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -108,7 +108,7 @@ func (h *MegaBackupHandler) DeleteHistory(c echo.Context) error {
 }
 
 // Verify runs verification on a specific backup.
-func (h *MegaBackupHandler) Verify(c echo.Context) error {
+func (h *MegaBackupHandler) Verify(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -123,7 +123,7 @@ func (h *MegaBackupHandler) Verify(c echo.Context) error {
 }
 
 // Restore performs a restore from a mega library backup.
-func (h *MegaBackupHandler) Restore(c echo.Context) error {
+func (h *MegaBackupHandler) Restore(c *echo.Context) error {
 	var req models.MegaBackupRestoreRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -138,7 +138,7 @@ func (h *MegaBackupHandler) Restore(c echo.Context) error {
 }
 
 // GetConfig returns the current mega backup configuration.
-func (h *MegaBackupHandler) GetConfig(c echo.Context) error {
+func (h *MegaBackupHandler) GetConfig(c *echo.Context) error {
 	cfg, err := h.svc.GetConfig(c.Request().Context())
 	if err != nil {
 		return handleError(c, err)
@@ -148,7 +148,7 @@ func (h *MegaBackupHandler) GetConfig(c echo.Context) error {
 }
 
 // SaveConfig updates the mega backup configuration.
-func (h *MegaBackupHandler) SaveConfig(c echo.Context) error {
+func (h *MegaBackupHandler) SaveConfig(c *echo.Context) error {
 	var cfg models.MegaBackupConfig
 	if err := c.Bind(&cfg); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})

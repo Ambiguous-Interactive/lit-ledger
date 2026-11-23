@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -42,7 +42,7 @@ var (
 // parseExportFormat enforces the closed enum; unknown values surface as a
 // structured services.ValidationError so the HTTP layer returns 400 with
 // the canonical envelope.
-func parseExportFormat(c echo.Context) (exportFormat, error) {
+func parseExportFormat(c *echo.Context) (exportFormat, error) {
 	raw := strings.TrimSpace(c.QueryParam("format"))
 	if raw == "" {
 		return formatJSON, nil
@@ -75,7 +75,7 @@ func parseExportFormat(c echo.Context) (exportFormat, error) {
 // passes one `level=` per checked severity, and the exporter honors the
 // same exact-match set semantics as [OTELHandler.Logs] so the downloaded
 // file equals the rendered table by construction.
-func (h *OTELHandler) ExportLogs(c echo.Context) error {
+func (h *OTELHandler) ExportLogs(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return handleError(c, err)
 	}
@@ -126,7 +126,7 @@ func (h *OTELHandler) ExportLogs(c echo.Context) error {
 
 // ExportEvents serves the full ring window of eventbus events. Filters:
 // `since` (RFC3339). `limit` is ignored (see ExportLogs).
-func (h *OTELHandler) ExportEvents(c echo.Context) error {
+func (h *OTELHandler) ExportEvents(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return handleError(c, err)
 	}
@@ -167,7 +167,7 @@ func (h *OTELHandler) ExportEvents(c echo.Context) error {
 // ExportSpans serves the full ring window of span records. Filters:
 // `since` (RFC3339), `status` (OK/ERROR/UNSET, case-insensitive). `limit`
 // is ignored (see ExportLogs).
-func (h *OTELHandler) ExportSpans(c echo.Context) error {
+func (h *OTELHandler) ExportSpans(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return handleError(c, err)
 	}
@@ -212,7 +212,7 @@ func (h *OTELHandler) ExportSpans(c echo.Context) error {
 // ExportMetrics serves the full ring window of metric data points.
 // Filters: `since` (RFC3339), `name` (exact match). `limit` is ignored
 // (see ExportLogs).
-func (h *OTELHandler) ExportMetrics(c echo.Context) error {
+func (h *OTELHandler) ExportMetrics(c *echo.Context) error {
 	if err := rejectOffsetParam(c); err != nil {
 		return handleError(c, err)
 	}
@@ -272,7 +272,7 @@ func exportFilename(kind, ext string) string {
 // materialized (no streaming benefit) and a mid-write encoding failure
 // would otherwise leave the client with `200 OK` plus a truncated body
 // — a silent contract break that surfaces as garbled CSV downstream.
-func writeJSONArray(c echo.Context, records any) error {
+func writeJSONArray(c *echo.Context, records any) error {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(records); err != nil {
 		return fmt.Errorf("encoding json export: %w", err)
@@ -294,25 +294,25 @@ func writeJSONArray(c echo.Context, records any) error {
 // Mid-stream errors (after the response status was written) are surfaced
 // to the operator's terminal via a structured warning so a truncated
 // download does not silently disappear into the client's network stack.
-func writeCSV(c echo.Context, filename string, headers []string, rows [][]string) error {
+func writeCSV(c *echo.Context, filename string, headers []string, rows [][]string) error {
 	c.Response().Header().Set(echo.HeaderContentType, "text/csv; charset=utf-8")
 	c.Response().Header().Set(echo.HeaderContentDisposition, fmt.Sprintf("attachment; filename=%q", filename))
 	c.Response().WriteHeader(http.StatusOK)
 
 	writer := csv.NewWriter(c.Response())
 	if err := writer.Write(headers); err != nil {
-		c.Logger().Warnf("csv export %q: header write failed mid-stream: %v", filename, err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("csv export %q: header write failed mid-stream: %v", filename, err))
 		return fmt.Errorf("writing csv header: %w", err)
 	}
 	for _, row := range rows {
 		if err := writer.Write(row); err != nil {
-			c.Logger().Warnf("csv export %q: row write failed mid-stream: %v", filename, err)
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("csv export %q: row write failed mid-stream: %v", filename, err))
 			return fmt.Errorf("writing csv row: %w", err)
 		}
 	}
 	writer.Flush()
 	if err := writer.Error(); err != nil {
-		c.Logger().Warnf("csv export %q: flush failed mid-stream: %v", filename, err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("csv export %q: flush failed mid-stream: %v", filename, err))
 		return fmt.Errorf("flushing csv: %w", err)
 	}
 	return nil
@@ -321,14 +321,14 @@ func writeCSV(c echo.Context, filename string, headers []string, rows [][]string
 // writeTXT writes one newline-terminated line per row to the response.
 // Mid-stream write errors are logged so an operator notices a truncated
 // download instead of debugging from a silent 200.
-func writeTXT(c echo.Context, filename string, lines []string) error {
+func writeTXT(c *echo.Context, filename string, lines []string) error {
 	c.Response().Header().Set(echo.HeaderContentType, "text/plain; charset=utf-8")
 	c.Response().Header().Set(echo.HeaderContentDisposition, fmt.Sprintf("attachment; filename=%q", filename))
 	c.Response().WriteHeader(http.StatusOK)
 
 	for _, line := range lines {
 		if _, err := c.Response().Write([]byte(line + "\n")); err != nil {
-			c.Logger().Warnf("txt export %q: line write failed mid-stream: %v", filename, err)
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("txt export %q: line write failed mid-stream: %v", filename, err))
 			return fmt.Errorf("writing txt line: %w", err)
 		}
 	}

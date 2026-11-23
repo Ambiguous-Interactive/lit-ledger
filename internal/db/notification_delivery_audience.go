@@ -28,9 +28,9 @@ func notificationDeliveryAudiencePredicate(userAlias string, libraryID *int64) (
 				AND lm.role IN (?, ?, ?)
 				AND lm.revoked_at IS NULL
 		))`, []any{
-			normalized,
-			models.InvitationRoleLibraryAdmin,
-			models.InvitationRoleContributor,
-			models.InvitationRoleReader,
-		}, nil
+		normalized,
+		models.InvitationRoleLibraryAdmin,
+		models.InvitationRoleContributor,
+		models.InvitationRoleReader,
+	}, nil
 }

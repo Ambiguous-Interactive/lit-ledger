@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
@@ -12,7 +12,7 @@ const authPrincipalContextKey = "auth-principal"
 
 // AuthenticatedPrincipal returns the bearer-authenticated principal attached
 // to the request by the route authentication middleware.
-func AuthenticatedPrincipal(c echo.Context) (*services.AuthPrincipal, bool) {
+func AuthenticatedPrincipal(c *echo.Context) (*services.AuthPrincipal, bool) {
 	principal, ok := c.Get(authPrincipalContextKey).(*services.AuthPrincipal)
 	return principal, ok && principal != nil
 }
@@ -20,7 +20,7 @@ func AuthenticatedPrincipal(c echo.Context) (*services.AuthPrincipal, bool) {
 func routeAuthenticationMiddleware(svc *services.IdentityService) echo.MiddlewareFunc {
 	requireNonNilDependency("routeAuthenticationMiddleware", "IdentityService", svc)
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if !routeRequiresBearerSession(c.Request().Method, c.Path(), c.Request().URL.Path) {
 				return next(c)
 			}

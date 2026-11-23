@@ -6,7 +6,7 @@ readonly DEV_DEPS_MANAGED_BY_LABEL="lit-ledger-supervisor"
 readonly DEV_DEPS_CALIBRE_CONTAINER="lit-ledger-calibre"
 readonly DEV_DEPS_OLLAMA_CONTAINER="lit-ledger-ollama"
 readonly DEV_DEPS_NETWORK_NAME="lit-ledger-deps-dev"
-readonly DEV_DEP_STATE_AUTOHEAL_IMAGE="alpine:3.21"
+readonly DEV_DEP_STATE_AUTOHEAL_IMAGE="alpine:3.24"
 
 # shellcheck disable=SC2034  # Read by dev.sh / dev-deps-up.sh after sourced preflight calls.
 DEV_DEP_STATE_PREFLIGHT_REASON=""

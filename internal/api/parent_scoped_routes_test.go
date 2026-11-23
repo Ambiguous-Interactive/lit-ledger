@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
@@ -80,7 +80,7 @@ func TestRegisteredParentScopedRoutesAreClassified(t *testing.T) {
 
 	missingSet := map[string]struct{}{}
 	for _, e := range []*echo.Echo{defaultServer, schedulerServer} {
-		for _, route := range e.Routes() {
+		for _, route := range e.Router().Routes() {
 			if !isParentScopedChildRoute(route.Path) {
 				continue
 			}

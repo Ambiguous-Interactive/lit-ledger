@@ -3,13 +3,14 @@ package api
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/config"
 )
 
@@ -28,16 +29,16 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			if expectedToken != "" {
 				rawProvided := c.Request().Header.Get(adminTokenHeader)
 				if len(rawProvided) > maxAdminTokenHeaderBytes {
-					c.Logger().Warnf(
+					c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 						"blocked unsafe admin endpoint request due to oversized %q header length=%d limit=%d",
 						adminTokenHeader,
 						len(rawProvided),
 						maxAdminTokenHeaderBytes,
-					)
+					))
 					return c.JSON(http.StatusUnauthorized, ErrorResponse{
 						Error: ErrorDetail{
 							Code:    http.StatusUnauthorized,
@@ -48,7 +49,7 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 
 				provided := strings.TrimSpace(rawProvided)
 				if !secureStringMatchesDigest(provided, expectedTokenDigest) {
-					c.Logger().Warnf("blocked unsafe admin endpoint request due to missing or invalid %q", adminTokenHeader)
+					c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("blocked unsafe admin endpoint request due to missing or invalid %q", adminTokenHeader))
 					return c.JSON(http.StatusUnauthorized, ErrorResponse{
 						Error: ErrorDetail{
 							Code:    http.StatusUnauthorized,
@@ -66,11 +67,11 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 				return next(c)
 			}
 			if !ok {
-				c.Logger().Debugf(
+				c.Logger().DebugContext(c.Request().Context(), fmt.Sprintf(
 					"unsafe admin tokenless caller IP resolution failed: reason=%q remote_addr=%q",
 					resolutionReason,
 					strings.TrimSpace(c.Request().RemoteAddr),
-				)
+				))
 			}
 
 			remoteIdentifier := requestRemoteIdentifier(c.Request())
@@ -80,7 +81,7 @@ func unsafeAdminMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 			if remoteIdentifier == "" {
 				remoteIdentifier = strings.TrimSpace(c.Request().RemoteAddr)
 			}
-			c.Logger().Warnf("blocked unsafe admin endpoint request from non-loopback caller %q without %q", remoteIdentifier, adminTokenHeader)
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("blocked unsafe admin endpoint request from non-loopback caller %q without %q", remoteIdentifier, adminTokenHeader))
 			return c.JSON(http.StatusForbidden, ErrorResponse{
 				Error: ErrorDetail{
 					Code:    http.StatusForbidden,

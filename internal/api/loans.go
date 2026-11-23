@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -41,7 +41,7 @@ func (h *LoanHandler) WithBookService(bookSvc *services.BookService) *LoanHandle
 // read meta.total without paying for a full payload, and the "Recent Loans"
 // strip uses `?limit=5` to render the most recent active loans — both rely
 // on the SQL-level pagination delivered by the repository.
-func (h *LoanHandler) ListActive(c echo.Context) error {
+func (h *LoanHandler) ListActive(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
@@ -66,7 +66,7 @@ func (h *LoanHandler) ListActive(c echo.Context) error {
 }
 
 // Create inserts a new loan and returns it.
-func (h *LoanHandler) Create(c echo.Context) error {
+func (h *LoanHandler) Create(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -98,7 +98,7 @@ func (h *LoanHandler) Create(c echo.Context) error {
 }
 
 // GetByID returns a single loan by ID.
-func (h *LoanHandler) GetByID(c echo.Context) error {
+func (h *LoanHandler) GetByID(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -117,7 +117,7 @@ func (h *LoanHandler) GetByID(c echo.Context) error {
 }
 
 // Return marks a loan as returned.
-func (h *LoanHandler) Return(c echo.Context) error {
+func (h *LoanHandler) Return(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -140,7 +140,7 @@ func (h *LoanHandler) Return(c echo.Context) error {
 }
 
 // ListByContact returns all loans for a given contact.
-func (h *LoanHandler) ListByContact(c echo.Context) error {
+func (h *LoanHandler) ListByContact(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -168,7 +168,7 @@ func (h *LoanHandler) ListByContact(c echo.Context) error {
 }
 
 // ListByBook returns all loans for instances of a given book.
-func (h *LoanHandler) ListByBook(c echo.Context) error {
+func (h *LoanHandler) ListByBook(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

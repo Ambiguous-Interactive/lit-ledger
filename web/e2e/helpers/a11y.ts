@@ -1,3 +1,4 @@
+import { weekly, recordCheckpoint } from "./weekly-evidence";
 import { expect, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
@@ -50,6 +51,26 @@ export async function expectNoSeriousOrCriticalAxeViolations(
         !allowedViolationIDs.includes(violation.id),
     )
     .map((violation) => summarizeViolation(violation as AxeViolation));
+
+  if (weekly) {
+    const name = {
+      "/": "dashboard",
+      "/library": "library",
+      "/books/42": "detail",
+      "/onboard": "onboard",
+    }[pathLabel];
+    if (!name) throw new Error("Unregistered weekly screen");
+    const viewport =
+      (page.viewportSize()?.width ?? 1280) < 768 ? "mobile" : "desktop";
+    await recordCheckpoint(
+      page,
+      `${name}-${viewport}`,
+      "Render the intended screen and pass the accessibility gate",
+      `Rendered ${pathLabel}; ${blocking.length} blocking axe rules`,
+      blocking.length ? "failed" : "passed",
+      results,
+    );
+  }
 
   expect(
     blocking,

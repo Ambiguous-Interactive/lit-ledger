@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -131,7 +131,7 @@ func validateCalibreEnabledValue(value string) error {
 // Filtering happens AFTER the repository call so the SQL surface stays
 // untouched; the filter is a pure function over the response slice and
 // is exercised directly by config_reset_test.go.
-func (h *ConfigHandler) List(c echo.Context) error {
+func (h *ConfigHandler) List(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -150,7 +150,7 @@ func (h *ConfigHandler) List(c echo.Context) error {
 }
 
 // Get returns a single config entry by key.
-func (h *ConfigHandler) Get(c echo.Context) error {
+func (h *ConfigHandler) Get(c *echo.Context) error {
 	key := c.Param("key")
 
 	cfg, err := h.svc.Get(c.Request().Context(), key)
@@ -168,7 +168,7 @@ func (h *ConfigHandler) Get(c echo.Context) error {
 // override" and deletes the row (if present). All stored values for keys with
 // dedicated validators are trimmed before persistence so read-back matches the
 // shape the validator accepted.
-func (h *ConfigHandler) Set(c echo.Context) error {
+func (h *ConfigHandler) Set(c *echo.Context) error {
 	key := c.Param("key")
 
 	var req setConfigRequest
@@ -215,7 +215,7 @@ func (h *ConfigHandler) Set(c echo.Context) error {
 }
 
 // Delete removes a config entry by key.
-func (h *ConfigHandler) Delete(c echo.Context) error {
+func (h *ConfigHandler) Delete(c *echo.Context) error {
 	key := c.Param("key")
 
 	if err := h.svc.Delete(c.Request().Context(), key); err != nil {

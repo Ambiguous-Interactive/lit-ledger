@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -37,7 +37,7 @@ func NewWizardHandler(configSvc *services.ConfigService) *WizardHandler {
 
 // GetState returns the current wizard state. If no state exists yet, a default
 // initial state is returned.
-func (h *WizardHandler) GetState(c echo.Context) error {
+func (h *WizardHandler) GetState(c *echo.Context) error {
 	ctx := c.Request().Context()
 
 	state, repaired, err := h.loadState(ctx)
@@ -52,7 +52,7 @@ func (h *WizardHandler) GetState(c echo.Context) error {
 }
 
 // UpdateStep updates a specific wizard step with the provided data.
-func (h *WizardHandler) UpdateStep(c echo.Context) error {
+func (h *WizardHandler) UpdateStep(c *echo.Context) error {
 	ctx := c.Request().Context()
 	stepParam := c.Param("step")
 	step := config.WizardStep(stepParam)
@@ -75,11 +75,11 @@ func (h *WizardHandler) UpdateStep(c echo.Context) error {
 	}
 
 	if state.Completed && step != config.StepComplete {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"wizard update rejected after completion: requested_step=%q current_step=%q",
 			step,
 			state.CurrentStep,
-		)
+		))
 		return handleError(c, &services.ValidationError{
 			Field:   "step",
 			Message: "wizard is already completed; only \"complete\" can be updated",

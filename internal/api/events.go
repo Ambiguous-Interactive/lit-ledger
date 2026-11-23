@@ -1,13 +1,14 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
@@ -58,13 +59,13 @@ func NewEventsHandler(bus *eventbus.Bus, notificationSvc ...*services.Notificati
 // The response writer is flushed after every frame; if the underlying
 // writer does not implement [http.Flusher] the handler returns 500 so
 // the misconfiguration is loud rather than silent.
-func (h *EventsHandler) Stream(c echo.Context) error {
+func (h *EventsHandler) Stream(c *echo.Context) error {
 	topics, err := parseEventsTopics(c.QueryParam("topics"))
 	if err != nil {
 		return handleError(c, err)
 	}
 
-	flusher, ok := c.Response().Writer.(http.Flusher)
+	flusher, ok := streamFlusher(c)
 	if !ok {
 		return echo.NewHTTPError(http.StatusInternalServerError, "streaming not supported")
 	}
@@ -81,7 +82,7 @@ func (h *EventsHandler) Stream(c echo.Context) error {
 	// Initial keepalive flushes the headers and opens the SSE wire so
 	// browsers begin receiving frames before the first published event.
 	if err := eventbus.WriteKeepAlive(c.Response(), flusher); err != nil {
-		c.Logger().Warnf("events stream: initial keepalive write failed: %v", err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("events stream: initial keepalive write failed: %v", err))
 		return nil
 	}
 
@@ -101,19 +102,19 @@ func (h *EventsHandler) Stream(c echo.Context) error {
 				continue
 			}
 			if err := writeEventSSESafe(c, flusher, evt); err != nil {
-				c.Logger().Warnf("events stream: write failed for topic %q seq=%d: %v", evt.Topic, evt.Sequence, err)
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("events stream: write failed for topic %q seq=%d: %v", evt.Topic, evt.Sequence, err))
 				return nil
 			}
 		case <-ticker.C:
 			if err := eventbus.WriteKeepAlive(c.Response(), flusher); err != nil {
-				c.Logger().Warnf("events stream: keepalive write failed: %v", err)
+				c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("events stream: keepalive write failed: %v", err))
 				return nil
 			}
 		}
 	}
 }
 
-func (h *EventsHandler) eventVisibleToPrincipal(c echo.Context, evt eventbus.Event) bool {
+func (h *EventsHandler) eventVisibleToPrincipal(c *echo.Context, evt eventbus.Event) bool {
 	if evt.Topic != eventbus.TopicNotifications {
 		return true
 	}
@@ -133,7 +134,7 @@ func (h *EventsHandler) eventVisibleToPrincipal(c echo.Context, evt eventbus.Eve
 	}
 	visible, err := h.notifications.EventVisibleToUser(c.Request().Context(), principal.User.ID, id)
 	if err != nil {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"events stream: notification visibility check failed notification_id=%d user_id=%d topic=%q action=%q seq=%d err=%v",
 			id,
 			principal.User.ID,
@@ -141,7 +142,7 @@ func (h *EventsHandler) eventVisibleToPrincipal(c echo.Context, evt eventbus.Eve
 			evt.Action,
 			evt.Sequence,
 			err,
-		)
+		))
 		return false
 	}
 	return visible
@@ -164,11 +165,11 @@ func notificationEventResourceID(evt eventbus.Event) (int64, bool) {
 // Project rule 11 requires panic recovery in any code path spawned from a
 // handler; the WriteSSE call sits on the request goroutine's hot path and
 // is treated as such.
-func writeEventSSESafe(c echo.Context, flusher http.Flusher, evt eventbus.Event) (err error) {
+func writeEventSSESafe(c *echo.Context, flusher http.Flusher, evt eventbus.Event) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			c.Logger().Errorf("events stream: panic during SSE write topic=%q seq=%d recovered=%v stack=%q",
-				evt.Topic, evt.Sequence, r, string(debug.Stack()))
+			c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("events stream: panic during SSE write topic=%q seq=%d recovered=%v stack=%q",
+				evt.Topic, evt.Sequence, r, string(debug.Stack())))
 			err = http.ErrAbortHandler
 		}
 	}()

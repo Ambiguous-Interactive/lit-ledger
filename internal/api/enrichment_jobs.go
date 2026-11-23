@@ -32,7 +32,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -139,20 +139,20 @@ func (h *EnrichmentJobsHandler) rateLimit() *resetRateLimiter {
 // shared helper) so each handler retains independent ownership of its
 // limiter state. The IP identifier honors trusted proxy headers so a
 // reverse-proxy deployment buckets per real client IP.
-func (h *EnrichmentJobsHandler) rejectIfRateLimited(c echo.Context) bool {
+func (h *EnrichmentJobsHandler) rejectIfRateLimited(c *echo.Context) bool {
 	limiter := h.rateLimit()
 	identifier := requestRateLimitIdentifier(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs)
 	if limiter.allow(identifier) {
 		return false
 	}
-	c.Logger().Warnf("rate limited enrichment job request: identifier=%q", identifier)
+	c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rate limited enrichment job request: identifier=%q", identifier))
 	if err := c.JSON(http.StatusTooManyRequests, ErrorResponse{
 		Error: ErrorDetail{
 			Code:    http.StatusTooManyRequests,
 			Message: "too many requests",
 		},
 	}); err != nil {
-		c.Logger().Errorf("failed to write JSON 429 response: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON 429 response: %v", err))
 	}
 	return true
 }
@@ -164,7 +164,7 @@ func (h *EnrichmentJobsHandler) rejectIfRateLimited(c echo.Context) bool {
 // SyncHandler.CreateConfig / SourcesHandlerV2.CreateConfig. Used by both the
 // Enqueue and Preview entrypoints, which each resolve a filter against (and, for
 // Enqueue, mutate the metadata of) the target library's books.
-func (h *EnrichmentJobsHandler) authorizeTargetLibrary(c echo.Context, requested int64) (int64, error) {
+func (h *EnrichmentJobsHandler) authorizeTargetLibrary(c *echo.Context, requested int64) (int64, error) {
 	libraryID := requested
 	if libraryID == 0 {
 		libraryID = models.DefaultLibraryID
@@ -185,7 +185,7 @@ func (h *EnrichmentJobsHandler) authorizeTargetLibrary(c echo.Context, requested
 // library A enqueuing while library B holds the active slot must get a generic
 // conflict, not B's job id. An instance admin (IsLibraryAdminOf always true)
 // keeps seeing the id, preserving the "switch to the running job" UI affordance.
-func (h *EnrichmentJobsHandler) activeJobIDVisibleTo(c echo.Context, jobID int64) int64 {
+func (h *EnrichmentJobsHandler) activeJobIDVisibleTo(c *echo.Context, jobID int64) int64 {
 	if jobID <= 0 {
 		return 0
 	}
@@ -216,7 +216,7 @@ func (h *EnrichmentJobsHandler) activeJobIDVisibleTo(c echo.Context, jobID int64
 // confidenceFloor / mergeStrategy still see the effective values the
 // worker will use, so the UI doesn't need a follow-up GetJob to render
 // "this job will run with floor=X, strategy=Y".
-func (h *EnrichmentJobsHandler) Enqueue(c echo.Context) error {
+func (h *EnrichmentJobsHandler) Enqueue(c *echo.Context) error {
 	var req enqueueRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -338,7 +338,7 @@ func validateEnqueuePolicyOverrides(req enqueueRequest) error {
 // the cooldown window. The client also debounces filter changes (see
 // EnrichmentFilterDialog), so the practical request rate is one
 // preview every 400ms even with continuous typing.
-func (h *EnrichmentJobsHandler) Preview(c echo.Context) error {
+func (h *EnrichmentJobsHandler) Preview(c *echo.Context) error {
 	var req enqueueRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -362,7 +362,7 @@ func (h *EnrichmentJobsHandler) Preview(c echo.Context) error {
 // GetActive handles GET /api/enrichment/jobs/active. Returns the currently
 // running or queued job (or null when no active job exists). The endpoint
 // hard-codes Meta.Offset=0; callers MUST NOT supply pagination params.
-func (h *EnrichmentJobsHandler) GetActive(c echo.Context) error {
+func (h *EnrichmentJobsHandler) GetActive(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -395,7 +395,7 @@ func (h *EnrichmentJobsHandler) GetActive(c echo.Context) error {
 
 // List handles GET /api/enrichment/jobs. Paginated list of recent jobs in
 // created_at DESC order.
-func (h *EnrichmentJobsHandler) List(c echo.Context) error {
+func (h *EnrichmentJobsHandler) List(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
@@ -424,7 +424,7 @@ func (h *EnrichmentJobsHandler) List(c echo.Context) error {
 // GetJob handles GET /api/enrichment/jobs/:id. Returns the job + a page of
 // per-book outcome rows. Pagination on books uses the standard ?limit/?offset
 // query parameters.
-func (h *EnrichmentJobsHandler) GetJob(c echo.Context) error {
+func (h *EnrichmentJobsHandler) GetJob(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -458,7 +458,7 @@ func (h *EnrichmentJobsHandler) GetJob(c echo.Context) error {
 // CancelJob handles POST /api/enrichment/jobs/:id/cancel. Rate-limited
 // per client IP (1 / 10 s, shared with Enqueue) so a stuck loop on the
 // frontend cannot hammer the cancellation path.
-func (h *EnrichmentJobsHandler) CancelJob(c echo.Context) error {
+func (h *EnrichmentJobsHandler) CancelJob(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

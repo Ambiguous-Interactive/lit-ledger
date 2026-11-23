@@ -34,7 +34,7 @@ require_literal 'chown supervisor:"${runtime_group}" /run/lit-ledger' 'socket di
 
 # shellcheck disable=SC2016 # Dockerfile literal, not shell expansion.
 if grep -Fq '&& addgroup -g "${DOCKER_GID}" docker' "$DOCKERFILE"; then
-  fail 'docker group must not be created unconditionally; gid 999 already exists in alpine:3.21'
+  fail 'docker group must not be created unconditionally; gid 999 already exists in alpine:3.24'
 fi
 
 printf 'PASS: supervisor Dockerfile tolerates existing numeric runtime/docker groups\n'

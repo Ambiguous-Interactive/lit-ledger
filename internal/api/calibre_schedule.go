@@ -13,7 +13,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -62,7 +62,7 @@ func NewCalibreScheduleHandler(scheduler *services.SchedulerService, repo *db.Ca
 // ListSchedules returns every schedule row (enabled or not) for the given
 // library, ordered by kind. Disabled rows are included so operators can see
 // which jobs exist but are paused.
-func (h *CalibreScheduleHandler) ListSchedules(c echo.Context) error {
+func (h *CalibreScheduleHandler) ListSchedules(c *echo.Context) error {
 	libraryID, err := parseID(c, "libraryId")
 	if err != nil {
 		return handleError(c, err)
@@ -92,7 +92,7 @@ func (h *CalibreScheduleHandler) ListSchedules(c echo.Context) error {
 // (library_id, kind) pair is unique in SQLite, so POSTing twice for the same
 // kind returns HTTP 409 atomically via db.ErrDuplicate — no read-then-write
 // race window. Other repo errors route through handleError.
-func (h *CalibreScheduleHandler) CreateSchedule(c echo.Context) error {
+func (h *CalibreScheduleHandler) CreateSchedule(c *echo.Context) error {
 	libraryID, err := parseID(c, "libraryId")
 	if err != nil {
 		return handleError(c, err)
@@ -153,7 +153,7 @@ func (h *CalibreScheduleHandler) CreateSchedule(c echo.Context) error {
 // (libraryId, kind) path tuple. The underlying repo UpsertSchedule preserves
 // tick-state columns (last_run_at / last_status / ...) so a PUT from an
 // operator cannot accidentally clobber live scheduler state.
-func (h *CalibreScheduleHandler) UpdateSchedule(c echo.Context) error {
+func (h *CalibreScheduleHandler) UpdateSchedule(c *echo.Context) error {
 	libraryID, err := parseID(c, "libraryId")
 	if err != nil {
 		return handleError(c, err)
@@ -217,7 +217,7 @@ func (h *CalibreScheduleHandler) UpdateSchedule(c echo.Context) error {
 // /libraries/{B}/schedules/{id} where the schedule actually belongs to
 // library A -- returns 404, not 204, so a caller cannot delete another
 // library's schedule by accident (or by scanning ids).
-func (h *CalibreScheduleHandler) DeleteSchedule(c echo.Context) error {
+func (h *CalibreScheduleHandler) DeleteSchedule(c *echo.Context) error {
 	libraryID, err := parseID(c, "libraryId")
 	if err != nil {
 		return handleError(c, err)

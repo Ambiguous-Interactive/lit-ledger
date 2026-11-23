@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -202,7 +202,7 @@ func TestRecommendationsEngineParamLimitValidation(t *testing.T) {
 		ee := echo.New()
 		ee.HTTPErrorHandler = api.ErrorHandler
 		ee.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c echo.Context) error {
+			return func(c *echo.Context) error {
 				c.Set("auth-principal", &services.AuthPrincipal{
 					User:          services.UserView{ID: 1},
 					InstanceAdmin: true,

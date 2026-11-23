@@ -8,7 +8,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -65,7 +65,7 @@ func (h *CalibreOverlapHandler) WithBookService(bookSvc *services.BookService) *
 	return h
 }
 
-func (h *CalibreOverlapHandler) requireVisibleBook(c echo.Context, bookID int64) error {
+func (h *CalibreOverlapHandler) requireVisibleBook(c *echo.Context, bookID int64) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return err
@@ -82,7 +82,7 @@ func (h *CalibreOverlapHandler) requireVisibleBook(c echo.Context, bookID int64)
 // convention (rule 12) even though the collection is unbounded and not
 // paginated at the DB layer -- the view itself filters to library_count > 1
 // so bounded cardinality is an emergent property of the data.
-func (h *CalibreOverlapHandler) ListOverlap(c echo.Context) error {
+func (h *CalibreOverlapHandler) ListOverlap(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -101,7 +101,7 @@ func (h *CalibreOverlapHandler) ListOverlap(c echo.Context) error {
 
 // GetBookPresence returns the merged presence/tombstone timeline for one
 // logical book.
-func (h *CalibreOverlapHandler) GetBookPresence(c echo.Context) error {
+func (h *CalibreOverlapHandler) GetBookPresence(c *echo.Context) error {
 	bookID, err := parseID(c, "bookId")
 	if err != nil {
 		return handleError(c, err)
@@ -123,7 +123,7 @@ func (h *CalibreOverlapHandler) GetBookPresence(c echo.Context) error {
 // GetBookVersions returns the distinct file-hash versions observed for one
 // book. Response is a ListResponse[BookVersion] so the frontend can render a
 // stable table with a `meta.total` count, matching rule 12.
-func (h *CalibreOverlapHandler) GetBookVersions(c echo.Context) error {
+func (h *CalibreOverlapHandler) GetBookVersions(c *echo.Context) error {
 	bookID, err := parseID(c, "bookId")
 	if err != nil {
 		return handleError(c, err)

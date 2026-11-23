@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -38,7 +38,7 @@ func NewUserContentHandler(svc *services.UserContentService) *UserContentHandler
 }
 
 // GetRating returns the user's rating for a book.
-func (h *UserContentHandler) GetRating(c echo.Context) error {
+func (h *UserContentHandler) GetRating(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -57,7 +57,7 @@ func (h *UserContentHandler) GetRating(c echo.Context) error {
 }
 
 // SetRating creates or updates a rating for a book.
-func (h *UserContentHandler) SetRating(c echo.Context) error {
+func (h *UserContentHandler) SetRating(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -81,7 +81,7 @@ func (h *UserContentHandler) SetRating(c echo.Context) error {
 }
 
 // DeleteRating removes the user's rating for a book.
-func (h *UserContentHandler) DeleteRating(c echo.Context) error {
+func (h *UserContentHandler) DeleteRating(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -99,7 +99,7 @@ func (h *UserContentHandler) DeleteRating(c echo.Context) error {
 }
 
 // ListRatings returns a paginated list of the user's ratings.
-func (h *UserContentHandler) ListRatings(c echo.Context) error {
+func (h *UserContentHandler) ListRatings(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
@@ -125,7 +125,7 @@ func (h *UserContentHandler) ListRatings(c echo.Context) error {
 }
 
 // GetReview returns the user's review for a book.
-func (h *UserContentHandler) GetReview(c echo.Context) error {
+func (h *UserContentHandler) GetReview(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -144,7 +144,7 @@ func (h *UserContentHandler) GetReview(c echo.Context) error {
 }
 
 // SetReview creates or updates a review for a book.
-func (h *UserContentHandler) SetReview(c echo.Context) error {
+func (h *UserContentHandler) SetReview(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -168,7 +168,7 @@ func (h *UserContentHandler) SetReview(c echo.Context) error {
 }
 
 // DeleteReview removes the user's review for a book.
-func (h *UserContentHandler) DeleteReview(c echo.Context) error {
+func (h *UserContentHandler) DeleteReview(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -186,7 +186,7 @@ func (h *UserContentHandler) DeleteReview(c echo.Context) error {
 }
 
 // ListReviews returns a paginated list of the user's reviews.
-func (h *UserContentHandler) ListReviews(c echo.Context) error {
+func (h *UserContentHandler) ListReviews(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
@@ -212,7 +212,7 @@ func (h *UserContentHandler) ListReviews(c echo.Context) error {
 }
 
 // GetReadingStatus returns the reading status for a book.
-func (h *UserContentHandler) GetReadingStatus(c echo.Context) error {
+func (h *UserContentHandler) GetReadingStatus(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -231,7 +231,7 @@ func (h *UserContentHandler) GetReadingStatus(c echo.Context) error {
 }
 
 // SetReadingStatus creates or updates the reading status for a book.
-func (h *UserContentHandler) SetReadingStatus(c echo.Context) error {
+func (h *UserContentHandler) SetReadingStatus(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -255,7 +255,7 @@ func (h *UserContentHandler) SetReadingStatus(c echo.Context) error {
 }
 
 // DeleteReadingStatus removes the reading status for a book.
-func (h *UserContentHandler) DeleteReadingStatus(c echo.Context) error {
+func (h *UserContentHandler) DeleteReadingStatus(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -273,7 +273,7 @@ func (h *UserContentHandler) DeleteReadingStatus(c echo.Context) error {
 }
 
 // ListReadingStatuses returns a paginated list of the user's reading statuses, optionally filtered by status.
-func (h *UserContentHandler) ListReadingStatuses(c echo.Context) error {
+func (h *UserContentHandler) ListReadingStatuses(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 	statusFilter := c.QueryParam("status")
 
@@ -308,7 +308,7 @@ func (h *UserContentHandler) ListReadingStatuses(c echo.Context) error {
 }
 
 // ReadingStatusCounts returns the number of the user's books in each reading status.
-func (h *UserContentHandler) ReadingStatusCounts(c echo.Context) error {
+func (h *UserContentHandler) ReadingStatusCounts(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -323,7 +323,7 @@ func (h *UserContentHandler) ReadingStatusCounts(c echo.Context) error {
 }
 
 // RecommendToContact creates a personal recommendation for a contact owned by the caller.
-func (h *UserContentHandler) RecommendToContact(c echo.Context) error {
+func (h *UserContentHandler) RecommendToContact(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -347,7 +347,7 @@ func (h *UserContentHandler) RecommendToContact(c echo.Context) error {
 }
 
 // GetPersonalRecommendation returns the caller's personal recommendation by ID.
-func (h *UserContentHandler) GetPersonalRecommendation(c echo.Context) error {
+func (h *UserContentHandler) GetPersonalRecommendation(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -366,7 +366,7 @@ func (h *UserContentHandler) GetPersonalRecommendation(c echo.Context) error {
 }
 
 // ListBookRecommendations returns all of the caller's personal recommendations for a book.
-func (h *UserContentHandler) ListBookRecommendations(c echo.Context) error {
+func (h *UserContentHandler) ListBookRecommendations(c *echo.Context) error {
 	bookID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -394,7 +394,7 @@ func (h *UserContentHandler) ListBookRecommendations(c echo.Context) error {
 }
 
 // ListContactRecommendations returns all of the caller's personal recommendations for a contact.
-func (h *UserContentHandler) ListContactRecommendations(c echo.Context) error {
+func (h *UserContentHandler) ListContactRecommendations(c *echo.Context) error {
 	contactID, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -422,7 +422,7 @@ func (h *UserContentHandler) ListContactRecommendations(c echo.Context) error {
 }
 
 // DeletePersonalRecommendation removes the caller's personal recommendation by ID.
-func (h *UserContentHandler) DeletePersonalRecommendation(c echo.Context) error {
+func (h *UserContentHandler) DeletePersonalRecommendation(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

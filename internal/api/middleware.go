@@ -1,11 +1,13 @@
 package api
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 )
 
 // RequestID returns Echo's built-in request ID middleware configured with
@@ -16,30 +18,31 @@ func RequestID() echo.MiddlewareFunc {
 
 // ErrorHandler is a custom echo.HTTPErrorHandler that returns structured
 // JSON error responses for all HTTP errors.
-func ErrorHandler(err error, c echo.Context) {
-	if c.Response().Committed {
+func ErrorHandler(c *echo.Context, err error) {
+	if response, _ := echo.UnwrapResponse(c.Response()); response != nil && response.Committed {
 		return
 	}
 
-	code := http.StatusInternalServerError
-	message := "internal server error"
-
-	if he, ok := err.(*echo.HTTPError); ok {
-		code = he.Code
-		if code >= http.StatusBadRequest && code < http.StatusInternalServerError {
-			message = clientSafeHTTPErrorMessage(code, he.Message)
-		}
+	code := echo.StatusCode(err)
+	if code == 0 {
+		code = http.StatusInternalServerError
 	}
-
+	message := "internal server error"
+	if code >= http.StatusBadRequest && code < http.StatusInternalServerError {
+		clientMessage := ""
+		if httpError, ok := err.(*echo.HTTPError); ok {
+			clientMessage = httpError.Message
+		}
+		message = clientSafeHTTPErrorMessage(code, clientMessage)
+	}
 	if code >= http.StatusInternalServerError {
-		message = "internal server error"
-		c.Logger().Error(err)
+		c.Logger().ErrorContext(c.Request().Context(), "HTTP request failed", slog.Any("err", err))
 	}
 
 	// Avoid writing a body for HEAD requests.
 	if c.Request().Method == http.MethodHead {
 		if writeErr := c.NoContent(code); writeErr != nil {
-			c.Logger().Errorf("failed to write HEAD error response: status=%d err=%v", code, writeErr)
+			c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write HEAD error response: status=%d err=%v", code, writeErr))
 		}
 		return
 	}
@@ -50,7 +53,7 @@ func ErrorHandler(err error, c echo.Context) {
 			Message: message,
 		},
 	}); writeErr != nil {
-		c.Logger().Errorf("failed to write JSON error response: status=%d err=%v", code, writeErr)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("failed to write JSON error response: status=%d err=%v", code, writeErr))
 	}
 }
 
@@ -72,7 +75,7 @@ func ErrorHandler(err error, c echo.Context) {
 func deprecatedPrefixHeader(successorPrefix string) echo.MiddlewareFunc {
 	linkValue := "<" + successorPrefix + ">; rel=\"successor-version\""
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			headers := c.Response().Header()
 			headers.Set("Deprecation", "true")
 			headers.Add("Link", linkValue)
@@ -81,12 +84,9 @@ func deprecatedPrefixHeader(successorPrefix string) echo.MiddlewareFunc {
 	}
 }
 
-func clientSafeHTTPErrorMessage(code int, msg any) string {
-	if text, ok := msg.(string); ok {
-		trimmed := strings.TrimSpace(text)
-		if trimmed != "" {
-			return trimmed
-		}
+func clientSafeHTTPErrorMessage(code int, msg string) string {
+	if trimmed := strings.TrimSpace(msg); trimmed != "" {
+		return trimmed
 	}
 
 	statusText := strings.ToLower(strings.TrimSpace(http.StatusText(code)))
@@ -95,4 +95,15 @@ func clientSafeHTTPErrorMessage(code int, msg any) string {
 	}
 
 	return "request failed"
+}
+
+// streamFlusher checks the underlying writer since Echo's response wrapper
+// exposes Flush even when the writer cannot stream.
+func streamFlusher(c *echo.Context) (http.Flusher, bool) {
+	response, err := echo.UnwrapResponse(c.Response())
+	if err != nil {
+		return nil, false
+	}
+	flusher, ok := response.ResponseWriter.(http.Flusher)
+	return flusher, ok
 }

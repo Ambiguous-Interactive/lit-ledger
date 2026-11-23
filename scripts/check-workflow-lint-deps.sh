@@ -14,7 +14,7 @@ set -euo pipefail
 # guidance (the contract scans for these literal strings; they remain the
 # documented one-shot manual recovery when the dispatcher itself fails):
 #   actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-#   yamllint: python3 -m pip install --user yamllint==1.37.1
+#   yamllint: python3 -m pip install --user yamllint==1.38.0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
@@ -26,7 +26,7 @@ if ! bash "$REPO_ROOT/scripts/tools/tool-dispatch.sh" warm actionlint yamllint; 
         echo "Failed to warm workflow lint tool cache via tool-dispatch."
         echo "Manual recovery (pinned):"
         echo "  actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12"
-        echo "  yamllint:   python3 -m pip install --user yamllint==1.37.1"
+        echo "  yamllint:   python3 -m pip install --user yamllint==1.38.0"
         echo "If your environment ships pwsh, retrying with scripts/run-pwsh.sh may provide better diagnostics."
     } >&2
     exit 1

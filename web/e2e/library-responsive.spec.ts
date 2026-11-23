@@ -237,6 +237,16 @@ test.describe("Library responsive layout", () => {
       await expect(page.getByTestId("library-search-form")).toBeVisible();
       await expect(page.getByTestId("library-view-toggle")).toHaveCount(0);
       await expectNoHorizontalDocumentOverflow(page);
+
+      // The card's title supplies the link name. Its hit area still covers the book art.
+      const cover = page.getByTestId("book-card-cover");
+      await cover.scrollIntoViewIfNeeded();
+      const box = await cover.boundingBox();
+      expect(box).not.toBeNull();
+      if (box) {
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      }
+      await expect(page).toHaveURL("/books/904");
     });
   }
 });

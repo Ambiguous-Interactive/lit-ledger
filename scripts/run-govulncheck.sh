@@ -8,12 +8,8 @@
 #
 # Why a wrapper instead of bare `govulncheck`?
 #   - govulncheck has no built-in suppression / allowlist.
-#   - Two upstream advisories against github.com/docker/docker currently
-#     have no Go-importable fixed release (Fixed-in: N/A); we MUST be able
-#     to accept them WITH justification + a re-check date until upstream
-#     publishes a patched module.
-#   - The suppression list is dated and explicit; new findings always
-#     fail closed.
+#   - The suppression list records justification and a re-check date.
+#     New findings fail closed.
 #
 # Output (always printed, regardless of pass/fail):
 #   - Per-finding line: "<status>  <GO-ID>  <module>  <summary>"
@@ -57,7 +53,7 @@ STALE_FAIL_DAYS="${GOVULNCHECK_STALE_FAIL_DAYS:-90}"
 
 if ! command -v govulncheck >/dev/null 2>&1; then
   echo "ERROR: govulncheck is not on PATH." >&2
-  echo "Install with: go install golang.org/x/vuln/cmd/govulncheck@v1.3.0" >&2
+  echo "Install with: go install golang.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29" >&2
   exit 1
 fi
 
@@ -88,10 +84,15 @@ if [[ "${GOTOOLCHAIN_OVERRIDE:-0}" != "1" ]]; then
   pinned_toolchain="$(awk '/^toolchain[[:space:]]+/ {print $2; exit}' "$REPO_ROOT/go.mod")"
   if [[ -z "$pinned_toolchain" ]]; then
     echo "ERROR: go.mod has no toolchain directive; cannot pin the stdlib under analysis." >&2
-    echo "Add one (for example 'toolchain go1.26.7') so this gate is reproducible between local and CI." >&2
+    echo "Add a patch-level toolchain directive so this gate is reproducible between local and CI." >&2
     exit 1
   fi
   export GOTOOLCHAIN="$pinned_toolchain"
+  # govulncheck's package loader probes release tags with modules disabled.
+  # In that mode Go uses the local binary even when GOTOOLCHAIN is set.
+  pinned_go_root="$(go env GOROOT)"
+  export GOROOT="$pinned_go_root"
+  export PATH="$pinned_go_root/bin:$PATH"
 fi
 
 cd "$REPO_ROOT"

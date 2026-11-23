@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,8 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/labstack/echo/v4"
-	glog "github.com/labstack/gommon/log"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/testutil"
@@ -473,8 +473,7 @@ func TestFSRejectionIsLogged(t *testing.T) {
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
 	var buf bytes.Buffer
-	e.Logger.SetOutput(&buf)
-	e.Logger.SetLevel(glog.DEBUG)
+	e.Logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	e.GET("/api/fs/browse", h.Browse)
 
 	rec := doFSRequest(t, e, http.MethodGet, "/api/fs/browse?path="+url.QueryEscape("/etc/passwd"), "")

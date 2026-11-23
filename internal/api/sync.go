@@ -2,13 +2,14 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	gosync "sync"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 	ebooksync "github.com/wallstop/lit-ledger/internal/sync"
@@ -67,19 +68,16 @@ func toSyncConfigResponse(cfg models.EbookSyncConfig, isRunning bool) syncConfig
 type SyncHandler struct {
 	ingestSvc *services.IngestService
 	syncSvc   *services.SyncService
-	logger    echo.Logger
+	logger    *slog.Logger
 	watchers  map[int64]*ebooksync.FolderWatcher
 	mu        gosync.Mutex
 }
 
 // NewSyncHandler returns a SyncHandler backed by the given service and repository.
-func NewSyncHandler(ingestSvc *services.IngestService, syncSvc *services.SyncService, logger echo.Logger) *SyncHandler {
+func NewSyncHandler(ingestSvc *services.IngestService, syncSvc *services.SyncService, logger *slog.Logger) *SyncHandler {
 	requireNonNilDependency("NewSyncHandler", "IngestService", ingestSvc)
 	requireNonNilDependency("NewSyncHandler", "SyncService", syncSvc)
-	// Logger is optional; fall back to a default Echo logger for compatibility.
-	if logger == nil {
-		logger = echo.New().Logger
-	}
+	requireNonNilDependency("NewSyncHandler", "logger", logger)
 
 	return &SyncHandler{
 		ingestSvc: ingestSvc,
@@ -93,7 +91,7 @@ func NewSyncHandler(ingestSvc *services.IngestService, syncSvc *services.SyncSer
 func (h *SyncHandler) AutoStartWatchers() {
 	configs, err := h.syncSvc.ListConfigs(context.Background())
 	if err != nil {
-		h.logger.Errorf("auto-start watchers: failed to list configs: %v", err)
+		h.logger.Error("auto-start watchers: failed to list configs", slog.Any("err", err))
 		return
 	}
 
@@ -120,16 +118,16 @@ func (h *SyncHandler) AutoStartWatchers() {
 				"folder_watch",
 			)
 			if ingestErr != nil {
-				h.logger.Errorf("folder watcher ingest error for %q: %v", filePath, ingestErr)
+				h.logger.ErrorContext(ctx, "folder watcher ingest error", slog.String("path", filePath), slog.Any("err", ingestErr))
 			}
 		})
 		if err != nil {
-			h.logger.Errorf("auto-start watchers: failed to create watcher for config %d (%q): %v", cfg.ID, cfg.Name, err)
+			h.logger.Error("auto-start watchers: failed to create watcher", slog.Int64("config_id", cfg.ID), slog.String("name", cfg.Name), slog.Any("err", err))
 			continue
 		}
 
 		if err := watcher.Start(); err != nil {
-			h.logger.Errorf("auto-start watchers: failed to start watcher for config %d (%q): %v", cfg.ID, cfg.Name, err)
+			h.logger.Error("auto-start watchers: failed to start watcher", slog.Int64("config_id", cfg.ID), slog.String("name", cfg.Name), slog.Any("err", err))
 			continue
 		}
 
@@ -137,7 +135,7 @@ func (h *SyncHandler) AutoStartWatchers() {
 		h.watchers[cfg.ID] = watcher
 		h.mu.Unlock()
 
-		h.logger.Infof("auto-start watchers: started watcher for config %d (%q)", cfg.ID, cfg.Name)
+		h.logger.Info("auto-start watchers: started watcher", slog.Int64("config_id", cfg.ID), slog.String("name", cfg.Name))
 	}
 }
 
@@ -145,7 +143,7 @@ func (h *SyncHandler) AutoStartWatchers() {
 // Instance admins see every row; a library_admin sees only the configs in the
 // libraries they administer, filtered at the SQL layer (ListConfigsByLibraryIDs)
 // rather than fetching all rows and discarding the unauthorized ones in memory.
-func (h *SyncHandler) ListConfigs(c echo.Context) error {
+func (h *SyncHandler) ListConfigs(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -181,7 +179,7 @@ func (h *SyncHandler) ListConfigs(c echo.Context) error {
 }
 
 // CreateConfig creates a new sync configuration.
-func (h *SyncHandler) CreateConfig(c echo.Context) error {
+func (h *SyncHandler) CreateConfig(c *echo.Context) error {
 	var req createSyncConfigRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -237,7 +235,7 @@ func (h *SyncHandler) CreateConfig(c echo.Context) error {
 }
 
 // GetConfig returns a single sync configuration by ID.
-func (h *SyncHandler) GetConfig(c echo.Context) error {
+func (h *SyncHandler) GetConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -259,7 +257,7 @@ func (h *SyncHandler) GetConfig(c echo.Context) error {
 }
 
 // UpdateConfig modifies an existing sync configuration.
-func (h *SyncHandler) UpdateConfig(c echo.Context) error {
+func (h *SyncHandler) UpdateConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -311,7 +309,7 @@ func (h *SyncHandler) UpdateConfig(c echo.Context) error {
 // DeleteConfig removes a sync configuration by ID. The config is fetched first
 // so the caller's library_admin grant can be checked against its own library
 // before deletion (a config in another library is hidden as a 404).
-func (h *SyncHandler) DeleteConfig(c echo.Context) error {
+func (h *SyncHandler) DeleteConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -344,7 +342,7 @@ func (h *SyncHandler) DeleteConfig(c echo.Context) error {
 }
 
 // StartWatcher starts a folder watcher for the given config.
-func (h *SyncHandler) StartWatcher(c echo.Context) error {
+func (h *SyncHandler) StartWatcher(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -391,7 +389,7 @@ func (h *SyncHandler) StartWatcher(c echo.Context) error {
 			"folder_watch",
 		)
 		if ingestErr != nil {
-			h.logger.Errorf("folder watcher ingest error for %q: %v", filePath, ingestErr)
+			h.logger.ErrorContext(ctx, "folder watcher ingest error", slog.String("path", filePath), slog.Any("err", ingestErr))
 		}
 	})
 	if err != nil {
@@ -411,7 +409,7 @@ func (h *SyncHandler) StartWatcher(c echo.Context) error {
 // is fetched and authorized first so a caller cannot probe (or stop) watchers
 // for a library they do not administer (a config in another library is hidden
 // as a 404).
-func (h *SyncHandler) StopWatcher(c echo.Context) error {
+func (h *SyncHandler) StopWatcher(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -446,7 +444,7 @@ func (h *SyncHandler) StopWatcher(c echo.Context) error {
 // events in the libraries they administer, filtered at the SQL layer. A
 // library_admin requesting a config in another library simply gets no rows
 // (correct existence-hiding).
-func (h *SyncHandler) ListEvents(c echo.Context) error {
+func (h *SyncHandler) ListEvents(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 
 	principal, err := requireAuthenticatedPrincipal(c)
@@ -490,7 +488,7 @@ func (h *SyncHandler) ListEvents(c echo.Context) error {
 }
 
 // GetEvent returns a single sync event by ID.
-func (h *SyncHandler) GetEvent(c echo.Context) error {
+func (h *SyncHandler) GetEvent(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

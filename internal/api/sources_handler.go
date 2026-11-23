@@ -32,7 +32,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/robfig/cron/v3"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -101,7 +101,7 @@ type connectorDescriptor struct {
 }
 
 // ListConnectors returns metadata for every registered connector.
-func (h *SourcesHandlerV2) ListConnectors(c echo.Context) error {
+func (h *SourcesHandlerV2) ListConnectors(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -192,7 +192,7 @@ func validateSettings(raw json.RawMessage) error {
 // admins see every row; a library_admin sees only the configs in the libraries
 // they administer, filtered at the SQL layer (ListByLibraryIDs) rather than
 // fetching all rows and discarding the unauthorized ones in memory.
-func (h *SourcesHandlerV2) ListConfigs(c echo.Context) error {
+func (h *SourcesHandlerV2) ListConfigs(c *echo.Context) error {
 	if err := rejectPaginationParams(c); err != nil {
 		return handleError(c, err)
 	}
@@ -220,7 +220,7 @@ func (h *SourcesHandlerV2) ListConfigs(c echo.Context) error {
 
 // GetConfig returns a single source config row, scoped to a library the caller
 // administers.
-func (h *SourcesHandlerV2) GetConfig(c echo.Context) error {
+func (h *SourcesHandlerV2) GetConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -237,7 +237,7 @@ func (h *SourcesHandlerV2) GetConfig(c echo.Context) error {
 
 // CreateConfig creates a new source config after validating the sourceId
 // is registered and the settings blob parses.
-func (h *SourcesHandlerV2) CreateConfig(c echo.Context) error {
+func (h *SourcesHandlerV2) CreateConfig(c *echo.Context) error {
 	var req createSourceConfigRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -295,7 +295,7 @@ func (h *SourcesHandlerV2) CreateConfig(c echo.Context) error {
 }
 
 // UpdateConfig updates label / settings / enabled on an existing row.
-func (h *SourcesHandlerV2) UpdateConfig(c echo.Context) error {
+func (h *SourcesHandlerV2) UpdateConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -333,7 +333,7 @@ func (h *SourcesHandlerV2) UpdateConfig(c echo.Context) error {
 // DeleteConfig removes a row by ID; schedules cascade via the FK. The row is
 // fetched first so the caller's library_admin grant can be checked against the
 // config's own library before deletion.
-func (h *SourcesHandlerV2) DeleteConfig(c echo.Context) error {
+func (h *SourcesHandlerV2) DeleteConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -356,7 +356,7 @@ func (h *SourcesHandlerV2) DeleteConfig(c echo.Context) error {
 // config's own library before any connector state is revealed, so the dispatch
 // endpoints (test/sync/import/schedule) inherit per-library authorization from
 // one place.
-func (h *SourcesHandlerV2) loadConnector(ctx echo.Context, id int64) (*models.SourceConfig, connector.Connector, error) {
+func (h *SourcesHandlerV2) loadConnector(ctx *echo.Context, id int64) (*models.SourceConfig, connector.Connector, error) {
 	cfg, err := h.repo.Get(ctx.Request().Context(), id)
 	if err != nil {
 		return nil, nil, err
@@ -377,7 +377,7 @@ func (h *SourcesHandlerV2) loadConnector(ctx echo.Context, id int64) (*models.So
 }
 
 // TestConfig dispatches to connector.Test.
-func (h *SourcesHandlerV2) TestConfig(c echo.Context) error {
+func (h *SourcesHandlerV2) TestConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -402,7 +402,7 @@ func (h *SourcesHandlerV2) TestConfig(c echo.Context) error {
 		// Raw connector error may include credential fragments, remote
 		// hostnames, stack traces, or filesystem paths — log it for
 		// operators and return a generic client message instead.
-		c.Logger().Warnf("connector test failed: id=%d err=%v", id, err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("connector test failed: id=%d err=%v", id, err))
 		return c.JSON(http.StatusOK, ItemResponse[testResultDTO]{
 			Data: testResultDTO{OK: false, Message: "connection test failed"},
 		})
@@ -419,7 +419,7 @@ type testResultDTO struct {
 }
 
 // SyncConfig dispatches to connector.Sync.
-func (h *SourcesHandlerV2) SyncConfig(c echo.Context) error {
+func (h *SourcesHandlerV2) SyncConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -449,7 +449,7 @@ func (h *SourcesHandlerV2) SyncConfig(c echo.Context) error {
 
 // ImportConfig dispatches to connector.ImportOnce. Accepts a multipart
 // form upload under the key "file".
-func (h *SourcesHandlerV2) ImportConfig(c echo.Context) error {
+func (h *SourcesHandlerV2) ImportConfig(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -488,7 +488,7 @@ func (h *SourcesHandlerV2) ImportConfig(c echo.Context) error {
 }
 
 // SetSchedule upserts the cron schedule for a config.
-func (h *SourcesHandlerV2) SetSchedule(c echo.Context) error {
+func (h *SourcesHandlerV2) SetSchedule(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -522,7 +522,7 @@ func (h *SourcesHandlerV2) SetSchedule(c echo.Context) error {
 	// cannot use the validation response to probe the parser's grammar
 	// or echo back injected text.
 	if _, err := cronParser.Parse(req.Cron); err != nil {
-		c.Logger().Warnf("rejected source schedule: id=%d err=%v", cfg.ID, err)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("rejected source schedule: id=%d err=%v", cfg.ID, err))
 		return handleError(c, &services.ValidationError{
 			Field:   "cron",
 			Message: "invalid cron expression",
@@ -539,7 +539,7 @@ func (h *SourcesHandlerV2) SetSchedule(c echo.Context) error {
 	// process restart.
 	if h.reloader != nil {
 		if err := h.reloader.Reload(c.Request().Context()); err != nil {
-			c.Logger().Warnf("source scheduler reload after SetSchedule(config=%d) failed: %v", cfg.ID, err)
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("source scheduler reload after SetSchedule(config=%d) failed: %v", cfg.ID, err))
 		}
 	}
 	sched, err := h.repo.GetSchedule(c.Request().Context(), cfg.ID)
@@ -552,7 +552,7 @@ func (h *SourcesHandlerV2) SetSchedule(c echo.Context) error {
 // ClearSchedule removes the schedule row for a config. The parent config is
 // fetched first so the caller's library_admin grant is checked against its
 // library before the schedule is removed.
-func (h *SourcesHandlerV2) ClearSchedule(c echo.Context) error {
+func (h *SourcesHandlerV2) ClearSchedule(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -572,7 +572,7 @@ func (h *SourcesHandlerV2) ClearSchedule(c echo.Context) error {
 	// the scheduler will drop the job on its next periodic reload.
 	if h.reloader != nil {
 		if err := h.reloader.Reload(c.Request().Context()); err != nil {
-			c.Logger().Warnf("source scheduler reload after ClearSchedule(config=%d) failed: %v", id, err)
+			c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("source scheduler reload after ClearSchedule(config=%d) failed: %v", id, err))
 		}
 	}
 	return c.NoContent(http.StatusNoContent)

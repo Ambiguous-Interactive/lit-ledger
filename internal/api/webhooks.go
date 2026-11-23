@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/httpheader"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -57,7 +57,7 @@ func NewWebhookHandler(ingestSvc *services.IngestService, syncSvc *services.Sync
 }
 
 // HandleEbookReady processes an ebook-ready webhook with HMAC-SHA256 signature verification.
-func (h *WebhookHandler) HandleEbookReady(c echo.Context) error {
+func (h *WebhookHandler) HandleEbookReady(c *echo.Context) error {
 	signature := c.Request().Header.Get(webhookSignatureHeaderName)
 	if signature == "" {
 		return c.JSON(http.StatusUnauthorized, ErrorResponse{
@@ -70,11 +70,11 @@ func (h *WebhookHandler) HandleEbookReady(c echo.Context) error {
 
 	expectedMAC, reason, ok := parseHMACSignatureHeader(signature)
 	if !ok {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"webhook signature rejected before config lookup: reason=%q signature_header_length=%d",
 			reason,
 			len(signature),
-		)
+		))
 		return c.JSON(http.StatusUnauthorized, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusUnauthorized,
@@ -122,11 +122,11 @@ func (h *WebhookHandler) HandleEbookReady(c echo.Context) error {
 
 	// Reject if config is not a webhook type
 	if cfg.Method != "webhook" {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"webhook request forbidden: config_id=%d reason=non_webhook_method method=%q",
 			configID,
 			cfg.Method,
-		)
+		))
 		return c.JSON(http.StatusForbidden, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusForbidden,
@@ -137,7 +137,7 @@ func (h *WebhookHandler) HandleEbookReady(c echo.Context) error {
 
 	// Reject if config is not active
 	if !cfg.IsActive {
-		c.Logger().Warnf("webhook request forbidden: config_id=%d reason=inactive_config", configID)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("webhook request forbidden: config_id=%d reason=inactive_config", configID))
 		return c.JSON(http.StatusForbidden, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusForbidden,
@@ -148,7 +148,7 @@ func (h *WebhookHandler) HandleEbookReady(c echo.Context) error {
 
 	// Reject if no webhook secret is configured
 	if cfg.WebhookSecret == "" {
-		c.Logger().Warnf("webhook request forbidden: config_id=%d reason=missing_webhook_secret", configID)
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf("webhook request forbidden: config_id=%d reason=missing_webhook_secret", configID))
 		return c.JSON(http.StatusForbidden, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusForbidden,
@@ -158,12 +158,12 @@ func (h *WebhookHandler) HandleEbookReady(c echo.Context) error {
 	}
 
 	if ok, reason := verifyHMACDecoded(body, expectedMAC, cfg.WebhookSecret); !ok {
-		c.Logger().Warnf(
+		c.Logger().WarnContext(c.Request().Context(), fmt.Sprintf(
 			"webhook signature verification failed: config_id=%d reason=%q signature_header_length=%d",
 			configID,
 			reason,
 			len(signature),
-		)
+		))
 		return c.JSON(http.StatusUnauthorized, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusUnauthorized,

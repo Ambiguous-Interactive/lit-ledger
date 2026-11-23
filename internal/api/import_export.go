@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -19,7 +19,7 @@ import (
 // (or instance admin) of that library. The target is deliberately not read from
 // multipart form fields: Echo's form helpers parse the upload body, so target
 // authorization must finish before any FormFile/FormValue access.
-func resolveImportTargetLibrary(c echo.Context) (int64, error) {
+func resolveImportTargetLibrary(c *echo.Context) (int64, error) {
 	libraryID := models.DefaultLibraryID
 	if raw := c.QueryParam("libraryId"); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
@@ -48,7 +48,7 @@ func NewImportExportHandler(svc *services.ImportService) *ImportExportHandler {
 }
 
 // ImportCSV handles POST /api/import/csv — multipart file upload with column mapping.
-func (h *ImportExportHandler) ImportCSV(c echo.Context) error {
+func (h *ImportExportHandler) ImportCSV(c *echo.Context) error {
 	libraryID, err := resolveImportTargetLibrary(c)
 	if err != nil {
 		return handleError(c, err)
@@ -86,7 +86,7 @@ func (h *ImportExportHandler) ImportCSV(c echo.Context) error {
 }
 
 // ImportLibraryThing handles POST /api/import/librarything — multipart file upload.
-func (h *ImportExportHandler) ImportLibraryThing(c echo.Context) error {
+func (h *ImportExportHandler) ImportLibraryThing(c *echo.Context) error {
 	libraryID, err := resolveImportTargetLibrary(c)
 	if err != nil {
 		return handleError(c, err)
@@ -115,7 +115,7 @@ func (h *ImportExportHandler) ImportLibraryThing(c echo.Context) error {
 }
 
 // ImportJSON handles POST /api/import/json — multipart file upload.
-func (h *ImportExportHandler) ImportJSON(c echo.Context) error {
+func (h *ImportExportHandler) ImportJSON(c *echo.Context) error {
 	libraryID, err := resolveImportTargetLibrary(c)
 	if err != nil {
 		return handleError(c, err)
@@ -144,7 +144,7 @@ func (h *ImportExportHandler) ImportJSON(c echo.Context) error {
 }
 
 // ListHistory handles GET /api/import/history — paginated list of import history.
-func (h *ImportExportHandler) ListHistory(c echo.Context) error {
+func (h *ImportExportHandler) ListHistory(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 
 	principal, err := requireAuthenticatedPrincipal(c)
@@ -171,7 +171,7 @@ func (h *ImportExportHandler) ListHistory(c echo.Context) error {
 }
 
 // GetHistory handles GET /api/import/history/:id — single import history record.
-func (h *ImportExportHandler) GetHistory(c echo.Context) error {
+func (h *ImportExportHandler) GetHistory(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -192,7 +192,7 @@ func (h *ImportExportHandler) GetHistory(c echo.Context) error {
 
 // DeleteHistory handles DELETE /api/import/history/:id — delete import history
 // record visible to the authenticated principal.
-func (h *ImportExportHandler) DeleteHistory(c echo.Context) error {
+func (h *ImportExportHandler) DeleteHistory(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -211,7 +211,7 @@ func (h *ImportExportHandler) DeleteHistory(c echo.Context) error {
 }
 
 // ExportJSON handles GET /api/export/json — download JSON export.
-func (h *ImportExportHandler) ExportJSON(c echo.Context) error {
+func (h *ImportExportHandler) ExportJSON(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -228,7 +228,7 @@ func (h *ImportExportHandler) ExportJSON(c echo.Context) error {
 }
 
 // ExportCSV handles GET /api/export/csv — download CSV export.
-func (h *ImportExportHandler) ExportCSV(c echo.Context) error {
+func (h *ImportExportHandler) ExportCSV(c *echo.Context) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)

@@ -3,15 +3,16 @@ package supervisor
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/docker/go-connections/nat"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	networktypes "github.com/moby/moby/api/types/network"
 )
 
 // CalibreDepID and OllamaDepID are the canonical DepIDs the Phase 4
@@ -29,8 +30,8 @@ const (
 // (SUPERVISOR_IMAGE_CALIBRE / SUPERVISOR_IMAGE_OLLAMA), which only the
 // operator who deploys the supervisor container can set.
 const (
-	defaultCalibreImage = "linuxserver/calibre:9.13.0"
-	defaultOllamaImage  = "ollama/ollama:0.32.6"
+	defaultCalibreImage = "linuxserver/calibre:9.19.0"
+	defaultOllamaImage  = "ollama/ollama:0.40.17"
 	// DefaultCalibreImage exposes the canonical Calibre image to repository
 	// generators without making callers duplicate the pinned tag.
 	DefaultCalibreImage = defaultCalibreImage
@@ -47,7 +48,7 @@ const (
 	managedByValue = "lit-ledger-supervisor"
 	depLabel       = "lit-ledger.dep"
 	// defaultStopTimeoutSeconds is the SIGTERM grace period passed to
-	// container.StopOptions.Timeout (a *int representing seconds). At 30s it
+	// client.ContainerStopOptions.Timeout (a *int representing seconds). At 30s it
 	// gives Calibre and Ollama enough headroom to finish in-flight writes
 	// before docker falls back to SIGKILL; faster values risk corrupted
 	// indices on shutdown. A unit test in dockerdriver_test.go captures the
@@ -71,9 +72,9 @@ type ServiceSpec struct {
 	ContainerName  string
 	Env            []string
 	Mounts         []mount.Mount
-	PortPublishes  []nat.PortBinding
-	ExposedPorts   nat.PortSet
-	PortBindings   nat.PortMap
+	PortPublishes  []networktypes.PortBinding
+	ExposedPorts   networktypes.PortSet
+	PortBindings   networktypes.PortMap
 	EndpointMode   string
 	EndpointHost   string
 	EndpointScheme string
@@ -116,8 +117,8 @@ type ServiceSpec struct {
 // HARD CUTOVER: the *_HOST_PATH variants are the only accepted form;
 // previous releases shipped *_PATH variants that are no longer recognised.
 //
-//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.13.0)
-//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.32.6)
+//   - SUPERVISOR_IMAGE_CALIBRE             (default: linuxserver/calibre:9.19.0)
+//   - SUPERVISOR_IMAGE_OLLAMA              (default: ollama/ollama:0.40.17)
 //   - SUPERVISOR_CALIBRE_CONFIG_HOST_PATH  (REQUIRED — host filesystem path
 //     the calibre dep should bind-mount; the supervisor forwards this to
 //     the host docker daemon, never reads it itself)
@@ -355,21 +356,25 @@ func endpointHost(bindIP string) (string, error) {
 	return raw, nil
 }
 
-func hostPortBinding(envName, defaultPort, bindIP string) (nat.PortBinding, error) {
-	binding := nat.PortBinding{HostIP: bindIP, HostPort: defaultPort}
+func hostPortBinding(envName, defaultPort, bindIP string) (networktypes.PortBinding, error) {
+	ip, err := netip.ParseAddr(bindIP)
+	if err != nil {
+		return networktypes.PortBinding{}, fmt.Errorf("supervisor: invalid host bind IP %q: %w", bindIP, err)
+	}
+	binding := networktypes.PortBinding{HostIP: ip, HostPort: defaultPort}
 	raw := strings.TrimSpace(os.Getenv(envName))
 	if raw == "" {
 		return binding, nil
 	}
 	port, err := strconv.Atoi(raw)
 	if err != nil || port < 1 || port > 65535 {
-		return nat.PortBinding{}, fmt.Errorf("supervisor: %s=%q must be a TCP port from 1 to 65535", envName, raw)
+		return networktypes.PortBinding{}, fmt.Errorf("supervisor: %s=%q must be a TCP port from 1 to 65535", envName, raw)
 	}
 	binding.HostPort = strconv.Itoa(port)
 	return binding, nil
 }
 
-func maybeHostPortBindings(mode string, exposed nat.PortSet, envName, defaultPort, bindIP string) (nat.PortMap, error) {
+func maybeHostPortBindings(mode string, exposed networktypes.PortSet, envName, defaultPort, bindIP string) (networktypes.PortMap, error) {
 	if mode != endpointModeHost {
 		return nil, nil
 	}
@@ -377,9 +382,9 @@ func maybeHostPortBindings(mode string, exposed nat.PortSet, envName, defaultPor
 	if err != nil {
 		return nil, err
 	}
-	out := make(nat.PortMap, len(exposed))
+	out := make(networktypes.PortMap, len(exposed))
 	for port := range exposed {
-		out[port] = []nat.PortBinding{binding}
+		out[port] = []networktypes.PortBinding{binding}
 	}
 	return out, nil
 }
@@ -400,7 +405,7 @@ func hostEndpointConfig(mode string) (string, string, error) {
 }
 
 func calibreSpec(image, hostBindSource, mode string) (ServiceSpec, error) {
-	exposed := nat.PortSet{"8181/tcp": struct{}{}}
+	exposed := networktypes.PortSet{networktypes.MustParsePort("8181/tcp"): {}}
 	bindIP, host, err := hostEndpointConfig(mode)
 	if err != nil {
 		return ServiceSpec{}, err
@@ -470,7 +475,7 @@ func ollamaVolumeSpec(image, volumeName, mode string) (ServiceSpec, error) {
 }
 
 func ollamaSpec(image string, dataMount mount.Mount, mode string) (ServiceSpec, error) {
-	exposed := nat.PortSet{"11434/tcp": struct{}{}}
+	exposed := networktypes.PortSet{networktypes.MustParsePort("11434/tcp"): {}}
 	bindIP, host, err := hostEndpointConfig(mode)
 	if err != nil {
 		return ServiceSpec{}, err

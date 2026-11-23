@@ -7,7 +7,7 @@
   "name": "lit-ledger-dev",
   // Build from a local Dockerfile instead of using the image directly.
   // The Dockerfile removes the broken Yarn apt repository that ships inside
-  // mcr.microsoft.com/devcontainers/go:2-1.26-bookworm and causes GPG
+  // mcr.microsoft.com/devcontainers/go:2.3.7-1.27-bookworm and causes GPG
   // verification failures (NO_PUBKEY 62D54FD4003F6525) during feature installs.
   "build": {
     "dockerfile": "Dockerfile"

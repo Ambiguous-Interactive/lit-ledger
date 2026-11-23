@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -30,7 +30,7 @@ func NewContactHandler(svc *services.ContactService) *ContactHandler {
 }
 
 // List returns a paginated list of contacts.
-func (h *ContactHandler) List(c echo.Context) error {
+func (h *ContactHandler) List(c *echo.Context) error {
 	limit, offset := parsePagination(c)
 	contacts, total, err := h.svc.List(c.Request().Context(), limit, offset)
 	if err != nil {
@@ -50,7 +50,7 @@ func (h *ContactHandler) List(c echo.Context) error {
 }
 
 // Create inserts a new contact and returns it.
-func (h *ContactHandler) Create(c echo.Context) error {
+func (h *ContactHandler) Create(c *echo.Context) error {
 	var req createContactRequest
 	if err := c.Bind(&req); err != nil {
 		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
@@ -78,7 +78,7 @@ func (h *ContactHandler) Create(c echo.Context) error {
 }
 
 // GetByID returns a single contact by ID.
-func (h *ContactHandler) GetByID(c echo.Context) error {
+func (h *ContactHandler) GetByID(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -93,7 +93,7 @@ func (h *ContactHandler) GetByID(c echo.Context) error {
 }
 
 // Update modifies an existing contact and returns the updated version.
-func (h *ContactHandler) Update(c echo.Context) error {
+func (h *ContactHandler) Update(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)
@@ -126,7 +126,7 @@ func (h *ContactHandler) Update(c echo.Context) error {
 }
 
 // Delete removes a contact by ID.
-func (h *ContactHandler) Delete(c echo.Context) error {
+func (h *ContactHandler) Delete(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
 		return handleError(c, err)

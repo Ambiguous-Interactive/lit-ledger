@@ -2,11 +2,12 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
@@ -44,7 +45,7 @@ type ErrorDetail struct {
 
 // handleError maps an error to the appropriate HTTP status and returns a
 // structured JSON error response.
-func handleError(c echo.Context, err error) error {
+func handleError(c *echo.Context, err error) error {
 	var valErr *services.ValidationError
 	switch {
 	case errors.Is(err, services.ErrUnauthenticated):
@@ -148,10 +149,10 @@ func handleError(c echo.Context, err error) error {
 			// authentication, so a prober can trigger the validation
 			// branch at will. Pager routing off Warn would then amplify
 			// caller-caused noise into an on-call signal.
-			c.Logger().Infof(
+			c.Logger().InfoContext(c.Request().Context(), fmt.Sprintf(
 				"validation failed: field=%q message=%q detail=%q",
 				valErr.Field, valErr.Message, valErr.Detail,
-			)
+			))
 		}
 		// ValidationError.Error() is designed to be client-safe (Detail is
 		// intentionally omitted from the Error() string and has json:"-").
@@ -183,7 +184,7 @@ func handleError(c echo.Context, err error) error {
 			},
 		})
 	default:
-		c.Logger().Errorf("internal server error: %v", err)
+		c.Logger().ErrorContext(c.Request().Context(), fmt.Sprintf("internal server error: %v", err))
 		return c.JSON(http.StatusInternalServerError, ErrorResponse{
 			Error: ErrorDetail{
 				Code:    http.StatusInternalServerError,

@@ -1,5 +1,6 @@
-import { test, type Route } from "@playwright/test";
-import { seedAuthenticatedSession } from "./helpers/auth";
+import { expect, test } from "@playwright/test";
+import { weekly } from "./helpers/weekly-evidence";
+import { stubVisualRouteApi, visualThemes } from "./helpers/visual-fixtures";
 import { expectNoSeriousOrCriticalAxeViolations } from "./helpers/a11y";
 
 // -----------------------------------------------------------------------------
@@ -19,73 +20,34 @@ import { expectNoSeriousOrCriticalAxeViolations } from "./helpers/a11y";
 
 const ALLOWED_VIOLATION_IDS: readonly string[] = [];
 
-const BOOK_ID = 42;
-
-async function stubApi(page: import("@playwright/test").Page) {
-  await page.route("**/api/**", async (route: Route) => {
-    const method = route.request().method();
-    if (method === "GET") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ data: [], meta: { total: 0 } }),
-      });
-      return;
-    }
-    await route.fulfill({ status: 204 });
-  });
-
-  await page.route("**/api/config/**", async (route: Route) => {
-    const url = new URL(route.request().url());
-    const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
-    const value =
-      key === "wizard_completed" || key === "library_seeded" ? "true" : "";
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ data: { key, value } }),
-    });
-  });
-
-  await page.route(`**/api/books/${BOOK_ID}`, async (route: Route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        data: {
-          id: BOOK_ID,
-          title: "Test Book",
-          source: "manual",
-          createdAt: "2024-01-01T00:00:00Z",
-          updatedAt: "2024-01-01T00:00:00Z",
-        },
-      }),
-    });
-  });
-
-  await seedAuthenticatedSession(page);
-}
-
-const PAGES: { name: string; url: string }[] = [
-  { name: "dashboard", url: "/" },
-  { name: "library", url: "/library" },
-  { name: "book detail", url: `/books/${BOOK_ID}` },
+const PAGES: { name: string; url: string; root: string }[] = [
+  { name: "dashboard", url: "/", root: "dashboard-root" },
+  { name: "library", url: "/library", root: "library-root" },
+  { name: "book detail", url: "/books/42", root: "book-detail-root" },
 ];
 
 test.describe("axe a11y regression", () => {
   for (const p of PAGES) {
-    test(`${p.name} has no serious/critical axe violations`, async ({
-      page,
-    }) => {
-      await stubApi(page);
-      await page.goto(p.url);
-      await page.waitForLoadState("networkidle");
-
-      await expectNoSeriousOrCriticalAxeViolations(
+    for (const width of weekly && p.url !== "/" ? [1280, 390] : [1280]) {
+      test(`${p.name} at ${width}px has no serious/critical axe violations`, async ({
         page,
-        p.url,
-        ALLOWED_VIOLATION_IDS,
-      );
-    });
+      }) => {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await stubVisualRouteApi(page, visualThemes[0].definition);
+        await page.goto(p.url);
+        await expect(page.getByTestId(p.root)).toBeVisible();
+        await expect(page).toHaveURL(p.url);
+        await page.waitForLoadState("networkidle");
+
+        await expectNoSeriousOrCriticalAxeViolations(
+          page,
+          p.url,
+          ALLOWED_VIOLATION_IDS,
+        );
+      });
+    }
   }
 });

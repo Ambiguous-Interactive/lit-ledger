@@ -93,12 +93,12 @@ windows-latest|ci workflow missing windows-latest coverage
 ^[[:space:]]*name:[[:space:]]+Build Artifacts[[:space:]]*$|build job name must avoid unresolved matrix macro placeholders
 scripts/list-backend-packages\.sh|ci workflow must use shared backend package listing helper
 go-version-file:[[:space:]]*go\.mod|ci workflow must source Go version from go.mod via setup-go
-go install github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2\.11\.4|ci workflow must install golangci-lint via pinned go install
+go install github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2\.15\.0|ci workflow must install golangci-lint via pinned go install
 golangci-lint run --timeout=5m|ci workflow must run golangci-lint in backend lint job
 GOLANGCI_LINT_CACHE=.*\.cache/golangci-lint|ci workflow backend lint must pin golangci-lint cache path for deterministic runner behavior
-go install honnef\.co/go/tools/cmd/staticcheck@v0\.7\.0|ci workflow must install staticcheck v0.7.0 for Go 1.26 support
-go install golang\.org/x/tools/cmd/goimports@v0\.44\.0|ci workflow must install goimports via pinned go install
-go install golang\.org/x/vuln/cmd/govulncheck@0782b76014f15f24e22a438f30f308df42899ba1|ci workflow must install govulncheck pinned to its immutable commit SHA
+go install honnef\.co/go/tools/cmd/staticcheck@v0\.8\.2|ci workflow must install staticcheck v0.8.2 for Go 1.27 support
+go install golang\.org/x/tools/cmd/goimports@v0\.53\.0|ci workflow must install goimports via pinned go install
+go install golang\.org/x/vuln/cmd/govulncheck@ef4cb2f7cae47fe3e21fc596455f694951867b29|ci workflow must install govulncheck pinned to its immutable commit SHA
 XDG_CACHE_HOME=.*\.cache/staticcheck|ci workflow backend lint must pin staticcheck cache path for deterministic runner behavior
 pipestatus=\("\$\{PIPESTATUS\[@\]\}"\)|ci workflow must snapshot PIPESTATUS in one statement before reading individual indices (covers staticcheck + npm ci sites)
 staticcheck_rc=\$\{pipestatus\[0\]\}|staticcheck step must read its rc from the local pipestatus snapshot
@@ -115,7 +115,7 @@ needs\.lint-frontend\.result|frontend tests must gate on lint-frontend result di
 lint_backend_result="\$\{\{ needs\.lint-backend\.result \}\}"|backend matrix gate must store lint-backend result before diagnostic branching
 inspect lint-workflows/changelog-gate for the upstream skip|backend matrix gate must explain skipped-lint upstream dependency failures
 inspect the Lint Backend job logs/artifacts|backend matrix gate must direct real lint failures to lint-backend diagnostics
-^[[:space:]]*if:[[:space:]]*\$\{\{ always\(\) \}\}[[:space:]]*$|matrix test jobs must use the exact always() guard so prerequisite diagnostics run when needs fail
+^[[:space:]]*if:[[:space:]]*\$\{\{ !cancelled\(\) \}\}[[:space:]]*$|matrix test jobs must use the exact !cancelled() guard so prerequisite diagnostics run when needs fail
 ^[[:space:]]*-[[:space:]]*name:[[:space:]]+Dependency major guard \(pre-install\)[[:space:]]*$|frontend lint job must declare an eslint major guard step (ordering enforced separately by the lint-frontend step-ordering scanner)
 npm run guard:eslint-major --workspace web|frontend lint must execute eslint major guard command from the root workspace
 make lint-design-system-contracts|frontend lint must run design-system source-of-truth contracts for production source changes
@@ -555,13 +555,13 @@ else
     done <<'EOF'
 ^  postgres-migrations:[[:space:]]*$|Postgres migration-up and repository contracts job must be scoped to the postgres-migrations job key|postgres-migrations:
 ^[[:space:]]*name:[[:space:]]+Postgres Migration-Up And Repository Contracts[[:space:]]*$|Postgres migration-up and repository contracts job must have a stable check name|name: Postgres Migration-Up And Repository Contracts
-^[[:space:]]*if:[[:space:]]*\$\{\{ always\(\) \}\}[[:space:]]*$|Postgres migration-up and repository contracts job must use the exact always() guard so prerequisite diagnostics run when needs fail|if: ${{ always() }}
+^[[:space:]]*if:[[:space:]]*\$\{\{ !cancelled\(\) \}\}[[:space:]]*$|Postgres migration-up and repository contracts job must use the exact !cancelled() guard so prerequisite diagnostics run when needs fail|if: ${{ !cancelled() }}
 ^[[:space:]]*-[[:space:]]*lint-workflows[[:space:]]*$|Postgres migration-up and repository contracts job must depend on workflow lint|lint-workflows
 ^[[:space:]]*-[[:space:]]*changelog-gate[[:space:]]*$|Postgres migration-up and repository contracts job must depend on changelog gate|changelog-gate
 ^[[:space:]]*-[[:space:]]*lint-backend[[:space:]]*$|Postgres migration-up and repository contracts job must depend on backend lint|lint-backend
 ^[[:space:]]*services:[[:space:]]*$|Postgres migration-up and repository contracts job must define a service container|services:
 ^[[:space:]]*postgres:[[:space:]]*$|Postgres migration-up and repository contracts job must define the postgres service|postgres:
-^[[:space:]]*image:[[:space:]]*postgres:17-alpine[[:space:]]*$|Postgres migration-up and repository contracts job must use an explicit Postgres service image tag|image: postgres:17-alpine
+^[[:space:]]*image:[[:space:]]*postgres:19-alpine[[:space:]]*$|Postgres migration-up and repository contracts job must use an explicit Postgres service image tag|image: postgres:19-alpine
 pg_isready -U lit_ledger -d lit_ledger_test|Postgres migration-up and repository contracts job must health-check the test database|pg_isready -U lit_ledger -d lit_ledger_test
 job\.services\.postgres\.ports\['5432'\]|Postgres migration-up and repository contracts job must use the dynamically allocated service port|job.services.postgres.ports['5432']
 EOF
@@ -596,7 +596,7 @@ EOF
             "go run ./cmd/generate-postgres-contract-step -print"
         contract_finish
     fi
-    postgres_contract_expected_job_if="\${{ always() }}"
+    postgres_contract_expected_job_if="\${{ !cancelled() }}"
 
     # Keep the scanner in one reusable program so production checks and
     # adversarial fixtures exercise identical parsing.
@@ -3177,7 +3177,7 @@ GITHUB_TOKEN:[[:space:]]*\$\{\{ github\.token \}\}|ruleset-drift workflow must p
 ^[[:space:]]*group:[[:space:]]*ruleset-drift-|ruleset-drift workflow concurrency must declare a group (keyed per workflow+ref) so superseded runs collapse
 ^[[:space:]]*timeout-minutes:[[:space:]]*[0-9]+[[:space:]]*$|ruleset-drift workflow job must declare a numeric timeout-minutes (check-ci-workflow-guards.mjs only fences ci.yml, so this is the only guard for the relocated job's cap)
 ^[[:space:]]*uses:[[:space:]]*actions/setup-node@|ruleset-drift workflow must set up Node to run the live required-check verifier
-^[[:space:]]*node-version:[[:space:]]*"22"[[:space:]]*$|ruleset-drift workflow must pin Node 22 for the verifier (matches the rest of CI)
+^[[:space:]]*node-version:[[:space:]]*"26"[[:space:]]*$|ruleset-drift workflow must pin Node 26 for the verifier (matches the rest of CI)
 EOF
 
 # The relocated drift check must NOT creep back into the PR gate (a PR/fork

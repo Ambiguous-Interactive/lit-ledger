@@ -48,9 +48,9 @@
 # -----------------------------------------------------------------------------
 # Stage 1: build the static supervisor binary.
 # -----------------------------------------------------------------------------
-# golang:1.26.7-alpine matches `toolchain go1.26.7` in go.mod.
+# golang:1.27.4-alpine matches `toolchain go1.27.4` in go.mod.
 # Bump both together when upgrading the Go runtime.
-FROM golang:1.26.7-alpine AS builder
+FROM golang:1.27.4-alpine AS builder
 
 WORKDIR /src
 
@@ -76,7 +76,7 @@ RUN go build \
 # -----------------------------------------------------------------------------
 # Stage 2: minimal runtime image. Non-root by construction.
 # -----------------------------------------------------------------------------
-FROM alpine:3.21
+FROM alpine:3.24
 
 # DOCKER_GID is the gid of the host's docker daemon group. 999 is the
 # convention on Debian/Ubuntu/Alpine; override per host when needed:
@@ -128,8 +128,8 @@ COPY --from=builder /out/lit-ledger-supervisor /usr/local/bin/lit-ledger-supervi
 # is the right answer when the operator does not configure compose).
 ENV SUPERVISOR_SOCKET_PATH=/run/lit-ledger/supervisor.sock \
     SUPERVISOR_NETWORK_NAME=lit-ledger-deps \
-    SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:9.13.0 \
-    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.32.6
+    SUPERVISOR_IMAGE_CALIBRE=linuxserver/calibre:9.19.0 \
+    SUPERVISOR_IMAGE_OLLAMA=ollama/ollama:0.40.17
 
 USER supervisor
 

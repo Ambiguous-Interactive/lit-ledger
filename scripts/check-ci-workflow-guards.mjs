@@ -12,7 +12,7 @@
 //   * pull_request.types must NOT include `edited`.
 //   * concurrency.cancel-in-progress must be the literal `true`.
 //   * normal jobs carry NO `if:`; diagnostics jobs (those with a "Verify ...
-//     prerequisite" step) carry exactly `${{ always() }}`; the gate carries
+//     prerequisite" step) carry exactly `${{ !cancelled() }}`; the gate carries
 //     exactly `${{ always() }}` so a failed dependency still produces a RED
 //     gate (alls-green treats non-success as failure).
 //   * NO job `if:` may reference github.event.action, 'edited', or
@@ -54,17 +54,18 @@ export const REQUIRED_PULL_REQUEST_TYPES = [
 ];
 export const FORBIDDEN_PULL_REQUEST_TYPE = "edited";
 
-// Normal jobs carry NO `if:`. Diagnostics jobs and the gate carry exactly this.
+// Normal jobs carry no `if:`. The required gate and diagnostics use exact guards.
 export const ALWAYS_GUARD_EXPR = "always()";
 export const EXPECTED_ALWAYS_GUARD = `\${{ ${ALWAYS_GUARD_EXPR} }}`;
+export const EXPECTED_DIAGNOSTICS_GUARD = "${{ !cancelled() }}";
 // concurrency.cancel-in-progress must be the literal boolean true.
 export const EXPECTED_CANCEL_IN_PROGRESS = true;
 // Any job `if:` referencing one of these tokens reintroduces the false-green
 // class (a pull_request-falsifiable guard on a required check). This list is a
 // MESSAGE-QUALITY enhancement only: it lets the guard emit the targeted false-
 // green diagnostic for the known edited-pattern tokens. The load-bearing checks
-// are the exact-`${{ always() }}` requirement (diagnostics jobs + gate) and the
-// no-`if` requirement (normal jobs) below — together those already reject ANY
+// are the exact conditions for diagnostic jobs and the gate, and the no-`if`
+// requirement for normal jobs below — together those already reject ANY
 // falsifiable `if` regardless of which tokens it references, so this list can be
 // trimmed or extended without weakening the policy.
 export const FORBIDDEN_IF_TOKENS = [
@@ -118,6 +119,7 @@ const normalizeExpression = (value) => {
 const normalizeJobIf = (value) => normalizeExpression(value);
 
 const expectedAlwaysGuard = normalizeExpression(EXPECTED_ALWAYS_GUARD);
+const expectedDiagnosticsGuard = normalizeExpression(EXPECTED_DIAGNOSTICS_GUARD);
 
 // A job `if:` is forbidden if it references any pull_request-falsifiable token.
 const ifReferencesForbiddenToken = (value) => {
@@ -154,7 +156,7 @@ const hasPrerequisiteDiagnosticsStep = (job) => {
   return false;
 };
 
-export const jobRequiresAlwaysGuard = (job) =>
+export const jobRequiresDiagnosticsGuard = (job) =>
   Object.hasOwn(job ?? {}, "needs") && hasPrerequisiteDiagnosticsStep(job);
 
 const stepName = (step) =>
@@ -1058,12 +1060,11 @@ export const checkCiWorkflowGuards = (workflow) => {
       continue;
     }
     // Diagnostics jobs (a "Verify ... prerequisite" step) carry exactly
-    // `${{ always() }}` so they RUN and fail loudly when an upstream lint
-    // fails. Every other job carries NO `if:` and runs on every triggering
-    // event.
-    if (jobRequiresAlwaysGuard(job)) {
-      if (normalizeJobIf(job.if) !== expectedAlwaysGuard) {
-        record(errors, `jobs.${jobId}.if must be ${EXPECTED_ALWAYS_GUARD}`);
+    // `${{ !cancelled() }}` so an upstream failure still gets diagnostics
+    // and a superseding run can stop the job. Normal jobs carry no `if:`.
+    if (jobRequiresDiagnosticsGuard(job)) {
+      if (normalizeJobIf(job.if) !== expectedDiagnosticsGuard) {
+        record(errors, `jobs.${jobId}.if must be ${EXPECTED_DIAGNOSTICS_GUARD}`);
       }
     } else if (Object.hasOwn(job, "if")) {
       record(
@@ -1323,7 +1324,7 @@ const main = async (args = cliArgs()) => {
         "Parses the CI workflow and enforces the single-required-gate policy:",
         "no pull_request 'edited' trigger, cancel-in-progress: true, no",
         "pull_request-falsifiable job if (no edited/event.action/changes refs),",
-        "diagnostics + gate jobs use ${{ always() }}, every job declares a",
+        "diagnostics jobs use ${{ !cancelled() }}, the gate uses ${{ always() }}, every job declares a",
         "timeout-minutes, and no live-required-check job (moved to",
         "ruleset-drift.yml). Also enforces the race/coverage cadence",
         "(.llm/context.md rule 53): the PR-path test-backend job must not",

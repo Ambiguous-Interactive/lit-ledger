@@ -1,3 +1,4 @@
+import { activateByKeyboard, weeklyJourney } from "./helpers/weekly-evidence";
 import { test, expect, type Route } from "@playwright/test";
 import { seedAuthenticatedSession } from "./helpers/auth";
 
@@ -124,13 +125,34 @@ test.describe("book to contact one click", () => {
     await page.goto(`/books/${BOOK_ID}`);
     await page.waitForLoadState("networkidle");
 
-    const directContactLink = page.locator(`a[href="/contacts/${CONTACT_ID}"]`);
-    expect(
-      await directContactLink.count(),
-      "expected a /contacts/:id link for an active book loan",
-    ).toBeGreaterThan(0);
-
-    await directContactLink.first().click();
+    const link = page.locator(`a[href="/contacts/${CONTACT_ID}"]`).first();
+    await link.click();
     await expect(page).toHaveURL(new RegExp(`/contacts/${CONTACT_ID}$`));
+    await expect(
+      page.getByRole("heading", { name: "Borrowing Contact" }),
+    ).toBeVisible();
+  });
+
+  test("BookDetail borrower link can be reached and followed by keyboard", async ({
+    page,
+  }) => {
+    await page.goto(`/books/${BOOK_ID}`);
+    await page.waitForLoadState("networkidle");
+    await weeklyJourney(
+      page,
+      "borrower-navigation",
+      "Follow the active loan to its borrower",
+      async (step) => {
+        step("Activate borrower link by keyboard");
+        const link = page.locator(`a[href="/contacts/${CONTACT_ID}"]`).first();
+        await activateByKeyboard(page, link);
+        step("Find the borrower on the destination page");
+        await expect(page).toHaveURL(new RegExp(`/contacts/${CONTACT_ID}$`));
+        await expect(
+          page.getByRole("heading", { name: "Borrowing Contact" }),
+        ).toBeVisible();
+        return "Tab reached the active-loan link and Enter opened the matching borrower heading";
+      },
+    );
   });
 });

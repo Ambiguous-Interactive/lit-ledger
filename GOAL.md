@@ -1,6 +1,6 @@
 # Goal
 
-Advance PLAN.md to a Green PR
+Land verified work from PLAN.md
 
 ## Objective
 
@@ -10,7 +10,7 @@ Advance PLAN.md to a Green PR
 - Drive any open dependency to green (incorporate) if relevant.
 - Ensure main CI is green; if it is not, RCA the issue and implement a comprehensive fix.
 - See if there were any draft/in-progress PRs from previous sessions and drive those to completion.
-- Drive `PLAN.md` improvements as far forward as possible towards accomplishing the full work for the next major milestone(s). Then, open a PR that achieves a fully green state (all CI checks passing, all reviewer feedback addressed).
+- Advance `PLAN.md` toward the next milestones. Open a PR, drive its current revision to green, and merge it when [the pre-merge gates](.llm/skills/mandatory-gates.md#tier-3-full-verify--pre-merge) pass. This is standing authorization to merge in-scope PRs without owner approval. Confirm the merge in GitHub and inspect CI on the resulting main commit.
 - Aggregate all of one session's work into one PR, do not stack PRs.
 - Open detailed issues for any issues or follow-up items.
 

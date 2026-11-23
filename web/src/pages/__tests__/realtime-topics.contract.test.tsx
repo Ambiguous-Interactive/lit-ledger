@@ -17,7 +17,7 @@
  * the topics out of the URL.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw/http";
 import { type ReactElement } from "react";
 
 import { renderWithProviders, waitFor } from "@/test/test-utils";

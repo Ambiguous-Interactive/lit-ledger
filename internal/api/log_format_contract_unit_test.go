@@ -40,9 +40,12 @@ func TestRawStringVerbLogViolationsDetectsLoggerCallsAndRejectsDynamicFormats(t 
 import (
 	f "fmt"
 	"log"
+	"log/slog"
 )
 
-func demo(input string, err error) {
+func demo(input string, err error, logger *slog.Logger) {
+	logger.Warn(f.Sprintf("unsafe=%s", input))
+	logger.Warn(f.Sprintf("safe=%q", input))
 	log.Printf("unsafe=%s", input)
 	_ = f.Errorf("not a log %s", input)
 	log.Printf("safe=%q", input)
@@ -65,8 +68,8 @@ func dynamicFormat(_ string) string { return "dynamic=%s" }
 	}
 
 	violations := rawStringVerbLogViolations("sample.go", fileAST, fset, collectStringConsts(fileAST))
-	if len(violations) != 4 {
-		t.Fatalf("expected 4 violations, got %d (%v)", len(violations), violations)
+	if len(violations) != 5 {
+		t.Fatalf("expected 5 violations, got %d (%v)", len(violations), violations)
 	}
 
 	rawVerbViolations := 0
@@ -81,8 +84,8 @@ func dynamicFormat(_ string) string { return "dynamic=%s" }
 			t.Fatalf("unexpected violation text: %q", v)
 		}
 	}
-	if rawVerbViolations != 3 {
-		t.Fatalf("expected 3 raw %%s violations, got %d (%v)", rawVerbViolations, violations)
+	if rawVerbViolations != 4 {
+		t.Fatalf("expected 4 raw %%s violations, got %d (%v)", rawVerbViolations, violations)
 	}
 	if dynamicViolations != 1 {
 		t.Fatalf("expected 1 non-constant format violation, got %d (%v)", dynamicViolations, violations)

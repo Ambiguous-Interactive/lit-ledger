@@ -15,7 +15,7 @@
 # guidance (the contract scans for these literal strings; they remain the
 # documented one-shot manual recovery when the dispatcher itself fails):
 #   actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-#   yamllint: python -m pip install --user yamllint==1.37.1
+#   yamllint: python -m pip install --user yamllint==1.38.0
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -28,7 +28,7 @@ if ($LASTEXITCODE -ne 0) {
     [Console]::Error.WriteLine('Failed to warm workflow lint tool cache via tool-dispatch.')
     [Console]::Error.WriteLine('Manual recovery (pinned):')
     [Console]::Error.WriteLine('  actionlint: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12')
-    [Console]::Error.WriteLine('  yamllint:   python -m pip install --user yamllint==1.37.1')
+    [Console]::Error.WriteLine('  yamllint:   python -m pip install --user yamllint==1.38.0')
     exit 1
 }
 
