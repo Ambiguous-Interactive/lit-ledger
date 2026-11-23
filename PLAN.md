@@ -97,9 +97,9 @@ Standing constraints that apply to every phase are **not** repeated here:
 The [family-library workflow tracker](https://github.com/Ambiguous-Interactive/lit-ledger/issues/183)
 orders delivery across curation, invitations, intake, and reader access.
 
-- [ ] Make the second Calibre sync trustworthy. Apply upstream-only title edits,
-      preserve curator edits, and report divergent edits for resolution.
-      [Calibre refresh and conflict handling](https://github.com/Ambiguous-Interactive/lit-ledger/issues/184)
+- [ ] Keep covers and downloads working when Calibre moves files after metadata
+      edits. Refresh paths using the verified source and book identity.
+      [Calibre asset paths](https://github.com/Ambiguous-Interactive/lit-ledger/issues/190)
 - [ ] Keep distinct ISBN-less books selectable across scripts and measure false
       merges and missed matches before changing automatic matching thresholds.
       [Candidate matching](https://github.com/Ambiguous-Interactive/lit-ledger/issues/185)

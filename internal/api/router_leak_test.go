@@ -57,7 +57,7 @@ func TestRegisterRoutes_StopBackgroundLeaksNothing(t *testing.T) {
 		DataDir: t.TempDir(),
 	}
 
-	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
 	if svcs == nil {
 		t.Fatal("RegisterRoutes returned nil RouterServices")
 	}

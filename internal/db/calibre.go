@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -347,12 +348,16 @@ func (r *CalibreRepository) CreateSyncLog(ctx context.Context, log *models.Calib
 		completedAt = sql.NullInt64{Int64: log.CompletedAt.Time.UnixMilli(), Valid: true}
 	}
 
+	conflicts, err := json.Marshal(log.TitleConflicts)
+	if err != nil {
+		return 0, fmt.Errorf("encoding Calibre title conflicts: %w", err)
+	}
 	query := r.rewrite(
-		`INSERT INTO calibre_sync_log (library_id, status, books_added, books_updated, books_skipped, error_message, started_at, completed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO calibre_sync_log (library_id, status, books_added, books_updated, books_skipped, error_message, started_at, completed_at, title_conflicts)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; sync log fields are still bound as parameters
-	err := r.db.Writer().QueryRowContext(ctx,
+	err = r.db.Writer().QueryRowContext(ctx,
 		query,
 		log.LibraryID,
 		log.Status,
@@ -362,6 +367,7 @@ func (r *CalibreRepository) CreateSyncLog(ctx context.Context, log *models.Calib
 		nullString(log.ErrorMessage),
 		log.StartedAt,
 		completedAt,
+		string(conflicts),
 	).Scan(&log.ID)
 	if err != nil {
 		return 0, fmt.Errorf("inserting calibre sync log: %w", err)
@@ -377,8 +383,12 @@ func (r *CalibreRepository) UpdateSyncLog(ctx context.Context, log *models.Calib
 		completedAt = sql.NullInt64{Int64: log.CompletedAt.Time.UnixMilli(), Valid: true}
 	}
 
+	conflicts, err := json.Marshal(log.TitleConflicts)
+	if err != nil {
+		return fmt.Errorf("encoding Calibre title conflicts: %w", err)
+	}
 	query := r.rewrite(
-		`UPDATE calibre_sync_log SET status = ?, books_added = ?, books_updated = ?, books_skipped = ?, error_message = ?, completed_at = ?
+		`UPDATE calibre_sync_log SET status = ?, books_added = ?, books_updated = ?, books_skipped = ?, error_message = ?, completed_at = ?, title_conflicts = ?
 		WHERE id = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; sync log fields are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, query,
@@ -388,6 +398,7 @@ func (r *CalibreRepository) UpdateSyncLog(ctx context.Context, log *models.Calib
 		log.BooksSkipped,
 		nullString(log.ErrorMessage),
 		completedAt,
+		string(conflicts),
 		log.ID,
 	)
 	if err != nil {
@@ -419,7 +430,7 @@ func (r *CalibreRepository) ListSyncLogs(ctx context.Context, libraryID int64, l
 	}
 
 	listQuery := r.rewrite(
-		`SELECT id, library_id, status, books_added, books_updated, books_skipped, error_message, started_at, completed_at
+		`SELECT id, library_id, status, books_added, books_updated, books_skipped, error_message, started_at, completed_at, title_conflicts
 		FROM calibre_sync_log WHERE library_id = ?
 		ORDER BY started_at DESC, id DESC
 		LIMIT ? OFFSET ?`)
@@ -437,13 +448,17 @@ func (r *CalibreRepository) ListSyncLogs(ctx context.Context, libraryID int64, l
 		var log models.CalibreSyncLog
 		var errorMessage sql.NullString
 		var completedAt sql.NullInt64
+		var conflicts string
 
 		if err := rows.Scan(
 			&log.ID, &log.LibraryID, &log.Status,
 			&log.BooksAdded, &log.BooksUpdated, &log.BooksSkipped,
-			&errorMessage, &log.StartedAt, &completedAt,
+			&errorMessage, &log.StartedAt, &completedAt, &conflicts,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scanning calibre sync log row: %w", err)
+		}
+		if err := json.Unmarshal([]byte(conflicts), &log.TitleConflicts); err != nil {
+			return nil, 0, fmt.Errorf("decoding Calibre title conflicts for sync %d: %w", log.ID, err)
 		}
 
 		log.ErrorMessage = errorMessage.String
@@ -463,6 +478,29 @@ func (r *CalibreRepository) ListSyncLogs(ctx context.Context, libraryID int64, l
 	return logs, total, nil
 }
 
+// CurrentTitleConflicts returns the title observations from the latest completed scan.
+func (r *CalibreRepository) CurrentTitleConflicts(ctx context.Context, libraryID int64) ([]models.CalibreTitleConflict, error) {
+	query := r.rewrite(`
+		SELECT title_conflicts FROM calibre_sync_log
+		WHERE library_id = ? AND status = 'completed'
+		ORDER BY id DESC
+		LIMIT 1`)
+	var encoded string
+	//#nosec G701 -- library ID is a bound parameter
+	err := r.db.Reader().QueryRowContext(ctx, query, libraryID).Scan(&encoded)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading Calibre title conflicts: %w", err)
+	}
+	var conflicts []models.CalibreTitleConflict
+	if err := json.Unmarshal([]byte(encoded), &conflicts); err != nil {
+		return nil, fmt.Errorf("decoding Calibre title conflicts: %w", err)
+	}
+	return conflicts, nil
+}
+
 // CreateBookMapping inserts a new Calibre book mapping and returns its ID.
 func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *models.CalibreBookMapping) (int64, error) {
 	if mapping.LastSyncAt.Time.IsZero() {
@@ -470,8 +508,8 @@ func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *mode
 	}
 
 	query := r.rewrite(
-		`INSERT INTO calibre_book_mappings (library_id, calibre_book_id, book_id, last_sync_at)
-		VALUES (?, ?, ?, ?)
+		`INSERT INTO calibre_book_mappings (library_id, calibre_book_id, book_id, last_sync_at, source_title_baseline, source_book_uuid)
+		VALUES (?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; mapping fields are still bound as parameters
 	err := r.db.Writer().QueryRowContext(ctx,
@@ -480,6 +518,8 @@ func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *mode
 		mapping.CalibreBookID,
 		mapping.BookID,
 		mapping.LastSyncAt,
+		mapping.SourceTitleBaseline,
+		mapping.SourceBookUUID,
 	).Scan(&mapping.ID)
 	if err != nil {
 		return 0, fmt.Errorf("inserting calibre book mapping: %w", err)
@@ -491,7 +531,7 @@ func (r *CalibreRepository) CreateBookMapping(ctx context.Context, mapping *mode
 // GetBookMappingByCalibreID retrieves a book mapping by library ID and Calibre book ID.
 func (r *CalibreRepository) GetBookMappingByCalibreID(ctx context.Context, libraryID, calibreBookID int64) (*models.CalibreBookMapping, error) {
 	query := r.rewrite(
-		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
+		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at, source_title_baseline, source_book_uuid
 		FROM calibre_book_mappings WHERE library_id = ? AND calibre_book_id = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; mapping ids are still bound as parameters
 	row := r.db.Reader().QueryRowContext(ctx, query,
@@ -499,7 +539,7 @@ func (r *CalibreRepository) GetBookMappingByCalibreID(ctx context.Context, libra
 	)
 
 	var m models.CalibreBookMapping
-	err := row.Scan(&m.ID, &m.LibraryID, &m.CalibreBookID, &m.BookID, &m.LastSyncAt)
+	err := row.Scan(&m.ID, &m.LibraryID, &m.CalibreBookID, &m.BookID, &m.LastSyncAt, &m.SourceTitleBaseline, &m.SourceBookUUID)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -512,13 +552,13 @@ func (r *CalibreRepository) GetBookMappingByCalibreID(ctx context.Context, libra
 // GetBookMappingByBookID retrieves a book mapping by book ID.
 func (r *CalibreRepository) GetBookMappingByBookID(ctx context.Context, bookID int64) (*models.CalibreBookMapping, error) {
 	query := r.rewrite(
-		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
+		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at, source_title_baseline, source_book_uuid
 		FROM calibre_book_mappings WHERE book_id = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; book id is still bound as a parameter
 	row := r.db.Reader().QueryRowContext(ctx, query, bookID)
 
 	var m models.CalibreBookMapping
-	err := row.Scan(&m.ID, &m.LibraryID, &m.CalibreBookID, &m.BookID, &m.LastSyncAt)
+	err := row.Scan(&m.ID, &m.LibraryID, &m.CalibreBookID, &m.BookID, &m.LastSyncAt, &m.SourceTitleBaseline, &m.SourceBookUUID)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -631,7 +671,7 @@ func (r *CalibreRepository) UpdateBookMappingLastSync(ctx context.Context, id in
 // ListBookMappings returns all book mappings for a library.
 func (r *CalibreRepository) ListBookMappings(ctx context.Context, libraryID int64) ([]models.CalibreBookMapping, error) {
 	query := r.rewrite(
-		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at
+		`SELECT id, library_id, calibre_book_id, book_id, last_sync_at, source_title_baseline, source_book_uuid
 		FROM calibre_book_mappings WHERE library_id = ?
 		ORDER BY id`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; library id is still bound as a parameter
@@ -644,7 +684,7 @@ func (r *CalibreRepository) ListBookMappings(ctx context.Context, libraryID int6
 	var mappings []models.CalibreBookMapping
 	for rows.Next() {
 		var m models.CalibreBookMapping
-		if err := rows.Scan(&m.ID, &m.LibraryID, &m.CalibreBookID, &m.BookID, &m.LastSyncAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.LibraryID, &m.CalibreBookID, &m.BookID, &m.LastSyncAt, &m.SourceTitleBaseline, &m.SourceBookUUID); err != nil {
 			return nil, fmt.Errorf("scanning calibre book mapping row: %w", err)
 		}
 		mappings = append(mappings, m)

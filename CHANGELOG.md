@@ -321,6 +321,9 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Refresh mapped book titles on repeat Calibre sync when only the source changed.
+  Keep curator edits and show both titles for conflicts in Calibre sync history.
+
 - Keep the web `test:watch` command watching for changes when launched from an editor task or another non-interactive shell.
 
 - Mark remaining books as skipped when shutdown interrupts a bulk enrichment job.

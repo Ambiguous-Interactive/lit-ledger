@@ -12,6 +12,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
+	"github.com/wallstop/lit-ledger/internal/calibre"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -34,6 +35,12 @@ func (noopRunner) Run(context.Context, int64) error { return nil }
 // created during construction unwind cleanly.
 func setupTestServerWithScheduler(t *testing.T) (*echo.Echo, *db.DB) {
 	t.Helper()
+	server, database, _ := setupSchedulerTestServer(t)
+	return server, database
+}
+
+func setupSchedulerTestServer(t *testing.T) (*echo.Echo, *db.DB, *services.CalibreSyncService) {
+	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	database, err := db.NewDB(dbPath, 1)
 	if err != nil {
@@ -45,9 +52,12 @@ func setupTestServerWithScheduler(t *testing.T) (*echo.Echo, *db.DB) {
 	t.Cleanup(func() { database.Close() })
 
 	calibreRepo := db.NewCalibreRepository(database)
+	calibreSvc := services.NewCalibreSyncService(calibreRepo, db.NewBookRepository(database),
+		db.NewAuthorRepository(database), db.NewTagRepository(database), db.NewBookFormatRepository(database),
+		calibre.NewHasher()).WithEditions(db.NewEditionsRepository(database))
 	scheduler, err := services.NewSchedulerService(
 		calibreRepo,
-		noopRunner{},
+		services.NewSyncRunner(calibreSvc),
 		noopRunner{},
 		slog.New(slog.NewTextHandler(&strings.Builder{}, &slog.HandlerOptions{Level: slog.LevelError})),
 	)
@@ -63,9 +73,54 @@ func setupTestServerWithScheduler(t *testing.T) (*echo.Echo, *db.DB) {
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),
 	}
-	svcs := api.RegisterRoutes(e, database, cfg, scheduler, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, scheduler, calibreSvc, nil, nil)
 	t.Cleanup(svcs.StopBackground)
-	return e, database
+	return e, database, calibreSvc
+}
+
+type blockingCalibreReader struct {
+	services.CalibreReaderForTest
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r blockingCalibreReader) ListBooks(ctx context.Context) ([]calibre.CalibreBook, error) {
+	close(r.started)
+	select {
+	case <-r.release:
+		return nil, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (blockingCalibreReader) Close() error { return nil }
+
+func TestCalibreManualSyncConflictsWithScheduledSync(t *testing.T) {
+	t.Parallel()
+	e, database, calibreSvc := setupSchedulerTestServer(t)
+	libID := seedScheduleLibrary(t, database, "sched-shared-sync")
+	reader := blockingCalibreReader{started: make(chan struct{}), release: make(chan struct{})}
+	calibreSvc.SetReaderOpenerForTest(func(string) (services.CalibreReaderForTest, error) { return reader, nil })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- services.NewSyncRunner(calibreSvc).Run(ctx, libID) }()
+	select {
+	case <-reader.started:
+	case err := <-done:
+		t.Fatalf("scheduled sync exited early: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	rec := doRequest(t, e, http.MethodPost, fmt.Sprintf("/api/calibre/libraries/%d/sync", libID), "")
+	close(reader.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("manual sync during scheduled scan = %d, want conflict: %s", rec.Code, rec.Body.String())
+	}
 }
 
 // seedScheduleLibrary returns a valid Calibre library id for use as the

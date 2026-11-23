@@ -197,11 +197,15 @@ func (s *CalibreSyncService) publishSyncEvent(ctx context.Context, action string
 		}
 		raw = data
 	}
+	invalidate := calibreSyncInvalidate(libraryID, syncLogID)
+	if action == eventbus.ActionStatus {
+		invalidate = append(invalidate, []string{"books"}, []string{"calibre-sync-history"}, []string{"calibre-library"})
+	}
 	evt := eventbus.MustNewEvent(
 		eventbus.TopicJobs,
 		action,
 		eventbus.WithResource(calibreSyncSubResource, strconv.FormatInt(syncLogID, 10)),
-		eventbus.WithInvalidate(calibreSyncInvalidate(libraryID, syncLogID)...),
+		eventbus.WithInvalidate(invalidate...),
 		eventbus.WithPayload(raw),
 	)
 	s.bus.Publish(ctx, evt)
@@ -271,7 +275,15 @@ func (s *CalibreSyncService) AddLibrary(ctx context.Context, name, libraryPath s
 
 // GetLibrary retrieves a single Calibre library by ID.
 func (s *CalibreSyncService) GetLibrary(ctx context.Context, id int64) (*models.CalibreLibrary, error) {
-	return s.calibreRepo.GetLibrary(ctx, id)
+	library, err := s.calibreRepo.GetLibrary(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	library.CurrentTitleConflicts, err = s.calibreRepo.CurrentTitleConflicts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return library, nil
 }
 
 // ListLibraries returns all configured Calibre libraries.
@@ -391,10 +403,11 @@ func (s *CalibreSyncService) SyncAsync(ctx context.Context, libraryID int64) (*m
 		"status":    "running",
 	})
 
+	initialLog := *syncLog
 	//#nosec G118 -- fire-and-forget; runSync owns its activity-tagged context built via WithActivity(context.Background(), ...) so the sync survives request return
 	go s.runSync(lib, syncLog)
 
-	return syncLog, nil
+	return &initialLog, nil
 }
 
 // runSync executes the sync in the background and updates the sync log when done.
@@ -545,6 +558,15 @@ func (s *CalibreSyncService) Sync(ctx context.Context, libraryID int64) (syncLog
 // aborting the whole sync. The presence-diff phase is wrapped in
 // defer/recover so a panic cannot leave the sync_log stuck in 'running'.
 func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibrary, syncLog *models.CalibreSyncLog) (retErr error) {
+	defer func() {
+		if s.bus != nil && syncLog.BooksUpdated > 0 {
+			s.bus.Publish(ctx, eventbus.MustNewEvent(
+				eventbus.TopicBooks,
+				eventbus.ActionUpdated,
+				eventbus.WithInvalidate([]string{"books"}),
+			))
+		}
+	}()
 	// Recover from any panic inside the diff / presence phase below so the
 	// sync_log transition in the caller always lands. We convert the panic
 	// into the returned error; the caller's update writes status=failed.
@@ -620,7 +642,14 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 		mapping, err := s.calibreRepo.GetBookMappingByCalibreID(ctx, lib.ID, cb.ID)
 		switch {
 		case err == nil:
-			syncLog.BooksSkipped++
+			sameBook, err := s.refreshMappedTitle(ctx, mapping, cb, syncLog)
+			if err != nil {
+				return fmt.Errorf("refreshing mapped Calibre book %d: %w", cb.ID, err)
+			}
+			if !sameBook {
+				delete(currentCalibreIDs, cb.ID)
+				continue
+			}
 		case errors.Is(err, db.ErrNotFound):
 			importedMapping, importErr := s.importBook(ctx, lib.ID, lib.OwnerLibraryID, cb, reader, formatHashes)
 			if importErr != nil {
@@ -665,6 +694,27 @@ func (s *CalibreSyncService) doSync(ctx context.Context, lib *models.CalibreLibr
 	}
 
 	return nil
+}
+
+func (s *CalibreSyncService) refreshMappedTitle(ctx context.Context, mapping *models.CalibreBookMapping, source *calibre.CalibreBook, syncLog *models.CalibreSyncLog) (bool, error) {
+	if mapping.SourceTitleBaseline != nil && *mapping.SourceTitleBaseline == source.Title && mapping.SourceBookUUID == source.UUID {
+		syncLog.BooksSkipped++
+		return true, nil
+	}
+	result, err := s.calibreRepo.RefreshMappedTitle(ctx, mapping.ID, source.Title, source.UUID)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case result.Conflict != nil:
+		syncLog.TitleConflicts = append(syncLog.TitleConflicts, *result.Conflict)
+		return !result.Conflict.SourceIdentityChanged, nil
+	case result.Updated:
+		syncLog.BooksUpdated++
+	default:
+		syncLog.BooksSkipped++
+	}
+	return true, nil
 }
 
 // calibreFormatRecord captures the on-disk filename stem of a Calibre format
@@ -1204,10 +1254,12 @@ func (s *CalibreSyncService) importBook(
 	}
 
 	mapping := &models.CalibreBookMapping{
-		LibraryID:     libraryID,
-		CalibreBookID: cb.ID,
-		BookID:        bookID,
-		LastSyncAt:    models.Now(),
+		LibraryID:           libraryID,
+		CalibreBookID:       cb.ID,
+		BookID:              bookID,
+		LastSyncAt:          models.Now(),
+		SourceTitleBaseline: &cb.Title,
+		SourceBookUUID:      cb.UUID,
 	}
 	if _, err := s.calibreRepo.CreateBookMapping(ctx, mapping); err != nil {
 		return nil, fmt.Errorf("creating book mapping: %w", err)

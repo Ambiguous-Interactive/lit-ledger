@@ -138,7 +138,7 @@ func TestRouterServices_ReconcilerWiredByRegisterRoutes(t *testing.T) {
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),
 	}
-	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
 	if svcs == nil {
 		t.Fatal("RegisterRoutes returned nil RouterServices")
 	}
@@ -181,7 +181,7 @@ func TestRouterServices_IdentityCleanupWiredByRegisterRoutes(t *testing.T) {
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),
 	}
-	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
 	if svcs == nil {
 		t.Fatal("RegisterRoutes returned nil RouterServices")
 	}

@@ -40,6 +40,7 @@ var calibreTimeFormats = []string{
 // so the mapper has a single source of truth for the domain Book it builds.
 type CalibreBook struct {
 	ID           int64
+	UUID         string
 	Title        string
 	Sort         string
 	AuthorSort   string
@@ -102,7 +103,8 @@ type CalibreIdentifier struct {
 
 // Reader provides read-only access to a Calibre metadata.db database.
 type Reader struct {
-	db *sql.DB
+	db         *sql.DB
+	uuidColumn string
 }
 
 // NewReader opens a read-only SQLite connection to the Calibre metadata.db at dbPath.
@@ -148,7 +150,15 @@ func NewReader(dbPath string) (*Reader, error) {
 		return nil, fmt.Errorf("pinging calibre db: %w", errors.Join(err, closeErr))
 	}
 
-	return &Reader{db: db}, nil
+	var hasUUID bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('books') WHERE name = 'uuid')`).Scan(&hasUUID); err != nil {
+		return nil, fmt.Errorf("checking calibre book UUID column: %w", errors.Join(err, db.Close()))
+	}
+	uuidColumn := "NULL"
+	if hasUUID {
+		uuidColumn = "b.uuid"
+	}
+	return &Reader{db: db, uuidColumn: uuidColumn}, nil
 }
 
 // Close closes the underlying database connection.
@@ -174,7 +184,7 @@ func parseTimeField(s sql.NullString) time.Time {
 
 // scanBook scans a CalibreBook from a row matching the standard column set:
 // id, title, sort, timestamp, pubdate, series_index, author_sort, path,
-// has_cover, last_modified, description.
+// has_cover, last_modified, description, uuid.
 //
 // ISBNs and LCCNs are NOT scanned here — Calibre's real schema has no
 // `books.isbn` or `books.lccn` columns. Callers must pull them via
@@ -193,6 +203,7 @@ func scanBook(scanner interface {
 		pubdate      sql.NullString
 		lastModified sql.NullString
 		description  sql.NullString
+		uuid         sql.NullString
 	)
 
 	err := scanner.Scan(
@@ -207,6 +218,7 @@ func scanBook(scanner interface {
 		&hasCover,
 		&lastModified,
 		&description,
+		&uuid,
 	)
 	if err != nil {
 		return nil, err
@@ -221,6 +233,7 @@ func scanBook(scanner interface {
 	b.PubDate = parseTimeField(pubdate)
 	b.LastModified = parseTimeField(lastModified)
 	b.Description = description.String
+	b.UUID = uuid.String
 
 	return &b, nil
 }
@@ -229,7 +242,8 @@ const bookColumns = `b.id, b.title, b.sort, b.timestamp, b.pubdate, b.series_ind
 
 // ListBooks returns all books in the Calibre library with their descriptions.
 func (r *Reader) ListBooks(ctx context.Context) ([]CalibreBook, error) {
-	query := `SELECT ` + bookColumns + `
+	//#nosec G202 -- uuidColumn is one of two repository-owned SQL literals selected at open
+	query := `SELECT ` + bookColumns + ", " + r.uuidColumn + `
 		FROM books b
 		LEFT JOIN comments c ON c.book = b.id
 		ORDER BY b.id`
@@ -256,7 +270,8 @@ func (r *Reader) ListBooks(ctx context.Context) ([]CalibreBook, error) {
 
 // GetBook returns a single book by its Calibre ID.
 func (r *Reader) GetBook(ctx context.Context, id int64) (*CalibreBook, error) {
-	query := `SELECT ` + bookColumns + `
+	//#nosec G202 -- uuidColumn is one of two repository-owned SQL literals and the ID is bound
+	query := `SELECT ` + bookColumns + ", " + r.uuidColumn + `
 		FROM books b
 		LEFT JOIN comments c ON c.book = b.id
 		WHERE b.id = ?`

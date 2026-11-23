@@ -188,8 +188,8 @@ func run() error {
 	// calibre_schedules. Kept separate from api.RegisterRoutes because the
 	// lifecycle is process-scoped, not request-scoped: Start() runs once and
 	// Stop() is invoked in the graceful shutdown block below. Construction
-	// mirrors the RegisterRoutes wiring so both share the same repo/service
-	// shapes. The scheduler must be constructed BEFORE RegisterRoutes so the
+	// shares the sync service with RegisterRoutes so scheduled and manual
+	// runs cannot overlap. The scheduler is constructed before RegisterRoutes so the
 	// schedule CRUD handlers can call into it; it is Start()ed AFTER so
 	// handlers do not receive traffic before the in-process runner is ready.
 	logger := otelProviders.Slog
@@ -241,7 +241,7 @@ func run() error {
 		}
 	}()
 
-	routerSvcs := api.RegisterRoutes(e, database, cfg, scheduler, bus, otelProviders)
+	routerSvcs := api.RegisterRoutes(e, database, cfg, scheduler, calibreSvc, bus, otelProviders)
 	// Release the router's process-scoped background resources (metadata
 	// cache cleanup goroutine + OpenLibrary rate-limit ticker) at the
 	// process boundary. StopBackground only halts a self-contained TTL

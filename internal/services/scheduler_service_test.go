@@ -366,6 +366,24 @@ func TestSchedulerRecordsFailure(t *testing.T) {
 	}
 }
 
+func TestSchedulerSkipsSyncWhenAlreadyRunning(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakeScheduleRepo()
+	sched := seedEnabledSync(repo, 9, 60)
+	runner := newFakeRunner()
+	runner.fn = func(context.Context, int64) error {
+		return fmt.Errorf("sync runner: %w", ErrSyncAlreadyRunning)
+	}
+	s := newTestScheduler(t, repo, runner, newFakeRunner())
+	s.runTick(sched.ID, sched.LibraryID, sched.Kind)
+
+	ticks := repo.ticks()
+	if len(ticks) != 1 || ticks[0].Status != string(models.ScheduleStatusSkipped) || ticks[0].LastError != nil {
+		t.Fatalf("overlapping sync ticks = %+v, want one skipped tick with no error", ticks)
+	}
+}
+
 func TestSchedulerPanicRecovery(t *testing.T) {
 	t.Parallel()
 

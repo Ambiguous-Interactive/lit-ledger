@@ -4,7 +4,7 @@ Library Management Software!
 
 ## Features
 
-- **First-class Calibre integration**: register a Calibre library during the setup wizard and the app runs an initial sync automatically; every imported ebook appears in the Library with a `Calibre` source badge.
+- **First-class Calibre integration**: register a Calibre library during setup to import ebooks with a `Calibre` source badge. Repeat syncs apply source-only title corrections and preserve local edits. When titles diverge, open the Calibre library to compare them. Make the titles match in Calibre and Lit Ledger, then sync again.
 - **Source-discoverable UI**: every book carries a persisted `source` (Calibre, LibraryThing, Manual, Ebook Sync, CSV, JSON). Filter the Library by source, jump from the Dashboard's "By source" stat strip into a pre-filtered view, and see a per-book badge everywhere a title renders.
 - **Calibre Library Backup**: integrated into `/settings#backups` alongside manual database backups, with verification, retention, and bandwidth controls. The legacy `/backup/calibre` URL and `mega-backup` API prefix keep working for one release as redirects.
 - **In-app filesystem picker**: every path input across the wizard, settings, sync, and backup flows uses the allowlisted server-side file browser, so users never hand-type paths.

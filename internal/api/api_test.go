@@ -44,7 +44,7 @@ func setupTestServer(t *testing.T) (*echo.Echo, *db.DB) {
 		DBPath:  dbPath,
 		DataDir: t.TempDir(),
 	}
-	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
 	t.Cleanup(svcs.StopBackground)
 	return e, database
 }

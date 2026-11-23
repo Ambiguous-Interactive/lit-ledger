@@ -127,6 +127,8 @@ func (s *RouterServices) StopBackground() {
 // tests that only need the non-calibre endpoints, or tooling that boots a
 // minimal Echo instance -- do not have to construct the scheduler just to
 // get a working router.
+// calibreSvc is shared with the process scheduler so scheduled and API syncs
+// acquire the same per-library lock. A nil service is created for standalone routers.
 //
 // Returns *RouterServices so cmd/server/main.go can fetch the deps
 // registry/health-cache it needs for goroutine-launched EnsureRunning
@@ -139,7 +141,7 @@ func (s *RouterServices) StopBackground() {
 // router_contract_test.go performs an AST audit on this function's
 // body, so the route-registration logic stays inline rather than
 // being delegated to a helper.
-func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler *services.SchedulerService, bus *eventbus.Bus, providers *observability.Providers) *RouterServices {
+func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler *services.SchedulerService, calibreSvc *services.CalibreSyncService, bus *eventbus.Bus, providers *observability.Providers) *RouterServices {
 	// Repositories
 	bookRepo := db.NewBookRepository(database)
 	authorRepo := db.NewAuthorRepository(database)
@@ -436,8 +438,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 
 	// Calibre integration routes
 	calibreRepo := db.NewCalibreRepository(database)
-	calibreHasher := calibre.NewHasher()
-	calibreSvc := services.NewCalibreSyncService(calibreRepo, bookRepo, authorRepo, tagRepo, bookFormatRepo, calibreHasher, commonOpts...).WithEditions(editionsRepo)
+	if calibreSvc == nil {
+		calibreSvc = services.NewCalibreSyncService(calibreRepo, bookRepo, authorRepo, tagRepo, bookFormatRepo, calibre.NewHasher(), commonOpts...).WithEditions(editionsRepo)
+	}
 	calibreHandler := NewCalibreHandler(calibreSvc)
 
 	// Wire the BookHandler's cover/formats/download endpoints now that

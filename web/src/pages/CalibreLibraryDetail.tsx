@@ -27,6 +27,7 @@ import type {
   CalibreSyncLog,
 } from "@/lib/types";
 import { formatDate, formatRelativeTime } from "@/lib/format";
+import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 import { Banner } from "@/components/ui/banner";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -224,6 +225,61 @@ function OverviewTab({
   );
 }
 
+function TitleConflicts({
+  conflicts,
+}: {
+  conflicts: NonNullable<CalibreLibrary["currentTitleConflicts"]>;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <h2 className="font-semibold">Title conflicts</h2>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <p className="text-sm text-muted-foreground">
+          Edit the title in Calibre or Lit Ledger so both match, then sync
+          again.
+        </p>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Calibre title</TableHead>
+              <TableHead>Lit Ledger title</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {conflicts.map((conflict) => (
+              <TableRow key={conflict.calibreBookId}>
+                <TableCell className="whitespace-normal break-words">
+                  {conflict.sourceTitle.trim()
+                    ? conflict.sourceTitle
+                    : "(empty)"}
+                  {conflict.sourceIdentityChanged && (
+                    <p className="text-sm text-muted-foreground">
+                      Calibre book identity changed. Check the library path and
+                      sync the original source.
+                    </p>
+                  )}
+                </TableCell>
+                <TableCell className="whitespace-normal break-words">
+                  <Link
+                    className="underline"
+                    to={`/books/${conflict.bookId}/edit`}
+                  >
+                    {conflict.catalogTitle.trim()
+                      ? conflict.catalogTitle
+                      : "(empty)"}
+                  </Link>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
 function SyncHistoryTable({ rows }: { rows: CalibreSyncLog[] }) {
   return (
     <Table>
@@ -233,7 +289,8 @@ function SyncHistoryTable({ rows }: { rows: CalibreSyncLog[] }) {
           <TableHead>Status</TableHead>
           <TableHead className="text-right">Added</TableHead>
           <TableHead className="text-right">Updated</TableHead>
-          <TableHead className="text-right">Skipped</TableHead>
+          <TableHead className="text-right">Unchanged</TableHead>
+          <TableHead className="text-right">Conflicted</TableHead>
           <TableHead>Error</TableHead>
         </TableRow>
       </TableHeader>
@@ -260,6 +317,9 @@ function SyncHistoryTable({ rows }: { rows: CalibreSyncLog[] }) {
             <TableCell className="text-right">{row.booksAdded}</TableCell>
             <TableCell className="text-right">{row.booksUpdated}</TableCell>
             <TableCell className="text-right">{row.booksSkipped}</TableCell>
+            <TableCell className="text-right">
+              {row.titleConflicts?.length ?? 0}
+            </TableCell>
             <TableCell className="max-w-xs truncate text-xs text-destructive">
               {row.errorMessage ?? ""}
             </TableCell>
@@ -709,6 +769,7 @@ function CalibreLibraryDetail() {
   const queryClient = useQueryClient();
   const libraryId = Number(id);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
+  useRealtimeInvalidate(["jobs"]);
 
   const libraryQuery = useQuery({
     queryKey: ["calibre-library", libraryId],
@@ -795,6 +856,10 @@ function CalibreLibraryDetail() {
           message="Couldn't load library."
           onRetry={() => libraryQuery.refetch()}
         />
+      )}
+
+      {!!library?.data.currentTitleConflicts?.length && (
+        <TitleConflicts conflicts={library.data.currentTitleConflicts} />
       )}
 
       <Tabs

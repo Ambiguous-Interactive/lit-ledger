@@ -517,8 +517,17 @@ export interface CalibreLibrary {
   libraryPath: string;
   isActive: boolean;
   lastSyncAt?: string;
+  currentTitleConflicts?: CalibreTitleConflict[];
   createdAt: string;
   updatedAt: string;
+}
+
+interface CalibreTitleConflict {
+  calibreBookId: number;
+  bookId: number;
+  sourceTitle: string;
+  catalogTitle: string;
+  sourceIdentityChanged?: boolean;
 }
 
 export interface CalibreSyncLog {
@@ -528,6 +537,7 @@ export interface CalibreSyncLog {
   booksAdded: number;
   booksUpdated: number;
   booksSkipped: number;
+  titleConflicts?: CalibreTitleConflict[];
   errorMessage?: string;
   startedAt: string;
   completedAt?: string;

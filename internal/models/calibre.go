@@ -7,36 +7,49 @@ import (
 
 // CalibreLibrary represents a configured Calibre library connection.
 type CalibreLibrary struct {
-	ID             int64     `json:"id"`
-	OwnerLibraryID int64     `json:"ownerLibraryId"`
-	Name           string    `json:"name"`
-	LibraryPath    string    `json:"libraryPath"`
-	IsActive       bool      `json:"isActive"`
-	LastSyncAt     *UnixTime `json:"lastSyncAt,omitempty"`
-	CreatedAt      UnixTime  `json:"createdAt"`
-	UpdatedAt      UnixTime  `json:"updatedAt"`
+	ID                    int64                  `json:"id"`
+	OwnerLibraryID        int64                  `json:"ownerLibraryId"`
+	Name                  string                 `json:"name"`
+	LibraryPath           string                 `json:"libraryPath"`
+	IsActive              bool                   `json:"isActive"`
+	LastSyncAt            *UnixTime              `json:"lastSyncAt,omitempty"`
+	CreatedAt             UnixTime               `json:"createdAt"`
+	UpdatedAt             UnixTime               `json:"updatedAt"`
+	CurrentTitleConflicts []CalibreTitleConflict `json:"currentTitleConflicts,omitempty"`
 }
 
 // CalibreSyncLog records the result of a sync operation.
 type CalibreSyncLog struct {
-	ID           int64     `json:"id"`
-	LibraryID    int64     `json:"libraryId"`
-	Status       string    `json:"status"` // "running", "completed", "failed"
-	BooksAdded   int       `json:"booksAdded"`
-	BooksUpdated int       `json:"booksUpdated"`
-	BooksSkipped int       `json:"booksSkipped"`
-	ErrorMessage string    `json:"errorMessage,omitempty"`
-	StartedAt    UnixTime  `json:"startedAt"`
-	CompletedAt  *UnixTime `json:"completedAt,omitempty"`
+	ID             int64                  `json:"id"`
+	LibraryID      int64                  `json:"libraryId"`
+	Status         string                 `json:"status"` // "running", "completed", "failed"
+	BooksAdded     int                    `json:"booksAdded"`
+	BooksUpdated   int                    `json:"booksUpdated"`
+	BooksSkipped   int                    `json:"booksSkipped"`
+	ErrorMessage   string                 `json:"errorMessage,omitempty"`
+	StartedAt      UnixTime               `json:"startedAt"`
+	CompletedAt    *UnixTime              `json:"completedAt,omitempty"`
+	TitleConflicts []CalibreTitleConflict `json:"titleConflicts,omitempty"`
+}
+
+// CalibreTitleConflict records the two titles observed for a mapping during a sync.
+type CalibreTitleConflict struct {
+	CalibreBookID         int64  `json:"calibreBookId"`
+	BookID                int64  `json:"bookId"`
+	SourceTitle           string `json:"sourceTitle"`
+	CatalogTitle          string `json:"catalogTitle"`
+	SourceIdentityChanged bool   `json:"sourceIdentityChanged,omitempty"`
 }
 
 // CalibreBookMapping tracks the correspondence between Calibre book IDs and our book IDs.
 type CalibreBookMapping struct {
-	ID            int64    `json:"id"`
-	LibraryID     int64    `json:"libraryId"`
-	CalibreBookID int64    `json:"calibreBookId"`
-	BookID        int64    `json:"bookId"`
-	LastSyncAt    UnixTime `json:"lastSyncAt"`
+	ID                  int64    `json:"id"`
+	LibraryID           int64    `json:"libraryId"`
+	CalibreBookID       int64    `json:"calibreBookId"`
+	BookID              int64    `json:"bookId"`
+	LastSyncAt          UnixTime `json:"lastSyncAt"`
+	SourceTitleBaseline *string  `json:"-"`
+	SourceBookUUID      string   `json:"-"`
 }
 
 // CalibreBookPresence is an append-only record that a given Calibre book was

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	dbpkg "github.com/wallstop/lit-ledger/internal/db"
@@ -34,7 +35,7 @@ func openCanonicalDB(t *testing.T, extraSchema string) *Reader {
 	// A single book so LEFT JOIN on comments has a row to attach to
 	// (comments with UNIQUE(book) would reject duplicates anyway).
 	if _, err := raw.Exec(
-		`INSERT INTO books (id, title, sort) VALUES (1, 'Canonical Probe', 'Canonical Probe');`,
+		`INSERT INTO books (id, title, sort, uuid) VALUES (1, 'Canonical Probe', 'Canonical Probe', 'source-book-uuid');`,
 	); err != nil {
 		_ = raw.Close()
 		t.Fatalf("inserting canonical book row: %v", err)
@@ -78,6 +79,60 @@ func TestSchemaDrift_ListBooks_AgainstCanonicalCalibreSchema(t *testing.T) {
 	}
 	if books[0].Title != "Canonical Probe" {
 		t.Errorf("books[0].Title = %q, want %q", books[0].Title, "Canonical Probe")
+	}
+	if books[0].UUID != "source-book-uuid" {
+		t.Errorf("books[0].UUID = %q, want source UUID", books[0].UUID)
+	}
+	book, err := reader.GetBook(ctx, 1)
+	if err != nil || book.UUID != books[0].UUID {
+		t.Fatalf("GetBook UUID = %+v, err=%v", book, err)
+	}
+}
+
+func TestSchemaDrift_RejectsUnreadableBooksSchema(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "metadata.db")
+	raw, err := sql.Open(dbpkg.DriverName(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.ExecContext(t.Context(), `CREATE VIEW books AS SELECT * FROM books`)
+	closeErr := raw.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("preparing unreadable books schema, create=%v close=%v", err, closeErr)
+	}
+	reader, err := NewReader(path)
+	if err == nil {
+		_ = reader.Close()
+		t.Fatal("NewReader succeeded with an unreadable books schema")
+	}
+	if !strings.Contains(err.Error(), "checking calibre book UUID column") {
+		t.Fatalf("NewReader error = %v, want the schema probe error", err)
+	}
+}
+
+func TestSchemaDrift_BookQueriesReportMissingColumns(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "metadata.db")
+	raw, err := sql.Open(dbpkg.DriverName(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.ExecContext(t.Context(), `CREATE TABLE books (uuid TEXT)`)
+	closeErr := raw.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("preparing incomplete books schema, create=%v close=%v", err, closeErr)
+	}
+	reader, err := NewReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	if _, err := reader.ListBooks(t.Context()); err == nil {
+		t.Error("ListBooks succeeded against an incomplete schema")
+	}
+	if _, err := reader.GetBook(t.Context(), 1); err == nil {
+		t.Error("GetBook succeeded against an incomplete schema")
 	}
 }
 

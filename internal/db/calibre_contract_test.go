@@ -200,6 +200,9 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	secondLog.BooksAdded = 4
 	secondLog.ErrorMessage = ""
 	secondLog.CompletedAt = &secondCompleted
+	secondLog.TitleConflicts = []models.CalibreTitleConflict{
+		{CalibreBookID: 501, BookID: 42, SourceTitle: "Édition corrigée", CatalogTitle: "Curator title"},
+	}
 	if err := repo.UpdateSyncLog(ctx, secondLog); err != nil {
 		t.Fatalf("UpdateSyncLog(second) returned error: %v", err)
 	}
@@ -218,6 +221,9 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	if total != 2 || len(page) != 1 || page[0].ID != secondLog.ID {
 		t.Fatalf("ListSyncLogs(page 1) = len %d total %d ids %+v, want latest second log", len(page), total, syncLogIDs(page))
 	}
+	if !reflect.DeepEqual(page[0].TitleConflicts, secondLog.TitleConflicts) {
+		t.Fatalf("title conflicts = %+v, want %+v", page[0].TitleConflicts, secondLog.TitleConflicts)
+	}
 	page, total, err = repo.ListSyncLogs(ctx, alpha.ID, 1, 1)
 	if err != nil {
 		t.Fatalf("ListSyncLogs(page 2) returned error: %v", err)
@@ -225,6 +231,42 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	if total != 2 || len(page) != 1 || page[0].ID != firstLog.ID {
 		t.Fatalf("ListSyncLogs(page 2) = len %d total %d ids %+v, want first log", len(page), total, syncLogIDs(page))
 	}
+
+	t.Run("current conflicts follow completed sync IDs", func(t *testing.T) {
+		library := &models.CalibreLibrary{
+			Name:        "Conflict order",
+			LibraryPath: "/tmp/calibre-contract-conflict-order",
+			IsActive:    true,
+		}
+		if _, err := repo.CreateLibrary(ctx, library); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := repo.DeleteLibrary(ctx, library.ID); err != nil {
+				t.Error(err)
+			}
+		})
+		if conflicts, err := repo.CurrentTitleConflicts(ctx, library.ID); err != nil || len(conflicts) != 0 {
+			t.Fatalf("current conflicts before the first sync = %+v, err=%v", conflicts, err)
+		}
+		conflict := models.CalibreTitleConflict{
+			CalibreBookID: 1, BookID: 1, SourceTitle: "Source title", CatalogTitle: "Catalog title",
+		}
+		for _, log := range []models.CalibreSyncLog{
+			{Status: "completed", StartedAt: startOne, TitleConflicts: []models.CalibreTitleConflict{conflict}},
+			{Status: "completed", StartedAt: models.FromUnixMilli(startOne.Time.UnixMilli() - 1_000)},
+			{Status: "failed", StartedAt: startOne, TitleConflicts: []models.CalibreTitleConflict{conflict}},
+		} {
+			log.LibraryID = library.ID
+			if _, err := repo.CreateSyncLog(ctx, &log); err != nil {
+				t.Fatal(err)
+			}
+		}
+		conflicts, err := repo.CurrentTitleConflicts(ctx, library.ID)
+		if err != nil || len(conflicts) != 0 {
+			t.Fatalf("current conflicts = %+v, err=%v, want the clean later completed sync", conflicts, err)
+		}
+	})
 
 	// --- Books, mappings, digital files --------------------------------
 
@@ -294,6 +336,40 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 	if len(mappings) != 1 || mappings[0].ID != mapping.ID {
 		t.Fatalf("ListBookMappings(alpha) = %+v, want mapping %d", mappings, mapping.ID)
 	}
+
+	t.Run("refresh title", func(t *testing.T) {
+		catalogTitle := calibreContractBookTitlePrefix + "Refresh"
+		bookID := createCalibreContractBook(t, database, "Refresh")
+		refreshMapping := &models.CalibreBookMapping{
+			LibraryID: beta.ID, CalibreBookID: 777, BookID: bookID,
+		}
+		if _, err := repo.CreateBookMapping(ctx, refreshMapping); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := repo.DeleteBookMapping(ctx, refreshMapping.ID); err != nil {
+				t.Error(err)
+			}
+		})
+		newTitle := calibreContractBookTitlePrefix + "Corrected Refresh"
+		const sourceUUID = "source-book-uuid"
+		got, err := repo.RefreshMappedTitle(ctx, refreshMapping.ID, newTitle, sourceUUID)
+		if err != nil || got.Updated || got.Conflict == nil || got.Conflict.CatalogTitle != catalogTitle {
+			t.Fatalf("refresh legacy mismatch = %+v, err=%v", got, err)
+		}
+		got, err = repo.RefreshMappedTitle(ctx, refreshMapping.ID, catalogTitle, sourceUUID)
+		if err != nil || got.Updated || got.Conflict != nil {
+			t.Fatalf("establish baseline = %+v, err=%v", got, err)
+		}
+		got, err = repo.RefreshMappedTitle(ctx, refreshMapping.ID, newTitle, sourceUUID)
+		if err != nil || !got.Updated || got.Conflict != nil {
+			t.Fatalf("refresh mapped title = %+v, err=%v", got, err)
+		}
+		refreshed, err := NewBookRepository(database).GetByID(ctx, bookID)
+		if err != nil || refreshed.Title != newTitle {
+			t.Fatalf("read refreshed book = %+v, err=%v", refreshed, err)
+		}
+	})
 
 	// --- Presence, tombstones, overlap, versions -----------------------
 

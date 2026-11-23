@@ -760,7 +760,10 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 	}
 
 	var lastErrStr *string
-	if tickErr != nil {
+	switch {
+	case kind == models.ScheduleKindSync && errors.Is(tickErr, ErrSyncAlreadyRunning):
+		status = string(models.ScheduleStatusSkipped)
+	case tickErr != nil:
 		status = string(models.ScheduleStatusFailure)
 		msg := tickErr.Error()
 		lastErrStr = &msg
@@ -786,8 +789,8 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 	// Tick state change → emit a TopicSchedules ActionStatus frame so
 	// subscribers refresh the schedule card without polling.
 	tickErrStr := ""
-	if tickErr != nil {
-		tickErrStr = tickErr.Error()
+	if lastErrStr != nil {
+		tickErrStr = *lastErrStr
 	}
 	s.publishScheduleEvent(writeCtx, eventbus.ActionStatus, libraryID, scheduleID, map[string]any{
 		"scheduleId": scheduleID,
@@ -797,7 +800,7 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 		"error":      tickErrStr,
 	})
 
-	if tickErr != nil {
+	if lastErrStr != nil {
 		s.logger.Warn("scheduler: tick completed with failure",
 			"scheduleID", scheduleID,
 			"libraryID", libraryID,
@@ -807,6 +810,7 @@ func (s *SchedulerService) runTick(scheduleID, libraryID int64, kind models.Sche
 		s.logger.Debug("scheduler: tick completed",
 			"scheduleID", scheduleID,
 			"libraryID", libraryID,
-			"kind", kind)
+			"kind", kind,
+			"status", status)
 	}
 }

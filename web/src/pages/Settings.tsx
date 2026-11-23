@@ -2682,6 +2682,12 @@ function Settings() {
                             (l) => l.id === expandedSyncHistory,
                           )?.name ?? "Unknown"}
                         </CardTitle>
+                        <Link
+                          className="text-sm underline"
+                          to={`/calibre/libraries/${expandedSyncHistory}`}
+                        >
+                          Open Calibre library
+                        </Link>
                       </CardHeader>
                       <CardContent>
                         {syncHistoryQuery.isLoading ? (
@@ -2702,7 +2708,8 @@ function Settings() {
                                 <TableHead>Status</TableHead>
                                 <TableHead>Added</TableHead>
                                 <TableHead>Updated</TableHead>
-                                <TableHead>Skipped</TableHead>
+                                <TableHead>Unchanged</TableHead>
+                                <TableHead>Conflicted</TableHead>
                                 <TableHead>Started</TableHead>
                                 <TableHead>Completed</TableHead>
                               </TableRow>
@@ -2729,6 +2736,9 @@ function Settings() {
                                   <TableCell>{log.booksAdded}</TableCell>
                                   <TableCell>{log.booksUpdated}</TableCell>
                                   <TableCell>{log.booksSkipped}</TableCell>
+                                  <TableCell>
+                                    {log.titleConflicts?.length ?? 0}
+                                  </TableCell>
                                   <TableCell className="text-muted-foreground">
                                     {formatDate(log.startedAt)}
                                   </TableCell>

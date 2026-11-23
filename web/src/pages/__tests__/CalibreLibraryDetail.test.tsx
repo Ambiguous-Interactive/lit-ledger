@@ -44,6 +44,63 @@ function seed(libraryId: number) {
 }
 
 describe("CalibreLibraryDetail", () => {
+  it("shows the current title disagreement once across repeated syncs", async () => {
+    seed(7);
+    const conflict = {
+      calibreBookId: 12,
+      bookId: 21,
+      sourceTitle: "Calibre correction",
+      catalogTitle: "Curator correction",
+    };
+    server.use(
+      http.get("/api/calibre/libraries/7", () =>
+        HttpResponse.json({
+          data: {
+            id: 7,
+            ownerLibraryId: 1,
+            name: "Primary",
+            libraryPath: "/data/cal",
+            isActive: true,
+            currentTitleConflicts: [conflict],
+            createdAt: "2024-01-01T00:00:00Z",
+            updatedAt: "2024-01-01T00:00:00Z",
+          },
+        }),
+      ),
+      http.get("/api/calibre/libraries/7/sync/history", () =>
+        HttpResponse.json({
+          data: [32, 31].map((id) => ({
+            id,
+            libraryId: 7,
+            status: "completed",
+            booksAdded: 0,
+            booksUpdated: 0,
+            booksSkipped: 1,
+            titleConflicts: [conflict],
+            startedAt: "2026-04-26T00:00:00Z",
+          })),
+          meta: { total: 2, limit: 5, offset: 0 },
+        }),
+      ),
+    );
+
+    renderWithProviders(<CalibreLibraryDetail />, {
+      initialEntries: ["/calibre/libraries/7"],
+      routePath: "/calibre/libraries/:id",
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: "Title conflicts" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Calibre correction")).toHaveLength(1);
+    expect(
+      screen.getByRole("link", { name: "Curator correction" }),
+    ).toHaveAttribute("href", "/books/21/edit");
+    expect(
+      await screen.findByRole("columnheader", { name: "Conflicted" }),
+    ).toBeInTheDocument();
+  });
+
   it("exposes library-specific names on status badges", async () => {
     server.use(
       http.get("/api/calibre/libraries/9", () =>

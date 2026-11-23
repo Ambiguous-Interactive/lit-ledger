@@ -32,7 +32,7 @@ func setupTestServerWithConfig(t *testing.T, cfg *config.Config) (*echo.Echo, *d
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
 	installDefaultAuthHeaderMiddlewareForTest(t, e)
-	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
 	t.Cleanup(svcs.StopBackground)
 	return e, database
 }

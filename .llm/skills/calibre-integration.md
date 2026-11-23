@@ -159,11 +159,11 @@ Valid metadata fields: `title`, `authors`, `tags`, `series`, `series_index`,
 
 ### Database tables (migration 004)
 
-| Table                   | Purpose                                            |
-| ----------------------- | -------------------------------------------------- |
-| `calibre_libraries`     | Registered Calibre library paths and sync state    |
-| `calibre_sync_log`      | Per-sync run stats (added/updated/skipped/errors)  |
-| `calibre_book_mappings` | Links `(library_id, calibre_book_id)` to `book_id` |
+| Table                   | Purpose                                                                    |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `calibre_libraries`     | Registered Calibre library paths and sync state                            |
+| `calibre_sync_log`      | Per-sync counts, title conflicts, and errors                               |
+| `calibre_book_mappings` | Links source and catalog IDs and stores the source UUID and title baseline |
 
 All tables use `STRICT` mode. Timestamps are `INTEGER` (Unix milliseconds).
 
@@ -172,9 +172,13 @@ All tables use `STRICT` mode. Timestamps are `INTEGER` (Unix milliseconds).
 1. Open `metadata.db` via `calibre.Reader`
 2. List all Calibre books
 3. For each book, check `calibre_book_mappings` for an existing mapping
-4. If mapped: skip (increment `BooksSkipped`)
-5. If unmapped: import via `importBook` (increment `BooksAdded`)
-6. Individual import failures are logged and skipped, not fatal
+4. For a mapped book, compare the source and catalog titles with the baseline.
+   Refresh a source-only change on a verified UUID and write the title and
+   baseline in one transaction. Keep local edits. Legacy mappings can establish
+   a baseline when the titles agree.
+5. Record divergent titles for review. A changed source UUID also prevents
+   presence or version attribution to the mapped catalog book.
+6. Import unmapped books via `importBook` and increment `BooksAdded`.
 
 ### Import flow (`importBook`)
 
@@ -186,7 +190,8 @@ All tables use `STRICT` mode. Timestamps are `INTEGER` (Unix milliseconds).
 
 ### Concurrency
 
-- `syncMu` mutex + `syncRunning` map prevent concurrent syncs of the same library
+- Share one `CalibreSyncService` between the API and scheduler so its per-library
+  lock prevents overlapping scans in the server process.
 - `SyncAsync` starts sync in a background goroutine, returns immediately with status "running"
 - `Sync` runs synchronously (used in tests and by the watcher)
 
