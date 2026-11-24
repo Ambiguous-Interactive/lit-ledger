@@ -4,14 +4,14 @@
  * `metadata-enrichment-ux` skill for the invariant; key rules:
  *
  *   1. Show expanded when (a) any source's top candidate confidence
- *      < 0.85, OR (b) different sources' top candidates disagree by
- *      ISBN-13 OR by normalized-title-author key.
+ *      < 0.85, OR (b) different sources' top candidates have different
+ *      selection keys.
  *   2. Otherwise show collapsed with an "Other matches (N)" expand
  *      affordance.
  *   3. Each row is one unique candidate (deduped across sources).
  *      Default selection = top-1 confidence across all sources.
- *   4. Switching the selected candidate notifies the parent via
- *      onSelect — the parent re-derives the per-field grid.
+ *   4. Selecting a card calls onSelect so the parent can re-derive the
+ *      per-field grid.
  *   5. Confidence badge MUST carry an aria-label so screen-reader
  *      users hear "Match confidence: 87%".
  */
@@ -47,7 +47,7 @@ interface CandidatePickerProps {
   result: EnrichmentResult
   /** Currently selected dedup key. */
   selectedKey: string | null
-  /** Notify parent when the user picks a different candidate. */
+  /** Notify the parent when the user explicitly selects a card. */
   onSelect: (key: string, candidate: Candidate) => void
 }
 
@@ -122,7 +122,7 @@ interface CandidateRowProps {
 }
 
 function CandidateRow({ group, selected, onSelect }: CandidateRowProps) {
-  const { candidate, sources } = group
+  const { candidate, candidatesBySource } = group
   const meta = candidate.metadata
   const title = meta.title ?? '(untitled)'
   const author = meta.authors?.[0] ?? ''
@@ -169,7 +169,7 @@ function CandidateRow({ group, selected, onSelect }: CandidateRowProps) {
           >
             {confidencePct}
           </Badge>
-          {sources.map((s) => (
+          {[...candidatesBySource.keys()].map((s) => (
             <Badge key={s} variant="outline" className="text-[10px]">
               {sourceDisplayName(s)}
             </Badge>

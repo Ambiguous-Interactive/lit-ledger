@@ -22,6 +22,7 @@ import {
 import EnrichmentPanel from "@/components/EnrichmentPanel";
 import { deriveEffectiveResult } from "@/lib/enrichment";
 import type { Book, EnrichmentResult } from "@/lib/types";
+import matchingFixture from "../../../../testdata/metadata-matching-evaluation.json";
 
 function makeBook(overrides: Partial<Book> = {}): Book {
   return {
@@ -223,6 +224,47 @@ describe("EnrichmentPanel CandidatePicker", () => {
     expect(screen.getByTestId("candidate-picker-others")).toBeInTheDocument();
     expect(picker.textContent).toContain("Foundation");
     expect(picker.textContent).toContain("Foundation: A Wholly Different Book");
+  });
+
+  it("shows both providers on one card for an equivalent ISBN-10 and ISBN-13", async () => {
+    const pair = matchingFixture.holdout.find(
+      ({ id }) => id === "isbn-equivalent-formats",
+    )!;
+    const result: EnrichmentResult = {
+      merged: pair.records[0].metadata,
+      sources: pair.records.map(({ source, metadata }) => ({
+        source,
+        metadata,
+        candidates: [{ metadata, confidence: 1, reason: "isbn" }],
+      })),
+    };
+    stubEnrich(result);
+    const user = userEvent.setup();
+    renderWithProviders(<EnrichmentPanel bookId={42} book={makeBook()} />);
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+
+    const picker = within(
+      await screen.findByRole("region", { name: "Candidate picker" }),
+    );
+    const card = picker.getByRole("button", { name: /winter observatory/i });
+    expect(within(card).getByText("Google Books")).toBeVisible();
+    expect(within(card).getByText("Open Library")).toBeVisible();
+    expect(picker.queryByRole("button", { name: /other matches/i })).toBeNull();
+
+    await user.click(card);
+    const dateRow = within(screen.getByTestId("enrichment-row-publicationDate"));
+    const dateSource = dateRow.getByRole("combobox");
+    await user.selectOptions(dateSource, "google");
+    expect(dateRow.getByText("2015")).toBeVisible();
+    await user.selectOptions(dateSource, "openlibrary");
+    expect(dateRow.getByText("2015-10-04")).toBeVisible();
+
+    const coverRow = within(screen.getByTestId("enrichment-row-coverUrl"));
+    await user.selectOptions(coverRow.getByRole("combobox"), "openlibrary");
+    expect(coverRow.getByRole("img")).toHaveAttribute(
+      "src",
+      result.sources[1].metadata?.coverUrl,
+    );
   });
 
   it("(iii) selecting a non-default candidate re-derives the per-field grid", async () => {

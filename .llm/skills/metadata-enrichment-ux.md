@@ -226,15 +226,17 @@ five rules below fails the test.
 2. **Show collapsed** with an "Other matches (N)" expand link when all
    sources' top candidates agree above the threshold. The common case
    stays one click.
-3. **Render one row per unique candidate** (deduped across sources by
-   ISBN-13, then ISBN-10, then normalized title, first author and known
-   edition details) showing thumbnail,
-   title, author, year, a confidence badge with `aria-label`, and the
-   set of source(s) that returned this candidate.
-4. **Default-select the top-1 across all sources**. Switching the
-   selected card re-derives the per-field grid below — the chosen
-   candidate's `BookMetadata` becomes the basis for the per-source
-   values shown in the existing per-field selector.
+3. **Render one row per unique candidate.** Use a validated ISBN-13 key
+   across sources. Convert a valid ISBN-10 to its equivalent 978 ISBN-13
+   key. Keep 979 ISBNs distinct. Contradictory valid ISBNs prevent grouping.
+   Fall back to normalized title, first author, and known edition details
+   when usable ISBN evidence is absent, including Open Library work summaries.
+   Show a thumbnail, title, author, year, a confidence badge with `aria-label`,
+   and the providers that returned the candidate.
+4. **Default-select the top-1 across all sources.** An explicit card
+   selection, including the primary card, uses the group's representative
+   for `merged` and each participating provider's highest-ranked match for
+   that provider's values in the per-field selector.
 5. **The picker is a prelude, not a replacement.** Every invariant from
    §"The Invariant" above still applies after a candidate is chosen.
 

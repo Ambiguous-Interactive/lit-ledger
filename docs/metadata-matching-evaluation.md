@@ -2,8 +2,8 @@
 
 Keep the default bulk confidence floor at **0.85**. Raising it to 0.92
 deferred 11 more cases on the fixed holdout and still admitted incorrect
-targets. Grouping equivalent ISBN-10 and ISBN-13 identifiers exposed a
-smaller picker improvement worth testing with real provider records.
+targets. Grouping equivalent ISBN-10 and ISBN-13 identifiers recovered
+two missed picker matches and is now used by the picker.
 
 ## Run the evaluation
 
@@ -18,6 +18,12 @@ The JSON includes the calibration summary, holdout strata, per-case
 decisions, and exact browser and server keys. The recorded run used Go
 1.27.4, Go Unicode and normalization tables version 17.0.0, and Chromium
 159.0.8154.6. Repeated runs on those runtimes produced identical output.
+
+The tables below record the policy comparison at
+[`b644c03`](https://github.com/Ambiguous-Interactive/lit-ledger/commit/b644c0392102ca746c8aaaf35b29d7215ab2ae74).
+Run the command from a checkout of that revision to reproduce the separate
+picker columns. With canonical grouping enabled, the live picker produces
+the canonical column and the two bulk columns retain their recorded counts.
 
 ## Sample and method
 
@@ -91,12 +97,12 @@ ISBN strata count records with an ISBN claim, including unverified claims.
 
 ## Disagreements
 
-- **Equivalent ISBN formats.** The current picker separates the Latin and
+- **Equivalent ISBN formats.** The original picker separated the Latin and
   Cyrillic records with equivalent ISBNs. Both probes request an ISBN-10.
   Google Books returns the equivalent ISBN-13 and Open Library returns the
   requested ISBN-10 on an edition. The merger accepts compatible edition
-  fields in both cases. The proposed picker keys show one card for
-  each pair. [Follow-up #214](https://github.com/Ambiguous-Interactive/lit-ledger/issues/214)
+  fields in both cases. The canonical picker shows one card for each pair.
+  [Implementation #214](https://github.com/Ambiguous-Interactive/lit-ledger/issues/214)
 - **Edition hints.** Different date precision and a missing publisher split
   same-edition pairs in both paths. An ISBN-less pair with identical weak
   labels illustrates the opposite risk. The picker combines it, while

@@ -272,8 +272,8 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
   // selectedCandidateKey is the dedup key of the candidate the user
   // picked in the CandidatePicker. null means "use the default top-1
   // (or the original merge)" — i.e. no override active. When this
-  // changes, the per-field grid is re-derived so source rows reflect
-  // the chosen candidate's BookMetadata for any source that returned it.
+  // changes, the per-field grid uses each source's best match in the
+  // selected group.
   const [selectedCandidateKey, setSelectedCandidateKey] = useState<
     string | null
   >(null);
@@ -511,13 +511,9 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
 
   const existingSources = sourcesQuery.data?.data ?? [];
 
-  // Effective enrichment result: when the user has picked a non-
-  // default candidate from the picker, re-derive the per-source
-  // metadata so source rows reflect the chosen candidate's
-  // BookMetadata for any source that returned it. Sources that did
-  // NOT return the chosen candidate stay untouched (their original
-  // top candidate is still useful as a per-field signal). The
-  // `merged` field also rolls up to the chosen candidate.
+  // An explicit card selection uses the group's representative for
+  // `merged` and each participating source's highest-ranked match for
+  // its field values.
   //
   // Manual useMemo: the React Compiler is NOT enabled in this
   // project — `vite.config.ts` does not pass any
@@ -631,11 +627,9 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
               </ul>
             </section>
 
-            {/* Candidate Picker (Phase 1): renders ABOVE the per-
-                field grid. Mounts only when at least one source
-                returned candidates. Selecting a non-default
-                candidate re-derives effectiveResult, which the
-                per-field grid below consumes. */}
+            {/* The picker appears above the per-field grid when a source
+                returns candidates. Clicking any card, including the primary
+                card, re-derives the effective result for the grid. */}
             {candidateGroups.length > 0 && (
               <CandidatePicker
                 result={enrichmentResult}

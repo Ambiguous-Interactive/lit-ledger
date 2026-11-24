@@ -109,11 +109,15 @@ func validISBN10Checksum(isbn string) bool {
 }
 
 func validISBN13Checksum(isbn string) bool {
+	return isbn13CheckDigit(isbn[:12]) == isbn[12]
+}
+
+func isbn13CheckDigit(body string) byte {
 	sum := 0
-	for i := 0; i < len(isbn); i++ {
-		sum += (1 + 2*(i%2)) * int(isbn[i]-'0')
+	for i := 0; i < len(body); i++ {
+		sum += (1 + 2*(i%2)) * int(body[i]-'0')
 	}
-	return sum%10 == 0
+	return '0' + byte((10-sum%10)%10)
 }
 
 // ISBN-10s correspond to the 978 range only. The formats have different
@@ -219,7 +223,8 @@ func dedupKeyForBookMetadata(md BookMetadata) string {
 		case isbn13 != "":
 			return "isbn13:" + isbn13
 		case isbn10 != "":
-			return "isbn10:" + isbn10
+			body := "978" + isbn10[:9]
+			return "isbn13:" + body + string(isbn13CheckDigit(body))
 		}
 	}
 	if len(md.Authors) == 0 {

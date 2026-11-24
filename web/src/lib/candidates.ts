@@ -12,18 +12,15 @@ import type { Candidate, EnrichmentResult, SourceResult } from "@/lib/types";
 export const CANDIDATE_CONFIDENCE_THRESHOLD = 0.85;
 
 /**
- * CandidateGroup is one deduplicated candidate plus the set of source
- * keys that returned it. confidence is the MAX confidence across the
- * contributing sources (we want to surface the best signal for this
- * candidate, not an average that hides a strong endorsement).
+ * CandidateGroup keeps the top-ranked candidate for the card and the
+ * top-ranked match from each source for field selection.
  */
 export interface CandidateGroup {
   /** Stable key used for selection state and dedup tracking. */
   dedupKey: string;
   /** The representative metadata for the rendered card. */
   candidate: Candidate;
-  /** Source keys (e.g. "google", "loc") that returned this candidate. */
-  sources: string[];
+  candidatesBySource: Map<string, Candidate>;
 }
 
 // Match normalizeCandidateText in internal/metadata/merge_best.go.
@@ -70,11 +67,15 @@ function validISBN10(isbn: string): boolean {
 
 function validISBN13(isbn: string): boolean {
   if (isbn.length !== 13 || !/^97[89][0-9]{10}$/.test(isbn)) return false;
+  return isbn13CheckDigit(isbn.slice(0, 12)) === isbn[12];
+}
+
+function isbn13CheckDigit(body: string): string {
   let sum = 0;
-  for (let i = 0; i < isbn.length; i++) {
-    sum += (1 + 2 * (i % 2)) * Number(isbn[i]);
+  for (let i = 0; i < body.length; i++) {
+    sum += (1 + 2 * (i % 2)) * Number(body[i]);
   }
-  return sum % 10 === 0;
+  return String((10 - (sum % 10)) % 10);
 }
 
 /** An empty key means there is insufficient evidence to group the result. */
@@ -93,7 +94,10 @@ export function dedupKeyForCandidate(c: Candidate): string {
       return "";
     }
     if (valid13) return `isbn13:${isbn13}`;
-    if (valid10) return `isbn10:${isbn10}`;
+    if (valid10) {
+      const body = `978${isbn10.slice(0, 9)}`;
+      return `isbn13:${body}${isbn13CheckDigit(body)}`;
+    }
   }
   const title = normalizeCandidateText(metadata.title ?? "");
   const author = normalizeCandidateText(metadata.authors?.[0] ?? "");
@@ -149,9 +153,13 @@ export function collectCandidateGroups(
   for (const { key, candidate, source } of ranked) {
     const existing = byKey.get(key);
     if (!existing) {
-      byKey.set(key, { dedupKey: key, candidate, sources: [source] });
-    } else if (!existing.sources.includes(source)) {
-      existing.sources.push(source);
+      byKey.set(key, {
+        dedupKey: key,
+        candidate,
+        candidatesBySource: new Map([[source, candidate]]),
+      });
+    } else if (!existing.candidatesBySource.has(source)) {
+      existing.candidatesBySource.set(source, candidate);
     }
   }
   return Array.from(byKey.values());

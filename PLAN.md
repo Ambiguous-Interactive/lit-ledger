@@ -97,8 +97,6 @@ Standing constraints that apply to every phase are **not** repeated here:
 The [family-library workflow tracker](https://github.com/Ambiguous-Interactive/lit-ledger/issues/183)
 orders delivery across curation, invitations, intake, and reader access.
 
-- [ ] Verify picker grouping for equivalent ISBN-10 and ISBN-13 identifiers.
-      [Edition identity follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/214)
 - [ ] Align server and browser candidate keys for long combining sequences.
       [Unicode parity follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/213)
 - [ ] Evaluate explicit edition-conflict review on real provider records.

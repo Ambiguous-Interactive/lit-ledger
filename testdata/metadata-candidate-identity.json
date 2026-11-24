@@ -169,7 +169,7 @@
     "groups": 1
   },
   {
-    "name": "ISBN-10 fallback",
+    "name": "an ISBN-10 identifies its canonical ISBN-13 edition",
     "left": {
       "title": "Dune",
       "isbn10": "0441172717"
@@ -178,8 +178,32 @@
       "title": "Dune!",
       "isbn10": "0441172717"
     },
-    "keys": ["isbn10:0441172717", "isbn10:0441172717"],
+    "keys": ["isbn13:9780441172719", "isbn13:9780441172719"],
     "groups": 1
+  },
+  {
+    "name": "equivalent ISBNs group even with an ISBN-10 X check digit",
+    "left": {
+      "title": "Accounting for Growth",
+      "isbn10": "0-8044-2957-x"
+    },
+    "right": {
+      "title": "Accounting for Growth",
+      "isbn13": "978-0-8044-2957-3"
+    },
+    "keys": ["isbn13:9780804429573", "isbn13:9780804429573"],
+    "groups": 1
+  },
+  {
+    "name": "a 979 ISBN stays distinct from an ISBN-10 with the same body",
+    "left": {
+      "isbn10": "0441172717"
+    },
+    "right": {
+      "isbn13": "9790441172718"
+    },
+    "keys": ["isbn13:9780441172719", "isbn13:9790441172718"],
+    "groups": 2
   },
   {
     "name": "same title for two translated editions",
@@ -356,7 +380,7 @@
     "right": {
       "isbn10": "0441172717"
     },
-    "keys": ["isbn10:0441172717", "isbn10:0441172717"],
+    "keys": ["isbn13:9780441172719", "isbn13:9780441172719"],
     "groups": 1
   },
   {

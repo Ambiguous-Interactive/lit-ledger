@@ -322,11 +322,9 @@ export function defaultSelectionForField(
 }
 
 /**
- * deriveEffectiveResult re-derives an EnrichmentResult so that any
- * source which returned the chosen candidate has its `metadata`
- * replaced by the chosen candidate's `metadata`. The `merged` field
- * also rolls up to the chosen candidate. When no override is active
- * (or no source returned the chosen candidate), the original result
+ * deriveEffectiveResult uses each source's best match in the chosen group
+ * for its `metadata` and the representative candidate for `merged`.
+ * When no override is active (or no group matches), the original result
  * is returned unchanged (same reference, so a downstream `useMemo`
  * with `[enrichmentResult, selectedCandidateKey]` dependencies stays
  * referentially stable).
@@ -352,13 +350,11 @@ export function deriveEffectiveResult(
     ({ dedupKey }) => dedupKey === selectedCandidateKey,
   );
   if (!chosen) return enrichmentResult;
-  const chosenMetadata = chosen.candidate.metadata;
   return {
-    merged: chosenMetadata,
-    sources: enrichmentResult.sources.map((s) =>
-      chosen.sources.includes(s.source)
-        ? { ...s, metadata: chosenMetadata }
-        : s,
-    ),
+    merged: chosen.candidate.metadata,
+    sources: enrichmentResult.sources.map((source) => {
+      const candidate = chosen.candidatesBySource.get(source.source);
+      return candidate ? { ...source, metadata: candidate.metadata } : source;
+    }),
   };
 }

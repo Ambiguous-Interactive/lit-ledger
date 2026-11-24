@@ -333,6 +333,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Group equivalent valid ISBN-10 and ISBN-13 results on one metadata picker card and show both provider names.
+
 - Keep failed Ebook Sync attempts from leaving an unlinked catalog book that would be duplicated on retry.
 
 - Keep the setup wizard on the theme step when saving fails. Show the submitted theme and its error if the user goes Back and reopens the step during the save.
