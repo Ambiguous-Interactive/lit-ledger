@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
@@ -282,14 +284,61 @@ func TestAuthOIDCStartCallbackFlow(t *testing.T) {
 	if !strings.Contains(startResp.Data.AuthorizationURL, "code_challenge_method=S256") {
 		t.Fatalf("authorizationUrl missing S256 PKCE method: %s", startResp.Data.AuthorizationURL)
 	}
-	provider.identity.Nonce = provider.lastNonce
+	proof := webOIDCCallbackCookie(t, start)
+	state, nonce := provider.lastState, provider.lastNonce
+	otherStart := doRequestRaw(t, e, http.MethodGet, "/api/auth/oidc/start", "", uniqueNonLoopbackRemoteAddrForTest(t), nil)
+	otherProof := webOIDCCallbackCookie(t, otherStart)
+	otherState, otherNonce := provider.lastState, provider.lastNonce
+	if proof.Name == otherProof.Name || proof.Value == otherProof.Value {
+		t.Fatal("overlapping OIDC sign-ins must have distinct cookies")
+	}
+	callbackBody := fmt.Sprintf(`{"code":"provider-code","state":%q}`, state)
+	foreign := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback", callbackBody,
+		uniqueNonLoopbackRemoteAddrForTest(t), map[string]string{"Cookie": cookieHeader(otherProof)})
+	if foreign.Code != http.StatusUnauthorized || len(foreign.Result().Cookies()) != 0 || provider.lastExchangeRedirect != "" {
+		t.Fatalf("callback without the matching browser cookie: status=%d, want 401 before provider exchange", foreign.Code)
+	}
+	if _, err := database.Writer().ExecContext(context.Background(), `
+		CREATE TRIGGER reject_oidc_state_consume BEFORE DELETE ON oidc_auth_states
+		BEGIN SELECT RAISE(ABORT, 'state store temporarily unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	transient := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback", callbackBody,
+		uniqueNonLoopbackRemoteAddrForTest(t), map[string]string{"Cookie": cookieHeader(proof)})
+	if len(transient.Result().Cookies()) != 0 {
+		t.Fatal("an unavailable state store must leave the browser proof available for retry")
+	}
+	if transient.Code != http.StatusServiceUnavailable || provider.lastExchangeRedirect != "" {
+		t.Fatalf("unavailable state store: status=%d, want 503 before provider exchange", transient.Code)
+	}
+	if _, err := database.Writer().ExecContext(context.Background(), "DROP TRIGGER reject_oidc_state_consume"); err != nil {
+		t.Fatal(err)
+	}
+	provider.identity.Nonce = nonce
 
-	callback := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/oidc/callback",
-		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState),
-		map[string]string{"User-Agent": "oidc-api-callback"},
-	)
-	if callback.Code != http.StatusCreated {
-		t.Fatalf("oidc callback status = %d, want 201. body=%s", callback.Code, callback.Body.String())
+	ready := make(chan struct{})
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		remoteAddr := uniqueNonLoopbackRemoteAddrForTest(t)
+		go func() {
+			<-ready
+			responses <- doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback", callbackBody, remoteAddr,
+				map[string]string{"User-Agent": "oidc-api-callback", "Cookie": cookieHeader(proof)})
+		}()
+	}
+	close(ready)
+	callback, duplicate := <-responses, <-responses
+	if duplicate.Code == http.StatusCreated {
+		callback, duplicate = duplicate, callback
+	}
+	if callback.Code != http.StatusCreated || duplicate.Code != http.StatusUnauthorized || provider.exchangeCalls != 1 {
+		t.Fatalf("concurrent callback statuses = %d, %d with %d exchanges, want 201 and 401 with one exchange",
+			callback.Code, duplicate.Code, provider.exchangeCalls)
+	}
+	cleared := callback.Result().Cookies()
+	if len(cleared) != 1 || cleared[0].Name != proof.Name || cleared[0].Path != proof.Path ||
+		cleared[0].Secure != proof.Secure || cleared[0].Domain != proof.Domain || cleared[0].MaxAge >= 0 {
+		t.Fatal("OIDC callback must expire the completed browser cookie")
 	}
 	if strings.Contains(callback.Body.String(), "tokenHash") || strings.Contains(callback.Body.String(), "sha256:") {
 		t.Fatalf("oidc callback leaked verifier material: %s", callback.Body.String())
@@ -320,11 +369,37 @@ func TestAuthOIDCStartCallbackFlow(t *testing.T) {
 		t.Fatalf("session userAgent = %q, want oidc-api-callback", callbackResp.Data.Session.UserAgent)
 	}
 
-	replay := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback",
-		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState), "198.51.100.17:4321", nil)
+	replay := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback", callbackBody,
+		uniqueNonLoopbackRemoteAddrForTest(t), map[string]string{"Cookie": cookieHeader(proof)})
 	if replay.Code != http.StatusUnauthorized {
 		t.Fatalf("oidc replay status = %d, want 401. body=%s", replay.Code, replay.Body.String())
 	}
+	provider.identity.Nonce = otherNonce
+	otherCallback := doRequestRaw(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		fmt.Sprintf(`{"code":"other-provider-code","state":%q}`, otherState),
+		uniqueNonLoopbackRemoteAddrForTest(t), map[string]string{"Cookie": cookieHeader(otherProof)})
+	if otherCallback.Code != http.StatusCreated {
+		t.Fatalf("second valid OIDC callback status = %d, want 201. body=%s", otherCallback.Code, otherCallback.Body)
+	}
+}
+
+func cookieHeader(cookie *http.Cookie) string { return cookie.Name + "=" + cookie.Value }
+
+func webOIDCCallbackCookie(t *testing.T, start *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	cookies := start.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("OIDC start set %d browser cookies, want 1", len(cookies))
+	}
+	proof := cookies[0]
+	if !proof.HttpOnly || !proof.Secure || proof.Domain != "" || proof.SameSite != http.SameSiteLaxMode ||
+		!strings.HasPrefix(proof.Name, "__Host-") || proof.Path != "/" || proof.Value == "" || !proof.Expires.After(time.Now()) {
+		t.Fatal("OIDC start must set a short-lived, host-only callback cookie")
+	}
+	if start.Header().Get("Cache-Control") != "no-store" || strings.Contains(start.Body.String(), proof.Value) {
+		t.Fatal("OIDC start must keep the browser verifier out of cached responses and the response body")
+	}
+	return proof
 }
 
 func TestAuthNativeOIDCStartCallbackFlow(t *testing.T) {
@@ -659,8 +734,9 @@ func TestAuthOIDCCallbackInvalidProviderEmailReturnsUnauthorized(t *testing.T) {
 	}
 	provider.identity.Nonce = provider.lastNonce
 
-	callback := doRequest(t, e, http.MethodPost, "/api/auth/oidc/callback",
-		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState))
+	callback := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/oidc/callback",
+		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState),
+		map[string]string{"Cookie": cookieHeader(webOIDCCallbackCookie(t, start))})
 	if callback.Code != http.StatusUnauthorized {
 		t.Fatalf("oidc callback status = %d, want 401. body=%s", callback.Code, callback.Body.String())
 	}
@@ -780,7 +856,7 @@ func TestAuthOIDCCallbackMissingLinkedUserReturnsUnauthorized(t *testing.T) {
 	provider.identity.Nonce = provider.lastNonce
 	callback := doRequestWithHeaders(t, e, http.MethodPost, "/api/auth/oidc/callback",
 		fmt.Sprintf(`{"code":"provider-code","state":%q}`, provider.lastState),
-		nil,
+		map[string]string{"Cookie": cookieHeader(webOIDCCallbackCookie(t, start))},
 	)
 	if callback.Code != http.StatusUnauthorized {
 		t.Fatalf("oidc callback status = %d, want 401 for missing linked user. body=%s", callback.Code, callback.Body.String())
@@ -908,6 +984,8 @@ func TestAuthOIDCStartDisabledWhenUnconfigured(t *testing.T) {
 }
 
 type apiFakeOIDCProvider struct {
+	exchangeMu           sync.Mutex
+	exchangeCalls        int
 	identity             services.OIDCProviderIdentity
 	lastState            string
 	lastNonce            string
@@ -924,6 +1002,9 @@ func (p *apiFakeOIDCProvider) Exchange(ctx context.Context, input services.OIDCE
 	if input.Code == "" || input.CodeVerifier == "" || input.RedirectURI == "" {
 		return services.OIDCProviderIdentity{}, errors.New("missing exchange input")
 	}
+	p.exchangeMu.Lock()
+	defer p.exchangeMu.Unlock()
+	p.exchangeCalls++
 	p.lastExchangeRedirect = input.RedirectURI
 	return p.identity, nil
 }

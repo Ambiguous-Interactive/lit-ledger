@@ -97,6 +97,37 @@ func TestNormalizeHTTPFSOpenName(t *testing.T) {
 	}
 }
 
+func TestSPAStaticHandlerForwardsOIDCCallbackAlias(t *testing.T) {
+	t.Parallel()
+	frontend := fstest.MapFS{"index.html": {Data: []byte("library page")}}
+	handler := newSPAStaticHandler(frontend, "https://library.example.test/sso/return?tenant=family")
+	for _, tc := range []struct {
+		path         string
+		wantLocation string
+	}{
+		{"/sso/return?tenant=family&code=code%2Bvalue&state=state", "/auth/callback?tenant=family&code=code%2Bvalue&state=state"},
+		{"/sso/return?error=access_denied&state=state", "/auth/callback?error=access_denied&state=state"},
+		{"/sso/return?tenant=family", ""},
+		{"/sso/other?code=code&state=state", ""},
+		{"/auth/callback?code=code&state=state", ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			if tc.wantLocation == "" {
+				if rec.Code != http.StatusOK || rec.Body.String() != "library page" {
+					t.Fatalf("frontend response = %d %q", rec.Code, rec.Body.String())
+				}
+				return
+			}
+			if rec.Code != http.StatusFound || rec.Header().Get("Location") != tc.wantLocation ||
+				rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Referrer-Policy") != "no-referrer" {
+				t.Fatalf("callback alias response = %d, %v", rec.Code, rec.Header())
+			}
+		})
+	}
+}
+
 func TestSPAFallbackFileSystemServesExistingAssetWithoutFallback(t *testing.T) {
 	t.Parallel()
 

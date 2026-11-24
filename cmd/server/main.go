@@ -30,6 +30,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/observability"
 	"github.com/wallstop/lit-ledger/internal/observability/ringbuf"
+	"github.com/wallstop/lit-ledger/internal/oidcurl"
 	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
@@ -354,7 +355,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("creating frontend filesystem: %w", err)
 	}
-	frontendHandler := newSPAStaticHandler(frontendFS)
+	frontendHandler := newSPAStaticHandler(frontendFS, cfg.OIDCRedirectURL)
 	e.GET("/*", echo.WrapHandler(frontendHandler))
 
 	var shutdownErr error
@@ -386,10 +387,33 @@ func run() error {
 	return nil
 }
 
-func newSPAStaticHandler(frontendFS fs.FS) http.Handler {
-	return http.FileServer(spaFallbackFileSystem{
+func newSPAStaticHandler(frontendFS fs.FS, oidcRedirectURL string) http.Handler {
+	frontend := http.FileServer(spaFallbackFileSystem{
 		fs:           http.FS(frontendFS),
 		fallbackPath: "index.html",
+	})
+	const callbackPath = "/auth/callback"
+	redirect, err := oidcurl.Setting(oidcRedirectURL, true)
+	if err != nil || redirect.Path == callbackPath {
+		return frontend
+	}
+	alias := redirect.Path
+	if alias == "" {
+		alias = "/"
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == alias {
+			query := r.URL.Query()
+			if query.Has("state") && (query.Has("code") || query.Has("error")) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				target := callbackPath + "?" + r.URL.RawQuery
+				//#nosec G710 -- the path is fixed and same-origin; request data only supplies the query.
+				http.Redirect(w, r, target, http.StatusFound)
+				return
+			}
+		}
+		frontend.ServeHTTP(w, r)
 	})
 }
 

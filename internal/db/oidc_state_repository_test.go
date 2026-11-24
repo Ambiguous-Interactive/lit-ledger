@@ -31,6 +31,16 @@ func TestOIDCAuthStateRepositoryUsesInjectedClock(t *testing.T) {
 	if state.CreatedAt != now || state.UpdatedAt != now {
 		t.Fatalf("created timestamps = (%v, %v), want injected %v", state.CreatedAt, state.UpdatedAt, now)
 	}
+	proofHash, err := models.HashOIDCNativeHandoffVerifier("unrelated-proof")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetWithNativeHandoffVerifierHash(ctx, state.StateHash, proofHash); err != ErrNotFound {
+		t.Fatalf("reading a legacy state with a proof matched an unbound row: %v", err)
+	}
+	if _, err := repo.ConsumeWithNativeHandoffVerifierHash(ctx, state.StateHash, proofHash); err != ErrNotFound {
+		t.Fatalf("consuming a legacy state with a proof matched an unbound row: %v", err)
+	}
 
 	// Advance the injected clock but keep it before expires_at so Consume's
 	// `expires_at > now` predicate (which reads the injected clock) still

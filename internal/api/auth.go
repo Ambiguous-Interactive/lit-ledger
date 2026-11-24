@@ -19,6 +19,7 @@ import (
 
 const recoveryTokenHeader = "X-Recovery-Token"
 
+const oidcBrowserCookiePrefix = "lit_ledger_oidc_browser_"
 const oidcInvitationCookiePrefix = "lit_ledger_oidc_invite_"
 const oidcCallbackPath = "/api/auth/oidc/callback"
 
@@ -368,9 +369,7 @@ func (h *AuthHandler) StartOIDCLogin(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
-	return c.JSON(http.StatusOK, ItemResponse[oidcStartPayload]{
-		Data: oidcStartPayload{AuthorizationURL: result.AuthorizationURL},
-	})
+	return h.startOIDCBrowserResponse(c, result, oidcBrowserCookiePrefix)
 }
 
 // StartOIDCInvitation starts browser sign-in for a targeted library invitation.
@@ -390,8 +389,12 @@ func (h *AuthHandler) StartOIDCInvitation(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	return h.startOIDCBrowserResponse(c, result, oidcInvitationCookiePrefix)
+}
+
+func (h *AuthHandler) startOIDCBrowserResponse(c *echo.Context, result *services.OIDCStartResult, cookiePrefix string) error {
 	//#nosec G124 -- the cookie factory only permits non-Secure cookies for validated loopback HTTP redirects.
-	proof := h.oidcInvitationCookie(result.StateHash)
+	proof := h.oidcBrowserCookie(cookiePrefix, result.StateHash)
 	proof.Value = result.HandoffVerifier
 	proof.Expires = result.ExpiresAt.Time
 	http.SetCookie(c.Response(), &proof)
@@ -401,33 +404,57 @@ func (h *AuthHandler) StartOIDCInvitation(c *echo.Context) error {
 	})
 }
 
-func (h *AuthHandler) oidcInvitationCookie(stateHash string) http.Cookie {
+func (h *AuthHandler) oidcBrowserCookie(prefix, stateHash string) http.Cookie {
 	redirect, err := oidcurl.Setting(h.oidcRedirectURL, true)
+	secure := err != nil || redirect.Scheme != "http"
+	path := oidcCallbackPath
+	if secure && prefix == oidcBrowserCookiePrefix {
+		// Browsers enforce host-only issuance for this prefix on HTTPS.
+		prefix = "__Host-" + prefix
+		path = "/"
+	}
 	//#nosec G124 -- HTTPS cookies are Secure and validated loopback HTTP is a supported development origin.
 	return http.Cookie{
-		Name:     oidcInvitationCookiePrefix + strings.TrimPrefix(stateHash, models.IdentityTokenHashPrefix),
-		Path:     oidcCallbackPath,
+		Name:     prefix + strings.TrimPrefix(stateHash, models.IdentityTokenHashPrefix),
+		Path:     path,
 		HttpOnly: true,
-		Secure:   err != nil || redirect.Scheme != "http",
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	}
 }
 
-func (h *AuthHandler) takeOIDCInvitationVerifier(c *echo.Context, state string) string {
+type oidcBrowserProof struct {
+	stateHash    string
+	cookiePrefix string
+	value        string
+}
+
+func (h *AuthHandler) readOIDCBrowserProof(c *echo.Context, state string) oidcBrowserProof {
 	stateHash, err := models.HashOIDCState(strings.TrimSpace(state))
 	if err != nil {
-		return ""
+		return oidcBrowserProof{}
 	}
-	//#nosec G124 -- the expiry cookie uses the same flags as the cookie it clears.
-	expired := h.oidcInvitationCookie(stateHash)
-	proof, err := c.Request().Cookie(expired.Name)
+	if proof := h.readOIDCCookie(c, oidcBrowserCookiePrefix, stateHash); proof.cookiePrefix != "" {
+		return proof
+	}
+	// Keep the invitation cookie and verifier compatible with older servers.
+	return h.readOIDCCookie(c, oidcInvitationCookiePrefix, stateHash)
+}
+
+func (h *AuthHandler) readOIDCCookie(c *echo.Context, prefix, stateHash string) oidcBrowserProof {
+	cookie, err := c.Request().Cookie(h.oidcBrowserCookie(prefix, stateHash).Name)
 	if err != nil {
-		return ""
+		return oidcBrowserProof{}
 	}
+	return oidcBrowserProof{stateHash: stateHash, cookiePrefix: prefix, value: cookie.Value}
+}
+
+func (h *AuthHandler) expireOIDCBrowserProof(c *echo.Context, proof oidcBrowserProof) {
+	//#nosec G124 -- the expiry cookie uses the same flags as the cookie it clears.
+	expired := h.oidcBrowserCookie(proof.cookiePrefix, proof.stateHash)
 	expired.MaxAge = -1
 	expired.Expires = time.Unix(1, 0)
 	http.SetCookie(c.Response(), &expired)
-	return proof.Value
 }
 
 // StartNativeOIDCLogin creates a one-use OIDC flow for an allowlisted native
@@ -536,16 +563,23 @@ func (h *AuthHandler) CompleteOIDCCallback(c *echo.Context) error {
 		})
 	}
 	handoffVerifier := req.NativeHandoffVerifier
-	if handoffVerifier == "" {
-		handoffVerifier = h.takeOIDCInvitationVerifier(c, req.State)
+	var proof oidcBrowserProof
+	if handoffVerifier == "" && strings.TrimSpace(req.Code) != "" {
+		proof = h.readOIDCBrowserProof(c, req.State)
+		handoffVerifier = proof.value
 	}
 	result, err := h.svc.CompleteOIDCCallback(c.Request().Context(), services.OIDCCallbackInput{
 		Code:            req.Code,
 		State:           req.State,
 		HandoffVerifier: handoffVerifier,
+		BrowserHandoff:  proof.cookiePrefix == oidcBrowserCookiePrefix,
 		UserAgent:       c.Request().UserAgent(),
 		IPAddress:       requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
+	stateStoreUnavailable := errors.Is(err, services.ErrOIDCStateStoreUnavailable) || errors.Is(err, services.ErrOIDCNotConfigured)
+	if proof.cookiePrefix != "" && !stateStoreUnavailable {
+		h.expireOIDCBrowserProof(c, proof)
+	}
 	if err != nil {
 		h.recordAuditEventBestEffort(c, models.AuditEvent{
 			EventType:  models.AuditEventOIDCLoginCompleted,

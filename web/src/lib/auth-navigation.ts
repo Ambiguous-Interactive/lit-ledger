@@ -87,15 +87,28 @@ export function persistOidcReturnDestination(
   }
 }
 
-export function consumeOidcReturnDestination(oidcState: string): string | null {
-  const key = `${OIDC_RETURN_DESTINATION_PREFIX}${oidcState}`;
+export function readOidcReturnDestination(oidcState: string): string | null {
   try {
-    const stored = window.sessionStorage.getItem(key);
-    window.sessionStorage.removeItem(key);
-    return normalizeDestination(stored);
+    return normalizeDestination(
+      window.sessionStorage.getItem(
+        `${OIDC_RETURN_DESTINATION_PREFIX}${oidcState}`,
+      ),
+    );
   } catch {
     return null;
   }
+}
+
+export function consumeOidcReturnDestination(oidcState: string): string | null {
+  const destination = readOidcReturnDestination(oidcState);
+  try {
+    window.sessionStorage.removeItem(
+      `${OIDC_RETURN_DESTINATION_PREFIX}${oidcState}`,
+    );
+  } catch {
+    // Storage access can fail even after reading the return destination.
+  }
+  return destination;
 }
 
 function oidcStateFromAuthorizationUrl(

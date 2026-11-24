@@ -156,12 +156,19 @@ paths:
       description: >
         Creates short-lived server-side OIDC state and returns the provider
         authorization URL. The returned URL includes PKCE S256 challenge
-        parameters and the configured redirect URI.
+        parameters and the configured redirect URI. The response sets a
+        short-lived HttpOnly cookie required when the initiating browser
+        completes the callback.
       tags:
         - auth
       responses:
         "200":
           description: OIDC authorization URL created.
+          headers:
+            Set-Cookie:
+              description: Host-only OIDC verifier cookie required by the callback API.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -211,10 +218,11 @@ paths:
       description: >
         Consumes one-use OIDC state, exchanges the authorization code,
         verifies the provider ID token and returns a fresh bearer session.
-        Invitation callbacks require the configured client as the sole
-        audience, the browser cookie set by invitation start, and a verified
-        email matching the invitation. They bind or resolve the issuer/subject
-        identity and grant the invited library role.
+        Web callbacks require the cookie set in the browser that started the
+        flow. Native callbacks require the handoff verifier returned by native
+        start. Invitation callbacks also require the configured client as the
+        sole audience and a verified email matching the invitation. They bind
+        or resolve the issuer/subject identity and grant the invited library role.
       tags:
         - auth
       requestBody:
@@ -241,7 +249,7 @@ paths:
         "429":
           description: OIDC callback attempts are rate-limited.
         "503":
-          description: OIDC login is not configured.
+          description: OIDC login is unconfigured or its state store is temporarily unavailable. An unavailable state store leaves the browser cookie in place for retry.
         "500":
           description: Internal server error during OIDC callback completion.
   /api/auth/invitations:

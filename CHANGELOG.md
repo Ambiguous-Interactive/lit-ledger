@@ -308,6 +308,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Security
 
+- Bind regular web single sign-on to the browser that started it. A callback without the matching cookie leaves the pending sign-in usable in its original browser. A temporary state-store error preserves the cookie for retry.
+
 - Move the Go toolchain to 1.26.7, resolving seven called stdlib
   vulnerabilities: GO-2026-5026 (`golang.org/x/net/idna` Punycode label
   rejection), GO-2026-5972 (`encoding/asn1` recursion depth), GO-2026-6088

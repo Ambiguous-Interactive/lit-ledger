@@ -677,7 +677,7 @@ func TestIdentityServiceOIDCLogin(t *testing.T) {
 		provider,
 	)
 
-	tokens := []string{"raw-state", "raw-nonce", "raw-verifier", "raw-session", "next-state", "next-nonce", "next-verifier", "next-session"}
+	tokens := []string{"raw-state", "raw-nonce", "raw-verifier", "raw-handoff", "raw-session", "next-state", "next-nonce", "next-verifier", "next-handoff", "next-session"}
 	svc.token = func() (string, error) {
 		if len(tokens) == 0 {
 			t.Fatal("token generator exhausted")
@@ -703,11 +703,21 @@ func TestIdentityServiceOIDCLogin(t *testing.T) {
 	}
 
 	provider.identity.Nonce = "raw-nonce"
+	for _, proof := range []string{"", start.HandoffVerifier, "browser:" + start.HandoffVerifier} {
+		result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
+			Code: "provider-code", State: "raw-state", HandoffVerifier: proof,
+		})
+		if result != nil || !errors.Is(err, ErrUnauthenticated) || provider.exchangeCalls != 0 {
+			t.Fatal("browser flow must require proof from the browser before provider exchange")
+		}
+	}
 	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
-		Code:      "provider-code",
-		State:     "raw-state",
-		UserAgent: "oidc-callback-agent",
-		IPAddress: "203.0.113.11",
+		Code:            "provider-code",
+		State:           "raw-state",
+		HandoffVerifier: start.HandoffVerifier,
+		BrowserHandoff:  true,
+		UserAgent:       "oidc-callback-agent",
+		IPAddress:       "203.0.113.11",
 	})
 	if err != nil {
 		t.Fatalf("CompleteOIDCCallback returned error: %v", err)
@@ -728,7 +738,7 @@ func TestIdentityServiceOIDCLogin(t *testing.T) {
 		t.Fatalf("principal leaked token hash: %+v", result.Principal)
 	}
 
-	replay, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "provider-code", State: "raw-state"})
+	replay, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "provider-code", State: "raw-state", HandoffVerifier: start.HandoffVerifier, BrowserHandoff: true})
 	if err == nil || replay != nil || !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("replayed callback result=%+v err=%v, want ErrUnauthenticated", replay, err)
 	}
@@ -743,7 +753,7 @@ func TestIdentityServiceOIDCLogin(t *testing.T) {
 	provider.identity.DisplayName = "Changed Name"
 	provider.identity.Email = "changed@example.test"
 	provider.identity.Nonce = "next-nonce"
-	second, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "provider-code-2", State: "next-state"})
+	second, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "provider-code-2", State: "next-state", HandoffVerifier: secondStart.HandoffVerifier, BrowserHandoff: true})
 	if err != nil {
 		t.Fatalf("second CompleteOIDCCallback returned error: %v", err)
 	}
@@ -852,7 +862,7 @@ func TestIdentityServiceOIDCCallbackAllowsStateToExpireDuringExchange(t *testing
 		provider,
 	)
 	svc.now = func() models.UnixTime { return now }
-	tokens := []string{"slow-state", "slow-nonce", "slow-verifier", "slow-session"}
+	tokens := []string{"slow-state", "slow-nonce", "slow-verifier", "slow-handoff", "slow-session"}
 	svc.token = func() (string, error) {
 		if len(tokens) == 0 {
 			t.Fatal("token generator exhausted")
@@ -862,16 +872,19 @@ func TestIdentityServiceOIDCCallbackAllowsStateToExpireDuringExchange(t *testing
 		return token, nil
 	}
 
-	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{
+	start, err := svc.StartOIDCLogin(ctx, OIDCStartInput{
 		RedirectURI: "https://app.example.test/auth/callback",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("StartOIDCLogin returned error: %v", err)
 	}
 	provider.identity.Nonce = "slow-nonce"
 
 	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
-		Code:  "provider-code",
-		State: "slow-state",
+		Code:            "provider-code",
+		State:           "slow-state",
+		HandoffVerifier: start.HandoffVerifier,
+		BrowserHandoff:  true,
 	})
 	if err != nil {
 		t.Fatalf("CompleteOIDCCallback returned error after state expired during exchange: %v", err)
@@ -906,7 +919,7 @@ func TestIdentityServiceOIDCCallbackExchangeFailureConsumesState(t *testing.T) {
 		db.NewOIDCAuthStateRepository(database),
 		provider,
 	)
-	tokens := []string{"exchange-failure-state", "exchange-failure-nonce", "exchange-failure-verifier"}
+	tokens := []string{"exchange-failure-state", "exchange-failure-nonce", "exchange-failure-verifier", "exchange-failure-handoff"}
 	svc.token = func() (string, error) {
 		if len(tokens) == 0 {
 			t.Fatal("token generator exhausted")
@@ -915,15 +928,18 @@ func TestIdentityServiceOIDCCallbackExchangeFailureConsumesState(t *testing.T) {
 		tokens = tokens[1:]
 		return token, nil
 	}
-	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{
+	start, err := svc.StartOIDCLogin(ctx, OIDCStartInput{
 		RedirectURI: "https://app.example.test/auth/callback",
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("StartOIDCLogin returned error: %v", err)
 	}
 
 	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
-		Code:  "provider-code",
-		State: "exchange-failure-state",
+		Code:            "provider-code",
+		State:           "exchange-failure-state",
+		HandoffVerifier: start.HandoffVerifier,
+		BrowserHandoff:  true,
 	})
 	if result != nil || !errors.Is(err, exchangeErr) {
 		t.Fatalf("CompleteOIDCCallback exchange failure result=%+v err=%v, want wrapped exchangeErr", result, err)
@@ -940,8 +956,10 @@ func TestIdentityServiceOIDCCallbackExchangeFailureConsumesState(t *testing.T) {
 	}
 
 	replay, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{
-		Code:  "provider-code",
-		State: "exchange-failure-state",
+		Code:            "provider-code",
+		State:           "exchange-failure-state",
+		HandoffVerifier: start.HandoffVerifier,
+		BrowserHandoff:  true,
 	})
 	if replay != nil || !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("replayed callback result=%+v err=%v, want ErrUnauthenticated", replay, err)
@@ -1039,17 +1057,18 @@ func TestIdentityServiceOIDCCallbackRejectsUnknownIdentity(t *testing.T) {
 		db.NewOIDCAuthStateRepository(database),
 		provider,
 	)
-	tokens := []string{"state-unknown", "nonce-unknown", "verifier-unknown", "session-unknown"}
+	tokens := []string{"state-unknown", "nonce-unknown", "verifier-unknown", "handoff-unknown", "session-unknown"}
 	svc.token = func() (string, error) {
 		token := tokens[0]
 		tokens = tokens[1:]
 		return token, nil
 	}
-	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+	start, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"})
+	if err != nil {
 		t.Fatalf("StartOIDCLogin returned error: %v", err)
 	}
 	provider.identity.Nonce = "nonce-unknown"
-	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-unknown"})
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-unknown", HandoffVerifier: start.HandoffVerifier, BrowserHandoff: true})
 	if result != nil || !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("CompleteOIDCCallback unknown identity result=%+v err=%v, want ErrUnauthenticated", result, err)
 	}
@@ -1105,17 +1124,18 @@ func TestIdentityServiceOIDCCallbackRejectsInvalidProviderEmailAsUnauthenticated
 		db.NewOIDCAuthStateRepository(database),
 		provider,
 	)
-	tokens := []string{"state-bad-email", "nonce-bad-email", "verifier-bad-email", "session-bad-email"}
+	tokens := []string{"state-bad-email", "nonce-bad-email", "verifier-bad-email", "handoff-bad-email", "session-bad-email"}
 	svc.token = func() (string, error) {
 		token := tokens[0]
 		tokens = tokens[1:]
 		return token, nil
 	}
-	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+	start, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"})
+	if err != nil {
 		t.Fatalf("StartOIDCLogin returned error: %v", err)
 	}
 	provider.identity.Nonce = "nonce-bad-email"
-	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-bad-email"})
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-bad-email", HandoffVerifier: start.HandoffVerifier, BrowserHandoff: true})
 	if result != nil || !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("CompleteOIDCCallback invalid provider email result=%+v err=%v, want ErrUnauthenticated", result, err)
 	}
@@ -1175,17 +1195,18 @@ func TestIdentityServiceOIDCCallbackRejectsDisabledUserWithoutSession(t *testing
 		db.NewOIDCAuthStateRepository(database),
 		provider,
 	)
-	tokens := []string{"state-disabled", "nonce-disabled", "verifier-disabled", "session-disabled"}
+	tokens := []string{"state-disabled", "nonce-disabled", "verifier-disabled", "handoff-disabled", "session-disabled"}
 	svc.token = func() (string, error) {
 		token := tokens[0]
 		tokens = tokens[1:]
 		return token, nil
 	}
-	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+	start, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"})
+	if err != nil {
 		t.Fatalf("StartOIDCLogin returned error: %v", err)
 	}
 	provider.identity.Nonce = "nonce-disabled"
-	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-disabled"})
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-disabled", HandoffVerifier: start.HandoffVerifier, BrowserHandoff: true})
 	if result != nil || !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("CompleteOIDCCallback disabled user result=%+v err=%v, want ErrUnauthenticated", result, err)
 	}
@@ -1240,17 +1261,18 @@ func TestIdentityServiceOIDCCallbackRejectsMissingLinkedUserWithoutSession(t *te
 		db.NewOIDCAuthStateRepository(database),
 		provider,
 	)
-	tokens := []string{"state-orphan", "nonce-orphan", "verifier-orphan", "session-orphan"}
+	tokens := []string{"state-orphan", "nonce-orphan", "verifier-orphan", "handoff-orphan", "session-orphan"}
 	svc.token = func() (string, error) {
 		token := tokens[0]
 		tokens = tokens[1:]
 		return token, nil
 	}
-	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+	start, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"})
+	if err != nil {
 		t.Fatalf("StartOIDCLogin returned error: %v", err)
 	}
 	provider.identity.Nonce = "nonce-orphan"
-	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-orphan"})
+	result, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-orphan", HandoffVerifier: start.HandoffVerifier, BrowserHandoff: true})
 	if result != nil || !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("CompleteOIDCCallback missing linked user result=%+v err=%v, want ErrUnauthenticated", result, err)
 	}
@@ -1288,16 +1310,17 @@ func TestIdentityServiceOIDCCallbackRejectsNonceMismatch(t *testing.T) {
 		db.NewOIDCAuthStateRepository(database),
 		provider,
 	)
-	tokens := []string{"state-mismatch", "nonce-mismatch", "verifier-mismatch"}
+	tokens := []string{"state-mismatch", "nonce-mismatch", "verifier-mismatch", "handoff-mismatch"}
 	svc.token = func() (string, error) {
 		token := tokens[0]
 		tokens = tokens[1:]
 		return token, nil
 	}
-	if _, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"}); err != nil {
+	start, err := svc.StartOIDCLogin(ctx, OIDCStartInput{RedirectURI: "https://app.example.test/auth/callback"})
+	if err != nil {
 		t.Fatalf("StartOIDCLogin returned error: %v", err)
 	}
-	_, err := svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-mismatch"})
+	_, err = svc.CompleteOIDCCallback(ctx, OIDCCallbackInput{Code: "code", State: "state-mismatch", HandoffVerifier: start.HandoffVerifier, BrowserHandoff: true})
 	if !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("CompleteOIDCCallback nonce mismatch error = %v, want ErrUnauthenticated", err)
 	}

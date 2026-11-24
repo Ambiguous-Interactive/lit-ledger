@@ -2138,9 +2138,9 @@ func (r *OIDCAuthStateRepository) Consume(ctx context.Context, stateHash string)
 }
 
 // ConsumeWithNativeHandoffVerifierHash atomically deletes an unexpired OIDC
-// state and, when the row is native-bound, requires the stored handoff verifier
-// hash to match. A mismatched verifier returns ErrNotFound without consuming
-// the row, preserving the legitimate app's one-use callback.
+// state whose handoff verifier hash matches. An empty hash matches only rows
+// issued without a verifier. A mismatch returns ErrNotFound and leaves the
+// initiating client's callback usable.
 func (r *OIDCAuthStateRepository) ConsumeWithNativeHandoffVerifierHash(ctx context.Context, stateHash, nativeHandoffVerifierHash string) (*models.OIDCAuthState, error) {
 	if err := validateOIDCStateHash(stateHash); err != nil {
 		return nil, err
@@ -2155,7 +2155,7 @@ func (r *OIDCAuthStateRepository) ConsumeWithNativeHandoffVerifierHash(ctx conte
 	query := r.db.Dialect().RewritePlaceholders(`
 		DELETE FROM oidc_auth_states
 		WHERE state_hash = ? AND expires_at > ?
-		  AND (native_handoff_verifier_hash IS NULL OR native_handoff_verifier_hash = ?)
+		  AND COALESCE(native_handoff_verifier_hash, '') = ?
 		RETURNING id, state_hash, nonce_hash, code_verifier, redirect_uri,
 			native_handoff_verifier_hash, expires_at, user_agent, ip_address,
 			created_at, updated_at, invitation_token_hash`)
@@ -2188,7 +2188,7 @@ func (r *OIDCAuthStateRepository) GetWithNativeHandoffVerifierHash(ctx context.C
 			created_at, updated_at, invitation_token_hash
 		FROM oidc_auth_states
 		WHERE state_hash = ? AND expires_at > ?
-		  AND (native_handoff_verifier_hash IS NULL OR native_handoff_verifier_hash = ?)`)
+		  AND COALESCE(native_handoff_verifier_hash, '') = ?`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; state hash/verifier and timestamp are still bound as parameters
 	return scanOIDCAuthState(r.db.Reader().QueryRowContext(ctx, query, stateHash, now, nativeHandoffVerifierHash))
 }

@@ -14,6 +14,7 @@ import {
   authDestinationFromState,
   authStateForDestination,
   consumeOidcReturnDestination,
+  readOidcReturnDestination,
 } from "@/lib/auth-navigation";
 import { useAuth } from "@/lib/auth-context";
 import { AuthShell, ErrorRegion } from "@/pages/auth/LoginPage";
@@ -27,6 +28,10 @@ function callbackErrorMessage(error: unknown): string {
         return "This invitation has already been redeemed. Go to sign in.";
       case 410:
         return "This invitation has expired or been revoked. Ask for a new one.";
+      case 429:
+        return "Too many sign-in attempts. Wait a moment, then retry.";
+      case 503:
+        return "Single sign-on is temporarily unavailable. Try again in a moment.";
     }
   }
   return "We couldn't complete sign-in. Please try again.";
@@ -35,6 +40,7 @@ function callbackErrorMessage(error: unknown): string {
 interface CallbackErrorState {
   message: string;
   destination: string;
+  canRetry?: boolean;
 }
 
 export function OidcCallbackPage() {
@@ -48,13 +54,14 @@ export function OidcCallbackPage() {
 
   // The OIDC state is one-use server-side: a double exchange (e.g. React
   // StrictMode's double effect-invoke) would 401 the second attempt. Guard
-  // with a ref so the first complete callback is exchanged once per mount.
+  // with a ref so each complete callback runs once per attempt.
   const exchangedRef = useRef(false);
   // Tracks mount state so a late-resolving exchange never calls setState after
   // unmount. We deliberately do NOT abort the in-flight exchange (the OIDC
   // state is one-use; the committed exchange must still apply) — we only skip
   // the state update if this component is gone.
   const mountedRef = useRef(true);
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<CallbackErrorState | null>(null);
 
   useEffect(() => {
@@ -82,38 +89,66 @@ export function OidcCallbackPage() {
 
     // The ref guard is the real lock, but it is only set after the URL has a
     // complete code/state pair. That lets router params hydrate on a later
-    // render without burning the one allowed exchange attempt.
+    // render before the first exchange attempt.
     exchangedRef.current = true;
     setError(null);
 
     void (async () => {
-      const destination =
-        consumeOidcReturnDestination(callbackState) ?? fallbackDestination;
       try {
         const payload = await completeOidcCallback({
           code,
           state: callbackState,
         });
+        const destination =
+          consumeOidcReturnDestination(callbackState) ?? fallbackDestination;
         // applySession itself no-ops its own setState when its provider is
         // unmounted; navigate is a no-op post-unmount too. Both are safe.
         applySession(payload);
         void navigate(destination, { replace: true });
       } catch (caught) {
-        // The exchange already committed server-side; only surface the error if
-        // we're still mounted (a unmounted setState would warn and do nothing).
-        if (!mountedRef.current) {
-          return;
+        const canRetry =
+          caught instanceof ApiError &&
+          (caught.status === 429 || caught.status === 503);
+        const destination =
+          (canRetry
+            ? readOidcReturnDestination(callbackState)
+            : consumeOidcReturnDestination(callbackState)) ??
+          fallbackDestination;
+        if (mountedRef.current) {
+          setError({
+            message: callbackErrorMessage(caught),
+            destination,
+            canRetry,
+          });
         }
-        setError({ message: callbackErrorMessage(caught), destination });
       }
     })();
-  }, [applySession, callbackState, code, fallbackDestination, navigate]);
+  }, [
+    applySession,
+    attempt,
+    callbackState,
+    code,
+    fallbackDestination,
+    navigate,
+  ]);
 
   if (error) {
     return (
       <AuthShell title="Sign-in failed">
         <div className="flex flex-col gap-4">
           <ErrorRegion error={error.message} testId="oidc-callback-error" />
+          {error.canRetry && (
+            <Button
+              onClick={() => {
+                if (exchangedRef.current) {
+                  exchangedRef.current = false;
+                  setAttempt((previous) => previous + 1);
+                }
+              }}
+            >
+              Retry sign-in
+            </Button>
+          )}
           <Button asChild variant="outline">
             <Link
               to="/login"

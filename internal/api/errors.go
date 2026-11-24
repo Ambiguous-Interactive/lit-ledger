@@ -103,6 +103,14 @@ func handleError(c *echo.Context, err error) error {
 				Message: "oidc login is not configured",
 			},
 		})
+	case errors.Is(err, services.ErrOIDCStateStoreUnavailable):
+		c.Logger().ErrorContext(c.Request().Context(), "OIDC state consumption failed", "error", err)
+		return c.JSON(http.StatusServiceUnavailable, ErrorResponse{
+			Error: ErrorDetail{
+				Code:    http.StatusServiceUnavailable,
+				Message: "single sign-on temporarily unavailable",
+			},
+		})
 	case errors.Is(err, services.ErrSyncAlreadyRunning):
 		// Sentinel error authored in-house; its text is intentionally
 		// client-safe.

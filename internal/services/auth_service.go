@@ -46,6 +46,9 @@ const oidcAuthStateTTL = 10 * time.Minute
 // configured provider.
 var ErrOIDCNotConfigured = errors.New("oidc login is not configured")
 
+// ErrOIDCStateStoreUnavailable means state consumption could not be confirmed.
+var ErrOIDCStateStoreUnavailable = errors.New("oidc state store unavailable")
+
 // ErrSessionNotRefreshable is returned when a refresh is attempted on a
 // session that is not eligible for rotation (e.g. emergency recovery
 // sessions, or legacy sessions created before refresh support).
@@ -241,6 +244,7 @@ type OIDCCallbackInput struct {
 	Code            string
 	State           string
 	HandoffVerifier string
+	BrowserHandoff  bool
 	UserAgent       string
 	IPAddress       string
 }
@@ -753,16 +757,14 @@ func (s *IdentityService) startOIDCLogin(ctx context.Context, input OIDCStartInp
 		return nil, fmt.Errorf("generating oidc code verifier: %w", err)
 	}
 	codeChallenge := pkceS256Challenge(codeVerifier)
-	var handoffVerifier, handoffVerifierHash string
-	if input.NativeHandoff || invitationTokenHash != "" {
-		handoffVerifier, err = s.token()
-		if err != nil {
-			return nil, fmt.Errorf("generating oidc handoff verifier: %w", err)
-		}
-		handoffVerifierHash, err = models.HashOIDCNativeHandoffVerifier(handoffVerifier)
-		if err != nil {
-			return nil, fmt.Errorf("hashing oidc handoff verifier: %w", err)
-		}
+	handoffVerifier, err := s.token()
+	if err != nil {
+		return nil, fmt.Errorf("generating oidc handoff verifier: %w", err)
+	}
+	regularWebLogin := !input.NativeHandoff && invitationTokenHash == ""
+	handoffVerifierHash, err := hashOIDCHandoffVerifier(handoffVerifier, regularWebLogin)
+	if err != nil {
+		return nil, fmt.Errorf("hashing oidc handoff verifier: %w", err)
 	}
 
 	// Build the authorization URL BEFORE persisting the state row. If
@@ -797,6 +799,18 @@ func (s *IdentityService) startOIDCLogin(ctx context.Context, input OIDCStartInp
 	}, nil
 }
 
+func hashOIDCHandoffVerifier(verifier string, browser bool) (string, error) {
+	// Regular browser proofs must come from a cookie. Keep the existing hash
+	// for native and invitation handoffs across server versions.
+	if strings.ContainsRune(verifier, ':') {
+		return "", fmt.Errorf("invalid OIDC handoff verifier")
+	}
+	if browser && verifier != "" {
+		verifier = "browser:" + verifier
+	}
+	return models.HashOIDCNativeHandoffVerifier(verifier)
+}
+
 // CompleteOIDCCallback validates a one-use OIDC callback state, resolves the
 // stable external identity, and issues a bearer session.
 func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCallbackInput) (*OIDCCallbackResult, error) {
@@ -815,12 +829,9 @@ func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCa
 	if err != nil {
 		return nil, ErrUnauthenticated
 	}
-	handoffVerifierHash := ""
-	if handoffVerifier := strings.TrimSpace(input.HandoffVerifier); handoffVerifier != "" {
-		handoffVerifierHash, err = models.HashOIDCNativeHandoffVerifier(handoffVerifier)
-		if err != nil {
-			return nil, ErrUnauthenticated
-		}
+	handoffVerifierHash, err := hashOIDCHandoffVerifier(strings.TrimSpace(input.HandoffVerifier), input.BrowserHandoff)
+	if err != nil {
+		return nil, ErrUnauthenticated
 	}
 	// Consume before Exchange: once verifier material is used for a callback
 	// attempt, provider exchange failures must restart the OIDC flow rather
@@ -830,7 +841,7 @@ func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCa
 		if errors.Is(err, db.ErrNotFound) {
 			return nil, ErrUnauthenticated
 		}
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrOIDCStateStoreUnavailable, err)
 	}
 
 	identity, err := s.oidcProvider.Exchange(ctx, OIDCExchangeInput{

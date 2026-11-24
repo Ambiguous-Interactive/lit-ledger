@@ -69,7 +69,7 @@ broadly until their prerequisites are stable.
 | 1. Monorepo and API contract foundation     | Landed                                        |
 | 2. Resource, permission, and authz design   | Landed                                        |
 | 3. Postgres and database portability        | Landed; new-resource migrations track Phase 7 |
-| 4. Identity, invites, sessions, and auth    | Landed; OIDC invite binding open              |
+| 4. Identity, invites, sessions, and auth    | Landed                                        |
 | 5. Per-user profiles and data migration     | Landed; audit trail extends with Phase 7      |
 | 6. Library membership authorization         | Landed                                        |
 | 6.5 / 6.6. Design system re-baseline        | In progress — see below                       |

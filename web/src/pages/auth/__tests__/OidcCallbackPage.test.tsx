@@ -10,7 +10,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 
 import { screen, waitFor } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
@@ -194,6 +194,48 @@ describe("OidcCallbackPage", () => {
     expect(
       screen.getByRole("link", { name: /back to sign in/i }),
     ).toBeInTheDocument();
+  });
+
+  it("retries a temporarily unavailable callback and restores the requested page", async () => {
+    const destinationKey = "lit-ledger.oidcReturnDestination.oidc-state";
+    sessionStorage.setItem(destinationKey, "/books?q=dune#row-7");
+    let attempts = 0;
+    server.use(
+      http.post("/api/auth/oidc/callback", async ({ request }) => {
+        expect(await request.json()).toEqual({
+          code: "abc",
+          state: "oidc-state",
+        });
+        attempts += 1;
+        if (attempts <= 2) {
+          const status = attempts === 1 ? 503 : 429;
+          return HttpResponse.json(
+            { error: { code: status, message: "retry" } },
+            { status },
+          );
+        }
+        return HttpResponse.json(
+          item({ ...testPrincipal, sessionToken: "oidc-session" }),
+        );
+      }),
+    );
+
+    mountCallback("/auth/callback?code=abc&state=oidc-state", true);
+    for (const message of [
+      /temporarily unavailable/i,
+      /too many sign-in attempts/i,
+    ]) {
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(sessionStorage.getItem(destinationKey)).toBe(
+        "/books?q=dune#row-7",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Retry sign-in" }));
+    }
+    expect(await screen.findByTestId("destination")).toHaveTextContent(
+      "/books?q=dune#row-7",
+    );
+    expect(attempts).toBe(3);
+    expect(sessionStorage.getItem(destinationKey)).toBeNull();
   });
 
   it("exchanges when initially missing params hydrate on the same mount", async () => {

@@ -275,7 +275,13 @@ func TestOIDCInvitationGrantsAndRevokesLibraryAccess(t *testing.T) {
 	request(t, startPath, fmt.Sprintf(`{"invitationToken":%q}`, raw), http.StatusConflict)
 
 	loginStart := doRequestRaw(t, e, http.MethodGet, "/api/auth/oidc/start", "", uniqueNonLoopbackRemoteAddrForTest(t), nil)
-	login, _ := exchange(t, authorizationParams(t, loginStart), address, true, testInvitationOIDCClient, http.StatusCreated)
+	loginParams := authorizationParams(t, loginStart)
+	loginCookies := loginStart.Result().Cookies()
+	if len(loginCookies) != 1 {
+		t.Fatalf("regular OIDC sign-in set %d browser cookies, want 1", len(loginCookies))
+	}
+	browserProofs[loginParams.Get("state")] = loginCookies[0]
+	login, _ := exchange(t, loginParams, address, true, testInvitationOIDCClient, http.StatusCreated)
 	if login.Data.User.ID != reader.User.ID || login.Data.LibraryRoles[library.ID] != models.InvitationRoleReader {
 		t.Fatalf("regular OIDC sign-in missed the invited reader: user=%d roles=%v", login.Data.User.ID, login.Data.LibraryRoles)
 	}
