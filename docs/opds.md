@@ -11,6 +11,10 @@ catalog. An empty catalog means the selected library has no published EPUB
 copies to download. **Revoke** in Lit Ledger removes a credential and blocks
 future catalog and download requests from devices using it.
 
+To find an EPUB, open the catalog menu in KOReader and select **Search**.
+Enter part of its title. A search with no results means the current library
+has no published EPUBs with matching titles.
+
 ## Protocol
 
 `GET /opds` serves an OPDS 1.2 Atom acquisition feed for one library, with up to
@@ -22,6 +26,19 @@ distinguish editions and separate downloads that share a title.
 The feed and downloads are private and disable HTTP caching. Credentials are
 sent via HTTP Basic authentication with username `lit-ledger` and the generated
 password. The server checks current library access on each request.
+
+The feed's `search` link points to `/opds/search.xml`, an OpenSearch
+description that supports GET and HEAD with the same credential. The URL
+template sends `q` to the acquisition feed. The feed matches literal text
+within titles, including punctuation, and trims surrounding whitespace.
+Case matching follows the database's rules, which ignore ASCII case in
+default configurations. A nonempty query can contain up to 1,024 bytes after
+trimming. An empty query returns the full catalog. Pagination links carry the
+active query. A malformed query returns 400.
+
+The search template is relative to the catalog origin so KOReader keeps the
+catalog's public HTTPS address behind a reverse proxy. Clients that
+require an absolute OpenSearch 1.1 template may skip search discovery.
 
 A web bearer session can issue, list, and revoke its owner's credentials
 through the [JSON API](openapi.yaml). The creation response reveals the password

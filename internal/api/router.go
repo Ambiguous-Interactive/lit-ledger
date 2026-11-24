@@ -34,6 +34,11 @@ import (
 	"github.com/wallstop/lit-ledger/internal/storage"
 )
 
+const (
+	opdsCatalogPath = "/opds"
+	opdsSearchPath  = "/opds/search.xml"
+)
+
 // RouterServices is the bundle of process-scoped services constructed
 // inside RegisterRoutes that cmd/server/main.go owns the lifecycle of.
 //
@@ -309,8 +314,10 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/opds-credentials", opds.ListCredentials)
 	e.POST("/api/opds-credentials", opds.IssueCredential)
 	e.DELETE("/api/opds-credentials", opds.RevokeCredential)
-	e.GET("/opds", opds.Catalog)
-	e.HEAD("/opds", opds.Catalog)
+	e.GET(opdsCatalogPath, opds.Catalog)
+	e.HEAD(opdsCatalogPath, opds.Catalog)
+	e.GET(opdsSearchPath, opds.SearchDescription)
+	e.HEAD(opdsSearchPath, opds.SearchDescription)
 	e.GET("/opds/epubs/:id", opds.Download)
 	e.HEAD("/opds/epubs/:id", opds.Download)
 	e.GET("/api/book-epub-assets", uploads.ListPublishedEPUBs)

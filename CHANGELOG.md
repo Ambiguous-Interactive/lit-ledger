@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Readers can search their library's published EPUB catalog by title in KOReader.
+
 - Readers can browse and download clean published EPUBs in KOReader with a library-specific OPDS credential they create and revoke in Reading devices. The catalog checks current library access when it loads.
 
 - Library administrators can remove one uploaded EPUB copy from Book Detail. The editions, other copies, and print loans remain available.

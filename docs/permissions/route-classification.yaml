@@ -214,6 +214,14 @@ classifications:
     classification: opds-scoped
     rationale: Require the same library credential for catalog response headers.
   - method: GET
+    path: /opds/search.xml
+    classification: opds-scoped
+    rationale: Advertise title search to a device with a current library credential.
+  - method: HEAD
+    path: /opds/search.xml
+    classification: opds-scoped
+    rationale: Require the same library credential for search discovery response headers.
+  - method: GET
     path: /opds/epubs/:id
     classification: opds-scoped
     rationale: Serve a clean published EPUB scoped to the reader credential's library.

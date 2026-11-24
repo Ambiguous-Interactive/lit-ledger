@@ -270,7 +270,9 @@ scoped protocols.
 ### Implementation
 
 - Extend the library's OPDS acquisition feed with catalog navigation,
-  collection views, search, and recently added.
+  collection views, and recently added.
+- Support clients requiring an absolute search template once the public
+  catalog origin can be established safely. [#232](https://github.com/Ambiguous-Interactive/lit-ledger/issues/232)
 - Add progress-sync APIs: get progress, update progress, reading status,
   last-read timestamp, and device/client metadata.
 - Extend library- and capability-scoped integration credentials to progress

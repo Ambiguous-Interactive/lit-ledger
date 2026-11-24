@@ -24,6 +24,8 @@ const (
 	opdsUsername        = "lit-ledger"
 	opdsTokenPrefix     = "ll_opds_"
 	opdsFeedMediaType   = "application/atom+xml;profile=opds-catalog;kind=acquisition"
+	opdsSearchMediaType = "application/opensearchdescription+xml"
+	opdsSearchMaxBytes  = 1024
 	opdsAcquisitionRel  = "http://opds-spec.org/acquisition"
 	opdsPageSize        = 50
 	opdsFilenameBytes   = 240
@@ -165,11 +167,34 @@ type opdsFeed struct {
 	Entries []opdsEntry `xml:"entry"`
 }
 
-func opdsPageURL(offset int) string {
-	if offset == 0 {
-		return "/opds"
+// KOReader resolves the template against the connected catalog origin. This
+// keeps Basic credentials on that origin even behind a TLS-terminating proxy.
+const opdsSearchDescription = xml.Header + `<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>Lit Ledger</ShortName>
+  <Description>Find published EPUBs by title in your library.</Description>
+  <Url type="` + opdsFeedMediaType + `" template="` + opdsCatalogPath + `?q={searchTerms}"/>
+</OpenSearchDescription>`
+
+// SearchDescription advertises title search to an authenticated reading device.
+func (h opdsHandler) SearchDescription(c *echo.Context) error {
+	if _, err := h.authenticate(c); err != nil {
+		return handleOPDSAuthError(c, err)
 	}
-	return "/opds?offset=" + strconv.Itoa(offset)
+	return opdsXMLResponse(c, opdsSearchMediaType, []byte(opdsSearchDescription))
+}
+
+func opdsPageURL(offset int, titleQuery string) string {
+	params := url.Values{}
+	if offset > 0 {
+		params.Set("offset", strconv.Itoa(offset))
+	}
+	if titleQuery != "" {
+		params.Set("q", titleQuery)
+	}
+	if len(params) == 0 {
+		return opdsCatalogPath
+	}
+	return opdsCatalogPath + "?" + params.Encode()
 }
 
 func opdsEntryTitle(title, assetID string) string {
@@ -187,8 +212,16 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 	if err != nil {
 		return handleOPDSAuthError(c, err)
 	}
+	params, err := url.ParseQuery(c.Request().URL.RawQuery)
+	if err != nil {
+		return handleError(c, &services.ValidationError{Message: "query parameters must be URL-encoded"})
+	}
+	titleQuery := strings.TrimSpace(params.Get("q"))
+	if len(titleQuery) > opdsSearchMaxBytes || !utf8.ValidString(titleQuery) || strings.ContainsRune(titleQuery, 0) {
+		return handleError(c, &services.ValidationError{Field: "q", Message: "must be valid UTF-8 text of at most 1024 bytes without null characters"})
+	}
 	_, offset := parsePagination(c)
-	items, err := h.repo.ListEPUBs(c.Request().Context(), access, opdsPageSize+1, offset)
+	items, err := h.repo.ListEPUBs(c.Request().Context(), access, titleQuery, opdsPageSize+1, offset)
 	if err != nil {
 		return handleOPDSAuthError(c, err)
 	}
@@ -196,13 +229,17 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 		ID:    fmt.Sprintf("urn:lit-ledger:opds:%d", access.LibraryID),
 		Title: access.LibraryName,
 		Links: []opdsLink{
-			{Rel: "self", Href: opdsPageURL(offset), Type: opdsFeedMediaType},
-			{Rel: "start", Href: "/opds", Type: opdsFeedMediaType},
+			{Rel: "self", Href: opdsPageURL(offset, titleQuery), Type: opdsFeedMediaType},
+			{Rel: "start", Href: opdsCatalogPath, Type: opdsFeedMediaType},
+			{Rel: "search", Href: opdsSearchPath, Type: opdsSearchMediaType},
 		},
+	}
+	if titleQuery != "" {
+		feed.ID += ":search:" + url.PathEscape(titleQuery)
 	}
 	feed.Author.Name = "Lit Ledger"
 	if len(items) > opdsPageSize {
-		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: opdsPageURL(offset + opdsPageSize), Type: opdsFeedMediaType})
+		feed.Links = append(feed.Links, opdsLink{Rel: "next", Href: opdsPageURL(offset+opdsPageSize, titleQuery), Type: opdsFeedMediaType})
 		items = items[:opdsPageSize]
 	}
 	updated := time.Unix(0, 0)
@@ -221,13 +258,17 @@ func (h opdsHandler) Catalog(c *echo.Context) error {
 	if err != nil {
 		return handleError(c, err)
 	}
+	return opdsXMLResponse(c, opdsFeedMediaType, append([]byte(xml.Header), document...))
+}
+
+func opdsXMLResponse(c *echo.Context, mediaType string, document []byte) error {
 	c.Response().Header().Set(echo.HeaderXContentTypeOptions, "nosniff")
 	if c.Request().Method == http.MethodHead {
-		c.Response().Header().Set(echo.HeaderContentType, opdsFeedMediaType)
-		c.Response().Header().Set(echo.HeaderContentLength, strconv.Itoa(len(xml.Header)+len(document)))
+		c.Response().Header().Set(echo.HeaderContentType, mediaType)
+		c.Response().Header().Set(echo.HeaderContentLength, strconv.Itoa(len(document)))
 		return c.NoContent(http.StatusOK)
 	}
-	return c.Blob(http.StatusOK, opdsFeedMediaType, append([]byte(xml.Header), document...))
+	return c.Blob(http.StatusOK, mediaType, document)
 }
 
 func opdsEPUBFilename(title string, assetID uuid.UUID) (string, string) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,7 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 
 	const credentials = "/api/opds-credentials"
 	const catalog = "/opds"
+	const searchDescription = "/opds/search.xml"
 	check := func(method, path, body string, headers map[string]string, want int) string {
 		t.Helper()
 		rec := doRequestRaw(t, e, method, path, body, "", headers)
@@ -136,15 +138,17 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 		feed.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("catalog returned %d, headers %v: %s", feed.Code, feed.Header(), feed.Body)
 	}
+	type catalogLink struct {
+		Href string `xml:"href,attr"`
+		Rel  string `xml:"rel,attr"`
+		Type string `xml:"type,attr"`
+	}
 	type acquisitionPage struct {
-		XMLName xml.Name `xml:"http://www.w3.org/2005/Atom feed"`
+		XMLName xml.Name      `xml:"http://www.w3.org/2005/Atom feed"`
+		Links   []catalogLink `xml:"link"`
 		Entries []struct {
-			Title string `xml:"title"`
-			Links []struct {
-				Href string `xml:"href,attr"`
-				Rel  string `xml:"rel,attr"`
-				Type string `xml:"type,attr"`
-			} `xml:"link"`
+			Title string        `xml:"title"`
+			Links []catalogLink `xml:"link"`
 		} `xml:"entry"`
 	}
 	type expectedCopy struct {
@@ -203,7 +207,7 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 	}
 	expectDeniedCatalog := func(reason string, access db.OPDSAccess) {
 		t.Helper()
-		if items, err := repository.ListEPUBs(t.Context(), access, 51, 0); !errors.Is(err, db.ErrNotFound) || len(items) != 0 {
+		if items, err := repository.ListEPUBs(t.Context(), access, "Reader", 51, 0); !errors.Is(err, db.ErrNotFound) || len(items) != 0 {
 			t.Errorf("catalog using %s returned %d copies and %v, want not found", reason, len(items), err)
 		}
 	}
@@ -267,6 +271,96 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 	}
 	check(http.MethodGet, download(foreignID), "", basic, http.StatusNotFound)
 	check(http.MethodGet, download(pendingID), "", basic, http.StatusNotFound)
+	{
+		const descriptionType = "application/opensearchdescription+xml"
+		check(http.MethodGet, searchDescription, "", nil, http.StatusUnauthorized)
+		var page acquisitionPage
+		if err := xml.Unmarshal(feed.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(page.Links, func(link catalogLink) bool {
+			return link.Rel == "search" && link.Href == searchDescription && link.Type == descriptionType
+		}) {
+			t.Fatalf("missing OpenSearch discovery link: %+v", page.Links)
+		}
+		description := doRequestRaw(t, e, http.MethodGet, searchDescription, "", "", basic)
+		head := doRequestRaw(t, e, http.MethodHead, searchDescription, "", "", basic)
+		if description.Code != http.StatusOK || description.Header().Get("Content-Type") != descriptionType ||
+			description.Header().Get("Cache-Control") != "private, no-store" ||
+			head.Code != http.StatusOK || head.Body.Len() != 0 ||
+			head.Header().Get("Content-Length") != fmt.Sprint(description.Body.Len()) {
+			t.Fatalf("unexpected OpenSearch GET/HEAD responses: %v / %v", description.Result(), head.Result())
+		}
+		var descriptor struct {
+			XMLName xml.Name `xml:"http://a9.com/-/spec/opensearch/1.1/ OpenSearchDescription"`
+			URL     struct {
+				Template string `xml:"template,attr"`
+				Type     string `xml:"type,attr"`
+			} `xml:"Url"`
+		}
+		if err := xml.Unmarshal(description.Body.Bytes(), &descriptor); err != nil {
+			t.Fatal(err)
+		}
+		if descriptor.URL.Template != catalog+"?q={searchTerms}" || descriptor.URL.Type != feed.Header().Get("Content-Type") {
+			t.Fatalf("unexpected OpenSearch template: %+v", descriptor.URL)
+		}
+		search := func(query string) string {
+			return strings.ReplaceAll(descriptor.URL.Template, "{searchTerms}", url.QueryEscape(query))
+		}
+		for _, tc := range []struct {
+			query string
+			want  []expectedCopy
+		}{
+			{" a & b <reader> ", copies[1:3]},
+			{"_Reader_", copies[3:]},
+			{"%2F! 界", copies[:1]},
+			{"%_", nil},
+			{"Second library EPUB", nil},
+			{"Pending EPUB", nil},
+			{"  ", copies},
+		} {
+			t.Logf("checking title search for %q", tc.query)
+			expectEntries([]byte(check(http.MethodGet, search(tc.query), "", basic, http.StatusOK)), tc.want)
+		}
+		for _, invalid := range []string{"\x00", "\xff", strings.Repeat("x", 1025)} {
+			check(http.MethodGet, search(invalid), "", basic, http.StatusBadRequest)
+		}
+		check(http.MethodGet, catalog+"?q=%ZZ", "", basic, http.StatusBadRequest)
+		check(http.MethodGet, catalog+"?q=one;two", "", basic, http.StatusBadRequest)
+		for range 49 {
+			publish(first.ID, work, epub, true)
+		}
+		firstPage := search(title)
+		page = acquisitionPage{}
+		if err := xml.Unmarshal([]byte(check(http.MethodGet, firstPage, "", basic, http.StatusOK)), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Entries) != 50 {
+			t.Fatalf("search returned %d entries on its first page", len(page.Entries))
+		}
+		next := ""
+		for _, link := range page.Links {
+			if link.Rel == "next" {
+				next = link.Href
+			}
+		}
+		if next == "" {
+			t.Fatal("missing next search page")
+		}
+		firstEntries := page.Entries
+		page = acquisitionPage{}
+		if err := xml.Unmarshal([]byte(check(http.MethodGet, next, "", basic, http.StatusOK)), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Entries) != 1 || !strings.HasPrefix(page.Entries[0].Title, title+" - ") {
+			t.Fatalf("unexpected second search page: %+v", page.Entries)
+		}
+		for _, entry := range firstEntries {
+			if entry.Title == page.Entries[0].Title {
+				t.Fatalf("search repeated an EPUB across pages: %q", entry.Title)
+			}
+		}
+	}
 	seedBookAuthzMembership(t, database, first.ID, reader.UserID, models.InvitationRoleRevoked)
 	expectDeniedCatalog("a stale library grant", access)
 	expectCatalogChallenge()
@@ -279,5 +373,7 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 	check(http.MethodDelete, path, "", readerHeaders, http.StatusNoContent)
 	expectDeniedCatalog("a stale credential", access)
 	expectCatalogChallenge()
+	check(http.MethodGet, searchDescription, "", basic, http.StatusUnauthorized)
+	check(http.MethodGet, catalog+"?q=Reader", "", basic, http.StatusUnauthorized)
 	check(http.MethodGet, download(assetID), "", basic, http.StatusUnauthorized)
 }
