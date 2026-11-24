@@ -333,6 +333,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Check for cancellation before publishing a local media write so retries can reuse the same key and existing files stay intact.
+
 - Open the catalog for library members after sign-in without routing them through instance administrator setup.
 
 - Keep the current bearer session usable when renewal cannot load the user's roles. OIDC login also avoids creating an undisclosed session when the same lookup fails.

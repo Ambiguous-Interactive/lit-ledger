@@ -52,6 +52,9 @@ Security note: any directory listed in `FS_BROWSE_ROOTS` is reachable through th
 ### Media storage
 
 Uploaded library files are stored through a provider chosen at startup.
+If the local provider detects cancellation before publication, it discards the
+write so a retry can reuse the same key. If a file already exists at that key,
+it stays readable until a successful replacement.
 
 | Variable                            | Default            | Description                                                                                                |
 | ----------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |

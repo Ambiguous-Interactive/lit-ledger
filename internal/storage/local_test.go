@@ -275,6 +275,18 @@ func TestLocalProviderPutLeavesNoTemporaryFileOnReaderFailure(t *testing.T) {
 	}
 }
 
+func TestLocalProviderPutRejectsMissingReader(t *testing.T) {
+	t.Parallel()
+	provider := newTestProvider(t)
+
+	if _, err := provider.Put(t.Context(), "library/book.epub", nil, PutOptions{}); err == nil {
+		t.Fatal("Put() with a missing reader succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(provider.Root(), "library")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat() after rejecting the missing reader = %v, want os.ErrNotExist", err)
+	}
+}
+
 func TestLocalProviderCreatesOwnerOnlyPaths(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		// Go does not map Unix mode bits onto Windows ACLs: Perm() reports
@@ -330,6 +342,76 @@ func TestLocalProviderHonoursContextCancellation(t *testing.T) {
 		t.Errorf("ReadRange() error = %v, want context.Canceled", err)
 	}
 }
+
+func TestLocalProviderPutCancelsDuringRead(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		final  error
+		exists bool
+	}{
+		{name: "interrupted new object"},
+		{name: "interrupted replacement at EOF", final: io.EOF, exists: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			provider := newTestProvider(t)
+			const key = "library/book.epub"
+			if tc.exists {
+				mustPut(t, provider, key, "original")
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			reads := 0
+			body := uploadReaderFunc(func(p []byte) (int, error) {
+				reads++
+				switch reads {
+				case 1:
+					return copy(p, "first chunk"), nil
+				case 2:
+					cancel()
+					return copy(p, "second chunk"), tc.final
+				default:
+					return 0, io.EOF
+				}
+			})
+
+			if _, err := provider.Put(ctx, key, body, PutOptions{}); !errors.Is(err, context.Canceled) {
+				t.Errorf("Put() error = %v, want context.Canceled", err)
+			}
+			if reads != 2 {
+				t.Errorf("reader called %d times, want 2", reads)
+			}
+			if tc.exists {
+				if got := readAllOf(t, provider, t.Context(), key); got != "original" {
+					t.Errorf("Get() after cancellation = %q, want original", got)
+				}
+			} else if _, err := provider.Stat(t.Context(), key); !errors.Is(err, ErrNotFound) {
+				t.Errorf("Stat() after cancellation = %v, want ErrNotFound", err)
+			}
+			entries, err := os.ReadDir(filepath.Join(provider.Root(), "library"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if !tc.exists || entry.Name() != "book.epub" {
+					t.Errorf("Put() left %q behind after cancellation", entry.Name())
+				}
+			}
+
+			mustPut(t, provider, key, "retried upload")
+			if got := readAllOf(t, provider, t.Context(), key); got != "retried upload" {
+				t.Errorf("Get() after retry = %q, want retried upload", got)
+			}
+		})
+	}
+}
+
+type uploadReaderFunc func([]byte) (int, error)
+
+func (f uploadReaderFunc) Read(p []byte) (int, error) { return f(p) }
 
 // Concurrent writers to one key must never expose a partially written object:
 // atomic rename is the property that makes a reader's view all-or-nothing.

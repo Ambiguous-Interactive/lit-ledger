@@ -90,7 +90,9 @@ func resolve(key string) (string, error) {
 	return filepath.FromSlash(key), nil
 }
 
-// Put writes r to key, replacing any existing object atomically.
+// Put writes r to key, replacing any existing object atomically. It checks
+// for cancellation between reads and before publishing the object. The
+// caller's reader is responsible for unblocking an in-flight Read.
 func (p *LocalProvider) Put(ctx context.Context, key string, r io.Reader, opts PutOptions) (info ObjectInfo, err error) {
 	if r == nil {
 		return ObjectInfo{}, errors.New("storage: put requires a reader")
@@ -125,9 +127,12 @@ func (p *LocalProvider) Put(ctx context.Context, key string, r io.Reader, opts P
 		err = errors.Join(err, closeAndRemoveTemp(p.root, tempName, temp))
 	}()
 
-	written, copyErr := io.Copy(temp, r)
+	written, copyErr := io.Copy(temp, uploadReader{ctx: ctx, reader: r})
 	if copyErr != nil {
 		return ObjectInfo{}, fmt.Errorf("storage: writing object: %w", copyErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return ObjectInfo{}, err
 	}
 	// Flush to disk before the rename so a crash cannot leave a committed name
 	// pointing at unwritten data.
@@ -136,6 +141,9 @@ func (p *LocalProvider) Put(ctx context.Context, key string, r io.Reader, opts P
 	}
 	if err := temp.Close(); err != nil {
 		return ObjectInfo{}, fmt.Errorf("storage: closing object: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return ObjectInfo{}, err
 	}
 	if err := p.root.Rename(tempName, name); err != nil {
 		return ObjectInfo{}, fmt.Errorf("storage: committing object: %w", err)
@@ -152,6 +160,18 @@ func (p *LocalProvider) Put(ctx context.Context, key string, r io.Reader, opts P
 		ContentType: opts.ContentType,
 		ModifiedAt:  stat.ModTime(),
 	}, nil
+}
+
+type uploadReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r uploadReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }
 
 // createTemp opens an exclusively created scratch file in dir. os.Root has no
