@@ -20,13 +20,14 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
+	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/testutil"
 )
 
-func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
-	const timeout = 5 * time.Second
+const uploadScanTestTimeout = 5 * time.Second
 
+func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 	socket := testutil.TempUnixSocketPath(t, "clamd.sock")
 	listener := testutil.MustListenUnixSocket(t, socket).(*net.UnixListener)
 	t.Cleanup(func() { _ = listener.Close() })
@@ -48,28 +49,7 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 	seedBookAuthzMembership(t, database, library.ID, uploader.UserID, models.InvitationRoleContributor)
 	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleReader)
 
-	startServer := func() (*echo.Echo, func() error) {
-		t.Helper()
-		e := echo.New()
-		e.HTTPErrorHandler = api.ErrorHandler
-		workers := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
-		t.Cleanup(workers.StopBackground)
-		if err := workers.IdentityCleanup.Start(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		stop := func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
-			return workers.IdentityCleanup.Stop(ctx)
-		}
-		t.Cleanup(func() {
-			if err := stop(); err != nil {
-				t.Error(err)
-			}
-		})
-		return e, stop
-	}
-	e, stop := startServer()
+	e, stop := startUploadScanTestServer(t, database, cfg)
 
 	content := privateIntakeEPUB(t)
 	stage := func(id string, status int, message string) string {
@@ -82,7 +62,7 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 			t.Fatalf("reserving EPUB returned %d: %s", rec.Code, rec.Body)
 		}
 		headers["Content-Type"] = "application/octet-stream"
-		deadline := time.Now().Add(timeout)
+		deadline := time.Now().Add(uploadScanTestTimeout)
 		for {
 			rec := doRequestWithHeaders(t, e, http.MethodPut, "/api/upload-session-content"+query, content, headers)
 			body := rec.Body.String()
@@ -98,56 +78,9 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 		return session
 	}
 
-	receive := func() net.Conn {
-		t.Helper()
-		if err := listener.SetDeadline(time.Now().Add(timeout)); err != nil {
-			t.Fatal(err)
-		}
-		conn, err := listener.Accept()
-		if err != nil {
-			t.Fatalf("ClamAV did not receive a staged EPUB: %v", err)
-		}
-		t.Cleanup(func() { _ = conn.Close() })
-		if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-			t.Fatal(err)
-		}
-		input := bufio.NewReader(conn)
-		if command, err := input.ReadString(0); err != nil || command != "zINSTREAM\x00" {
-			t.Fatalf("ClamAV command = %q, error=%v", command, err)
-		}
-		var received strings.Builder
-		for {
-			var size uint32
-			if err := binary.Read(input, binary.BigEndian, &size); err != nil {
-				t.Fatal(err)
-			}
-			if size == 0 {
-				break
-			}
-			if int64(size) > int64(len(content)-received.Len()) {
-				t.Fatalf("scanner received excess bytes: %d", size)
-			}
-			if _, err := io.CopyN(&received, input, int64(size)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if received.String() != content {
-			t.Fatal("ClamAV received a different file")
-		}
-		return conn
-	}
-	reply := func(conn net.Conn, verdict string) {
-		t.Helper()
-		if _, err := io.WriteString(conn, verdict+"\x00"); err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
 	expect := func(url, status, scanStatus string) {
 		t.Helper()
-		deadline := time.Now().Add(timeout)
+		deadline := time.Now().Add(uploadScanTestTimeout)
 		for {
 			rec := doRequestWithHeaders(t, e, http.MethodGet, url, "", bearer(uploader.Token))
 			body := rec.Body.String()
@@ -166,9 +99,9 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 	}
 	const retryID = "79d0b601-f027-4db6-a1b2-169aa43fc9e2"
 	session := stage(retryID, http.StatusOK, "")
-	conn := receive()
+	conn := receiveClamdEPUB(t, listener, content)
 	expect(session, "uploaded", "scanning")
-	reply(conn, "stream: scanner busy ERROR")
+	replyClamdEPUB(t, conn, "stream: scanner busy ERROR")
 	expect(session, "uploaded", "failed")
 	stage(retryID, http.StatusOK, "")
 	if rec := doRequestWithHeaders(t, e, http.MethodGet, session, "", bearer(reader.Token)); rec.Code != http.StatusNotFound {
@@ -177,10 +110,10 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 
 	const infectedID = "8ec0befb-53d0-45b1-ab6d-99f189c8715a"
 	infected := stage(infectedID, http.StatusOK, "")
-	conn = receive()
+	conn = receiveClamdEPUB(t, listener, content)
 	expect(infected, "uploaded", "scanning")
 	expect(session, "uploaded", "failed")
-	reply(conn, "stream: TestThreat FOUND")
+	replyClamdEPUB(t, conn, "stream: TestThreat FOUND")
 	expect(infected, "rejected", "infected")
 	stage(infectedID, http.StatusConflict, "resource already exists")
 	infectedPath := filepath.Join(cfg.Storage.LocalRoot, "intake", fmt.Sprint(library.ID), fmt.Sprint(uploader.UserID), infectedID, "ebook")
@@ -190,28 +123,99 @@ func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
 
 	const restartID = "fdbc4bd1-0ca5-488a-88ac-3d31bd668fb8"
 	interrupted := stage(restartID, http.StatusOK, "")
-	conn = receive()
+	conn = receiveClamdEPUB(t, listener, content)
 	expect(interrupted, "uploaded", "scanning")
 	if err := stop(); err != nil {
 		t.Fatalf("worker did not stop while awaiting ClamAV verdict: %v", err)
 	}
 	expect(interrupted, "uploaded", "scanning")
-	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(uploadScanTestTimeout)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("stopping worker did not close the scanner connection: %v", err)
 	}
 
-	e, _ = startServer()
-	conn = receive()
+	e, _ = startUploadScanTestServer(t, database, cfg)
+	conn = receiveClamdEPUB(t, listener, content)
 	expect(session, "uploaded", "scanning")
-	reply(conn, "stream: OK")
+	replyClamdEPUB(t, conn, "stream: OK")
 	expect(session, "uploaded", "clean")
-	reply(receive(), "stream: OK")
+	replyClamdEPUB(t, receiveClamdEPUB(t, listener, content), "stream: OK")
 	expect(interrupted, "uploaded", "clean")
 	if _, err := os.Stat(infectedPath); !os.IsNotExist(err) {
 		t.Fatalf("startup cleanup left infected bytes in place: %v", err)
 	}
 	expect(infected, "rejected", "infected")
+}
+
+func startUploadScanTestServer(t *testing.T, database *db.DB, cfg *config.Config) (*echo.Echo, func() error) {
+	t.Helper()
+	e := echo.New()
+	e.HTTPErrorHandler = api.ErrorHandler
+	workers := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
+	t.Cleanup(workers.StopBackground)
+	if err := workers.IdentityCleanup.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), uploadScanTestTimeout)
+		defer cancel()
+		return workers.IdentityCleanup.Stop(ctx)
+	}
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return e, stop
+}
+
+func receiveClamdEPUB(t *testing.T, listener *net.UnixListener, content string) net.Conn {
+	t.Helper()
+	if err := listener.SetDeadline(time.Now().Add(uploadScanTestTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("ClamAV did not receive a staged EPUB: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if err := conn.SetReadDeadline(time.Now().Add(uploadScanTestTimeout)); err != nil {
+		t.Fatal(err)
+	}
+	input := bufio.NewReader(conn)
+	if command, err := input.ReadString(0); err != nil || command != "zINSTREAM\x00" {
+		t.Fatalf("ClamAV command = %q, error=%v", command, err)
+	}
+	var received strings.Builder
+	for {
+		var size uint32
+		if err := binary.Read(input, binary.BigEndian, &size); err != nil {
+			t.Fatal(err)
+		}
+		if size == 0 {
+			break
+		}
+		if int64(size) > int64(len(content)-received.Len()) {
+			t.Fatalf("scanner received excess bytes: %d", size)
+		}
+		if _, err := io.CopyN(&received, input, int64(size)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if received.String() != content {
+		t.Fatal("ClamAV received a different file")
+	}
+	return conn
+}
+
+func replyClamdEPUB(t *testing.T, conn net.Conn, verdict string) {
+	t.Helper()
+	if _, err := io.WriteString(conn, verdict+"\x00"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
 }

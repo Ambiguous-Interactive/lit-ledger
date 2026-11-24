@@ -266,6 +266,11 @@ func assertStagedFiles(t *testing.T, root, want string) {
 
 func privateIntakeEPUB(t *testing.T) string {
 	t.Helper()
+	return privateIntakeEPUBEdition(t, "162623d8-005d-4de9-a477-08f288b11ebf", "Test")
+}
+
+func privateIntakeEPUBEdition(t *testing.T, editionID, chapter string) string {
+	t.Helper()
 	var epub bytes.Buffer
 	writer := zip.NewWriter(&epub)
 	add := func(name, body string, method uint16) {
@@ -280,8 +285,8 @@ func privateIntakeEPUB(t *testing.T) string {
 	}
 	add("mimetype", "application/epub+zip", zip.Store)
 	add("META-INF/container.xml", `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:other="urn:example:additional-metadata" version="1.0"><rootfiles><other:rootfile full-path="alternate.opf"/><rootfile full-path="./Test%20Book.opf" media-type="application/oebps-package+xml" other:full-path="alternate.opf"/></rootfiles></container>`, zip.Deflate)
-	add("Test Book.opf", `<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:162623d8-005d-4de9-a477-08f288b11ebf</dc:identifier><dc:title>Test Book</dc:title><dc:creator>Test Author</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2024-01-01T00:00:00Z</meta></metadata><manifest><item id="content" href="book.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="content"/></spine></package>`, zip.Deflate)
-	add("book.xhtml", `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en"><head><title>Test Book</title></head><body><nav epub:type="toc"><ol><li><a href="#test">Test</a></li></ol></nav><h1 id="test">Test</h1></body></html>`, zip.Deflate)
+	add("Test Book.opf", fmt.Sprintf(`<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:%s</dc:identifier><dc:title>Test Book</dc:title><dc:creator>Test Author</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2024-01-01T00:00:00Z</meta></metadata><manifest><item id="content" href="book.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="content"/></spine></package>`, editionID), zip.Deflate)
+	add("book.xhtml", fmt.Sprintf(`<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en"><head><title>Test Book</title></head><body><nav epub:type="toc"><ol><li><a href="#test">Test</a></li></ol></nav><h1 id="test">%s</h1></body></html>`, chapter), zip.Deflate)
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}

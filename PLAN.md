@@ -188,12 +188,11 @@ S3 storage.
 
 ### Acceptance Criteria
 
-- A contributor can upload a file to an authorized library. Verify interruption
-  and retry during [reviewed EPUB intake](https://github.com/Ambiguous-Interactive/lit-ledger/issues/187).
+- A contributor can upload to an authorized library through S3 and retry
+  after an interruption.
 - The file is invisible until processing marks it clean.
 - Failed/infected/quarantined files cannot be downloaded or indexed.
 - S3 uploads do not proxy large file bodies through the Go server.
-- The local provider works in development.
 - AWS production refuses to boot with task-local persistent storage for media,
   backups, upload sessions, or asset metadata; RDS and S3 are the durable
   stores.
@@ -244,11 +243,10 @@ Calibre imports, and user uploads.
 
 ### Acceptance Criteria
 
-- Two users can upload different files for the same book without duplicate
-  canonical book rows.
+- Ingestion can match different files to the same canonical work using a work
+  key.
 - A book detail view shows available digital variants and physical holdings
-  according to the viewer's permissions, including a
-  [reviewed EPUB alongside its loaned print counterpart](https://github.com/Ambiguous-Interactive/lit-ledger/issues/187).
+  according to the viewer's permissions.
 - A library admin can mark one variant as superseded or duplicate.
 - Calibre re-sync remains idempotent.
 - Variant, asset, and holding UI follows the design-system book-detail pattern:
