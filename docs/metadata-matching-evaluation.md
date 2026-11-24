@@ -116,10 +116,14 @@ ISBN strata count records with an ISBN claim, including unverified claims.
   target when the wrong record supplies an ISBN and a cover. This sample
   supports collecting more labeled real responses before tuning the gate.
   [Follow-up #215](https://github.com/Ambiguous-Interactive/lit-ledger/issues/215)
-- **Unicode.** Exact keys matched across both runtimes on 28/30 holdout
+- **Unicode.** The original exact keys matched across both runtimes on 28/30 holdout
   pairs, including U+105C0 in the Todhri cases. On the two 65-mark cases,
   Go's final NFC rendering inserted two U+034F markers per key. Chromium's
   keys matched after removing those markers. Both runtimes grouped the
-  equivalent pair and separated the distinct pair. Chromium is the
-  browser exercised by the repository's end-to-end configuration.
-  [Follow-up #213](https://github.com/Ambiguous-Interactive/lit-ledger/issues/213)
+  equivalent pair and separated the distinct pair. Go and Chromium now
+  use canonically decomposed candidate keys and agree on all 30 of the
+  same holdout pairs. The 30 picker and bulk decisions stayed the same
+  after the Unicode change. The shared identity fixture also checks that
+  a mark reorders across a stream-safe boundary and that a different
+  mark still distinguishes the titles.
+  [Implementation #213](https://github.com/Ambiguous-Interactive/lit-ledger/issues/213)

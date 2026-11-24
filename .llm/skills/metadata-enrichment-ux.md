@@ -263,6 +263,9 @@ Enforcement: `web/src/lib/__tests__/candidates.test.ts::"dedupKeyForCandidate pa
 and `internal/metadata/merge_best_test.go::TestDedupKey_MirrorsFrontend`
 read the same labeled fixture in `testdata/metadata-candidate-identity.json`.
 Candidates without enough identity evidence retain their own selection key.
+Fallback text keys use canonical decomposition and retain the relative order
+of marks with the same combining class. A field exceeding 4,096 decomposed
+code points prevents text grouping. A valid ISBN can still identify the candidate.
 Bulk enrichment only fills edition fields from candidates with matching ISBN
 evidence. Confidence scoring has its own normalization policy.
 

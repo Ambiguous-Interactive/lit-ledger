@@ -18,6 +18,32 @@ describe("dedupKeyForCandidate parity with backend", () => {
     ).toHaveLength(groups);
     expect(candidates.map(dedupKeyForCandidate)).toEqual(keys);
   });
+
+  it("bounds identity text before and after decomposition", () => {
+    const prefix = "\u{10428}".repeat(4094);
+    const authors = ["Luna West"];
+    const candidates = [
+      { title: prefix + "é", authors },
+      { title: prefix + "ế", authors },
+      { title: prefix + "e\u0302\u0301", authors },
+      { title: "Atlas", authors, publishers: [prefix + "ế"] },
+      { title: prefix + "ế", authors, isbn13: "9780441172719" },
+    ].map((metadata) => ({ metadata, confidence: 0.95 }));
+
+    expect(candidates.map(dedupKeyForCandidate)).toEqual([
+      `tk:${prefix}e\u0301|luna west`,
+      "",
+      "",
+      "",
+      "isbn13:9780441172719",
+    ]);
+    expect(
+      collectCandidateGroups({
+        merged: {},
+        sources: [{ source: "google", candidates }],
+      }),
+    ).toHaveLength(5);
+  });
 });
 
 describe("candidate group ordering", () => {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -385,6 +386,29 @@ func TestDedupKey_MirrorsFrontend(t *testing.T) {
 			}
 			if got != tc.Keys {
 				t.Errorf("candidate keys = %q, want %q", got, tc.Keys)
+			}
+		})
+	}
+}
+
+func TestDedupKey_BoundsDecomposedIdentityText(t *testing.T) {
+	t.Parallel()
+	prefix := strings.Repeat("\U00010428", 4094)
+	authors := []string{"Luna West"}
+	for _, tc := range []struct {
+		name string
+		md   BookMetadata
+		want string
+	}{
+		{"fits after decomposition", BookMetadata{Title: prefix + "é", Authors: authors}, "tk:" + prefix + "e\u0301|luna west"},
+		{"exceeds after decomposition", BookMetadata{Title: prefix + "ế", Authors: authors}, ""},
+		{"exceeds before decomposition", BookMetadata{Title: prefix + "e\u0302\u0301", Authors: authors}, ""},
+		{"oversized edition hint", BookMetadata{Title: "Atlas", Authors: authors, Publishers: []string{prefix + "ế"}}, ""},
+		{"verified identifier", BookMetadata{Title: prefix + "ế", Authors: authors, ISBN13: "9780441172719"}, "isbn13:9780441172719"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DedupKeyForCandidate(Candidate{Metadata: tc.md}); got != tc.want {
+				t.Errorf("candidate key matches = false (got %d bytes, want %d)", len(got), len(tc.want))
 			}
 		})
 	}

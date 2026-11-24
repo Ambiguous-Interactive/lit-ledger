@@ -24,11 +24,23 @@ export interface CandidateGroup {
 }
 
 // Match normalizeCandidateText in internal/metadata/merge_best.go.
-function normalizeCandidateText(value: string): string {
+const MAX_CANDIDATE_IDENTITY_CODE_POINTS = 4096;
+
+function normalizeCandidateText(value: string): string | null {
+  let input = "";
+  let count = 0;
+  for (const char of value) {
+    if (char === "\u034f") continue;
+    if (++count > MAX_CANDIDATE_IDENTITY_CODE_POINTS) return null;
+    input += char;
+  }
+
+  count = 0;
   let normalized = "";
   let inWord = false;
   let hasIdentity = false;
-  for (const char of value.normalize("NFD")) {
+  for (const char of input.normalize("NFD")) {
+    if (++count > MAX_CANDIDATE_IDENTITY_CODE_POINTS) return null;
     if (/[\p{L}\p{N}]/u.test(char)) {
       normalized += char === "ς" ? "σ" : char.toLowerCase();
       inWord = true;
@@ -36,9 +48,6 @@ function normalizeCandidateText(value: string): string {
     } else if (char === "+" || char === "#") {
       normalized += char;
       inWord = true;
-    } else if (char === "\u034f") {
-      // Go's normalizer inserts this marker to bound long mark runs.
-      continue;
     } else if (/\p{M}/u.test(char)) {
       if (inWord) {
         normalized += char;
@@ -48,7 +57,7 @@ function normalizeCandidateText(value: string): string {
       inWord = false;
     }
   }
-  return hasIdentity ? normalized.trimEnd().normalize("NFC") : "";
+  return hasIdentity ? normalized.trimEnd() : "";
 }
 
 function normalizedISBN(value: string | undefined): string {
@@ -109,6 +118,7 @@ export function dedupKeyForCandidate(c: Candidate): string {
     metadata.publicationDate ?? "",
     metadata.publishers?.[0] ?? "",
   ].map(normalizeCandidateText);
+  if (edition.includes(null)) return "";
   return edition.some(Boolean) ? `${key}|${edition.join("|")}` : key;
 }
 

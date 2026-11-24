@@ -38,7 +38,7 @@
       "title": "Café noir",
       "authors": ["Jürgen"]
     },
-    "keys": ["tk:café noir|jürgen", "tk:café noir|jürgen"],
+    "keys": ["tk:café noir|jürgen", "tk:café noir|jürgen"],
     "groups": 1
   },
   {
@@ -51,7 +51,7 @@
       "title": "Война и мир",
       "authors": ["ЛЕВ ТОЛСТОЙ"]
     },
-    "keys": ["tk:война и мир|лев толстой", "tk:война и мир|лев толстой"],
+    "keys": ["tk:война и мир|лев толстой", "tk:война и мир|лев толстой"],
     "groups": 1
   },
   {
@@ -250,7 +250,7 @@
       "title": "Má",
       "authors": ["Hồ"]
     },
-    "keys": ["tk:ma|hồ", "tk:má|hồ"],
+    "keys": ["tk:ma|hồ", "tk:má|hồ"],
     "groups": 2
   },
   {
@@ -407,6 +407,45 @@
       "authors": ["Jane"]
     },
     "keys": ["", ""],
+    "groups": 2
+  },
+  {
+    "name": "long canonical combining runs agree across reorder and joiner boundaries",
+    "left": {
+      "title": "Á́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́͏̣́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ Atlas",
+      "authors": ["Luna West"]
+    },
+    "right": {
+      "title": "Ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ Atlas",
+      "authors": ["Luna West"]
+    },
+    "keys": ["tk:ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ atlas|luna west", "tk:ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ atlas|luna west"],
+    "groups": 1
+  },
+  {
+    "name": "a distinct mark survives a long combining run",
+    "left": {
+      "title": "Ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ Atlas",
+      "authors": ["Luna West"]
+    },
+    "right": {
+      "title": "Ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́̀ Atlas",
+      "authors": ["Luna West"]
+    },
+    "keys": ["tk:ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ atlas|luna west", "tk:ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́̀ atlas|luna west"],
+    "groups": 2
+  },
+  {
+    "name": "equal-class mark order stays distinct across long combining boundaries",
+    "left": {
+      "title": "Ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́̀́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ Atlas",
+      "authors": ["Luna West"]
+    },
+    "right": {
+      "title": "Ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́̀́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ Atlas",
+      "authors": ["Luna West"]
+    },
+    "keys": ["tk:ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́̀́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ atlas|luna west", "tk:ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́̀́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ atlas|luna west"],
     "groups": 2
   }
 ]

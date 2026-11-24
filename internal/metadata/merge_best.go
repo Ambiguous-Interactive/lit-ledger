@@ -230,30 +230,57 @@ func dedupKeyForBookMetadata(md BookMetadata) string {
 	if len(md.Authors) == 0 {
 		return ""
 	}
-	title := normalizeCandidateText(md.Title)
-	author := normalizeCandidateText(md.Authors[0])
-	if title == "" || author == "" {
-		return ""
-	}
-	key := "tk:" + title + "|" + author
-	language := normalizeCandidateText(md.Language)
-	publication := normalizeCandidateText(md.PublicationDate)
-	var publisher string
+	fields := [5]string{md.Title, md.Authors[0], md.Language, md.PublicationDate, ""}
 	if len(md.Publishers) > 0 {
-		publisher = normalizeCandidateText(md.Publishers[0])
+		fields[4] = md.Publishers[0]
 	}
-	if language != "" || publication != "" || publisher != "" {
-		key += "|" + language + "|" + publication + "|" + publisher
+	for i, field := range fields {
+		normalized, ok := normalizeCandidateText(field)
+		if !ok || (i < 2 && normalized == "") {
+			return ""
+		}
+		fields[i] = normalized
 	}
-	return key
+	if fields[2] != "" || fields[3] != "" || fields[4] != "" {
+		return "tk:" + strings.Join(fields[:], "|")
+	}
+	return "tk:" + strings.Join(fields[:2], "|")
 }
+
+// Count both before decomposition and after expansion so equivalent
+// spellings agree on whether a field can supply a key.
+const maxCandidateIdentityRunes = 4096
+
+const combiningGraphemeJoiner = '\u034f'
 
 // Keep this in sync with web/src/lib/candidates.ts. Canonical normalization
 // equates spellings that differ only in Unicode composition.
-func normalizeCandidateText(s string) string {
+func normalizeCandidateText(s string) (string, bool) {
+	var input strings.Builder
+	count := 0
+	for _, r := range s {
+		if r == combiningGraphemeJoiner {
+			continue
+		}
+		count++
+		if count > maxCandidateIdentityRunes {
+			return "", false
+		}
+		input.WriteRune(r)
+	}
+	count = 0
+	insertedJoiner := false
 	var normalized strings.Builder
 	inWord, hasIdentity := false, false
-	for _, r := range norm.NFD.String(s) {
+	for _, r := range norm.NFD.String(input.String()) {
+		if r == combiningGraphemeJoiner {
+			insertedJoiner = true
+			continue
+		}
+		count++
+		if count > maxCandidateIdentityRunes {
+			return "", false
+		}
 		switch {
 		case unicode.IsLetter(r), unicode.IsNumber(r):
 			r = unicode.ToLower(r)
@@ -265,8 +292,6 @@ func normalizeCandidateText(s string) string {
 		case r == '+' || r == '#':
 			normalized.WriteRune(r)
 			inWord = true
-		case r == '\u034f':
-			// Go's normalizer inserts this marker to bound long mark runs.
 		case unicode.IsMark(r):
 			if inWord {
 				normalized.WriteRune(r)
@@ -279,7 +304,40 @@ func normalizeCandidateText(s string) string {
 		}
 	}
 	if !hasIdentity {
-		return ""
+		return "", true
 	}
-	return norm.NFC.String(strings.TrimSuffix(normalized.String(), " "))
+	key := strings.TrimSuffix(normalized.String(), " ")
+	if insertedJoiner {
+		key = orderCandidateMarks(key)
+	}
+	return key, true
+}
+
+// Go's stream-safe decomposition orders marks on either side of an inserted
+// joiner independently. Restore canonical order across those boundaries.
+func orderCandidateMarks(s string) string {
+	type mark struct {
+		value rune
+		class uint8
+	}
+	var ordered strings.Builder
+	var marks []mark
+	writeMarks := func() {
+		slices.SortStableFunc(marks, func(a, b mark) int { return int(a.class) - int(b.class) })
+		for _, m := range marks {
+			ordered.WriteRune(m.value)
+		}
+		marks = marks[:0]
+	}
+	for _, r := range s {
+		class := norm.NFD.PropertiesString(string(r)).CCC()
+		if class == 0 {
+			writeMarks()
+			ordered.WriteRune(r)
+		} else {
+			marks = append(marks, mark{value: r, class: class})
+		}
+	}
+	writeMarks()
+	return ordered.String()
 }
