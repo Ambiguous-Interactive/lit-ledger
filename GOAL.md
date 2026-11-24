@@ -26,6 +26,14 @@ Fix production defects in production code and test defects in tests. Rewrite or 
 
 - Review the changed path for simplifications that preserve behavior. Can the layer that owns a rule eliminate duplicated checks or scattered branches? Does a wrapper clarify a contract? If related writes fail partway, what state can the user see? Prioritize findings by concrete consequence and rerun the behavior checks after simplifying.
 - Commit and push small, coherent changes in one PR per session. Address actionable feedback and CI failures before starting the next task. For large changes and explicit adversarial reviews, follow the [bounded retrospective](./.llm/skills/agentic-retrospective-loop.md), including its recheck and escalation rules.
+- Treat confirmed CodeRabbit rate limiting on the current PR head as non-blocking once all
+  prior CodeRabbit findings are addressed and a complete feedback scan meets the repository's review
+  requirements. Check inline threads, submitted review bodies, and PR comments, including out-of-diff
+  findings. Record the head SHA, the CodeRabbit rate-limit evidence, and the disposition of its prior
+  findings. A pending or missing review alone is insufficient evidence of throttling. Continue through
+  normal required CI, review, and approval gates without waiting for another CodeRabbit run. A stale
+  CodeRabbit changes request that still blocks GitHub can be dismissed only with existing repository
+  authorization and a recorded rationale tied to the addressed head.
 - Merge an in-scope PR once review feedback is resolved and the current revision passes the [pre-merge gates](./.llm/skills/mandatory-gates.md#tier-3-full-verify--pre-merge), including an explicit successful `CI Success`. If the head changes, verify the new revision before merging. Use the protected squash merge under standing authorization. Confirm the merge in GitHub and inspect CI on the resulting main commit.
 
 ## Record the outcome
