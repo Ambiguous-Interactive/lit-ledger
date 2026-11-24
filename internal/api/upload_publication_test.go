@@ -1,0 +1,237 @@
+package api_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/api"
+	"github.com/wallstop/lit-ledger/internal/config"
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
+	"github.com/wallstop/lit-ledger/internal/storage"
+)
+
+func TestLocalReviewedEPUBPublication(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root := filepath.Join(dir, "media")
+	bus := eventbus.New()
+	t.Cleanup(bus.Close)
+	_, events, cancel := bus.Subscribe([]string{eventbus.TopicBooks}, 4)
+	t.Cleanup(cancel)
+	e, database := setupTestServerWithoutDefaultAuthWithBus(t, &config.Config{
+		DBPath: filepath.Join(dir, "test.db"), DataDir: dir,
+		Storage: storage.Config{Kind: storage.KindLocal, LocalRoot: root},
+	}, bus)
+	library := seedBookAuthzLibrary(t, database, "Publishing library")
+	uploader := seedBookAuthzPrincipal(t, database, "publish-uploader@example.test")
+	legacyUploader := seedBookAuthzPrincipal(t, database, "publish-legacy-uploader@example.test")
+	reader := seedBookAuthzPrincipal(t, database, "publish-reader@example.test")
+	outsider := seedBookAuthzPrincipal(t, database, "publish-outsider@example.test")
+	seedBookAuthzMembership(t, database, library.ID, uploader.UserID, models.InvitationRoleContributor)
+	seedBookAuthzMembership(t, database, library.ID, legacyUploader.UserID, models.InvitationRoleContributor)
+	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleReader)
+	bookID := seedBookAuthzBook(t, database, models.Book{Title: "Publishing book", Source: "manual", LibraryID: library.ID})
+	editions := db.NewEditionsRepository(database)
+	if _, err := editions.Create(t.Context(), &models.Edition{BookID: bookID, Format: "paperback", IsPhysical: true, SourceID: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	existingEditionID, err := editions.Create(t.Context(), &models.Edition{BookID: bookID, Format: "epub", SourceID: "fixture.epub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := db.NewUploadSessionRepository(database)
+	content := privateIntakeEPUB(t)
+	request := func(method, url, payload, token string, want int) string {
+		t.Helper()
+		rec := doRequestWithHeaders(t, e, method, url, payload, bearer(token))
+		if rec.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, url, rec.Code, want, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	list := fmt.Sprintf("/api/book-epub-assets?bookId=%d", bookID)
+	request(http.MethodGet, list, "", outsider.Token, http.StatusNotFound)
+	for _, param := range []string{"limit", "offset"} {
+		t.Run(param, func(t *testing.T) {
+			rec := doRequestWithHeaders(t, e, http.MethodGet, list+"&"+param+"=5", "", bearer(reader.Token))
+			assertPaginationRejectResponse(t, rec, param)
+		})
+	}
+	if got := request(http.MethodGet, list, "", reader.Token, http.StatusOK); !strings.Contains(got, `"data":[]`) {
+		t.Fatalf("the book should have no uploaded EPUBs yet: %s", got)
+	}
+	stageReady := func(id string, userID int64, token string) (string, string) {
+		t.Helper()
+		owner := db.UploadOwner{LibraryID: library.ID, UserID: userID}
+		scope := fmt.Sprintf("?libraryId=%d&uploadId=%s", library.ID, id)
+		reserve := fmt.Sprintf(`{"fileName":"Test.epub","sizeBytes":%d,"sha256":"%x"}`, len(content), sha256.Sum256([]byte(content)))
+		request(http.MethodPut, "/api/upload-sessions"+scope, reserve, token, http.StatusOK)
+		request(http.MethodPut, "/api/upload-session-publication"+scope, "", token, http.StatusConflict)
+		headers := bearer(token)
+		headers["Content-Type"] = "application/octet-stream"
+		if rec := doRequestWithHeaders(t, e, http.MethodPut, "/api/upload-session-content"+scope, content, headers); rec.Code != http.StatusOK {
+			t.Fatalf("staging returned %d: %s", rec.Code, rec.Body)
+		}
+		staged, err := repo.Get(t.Context(), owner, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishValidation(t.Context(), staged.StorageKey, models.UploadEPUBMetadata{Title: "Test Book"}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.StartScan(t.Context(), staged.StorageKey, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishScan(t.Context(), staged.StorageKey, models.UploadScanClean, false); err != nil {
+			t.Fatal(err)
+		}
+		return scope, staged.StorageKey
+	}
+	scope, stageKey := stageReady("b9f8ac83-ade4-4138-a641-dfe84b89ea8c", uploader.UserID, uploader.Token)
+	publish := "/api/upload-session-publication" + scope
+	request(http.MethodPut, publish, "", uploader.Token, http.StatusConflict)
+	request(http.MethodPut, "/api/upload-session-review"+scope, fmt.Sprintf(`{"bookId":%d,"newEdition":true}`, bookID), uploader.Token, http.StatusOK)
+	request(http.MethodPut, publish, "", reader.Token, http.StatusNotFound)
+	request(http.MethodPut, publish, "", "", http.StatusUnauthorized)
+	if got := request(http.MethodGet, list, "", reader.Token, http.StatusOK); !strings.Contains(got, `"data":[]`) {
+		t.Fatalf("a private review became visible before publication: %s", got)
+	}
+	assertNoBooksEvent := func() {
+		t.Helper()
+		select {
+		case event := <-events:
+			t.Fatalf("publication emitted an unexpected books event: %+v", event)
+		default:
+		}
+	}
+	assertNoBooksEvent()
+	first := request(http.MethodPut, publish, "", uploader.Token, http.StatusOK)
+	select {
+	case event := <-events:
+		if event.Action != eventbus.ActionUpdated || event.Resource != nil || len(event.Payload) != 0 ||
+			len(event.Invalidate) != 1 || !slices.Equal(event.Invalidate[0], []string{"books"}) {
+			t.Fatalf("expected a catalog refresh without private attachment details, got %+v", event)
+		}
+	default:
+		t.Fatal("publication did not emit a books refresh")
+	}
+	if got := request(http.MethodPut, publish, "", uploader.Token, http.StatusOK); got != first {
+		t.Fatalf("publication retry created a different attachment: %s vs %s", first, got)
+	}
+	assertNoBooksEvent()
+	if got := request(http.MethodGet, "/api/upload-sessions"+scope, "", uploader.Token, http.StatusOK); !strings.Contains(got, `"status":"published"`) {
+		t.Fatalf("published session did not report completion: %s", got)
+	}
+	request(http.MethodDelete, "/api/upload-sessions"+scope, "", uploader.Token, http.StatusConflict)
+	if rows, err := editions.ListByBookID(t.Context(), bookID); err != nil || len(rows) != 3 {
+		t.Fatalf("expected one new edition alongside the original editions: %v, %v", rows, err)
+	}
+	if got := request(http.MethodGet, fmt.Sprintf("/api/books/%d", bookID), "", reader.Token, http.StatusOK); !strings.Contains(got, `"mediaType":"both"`) {
+		t.Fatalf("the book did not retain its physical availability classification: %s", got)
+	}
+	if got := request(http.MethodGet, list, "", reader.Token, http.StatusOK); !strings.Contains(got, `"format":"epub"`) ||
+		strings.Contains(got, stageKey) || strings.Contains(got, "storageKey") || strings.Contains(got, "uploaderUserId") {
+		t.Fatalf("reader received incorrect or private attachment details: %s", got)
+	}
+	store, err := storage.NewLocalProvider(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	cleaner := services.NewUploadService(repo, store)
+	if _, err := cleaner.Cleanup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(stageKey))); !os.IsNotExist(err) {
+		t.Fatalf("private stage still exists after cleanup: %v", err)
+	}
+	if got := request(http.MethodPut, publish, "", uploader.Token, http.StatusOK); got != first {
+		t.Fatalf("stage cleanup changed publication: %s vs %s", first, got)
+	}
+
+	secondScope, secondStageKey := stageReady("b9f8ac83-ade4-4138-a641-dfe84b89ea8d", legacyUploader.UserID, legacyUploader.Token)
+	secondPublish := "/api/upload-session-publication" + secondScope
+	request(http.MethodPut, "/api/upload-session-review"+secondScope,
+		fmt.Sprintf(`{"bookId":%d,"editionId":%d}`, bookID, existingEditionID), legacyUploader.Token, http.StatusOK)
+	secondStagePath := filepath.Join(root, filepath.FromSlash(secondStageKey))
+	if err := os.WriteFile(secondStagePath, []byte(strings.Repeat("x", len(content))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(http.MethodPut, secondPublish, "", legacyUploader.Token, http.StatusConflict); !strings.Contains(got, "same upload ID") {
+		t.Fatalf("a changed staged file should be repairable: %s", got)
+	}
+	assertNoBooksEvent()
+	if _, err := cleaner.Cleanup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	headers := bearer(legacyUploader.Token)
+	headers["Content-Type"] = "application/octet-stream"
+	if rec := doRequestWithHeaders(t, e, http.MethodPut, "/api/upload-session-content"+secondScope, content, headers); rec.Code != http.StatusOK {
+		t.Fatalf("replacing staged bytes returned %d: %s", rec.Code, rec.Body)
+	}
+	second := request(http.MethodPut, secondPublish, "", legacyUploader.Token, http.StatusOK)
+	if !strings.Contains(second, fmt.Sprintf(`"editionId":%d`, existingEditionID)) {
+		t.Fatalf("publication did not use the selected edition: %s", second)
+	}
+	if rows, err := editions.ListByBookID(t.Context(), bookID); err != nil || len(rows) != 3 {
+		t.Fatalf("publishing to an existing edition created another edition: %v, %v", rows, err)
+	}
+
+	erased, err := db.NewUserRepository(database).PurgeAndTombstoneAccountGuardingLastActiveAdmin(t.Context(), uploader.UserID, models.Now())
+	if err != nil || !erased.Erased {
+		t.Fatalf("erasing uploader: %+v, %v", erased, err)
+	}
+	if _, err := cleaner.Cleanup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier binary can tombstone the account without clearing its EPUB attribution.
+	if _, err := database.Writer().ExecContext(t.Context(), "UPDATE users SET status = 'deleted' WHERE id = ?", legacyUploader.UserID); err != nil {
+		t.Fatal(err)
+	}
+	withoutStore := services.NewUploadService(repo, nil)
+	if removed, err := withoutStore.Cleanup(t.Context()); err != nil || removed != 0 {
+		t.Fatalf("cleaning erased attribution without local storage: count=%d, error=%v", removed, err)
+	}
+	var scrubbed int
+	if err := database.Reader().QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM storage_assets WHERE library_id = ? AND published_at IS NOT NULL
+			AND uploader_user_id IS NULL AND original_filename = '' AND source_upload_key IS NULL
+	`, library.ID).Scan(&scrubbed); err != nil || scrubbed != 2 {
+		t.Fatalf("clearing published attachment attribution: count=%d, error=%v", scrubbed, err)
+	}
+	var results api.ListResponse[models.LibraryEPUBAsset]
+	parseJSON(t, bytes.NewBufferString(request(http.MethodGet, list, "", reader.Token, http.StatusOK)), &results)
+	if len(results.Data) != 2 {
+		t.Fatalf("account erasure removed library attachments: %+v", results.Data)
+	}
+	if want := (api.ListMetadata{Total: 2, Limit: 2, Offset: 0}); results.Meta != want {
+		t.Fatalf("published attachment list metadata = %+v, want %+v", results.Meta, want)
+	}
+	for _, asset := range results.Data {
+		path := filepath.Join(root, "library-asset-"+asset.ID+".epub")
+		raw, err := os.ReadFile(path)
+		if err != nil || string(raw) != content {
+			t.Fatalf("library attachment bytes were lost: %s, %v", asset.ID, err)
+		}
+	}
+	if _, err := editions.DeleteByBookAndSource(t.Context(), bookID, "fixture.epub"); err != nil {
+		t.Fatal(err)
+	}
+	parseJSON(t, bytes.NewBufferString(request(http.MethodGet, list, "", reader.Token, http.StatusOK)), &results)
+	if len(results.Data) != 1 || results.Data[0].EditionID == existingEditionID {
+		t.Fatalf("deleting one edition did not remove only its attachment: %+v", results.Data)
+	}
+	if removed, err := cleaner.Cleanup(t.Context()); err != nil || removed != 1 {
+		t.Fatalf("cleaning orphaned attachment: count=%d, error=%v", removed, err)
+	}
+}

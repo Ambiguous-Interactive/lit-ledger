@@ -160,9 +160,6 @@ S3 storage.
     keys in app config.
 - [ ] Add a `quarantined` state and retention policy for staged objects that
       require review before removal.
-- [ ] Add `storage_assets` or equivalent, tracking storage provider, storage key,
-      hash, size, MIME/sniffed type, original filename, uploader user ID, library
-      ID, scan status, and created/updated timestamps.
 - [ ] Keep durable asset metadata in the database and durable bytes in the
       storage provider: RDS/Postgres holds upload sessions, asset rows,
       ownership, authorization, scan state, checksums, sizes, and provider
@@ -192,8 +189,8 @@ S3 storage.
 
 ### Public Interfaces
 
-- Publish a reviewed clean upload, list assets for a book or edition,
-  and download an authorized clean asset.
+- Download an authorized clean asset and list attachments through the remaining
+  catalog and reader interfaces.
 
 ### Acceptance Criteria
 

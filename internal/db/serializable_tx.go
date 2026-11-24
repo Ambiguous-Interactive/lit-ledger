@@ -23,7 +23,7 @@ const maxSerializableAttempts = 3
 // whose effects are discarded before the next, so any caller-visible state fn
 // mutates must be re-derivable on a retry. SQLite never reports 40001 (its
 // single-writer model serializes writes), so fn runs exactly once there.
-func withSerializableTx[T any](ctx context.Context, db *sql.DB, label string, fn func(*sql.Tx) (T, error)) (T, error) {
+func withSerializableTx[T any](ctx context.Context, db serializableTxBeginner, label string, fn func(*sql.Tx) (T, error)) (T, error) {
 	var lastErr error
 	for attempt := 0; attempt < maxSerializableAttempts; attempt++ {
 		result, err := runSerializableTxAttempt(ctx, db, label, fn)
@@ -36,12 +36,16 @@ func withSerializableTx[T any](ctx context.Context, db *sql.DB, label string, fn
 	return zero, lastErr
 }
 
+type serializableTxBeginner interface {
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}
+
 // runSerializableTxAttempt runs fn once inside a fresh SERIALIZABLE
 // transaction, committing on success and rolling back otherwise. It is the
 // single source of truth for opening a SERIALIZABLE transaction in
 // non-test code (enforced by serializable_tx_contract_test.go); all retry
 // orchestration lives in withSerializableTx.
-func runSerializableTxAttempt[T any](ctx context.Context, db *sql.DB, label string, fn func(*sql.Tx) (T, error)) (T, error) {
+func runSerializableTxAttempt[T any](ctx context.Context, db serializableTxBeginner, label string, fn func(*sql.Tx) (T, error)) (T, error) {
 	var zero T
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {

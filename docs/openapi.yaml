@@ -739,6 +739,75 @@ paths:
           description: The server could not save the edition choice.
         "503":
           description: Local staging is unavailable.
+  /api/upload-session-publication:
+    put:
+      operationId: publishUploadSessionEPUB
+      summary: Publish a reviewed local EPUB to the selected edition.
+      description: >-
+        The uploader needs current library write access, a clean scan, and
+        a current edition choice. Publication verifies the reserved bytes
+        and saves a separate library-owned asset. Repeating the request
+        returns the same attachment.
+      tags: [uploads]
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The published attachment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEPUBAssetResponse"
+        "400":
+          description: Invalid upload scope.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The upload or previously published attachment was not found.
+        "409":
+          description: The upload needs a current review, replacement bytes, or an in-progress operation to finish.
+        "500":
+          description: The server could not finish publication. Repeat with the same upload ID.
+        "503":
+          description: Local staging is unavailable.
+  /api/book-epub-assets:
+    get:
+      operationId: listBookEPUBAssets
+      summary: List published EPUB attachments on a visible book.
+      tags: [uploads]
+      parameters:
+        - name: bookId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Published local EPUB attachments visible to the reader.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEPUBAssetsResponse"
+        "400":
+          description: Invalid book ID or unsupported pagination parameter.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The book was not found or is outside the caller's scope.
+        "500":
+          description: The server could not list attachments.
   /api/libraries:
     get:
       operationId: listLibraries
@@ -2063,7 +2132,7 @@ components:
           type: string
         status:
           type: string
-          enum: [uploading, uploaded, rejected]
+          enum: [uploading, uploaded, rejected, published]
         epubMetadata:
           $ref: "#/components/schemas/UploadEPUBMetadata"
         validationError:
@@ -2076,12 +2145,50 @@ components:
           enum: [scanning, clean, infected, failed]
         editionReview:
           $ref: "#/components/schemas/UploadEditionReview"
+        publishedAt:
+          type: string
+          format: date-time
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+    LibraryEPUBAsset:
+      type: object
+      required: [id, libraryId, editionId, format, sizeBytes, publishedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        libraryId:
+          type: integer
+        editionId:
+          type: integer
+        format:
+          type: string
+          enum: [epub]
+        sizeBytes:
+          type: integer
+        publishedAt:
+          type: string
+          format: date-time
+    LibraryEPUBAssetResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/LibraryEPUBAsset"
+    LibraryEPUBAssetsResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/LibraryEPUBAsset"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
     UploadEditionReview:
       type: object
       description: Choose an existing digital EPUB edition or request a distinct EPUB edition.

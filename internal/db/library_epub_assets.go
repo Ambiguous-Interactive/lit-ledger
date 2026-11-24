@@ -1,0 +1,92 @@
+package db
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+const epubAssetCleanupRequired = `(edition_id IS NULL OR library_id IS NULL)`
+
+const eraseEPUBAttribution = `uploader_user_id = NULL, original_filename = '',
+	source_upload_key = CASE WHEN published_at IS NULL THEN source_upload_key ELSE NULL END`
+
+// ScrubErasedEPUBAttribution repairs attribution left by an older binary.
+func (r *UploadSessionRepository) ScrubErasedEPUBAttribution(ctx context.Context) error {
+	query := "UPDATE storage_assets SET " + eraseEPUBAttribution +
+		" WHERE uploader_user_id IN (SELECT id FROM users WHERE status = 'deleted')"
+	//#nosec G701 -- fixed SQL with no externally controlled values
+	if _, err := r.db.Writer().ExecContext(ctx, query); err != nil {
+		return fmt.Errorf("scrubbing erased uploader attribution: %w", err)
+	}
+	return nil
+}
+
+// ListPublishedEPUBs returns only published assets attached to a visible book.
+// The book remains distinguishable from a missing book when it has no assets.
+func (r *UploadSessionRepository) ListPublishedEPUBs(ctx context.Context, bookID, userID int64) ([]models.LibraryEPUBAsset, error) {
+	if err := requirePositiveUserID("EPUB asset visibility", userID); err != nil {
+		return nil, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT COALESCE(a.id, ''), COALESCE(a.library_id, 0), COALESCE(a.edition_id, 0),
+		       COALESCE(a.format, ''), COALESCE(a.size_bytes, 0), a.published_at, '', ''
+		FROM books b
+		LEFT JOIN editions e ON e.book_id = b.id AND e.is_physical = 0 AND e.format = 'epub'
+		LEFT JOIN storage_assets a ON a.edition_id = e.id AND a.library_id = b.library_id
+		    AND a.published_at IS NOT NULL AND a.scan_status = 'clean'
+		WHERE b.id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'active')
+		    AND (EXISTS (SELECT 1 FROM instance_admins WHERE user_id = ?) OR ` + bookVisibleToUserCondition("b.library_id") + `)
+		ORDER BY a.published_at, a.id`)
+	args := appendBookVisibleToUserArgs([]any{bookID, userID, userID}, userID)
+	//#nosec G701 -- fixed, dialect-rewritten SQL with bound record values
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing visible EPUB attachments: %w", err)
+	}
+	defer rows.Close()
+	assets := []models.LibraryEPUBAsset{}
+	found := false
+	for rows.Next() {
+		found = true
+		asset, err := scanEPUBAsset(rows)
+		if err != nil {
+			return nil, err
+		}
+		if asset.ID != "" {
+			assets = append(assets, *asset)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrNotFound
+	}
+	return assets, nil
+}
+
+// CleanupEPUBAssetIDs pages abandoned copies and deleted catalog attachments.
+func (r *UploadSessionRepository) CleanupEPUBAssetIDs(ctx context.Context, after string) ([]string, error) {
+	return r.storageKeyPage(ctx, after, `
+		SELECT id FROM storage_assets WHERE id > ? AND (edition_id IS NULL OR library_id IS NULL)
+		ORDER BY id LIMIT ?`)
+}
+
+// GetCleanupEPUBAsset rechecks that the object has no active catalog attachment.
+func (r *UploadSessionRepository) GetCleanupEPUBAsset(ctx context.Context, id string) (*models.LibraryEPUBAsset, error) {
+	query := r.db.Dialect().RewritePlaceholders("SELECT " + epubAssetColumns + " FROM storage_assets WHERE id = ? AND " + epubAssetCleanupRequired)
+	//#nosec G701 -- fixed, dialect-rewritten SQL with a bound asset ID
+	return scanEPUBAsset(r.db.Reader().QueryRowContext(ctx, query, id))
+}
+
+// FinishCleanupEPUBAsset forgets an orphan after its storage is gone.
+func (r *UploadSessionRepository) FinishCleanupEPUBAsset(ctx context.Context, id string) error {
+	query := r.db.Dialect().RewritePlaceholders("DELETE FROM storage_assets WHERE id = ? AND " + epubAssetCleanupRequired)
+	//#nosec G701 -- fixed, dialect-rewritten SQL with a bound asset ID
+	if _, err := r.db.Writer().ExecContext(ctx, query, id); err != nil {
+		return fmt.Errorf("forgetting removed EPUB asset: %w", err)
+	}
+	return nil
+}

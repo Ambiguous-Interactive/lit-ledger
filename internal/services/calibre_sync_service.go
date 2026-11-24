@@ -1100,7 +1100,7 @@ func (s *CalibreSyncService) importBook(
 	if isbn10 != "" {
 		isbnList = append(isbnList, isbn10)
 	}
-	existing, err := FindExistingBook(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, ExistingBookLookup{
+	existing, err := FindExistingBook(ctx, s.bookRepo, ExistingBookLookup{
 		LibraryID:     ownerLibraryID,
 		WorkKey:       workKey,
 		ISBNs:         isbnList,
@@ -1123,7 +1123,7 @@ func (s *CalibreSyncService) importBook(
 		// Race-aware Create: if another goroutine just inserted a row
 		// with the same work_key, CreateBookWithWorkKey falls back to
 		// FindByWorkKey and returns the winner (H-3 protection).
-		created, wasCreated, err := CreateBookWithWorkKey(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, book, workKey)
+		created, wasCreated, err := CreateBookWithWorkKey(ctx, s.bookRepo, book, workKey)
 		if err != nil {
 			// Even when SetWorkKey failed after a successful INSERT,
 			// CreateBookWithWorkKey returns the book pointer; we
@@ -1297,7 +1297,7 @@ func (s *CalibreSyncService) importBook(
 
 	}
 
-	if err := RecomputeMediaTypeFromEditions(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, bookID); err != nil {
+	if err := s.bookRepo.RecomputeMediaTypeFromEditions(ctx, bookID); err != nil {
 		s.logger.Warn("calibre sync: recomputing media_type", "bookID", bookID, "error", err)
 	}
 

@@ -10,6 +10,8 @@ const (
 	UploadUploaded UploadStatus = "uploaded"
 	// UploadRejected prevents discarded or invalid bytes from advancing.
 	UploadRejected UploadStatus = "rejected"
+	// UploadPublished means the library owns a separate, verified asset.
+	UploadPublished UploadStatus = "published"
 )
 
 // UploadEPUBMetadata holds display suggestions from a staged EPUB package.
@@ -60,4 +62,17 @@ type UploadSession struct {
 	CreatedAt       UnixTime
 	UpdatedAt       UnixTime
 	DiscardedAt     *UnixTime
+	PublishedAt     *UnixTime
+}
+
+// LibraryEPUBAsset describes one library-owned EPUB attachment.
+type LibraryEPUBAsset struct {
+	ID          string    `json:"id"`
+	LibraryID   int64     `json:"libraryId"`
+	EditionID   int64     `json:"editionId"`
+	Format      string    `json:"format"`
+	SizeBytes   int64     `json:"sizeBytes"`
+	PublishedAt *UnixTime `json:"publishedAt"`
+	StorageKey  string    `json:"-"`
+	IntakeKey   string    `json:"-"`
 }

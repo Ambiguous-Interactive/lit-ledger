@@ -87,6 +87,41 @@ func TestLibraryThingMergePreservesMovedCalibreCover(t *testing.T) {
 	}
 }
 
+func TestSourceMetadataMergePreservesNewerMediaType(t *testing.T) {
+	t.Parallel()
+
+	_, _, _, books := newTestImportServiceWithEditions(t)
+	for _, tc := range []struct {
+		name, coverURL string
+	}{
+		{name: "metadata only"},
+		{name: "cover and metadata", coverURL: "https://example.test/cover.jpg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			id, err := books.Create(ctx, &models.Book{Title: tc.name, MediaType: models.MediaTypePhysical})
+			if err != nil {
+				t.Fatal(err)
+			}
+			staleBook, err := books.GetByID(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := books.UpdateMediaType(ctx, id, models.MediaTypeBoth); err != nil {
+				t.Fatal(err)
+			}
+			const description = "Source description"
+			if err := mergeAndUpdateBook(ctx, books, staleBook, &models.Book{Description: description, CoverImageURL: tc.coverURL}); err != nil {
+				t.Fatal(err)
+			}
+			book, err := books.GetByID(ctx, id)
+			if err != nil || book.MediaType != models.MediaTypeBoth || book.Description != description || book.CoverImageURL != tc.coverURL {
+				t.Fatalf("merged book = %+v, error = %v, want mixed media, description %q and cover %q", book, err, description, tc.coverURL)
+			}
+		})
+	}
+}
+
 // seedCalibreBookWithEdition simulates a Calibre ingest by creating a book
 // and attaching a single digital edition via the editions repo. The real
 // Calibre sync path does more (authors, identifiers, formats), but for
@@ -115,8 +150,7 @@ func seedCalibreBookWithEdition(t *testing.T, bookRepo *db.BookRepository, editi
 		t.Fatalf("upsert calibre edition: %v", err)
 	}
 	// Recompute media_type from the edition set to reflect the ingest path.
-	if err := RecomputeMediaTypeFromEditions(context.Background(),
-		DedupeRepos{Books: bookRepo, Editions: editions}, id); err != nil {
+	if err := bookRepo.RecomputeMediaTypeFromEditions(context.Background(), id); err != nil {
 		t.Fatalf("recompute media_type: %v", err)
 	}
 	return id
@@ -274,8 +308,7 @@ func TestDedupe_LibraryThingThenCalibre(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert calibre edition: %v", err)
 	}
-	if err := RecomputeMediaTypeFromEditions(ctx,
-		DedupeRepos{Books: bookRepo, Editions: editions}, existing.ID); err != nil {
+	if err := bookRepo.RecomputeMediaTypeFromEditions(ctx, existing.ID); err != nil {
 		t.Fatalf("recompute: %v", err)
 	}
 
@@ -426,7 +459,7 @@ func TestDedupe_LegacyNullWorkKeyFolds_ByISBN(t *testing.T) {
 	if workKey == "" {
 		t.Fatalf("WorkKey returned empty")
 	}
-	existing, err := FindExistingBook(ctx, DedupeRepos{Books: bookRepo, Editions: editions}, ExistingBookLookup{
+	existing, err := FindExistingBook(ctx, bookRepo, ExistingBookLookup{
 		WorkKey: workKey,
 		ISBNs:   []string{"9780553293357"},
 		Title:   "Foundation", PrimaryAuthor: "Isaac Asimov",
@@ -507,7 +540,7 @@ func TestDedupe_LegacyNullWorkKeyFolds_ByFuzzyTitleAuthor(t *testing.T) {
 	if incomingWorkKey == "" {
 		t.Fatalf("WorkKey returned empty")
 	}
-	existing, err := FindExistingBook(ctx, DedupeRepos{Books: bookRepo, Editions: editions}, ExistingBookLookup{
+	existing, err := FindExistingBook(ctx, bookRepo, ExistingBookLookup{
 		WorkKey:       incomingWorkKey,
 		Title:         "Farenheit 451",
 		PrimaryAuthor: "Ray Bradbery",
@@ -643,7 +676,7 @@ func TestDedupe_ConcurrentInsert_NoDuplicates(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	_, _, editions, bookRepo := newTestImportServiceWithEditions(t)
+	_, _, _, bookRepo := newTestImportServiceWithEditions(t)
 
 	workKey := WorkKey(models.Book{}, "9780441172719", "", "Dune", "Frank Herbert")
 	if workKey == "" {
@@ -668,7 +701,7 @@ func TestDedupe_ConcurrentInsert_NoDuplicates(t *testing.T) {
 				Source:    sources.LibraryThingID,
 				MediaType: models.MediaTypePhysical,
 			}
-			out, created, err := CreateBookWithWorkKey(ctx, DedupeRepos{Books: bookRepo, Editions: editions}, book, workKey)
+			out, created, err := CreateBookWithWorkKey(ctx, bookRepo, book, workKey)
 			r := result{wasCreated: created, err: err}
 			if out != nil {
 				r.bookID = out.ID

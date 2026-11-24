@@ -82,4 +82,24 @@ foreign key. An existing-edition choice never becomes a new-edition
 choice through deletion. Discarding the upload or erasing the uploader
 clears the stored choice.
 
+Publication records a pending asset before copying to an independent
+library object key. It verifies length and digest again and holds the
+stage guard through the final database commit. That transaction rechecks
+the write grant and current choice, attaches the asset, and completes the
+staging receipt. A distinct edition and the asset commit together. The
+receipt's terminal staging state lets older binaries remove the old staged
+bytes without touching the library-owned copy. Cleanup removes unfinished
+copies and objects whose library or edition was deleted. Account erasure
+clears attribution and the private receipt for a published asset. The
+cleanup worker also clears attribution for accounts erased during a
+rollback to a version without publication support.
+
+The copy is synced on a writable, root-relative handle before the
+catalog commits. Unix storage syncs the containing directory after
+creation and removal. Publication uses synchronous PostgreSQL commits
+and a pinned SQLite writer with full WAL synchronization, then restores
+the existing SQLite setting for other writes.
+[Filesystem synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html)
+· [SQLite synchronous setting](https://www.sqlite.org/pragma.html#pragma_synchronous)
+
 S3 requires its own multipart lifecycle.

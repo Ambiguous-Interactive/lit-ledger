@@ -22,6 +22,7 @@ import (
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
 func TestAuthBootstrapMeLogoutFlow(t *testing.T) {
@@ -2382,7 +2383,11 @@ func setupRecoveryTestServer(t *testing.T, recoveryToken string) (*echo.Echo, *d
 
 func setupTestServerWithoutDefaultAuth(t *testing.T, cfg *config.Config) (*echo.Echo, *db.DB) {
 	t.Helper()
+	return setupTestServerWithoutDefaultAuthWithBus(t, cfg, nil)
+}
 
+func setupTestServerWithoutDefaultAuthWithBus(t *testing.T, cfg *config.Config, bus *eventbus.Bus) (*echo.Echo, *db.DB) {
+	t.Helper()
 	database, err := db.NewDB(cfg.DBPath, 1)
 	if err != nil {
 		t.Fatalf("NewDB: %v", err)
@@ -2394,7 +2399,7 @@ func setupTestServerWithoutDefaultAuth(t *testing.T, cfg *config.Config) (*echo.
 
 	e := echo.New()
 	e.HTTPErrorHandler = api.ErrorHandler
-	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
+	svcs := api.RegisterRoutes(e, database, cfg, nil, nil, bus, nil)
 	t.Cleanup(svcs.StopBackground)
 	return e, database
 }

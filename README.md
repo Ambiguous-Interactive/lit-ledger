@@ -98,7 +98,9 @@ socket unset pauses scanning and preserves existing verdicts. Edition review
 remains required. Compare catalog editions with `GET /api/books/{id}`, then
 save an existing EPUB edition or choose a distinct edition for that book
 through `PUT /api/upload-session-review`. The upload status returns the saved
-choice while the EPUB remains private.
+choice while the EPUB remains private. Publish the verified EPUB with
+`PUT /api/upload-session-publication`. Library readers can see published
+attachments with `GET /api/book-epub-assets?bookId={id}`.
 
 ## Configuration
 

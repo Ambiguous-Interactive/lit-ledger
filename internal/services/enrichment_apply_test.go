@@ -13,6 +13,31 @@ import (
 
 type unverifiedISBNProvider struct{}
 
+func TestEnrichmentApplyPreservesMediaType(t *testing.T) {
+	t.Parallel()
+
+	service, database := newTestEnrichmentSvc(t)
+	id := seedBlankBook(t, database, "Enriched book")
+	if err := service.bookRepo.UpdateMediaType(t.Context(), id, models.MediaTypeBoth); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Writer().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_media_type_edit BEFORE UPDATE OF media_type ON books
+		BEGIN SELECT RAISE(ABORT, 'enrichment rewrites media_type'); END`); err != nil {
+		t.Fatal(err)
+	}
+	const description = "An enriched description"
+	result := &metadata.EnrichmentResult{Merged: metadata.BookMetadata{Description: description}}
+	changed, err := service.ApplyMergedToBook(t.Context(), id, result, BulkApplyPolicy{Strategy: MergeStrategyBlankWins})
+	if err != nil || !changed {
+		t.Fatalf("applying enrichment changed = %v, error = %v", changed, err)
+	}
+	book, err := service.bookRepo.GetByID(t.Context(), id)
+	if err != nil || book.Description != description || book.MediaType != models.MediaTypeBoth {
+		t.Fatalf("enriched book = %+v, error = %v, want description %q and mixed media", book, err, description)
+	}
+}
+
 func (unverifiedISBNProvider) Name() string { return "loc" }
 
 func (unverifiedISBNProvider) SearchByISBN(_ context.Context, _ string) (*metadata.BookMetadata, string, error) {

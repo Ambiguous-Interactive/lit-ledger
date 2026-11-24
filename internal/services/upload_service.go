@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 	"github.com/wallstop/lit-ledger/internal/storage"
 )
 
@@ -31,23 +32,27 @@ type UploadReservation struct {
 	SHA256    string
 }
 
-// UploadService stores and checks private uploads before catalog review.
+// UploadService stores and checks private uploads and publishes reviewed EPUBs.
 type UploadService struct {
 	sessions       *db.UploadSessionRepository
 	store          *storage.LocalProvider
+	bus            *eventbus.Bus
 	validationWake chan struct{}
 	clamdSocket    string
 	scanWake       chan struct{}
 }
 
 // NewUploadService creates the private staging service. A nil store disables it.
-func NewUploadService(sessions *db.UploadSessionRepository, store *storage.LocalProvider) *UploadService {
+func NewUploadService(sessions *db.UploadSessionRepository, store *storage.LocalProvider, opts ...Option) *UploadService {
 	service := &UploadService{sessions: sessions, store: store}
+	applyOptions(service, opts)
 	if store != nil {
 		service.validationWake = make(chan struct{}, 1)
 	}
 	return service
 }
+
+func (s *UploadService) setBus(bus *eventbus.Bus) { s.bus = bus }
 
 // Reserve creates a retryable private upload session without touching storage.
 func (s *UploadService) Reserve(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID, req UploadReservation) (*models.UploadSession, error) {
@@ -125,7 +130,7 @@ func (s *UploadService) Stage(ctx context.Context, principal *AuthPrincipal, lib
 	if err != nil {
 		return nil, err
 	}
-	if session.Status == models.UploadRejected {
+	if session.Status == models.UploadRejected || session.Status == models.UploadPublished {
 		return nil, db.ErrDuplicate
 	}
 	if size >= 0 && size != session.SizeBytes {
@@ -191,18 +196,24 @@ func (s *UploadService) Discard(ctx context.Context, principal *AuthPrincipal, l
 }
 
 // Cleanup clears abandoned scratch and removes rejected objects and objects
-// whose uploader can no longer write to their library. Failed removals remain
-// charged and can be retried.
+// whose uploader can no longer write to their library. It also scrubs erased
+// uploader attribution. Failed removals remain charged and can be retried.
 func (s *UploadService) Cleanup(ctx context.Context) (_ int64, err error) {
 	if s.store == nil {
-		return 0, nil
+		return 0, s.sessions.ScrubErasedEPUBAttribution(ctx)
 	}
 	defer func() { err = errors.Join(err, s.store.CleanupUploadLocks(ctx)) }()
+	stages, stageErr := cleanupUploadObjects(ctx, s.sessions.CleanupKeys, s.cleanupStage)
+	assets, assetErr := cleanupUploadObjects(ctx, s.sessions.CleanupEPUBAssetIDs, s.cleanupEPUBAsset)
+	return stages + assets, errors.Join(stageErr, assetErr, s.sessions.ScrubErasedEPUBAttribution(ctx))
+}
+
+func cleanupUploadObjects(ctx context.Context, keysAfter func(context.Context, string) ([]string, error), cleanup func(context.Context, string) (bool, error)) (int64, error) {
 	var count int64
 	var failures []error
 	after := ""
 	for {
-		keys, err := s.sessions.CleanupKeys(ctx, after)
+		keys, err := keysAfter(ctx, after)
 		if err != nil || len(keys) == 0 {
 			return count, errors.Join(append(failures, err)...)
 		}
@@ -210,7 +221,7 @@ func (s *UploadService) Cleanup(ctx context.Context) (_ int64, err error) {
 			if err := ctx.Err(); err != nil {
 				return count, errors.Join(append(failures, err)...)
 			}
-			cleaned, err := s.cleanupStage(ctx, key)
+			cleaned, err := cleanup(ctx, key)
 			if cleaned {
 				count++
 			}

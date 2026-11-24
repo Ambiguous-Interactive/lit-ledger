@@ -113,7 +113,6 @@ var expectedBusFreeServices = map[string]string{
 	"overlap_service.go":          "read-only edition-overlap projection over a repository handle; owns no mutable entity",
 	"recommendation_service.go":   "provider-registry + discovery façade; recommendation surfaces refetch on demand, no shared entity topic",
 	"source_scheduler_service.go": "connector scheduler that drives sync jobs; the SyncService it invokes owns the bus emissions",
-	"upload_service.go":           "private staging state belongs to the uploader and has no shared catalog topic",
 }
 
 // serviceClassification records the AST-derived bus dependency status of

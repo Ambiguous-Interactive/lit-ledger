@@ -106,10 +106,10 @@ Book (work)
   prefers a normalized ISBN-13 (ISBN-10 lifted via 978 prefix), else a
   NFKD-decomposed + punctuation-stripped + whitespace-collapsed
   `title|author` pair. See `internal/services/workkey.go`.
-- Ingest-time derivation: `services.DeriveMediaTypeFromEditions(editions)`
-  is the authoritative classifier once editions exist; the older
-  `DeriveMediaType(formats, source)` is used only on the initial Create
-  path before the first edition row lands.
+- `BookRepository.RecomputeMediaTypeFromEditions` classifies existing
+  editions in the transaction that updates the book, so connector sync
+  can account for an EPUB published concurrently. Initial creation uses
+  `DeriveMediaType(formats, source)` before any edition row lands.
 
 ### Lending
 

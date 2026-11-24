@@ -91,6 +91,37 @@ func TestBooksReadSurfacesAreMembershipScoped(t *testing.T) {
 	}
 }
 
+func TestBookMetadataUpdatePreservesMediaType(t *testing.T) {
+	t.Parallel()
+
+	e, database := setupTestServer(t)
+	id := seedBookAuthzBook(t, database, models.Book{Title: "Original", MediaType: models.MediaTypeBoth})
+	// Reject even a no-op assignment. A metadata save that includes this
+	// column can replace classifications changed after the handler's read.
+	if _, err := database.Writer().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_media_type_edit BEFORE UPDATE OF media_type ON books
+		BEGIN SELECT RAISE(ABORT, 'metadata update rewrites media_type'); END`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, body, title string
+	}{
+		{"metadata only", `{"title":"Retitled"}`, "Retitled"},
+		{"cover and metadata", `{"coverImageUrl":"https://example.test/cover.jpg","title":"New cover"}`, "New cover"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequest(t, e, http.MethodPut, fmt.Sprintf("/api/books/%d", id), tc.body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("metadata update returned %d, want 200: %s", rec.Code, rec.Body)
+			}
+			book, err := db.NewBookRepository(database).GetByID(t.Context(), id)
+			if err != nil || book.Title != tc.title || book.MediaType != models.MediaTypeBoth {
+				t.Fatalf("updated book = %+v, error = %v, want title %q and mixed media", book, err, tc.title)
+			}
+		})
+	}
+}
+
 func TestBookMediaReadSurfacesRequireLibraryMembership(t *testing.T) {
 	t.Parallel()
 

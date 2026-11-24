@@ -19,7 +19,7 @@ const (
 
 	uploadSessionColumns = `id, library_id, uploader_user_id, file_name, size_bytes, sha256,
 		storage_key, status, created_at, updated_at, discarded_at, epub_title, epub_creator, validation_error, scan_status,
-		review_book_id, review_edition_id, review_new_edition`
+		review_book_id, review_edition_id, review_new_edition, published_at`
 	clearUploadEditionReview = `review_book_id = NULL, review_edition_id = NULL, review_new_edition = 0`
 	uploadWriterExists       = `EXISTS (
 		SELECT 1 FROM users u
@@ -368,11 +368,14 @@ func scanUploadSession(row interface{ Scan(...any) error }) (*models.UploadSessi
 		&session.SizeBytes, &session.SHA256, &session.StorageKey, &session.Status,
 		&session.CreatedAt, &session.UpdatedAt, &session.DiscardedAt,
 		&metadata.Title, &metadata.Creator, &session.ValidationError, &session.ScanStatus,
-		&reviewBookID, &reviewEditionID, &reviewNewEdition); err != nil {
+		&reviewBookID, &reviewEditionID, &reviewNewEdition, &session.PublishedAt); err != nil {
 		return nil, uploadSessionError(err)
 	}
 	if metadata.Title != "" {
 		session.EPUBMetadata = &metadata
+	}
+	if session.PublishedAt != nil {
+		session.Status = models.UploadPublished
 	}
 	if reviewBookID.Valid && reviewEditionID.Valid != (reviewNewEdition == 1) && uploadReadyForEditionReview(&session) {
 		session.EditionReview = &models.UploadEditionReview{
@@ -383,6 +386,13 @@ func scanUploadSession(row interface{ Scan(...any) error }) (*models.UploadSessi
 }
 
 func purgeAccountUploadSessions(ctx context.Context, tx *sql.Tx, d dialect.Dialect, userID int64, now models.UnixTime) error {
+	eraseAssetAttribution := d.RewritePlaceholders(`
+		UPDATE storage_assets SET ` + eraseEPUBAttribution + `
+		WHERE uploader_user_id = ?`)
+	//#nosec G701 -- fixed, dialect-rewritten SQL with a bound user ID
+	if _, err := tx.ExecContext(ctx, eraseAssetAttribution, userID); err != nil {
+		return fmt.Errorf("erasing uploader attribution for EPUB assets: %w", err)
+	}
 	remove := d.RewritePlaceholders(`
 		DELETE FROM upload_sessions WHERE uploader_user_id = ? AND discarded_at IS NOT NULL`)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with a bound user ID

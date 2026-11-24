@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -8,6 +9,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/wallstop/lit-ledger/internal/db/dialect"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
@@ -322,7 +326,169 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if _, err := repo.Reserve(ctx, probe, request(99, MaxStagedUploadBytes)); err != nil {
 			t.Fatalf("finished cleanup should free the library's staging budget: %v", err)
 		}
+		checkUploadPublication(t, database, probe, request(101, 12), title, reviewBook)
 	})
+}
+
+func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, upload models.UploadSession, metadata models.UploadEPUBMetadata, bookID int64) {
+	t.Helper()
+	ctx := t.Context()
+	checkPublicationSyncMode(t, database)
+	repo := NewUploadSessionRepository(database)
+	existing, err := NewEditionsRepository(database).Create(ctx, &models.Edition{BookID: bookID, Format: "epub", SourceID: "fixture.published"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Reserve(ctx, owner, upload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.MarkUploaded(ctx, owner, upload.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishValidation(ctx, upload.StorageKey, metadata, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.StartScan(ctx, upload.StorageKey, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishScan(ctx, upload.StorageKey, models.UploadScanClean, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SaveEditionReview(ctx, owner, upload.ID, models.UploadEditionReview{BookID: bookID, NewEdition: true}); err != nil {
+		t.Fatal(err)
+	}
+	id := "9e88f68c-9db9-402c-9838-ca50326e52f0"
+	first, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id)
+	if err != nil || first.Asset.ID != id || first.Asset.PublishedAt != nil {
+		t.Fatalf("reserving private publication: %+v, %v", first, err)
+	}
+	memberships := NewLibraryMembershipRepository(database)
+	membership := &models.LibraryMembership{LibraryID: owner.LibraryID, UserID: owner.UserID, Role: models.InvitationRoleReader}
+	if err := memberships.Upsert(ctx, membership); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("preparing after lost write access returned %v, want not found", err)
+	}
+	if _, err := repo.FinishEPUBPublication(ctx, owner, first); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("committing a pending copy after lost write access returned %v, want not found", err)
+	}
+	if got, err := repo.ListPublishedEPUBs(ctx, bookID, owner.UserID); err != nil || len(got) != 0 {
+		t.Fatalf("pending publication was visible: %+v, %v", got, err)
+	}
+	membership.Role = models.InvitationRoleContributor
+	if err := memberships.Upsert(ctx, membership); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SaveEditionReview(ctx, owner, upload.ID, models.UploadEditionReview{BookID: bookID, EditionID: &existing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.FinishEPUBPublication(ctx, owner, first); !errors.Is(err, ErrUploadNotPublishable) {
+		t.Fatalf("publishing a changed target returned %v", err)
+	}
+	retry, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "946b8f3a-1570-4777-9789-5b9418e70ee8")
+	if err != nil || retry.Asset.ID != id {
+		t.Fatalf("retry did not reuse the reserved object: %+v, %v", retry, err)
+	}
+	formatChange := database.Dialect().RewritePlaceholders("UPDATE editions SET format = ? WHERE id = ?")
+	//#nosec G701 -- dialect-rewritten test statement binds the selected edition
+	if _, err := database.Writer().ExecContext(ctx, formatChange, "pdf", existing); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.FinishEPUBPublication(ctx, owner, retry); !errors.Is(err, ErrUploadNotPublishable) {
+		t.Fatalf("publishing after selected edition changed format returned %v", err)
+	}
+	//#nosec G701 -- dialect-rewritten test statement binds the selected edition
+	if _, err := database.Writer().ExecContext(ctx, formatChange, "epub", existing); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishCleanupEPUBAsset(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.FinishEPUBPublication(ctx, owner, retry); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("publishing a reclaimed copy returned %v, want not found", err)
+	}
+	retry, err = repo.PrepareEPUBPublication(ctx, owner, upload.ID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := repo.FinishEPUBPublication(ctx, owner, retry)
+	if err != nil || asset.EditionID != existing || asset.PublishedAt == nil {
+		t.Fatalf("publication did not attach to the existing edition: %+v, %v", asset, err)
+	}
+	completed, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "f31baa33-4c14-4225-acbd-720a6ab0062e")
+	if err != nil || completed.Asset.ID != id || completed.Upload.Status != models.UploadPublished {
+		t.Fatalf("a completed retry changed the result: %+v, %v", completed, err)
+	}
+	if finished, err := repo.FinishEPUBPublication(ctx, owner, retry); err != nil || finished.ID != id || finished.EditionID != existing {
+		t.Fatalf("replaying the final transaction changed the attachment: %+v, %v", finished, err)
+	}
+	if _, err := repo.GetCleanupEPUBAsset(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("published attachment became eligible for cleanup: %v", err)
+	}
+	// Simulate erasure by a version that had no asset attribution cleanup.
+	tombstone := database.Dialect().RewritePlaceholders("UPDATE users SET status = 'deleted' WHERE id = ?")
+	//#nosec G701 -- dialect-rewritten test statement binds the fixture account
+	if _, err := database.Writer().ExecContext(ctx, tombstone, owner.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ScrubErasedEPUBAttribution(ctx); err != nil {
+		t.Fatal(err)
+	}
+	query := database.Dialect().RewritePlaceholders(`
+		SELECT COALESCE(uploader_user_id, 0), original_filename, COALESCE(source_upload_key, ''), edition_id
+		FROM storage_assets WHERE id = ?`)
+	var uploaderID, editionID int64
+	var filename, intakeKey string
+	//#nosec G701 -- dialect-rewritten test statement binds the fixture asset
+	err = database.Reader().QueryRowContext(ctx, query, id).Scan(&uploaderID, &filename, &intakeKey, &editionID)
+	if err != nil || uploaderID != 0 || filename != "" || intakeKey != "" || editionID != existing {
+		t.Fatalf("erasure reconciliation did not preserve an anonymous library asset: owner=%d file=%q intake=%q edition=%d error=%v",
+			uploaderID, filename, intakeKey, editionID, err)
+	}
+}
+
+func TestPublicationTargetConflictPreservesUnrelatedDatabaseErrors(t *testing.T) {
+	t.Parallel()
+	staleTarget := fmt.Errorf("attaching edition: %w", &pgconn.PgError{Code: "23503"})
+	if got := epubPublicationTargetError(staleTarget); !errors.Is(got, ErrUploadNotPublishable) {
+		t.Fatalf("catalog reference violation returned %v, want publication conflict", got)
+	}
+	unrelated := &pgconn.PgError{Code: "23505"}
+	if got := epubPublicationTargetError(unrelated); !errors.Is(got, unrelated) {
+		t.Fatalf("unrelated database violation returned %v, want original error", got)
+	}
+}
+
+func checkPublicationSyncMode(t *testing.T, database *DB) {
+	t.Helper()
+	ctx := t.Context()
+	if database.Dialect().Name() == dialect.NamePostgres {
+		mode, err := withDurablePublicationTx(ctx, database, "publication test", func(tx *sql.Tx) (string, error) {
+			var inside string
+			err := tx.QueryRowContext(ctx, "SHOW synchronous_commit").Scan(&inside)
+			return inside, err
+		})
+		if err != nil || mode != "on" {
+			t.Fatalf("expected durable PostgreSQL publication: mode=%q, error=%v", mode, err)
+		}
+		return
+	}
+	var before, after int
+	if err := database.Writer().QueryRowContext(ctx, "PRAGMA synchronous").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	mode, err := withDurablePublicationTx(ctx, database, "publication test", func(tx *sql.Tx) (int, error) {
+		var inside int
+		err := tx.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&inside)
+		return inside, err
+	})
+	if err != nil || mode < 2 {
+		t.Fatalf("expected durable SQLite publication: mode=%d, error=%v", mode, err)
+	}
+	if err := database.Writer().QueryRowContext(ctx, "PRAGMA synchronous").Scan(&after); err != nil || after != before {
+		t.Fatalf("publication changed the writer setting: before=%d, after=%d, error=%v", before, after, err)
+	}
 }
 
 func checkUploadEditionReview(t *testing.T, database *DB, owner UploadOwner, id string, setRole func(string)) int64 {

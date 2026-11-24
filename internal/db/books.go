@@ -1190,12 +1190,8 @@ func (r *BookRepository) BumpCoverGeneration(ctx context.Context, tx *sql.Tx, bo
 	return nil
 }
 
-// UpdateMediaType rewrites the media_type column on a book without
-// touching updated_at. Used by the cross-source dedupe path to reflect an
-// edition-set change (digital-only book gained a physical edition ⇒ both).
-// Validates against the migration-020 CHECK list via models.MediaType*
-// constants; unknown values return ErrInvalidSource's pattern (but the
-// CHECK constraint is the real gate and will surface any drift).
+// UpdateMediaType sets an explicit classification without touching updated_at.
+// An empty value becomes unknown. The books table validates other values.
 func (r *BookRepository) UpdateMediaType(ctx context.Context, bookID int64, mediaType string) error {
 	mt := strings.TrimSpace(mediaType)
 	if mt == "" {
@@ -1209,6 +1205,32 @@ func (r *BookRepository) UpdateMediaType(ctx context.Context, bookID int64, medi
 	)
 	if err != nil {
 		return fmt.Errorf("updating media_type on book %d: %w", bookID, err)
+	}
+	return nil
+}
+
+// RecomputeMediaTypeFromEditions classifies the current editions without
+// changing the book's updated_at. Its transaction retries if EPUB publication
+// changes the same book during classification.
+func (r *BookRepository) RecomputeMediaTypeFromEditions(ctx context.Context, bookID int64) error {
+	query := r.rewrite(`
+		UPDATE books SET media_type = (
+			SELECT CASE
+				WHEN COUNT(*) = 0 THEN 'unknown'
+				WHEN COUNT(CASE WHEN is_physical = 1 THEN 1 END) = COUNT(*) THEN 'physical'
+				WHEN COUNT(CASE WHEN is_physical = 1 THEN 1 END) = 0 THEN 'digital'
+				ELSE 'both'
+			END
+			FROM editions WHERE editions.book_id = books.id
+		)
+		WHERE id = ?`)
+	_, err := withSerializableTx(ctx, r.db.Writer(), "classify book editions", func(tx *sql.Tx) (struct{}, error) {
+		//#nosec G701 -- fixed, dialect-rewritten SQL with a bound book ID
+		_, err := tx.ExecContext(ctx, query, bookID)
+		return struct{}{}, err
+	})
+	if err != nil {
+		return fmt.Errorf("classifying editions for book %d: %w", bookID, err)
 	}
 	return nil
 }

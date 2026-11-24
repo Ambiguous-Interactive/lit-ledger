@@ -26,14 +26,6 @@ import (
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
-// DedupeRepos is the minimal repository surface the dedupe helpers need.
-// Extracted so callers can wire it without a circular service dependency
-// and so tests can substitute fakes.
-type DedupeRepos struct {
-	Books    *db.BookRepository
-	Editions *db.EditionsRepository
-}
-
 // ExistingBookLookup is the input to FindExistingBook. The caller
 // populates whichever fields it has; empty fields are skipped.
 //
@@ -72,11 +64,11 @@ type ExistingBookLookup struct {
 //     note that work_key was stamped so the
 //     next sync takes the fast path.
 //   - miss:                     Create, SetWorkKey, UpsertEdition.
-func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBookLookup) (*models.Book, error) {
+func FindExistingBook(ctx context.Context, books *db.BookRepository, lookup ExistingBookLookup) (*models.Book, error) {
 	// 1) Fast path: the work key is the canonical dedupe primitive.
 	workKey := strings.TrimSpace(lookup.WorkKey)
 	if workKey != "" {
-		existing, err := findByWorkKeyForLookup(ctx, repos.Books, lookup.LibraryID, workKey)
+		existing, err := findByWorkKeyForLookup(ctx, books, lookup.LibraryID, workKey)
 		if err == nil && existing != nil {
 			return existing, nil
 		}
@@ -93,10 +85,10 @@ func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBoo
 		if isbn == "" {
 			continue
 		}
-		existing, err := findByISBNForLookup(ctx, repos.Books, lookup.LibraryID, isbn)
+		existing, err := findByISBNForLookup(ctx, books, lookup.LibraryID, isbn)
 		if err == nil && existing != nil {
 			if workKey != "" {
-				stampWorkKeyIfMissing(ctx, repos, existing, workKey)
+				stampWorkKeyIfMissing(ctx, books, existing, workKey)
 			}
 			return existing, nil
 		}
@@ -112,10 +104,10 @@ func FindExistingBook(ctx context.Context, repos DedupeRepos, lookup ExistingBoo
 	title := strings.TrimSpace(lookup.Title)
 	author := strings.TrimSpace(lookup.PrimaryAuthor)
 	if title != "" && author != "" {
-		existing, exact, err := findBookByTitleAuthorForDedupe(ctx, repos.Books, lookup.LibraryID, title, author)
+		existing, exact, err := findBookByTitleAuthorForDedupe(ctx, books, lookup.LibraryID, title, author)
 		if err == nil && existing != nil {
 			if exact && workKey != "" {
-				stampWorkKeyIfMissing(ctx, repos, existing, workKey)
+				stampWorkKeyIfMissing(ctx, books, existing, workKey)
 			}
 			return existing, nil
 		}
@@ -179,7 +171,7 @@ func findBookByTitleAuthorForDedupe(ctx context.Context, books *db.BookRepositor
 // This is the fix for H-2: without it, legacy rows matched by ISBN or
 // title+author stay work_key=NULL forever and re-run the expensive
 // identifier probe on every subsequent sync.
-func stampWorkKeyIfMissing(ctx context.Context, repos DedupeRepos, existing *models.Book, workKey string) {
+func stampWorkKeyIfMissing(ctx context.Context, books *db.BookRepository, existing *models.Book, workKey string) {
 	if existing == nil {
 		return
 	}
@@ -193,7 +185,7 @@ func stampWorkKeyIfMissing(ctx context.Context, repos DedupeRepos, existing *mod
 	// Ignore error: the caller's ingest proceeds regardless. A
 	// telemetry hook here would be valuable but is out of scope for
 	// this helper.
-	_ = repos.Books.SetWorkKey(ctx, existing.ID, workKey)
+	_ = books.SetWorkKey(ctx, existing.ID, workKey)
 }
 
 // CreateBookWithWorkKey performs an INSERT on books and stamps work_key
@@ -213,9 +205,9 @@ func stampWorkKeyIfMissing(ctx context.Context, repos DedupeRepos, existing *mod
 // column through the INSERT path today. Adding it would ripple through
 // every repo write; the two-statement race recovery below is a
 // narrower fix that preserves the existing write shape.
-func CreateBookWithWorkKey(ctx context.Context, repos DedupeRepos, incoming *models.Book, workKey string) (*models.Book, bool, error) {
+func CreateBookWithWorkKey(ctx context.Context, books *db.BookRepository, incoming *models.Book, workKey string) (*models.Book, bool, error) {
 	workKey = strings.TrimSpace(workKey)
-	id, err := repos.Books.Create(ctx, incoming)
+	id, err := books.Create(ctx, incoming)
 	if err != nil {
 		return nil, false, fmt.Errorf("creating book: %w", err)
 	}
@@ -223,7 +215,7 @@ func CreateBookWithWorkKey(ctx context.Context, repos DedupeRepos, incoming *mod
 	if workKey == "" {
 		return incoming, true, nil
 	}
-	if sErr := repos.Books.SetWorkKey(ctx, id, workKey); sErr != nil {
+	if sErr := books.SetWorkKey(ctx, id, workKey); sErr != nil {
 		if isWorkKeyUniqueViolation(sErr) {
 			// A concurrent writer already landed a row with this
 			// work_key. Delete our just-created orphan so the
@@ -232,9 +224,9 @@ func CreateBookWithWorkKey(ctx context.Context, repos DedupeRepos, incoming *mod
 			// if it fails we still return the winner, and a nightly
 			// "orphan rows with no editions" sweep (which this
 			// project doesn't ship yet) would clean up.
-			if existing, fErr := findByWorkKeyForLookup(ctx, repos.Books, incoming.LibraryID, workKey); fErr == nil && existing != nil {
+			if existing, fErr := findByWorkKeyForLookup(ctx, books, incoming.LibraryID, workKey); fErr == nil && existing != nil {
 				if existing.ID != id {
-					_ = repos.Books.Delete(ctx, id)
+					_ = books.Delete(ctx, id)
 				}
 				return existing, false, nil
 			}
@@ -246,21 +238,6 @@ func CreateBookWithWorkKey(ctx context.Context, repos DedupeRepos, incoming *mod
 
 func isWorkKeyUniqueViolation(err error) bool {
 	return db.IsUniqueConstraintErr(err)
-}
-
-// RecomputeMediaTypeFromEditions reads every edition on `bookID`, derives
-// the media_type from the full set, and writes it back. Idempotent: a
-// book whose edition set is unchanged gets an UPDATE to the same value.
-func RecomputeMediaTypeFromEditions(ctx context.Context, repos DedupeRepos, bookID int64) error {
-	editions, err := repos.Editions.ListByBookID(ctx, bookID)
-	if err != nil {
-		return fmt.Errorf("listing editions for book %d: %w", bookID, err)
-	}
-	mt := DeriveMediaTypeFromEditions(editions)
-	if err := repos.Books.UpdateMediaType(ctx, bookID, mt); err != nil {
-		return fmt.Errorf("updating media_type on book %d: %w", bookID, err)
-	}
-	return nil
 }
 
 // MergeBlankFields copies any non-empty scalar from `incoming` onto `dst`
@@ -337,6 +314,7 @@ func mergeAndUpdateBook(ctx context.Context, repo *db.BookRepository, existing, 
 	if !MergeBlankFields(&merged, incoming) {
 		return nil
 	}
+	merged.MediaType = ""
 	if merged.CoverImagePath == existing.CoverImagePath && merged.CoverImageURL == existing.CoverImageURL {
 		return repo.UpdateMetadata(ctx, &merged)
 	}

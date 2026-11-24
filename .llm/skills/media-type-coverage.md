@@ -50,8 +50,9 @@ satisfy ALL of the following:
 PR-4 (Workstream 4c) introduced a lightweight edition hierarchy + work-key
 dedupe so the same work arriving from Calibre (digital) and LibraryThing
 (physical) folds onto one Book row with two Editions. Once the book has
-at least one edition row, the authoritative classifier is
-`services.DeriveMediaTypeFromEditions(editions []models.Edition) string`:
+at least one edition row, `BookRepository.RecomputeMediaTypeFromEditions`
+classifies it in the same transaction as the book update. The transaction
+can retry when a concurrent publication changes the book.
 
 - any physical AND any digital edition → `both`
 - physical only → `physical`

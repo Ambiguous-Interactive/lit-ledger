@@ -174,6 +174,8 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 		}
 		return false, nil
 	}
+	// Keep classification changes committed since this enrichment read.
+	book.MediaType = ""
 	update := s.bookRepo.UpdateMetadataInTx
 	if book.CoverImagePath != coverPath || book.CoverImageURL != coverURL {
 		update = s.bookRepo.UpdateInTx

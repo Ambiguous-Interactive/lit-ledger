@@ -14,6 +14,8 @@ import type {
   CreateLibraryRequest,
   DeactivateAccountResponse,
   HealthResponse,
+  LibraryEPUBAssetResponse,
+  LibraryEPUBAssetsResponse,
   LibraryResponse,
   ListAuditEventsResponse,
   ListCollectionBooksResponse,
@@ -81,6 +83,7 @@ export const apiPaths = [
   "/api/auth/recovery-session",
   "/api/auth/session/refresh",
   "/api/auth/status",
+  "/api/book-epub-assets",
   "/api/collection-books",
   "/api/collections",
   "/api/collections/detail",
@@ -94,6 +97,7 @@ export const apiPaths = [
   "/api/profile/export",
   "/api/system/status",
   "/api/upload-session-content",
+  "/api/upload-session-publication",
   "/api/upload-session-review",
   "/api/upload-sessions",
 ] as const;
@@ -278,6 +282,17 @@ export function getAuthStatus(
   options: ApiClientOptions = {},
 ): Promise<AuthStatusResponse> {
   return requestJson<AuthStatusResponse>("GET", "/api/auth/status", options);
+}
+
+export function listBookEPUBAssets(
+  query: { bookId: number },
+  options: ApiClientOptions = {},
+): Promise<LibraryEPUBAssetsResponse> {
+  return requestJson<LibraryEPUBAssetsResponse>(
+    "GET",
+    withQuery("/api/book-epub-assets", { bookId: query.bookId }),
+    options,
+  );
 }
 
 export function deleteCollectionBook(
@@ -513,6 +528,20 @@ export function stageUploadSessionContent(
     options,
     undefined,
     body,
+  );
+}
+
+export function publishUploadSessionEPUB(
+  query: { libraryId: number; uploadId: string },
+  options: ApiClientOptions = {},
+): Promise<LibraryEPUBAssetResponse> {
+  return requestJson<LibraryEPUBAssetResponse>(
+    "PUT",
+    withQuery("/api/upload-session-publication", {
+      libraryId: query.libraryId,
+      uploadId: query.uploadId,
+    }),
+    options,
   );
 }
 

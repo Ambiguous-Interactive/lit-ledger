@@ -584,6 +584,87 @@ func runBookRepositoryContract(t *testing.T, database *DB) {
 	if _, err := books.GetByID(ctx, txBookID); err != nil {
 		t.Fatalf("GetByID(tx book after alpha delete) returned error: %v", err)
 	}
+	t.Run("classify editions", func(t *testing.T) {
+		checkBookEditionMediaClassification(t, database)
+	})
+}
+
+func checkBookEditionMediaClassification(t *testing.T, database *DB) {
+	t.Helper()
+	books := NewBookRepository(database)
+	editions := NewEditionsRepository(database)
+	cases := []struct {
+		name     string
+		editions []models.Edition
+		want     string
+	}{
+		{
+			name:     "empty: unknown",
+			editions: nil,
+			want:     models.MediaTypeUnknown,
+		},
+		{
+			name:     "digital only",
+			editions: []models.Edition{{IsPhysical: false, Format: "epub"}},
+			want:     models.MediaTypeDigital,
+		},
+		{
+			name:     "multiple digital",
+			editions: []models.Edition{{IsPhysical: false, Format: "epub"}, {IsPhysical: false, Format: "pdf"}},
+			want:     models.MediaTypeDigital,
+		},
+		{
+			name:     "physical only",
+			editions: []models.Edition{{IsPhysical: true, Format: "paperback"}},
+			want:     models.MediaTypePhysical,
+		},
+		{
+			name:     "multiple physical",
+			editions: []models.Edition{{IsPhysical: true, Format: "paperback"}, {IsPhysical: true, Format: "hardcover"}},
+			want:     models.MediaTypePhysical,
+		},
+		{
+			name:     "both: digital then physical",
+			editions: []models.Edition{{IsPhysical: false, Format: "epub"}, {IsPhysical: true, Format: "paperback"}},
+			want:     models.MediaTypeBoth,
+		},
+		{
+			name:     "both: physical then digital",
+			editions: []models.Edition{{IsPhysical: true, Format: "hardcover"}, {IsPhysical: false, Format: "pdf"}},
+			want:     models.MediaTypeBoth,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			book := &models.Book{
+				Title: bookContractTitlePrefix + tc.name, MediaType: models.MediaTypePhysical,
+				UpdatedAt: models.FromUnixMilli(1_700_000_000_000),
+			}
+			id, err := books.Create(ctx, book)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, edition := range tc.editions {
+				edition.BookID = id
+				edition.SourceID = "manual"
+				if _, err := editions.Create(ctx, &edition); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := books.RecomputeMediaTypeFromEditions(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			got, err := books.GetByID(ctx, id)
+			if err != nil || got.MediaType != tc.want {
+				t.Fatalf("classified book = %+v, error = %v, want media type %q", got, err, tc.want)
+			}
+			if !got.UpdatedAt.Time.Equal(book.UpdatedAt.Time) {
+				t.Fatalf("classification changed updated_at from %v to %v", book.UpdatedAt, got.UpdatedAt)
+			}
+		})
+	}
 }
 
 func assertBookContractPublisherAndSeries(t *testing.T, database *DB) (int64, int64) {

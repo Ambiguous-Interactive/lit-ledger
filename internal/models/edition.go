@@ -21,9 +21,8 @@ type Edition struct {
 
 	// SourceID is the internal/sources registry id of the connector that
 	// produced this edition (calibre / librarything / manual / ...). Empty
-	// string for pre-PR-4 rows that were inserted before migration 021
-	// stamped source_id on every edition; the dedupe path treats those as
-	// legacy untagged rows and re-stamps them when their book is re-synced.
+	// for legacy untagged editions and distinct EPUB editions created by
+	// reviewed uploads, whose provenance lives in their library assets.
 	SourceID string `json:"sourceId,omitempty"`
 	// ExternalID is the source-native identifier (Calibre book id,
 	// LibraryThing work id, etc.) when known. Used as a fast-path hint by

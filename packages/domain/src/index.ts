@@ -409,17 +409,34 @@ export type UploadEditionReview = { bookId: number } & (
   | { editionId?: never; newEdition: true }
 );
 
+export interface LibraryEPUBAsset {
+  id: string;
+  libraryId: number;
+  editionId: number;
+  format: "epub";
+  sizeBytes: number;
+  publishedAt: string;
+}
+
+export type LibraryEPUBAssetResponse = ItemResponse<LibraryEPUBAsset>;
+
+export interface LibraryEPUBAssetsResponse {
+  data: LibraryEPUBAsset[];
+  meta: ListMeta;
+}
+
 export interface UploadSessionPayload {
   id: string;
   libraryId: number;
   fileName: string;
   sizeBytes: number;
   sha256: string;
-  status: "uploading" | "uploaded" | "rejected";
+  status: "uploading" | "uploaded" | "rejected" | "published";
   epubMetadata?: UploadEPUBMetadata;
   validationError?: "invalid_epub" | "content_mismatch";
   scanStatus?: "scanning" | "clean" | "infected" | "failed";
   editionReview?: UploadEditionReview;
+  publishedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

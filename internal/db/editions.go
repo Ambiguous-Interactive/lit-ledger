@@ -109,6 +109,20 @@ func (r *EditionsRepository) Create(ctx context.Context, e *models.Edition) (int
 	return id, nil
 }
 
+// createUploadEdition records an explicitly distinct EPUB. Its provenance is
+// the storage asset row, so it has no source connector identity to deduplicate.
+func (r *EditionsRepository) createUploadEdition(ctx context.Context, tx *sql.Tx, bookID int64, at models.UnixTime) (int64, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		INSERT INTO editions (book_id, is_physical, format, created_at)
+		VALUES (?, 0, 'epub', ?) RETURNING id`)
+	var editionID int64
+	//#nosec G701 -- fixed, dialect-rewritten SQL with a bound book ID and timestamp
+	if err := tx.QueryRowContext(ctx, query, bookID, at).Scan(&editionID); err != nil {
+		return 0, fmt.Errorf("creating reviewed EPUB edition: %w", err)
+	}
+	return editionID, nil
+}
+
 // canonicalEditionFormat normalizes a caller-supplied format string to
 // the sentinel "other" when empty or whitespace-only. This matches the
 // partial-UNIQUE-index expression

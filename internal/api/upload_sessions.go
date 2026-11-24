@@ -33,6 +33,7 @@ type uploadSessionResponse struct {
 	ValidationError models.UploadValidationError `json:"validationError,omitempty"`
 	ScanStatus      models.UploadScanStatus      `json:"scanStatus,omitempty"`
 	EditionReview   *models.UploadEditionReview  `json:"editionReview,omitempty"`
+	PublishedAt     *models.UnixTime             `json:"publishedAt,omitempty"`
 }
 
 type uploadReservationRequest struct {
@@ -78,6 +79,42 @@ func (h uploadSessionHandler) ReviewEdition(c *echo.Context) error {
 	}
 	session, err := h.service.ReviewEdition(c.Request().Context(), principal, libraryID, id, choice)
 	return uploadSessionResult(c, session, err)
+}
+
+func (h uploadSessionHandler) PublishEPUB(c *echo.Context) error {
+	principal, libraryID, id, err := uploadRequestScope(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	asset, err := h.service.PublishEPUB(c.Request().Context(), principal, libraryID, id)
+	if err != nil {
+		return handleUploadError(c, err)
+	}
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	return c.JSON(http.StatusOK, ItemResponse[models.LibraryEPUBAsset]{Data: *asset})
+}
+
+func (h uploadSessionHandler) ListPublishedEPUBs(c *echo.Context) error {
+	if err := rejectPaginationParams(c); err != nil {
+		return handleError(c, err)
+	}
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	bookID, err := strconv.ParseInt(c.QueryParam("bookId"), 10, 64)
+	if err != nil || bookID < 1 {
+		return handleError(c, &services.ValidationError{Field: "bookId", Message: "must be a positive integer"})
+	}
+	assets, err := h.service.ListPublishedEPUBs(c.Request().Context(), principal, bookID)
+	if err != nil {
+		return handleError(c, err)
+	}
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	return c.JSON(http.StatusOK, ListResponse[models.LibraryEPUBAsset]{
+		Data: assets,
+		Meta: unpagedListMetadata(len(assets)),
+	})
 }
 
 func (h uploadSessionHandler) Stage(c *echo.Context) error {
@@ -143,7 +180,7 @@ func uploadSessionPayload(session models.UploadSession) uploadSessionResponse {
 		SizeBytes: session.SizeBytes, SHA256: session.SHA256, Status: session.Status,
 		CreatedAt: session.CreatedAt, UpdatedAt: session.UpdatedAt,
 		EPUBMetadata: session.EPUBMetadata, ValidationError: session.ValidationError,
-		ScanStatus: session.ScanStatus, EditionReview: session.EditionReview,
+		ScanStatus: session.ScanStatus, EditionReview: session.EditionReview, PublishedAt: session.PublishedAt,
 	}
 }
 
@@ -158,6 +195,10 @@ func handleUploadError(c *echo.Context, err error) error {
 		return uploadHTTPError(c, http.StatusConflict, "the library's upload staging capacity is full")
 	case errors.Is(err, db.ErrUploadReviewNotReady):
 		return uploadHTTPError(c, http.StatusConflict, db.ErrUploadReviewNotReady.Error())
+	case errors.Is(err, db.ErrUploadNotPublishable):
+		return uploadHTTPError(c, http.StatusConflict, db.ErrUploadNotPublishable.Error())
+	case errors.Is(err, services.ErrPublicationBytesChanged):
+		return uploadHTTPError(c, http.StatusConflict, services.ErrPublicationBytesChanged.Error())
 	case errors.Is(err, db.ErrInvalidUploadReview):
 		return uploadHTTPError(c, http.StatusBadRequest, db.ErrInvalidUploadReview.Error())
 	case errors.As(err, &networkError) && networkError.Timeout():

@@ -995,6 +995,8 @@ func (h *BookHandler) Update(c *echo.Context) error {
 		}
 	}
 	book.ID = id
+	// Edition changes can update the classification after the initial read.
+	book.MediaType = ""
 
 	update := h.svc.UpdateMetadataForPrincipal
 	if coverPath != book.CoverImagePath || coverURL != book.CoverImageURL {

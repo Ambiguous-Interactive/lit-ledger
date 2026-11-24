@@ -178,6 +178,16 @@ classifications:
     classification: library-scoped
     rationale: >-
       Save an edition choice for the uploader's clean EPUB, after checking the write grant and catalog target.
+  - method: PUT
+    path: /api/upload-session-publication
+    classification: library-scoped
+    rationale: >-
+      Publish the uploader's verified EPUB after rechecking the library write grant and edition review.
+  - method: GET
+    path: /api/book-epub-assets
+    classification: library-scoped
+    rationale: >-
+      List published EPUB attachments of a book after checking library read access.
   - method: GET
     path: /api/libraries
     classification: library-scoped

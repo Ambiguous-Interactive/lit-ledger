@@ -1478,7 +1478,7 @@ func (s *ImportService) attachLibraryThingEditionToExisting(ctx context.Context,
 	if _, err := s.editionsRepo.UpsertByBookSourceFormat(ctx, edition); err != nil {
 		return fmt.Errorf("attaching librarything edition to book %d: %w", bookID, err)
 	}
-	if err := RecomputeMediaTypeFromEditions(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, bookID); err != nil {
+	if err := s.bookRepo.RecomputeMediaTypeFromEditions(ctx, bookID); err != nil {
 		return fmt.Errorf("recomputing media_type for book %d: %w", bookID, err)
 	}
 	return errLibraryThingRowSkipped
@@ -1615,7 +1615,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, libraryID int
 		// Shared dedupe path (H-1). FindExistingBook runs work_key →
 		// each ISBN → title+author and stamps work_key on legacy rows
 		// that matched by fallback (H-2).
-		existing, err := FindExistingBook(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, ExistingBookLookup{
+		existing, err := FindExistingBook(ctx, s.bookRepo, ExistingBookLookup{
 			LibraryID:     libraryID,
 			WorkKey:       workKey,
 			ISBNs:         isbns,
@@ -1754,7 +1754,7 @@ func (s *ImportService) importLibraryThingRow(ctx context.Context, libraryID int
 		// the same work_key won the insert race, CreateBookWithWorkKey
 		// returns that row and we attach the LT edition to it instead
 		// of creating a duplicate.
-		created, wasCreated, cErr := CreateBookWithWorkKey(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, book, workKey)
+		created, wasCreated, cErr := CreateBookWithWorkKey(ctx, s.bookRepo, book, workKey)
 		if cErr != nil && created == nil {
 			return fmt.Errorf("creating book %q: %w", title, cErr)
 		}
@@ -2027,7 +2027,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, libraryID
 	}
 
 	if s.editionsRepo != nil {
-		existing, err := FindExistingBook(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, ExistingBookLookup{
+		existing, err := FindExistingBook(ctx, s.bookRepo, ExistingBookLookup{
 			LibraryID:     libraryID,
 			WorkKey:       workKey,
 			ISBNs:         isbns,
@@ -2070,7 +2070,7 @@ func (s *ImportService) importLibraryThingRSSItem(ctx context.Context, libraryID
 
 	var bookID int64
 	if s.editionsRepo != nil {
-		created, wasCreated, cErr := CreateBookWithWorkKey(ctx, DedupeRepos{Books: s.bookRepo, Editions: s.editionsRepo}, book, workKey)
+		created, wasCreated, cErr := CreateBookWithWorkKey(ctx, s.bookRepo, book, workKey)
 		if cErr != nil && created == nil {
 			return fmt.Errorf("creating book %q: %w", title, cErr)
 		}
