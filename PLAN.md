@@ -97,9 +97,6 @@ Standing constraints that apply to every phase are **not** repeated here:
 The [family-library workflow tracker](https://github.com/Ambiguous-Interactive/lit-ledger/issues/183)
 orders delivery across curation, invitations, intake, and reader access.
 
-- [ ] Restore moved covers for legacy Calibre mappings that lack source
-      evidence, after the operator verifies the intended copy.
-      [Legacy Calibre covers](https://github.com/Ambiguous-Interactive/lit-ledger/issues/192)
 - [ ] Measure false merges, missed matches, and review volume on a held-out
       sample before tuning automatic metadata matching thresholds.
       [Matching evaluation](https://github.com/Ambiguous-Interactive/lit-ledger/issues/194)

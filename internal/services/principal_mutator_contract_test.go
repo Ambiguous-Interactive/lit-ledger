@@ -18,9 +18,6 @@ var principalMutatorPublicDelegationAllowlist = map[string]map[string]string{
 	"BookService.CreateForPrincipal": {
 		"Create": "CreateForPrincipal only adds library authorization/defaulting; Create remains the validation and event boundary.",
 	},
-	"BookService.UpdateForPrincipal": {
-		"Update": "UpdateForPrincipal authorizes the current library and preserves immutable scope fields before Update performs shared validation/publish.",
-	},
 	"BookService.DeleteForPrincipal": {
 		"Delete": "Delete has no duplicate validation; it owns the repository delete and realtime event publication after authorization.",
 	},

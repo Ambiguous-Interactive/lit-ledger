@@ -28,6 +28,7 @@ type calibreMappedBook struct {
 	hasSourceCover  int64
 	catalogCover    string
 	catalogCoverURL string
+	selectedCover   sql.NullInt64
 }
 
 type calibreRefreshResult struct {
@@ -40,13 +41,14 @@ func (r *CalibreRepository) RefreshMappedBook(ctx context.Context, mappingID int
 	result, err := withSerializableTx(ctx, r.db.Writer(), "Calibre book refresh", func(tx *sql.Tx) (calibreRefreshResult, error) {
 		var state calibreMappedBook
 		query := r.rewrite(`SELECT m.library_id, b.id, m.calibre_book_id, b.title, m.source_title_baseline, m.source_book_uuid,
-			m.asset_root, m.source_cover_path, m.source_cover_available, COALESCE(b.cover_image_path, ''), COALESCE(b.cover_image_url, '')
+			m.asset_root, m.source_cover_path, m.source_cover_available, COALESCE(b.cover_image_path, ''), COALESCE(b.cover_image_url, ''),
+			b.cover_calibre_mapping_id
 			FROM calibre_book_mappings m JOIN calibre_libraries l ON l.id = m.library_id
 			JOIN books b ON b.id = m.book_id AND b.library_id = l.owner_library_id
 			WHERE m.id = ? AND l.library_path = ?`)
 		//#nosec G701 -- mapping and root are bound parameters
 		err := tx.QueryRowContext(ctx, query, mappingID, root).Scan(&state.libraryID, &state.bookID, &state.calibreID, &state.catalog, &state.baseline, &state.uuid,
-			&state.root, &state.sourceCover, &state.hasSourceCover, &state.catalogCover, &state.catalogCoverURL)
+			&state.root, &state.sourceCover, &state.hasSourceCover, &state.catalogCover, &state.catalogCoverURL, &state.selectedCover)
 		if err != nil {
 			return calibreRefreshResult{}, fmt.Errorf("reading Calibre source for mapping %d: %w", mappingID, err)
 		}
@@ -197,6 +199,9 @@ func (r *CalibreRepository) refreshMappedAssets(ctx context.Context, tx *sql.Tx,
 func (r *CalibreRepository) ownsMappedCover(ctx context.Context, tx *sql.Tx, mappingID int64, state calibreMappedBook) (bool, error) {
 	if state.catalogCover == "" {
 		return false, nil
+	}
+	if state.selectedCover.Valid {
+		return state.selectedCover.Int64 == mappingID && state.sourceCover == state.catalogCover, nil
 	}
 	if state.sourceCover != "" {
 		return state.sourceCover == state.catalogCover, nil
@@ -371,7 +376,7 @@ type CalibreMediaLocation struct {
 // format paths remain eligible while every mapping lacks recorded asset state.
 // Once any source is tracked, legacy files need a uniquely attributable path.
 func (r *CalibreRepository) ListMediaLocations(ctx context.Context, bookID int64, format, catalogCover, legacyPath string, legacySize int64) (locations []CalibreMediaLocation, managed bool, err error) {
-	query := r.rewrite(`SELECT l.library_path, l.is_active, l.owner_library_id = b.library_id,
+	query := r.rewrite(`SELECT l.library_path, l.is_active, l.owner_library_id = b.library_id, b.cover_calibre_mapping_id, m.id,
 			m.asset_root, m.source_cover_path, m.source_cover_available, f.file_path, f.file_size, legacy.file_path, legacy.file_size, legacy.file_hash
 		FROM books b JOIN calibre_book_mappings m ON m.book_id = b.id
 		JOIN calibre_libraries l ON l.id = m.library_id
@@ -397,15 +402,22 @@ func (r *CalibreRepository) ListMediaLocations(ctx context.Context, bookID int64
 	var recordedAssets bool
 	for rows.Next() {
 		var location CalibreMediaLocation
-		var active, coverAvailable int64
+		var active, coverAvailable, mappingID int64
 		var sameOwner bool
+		var selectedCover sql.NullInt64
 		var root, filePath, legacyFilePath, legacyHash sql.NullString
 		var size, legacyFileSize sql.NullInt64
 		var cover string
-		if err := rows.Scan(&location.Root, &active, &sameOwner, &root, &cover, &coverAvailable, &filePath, &size, &legacyFilePath, &legacyFileSize, &legacyHash); err != nil {
+		if err := rows.Scan(&location.Root, &active, &sameOwner, &selectedCover, &mappingID, &root, &cover, &coverAvailable, &filePath, &size, &legacyFilePath, &legacyFileSize, &legacyHash); err != nil {
 			return nil, false, fmt.Errorf("reading Calibre media for book %d: %w", bookID, err)
 		}
 		matchesCover := catalogCover != "" && cover == catalogCover
+		if format == "" && selectedCover.Valid {
+			managed = true
+			if selectedCover.Int64 != mappingID || !matchesCover {
+				continue
+			}
+		}
 		managed = managed || format != "" || matchesCover
 		recordedAssets = recordedAssets || root.Valid
 		if active != 1 || !sameOwner || location.Root == "" || (root.Valid && root.String != location.Root) {

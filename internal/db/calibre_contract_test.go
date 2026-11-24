@@ -337,6 +337,98 @@ func runCalibreRepositoryContract(t *testing.T, database *DB) {
 		t.Fatalf("ListBookMappings(alpha) = %+v, want mapping %d", mappings, mapping.ID)
 	}
 
+	t.Run("recover cover on a withdrawn root", func(t *testing.T) {
+		library := &models.CalibreLibrary{
+			Name: calibreContractLibraryNamePrefix + "Cover recovery", LibraryPath: calibreContractPathPrefix + "cover-recovery",
+			IsActive: true,
+		}
+		if _, err := repo.CreateLibrary(ctx, library); err != nil {
+			t.Fatal(err)
+		}
+		bookID := createCalibreContractBook(t, database, "Recover cover")
+		bookRepo := NewBookRepository(database)
+		book, err := bookRepo.GetByID(ctx, bookID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const oldCover, cover, uuid = "old/cover.jpg", "moved/cover.jpg", "recover-cover-uuid"
+		book.CoverImagePath = oldCover
+		if err := bookRepo.Update(ctx, book); err != nil {
+			t.Fatal(err)
+		}
+		mapping := &models.CalibreBookMapping{LibraryID: library.ID, CalibreBookID: 555, BookID: bookID, SourceBookUUID: uuid}
+		if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
+			t.Fatal(err)
+		}
+		formats := []CalibreFormatAsset{{
+			Format: "epub", EditionFormat: "epub", Path: "moved/book.epub", Hash: strings.Repeat("6", 64), Size: 123,
+		}}
+		if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, cover, formats); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.WithdrawMappedAssets(ctx, mapping.ID, library.LibraryPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.RecoverLegacyCover(ctx, library, mapping.CalibreBookID, bookID, uuid, oldCover, cover); err != nil {
+			t.Fatal(err)
+		}
+		book.CoverImageURL = "https://example.test/cover.jpg"
+		if err := bookRepo.UpdateSourceMerge(ctx, book); err != nil {
+			t.Fatal(err)
+		}
+		updated, err := bookRepo.GetByID(ctx, bookID)
+		if err != nil || updated.CoverImageURL != "" || updated.CoverImagePath != cover {
+			t.Fatalf("source merge changed the selected cover: %+v, err=%v", updated, err)
+		}
+		locations, managed, err := repo.ListMediaLocations(ctx, bookID, "", cover, "", 0)
+		if err != nil || !managed || !reflect.DeepEqual(locations, []CalibreMediaLocation{{Root: library.LibraryPath, Path: cover}}) {
+			t.Fatalf("recovered cover = %+v, managed=%v, err=%v", locations, managed, err)
+		}
+		locations, managed, err = repo.ListMediaLocations(ctx, bookID, "epub", "", "", 0)
+		if err != nil || !managed || len(locations) != 0 {
+			t.Fatalf("cover recovery published unverified formats: %+v, managed=%v, err=%v", locations, managed, err)
+		}
+		if _, _, err := repo.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, cover, formats); err != nil {
+			t.Fatal(err)
+		}
+		locations, managed, err = repo.ListMediaLocations(ctx, bookID, "epub", "", "", 0)
+		want := []CalibreMediaLocation{{Root: library.LibraryPath, Path: formats[0].Path, Size: formats[0].Size}}
+		if err != nil || !managed || !reflect.DeepEqual(locations, want) {
+			t.Fatalf("reverified formats = %+v, want %+v, managed=%v, err=%v", locations, want, managed, err)
+		}
+		if err := repo.DeleteBookMapping(ctx, mapping.ID); err != nil {
+			t.Fatal(err)
+		}
+		afterDelete, err := bookRepo.GetByID(ctx, bookID)
+		if err != nil || afterDelete.CoverImagePath != "" || afterDelete.CoverGeneration != updated.CoverGeneration+1 {
+			t.Fatalf("mapping deletion did not clear and invalidate the selected cover: %+v, err=%v", afterDelete, err)
+		}
+		afterDelete.CoverImagePath = oldCover
+		if err := bookRepo.Update(ctx, afterDelete); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.CreateBookMapping(ctx, mapping); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.RecoverLegacyCover(ctx, library, mapping.CalibreBookID, bookID, uuid, oldCover, cover); err != nil {
+			t.Fatal(err)
+		}
+		// An older binary can edit the saved path without clearing the new selection column.
+		const curatorCover = "curator/cover.jpg"
+		query := database.Dialect().RewritePlaceholders("UPDATE books SET cover_image_path = ? WHERE id = ?")
+		//#nosec G701 -- curator path and book ID are bound parameters
+		if _, err := database.Writer().ExecContext(ctx, query, curatorCover, bookID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.DeleteBookMapping(ctx, mapping.ID); err != nil {
+			t.Fatal(err)
+		}
+		curated, err := bookRepo.GetByID(ctx, bookID)
+		if err != nil || curated.CoverImagePath != curatorCover || curated.CoverGeneration != afterDelete.CoverGeneration {
+			t.Fatalf("mapping deletion changed the curator cover: %+v, err=%v", curated, err)
+		}
+	})
+
 	t.Run("refresh title", func(t *testing.T) {
 		catalogTitle := calibreContractBookTitlePrefix + "Refresh"
 		bookID := createCalibreContractBook(t, database, "Refresh")

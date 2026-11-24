@@ -895,6 +895,63 @@ func TestBookRepository_Update(t *testing.T) {
 	}
 }
 
+func TestBookRepository_UpdateMetadataPreservesMovedCalibreCover(t *testing.T) {
+	t.Parallel()
+
+	database := newTestDBWithMigrations(t)
+	books := NewBookRepository(database)
+	calibre := NewCalibreRepository(database)
+	ctx := t.Context()
+	library := &models.CalibreLibrary{Name: "Calibre", LibraryPath: t.TempDir(), IsActive: true}
+	if _, err := calibre.CreateLibrary(ctx, library); err != nil {
+		t.Fatal(err)
+	}
+
+	const oldCover, recoveredCover, movedCover = "old/cover.jpg", "recovered/cover.jpg", "moved/cover.jpg"
+	const uuid = "original-calibre-book"
+	book := &models.Book{Title: "Original", CoverImagePath: oldCover}
+	if _, err := books.Create(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	mapping := &models.CalibreBookMapping{LibraryID: library.ID, CalibreBookID: 1, BookID: book.ID}
+	if _, err := calibre.CreateBookMapping(ctx, mapping); err != nil {
+		t.Fatal(err)
+	}
+	if err := calibre.RecoverLegacyCover(ctx, library, mapping.CalibreBookID, book.ID, uuid, oldCover, recoveredCover); err != nil {
+		t.Fatal(err)
+	}
+
+	// A metadata edit began reading the catalog before sync moved the cover.
+	staleBook, err := books.GetByID(ctx, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := calibre.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, movedCover, nil); err != nil || !changed {
+		t.Fatalf("move selected cover changed = %t, err = %v", changed, err)
+	}
+	staleBook.Title = "Edited Title"
+	if err := books.UpdateMetadata(ctx, staleBook); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := books.GetByID(ctx, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Edited Title" || got.CoverImagePath != movedCover {
+		t.Fatalf("book title and cover = %q, %q, want %q, %q", got.Title, got.CoverImagePath, "Edited Title", movedCover)
+	}
+	var selectedMappingID int64
+	if err := database.Reader().QueryRowContext(ctx,
+		"SELECT COALESCE(cover_calibre_mapping_id, 0) FROM books WHERE id = ?", book.ID,
+	).Scan(&selectedMappingID); err != nil {
+		t.Fatal(err)
+	}
+	if selectedMappingID != mapping.ID {
+		t.Fatalf("selected cover mapping = %d, want %d", selectedMappingID, mapping.ID)
+	}
+}
+
 func TestBookRepository_Delete(t *testing.T) {
 	t.Parallel()
 

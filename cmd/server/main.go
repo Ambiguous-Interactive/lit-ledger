@@ -37,9 +37,15 @@ import (
 
 const defaultBodyLimitBytes = 1 * 1024 * 1024 // 1 MiB
 
-// main starts the HTTP server with graceful shutdown support.
+// main runs an operator command or starts the HTTP server.
 func main() {
-	if err := run(); err != nil {
+	var err error
+	if len(os.Args) > 1 && os.Args[1] == "recover-calibre-cover" {
+		err = runCalibreCoverRecovery(os.Args[2:])
+	} else {
+		err = run()
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

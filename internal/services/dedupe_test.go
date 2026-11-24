@@ -31,6 +31,62 @@ func newTestImportServiceWithEditions(t *testing.T) (*ImportService, *db.DB, *db
 	return svc, database, editions, db.NewBookRepository(database)
 }
 
+func TestLibraryThingMergePreservesMovedCalibreCover(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	service, database, _, books := newTestImportServiceWithEditions(t)
+	calibre := db.NewCalibreRepository(database)
+	library := &models.CalibreLibrary{Name: "Calibre", LibraryPath: t.TempDir(), IsActive: true}
+	if _, err := calibre.CreateLibrary(ctx, library); err != nil {
+		t.Fatal(err)
+	}
+	const oldCover, recoveredCover, movedCover = "old/cover.jpg", "recovered/cover.jpg", "moved/cover.jpg"
+	const uuid = "original-calibre-book"
+	book := &models.Book{Title: "Original", CoverImagePath: oldCover}
+	if _, err := books.Create(ctx, book); err != nil {
+		t.Fatal(err)
+	}
+	mapping := &models.CalibreBookMapping{LibraryID: library.ID, CalibreBookID: 1, BookID: book.ID}
+	if _, err := calibre.CreateBookMapping(ctx, mapping); err != nil {
+		t.Fatal(err)
+	}
+	if err := calibre.RecoverLegacyCover(ctx, library, mapping.CalibreBookID, book.ID, uuid, oldCover, recoveredCover); err != nil {
+		t.Fatal(err)
+	}
+	staleBook, err := books.GetByID(ctx, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := calibre.RefreshMappedBook(ctx, mapping.ID, library.LibraryPath, book.Title, uuid, movedCover, nil); err != nil || !changed {
+		t.Fatalf("move selected cover changed = %t, err = %v", changed, err)
+	}
+
+	const description = "An imported description"
+	if err := service.attachLibraryThingEditionWithMerge(ctx, staleBook, &models.Book{Description: description}); err != errLibraryThingRowSkipped {
+		t.Fatalf("import merge error = %v, want %v", err, errLibraryThingRowSkipped)
+	}
+	got, err := books.GetByID(ctx, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Description != description || got.CoverImagePath != movedCover {
+		t.Fatalf("book description and cover = %q, %q, want %q, %q", got.Description, got.CoverImagePath, description, movedCover)
+	}
+
+	incoming := &models.Book{Subtitle: "Imported subtitle", CoverImageURL: "https://example.test/cover.jpg"}
+	if err := service.attachLibraryThingEditionWithMerge(ctx, got, incoming); err != errLibraryThingRowSkipped {
+		t.Fatalf("import merge error = %v, want %v", err, errLibraryThingRowSkipped)
+	}
+	got, err = books.GetByID(ctx, book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Subtitle != incoming.Subtitle || got.CoverImageURL != "" || got.CoverImagePath != movedCover {
+		t.Fatalf("book subtitle and covers = %q, %q, %q, want %q, empty URL, %q",
+			got.Subtitle, got.CoverImageURL, got.CoverImagePath, incoming.Subtitle, movedCover)
+	}
+}
+
 // seedCalibreBookWithEdition simulates a Calibre ingest by creating a book
 // and attaching a single digital edition via the editions repo. The real
 // Calibre sync path does more (authors, identifiers, formats), but for

@@ -908,10 +908,8 @@ func routeCoverFieldsForUpdate(book *models.Book, req *updateBookRequest) {
 // Update modifies an existing book and returns the updated version.
 //
 // The handler reads the current row first, then overlays only the fields
-// the client explicitly set in the request body. Absent JSON keys preserve
-// whatever is already persisted — without this merge, a PUT with a minimal
-// body (say, {"title":"x"}) would zero out every enrichment column because
-// the repository's UPDATE writes every column unconditionally.
+// the client explicitly set in the request body. When the cover is unchanged,
+// the write leaves the cover columns alone so a concurrent sync can move it.
 func (h *BookHandler) Update(c *echo.Context) error {
 	id, err := parseID(c, "id")
 	if err != nil {
@@ -933,6 +931,7 @@ func (h *BookHandler) Update(c *echo.Context) error {
 		return handleError(c, err)
 	}
 
+	coverPath, coverURL := book.CoverImagePath, book.CoverImageURL
 	if req.Title != nil {
 		book.Title = *req.Title
 	}
@@ -997,7 +996,11 @@ func (h *BookHandler) Update(c *echo.Context) error {
 	}
 	book.ID = id
 
-	if err := h.svc.UpdateForPrincipal(ctx, principal, book); err != nil {
+	update := h.svc.UpdateMetadataForPrincipal
+	if coverPath != book.CoverImagePath || coverURL != book.CoverImageURL {
+		update = h.svc.UpdateForPrincipal
+	}
+	if err := update(ctx, principal, book); err != nil {
 		return handleError(c, err)
 	}
 

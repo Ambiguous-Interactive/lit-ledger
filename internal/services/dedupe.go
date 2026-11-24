@@ -331,3 +331,14 @@ func MergeBlankFields(dst, incoming *models.Book) bool {
 	}
 	return changed
 }
+
+func mergeAndUpdateBook(ctx context.Context, repo *db.BookRepository, existing, incoming *models.Book) error {
+	merged := *existing
+	if !MergeBlankFields(&merged, incoming) {
+		return nil
+	}
+	if merged.CoverImagePath == existing.CoverImagePath && merged.CoverImageURL == existing.CoverImageURL {
+		return repo.UpdateMetadata(ctx, &merged)
+	}
+	return repo.UpdateSourceMerge(ctx, &merged)
+}

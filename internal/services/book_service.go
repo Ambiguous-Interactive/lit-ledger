@@ -154,13 +154,21 @@ func (s *BookService) ListForPrincipal(ctx context.Context, principal *AuthPrinc
 
 // Update validates the book and applies the changes.
 func (s *BookService) Update(ctx context.Context, book *models.Book) error {
+	return s.update(ctx, book, true)
+}
+
+func (s *BookService) update(ctx context.Context, book *models.Book, updateCover bool) error {
 	if strings.TrimSpace(book.Title) == "" {
 		return &ValidationError{Field: "title", Message: "must not be empty"}
 	}
 	if err := validateBookSource(book); err != nil {
 		return err
 	}
-	if err := s.repo.Update(ctx, book); err != nil {
+	write := s.repo.UpdateMetadata
+	if updateCover {
+		write = s.repo.Update
+	}
+	if err := write(ctx, book); err != nil {
 		return err
 	}
 	s.publishBookEvent(ctx, eventbus.ActionUpdated, book.ID)
@@ -170,6 +178,15 @@ func (s *BookService) Update(ctx context.Context, book *models.Book) error {
 // UpdateForPrincipal applies book updates only when the principal may edit
 // the book's owning library.
 func (s *BookService) UpdateForPrincipal(ctx context.Context, principal *AuthPrincipal, book *models.Book) error {
+	return s.updateForPrincipal(ctx, principal, book, true)
+}
+
+// UpdateMetadataForPrincipal applies authorized book updates while preserving the cover.
+func (s *BookService) UpdateMetadataForPrincipal(ctx context.Context, principal *AuthPrincipal, book *models.Book) error {
+	return s.updateForPrincipal(ctx, principal, book, false)
+}
+
+func (s *BookService) updateForPrincipal(ctx context.Context, principal *AuthPrincipal, book *models.Book, updateCover bool) error {
 	current, err := s.RequireBookEditForPrincipal(ctx, principal, book.ID)
 	if err != nil {
 		return err
@@ -179,7 +196,7 @@ func (s *BookService) UpdateForPrincipal(ctx context.Context, principal *AuthPri
 	} else if book.LibraryID != current.LibraryID {
 		return &ValidationError{Field: "libraryId", Message: "cannot be changed here"}
 	}
-	return s.Update(ctx, book)
+	return s.update(ctx, book, updateCover)
 }
 
 // validateBookSource enforces that any non-empty Source on the incoming book

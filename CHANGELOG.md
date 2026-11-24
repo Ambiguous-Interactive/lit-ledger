@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Add an operator command to restore a moved legacy Calibre cover after verifying the original source UUID. The catalog keeps using that copy when other registered libraries share its relative cover path. Removing the selected source clears the recovered cover.
+
 - Let library admins require single sign-on on email-targeted invitations. A verified recipient can accept the invitation and sign in again with the same provider account.
 
 - Show a copyable invitation link in Memberships. Opening it pre-fills the invitation code on the redemption page.

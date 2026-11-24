@@ -116,6 +116,7 @@ function BookForm() {
   const queryClient = useQueryClient();
 
   const hasInitialized = useRef(false);
+  const initialCoverImagePath = useRef("");
   const [formError, setFormError] = useState<string | null>(null);
   const [coverPathError, setCoverPathError] = useState<string | null>(null);
   const [form, setForm] = useState<CreateBookRequest>({
@@ -150,6 +151,7 @@ function BookForm() {
     if (bookQuery.data?.data && !hasInitialized.current) {
       hasInitialized.current = true;
       const book = bookQuery.data.data;
+      initialCoverImagePath.current = book.coverImagePath ?? "";
       setForm({
         title: book.title,
         subtitle: book.subtitle ?? "",
@@ -157,7 +159,7 @@ function BookForm() {
         pageCount: book.pageCount ?? undefined,
         language: book.language ?? "",
         publicationDate: book.publicationDate ?? "",
-        coverImagePath: book.coverImagePath ?? "",
+        coverImagePath: initialCoverImagePath.current,
       });
     }
   }, [bookQuery.data]);
@@ -226,7 +228,12 @@ function BookForm() {
       activeCalibreRoot,
       canonicalActiveCalibreRoot,
     );
-    if (coverImagePath) {
+    const originalCoverPath = coverPathRelativeToActiveRoot(
+      initialCoverImagePath.current,
+      activeCalibreRoot,
+      canonicalActiveCalibreRoot,
+    );
+    if (coverImagePath && (!isEdit || coverImagePath !== originalCoverPath)) {
       if (isUrlLikePathValue(coverImagePath)) {
         setCoverPathError(
           "Cover image path must be a Calibre-relative path, not a URL.",

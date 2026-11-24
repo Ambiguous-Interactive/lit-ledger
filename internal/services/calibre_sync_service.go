@@ -1115,11 +1115,8 @@ func (s *CalibreSyncService) importBook(
 		// Blank-fill-merge: existing non-empty fields WIN. A user
 		// may have enriched the LibraryThing row with a nicer
 		// description, and a Calibre re-sync must not clobber it.
-		merged := *existing
-		if MergeBlankFields(&merged, book) {
-			if updErr := s.bookRepo.Update(ctx, &merged); updErr != nil {
-				s.logger.Warn("calibre sync: merging metadata", "bookID", bookID, "error", updErr)
-			}
+		if updErr := mergeAndUpdateBook(ctx, s.bookRepo, existing, book); updErr != nil {
+			s.logger.Warn("calibre sync: merging metadata", "bookID", bookID, "error", updErr)
 		}
 	}
 	if existing == nil {
@@ -1144,11 +1141,8 @@ func (s *CalibreSyncService) importBook(
 			// duplicate the merge. The edition attach below is
 			// idempotent via editions_unique_bst, so re-running
 			// it against the winner's row is safe.
-			merged := *created
-			if MergeBlankFields(&merged, book) {
-				if updErr := s.bookRepo.Update(ctx, &merged); updErr != nil {
-					s.logger.Warn("calibre sync: merging metadata after race", "bookID", bookID, "error", updErr)
-				}
+			if updErr := mergeAndUpdateBook(ctx, s.bookRepo, created, book); updErr != nil {
+				s.logger.Warn("calibre sync: merging metadata after race", "bookID", bookID, "error", updErr)
 			}
 		}
 	}

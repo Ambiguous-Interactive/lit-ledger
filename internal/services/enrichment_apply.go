@@ -69,6 +69,7 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 	if err != nil {
 		return false, fmt.Errorf("apply merged to book %d: fetch: %w", bookID, err)
 	}
+	coverPath, coverURL := book.CoverImagePath, book.CoverImageURL
 
 	merged := result.Merged
 	changed := false
@@ -173,8 +174,12 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 		}
 		return false, nil
 	}
+	update := s.bookRepo.UpdateMetadataInTx
+	if book.CoverImagePath != coverPath || book.CoverImageURL != coverURL {
+		update = s.bookRepo.UpdateInTx
+	}
 	if err := s.bookRepo.WithTxWriter(ctx, func(tx *sql.Tx) error {
-		if err := s.bookRepo.UpdateInTx(ctx, tx, book); err != nil {
+		if err := update(ctx, tx, book); err != nil {
 			return fmt.Errorf("update: %w", err)
 		}
 		if err := s.bookRepo.BumpCoverGeneration(ctx, tx, bookID); err != nil {

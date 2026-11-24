@@ -561,9 +561,27 @@ func (r *BookRepository) ReattributeManualSource(ctx context.Context, target str
 	return n, nil
 }
 
+type bookCoverWrite uint8
+
+const (
+	preserveBookCover bookCoverWrite = iota
+	replaceBookCover
+	replaceUnselectedBookCover
+)
+
 // Update modifies an existing book.
 func (r *BookRepository) Update(ctx context.Context, book *models.Book) error {
-	return r.updateWith(ctx, nil, book)
+	return r.updateWith(ctx, nil, book, replaceBookCover)
+}
+
+// UpdateMetadata modifies an existing book while preserving its cover.
+func (r *BookRepository) UpdateMetadata(ctx context.Context, book *models.Book) error {
+	return r.UpdateMetadataInTx(ctx, nil, book)
+}
+
+// UpdateSourceMerge applies merged book metadata and preserves a selected Calibre cover.
+func (r *BookRepository) UpdateSourceMerge(ctx context.Context, book *models.Book) error {
+	return r.updateWith(ctx, nil, book, replaceUnselectedBookCover)
 }
 
 // UpdateInTx modifies an existing book using the supplied transaction.
@@ -572,12 +590,16 @@ func (r *BookRepository) Update(ctx context.Context, book *models.Book) error {
 // one unit. Passing nil delegates to the writer pool — callers without
 // transactional needs should call Update for clarity.
 func (r *BookRepository) UpdateInTx(ctx context.Context, tx *sql.Tx, book *models.Book) error {
-	return r.updateWith(ctx, tx, book)
+	return r.updateWith(ctx, tx, book, replaceBookCover)
 }
 
-// updateWith is the shared update path behind Update and UpdateInTx.
-// The tx may be nil; in that case writes route through the writer pool.
-func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *models.Book) error {
+// UpdateMetadataInTx modifies an existing book while preserving its cover.
+// A nil transaction delegates to the writer pool.
+func (r *BookRepository) UpdateMetadataInTx(ctx context.Context, tx *sql.Tx, book *models.Book) error {
+	return r.updateWith(ctx, tx, book, preserveBookCover)
+}
+
+func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *models.Book, coverWrite bookCoverWrite) error {
 	book.UpdatedAt = models.Now()
 	source, updateSource, err := sourceIDUpdate(book)
 	if err != nil {
@@ -593,8 +615,8 @@ func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *model
 	query := `
 		UPDATE books SET
 			title = ?, subtitle = ?, description = ?, page_count = ?, language = ?,
-			publication_date = ?, cover_image_path = ?, summary = ?, rating = ?,
-			cover_image_url = ?, publisher_id = ?, series_id = ?, series_position = ?,`
+			publication_date = ?, summary = ?, rating = ?,
+			publisher_id = ?, series_id = ?, series_position = ?,`
 	args := []any{
 		book.Title,
 		nullString(book.Subtitle),
@@ -602,13 +624,26 @@ func (r *BookRepository) updateWith(ctx context.Context, tx *sql.Tx, book *model
 		nullIntUnknownZero(book.PageCount),
 		nullString(book.Language),
 		nullString(book.PublicationDate),
-		nullString(book.CoverImagePath),
 		nullString(book.Summary),
 		nullFloat64Ptr(book.Rating),
-		nullString(book.CoverImageURL),
 		nullInt64Ptr(book.PublisherID),
 		nullInt64Ptr(book.SeriesID),
 		nullFloat64Ptr(book.SeriesPosition),
+	}
+	switch coverWrite {
+	case replaceBookCover:
+		query += `
+			cover_image_path = ?, cover_image_url = ?,
+			cover_calibre_mapping_id = CASE
+				WHEN COALESCE(cover_image_path, '') = ? AND COALESCE(cover_image_url, '') = ? THEN cover_calibre_mapping_id
+				ELSE NULL
+			END,`
+		args = append(args, nullString(book.CoverImagePath), nullString(book.CoverImageURL), book.CoverImagePath, book.CoverImageURL)
+	case replaceUnselectedBookCover:
+		query += `
+			cover_image_path = CASE WHEN cover_calibre_mapping_id IS NULL THEN ? ELSE cover_image_path END,
+			cover_image_url = CASE WHEN cover_calibre_mapping_id IS NULL THEN ? ELSE cover_image_url END,`
+		args = append(args, nullString(book.CoverImagePath), nullString(book.CoverImageURL))
 	}
 	if updateMediaType {
 		query += `

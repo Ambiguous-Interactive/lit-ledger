@@ -452,7 +452,6 @@ function EnrichmentPanel({ bookId, book }: EnrichmentPanelProps) {
       pageCount: book.pageCount,
       language: book.language,
       publicationDate: book.publicationDate,
-      coverImagePath: book.coverImagePath,
     };
     let changeCount = 0;
     for (const key of APPLICABLE_FIELD_KEYS) {

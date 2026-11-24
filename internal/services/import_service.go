@@ -1491,17 +1491,12 @@ func (s *ImportService) attachLibraryThingEditionToExisting(ctx context.Context,
 // variant above.
 func (s *ImportService) attachLibraryThingEditionWithMerge(ctx context.Context, existing, incoming *models.Book) error {
 	if existing != nil && incoming != nil {
-		merged := *existing
-		if MergeBlankFields(&merged, incoming) {
-			if err := s.bookRepo.Update(ctx, &merged); err != nil {
-				// Tolerate the merge failure: the edition attach
-				// below is the correctness-critical work and a
-				// failed metadata fill can be retried next sync.
-				s.logger.Warn("import: merging librarything metadata onto book",
-					slog.Int64("book_id", existing.ID),
-					slog.Any("err", err),
-				)
-			}
+		if err := mergeAndUpdateBook(ctx, s.bookRepo, existing, incoming); err != nil {
+			// The edition can still be attached and a later import can retry the merge.
+			s.logger.Warn("import: merging librarything metadata onto book",
+				slog.Int64("book_id", existing.ID),
+				slog.Any("err", err),
+			)
 		}
 	}
 	return s.attachLibraryThingEditionToExisting(ctx, existing)

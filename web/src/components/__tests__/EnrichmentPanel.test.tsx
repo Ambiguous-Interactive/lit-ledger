@@ -123,10 +123,7 @@ describe("EnrichmentPanel per-field selector", () => {
     await user.click(screen.getByRole("button", { name: /enrich/i }));
 
     const sources = await screen.findByRole("list", { name: "Sources" });
-    expect(sources).toHaveAttribute(
-      "data-testid",
-      "enrichment-source-summary",
-    );
+    expect(sources).toHaveAttribute("data-testid", "enrichment-source-summary");
     expect(screen.getByRole("heading", { name: "Sources" })).toHaveAttribute(
       "id",
       "enrichment-sources-heading",
@@ -348,6 +345,29 @@ describe("EnrichmentPanel per-field selector", () => {
     // keep a stale path beating the new URL.
     expect(body.coverImageUrl).toBe("https://example.com/openlib.jpg");
     expect(body.coverImagePath).toBeNull();
+  });
+
+  it("omits an existing cover when applying other fields", async () => {
+    stubEnrich(THREE_SOURCE_RESULT);
+    const captured = captureUpdate();
+    const user = userEvent.setup();
+    renderWithProviders(
+      <EnrichmentPanel
+        bookId={42}
+        book={makeBook({ coverImagePath: "Original/cover.jpg" })}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /enrich/i }));
+    await user.selectOptions(
+      await screen.findByTestId("enrichment-select-title"),
+      "google",
+    );
+
+    await user.click(screen.getByTestId("enrichment-apply-button"));
+    await waitFor(() => expect(captured.body).not.toBeNull());
+    expect(captured.body).toMatchObject({ title: "Google Title" });
+    expect(captured.body).not.toHaveProperty("coverImagePath");
+    expect(captured.body).not.toHaveProperty("coverImageUrl");
   });
 
   it("apply error appears when book title is blank and no source populates title", async () => {

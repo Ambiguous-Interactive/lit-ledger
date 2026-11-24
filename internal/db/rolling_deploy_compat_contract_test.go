@@ -332,6 +332,12 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		snippet:    "CREATE TRIGGER invitations_require_oidc_redemption",
 		reason:     "Only the new opt-in SSO invitations require a verified identity. Existing rows and old-binary inserts default to token-only redemption. The identity repository contract checks the old redemption statement.",
 	},
+	{
+		pathSuffix: "internal/db/migrations/049_calibre_cover_selection.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER clear_calibre_cover_before_mapping_delete",
+		reason:     "Clears the cover only for a selection written by the new recovery command. Existing rows and old-binary inserts default to no selection. Mapping deletes remain valid.",
+	},
 }
 
 type rollingDeployMigrationFinding struct {

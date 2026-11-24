@@ -56,8 +56,12 @@ Two layered identities. Do not collapse them.
 - Scope format paths by Calibre mapping and format. Each resolved path carries
   the root that supplied it.
 - Keep source identity and catalog cover ownership when a file becomes
-  unavailable. Withdraw a source if its UUID changes. Require a previously
-  observed digest to bind a legacy mapping that lacks a UUID.
+  unavailable. Withdraw a source if its UUID changes. Normal sync requires a
+  previously observed digest to bind a legacy mapping that lacks a UUID.
+- An operator can recover a legacy cover with independent UUID evidence.
+  Recovery selects a mapping because two libraries may share a relative
+  path. Metadata-only writes leave the cover columns alone so they preserve
+  a selection even when a sync moves the cover after the metadata was read.
 - Publish a moved cover, format path and digest in the same transaction as
   any title change for that mapping.
 

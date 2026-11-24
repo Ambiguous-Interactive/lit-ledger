@@ -32,6 +32,47 @@ function expectErrorBanner(alert: HTMLElement, message: string) {
 }
 
 describe("BookForm fields", () => {
+  it("sends only a locally changed cover path when editing a book", async () => {
+    const submissions: Record<string, unknown>[] = [];
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({ coverImagePath: "Original/cover.jpg" }),
+        ),
+      ),
+      http.put("/api/books/:id", async ({ request }) => {
+        submissions.push((await request.json()) as Record<string, unknown>);
+        return HttpResponse.json(
+          { error: { code: 500, message: "captured" } },
+          { status: 500 },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<BookForm />, {
+      initialEntries: ["/books/1/edit"],
+      routePath: "/books/:id/edit",
+    });
+    const cover = await screen.findByLabelText(/cover image path/i, {
+      selector: "#book-cover",
+    });
+    expect(cover).toHaveValue("Original/cover.jpg");
+    const title = screen.getByLabelText(/title/i, { selector: "#book-title" });
+    await user.type(title, " edited");
+    const save = screen.getByRole("button", { name: /save changes/i });
+    await user.click(save);
+    await waitFor(() => expect(submissions).toHaveLength(1));
+    expect(submissions[0]).toEqual({ title: "Editable Book edited" });
+
+    await user.clear(cover);
+    await user.type(cover, "Curated/cover.jpg");
+    await user.click(save);
+    await waitFor(() => expect(submissions).toHaveLength(2));
+    expect(submissions[1]).toMatchObject({
+      coverImagePath: "Curated/cover.jpg",
+    });
+  });
+
   it("renders core controls through shared form fields with a responsive metadata grid", async () => {
     renderWithProviders(<BookForm />, {
       initialEntries: ["/books/new"],
