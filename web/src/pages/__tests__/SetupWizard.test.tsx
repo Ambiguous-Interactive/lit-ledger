@@ -10,6 +10,7 @@ import {
   waitFor,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import { builtInThemes } from "@/lib/themes";
 import SetupWizard from "@/pages/SetupWizard";
 
 function installWizardAt(step: string, stepData: Record<string, string> = {}) {
@@ -636,7 +637,10 @@ describe("SetupWizard", () => {
         user,
         screen.getByRole("button", { name: /save & continue/i }),
       );
-      await screen.findByRole("button", { name: /saved/i });
+      expect(
+        await screen.findByRole("button", { name: /saved/i }),
+      ).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Paper" })).toBeDisabled();
       await user.click(screen.getByRole("button", { name: /^back$/i }));
       await screen.findByRole("heading", { name: /llm setup/i });
 
@@ -649,44 +653,191 @@ describe("SetupWizard", () => {
       ).not.toBeInTheDocument();
     });
 
-    it("does not let pending Theme success advance after navigating back", async () => {
-      installWizardAt("theme");
-      installConfigDefaults();
-      const save = createDeferred();
-      const user = userEvent.setup();
-      let saveStarted = false;
-      server.use(
-        http.put("/api/config/theme", async ({ request }) => {
-          saveStarted = true;
-          const body = (await request.json()) as { value: string };
-          await save.promise;
-          return HttpResponse.json({
-            data: { key: "theme", value: body.value },
-          });
-        }),
-      );
-      renderWithProviders(<SetupWizard />, { initialEntries: ["/setup"] });
+    it.each(["failed write", "different stored theme"] as const)(
+      "keeps the submitted theme selected and allows retry after a %s",
+      async (failureKind) => {
+        installWizardAt("theme");
+        installConfigDefaults();
+        let storedTheme = "";
+        const firstSave = createDeferred();
+        const writes: string[] = [];
+        const themeResponse = () =>
+          HttpResponse.json({ data: { key: "theme", value: storedTheme } });
+        server.use(
+          http.get("/api/config/theme", themeResponse),
+          http.put("/api/config/theme", async ({ request }) => {
+            const { value } = (await request.json()) as { value: string };
+            writes.push(JSON.parse(value).name);
+            if (writes.length === 1) {
+              await firstSave.promise;
+              if (failureKind === "failed write") {
+                return HttpResponse.json(
+                  { error: { message: "Write unavailable" } },
+                  { status: 503 },
+                );
+              }
+              storedTheme = JSON.stringify(
+                builtInThemes.find((theme) => theme.name === "Dusk"),
+              );
+              return themeResponse();
+            }
+            storedTheme = value;
+            return themeResponse();
+          }),
+        );
 
-      await screen.findByRole("heading", { name: /choose your theme/i });
-      await clickWhenEnabled(
-        user,
-        screen.getByRole("button", { name: /save & continue/i }),
-      );
-      await waitFor(() => {
-        expect(saveStarted).toBe(true);
-      });
-      await user.click(screen.getByRole("button", { name: /^back$/i }));
-      await screen.findByRole("heading", { name: /llm setup/i });
+        const user = userEvent.setup();
+        const wizard = renderWithProviders(<SetupWizard />, {
+          initialEntries: ["/setup"],
+        });
+        const themeHeading = await screen.findByRole("heading", {
+          name: /choose your theme/i,
+        });
+        const warm = screen.getByRole("button", { name: "Warm" });
+        const paper = screen.getByRole("button", { name: "Paper" });
+        const save = () =>
+          screen.getByRole("button", { name: /save & continue/i });
 
-      save.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      expect(
-        screen.getByRole("heading", { name: /llm setup/i }),
-      ).toBeInTheDocument();
-      expect(
-        screen.queryByRole("heading", { name: /you're all set/i }),
-      ).not.toBeInTheDocument();
-    });
+        await clickWhenEnabled(user, save());
+        try {
+          await waitFor(() => expect(writes).toEqual(["Warm"]));
+          expect(paper).toBeDisabled();
+          await user.click(paper);
+          expect(warm).toHaveAttribute("aria-pressed", "true");
+          expect(paper).toHaveAttribute("aria-pressed", "false");
+          expect(screen.getByRole("button", { name: /^back$/i })).toBeEnabled();
+        } finally {
+          firstSave.resolve();
+        }
+
+        const failure = await screen.findByRole("alert");
+        expect(failure).toHaveTextContent(
+          "Failed to save theme. Please try again.",
+        );
+        expect(themeHeading).toBeInTheDocument();
+        expect(warm).toHaveAttribute("aria-pressed", "true");
+        await user.click(paper);
+        expect(paper).toHaveAttribute("aria-pressed", "true");
+        await clickWhenEnabled(user, save());
+        expect(
+          await screen.findByRole("heading", { name: /you're all set/i }),
+        ).toBeInTheDocument();
+        expect(writes).toEqual(["Warm", "Paper"]);
+
+        wizard.unmount();
+        renderWithProviders(<SetupWizard />, { initialEntries: ["/setup"] });
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "Paper" })).toHaveAttribute(
+            "aria-pressed",
+            "true",
+          ),
+        );
+      },
+    );
+
+    it.each([
+      { reopen: false, fails: false, scenario: "goes back" },
+      { reopen: true, fails: false, scenario: "reopens before success" },
+      { reopen: true, fails: true, scenario: "reopens before failure" },
+    ])(
+      "retains the submitted theme when the user $scenario",
+      async ({ reopen, fails }) => {
+        installWizardAt("theme");
+        installConfigDefaults();
+        let storedTheme = JSON.stringify(
+          builtInThemes.find((theme) => theme.name === "Paper"),
+        );
+        const themeResponse = () =>
+          HttpResponse.json({ data: { key: "theme", value: storedTheme } });
+        const save = createDeferred();
+        const user = userEvent.setup();
+        const writes: string[] = [];
+        server.use(
+          http.get("/api/config/theme", themeResponse),
+          http.put("/api/config/theme", async ({ request }) => {
+            const { value } = (await request.json()) as { value: string };
+            writes.push(JSON.parse(value).name);
+            await save.promise;
+            if (fails && writes.length === 1) {
+              return HttpResponse.json(
+                { error: { message: "Write unavailable" } },
+                { status: 503 },
+              );
+            }
+            storedTheme = value;
+            return themeResponse();
+          }),
+        );
+        renderWithProviders(<SetupWizard />, { initialEntries: ["/setup"] });
+
+        await screen.findByRole("heading", { name: /choose your theme/i });
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "Paper" })).toHaveAttribute(
+            "aria-pressed",
+            "true",
+          ),
+        );
+        await user.click(screen.getByRole("button", { name: "Warm" }));
+        await clickWhenEnabled(
+          user,
+          screen.getByRole("button", { name: /save & continue/i }),
+        );
+        await waitFor(() => {
+          expect(writes).toEqual(["Warm"]);
+        });
+        await user.click(screen.getByRole("button", { name: /^back$/i }));
+        await screen.findByRole("heading", { name: /llm setup/i });
+
+        try {
+          if (reopen) {
+            await user.click(screen.getByRole("button", { name: /^skip$/i }));
+            await screen.findByRole("heading", { name: /choose your theme/i });
+            expect(
+              screen.getByRole("button", { name: "Paper" }),
+            ).toBeDisabled();
+            expect(
+              screen.getByRole("button", { name: /saving/i }),
+            ).toBeDisabled();
+            expect(
+              screen.getByRole("button", { name: "Warm" }),
+            ).toHaveAttribute("aria-pressed", "true");
+          }
+        } finally {
+          save.resolve();
+        }
+        if (reopen) {
+          await waitFor(() =>
+            expect(screen.getByRole("button", { name: "Paper" })).toBeEnabled(),
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        expect(
+          screen.getByRole("heading", {
+            name: reopen ? /choose your theme/i : /llm setup/i,
+          }),
+        ).toBeInTheDocument();
+        expect(
+          screen.queryByRole("heading", { name: /you're all set/i }),
+        ).not.toBeInTheDocument();
+        if (fails) {
+          expect(screen.getByRole("alert")).toHaveTextContent(
+            "Failed to save theme. Please try again.",
+          );
+          expect(screen.getByRole("button", { name: "Warm" })).toHaveAttribute(
+            "aria-pressed",
+            "true",
+          );
+          await clickWhenEnabled(
+            user,
+            screen.getByRole("button", { name: /save & continue/i }),
+          );
+          expect(
+            await screen.findByRole("heading", { name: /you're all set/i }),
+          ).toBeInTheDocument();
+          expect(writes).toEqual(["Warm", "Warm"]);
+        }
+      },
+    );
 
     it("does not let delayed Calibre success advance after navigating back", async () => {
       installWizardAt("calibre");

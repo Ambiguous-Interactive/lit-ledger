@@ -1,6 +1,11 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   BookOpen,
   FolderOpen,
@@ -1859,8 +1864,9 @@ function ThemeStep({
 }) {
   const queryClient = useQueryClient();
 
+  const themeQueryKey = ["config", "theme"] as const;
   const { data: currentThemeData } = useQuery({
-    queryKey: ["config", "theme"],
+    queryKey: themeQueryKey,
     queryFn: () => getConfig("theme"),
     retry: false,
   });
@@ -1868,8 +1874,6 @@ function ThemeStep({
   const [defaultTheme] = useState<ThemeDefinition>(() => getDefaultTheme());
   const [selectedThemeDraft, setSelectedThemeDraft] =
     useState<ThemeDefinition | null>(null);
-  const [saved, setSaved] = useState(false);
-  const mountedRef = useMountedRef();
   const scheduleDelayedAction = useDelayedAction();
   const persistedTheme = (() => {
     if (currentThemeData?.data.value) {
@@ -1880,23 +1884,52 @@ function ThemeStep({
     }
     return defaultTheme;
   })();
-  const selectedTheme = selectedThemeDraft ?? persistedTheme;
-
   const mutation = useMutation({
-    mutationFn: () => setConfig("theme", JSON.stringify(selectedTheme)),
-    onSuccess: () => {
-      if (!mountedRef.current) {
-        return;
+    mutationKey: themeQueryKey,
+    meta: { themeEditor: "setup" },
+    mutationFn: async (theme: ThemeDefinition) => {
+      const value = JSON.stringify(theme);
+      const saved = await setConfig("theme", value);
+      if (saved.data.value !== value) {
+        throw new Error("Saved theme differs from the submitted theme");
       }
-      setSaved(true);
-      void queryClient.invalidateQueries({ queryKey: ["config", "theme"] });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: themeQueryKey,
+        exact: true,
+      });
       scheduleDelayedAction(onNext, 400);
     },
   });
+  // The mutation cache retains a setup submission when Back unmounts this step.
+  const themeWrites = useMutationState({
+    filters: { mutationKey: themeQueryKey, exact: true },
+    select: ({ options, state }) => ({
+      status: state.status,
+      submittedTheme:
+        options.meta?.themeEditor === "setup"
+          ? (state.variables as ThemeDefinition | undefined)
+          : undefined,
+    }),
+  });
+  const latestWrite = themeWrites.at(-1);
+  const unfinishedTheme =
+    latestWrite?.status === "pending" || latestWrite?.status === "error"
+      ? latestWrite.submittedTheme
+      : undefined;
+  const selectedTheme =
+    selectedThemeDraft ??
+    mutation.variables ??
+    unfinishedTheme ??
+    persistedTheme;
+  const isSavingTheme = themeWrites.some((write) => write.status === "pending");
+  const saveFailed =
+    latestWrite?.status === "error" && latestWrite.submittedTheme !== undefined;
+  const themeControlsLocked = isSavingTheme || mutation.isSuccess;
 
   const handleThemeSelect = (theme: ThemeDefinition) => {
     setSelectedThemeDraft(theme);
-    setSaved(false);
     // Preview immediately
     applyTheme(theme.colors, theme.appearance);
   };
@@ -1917,10 +1950,12 @@ function ThemeStep({
               type="button"
               key={theme.name}
               aria-pressed={isSelected}
+              disabled={themeControlsLocked}
               className={cn(
                 "w-full rounded-lg border border-border-subtle bg-card p-4 text-left text-card-foreground shadow-[var(--shadow-1)] transition-all hover:shadow-[var(--shadow-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background",
                 isSelected &&
                   "ring-2 ring-primary ring-offset-2 ring-offset-background",
+                "disabled:cursor-not-allowed disabled:hover:shadow-[var(--shadow-1)]",
               )}
               onClick={() => handleThemeSelect(theme)}
             >
@@ -1959,18 +1994,29 @@ function ThemeStep({
         })}
       </div>
 
+      {saveFailed && (
+        <Banner
+          className="w-full max-w-lg"
+          tone="error"
+          title="Failed to save theme. Please try again."
+        />
+      )}
+
       <div className="flex gap-3">
         <Button variant="outline" onClick={onBack}>
           <ChevronLeft className="mr-2 h-4 w-4" />
           Back
         </Button>
-        <Button onClick={() => mutation.mutate()} disabled={mutation.isPending}>
-          {mutation.isPending ? (
+        <Button
+          onClick={() => mutation.mutate(selectedTheme)}
+          disabled={themeControlsLocked}
+        >
+          {isSavingTheme ? (
             <>
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
               Saving...
             </>
-          ) : saved ? (
+          ) : mutation.isSuccess ? (
             <>
               <Check className="mr-2 h-4 w-4" />
               Saved!

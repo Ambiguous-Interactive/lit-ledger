@@ -26,6 +26,7 @@ On first launch, the app presents a setup wizard that lets operators:
 - Pick the data directory for lit-ledger (via the in-app file picker).
 - Optionally enable Calibre integration with an explicit toggle; leaving the toggle off skips all Calibre configuration — no library paths are required. Enabling it triggers an initial sync as soon as the wizard finishes, so Calibre ebooks show up in the Library without any extra clicks.
 - Configure ebook sync and backup paths through the same file picker used elsewhere in the UI.
+- Choose a color theme and select **Save & Continue**. If the save fails, retry from the theme step or choose a different preset.
 
 The wizard can be revisited later from the Settings page, which mirrors every wizard input.
 
