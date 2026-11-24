@@ -26,6 +26,30 @@ const PAGES: { name: string; url: string; root: string }[] = [
   { name: "book detail", url: "/books/42", root: "book-detail-root" },
 ];
 
+test("Settings color picker shows keyboard focus in forced colors", async ({
+  page,
+}) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await stubVisualRouteApi(page, visualThemes[0].definition);
+  await page.goto("/settings");
+
+  const customize = page.getByRole("button", { name: /customize colors/i });
+  await customize.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+
+  const picker = page.getByLabel("Pick Primary color");
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveCSS("outline-style", "solid");
+  await expect(picker).toHaveCSS("outline-width", "2px");
+  await page.keyboard.press("Tab");
+  const hex = page.getByRole("textbox", { name: "Primary", exact: true });
+  await expect(hex).toBeFocused();
+  await expect(hex).toHaveCSS("outline-style", "solid");
+  await expect(hex).toHaveCSS("outline-width", "2px");
+});
+
 test.describe("axe a11y regression", () => {
   for (const p of PAGES) {
     for (const width of weekly && p.url !== "/" ? [1280, 390] : [1280]) {

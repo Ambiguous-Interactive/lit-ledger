@@ -115,9 +115,9 @@ orders delivery across curation, invitations, intake, and reader access.
 
 ### Design system migration (Phases 6.5 and 6.6)
 
-- [ ] Finish the Settings surface: theme picker/custom-color grid, backup and
-      Calibre history tables, mega-backup schedule controls, and the
-      restore/delete dialogs still render legacy layouts.
+- [ ] Finish the Settings surface: backup and Calibre history tables,
+      mega-backup schedule controls, and the restore/delete dialogs still
+      render legacy layouts.
 - [ ] Migrate the patron/reader surfaces pulled forward from later phases:
       catalog browse/search, book detail, checkout/request/hold flows, shelves,
       loans, recommendations, notifications, settings/profile, the paginated

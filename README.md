@@ -90,6 +90,10 @@ Runtime configuration is persisted in the `app_config` SQLite table and can be e
 
 The `data_directory_override` key is read by the server at startup via a minimal read-only peek at the SQLite config table before opening the primary connection. Changes take effect on the next process restart, and the UI surfaces a restart-required banner when a pending override is detected. To apply a `data_directory_override`, restart the lit-ledger server process (e.g. `systemctl restart lit-ledger`, `docker compose restart`, or re-run the binary). See the Settings page for the full list of persisted config keys.
 
+In **Settings**, open **Customize Colors** to preview a palette. Use a color
+picker or enter a three- or six-digit hex value such as `#abc` or `#aabbcc`.
+Select **Save Custom Theme** when the palette is ready.
+
 ## Focused development checks
 
 For a warm edit loop under one second, start with the smallest test that exercises the behavior you are changing. Keep Vitest open between saves and use `-t` to select a test by name.

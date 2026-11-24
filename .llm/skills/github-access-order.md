@@ -25,6 +25,17 @@ Try these in order. Do not jump to `gh` because it is the most familiar.
 Rationale: each step down the list adds a credential the environment may not
 have. Steps 1 and 2 work with what the user already authorized.
 
+## Minimize GitHub API Calls
+
+- Use the worktree and local Git history for files, diffs, and commit
+  inspection. Fetch remote refs with Git when that transport is available.
+- Request current issues, open PRs, CI, and review feedback only when they
+  inform the next action. Prefer consolidated queries and reuse results for
+  the same head SHA. Fetch failed job details only when investigating a failure.
+- While checks run, do other work and space out status polls. Refresh mutable
+  PR state and the explicit required check before merging, then confirm the
+  merge and resulting main CI.
+
 ---
 
 ## Checking What Is Available

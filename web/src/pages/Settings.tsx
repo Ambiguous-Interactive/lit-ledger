@@ -42,6 +42,7 @@ import { Banner } from "@/components/ui/banner";
 import { downloadMediaFile } from "@/lib/authed-media";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FormField } from "@/components/ui/form-field";
 import { Badge } from "@/components/ui/badge";
 import {
   Table,
@@ -245,6 +246,12 @@ const HEX_COLOR_RE = /^#[0-9a-fA-F]{3}$|^#[0-9a-fA-F]{6}$/;
 
 function isValidHex(value: string): boolean {
   return HEX_COLOR_RE.test(value);
+}
+
+function colorPickerValue(hex: string): string {
+  return hex.length === 4
+    ? hex.replace(/[0-9a-f]/gi, (digit) => digit.repeat(2))
+    : hex;
 }
 
 function Settings() {
@@ -1266,43 +1273,39 @@ function Settings() {
         {showCustomize && (
           <CardContent>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {colorLabels.map(({ key, label }) => (
-                <div key={key} className="flex items-center gap-3">
-                  <label
-                    htmlFor={`color-${key}`}
-                    className="relative flex-shrink-0"
-                  >
-                    <input
+              {colorLabels.map(({ key, label }) => {
+                const color = customColors[key];
+                const valid = isValidHex(color);
+                return (
+                  <div key={key} className="flex items-start gap-3">
+                    <Input
                       id={`color-${key}`}
                       type="color"
-                      value={customColors[key]}
+                      aria-label={`Pick ${label} color`}
+                      value={colorPickerValue(
+                        valid ? color : activeTheme.colors[key],
+                      )}
                       onChange={(e) => handleColorChange(key, e.target.value)}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      className="mt-7 w-11 shrink-0 cursor-pointer p-1 forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-offset-2 forced-colors:focus-visible:outline-solid"
                     />
-                    {/* Visual swatch proxy for the hidden <input type="color">; not a button. */}
-                    {/* eslint-disable-next-line lit-ledger/no-ad-hoc-button */}
-                    <div
-                      className="h-9 w-9 rounded-md border border-border cursor-pointer"
-                      style={{ backgroundColor: customColors[key] }}
-                    />
-                  </label>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-medium text-foreground truncate">
-                      {label}
-                    </div>
-                    <Input
-                      type="text"
-                      value={customColors[key]}
-                      onChange={(e) => handleColorChange(key, e.target.value)}
-                      className={`mt-1 h-8 text-xs font-mono ${
-                        !isValidHex(customColors[key])
-                          ? "border-destructive ring-destructive"
-                          : ""
-                      }`}
-                    />
+                    <FormField
+                      id={`color-${key}-hex`}
+                      label={label}
+                      error={
+                        !valid && "Enter a hex color like #abc or #aabbcc."
+                      }
+                      className="flex-1"
+                    >
+                      <Input
+                        type="text"
+                        value={color}
+                        onChange={(e) => handleColorChange(key, e.target.value)}
+                        className="font-mono aria-invalid:border-destructive forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-offset-2 forced-colors:focus-visible:outline-solid"
+                      />
+                    </FormField>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="mt-6 flex items-center gap-3">

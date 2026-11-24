@@ -132,6 +132,56 @@ describe("Settings", () => {
     });
   });
 
+  it("lets keyboard users identify, correct, and save a custom color", async () => {
+    const warm = builtInThemes.find((theme) => theme.name === "Warm")!;
+    installConfig({ theme: JSON.stringify(warm) });
+    let savedTheme: unknown;
+    server.use(
+      http.put("/api/config/theme", async ({ request }) => {
+        const { value } = (await request.json()) as { value: string };
+        savedTheme = JSON.parse(value);
+        return HttpResponse.json({ data: { key: "theme", value } });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderWithProviders(<Settings />);
+    const customize = await screen.findByRole("button", {
+      name: /customize colors/i,
+    });
+    customize.focus();
+    await user.keyboard("{Enter}");
+    expect(customize).toHaveAttribute("aria-expanded", "true");
+
+    const picker = screen.getByLabelText("Pick Primary color");
+    const hex = screen.getByRole("textbox", { name: "Primary" });
+    await user.tab();
+    expect(picker).toHaveFocus();
+    await user.tab();
+    expect(hex).toHaveFocus();
+
+    const save = screen.getByRole("button", { name: "Save Custom Theme" });
+    await user.clear(hex);
+    await user.type(hex, "red");
+    expect(hex).toHaveAttribute("aria-invalid", "true");
+    expect(hex).toHaveAccessibleDescription(
+      "Enter a hex color like #abc or #aabbcc.",
+    );
+    expect(save).toBeDisabled();
+
+    await user.clear(hex);
+    await user.type(hex, "#abc");
+    expect(hex).not.toHaveAttribute("aria-invalid");
+    expect(picker).toHaveValue("#aabbcc");
+    await clickWhenEnabled(user, save);
+    await waitFor(() => {
+      expect(savedTheme).toMatchObject({
+        name: "Custom",
+        colors: { primary: "#abc" },
+      });
+    });
+  });
+
   it("does not overwrite custom color previews after reloading a custom appearance theme", async () => {
     const dispatch = builtInThemes.find((theme) => theme.name === "Dispatch");
     expect(dispatch).toBeDefined();

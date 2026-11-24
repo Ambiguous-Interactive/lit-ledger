@@ -333,6 +333,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Label the custom theme color controls in Settings, show keyboard focus on the color pickers, and explain invalid hex values before saving.
+
 - Check for cancellation before publishing a local media write so retries can reuse the same key and existing files stay intact.
 
 - Open the catalog for library members after sign-in without routing them through instance administrator setup.
