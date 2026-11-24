@@ -174,22 +174,16 @@ S3 storage.
     migration.
 - [ ] Ensure only clean, authorized assets appear in the web UI, mobile app,
       search, OPDS, downloads, recommendations, and plugin APIs.
-- [ ] Add download handling with membership authorization, a clean-state check,
-      range support, content-disposition sanitization, and no raw local
-      path/storage key leakage.
 - [ ] Extend local staging caps to configurable server and library role quotas.
-- [ ] Decide how the browser authenticates a media request; this blocks range
-      support above. Bearer-only auth means `<img src>`, `<a href>`, and
-      `window.open` cannot reach an authenticated route, so covers and
-      downloads currently fetch bytes and render from a blob — which forfeits
-      native lazy-loading, HTTP caching, and range requests. The alternative is
-      a short-lived signed media URL minted by an authenticated call and
-      accepted as a query parameter on media routes only. That moves the auth
-      boundary, so it needs an explicit owner decision.
+- [ ] Decide how the browser authenticates native media requests. Bearer tokens
+      require `fetch` before a cover or download can be rendered from a blob.
+      Native lazy loading, caching, and range navigation need an auth mechanism
+      available to browser-initiated requests. Short-lived signed media URLs
+      move the auth boundary and require an explicit owner decision.
 
 ### Public Interfaces
 
-- Download an authorized clean asset and list attachments through the remaining
+- Show authorized attachments and offer downloads through the remaining
   catalog and reader interfaces.
 
 ### Acceptance Criteria

@@ -255,7 +255,10 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	}
 	uploadSessionRepo := db.NewUploadSessionRepository(database)
 	uploadSvc := services.NewUploadService(uploadSessionRepo, uploadStorage, commonOpts...).WithClamAV(cfg.Storage.ClamdSocket)
-	uploads := uploadSessionHandler{service: uploadSvc}
+	uploads := uploadSessionHandler{
+		service: uploadSvc, audit: auditRepo,
+		trustProxyHeaders: cfg.TrustProxyHeaders, trustedProxyCIDRs: cfg.TrustedProxyCIDRs,
+	}
 	identityCleanupSvc.WithUploadStaging(uploadSvc)
 
 	e.Use(routeAuthenticationMiddleware(identitySvc))
@@ -302,6 +305,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.PUT("/api/upload-session-review", uploads.ReviewEdition)
 	e.PUT("/api/upload-session-publication", uploads.PublishEPUB)
 	e.GET("/api/book-epub-assets", uploads.ListPublishedEPUBs)
+	e.GET("/api/book-epub-asset-download", uploads.DownloadEPUB)
 
 	// Book routes
 	e.GET("/api/books", books.List)

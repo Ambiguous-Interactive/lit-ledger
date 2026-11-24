@@ -83,6 +83,7 @@ export const apiPaths = [
   "/api/auth/recovery-session",
   "/api/auth/session/refresh",
   "/api/auth/status",
+  "/api/book-epub-asset-download",
   "/api/book-epub-assets",
   "/api/collection-books",
   "/api/collections",
@@ -282,6 +283,17 @@ export function getAuthStatus(
   options: ApiClientOptions = {},
 ): Promise<AuthStatusResponse> {
   return requestJson<AuthStatusResponse>("GET", "/api/auth/status", options);
+}
+
+export function downloadBookEPUBAsset(
+  query: { assetId: string },
+  options: ApiClientOptions = {},
+): Promise<Response> {
+  return requestResponse(
+    "GET",
+    withQuery("/api/book-epub-asset-download", { assetId: query.assetId }),
+    options,
+  );
 }
 
 export function listBookEPUBAssets(
@@ -612,6 +624,27 @@ async function requestJson<T>(
   requestBody?: unknown,
   binaryBody?: BodyInit,
 ): Promise<T> {
+  const response = await requestResponse(
+    method,
+    path,
+    options,
+    requestBody,
+    binaryBody,
+  );
+  const responseBody = await readJson(response);
+  if (!response.ok) {
+    throw new ApiError(response.status, responseBody);
+  }
+  return responseBody as T;
+}
+
+async function requestResponse(
+  method: string,
+  path: string,
+  options: ApiClientOptions,
+  requestBody?: unknown,
+  binaryBody?: BodyInit,
+): Promise<Response> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (!fetchImpl) {
     throw new Error("No fetch implementation is available");
@@ -635,12 +668,7 @@ async function requestJson<T>(
     init.headers = headers;
   }
 
-  const response = await fetchImpl(apiUrl(options.baseUrl, path), init);
-  const responseBody = await readJson(response);
-  if (!response.ok) {
-    throw new ApiError(response.status, responseBody);
-  }
-  return responseBody as T;
+  return fetchImpl(apiUrl(options.baseUrl, path), init);
 }
 
 function apiUrl(baseUrl: string | undefined, path: string): string {

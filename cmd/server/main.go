@@ -699,10 +699,15 @@ func newCORSConfig() middleware.CORSConfig {
 			echo.HeaderContentType,
 			echo.HeaderAccept,
 			echo.HeaderAuthorization,
+			"Range",
+			"If-Range",
+			"If-Match",
+			"If-None-Match",
 			"X-Requested-With",
 			"X-Admin-Token",
 			"X-Recovery-Token",
 			"X-Signature-256",
 		},
+		ExposeHeaders: []string{"ETag", "Content-Range", "Accept-Ranges", echo.HeaderContentDisposition},
 	}
 }

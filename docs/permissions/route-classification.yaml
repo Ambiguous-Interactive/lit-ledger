@@ -189,6 +189,11 @@ classifications:
     rationale: >-
       List published EPUB attachments of a book after checking library read access.
   - method: GET
+    path: /api/book-epub-asset-download
+    classification: library-scoped
+    rationale: >-
+      Serve a clean published EPUB only after checking current read access to its owning library.
+  - method: GET
     path: /api/libraries
     classification: library-scoped
     rationale: >-

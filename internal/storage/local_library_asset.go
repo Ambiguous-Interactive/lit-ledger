@@ -12,6 +12,14 @@ import (
 	"github.com/google/uuid"
 )
 
+// OpenLibraryAsset opens a seekable file from the published-asset namespace.
+func (p *LocalProvider) OpenLibraryAsset(ctx context.Context, key string) (*os.File, int64, error) {
+	if err := validateLibraryAssetKey(key); err != nil {
+		return nil, 0, err
+	}
+	return p.OpenObject(ctx, key)
+}
+
 // PutUnpublishedLibraryAsset durably writes a copy reserved in the publication
 // ledger. The caller holds the intake guard and keeps the asset private until
 // this returns successfully. A failed write leaves the copy eligible for the

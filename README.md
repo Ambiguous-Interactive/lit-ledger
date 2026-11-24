@@ -63,7 +63,7 @@ it stays readable until a successful replacement.
 | ----------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `STORAGE_PROVIDER`                  | `local`            | `local` for filesystem storage, `s3` for an S3 bucket. Case-insensitive.                                   |
 | `STORAGE_LOCAL_ROOT`                | `<DATA_DIR>/media` | Directory the `local` provider stores objects under. Created owner-only if missing.                        |
-| `STORAGE_CLAMD_SOCKET`              | —                  | Absolute path to a private ClamAV Unix socket for background scans of local EPUBs.                        |
+| `STORAGE_CLAMD_SOCKET`              | —                  | Absolute path to a private ClamAV Unix socket for background scans of local EPUBs.                         |
 | `STORAGE_S3_BUCKET`                 | —                  | Bucket name. Required when `STORAGE_PROVIDER=s3`.                                                          |
 | `STORAGE_S3_REGION`                 | —                  | Bucket region. Required when `STORAGE_PROVIDER=s3`.                                                        |
 | `STORAGE_S3_PREFIX`                 | —                  | Optional key prefix scoping every object to a bucket sub-path. Surrounding slashes are trimmed.            |
@@ -101,6 +101,13 @@ through `PUT /api/upload-session-review`. The upload status returns the saved
 choice while the EPUB remains private. Publish the verified EPUB with
 `PUT /api/upload-session-publication`. Library readers can see published
 attachments with `GET /api/book-epub-assets?bookId={id}`.
+Download an attachment with `GET /api/book-epub-asset-download?assetId={id}`
+and the reader's bearer session. Use `Range` for a partial transfer and
+send the response's `ETag` in `If-Range` to resume the same attachment.
+The saved filename comes from the catalog title. Browser clients can
+send the bearer header with `fetch`. The generated `downloadBookEPUBAsset`
+client returns the native `Response` for every HTTP status, including an
+unsatisfiable range.
 
 ## Configuration
 

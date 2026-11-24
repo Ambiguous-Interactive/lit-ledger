@@ -376,6 +376,9 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if got, err := repo.ListPublishedEPUBs(ctx, bookID, owner.UserID); err != nil || len(got) != 0 {
 		t.Fatalf("pending publication was visible: %+v, %v", got, err)
 	}
+	if _, err := repo.GetPublishedEPUBMedia(ctx, id, owner.UserID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("pending copy is downloadable: %v", err)
+	}
 	membership.Role = models.InvitationRoleContributor
 	if err := memberships.Upsert(ctx, membership); err != nil {
 		t.Fatal(err)
@@ -415,6 +418,11 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	asset, err := repo.FinishEPUBPublication(ctx, owner, retry)
 	if err != nil || asset.EditionID != existing || asset.PublishedAt == nil {
 		t.Fatalf("publication did not attach to the existing edition: %+v, %v", asset, err)
+	}
+	media, err := repo.GetPublishedEPUBMedia(ctx, id, owner.UserID)
+	if err != nil || media.StorageKey != asset.StorageKey || media.BookID != bookID ||
+		media.LibraryID != owner.LibraryID || media.SizeBytes != upload.SizeBytes {
+		t.Fatalf("published media had incorrect download scope or storage metadata: %+v, %v", media, err)
 	}
 	completed, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "f31baa33-4c14-4225-acbd-720a6ab0062e")
 	if err != nil || completed.Asset.ID != id || completed.Upload.Status != models.UploadPublished {

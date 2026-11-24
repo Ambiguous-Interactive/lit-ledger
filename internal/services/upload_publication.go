@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/google/uuid"
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -92,6 +93,33 @@ func (s *UploadService) ListPublishedEPUBs(ctx context.Context, principal *AuthP
 		return nil, ErrUnauthenticated
 	}
 	return s.sessions.ListPublishedEPUBs(ctx, bookID, principal.User.ID)
+}
+
+// OpenPublishedEPUB opens a clean library asset after checking current reader access.
+// The caller closes the returned file.
+func (s *UploadService) OpenPublishedEPUB(ctx context.Context, principal *AuthPrincipal, id uuid.UUID) (*os.File, db.PublishedEPUBMedia, error) {
+	if principal == nil {
+		return nil, db.PublishedEPUBMedia{}, ErrUnauthenticated
+	}
+	media, err := s.sessions.GetPublishedEPUBMedia(ctx, id.String(), principal.User.ID)
+	if err != nil {
+		return nil, db.PublishedEPUBMedia{}, err
+	}
+	if s.store == nil {
+		return nil, db.PublishedEPUBMedia{}, ErrUploadUnavailable
+	}
+	file, size, err := s.store.OpenLibraryAsset(ctx, media.StorageKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, db.PublishedEPUBMedia{}, db.ErrNotFound
+	}
+	if err != nil {
+		return nil, db.PublishedEPUBMedia{}, err
+	}
+	if size != media.SizeBytes {
+		_ = file.Close()
+		return nil, db.PublishedEPUBMedia{}, db.ErrNotFound
+	}
+	return file, media, nil
 }
 
 func (s *UploadService) cleanupEPUBAsset(ctx context.Context, id string) (bool, error) {

@@ -808,6 +808,60 @@ paths:
           description: The book was not found or is outside the caller's scope.
         "500":
           description: The server could not list attachments.
+  /api/book-epub-asset-download:
+    get:
+      operationId: downloadBookEPUBAsset
+      summary: Download a clean published EPUB from a visible book.
+      description: >-
+        Send the bearer session and an attachment ID from the book's EPUB list.
+        Use the Range header for a partial download and If-Range with the
+        attachment's ETag to resume. Bytes are served as an attachment using
+        the catalog title. Browser clients must send the bearer header with
+        fetch. The generated client returns the native fetch Response for all
+        statuses. Check the status before consuming the body.
+      tags: [uploads]
+      parameters:
+        - name: assetId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The complete EPUB. Accept-Ranges is bytes and ETag identifies the immutable attachment.
+          content:
+            application/epub+zip:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: The requested range. A single range carries Content-Range. Multiple ranges use multipart/byteranges.
+          content:
+            application/epub+zip:
+              schema:
+                type: string
+                format: binary
+            multipart/byteranges:
+              schema:
+                type: string
+                format: binary
+        "304":
+          description: The caller's conditional request matches the current attachment ETag.
+        "400":
+          description: Invalid attachment ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The clean published attachment is missing or outside the caller's scope.
+        "412":
+          description: The attachment failed a request precondition.
+        "416":
+          description: The requested byte range cannot be served.
+        "500":
+          description: The server could not open the attachment or record the download.
+        "503":
+          description: Local storage is unavailable.
   /api/libraries:
     get:
       operationId: listLibraries

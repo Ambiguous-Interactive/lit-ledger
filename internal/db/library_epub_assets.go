@@ -9,6 +9,12 @@ import (
 
 const epubAssetCleanupRequired = `(edition_id IS NULL OR library_id IS NULL)`
 
+const publishedEPUBAttachment = `a.edition_id = e.id AND a.library_id = b.library_id
+	AND a.published_at IS NOT NULL AND a.scan_status = 'clean'`
+
+const visibleEPUBBook = `EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'active')
+	AND (EXISTS (SELECT 1 FROM instance_admins WHERE user_id = ?) OR `
+
 const eraseEPUBAttribution = `uploader_user_id = NULL, original_filename = '',
 	source_upload_key = CASE WHEN published_at IS NULL THEN source_upload_key ELSE NULL END`
 
@@ -34,10 +40,8 @@ func (r *UploadSessionRepository) ListPublishedEPUBs(ctx context.Context, bookID
 		       COALESCE(a.format, ''), COALESCE(a.size_bytes, 0), a.published_at, '', ''
 		FROM books b
 		LEFT JOIN editions e ON e.book_id = b.id AND e.is_physical = 0 AND e.format = 'epub'
-		LEFT JOIN storage_assets a ON a.edition_id = e.id AND a.library_id = b.library_id
-		    AND a.published_at IS NOT NULL AND a.scan_status = 'clean'
-		WHERE b.id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'active')
-		    AND (EXISTS (SELECT 1 FROM instance_admins WHERE user_id = ?) OR ` + bookVisibleToUserCondition("b.library_id") + `)
+		LEFT JOIN storage_assets a ON ` + publishedEPUBAttachment + `
+		WHERE b.id = ? AND ` + visibleEPUBBook + bookVisibleToUserCondition("b.library_id") + `)
 		ORDER BY a.published_at, a.id`)
 	args := appendBookVisibleToUserArgs([]any{bookID, userID, userID}, userID)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound record values
@@ -65,6 +69,35 @@ func (r *UploadSessionRepository) ListPublishedEPUBs(ctx context.Context, bookID
 		return nil, ErrNotFound
 	}
 	return assets, nil
+}
+
+// PublishedEPUBMedia carries the storage and catalog fields needed for download.
+type PublishedEPUBMedia struct {
+	StorageKey string
+	SizeBytes  int64
+	BookID     int64
+	LibraryID  int64
+	Title      string
+}
+
+// GetPublishedEPUBMedia finds a clean attachment in the caller's current library scope.
+func (r *UploadSessionRepository) GetPublishedEPUBMedia(ctx context.Context, id string, userID int64) (PublishedEPUBMedia, error) {
+	var media PublishedEPUBMedia
+	if err := requirePositiveUserID("EPUB asset visibility", userID); err != nil {
+		return media, err
+	}
+	query := r.db.Dialect().RewritePlaceholders(`
+		SELECT a.storage_key, a.size_bytes, b.id, b.library_id, b.title
+		FROM storage_assets a
+		JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
+		JOIN books b ON b.id = e.book_id
+		WHERE a.id = ? AND ` + publishedEPUBAttachment + ` AND ` +
+		visibleEPUBBook + bookVisibleToUserCondition("b.library_id") + `)`)
+	args := appendBookVisibleToUserArgs([]any{id, userID, userID}, userID)
+	//#nosec G701 -- fixed, dialect-rewritten SQL with bound asset and user IDs
+	err := r.db.Reader().QueryRowContext(ctx, query, args...).
+		Scan(&media.StorageKey, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title)
+	return media, uploadSessionError(err)
 }
 
 // CleanupEPUBAssetIDs pages abandoned copies and deleted catalog attachments.

@@ -3,7 +3,9 @@ package api_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
@@ -37,10 +41,12 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	legacyUploader := seedBookAuthzPrincipal(t, database, "publish-legacy-uploader@example.test")
 	reader := seedBookAuthzPrincipal(t, database, "publish-reader@example.test")
 	outsider := seedBookAuthzPrincipal(t, database, "publish-outsider@example.test")
+	otherLibrary := seedBookAuthzLibrary(t, database, "Other publishing library")
 	seedBookAuthzMembership(t, database, library.ID, uploader.UserID, models.InvitationRoleContributor)
 	seedBookAuthzMembership(t, database, library.ID, legacyUploader.UserID, models.InvitationRoleContributor)
 	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleReader)
-	bookID := seedBookAuthzBook(t, database, models.Book{Title: "Publishing book", Source: "manual", LibraryID: library.ID})
+	seedBookAuthzMembership(t, database, otherLibrary.ID, outsider.UserID, models.InvitationRoleReader)
+	bookID := seedBookAuthzBook(t, database, models.Book{Title: "Publishing / Café\u202e", Source: "manual", LibraryID: library.ID})
 	editions := db.NewEditionsRepository(database)
 	if _, err := editions.Create(t.Context(), &models.Edition{BookID: bookID, Format: "paperback", IsPhysical: true, SourceID: "manual"}); err != nil {
 		t.Fatal(err)
@@ -97,7 +103,8 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 		}
 		return scope, staged.StorageKey
 	}
-	scope, stageKey := stageReady("b9f8ac83-ade4-4138-a641-dfe84b89ea8c", uploader.UserID, uploader.Token)
+	const uploadID = "b9f8ac83-ade4-4138-a641-dfe84b89ea8c"
+	scope, stageKey := stageReady(uploadID, uploader.UserID, uploader.Token)
 	publish := "/api/upload-session-publication" + scope
 	request(http.MethodPut, publish, "", uploader.Token, http.StatusConflict)
 	request(http.MethodPut, "/api/upload-session-review"+scope, fmt.Sprintf(`{"bookId":%d,"newEdition":true}`, bookID), uploader.Token, http.StatusOK)
@@ -106,6 +113,18 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	if got := request(http.MethodGet, list, "", reader.Token, http.StatusOK); !strings.Contains(got, `"data":[]`) {
 		t.Fatalf("a private review became visible before publication: %s", got)
 	}
+	const candidateID = "b9f8ac83-ade4-4138-a641-dfe84b89ea9c"
+	owner := db.UploadOwner{LibraryID: library.ID, UserID: uploader.UserID}
+	candidate, err := repo.PrepareEPUBPublication(t.Context(), owner, uploadID, candidateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assetPath := filepath.Join(root, candidate.Asset.StorageKey)
+	if err := os.WriteFile(assetPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	download := "/api/book-epub-asset-download?assetId=" + candidateID
+	request(http.MethodGet, download, "", reader.Token, http.StatusNotFound)
 	assertNoBooksEvent := func() {
 		t.Helper()
 		select {
@@ -116,6 +135,95 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	}
 	assertNoBooksEvent()
 	first := request(http.MethodPut, publish, "", uploader.Token, http.StatusOK)
+	var published api.ItemResponse[models.LibraryEPUBAsset]
+	parseJSON(t, bytes.NewBufferString(first), &published)
+	if published.Data.ID != candidateID {
+		t.Fatalf("published attachment ID = %q, want existing candidate %q", published.Data.ID, candidateID)
+	}
+	assertPublishedEPUBDownload(t, e, download, content, reader.Token, outsider.Token)
+	auditEvents, _, err := db.NewAuditEventRepository(database).List(t.Context(), db.AuditEventListFilter{
+		EventType: models.AuditEventBookFormatDownloaded, LibraryID: library.ID,
+	})
+	if err != nil || len(auditEvents) != 3 {
+		t.Errorf("recorded %d download audits, want 3 successful file responses: %v", len(auditEvents), err)
+	}
+	for _, event := range auditEvents {
+		if event.ActorUserID == nil || *event.ActorUserID != reader.UserID ||
+			event.TargetID != fmt.Sprintf("%d:epub", bookID) || event.Metadata["assetId"] != candidateID {
+			t.Fatalf("download audit had incorrect scope: %+v", event)
+		}
+	}
+	ctx := t.Context()
+	t.Run("audit unavailable", func(t *testing.T) {
+		if _, err := database.Writer().ExecContext(t.Context(), `
+			CREATE TRIGGER fail_download_audit BEFORE INSERT ON audit_events
+			WHEN NEW.event_type = 'book_format_downloaded'
+			BEGIN SELECT RAISE(ABORT, 'test download audit failure'); END`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := database.Writer().ExecContext(ctx, "DROP TRIGGER fail_download_audit"); err != nil {
+				t.Error(err)
+			}
+		})
+		headers := bearer(reader.Token)
+		headers["Range"] = "bytes=3-10"
+		rec := doRequestRaw(t, e, http.MethodGet, download, "", "", headers)
+		var result api.ErrorResponse
+		parseJSON(t, rec.Body, &result)
+		if rec.Code != http.StatusInternalServerError || result.Error.Code != http.StatusInternalServerError {
+			t.Fatalf("failed audit returned status %d with body %+v", rec.Code, result)
+		}
+		for _, name := range []string{"Accept-Ranges", "Content-Disposition", "Content-Length", "Content-Range", "ETag"} {
+			if rec.Header().Get(name) != "" {
+				t.Errorf("failed audit exposed %s: %v", name, rec.Header())
+			}
+		}
+		if rec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("failed audit disabled the download cache policy: %v", rec.Header())
+		}
+	})
+	t.Run("storage unavailable", func(t *testing.T) {
+		if err := os.Remove(assetPath); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.WriteFile(assetPath, []byte(content), 0o600); err != nil {
+				t.Error(err)
+			}
+		})
+		assertUnavailable := func() {
+			t.Helper()
+			headers := bearer(reader.Token)
+			headers["Range"] = "bytes=0-3"
+			rec := doRequestRaw(t, e, http.MethodGet, download, "", "", headers)
+			if rec.Code != http.StatusNotFound || rec.Header().Get("Content-Range") != "" ||
+				rec.Header().Get("Content-Disposition") != "" ||
+				strings.Contains(rec.Body.String(), candidate.Asset.StorageKey) || strings.Contains(rec.Body.String(), assetPath) {
+				t.Fatalf("unavailable file returned status %d, headers %v, and body %s", rec.Code, rec.Header(), rec.Body)
+			}
+		}
+		assertUnavailable()
+		if err := os.WriteFile(assetPath, []byte("other"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertUnavailable()
+	})
+	t.Run("catalog key outside asset namespace", func(t *testing.T) {
+		const update = "UPDATE storage_assets SET storage_key = ? WHERE id = ?"
+		if _, err := database.Writer().ExecContext(t.Context(), update, stageKey, candidateID); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := database.Writer().ExecContext(ctx, update, candidate.Asset.StorageKey, candidateID); err != nil {
+				t.Error(err)
+			}
+		})
+		body := request(http.MethodGet, download, "", reader.Token, http.StatusInternalServerError)
+		if strings.Contains(body, stageKey) {
+			t.Fatalf("error exposed the private storage key: %s", body)
+		}
+	})
 	select {
 	case event := <-events:
 		if event.Action != eventbus.ActionUpdated || event.Resource != nil || len(event.Payload) != 0 ||
@@ -158,6 +266,12 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	if got := request(http.MethodPut, publish, "", uploader.Token, http.StatusOK); got != first {
 		t.Fatalf("stage cleanup changed publication: %s vs %s", first, got)
 	}
+	if _, err := database.Writer().ExecContext(t.Context(), "UPDATE library_memberships SET role = 'revoked', revoked_at = ? WHERE library_id = ? AND user_id = ?",
+		models.Now(), library.ID, reader.UserID); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodGet, download, "", reader.Token, http.StatusNotFound)
+	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleReader)
 
 	secondScope, secondStageKey := stageReady("b9f8ac83-ade4-4138-a641-dfe84b89ea8d", legacyUploader.UserID, legacyUploader.Token)
 	secondPublish := "/api/upload-session-publication" + secondScope
@@ -199,6 +313,14 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	withoutStore := services.NewUploadService(repo, nil)
+	downloadID := uuid.MustParse(candidateID)
+	if file, _, err := withoutStore.OpenPublishedEPUB(t.Context(), nil, downloadID); file != nil || !errors.Is(err, services.ErrUnauthenticated) {
+		t.Fatalf("download without a principal returned a file or wrong error: %v", err)
+	}
+	principal := &services.AuthPrincipal{User: services.UserView{ID: reader.UserID}}
+	if file, _, err := withoutStore.OpenPublishedEPUB(t.Context(), principal, downloadID); file != nil || !errors.Is(err, services.ErrUploadUnavailable) {
+		t.Fatalf("download with local storage disabled returned a file or wrong error: %v", err)
+	}
 	if removed, err := withoutStore.Cleanup(t.Context()); err != nil || removed != 0 {
 		t.Fatalf("cleaning erased attribution without local storage: count=%d, error=%v", removed, err)
 	}
@@ -223,7 +345,18 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 		if err != nil || string(raw) != content {
 			t.Fatalf("library attachment bytes were lost: %s, %v", asset.ID, err)
 		}
+		downloadResult := doRequestRaw(t, e, http.MethodGet, "/api/book-epub-asset-download?assetId="+asset.ID, "", "", bearer(reader.Token))
+		if downloadResult.Code != http.StatusOK || downloadResult.Body.String() != content {
+			t.Fatalf("download after erasure returned status %d or different EPUB bytes", downloadResult.Code)
+		}
 	}
+	deletedAssetIndex := slices.IndexFunc(results.Data, func(asset models.LibraryEPUBAsset) bool {
+		return asset.EditionID == existingEditionID
+	})
+	if deletedAssetIndex < 0 {
+		t.Fatal("missing attachment for the existing edition")
+	}
+	deletedEditionAsset := results.Data[deletedAssetIndex]
 	if _, err := editions.DeleteByBookAndSource(t.Context(), bookID, "fixture.epub"); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +364,59 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	if len(results.Data) != 1 || results.Data[0].EditionID == existingEditionID {
 		t.Fatalf("deleting one edition did not remove only its attachment: %+v", results.Data)
 	}
+	request(http.MethodGet, "/api/book-epub-asset-download?assetId="+deletedEditionAsset.ID, "", reader.Token, http.StatusNotFound)
 	if removed, err := cleaner.Cleanup(t.Context()); err != nil || removed != 1 {
 		t.Fatalf("cleaning orphaned attachment: count=%d, error=%v", removed, err)
+	}
+}
+
+func assertPublishedEPUBDownload(t *testing.T, e *echo.Echo, path, content, readerToken, outsiderToken string) {
+	t.Helper()
+	full := doRequestRaw(t, e, http.MethodGet, path, "", "", bearer(readerToken))
+	h := full.Header()
+	disposition, params, err := mime.ParseMediaType(h.Get("Content-Disposition"))
+	if full.Code != http.StatusOK || full.Body.String() != content || h.Get("Content-Type") != "application/epub+zip" ||
+		h.Get("Cache-Control") != "private, no-store" || h.Get("X-Content-Type-Options") != "nosniff" ||
+		h.Get("Accept-Ranges") != "bytes" || h.Get("ETag") == "" ||
+		err != nil || disposition != "attachment" || params["filename"] != "Publishing _ Café.epub" {
+		t.Fatalf("full EPUB download returned status %d, %d bytes, headers %v, disposition error %v", full.Code, full.Body.Len(), h, err)
+	}
+	for _, tc := range []struct {
+		name         string
+		token        string
+		conditional  map[string]string
+		status       int
+		body         string
+		contentRange string
+	}{
+		{"resume", readerToken, map[string]string{"Range": "bytes=3-10", "If-Range": h.Get("ETag")}, http.StatusPartialContent, content[3:11], fmt.Sprintf("bytes 3-10/%d", len(content))},
+		{"stale validator", readerToken, map[string]string{"Range": "bytes=3-10", "If-Range": `"other"`}, http.StatusOK, content, ""},
+		{"out of bounds", readerToken, map[string]string{"Range": "bytes=99999-"}, http.StatusRequestedRangeNotSatisfiable, "", fmt.Sprintf("bytes */%d", len(content))},
+		{"not modified", readerToken, map[string]string{"If-None-Match": h.Get("ETag")}, http.StatusNotModified, "", ""},
+		{"failed precondition", readerToken, map[string]string{"If-Match": `"other"`}, http.StatusPreconditionFailed, "", ""},
+		{"other library", outsiderToken, map[string]string{"Range": "bytes=3-10", "If-Range": h.Get("ETag")}, http.StatusNotFound, "", ""},
+		{"unauthenticated", "", map[string]string{"Range": "bytes=3-10", "If-Range": h.Get("ETag")}, http.StatusUnauthorized, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := bearer(tc.token)
+			for name, value := range tc.conditional {
+				headers[name] = value
+			}
+			rec := doRequestRaw(t, e, http.MethodGet, path, "", "", headers)
+			if rec.Code != tc.status || rec.Header().Get("Content-Range") != tc.contentRange ||
+				tc.body != "" && rec.Body.String() != tc.body {
+				t.Fatalf("returned status %d, %d bytes, headers %v", rec.Code, rec.Body.Len(), rec.Header())
+			}
+			if tc.status >= 400 && (rec.Header().Get("Content-Disposition") != "" || rec.Header().Get("ETag") != "") {
+				t.Fatalf("failed request received attachment headers: %v", rec.Header())
+			}
+			if tc.status == http.StatusNotModified && (rec.Body.Len() != 0 ||
+				rec.Header().Get("ETag") != h.Get("ETag") || rec.Header().Get("Content-Disposition") != "") {
+				t.Fatalf("not-modified response returned %d bytes and headers %v", rec.Body.Len(), rec.Header())
+			}
+			if tc.status != http.StatusUnauthorized && rec.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatalf("download response did not disable caching: %v", rec.Header())
+			}
+		})
 	}
 }

@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Library readers can download clean, published local EPUB attachments with a bearer session. The download API supports byte ranges for resuming transfers.
+
 - Contributors can publish a reviewed local EPUB to an existing or distinct edition. Library readers can list the published attachments, and the library's copy survives private upload cleanup.
 
 - Contributors can save an edition choice for a clean staged EPUB. They can select an existing EPUB edition or request a distinct edition for a book in the same library.

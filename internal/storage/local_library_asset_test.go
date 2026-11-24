@@ -95,6 +95,12 @@ func TestLocalLibraryAssetOnlyUsesFlatAssetKeys(t *testing.T) {
 		if err := provider.RemoveLibraryAsset(ctx, key); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("asset cleanup for %q returned %v, want invalid key", key, err)
 		}
+		if file, _, err := provider.OpenLibraryAsset(ctx, key); !errors.Is(err, ErrInvalidKey) {
+			if file != nil {
+				_ = file.Close()
+			}
+			t.Errorf("asset read for %q returned %v, want invalid key", key, err)
+		}
 	}
 	if got := readAllOf(t, provider, ctx, stage); got != "staged EPUB" {
 		t.Fatalf("asset operations touched the stage: %q", got)

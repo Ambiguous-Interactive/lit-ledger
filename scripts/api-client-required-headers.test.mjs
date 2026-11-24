@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   createRecoverySession,
+  downloadBookEPUBAsset,
   listInvitations,
   stageUploadSessionContent,
 } from "../packages/api-client/dist/index.js";
@@ -90,6 +91,49 @@ assert.equal(capturedURL, "/api/auth/invitations?limit=25&offset=50");
 
 const epub = new Uint8Array([1, 2, 3]);
 const uploadId = "a09aa09a-81a1-4ba2-82a2-0123456789ab";
+const download = await downloadBookEPUBAsset(
+  { assetId: uploadId },
+  {
+    headers: { Authorization: "Bearer session", Range: "bytes=0-2" },
+    fetch: async (url, init) => {
+      assert.equal(url, `/api/book-epub-asset-download?assetId=${uploadId}`);
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get("Authorization"), "Bearer session");
+      assert.equal(headers.get("Range"), "bytes=0-2");
+      return new Response(epub, {
+        status: 206,
+        headers: { "Content-Range": "bytes 0-2/5" },
+      });
+    },
+  },
+);
+assert.equal(download.status, 206);
+assert.equal(download.headers.get("Content-Range"), "bytes 0-2/5");
+assert.equal(download.bodyUsed, false);
+assert.deepEqual(new Uint8Array(await download.arrayBuffer()), epub);
+
+for (const original of [
+  new Response(null, { status: 304, headers: { ETag: '"asset"' } }),
+  new Response("invalid range", {
+    status: 416,
+    headers: { "Content-Type": "text/plain", "Content-Range": "bytes */5" },
+  }),
+]) {
+  const response = await downloadBookEPUBAsset(
+    { assetId: uploadId },
+    { fetch: async () => original },
+  );
+  assert.equal(response, original);
+  assert.equal(response.bodyUsed, false);
+  if (response.status === 304) {
+    assert.equal(response.headers.get("ETag"), '"asset"');
+  } else {
+    assert.equal(response.status, 416);
+    assert.equal(response.headers.get("Content-Range"), "bytes */5");
+    assert.equal(await response.text(), "invalid range");
+  }
+}
+
 const staged = { data: { id: uploadId, status: "uploaded" } };
 const stagedResponse = await stageUploadSessionContent(
   epub,

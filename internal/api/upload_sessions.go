@@ -2,9 +2,12 @@ package api
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -19,6 +22,7 @@ import (
 const MaxStagedUploadBodyBytes = db.MaxStagedUploadBytes + 1
 
 const stagedUploadReadTimeout = 10 * time.Minute
+const epubDownloadCachePolicy = "private, no-store"
 
 type uploadSessionResponse struct {
 	ID              string                       `json:"id"`
@@ -43,7 +47,10 @@ type uploadReservationRequest struct {
 }
 
 type uploadSessionHandler struct {
-	service *services.UploadService
+	service           *services.UploadService
+	audit             *db.AuditEventRepository
+	trustProxyHeaders bool
+	trustedProxyCIDRs []netip.Prefix
 }
 
 func (h uploadSessionHandler) Reserve(c *echo.Context) error {
@@ -115,6 +122,96 @@ func (h uploadSessionHandler) ListPublishedEPUBs(c *echo.Context) error {
 		Data: assets,
 		Meta: unpagedListMetadata(len(assets)),
 	})
+}
+
+func (h uploadSessionHandler) DownloadEPUB(c *echo.Context) error {
+	resp := c.Response()
+	resp.Header().Set(echo.HeaderCacheControl, epubDownloadCachePolicy)
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	rawID := c.QueryParam("assetId")
+	id, err := uuid.Parse(rawID)
+	if err != nil || id == uuid.Nil || len(rawID) != 36 {
+		return handleError(c, &services.ValidationError{Field: "assetId", Message: "must be a UUID"})
+	}
+	req := c.Request()
+	file, media, err := h.service.OpenPublishedEPUB(req.Context(), principal, id)
+	if err != nil {
+		return handleUploadError(c, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	event := models.AuditEvent{
+		EventType:  models.AuditEventBookFormatDownloaded,
+		Outcome:    models.AuditOutcomeSuccess,
+		LibraryID:  &media.LibraryID,
+		TargetType: models.AuditTargetBookFormat,
+		TargetID:   fmt.Sprintf("%d:epub", media.BookID),
+		Metadata: map[string]string{
+			"assetId": id.String(), "format": "epub", "sizeBytes": strconv.FormatInt(media.SizeBytes, 10),
+		},
+	}
+	download := &epubDownloadResponse{
+		writer: resp,
+		header: resp.Header().Clone(),
+		audit: func() error {
+			return recordAuditEventWithClientIP(c, h.audit, event, h.trustProxyHeaders, h.trustedProxyCIDRs)
+		},
+	}
+	filename := sanitizeDownloadFilename(media.Title, "epub")
+	download.Header().Set(echo.HeaderContentType, "application/epub+zip")
+	download.Header().Set("X-Content-Type-Options", "nosniff")
+	download.Header().Set(echo.HeaderContentDisposition, mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	download.Header().Set("ETag", strconv.Quote(id.String()))
+	http.ServeContent(download, req, filename, time.Time{}, file)
+	if download.auditErr != nil {
+		c.Logger().ErrorContext(req.Context(), "recording EPUB download audit failed", "error", download.auditErr)
+		return uploadHTTPError(c, http.StatusInternalServerError, "internal server error")
+	}
+	return nil
+}
+
+// epubDownloadResponse holds file headers until ServeContent chooses a status
+// and the audit for a file response has been recorded.
+type epubDownloadResponse struct {
+	writer   http.ResponseWriter
+	header   http.Header
+	audit    func() error
+	auditErr error
+}
+
+func (w *epubDownloadResponse) Header() http.Header { return w.header }
+
+func (w *epubDownloadResponse) WriteHeader(status int) {
+	if status == http.StatusOK || status == http.StatusPartialContent {
+		w.auditErr = w.audit()
+		if w.auditErr != nil {
+			return
+		}
+	} else {
+		w.header.Del(echo.HeaderContentDisposition)
+		if status >= http.StatusBadRequest {
+			w.header.Del("ETag")
+		}
+		if status == http.StatusPreconditionFailed {
+			w.header.Del(echo.HeaderContentType)
+		}
+	}
+	// ServeContent may clear Cache-Control on an invalid range.
+	w.header.Set(echo.HeaderCacheControl, epubDownloadCachePolicy)
+	header := w.writer.Header()
+	clear(header)
+	maps.Copy(header, w.header)
+	w.writer.WriteHeader(status)
+}
+
+func (w *epubDownloadResponse) Write(p []byte) (int, error) {
+	if w.auditErr != nil {
+		return 0, w.auditErr
+	}
+	return w.writer.Write(p)
 }
 
 func (h uploadSessionHandler) Stage(c *echo.Context) error {

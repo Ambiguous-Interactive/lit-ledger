@@ -53,6 +53,22 @@ const cases = [
     expected: VOID_RESPONSE_TYPE,
   },
   {
+    name: "an EPUB binary response maps to a native Response",
+    operation: {
+      operationId: "downloadBookEPUBAsset",
+      responses: {
+        200: {
+          content: {
+            "application/epub+zip": {
+              schema: { type: "string", format: "binary" },
+            },
+          },
+        },
+      },
+    },
+    expected: "Response",
+  },
+  {
     name: "lowest 2xx wins when several success statuses are declared",
     operation: {
       operationId: "ambiguousSuccess",

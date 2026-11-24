@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -411,6 +412,74 @@ func TestCORSPreflightAllowsConfiguredHeaders(t *testing.T) {
 			sort.Strings(keys)
 			t.Fatalf("preflight response missing Access-Control-Allow-Headers %q; got %v", expected, keys)
 		}
+	}
+}
+
+func TestCORSEPUBResumeHeaders(t *testing.T) {
+	t.Parallel()
+
+	e := echo.New()
+	e.Use(middleware.CORSWithConfig(newCORSConfig()))
+	const path = "/api/book-epub-asset-download"
+	e.GET(path, func(c *echo.Context) error {
+		c.Response().Header().Set("ETag", `"asset"`)
+		c.Response().Header().Set("Content-Range", "bytes 3-10/100")
+		c.Response().Header().Set("Accept-Ranges", "bytes")
+		c.Response().Header().Set("Content-Disposition", "attachment")
+		return c.String(http.StatusPartialContent, "EPUB")
+	})
+
+	for _, tc := range []struct {
+		origin  string
+		allowed bool
+	}{
+		{"http://localhost:5173", true},
+		{"https://remote.example.test", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodOptions, path, nil)
+			req.Header.Set(echo.HeaderOrigin, tc.origin)
+			req.Header.Set(echo.HeaderAccessControlRequestMethod, http.MethodGet)
+			req.Header.Set(echo.HeaderAccessControlRequestHeaders, "Authorization, Range, If-Range, If-Match, If-None-Match")
+			preflight := httptest.NewRecorder()
+			e.ServeHTTP(preflight, req)
+
+			req = httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set(echo.HeaderOrigin, tc.origin)
+			response := httptest.NewRecorder()
+			e.ServeHTTP(response, req)
+
+			if !tc.allowed {
+				if preflight.Header().Get(echo.HeaderAccessControlAllowOrigin) != "" ||
+					response.Header().Get(echo.HeaderAccessControlAllowOrigin) != "" ||
+					response.Header().Get(echo.HeaderAccessControlExposeHeaders) != "" {
+					t.Fatalf("origin unexpectedly allowed: preflight %v, response %v", preflight.Header(), response.Header())
+				}
+				return
+			}
+			if preflight.Code != http.StatusNoContent || preflight.Header().Get(echo.HeaderAccessControlAllowOrigin) != tc.origin ||
+				response.Code != http.StatusPartialContent || response.Header().Get(echo.HeaderAccessControlAllowOrigin) != tc.origin {
+				t.Fatalf("preflight status %d and headers %v, GET status %d and headers %v",
+					preflight.Code, preflight.Header(), response.Code, response.Header())
+			}
+			for _, check := range []struct {
+				actual string
+				want   []string
+			}{
+				{preflight.Header().Get(echo.HeaderAccessControlAllowHeaders), []string{"authorization", "range", "if-range", "if-match", "if-none-match"}},
+				{response.Header().Get(echo.HeaderAccessControlExposeHeaders), []string{"etag", "content-range", "accept-ranges", "content-disposition"}},
+			} {
+				names := strings.Split(strings.ToLower(check.actual), ",")
+				for i := range names {
+					names[i] = strings.TrimSpace(names[i])
+				}
+				for _, header := range check.want {
+					if !slices.Contains(names, header) {
+						t.Errorf("CORS headers %q missing %q", check.actual, header)
+					}
+				}
+			}
+		})
 	}
 }
 
