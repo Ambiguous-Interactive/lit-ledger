@@ -186,6 +186,25 @@ export async function stubVisualRouteApi(
     await routeJSON(route, listResponse([]));
   });
 
+  await page.route(
+    "**/api/book-epub-assets?bookId=42",
+    async (route: Route) => {
+      await routeJSON(
+        route,
+        listResponse([
+          {
+            id: "b9f8ac83-ade4-4138-a641-dfe84b89ea9c",
+            libraryId: 1,
+            editionId: 1,
+            format: "epub",
+            sizeBytes: 2048000,
+            publishedAt: "2026-04-28T00:00:00Z",
+          },
+        ]),
+      );
+    },
+  );
+
   await page.route("**/api/books/42", async (route: Route) => {
     await routeJSON(
       route,

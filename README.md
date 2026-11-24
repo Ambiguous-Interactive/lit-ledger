@@ -101,6 +101,8 @@ through `PUT /api/upload-session-review`. The upload status returns the saved
 choice while the EPUB remains private. Publish the verified EPUB with
 `PUT /api/upload-session-publication`. Library readers can see published
 attachments with `GET /api/book-epub-assets?bookId={id}`.
+In the web app, open the book and look under **Available as**. Each
+published EPUB appears below its edition with a download button.
 Download an attachment with `GET /api/book-epub-asset-download?assetId={id}`
 and the reader's bearer session. Use `Range` for a partial transfer and
 send the response's `ETag` in `If-Range` to resume the same attachment.

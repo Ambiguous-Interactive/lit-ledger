@@ -1,16 +1,17 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { downloadMediaFile } from "@/lib/authed-media";
 
-interface DownloadFormatButtonProps {
-  bookId: number;
-  format: string;
+type DownloadFormatButtonProps = {
   /** Used to name the saved file when the response carries no filename. */
   bookTitle: string;
-}
+} & (
+  | { bookId: number; format: string }
+  | { assetId: string; copyNumber?: number; authorizationSignal: AbortSignal }
+);
 
 /**
  * Downloads one of a book's format files.
@@ -20,26 +21,49 @@ interface DownloadFormatButtonProps {
  * link form always 401s. The bytes are fetched through the authenticated path
  * and saved from a blob instead.
  */
-export function DownloadFormatButton({
-  bookId,
-  format,
-  bookTitle,
-}: DownloadFormatButtonProps) {
+export function DownloadFormatButton(props: DownloadFormatButtonProps) {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const activeDownload = useRef<AbortController | null>(null);
+  useLayoutEffect(
+    () => () => {
+      const controller = activeDownload.current;
+      activeDownload.current = null;
+      controller?.abort();
+    },
+    [],
+  );
+  const localAsset = "assetId" in props;
+  const format = localAsset ? "epub" : props.format;
+  const path = localAsset
+    ? `/api/book-epub-asset-download?${new URLSearchParams({ assetId: props.assetId })}`
+    : `/api/books/${props.bookId}/formats/${format}/download`;
+  const copySuffix =
+    localAsset && props.copyNumber ? ` copy ${props.copyNumber}` : "";
+  const label = localAsset
+    ? `Download uploaded EPUB${copySuffix}`
+    : `Download ${format}`;
 
   const handleDownload = async () => {
+    const controller = new AbortController();
+    const signal = localAsset
+      ? AbortSignal.any([controller.signal, props.authorizationSignal])
+      : undefined;
+    activeDownload.current?.abort();
+    activeDownload.current = controller;
     setPending(true);
     setFailed(false);
     try {
-      await downloadMediaFile(
-        `/api/books/${bookId}/formats/${format}/download`,
-        `${bookTitle}.${format}`,
-      );
+      await downloadMediaFile(path, `${props.bookTitle}.${format}`, signal);
     } catch {
-      setFailed(true);
+      if (activeDownload.current === controller && !signal?.aborted) {
+        setFailed(true);
+      }
     } finally {
-      setPending(false);
+      if (activeDownload.current === controller) {
+        activeDownload.current = null;
+        setPending(false);
+      }
     }
   };
 
@@ -50,7 +74,7 @@ export function DownloadFormatButton({
         size="sm"
         onClick={handleDownload}
         disabled={pending}
-        aria-label={`Download ${format}`}
+        aria-label={label}
       >
         <Download className="h-4 w-4" />
         {pending ? "Downloading…" : "Download"}

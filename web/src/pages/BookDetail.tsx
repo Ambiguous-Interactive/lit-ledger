@@ -6,6 +6,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import type { LibraryEPUBAsset } from "@lit-ledger/domain";
 import {
   ArrowLeft,
   BookOpen,
@@ -19,6 +20,7 @@ import {
 
 import {
   getBook,
+  getBookEPUBAssets,
   getBookLoans,
   deleteBook,
   getBookRelationships,
@@ -27,6 +29,7 @@ import {
   getTags,
 } from "@/lib/api";
 import type { BookFormat, Edition } from "@/lib/types";
+import { useAuth } from "@/lib/auth-context";
 import EnrichmentPanel from "@/components/EnrichmentPanel";
 import EmptyState from "@/components/EmptyState";
 import SafeHtml from "@/components/SafeHtml";
@@ -69,6 +72,20 @@ import {
 import { CalibreBookHistoryDialog } from "@/components/CalibreBookHistoryDialog";
 import { DownloadFormatButton } from "@/components/DownloadFormatButton";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
+
+const legacyEditionFormats = new Set([
+  "epub",
+  "pdf",
+  "mobi",
+  "azw3",
+  "cbz",
+  "cbr",
+  "djvu",
+]);
+
+function isEPUBEdition(edition: Edition) {
+  return !edition.isPhysical && edition.format === "epub";
+}
 
 function BookDetailBackAction() {
   return (
@@ -170,6 +187,8 @@ function RelationshipsLoadingState() {
 function BookDetail() {
   const { id } = useParams<{ id: string }>();
   const bookId = Number(id);
+  const { principal, authorizationScope } = useAuth();
+  const readerId = principal?.user.id;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   // Realtime invalidation: `books` events refresh metadata, while `loans`
@@ -198,6 +217,27 @@ function BookDetail() {
     queryKey: ["books", bookId],
     queryFn: () => getBook(bookId),
     enabled: !isNaN(bookId),
+  });
+  const hasEPUBEdition =
+    bookQuery.data?.data?.editions?.some(isEPUBEdition) ?? false;
+  const canLoadPublishedEPUBs =
+    hasEPUBEdition && readerId !== undefined && !!authorizationScope;
+  const publishedEPUBsQuery = useQuery({
+    queryKey: [
+      "books",
+      bookId,
+      "epub-assets",
+      readerId,
+      authorizationScope?.id,
+    ],
+    queryFn: ({ signal }) => {
+      if (!authorizationScope) throw new Error("No validated reader session");
+      return getBookEPUBAssets(
+        bookId,
+        AbortSignal.any([signal, authorizationScope.signal]),
+      );
+    },
+    enabled: canLoadPublishedEPUBs,
   });
 
   const deleteMutation = useMutation({
@@ -285,6 +325,14 @@ function BookDetail() {
     relationshipsQuery.isLoading ||
     relationshipsQuery.isError ||
     !!relationshipsQuery.data;
+  const epubCopiesByEdition = new Map<number, LibraryEPUBAsset[]>();
+  if (canLoadPublishedEPUBs && publishedEPUBsQuery.isSuccess) {
+    for (const asset of publishedEPUBsQuery.data.data) {
+      const copies = epubCopiesByEdition.get(asset.editionId);
+      if (copies) copies.push(asset);
+      else epubCopiesByEdition.set(asset.editionId, [asset]);
+    }
+  }
 
   return (
     <PageShell
@@ -530,10 +578,8 @@ function BookDetail() {
               "ambiguous" sources (manual, csv) still show the pill
               because their media type really is row-dependent.
 
-          Download rules (M-4): the /formats/:format/download endpoint
-          only has a row for formats that come from book_formats. The
-          'other' catch-all edition has no matching row and would 404.
-          Restrict the Download button to the known-downloadable whitelist. */}
+          Reviewed local EPUBs use their own attachment ID. Connector files
+          continue through the existing book format download. */}
       {book.editions && book.editions.length > 0 && (
         <Card data-testid="available-as-strip">
           <CardHeader>
@@ -552,50 +598,97 @@ function BookDetail() {
                   : false;
                 const showFormatBadge = !!ed.format && ed.format !== "other";
                 const showMediaPill = !sourceImpliesMediaType;
-                const downloadable = new Set([
-                  "epub",
-                  "pdf",
-                  "mobi",
-                  "azw3",
-                  "cbz",
-                  "cbr",
-                  "djvu",
-                ]);
-                const canDownload =
-                  !ed.isPhysical && !!ed.format && downloadable.has(ed.format);
+                const canDownloadLegacy =
+                  !ed.isPhysical &&
+                  !!ed.format &&
+                  legacyEditionFormats.has(ed.format) &&
+                  (ed.format !== "epub" || ed.sourceId === "calibre");
+                const epubCopies = isEPUBEdition(ed)
+                  ? epubCopiesByEdition.get(ed.id)
+                  : undefined;
                 return (
                   <li
                     key={ed.id}
-                    className="flex items-center justify-between gap-4 py-2"
+                    className="py-2"
                     data-testid={`edition-row-${ed.id}`}
                   >
-                    <div className="flex items-center gap-3">
-                      {showFormatBadge && (
-                        <Badge variant="secondary" className="uppercase">
-                          {ed.format}
-                        </Badge>
-                      )}
-                      {ed.sourceId && <SourceBadge source={ed.sourceId} />}
-                      {showMediaPill && (
-                        <Badge
-                          variant={ed.isPhysical ? "outline" : "default"}
-                          data-testid={`edition-media-${ed.isPhysical ? "physical" : "digital"}`}
-                        >
-                          {ed.isPhysical ? "physical" : "digital"}
-                        </Badge>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        {showFormatBadge && (
+                          <Badge variant="secondary" className="uppercase">
+                            {ed.format}
+                          </Badge>
+                        )}
+                        {ed.sourceId && <SourceBadge source={ed.sourceId} />}
+                        {showMediaPill && (
+                          <Badge
+                            variant={ed.isPhysical ? "outline" : "default"}
+                            data-testid={`edition-media-${ed.isPhysical ? "physical" : "digital"}`}
+                          >
+                            {ed.isPhysical ? "physical" : "digital"}
+                          </Badge>
+                        )}
+                      </div>
+                      {canDownloadLegacy && ed.format && (
+                        <DownloadFormatButton
+                          bookId={book.id}
+                          format={ed.format}
+                          bookTitle={book.title}
+                        />
                       )}
                     </div>
-                    {canDownload && ed.format && (
-                      <DownloadFormatButton
-                        bookId={book.id}
-                        format={ed.format}
-                        bookTitle={book.title}
-                      />
+                    {epubCopies && authorizationScope && (
+                      <ul
+                        role="list"
+                        aria-label="Uploaded EPUB copies"
+                        className="mt-2 space-y-2"
+                      >
+                        {epubCopies.map((asset, index) => {
+                          const copyNumber =
+                            epubCopies.length > 1 ? index + 1 : undefined;
+                          return (
+                            <li
+                              key={`${authorizationScope.id}:${asset.id}`}
+                              className="flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+                                <span>
+                                  {copyNumber
+                                    ? `Uploaded EPUB copy ${copyNumber}`
+                                    : "Uploaded EPUB"}
+                                </span>
+                                <span>{formatBytes(asset.sizeBytes)}</span>
+                                <time dateTime={asset.publishedAt}>
+                                  {formatDate(asset.publishedAt)}
+                                </time>
+                              </div>
+                              <DownloadFormatButton
+                                assetId={asset.id}
+                                authorizationSignal={authorizationScope.signal}
+                                bookTitle={book.title}
+                                copyNumber={copyNumber}
+                              />
+                            </li>
+                          );
+                        })}
+                      </ul>
                     )}
                   </li>
                 );
               })}
             </ul>
+            {canLoadPublishedEPUBs && publishedEPUBsQuery.isLoading && (
+              <p role="status" className="mt-2 text-sm text-muted-foreground">
+                Loading uploaded EPUBs…
+              </p>
+            )}
+            {canLoadPublishedEPUBs && publishedEPUBsQuery.isError && (
+              <DataErrorState
+                message="Couldn't load uploaded EPUBs."
+                onRetry={() => publishedEPUBsQuery.refetch()}
+                compact
+              />
+            )}
           </CardContent>
         </Card>
       )}
@@ -603,45 +696,47 @@ function BookDetail() {
       {/* Editions & Copies — rendered from book.formats (Wave 4 Slice E).
           Empty list preserves the legacy "No editions yet" affordance so
           users of installs without Calibre formats see the same copy. */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Editions & Copies</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {book.formats && book.formats.length > 0 ? (
-            <ul
-              role="list"
-              aria-label="Edition copies"
-              className="divide-y divide-border"
-            >
-              {book.formats.map((fmt: BookFormat) => (
-                <li
-                  key={fmt.id}
-                  className="flex items-center justify-between gap-4 py-2"
-                >
-                  <div className="flex items-center gap-3">
-                    <Badge variant="secondary" className="uppercase">
-                      {fmt.format}
-                    </Badge>
-                    {fmt.sizeBytes ? (
-                      <span className="text-sm text-muted-foreground">
-                        {formatBytes(fmt.sizeBytes)}
-                      </span>
-                    ) : null}
-                  </div>
-                  <DownloadFormatButton
-                    bookId={book.id}
-                    format={fmt.format}
-                    bookTitle={book.title}
-                  />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <EmptyState icon={BookOpen} title="No editions yet." compact />
-          )}
-        </CardContent>
-      </Card>
+      {(!!book.formats?.length || !hasEPUBEdition) && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Editions & Copies</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {book.formats && book.formats.length > 0 ? (
+              <ul
+                role="list"
+                aria-label="Edition copies"
+                className="divide-y divide-border"
+              >
+                {book.formats.map((fmt: BookFormat) => (
+                  <li
+                    key={fmt.id}
+                    className="flex items-center justify-between gap-4 py-2"
+                  >
+                    <div className="flex items-center gap-3">
+                      <Badge variant="secondary" className="uppercase">
+                        {fmt.format}
+                      </Badge>
+                      {fmt.sizeBytes ? (
+                        <span className="text-sm text-muted-foreground">
+                          {formatBytes(fmt.sizeBytes)}
+                        </span>
+                      ) : null}
+                    </div>
+                    <DownloadFormatButton
+                      bookId={book.id}
+                      format={fmt.format}
+                      bookTitle={book.title}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState icon={BookOpen} title="No editions yet." compact />
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Card data-testid="book-loan-history">
         <CardHeader>

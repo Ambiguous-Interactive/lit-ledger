@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Book Detail shows published EPUB copies beside their editions and lets authorized readers download each copy. Canceled downloads reset their controls. Print editions and loan history stay visible alongside them.
+
 - Library readers can download clean, published local EPUB attachments with a bearer session. The download API supports byte ranges for resuming transfers.
 
 - Contributors can publish a reviewed local EPUB to an existing or distinct edition. Library readers can list the published attachments, and the library's copy survives private upload cleanup.

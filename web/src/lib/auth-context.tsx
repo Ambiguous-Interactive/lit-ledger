@@ -45,6 +45,8 @@ export interface SessionGrantPayload extends AuthPrincipalPayload {
 export interface AuthContextValue {
   status: AuthStatus;
   principal: AuthPrincipalPayload | null;
+  /** Lifetime of data and requests belonging to the current validated login. */
+  authorizationScope: { id: number; signal: AbortSignal } | null;
   token: string | null;
   isInstanceAdmin: boolean;
   /** Persist + adopt a freshly-granted session and mark authenticated. */
@@ -54,6 +56,32 @@ export interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+interface ValidatedIdentity {
+  principal: AuthPrincipalPayload;
+  scope: NonNullable<AuthContextValue["authorizationScope"]>;
+  controller: AbortController;
+}
+
+let nextAuthorizationScopeId = 0;
+
+function hasSameAuthorization(
+  previous: AuthPrincipalPayload,
+  current: AuthPrincipalPayload,
+): boolean {
+  if (
+    previous.user.id !== current.user.id ||
+    previous.instanceAdmin !== current.instanceAdmin
+  ) {
+    return false;
+  }
+  const previousRoles = Object.entries(previous.libraryRoles ?? {});
+  const currentRoles = current.libraryRoles ?? {};
+  return (
+    previousRoles.length === Object.keys(currentRoles).length &&
+    previousRoles.every(([libraryId, role]) => currentRoles[libraryId] === role)
+  );
+}
 
 // Refresh `expiresAt - SKEW_MS` so the swap completes before the old token
 // expires. Clamped so we never schedule a negative / sub-second timer.
@@ -101,7 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
 
   const [status, setStatus] = useState<AuthStatus>("loading");
-  const [principal, setPrincipal] = useState<AuthPrincipalPayload | null>(null);
+  const [identity, setIdentity] = useState<ValidatedIdentity | null>(null);
   const [token, setToken] = useState<string | null>(null);
 
   // Refs let our event listeners / timer callbacks read the latest values
@@ -109,6 +137,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const storedRef = useRef<StoredSession | null>(null);
   const mountedRef = useRef(true);
+  const identityRef = useRef<ValidatedIdentity | null>(null);
+
+  const setValidatedPrincipal = useCallback(
+    (principal: AuthPrincipalPayload | null, preserveScope = false) => {
+      const previous = identityRef.current;
+      let next: ValidatedIdentity | null = null;
+      if (
+        preserveScope &&
+        previous &&
+        principal &&
+        hasSameAuthorization(previous.principal, principal)
+      ) {
+        next = { ...previous, principal };
+      } else {
+        // Invalidate requests before React commits the new identity.
+        previous?.controller.abort();
+        if (principal) {
+          const controller = new AbortController();
+          next = {
+            principal,
+            scope: {
+              id: ++nextAuthorizationScopeId,
+              signal: controller.signal,
+            },
+            controller,
+          };
+        }
+      }
+      identityRef.current = next;
+      if (mountedRef.current) setIdentity(next);
+    },
+    [],
+  );
 
   const clearRefreshTimer = useCallback(() => {
     if (refreshTimerRef.current !== null) {
@@ -134,15 +195,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearStoredSession();
       }
       storedRef.current = null;
+      setValidatedPrincipal(null);
       setAuthToken(null);
       if (!mountedRef.current) {
         return;
       }
       setToken(null);
-      setPrincipal(null);
       setStatus("unauthenticated");
     },
-    [clearRefreshTimer],
+    [clearRefreshTimer, setValidatedPrincipal],
   );
 
   // Forward-declared so `scheduleRefresh` and `applySession` can reference each
@@ -197,26 +258,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [clearRefreshTimer, teardownSession],
   );
 
-  const applySession = useCallback(
-    (payload: SessionGrantPayload) => {
+  const adoptSessionGrant = useCallback(
+    (payload: SessionGrantPayload, preserveScope: boolean) => {
       const stored = toStoredSession(payload);
       writeStoredSession(stored);
       storedRef.current = stored;
+      setValidatedPrincipal(
+        {
+          user: payload.user,
+          session: payload.session,
+          instanceAdmin: payload.instanceAdmin,
+          libraryRoles: payload.libraryRoles ?? {},
+        },
+        preserveScope,
+      );
       setAuthToken(stored.token);
-      if (!mountedRef.current) {
-        return;
-      }
+      if (!mountedRef.current) return;
       setToken(stored.token);
-      setPrincipal({
-        user: payload.user,
-        session: payload.session,
-        instanceAdmin: payload.instanceAdmin,
-        libraryRoles: payload.libraryRoles ?? {},
-      });
       setStatus("authenticated");
       scheduleRefresh(stored);
     },
-    [scheduleRefresh],
+    [scheduleRefresh, setValidatedPrincipal],
+  );
+  const applySession = useCallback(
+    (payload: SessionGrantPayload) => adoptSessionGrant(payload, false),
+    [adoptSessionGrant],
   );
 
   // The refresh handler registered with the token module. Returns the new
@@ -238,7 +304,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (current?.token !== stored.token) {
         return current?.token ?? null;
       }
-      applySession(result);
+      adoptSessionGrant(result, true);
       return result.sessionToken;
     } catch (error) {
       // If a cross-tab adoption swapped in a newer token during our await, this
@@ -257,16 +323,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         teardownSession({ clearStorage: true });
       } else {
         clearRefreshTimer();
+        setValidatedPrincipal(null);
         setAuthToken(null);
         if (mountedRef.current) {
           setToken(null);
-          setPrincipal(null);
           setStatus("unauthenticated");
         }
       }
       return null;
     }
-  }, [applySession, clearRefreshTimer, teardownSession]);
+  }, [
+    adoptSessionGrant,
+    clearRefreshTimer,
+    setValidatedPrincipal,
+    teardownSession,
+  ]);
 
   // Keep the runRefresh ref pointed at the single-flight entry point.
   useEffect(() => {
@@ -318,7 +389,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const me = await getAuthMe(stored.token);
         // Mirror the boot CATCH guard: a cross-tab `storage` event may have
         // adopted a NEWER token while this boot validation was in flight. A
-        // stale boot success must not call setPrincipal / scheduleRefresh for
+        // stale boot success must not adopt the principal or schedule refresh for
         // the old token and clobber the newer adopted principal.
         if (
           cancelled ||
@@ -327,7 +398,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ) {
           return;
         }
-        setPrincipal(me);
+        setValidatedPrincipal(me);
         setStatus("authenticated");
         scheduleRefresh(stored);
       } catch (error) {
@@ -412,10 +483,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Cleared elsewhere (logout in another tab) → local teardown only.
         clearRefreshTimer();
         storedRef.current = null;
+        setValidatedPrincipal(null);
         setAuthToken(null);
         if (mountedRef.current) {
           setToken(null);
-          setPrincipal(null);
           setStatus("unauthenticated");
         }
         return;
@@ -426,6 +497,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Adopted a new token from another tab → refetch the principal so this
       // tab's state matches the new session.
       storedRef.current = next;
+      setValidatedPrincipal(null);
       setAuthToken(next.token);
       if (mountedRef.current) {
         setToken(next.token);
@@ -439,7 +511,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (!mountedRef.current || storedRef.current?.token !== next.token) {
             return;
           }
-          setPrincipal(me);
+          setValidatedPrincipal(me);
           setStatus("authenticated");
           scheduleRefresh(next);
         } catch (error) {
@@ -463,12 +535,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       window.removeEventListener("storage", onStorage);
     };
-  }, [clearRefreshTimer, scheduleRefresh, teardownSession]);
+  }, [
+    clearRefreshTimer,
+    scheduleRefresh,
+    setValidatedPrincipal,
+    teardownSession,
+  ]);
 
   // Cleanup all timers on unmount.
   useEffect(() => {
     return () => {
       mountedRef.current = false;
+      identityRef.current?.controller.abort();
+      identityRef.current = null;
       clearRefreshTimer();
     };
   }, [clearRefreshTimer]);
@@ -476,13 +555,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(
     () => ({
       status,
-      principal,
+      principal: identity?.principal ?? null,
+      authorizationScope: identity?.scope ?? null,
       token,
-      isInstanceAdmin: principal?.instanceAdmin ?? false,
+      isInstanceAdmin: identity?.principal.instanceAdmin ?? false,
       applySession,
       logout,
     }),
-    [status, principal, token, applySession, logout],
+    [status, identity, token, applySession, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

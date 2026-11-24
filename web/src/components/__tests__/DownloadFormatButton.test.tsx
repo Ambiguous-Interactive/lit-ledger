@@ -44,10 +44,16 @@ describe("DownloadFormatButton", () => {
     // (Ambiguous-Interactive/lit-ledger#74).
     setAuthToken("download-token");
     render(
-      <DownloadFormatButton bookId={4} format="epub" bookTitle="Frankenstein" />,
+      <DownloadFormatButton
+        bookId={4}
+        format="epub"
+        bookTitle="Frankenstein"
+      />,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Download epub" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Download epub" }),
+    );
 
     await waitFor(() => expect(requests).toHaveLength(1));
     expect(requests[0]).toEqual({
@@ -66,10 +72,16 @@ describe("DownloadFormatButton", () => {
       ),
     );
     render(
-      <DownloadFormatButton bookId={4} format="epub" bookTitle="Frankenstein" />,
+      <DownloadFormatButton
+        bookId={4}
+        format="epub"
+        bookTitle="Frankenstein"
+      />,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Download epub" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Download epub" }),
+    );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /could not download this file/i,
@@ -86,7 +98,11 @@ describe("DownloadFormatButton", () => {
       ),
     );
     render(
-      <DownloadFormatButton bookId={4} format="epub" bookTitle="Frankenstein" />,
+      <DownloadFormatButton
+        bookId={4}
+        format="epub"
+        bookTitle="Frankenstein"
+      />,
     );
     const button = screen.getByRole("button", { name: "Download epub" });
 
@@ -101,5 +117,44 @@ describe("DownloadFormatButton", () => {
     await userEvent.click(button);
 
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("clears the pending state when an EPUB download is canceled while mounted", async () => {
+    const authorization = new AbortController();
+    let requestStarted = false;
+    let releaseResponse: (() => void) | undefined;
+    const responseGate = new Promise<void>((resolve) => {
+      releaseResponse = resolve;
+    });
+    server.use(
+      http.get("/api/book-epub-asset-download", async () => {
+        requestStarted = true;
+        await responseGate;
+        return HttpResponse.arrayBuffer(
+          new TextEncoder().encode("EPUB").buffer,
+        );
+      }),
+    );
+    render(
+      <DownloadFormatButton
+        assetId="b9f8ac83-ade4-4138-a641-dfe84b89ea9c"
+        authorizationSignal={authorization.signal}
+        bookTitle="Frankenstein"
+      />,
+    );
+    const button = screen.getByRole("button", {
+      name: "Download uploaded EPUB",
+    });
+    try {
+      await userEvent.click(button);
+      await waitFor(() => expect(requestStarted).toBe(true));
+      expect(button).toBeDisabled();
+      authorization.abort();
+      await waitFor(() => expect(button).toBeEnabled());
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+    } finally {
+      releaseResponse?.();
+    }
   });
 });

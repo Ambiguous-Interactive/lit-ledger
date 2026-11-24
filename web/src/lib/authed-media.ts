@@ -53,13 +53,18 @@ export async function fetchMediaObjectUrl(path: string): Promise<string> {
 export async function downloadMediaFile(
   path: string,
   fallbackFilename: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetchApiResponse(apiEndpointFromPath(path));
+  const response = await fetchApiResponse(apiEndpointFromPath(path), {
+    signal,
+  });
   const filename =
     filenameFromContentDisposition(
       response.headers.get("Content-Disposition"),
     ) ?? fallbackFilename;
-  const objectUrl = URL.createObjectURL(await response.blob());
+  const blob = await response.blob();
+  signal?.throwIfAborted();
+  const objectUrl = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement("a");
     anchor.href = objectUrl;

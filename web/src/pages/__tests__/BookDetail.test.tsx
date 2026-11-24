@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw/http";
 import {
+  act,
   renderWithProviders,
   screen,
+  TEST_SESSION_TOKEN,
   userEvent,
   waitFor,
   within,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import { testPrincipal } from "@/test/msw-handlers";
+import { refreshAuthTokenOnce, subscribe } from "@/lib/auth-token";
+import { SESSION_STORAGE_KEY, writeStoredSession } from "@/lib/session-storage";
 import {
   captureCoverRequests,
   type CapturedCoverRequests,
@@ -127,6 +133,42 @@ function bookResponse(overrides: Record<string, unknown>) {
       ...overrides,
     },
   };
+}
+
+const localEPUBEditions = [
+  { id: 21, bookId: 1, sourceId: "", isPhysical: false, format: "epub" },
+  { id: 22, bookId: 1, sourceId: "manual", isPhysical: false, format: "epub" },
+  {
+    id: 23,
+    bookId: 1,
+    sourceId: "librarything",
+    isPhysical: true,
+    format: "paperback",
+  },
+];
+
+const uploadedEPUB = {
+  id: "b9f8ac83-ade4-4138-a641-dfe84b89ea9c",
+  editionId: 22,
+  libraryId: 2,
+  format: "epub",
+  publishedAt: "2026-11-24T15:05:00Z",
+  sizeBytes: 2048,
+};
+
+function attachmentsResponse(data: (typeof uploadedEPUB)[]) {
+  return HttpResponse.json({
+    data,
+    meta: { total: data.length, limit: data.length, offset: 0 },
+  });
+}
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 describe("BookDetail", () => {
@@ -297,6 +339,469 @@ describe("BookDetail", () => {
     await waitFor(() => {
       expect(screen.getByText(/No editions yet/i)).toBeInTheDocument();
     });
+  });
+
+  it("refreshes published EPUBs and downloads the copy attached to its edition", async () => {
+    let attachments: (typeof uploadedEPUB)[] = [];
+    let attachmentRequests = 0;
+    let canReadAttachments = true;
+    let downloadRequest:
+      { assetId: string | null; bearer: string | null } | undefined;
+    let savedFilename: string | undefined;
+    const save = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        savedFilename = this.download;
+      });
+    try {
+      server.use(
+        http.get("/api/books/:id", () =>
+          HttpResponse.json(
+            bookResponse({ mediaType: "both", editions: localEPUBEditions }),
+          ),
+        ),
+        http.get("/api/book-epub-assets", ({ request }) => {
+          expect(new URL(request.url).searchParams.get("bookId")).toBe("1");
+          attachmentRequests += 1;
+          if (!canReadAttachments) {
+            return new HttpResponse(null, { status: 404 });
+          }
+          return attachmentsResponse(attachments);
+        }),
+        http.get("/api/books/:id/loans", () =>
+          HttpResponse.json({
+            data: [
+              {
+                id: 1,
+                bookInstanceId: 1,
+                contactId: 8,
+                type: "loan",
+                dateOut: "2024-01-01T00:00:00Z",
+                actualReturnDate: null,
+                createdAt: "2024-01-01T00:00:00Z",
+              },
+            ],
+            meta: { total: 1, limit: 20, offset: 0 },
+          }),
+        ),
+        http.get("/api/book-epub-asset-download", ({ request }) => {
+          downloadRequest = {
+            assetId: new URL(request.url).searchParams.get("assetId"),
+            bearer: request.headers.get("Authorization"),
+          };
+          return HttpResponse.arrayBuffer(
+            new TextEncoder().encode("EPUB").buffer,
+            {
+              headers: {
+                "Content-Disposition":
+                  "attachment; filename*=UTF-8''Caf%C3%A9.epub",
+              },
+            },
+          );
+        }),
+      );
+      renderWithProviders(<BookDetail />, {
+        initialEntries: ["/books/1"],
+        routePath: "/books/:id",
+      });
+      const edition = await screen.findByTestId("edition-row-22");
+      await waitFor(() => expect(attachmentRequests).toBeGreaterThanOrEqual(1));
+      expect(
+        within(edition).queryByRole("button", { name: /download/i }),
+      ).toBeNull();
+
+      attachments = [uploadedEPUB];
+      latestEventSource().fireMessage(
+        "books",
+        realtimeEvent({
+          topic: "books",
+          invalidate: [["books"]],
+        }),
+      );
+      const download = await within(edition).findByRole("button", {
+        name: "Download uploaded EPUB",
+      });
+      expect(within(edition).getByText("2.0 KB")).toBeInTheDocument();
+      expect(
+        await within(screen.getByTestId("book-loan-history")).findByText(
+          "Contact #8",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("edition-row-21")).queryByRole("button", {
+          name: /download/i,
+        }),
+      ).toBeNull();
+      expect(
+        within(screen.getByTestId("edition-row-23")).queryByRole("button", {
+          name: /download/i,
+        }),
+      ).toBeNull();
+      expect(screen.queryByText("No editions yet.")).toBeNull();
+      await userEvent.click(download);
+      await waitFor(() => expect(savedFilename).toBe("Café.epub"));
+      expect(downloadRequest).toEqual({
+        assetId: uploadedEPUB.id,
+        bearer: expect.stringMatching(/^Bearer /),
+      });
+      canReadAttachments = false;
+      latestEventSource().fireMessage(
+        "books",
+        realtimeEvent({ topic: "books", seq: 2, invalidate: [["books"]] }),
+      );
+      await within(screen.getByTestId("available-as-strip")).findByText(
+        "Couldn't load uploaded EPUBs.",
+      );
+      expect(
+        within(edition).queryByRole("button", { name: /download/i }),
+      ).toBeNull();
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("hides a previous reader's attachments and aborts their download during an account switch", async () => {
+    const otherToken = "other-reader-token";
+    const returningToken = "returning-reader-new-session";
+    const otherPrincipal = {
+      ...testPrincipal,
+      user: { ...testPrincipal.user, id: 24 },
+      session: { ...testPrincipal.session, id: 25, userId: 24 },
+    };
+    const auth = deferredResponse();
+    const download = deferredResponse();
+    const attachmentBearers: (string | null)[] = [];
+    let downloadSignal: AbortSignal | undefined;
+    const save = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    try {
+      server.use(
+        http.get("/api/auth/me", ({ request }) => {
+          const bearer = request.headers.get("Authorization");
+          if (bearer === `Bearer ${otherToken}`) return auth.promise;
+          if (bearer === `Bearer ${returningToken}`) {
+            return HttpResponse.json({
+              data: {
+                ...testPrincipal,
+                session: { ...testPrincipal.session, id: 26 },
+              },
+            });
+          }
+          return HttpResponse.json({ data: testPrincipal });
+        }),
+        http.get("/api/books/:id", () =>
+          HttpResponse.json(bookResponse({ editions: localEPUBEditions })),
+        ),
+        http.get("/api/book-epub-assets", ({ request }) => {
+          const bearer = request.headers.get("Authorization");
+          attachmentBearers.push(bearer);
+          if (bearer === `Bearer ${returningToken}`) {
+            return new HttpResponse(null, { status: 404 });
+          }
+          return attachmentsResponse(
+            bearer === `Bearer ${TEST_SESSION_TOKEN}` ? [uploadedEPUB] : [],
+          );
+        }),
+        http.get("/api/book-epub-asset-download", ({ request }) => {
+          downloadSignal = request.signal;
+          return download.promise;
+        }),
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { staleTime: 5 * 60 * 1000, retry: false } },
+      });
+      renderWithProviders(<BookDetail />, {
+        initialEntries: ["/books/1"],
+        routePath: "/books/:id",
+        queryClient,
+      });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Download uploaded EPUB" }),
+      );
+      await waitFor(() => expect(downloadSignal).toBeDefined());
+      const adoptToken = (token: string) =>
+        act(() => {
+          writeStoredSession({
+            token,
+            expiresAt: "2099-01-01T00:00:00Z",
+            absoluteExpiresAt: "2099-06-01T00:00:00Z",
+          });
+          window.dispatchEvent(
+            new StorageEvent("storage", { key: SESSION_STORAGE_KEY }),
+          );
+          // This runs before React can clear the old controls and their effects.
+          expect.soft(downloadSignal?.aborted).toBe(true);
+        });
+      adoptToken(otherToken);
+      expect(
+        screen.queryByRole("button", { name: "Download uploaded EPUB" }),
+      ).toBeNull();
+      expect(downloadSignal?.aborted).toBe(true);
+      expect(attachmentBearers).toEqual([`Bearer ${TEST_SESSION_TOKEN}`]);
+
+      await act(async () => {
+        download.resolve(HttpResponse.text("stale EPUB"));
+        auth.resolve(HttpResponse.json({ data: otherPrincipal }));
+      });
+      await waitFor(() =>
+        expect(attachmentBearers).toEqual([
+          `Bearer ${TEST_SESSION_TOKEN}`,
+          `Bearer ${otherToken}`,
+        ]),
+      );
+      expect(
+        screen.queryByRole("button", { name: "Download uploaded EPUB" }),
+      ).toBeNull();
+      expect(save).not.toHaveBeenCalled();
+
+      adoptToken(returningToken);
+      await screen.findByText("Couldn't load uploaded EPUBs.");
+      expect(attachmentBearers).toEqual([
+        `Bearer ${TEST_SESSION_TOKEN}`,
+        `Bearer ${otherToken}`,
+        `Bearer ${returningToken}`,
+      ]);
+      expect(
+        screen.queryByRole("button", { name: "Download uploaded EPUB" }),
+      ).toBeNull();
+    } finally {
+      download.resolve(HttpResponse.error());
+      auth.resolve(HttpResponse.error());
+      save.mockRestore();
+    }
+  });
+
+  it("finishes an EPUB download after its bearer token refreshes", async () => {
+    const rotatedToken = "rotated-reader-token";
+    const downloadBearers: (string | null)[] = [];
+    const attachmentBearers: (string | null)[] = [];
+    const save = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    try {
+      server.use(
+        http.get("/api/auth/me", () =>
+          HttpResponse.json({
+            data: {
+              ...testPrincipal,
+              libraryRoles: { 2: "reader", 9: "contributor" },
+            },
+          }),
+        ),
+        http.get("/api/books/:id", () =>
+          HttpResponse.json(bookResponse({ editions: localEPUBEditions })),
+        ),
+        http.get("/api/book-epub-assets", ({ request }) => {
+          attachmentBearers.push(request.headers.get("Authorization"));
+          return attachmentsResponse([uploadedEPUB]);
+        }),
+        http.post("/api/auth/session/refresh", () =>
+          HttpResponse.json({
+            data: {
+              ...testPrincipal,
+              libraryRoles: { 9: "contributor", 2: "reader" },
+              session: { ...testPrincipal.session, id: 26 },
+              sessionToken: rotatedToken,
+            },
+          }),
+        ),
+        http.get("/api/book-epub-asset-download", ({ request }) => {
+          const bearer = request.headers.get("Authorization");
+          downloadBearers.push(bearer);
+          return bearer === `Bearer ${rotatedToken}`
+            ? HttpResponse.text("EPUB")
+            : new HttpResponse(null, { status: 401 });
+        }),
+      );
+      renderWithProviders(<BookDetail />, {
+        initialEntries: ["/books/1"],
+        routePath: "/books/:id",
+      });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Download uploaded EPUB" }),
+      );
+      await waitFor(() => expect(save).toHaveBeenCalledOnce());
+      expect(downloadBearers).toEqual([
+        `Bearer ${TEST_SESSION_TOKEN}`,
+        `Bearer ${rotatedToken}`,
+      ]);
+      expect(attachmentBearers).toEqual([`Bearer ${TEST_SESSION_TOKEN}`]);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      name: "library membership",
+      before: { instanceAdmin: false, libraryRoles: { 2: "reader" } },
+      after: { instanceAdmin: false, libraryRoles: {} },
+    },
+    {
+      name: "instance admin access",
+      before: { instanceAdmin: true, libraryRoles: {} },
+      after: { instanceAdmin: false, libraryRoles: {} },
+    },
+  ])(
+    "discards attachments and cancels downloads when refresh removes $name",
+    async ({ before, after }) => {
+      const rotatedToken = "reader-after-access-revocation";
+      const download = deferredResponse();
+      const attachmentBearers: (string | null)[] = [];
+      let downloadSignal: AbortSignal | undefined;
+      const tokenHandoffs: {
+        token: string | null;
+        downloadAborted: boolean;
+      }[] = [];
+      const unsubscribe = subscribe((token) => {
+        tokenHandoffs.push({
+          token,
+          downloadAborted: downloadSignal?.aborted === true,
+        });
+      });
+      const save = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => {});
+      try {
+        server.use(
+          http.get("/api/auth/me", () =>
+            HttpResponse.json({ data: { ...testPrincipal, ...before } }),
+          ),
+          http.get("/api/books/:id", () =>
+            HttpResponse.json(bookResponse({ editions: localEPUBEditions })),
+          ),
+          http.get("/api/book-epub-assets", ({ request }) => {
+            const bearer = request.headers.get("Authorization");
+            attachmentBearers.push(bearer);
+            return bearer === `Bearer ${rotatedToken}`
+              ? new HttpResponse(null, { status: 404 })
+              : attachmentsResponse([uploadedEPUB]);
+          }),
+          http.post("/api/auth/session/refresh", () =>
+            HttpResponse.json({
+              data: {
+                ...testPrincipal,
+                ...after,
+                session: { ...testPrincipal.session, id: 26 },
+                sessionToken: rotatedToken,
+              },
+            }),
+          ),
+          http.get("/api/book-epub-asset-download", ({ request }) => {
+            downloadSignal = request.signal;
+            return download.promise;
+          }),
+        );
+        const queryClient = new QueryClient({
+          defaultOptions: {
+            queries: { staleTime: 5 * 60 * 1000, retry: false },
+          },
+        });
+        renderWithProviders(<BookDetail />, {
+          initialEntries: ["/books/1"],
+          routePath: "/books/:id",
+          queryClient,
+        });
+        await userEvent.click(
+          await screen.findByRole("button", { name: "Download uploaded EPUB" }),
+        );
+        await waitFor(() => expect(downloadSignal).toBeDefined());
+        await act(async () => {
+          expect(await refreshAuthTokenOnce()).toBe(rotatedToken);
+          download.resolve(HttpResponse.text("stale EPUB"));
+        });
+        expect(tokenHandoffs).toContainEqual({
+          token: rotatedToken,
+          downloadAborted: true,
+        });
+        await screen.findByText("Couldn't load uploaded EPUBs.");
+        expect(attachmentBearers).toEqual([
+          `Bearer ${TEST_SESSION_TOKEN}`,
+          `Bearer ${rotatedToken}`,
+        ]);
+        expect(
+          screen.queryByRole("button", { name: "Download uploaded EPUB" }),
+        ).toBeNull();
+        expect(save).not.toHaveBeenCalled();
+      } finally {
+        download.resolve(HttpResponse.error());
+        unsubscribe();
+        save.mockRestore();
+      }
+    },
+  );
+
+  it("distinguishes copies with the same size and date and downloads the selected copy", async () => {
+    const secondCopy = {
+      ...uploadedEPUB,
+      id: "9e88f68c-9db9-402c-9838-ca50326e52f0",
+    };
+    const requests: (string | null)[] = [];
+    const save = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    try {
+      server.use(
+        http.get("/api/books/:id", () =>
+          HttpResponse.json(bookResponse({ editions: localEPUBEditions })),
+        ),
+        http.get("/api/book-epub-assets", () =>
+          attachmentsResponse([uploadedEPUB, secondCopy]),
+        ),
+        http.get("/api/book-epub-asset-download", ({ request }) => {
+          requests.push(new URL(request.url).searchParams.get("assetId"));
+          return HttpResponse.text("EPUB");
+        }),
+      );
+      renderWithProviders(<BookDetail />, {
+        initialEntries: ["/books/1"],
+        routePath: "/books/:id",
+      });
+      await screen.findByText("Uploaded EPUB copy 1");
+      expect(screen.getByText("Uploaded EPUB copy 2")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Download uploaded EPUB copy 1" }),
+      ).toBeInTheDocument();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Download uploaded EPUB copy 2" }),
+      );
+      await waitFor(() => expect(save).toHaveBeenCalledOnce());
+      expect(requests).toEqual([secondCopy.id]);
+    } finally {
+      save.mockRestore();
+    }
+  });
+
+  it("offers a retry when uploaded EPUBs cannot be loaded", async () => {
+    let available = false;
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(bookResponse({ editions: localEPUBEditions })),
+      ),
+      http.get("/api/book-epub-assets", () =>
+        available
+          ? attachmentsResponse([uploadedEPUB])
+          : new HttpResponse(null, { status: 500 }),
+      ),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    const editions = await screen.findByTestId("available-as-strip");
+    expect(
+      await within(editions).findByText("Couldn't load uploaded EPUBs."),
+    ).toBeInTheDocument();
+    available = true;
+    await userEvent.click(
+      within(editions).getByRole("button", { name: "Retry" }),
+    );
+    expect(
+      await within(editions).findByRole("button", {
+        name: "Download uploaded EPUB",
+      }),
+    ).toBeInTheDocument();
   });
 
   // -------------------------------------------------------------------------

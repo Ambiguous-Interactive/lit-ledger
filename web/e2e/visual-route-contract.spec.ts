@@ -92,6 +92,12 @@ test.describe("critical route visual contracts", () => {
               `${route.name} root`,
             );
 
+            if (route.name === "book detail") {
+              await expect(
+                page.getByRole("button", { name: "Download uploaded EPUB" }),
+              ).toBeVisible();
+            }
+
             if (route.name === "observability") {
               await page.getByTestId("latency-group-by").selectOption("route");
               const routeLegend = page

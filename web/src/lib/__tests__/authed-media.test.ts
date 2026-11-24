@@ -147,11 +147,11 @@ describe("downloadMediaFile", () => {
 
   it("saves the response under the server-supplied filename", async () => {
     const clicks: HTMLAnchorElement[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
-      function (this: HTMLAnchorElement) {
-        clicks.push(this);
-      },
-    );
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicks.push(this);
+    });
 
     await downloadMediaFile(
       "/api/books/9/formats/epub/download",
@@ -172,11 +172,11 @@ describe("downloadMediaFile", () => {
       ),
     );
     const clicks: HTMLAnchorElement[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
-      function (this: HTMLAnchorElement) {
-        clicks.push(this);
-      },
-    );
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicks.push(this);
+    });
 
     await downloadMediaFile(
       "/api/books/9/formats/epub/download",
@@ -202,6 +202,30 @@ describe("downloadMediaFile", () => {
     await expect(
       downloadMediaFile("/api/books/9/formats/epub/download", "fallback.epub"),
     ).rejects.toThrow(/format not found/);
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it("does not hand off a file if cancellation occurs while reading the body", async () => {
+    const controller = new AbortController();
+    const response = new Response();
+    vi.spyOn(response, "blob").mockImplementation(() => {
+      controller.abort();
+      return Promise.resolve(new Blob(["past response"]));
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
+    const createObjectURL = vi.spyOn(URL, "createObjectURL");
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    await expect(
+      downloadMediaFile(
+        "/api/books/9/formats/epub/download",
+        "fallback.epub",
+        controller.signal,
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(createObjectURL).not.toHaveBeenCalled();
     expect(click).not.toHaveBeenCalled();
   });
 });

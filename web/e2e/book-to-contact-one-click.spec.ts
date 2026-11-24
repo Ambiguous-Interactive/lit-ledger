@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { activateByKeyboard, weeklyJourney } from "./helpers/weekly-evidence";
 import { test, expect, type Route } from "@playwright/test";
 import { seedAuthenticatedSession } from "./helpers/auth";
@@ -154,5 +155,88 @@ test.describe("book to contact one click", () => {
         return "Tab reached the active-loan link and Enter opened the matching borrower heading";
       },
     );
+  });
+
+  test("BookDetail downloads the uploaded EPUB while the print loan remains visible", async ({
+    page,
+  }) => {
+    const assetId = "b9f8ac83-ade4-4138-a641-dfe84b89ea9c";
+    const fileBytes = "fixture EPUB bytes";
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(`**/api/books/${BOOK_ID}`, (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            id: BOOK_ID,
+            title: "Test Book",
+            source: "manual",
+            mediaType: "both",
+            createdAt: "2024-01-01T00:00:00Z",
+            updatedAt: "2024-01-01T00:00:00Z",
+            editions: [
+              {
+                id: 1,
+                bookId: BOOK_ID,
+                sourceId: "",
+                isPhysical: false,
+                format: "epub",
+              },
+              {
+                id: 2,
+                bookId: BOOK_ID,
+                sourceId: "librarything",
+                isPhysical: true,
+                format: "paperback",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    await page.route("**/api/book-epub-assets?*", (route) =>
+      route.fulfill({
+        json: {
+          data: [
+            {
+              id: assetId,
+              editionId: 1,
+              libraryId: 1,
+              format: "epub",
+              sizeBytes: fileBytes.length,
+              publishedAt: "2026-11-24T15:05:00Z",
+            },
+          ],
+          meta: { total: 1, limit: 1, offset: 0 },
+        },
+      }),
+    );
+    await page.route("**/api/book-epub-asset-download?*", async (route) => {
+      const request = route.request();
+      expect(request.headers().authorization).toMatch(/^Bearer /);
+      expect(new URL(request.url()).searchParams.get("assetId")).toBe(assetId);
+      await route.fulfill({
+        contentType: "application/epub+zip",
+        headers: {
+          "Content-Disposition": "attachment; filename*=UTF-8''Caf%C3%A9.epub",
+        },
+        body: fileBytes,
+      });
+    });
+
+    await page.goto(`/books/${BOOK_ID}`);
+    const copy = page
+      .getByTestId("edition-row-1")
+      .getByRole("button", { name: "Download uploaded EPUB" });
+    await expect(page.getByTestId("edition-row-2")).toContainText("paperback");
+    await expect(
+      page
+        .getByTestId("book-loan-history")
+        .locator(`a[href="/contacts/${CONTACT_ID}"]`),
+    ).toBeVisible();
+    const downloaded = page.waitForEvent("download");
+    await activateByKeyboard(page, copy);
+    const file = await downloaded;
+    expect(file.suggestedFilename()).toBe("Café.epub");
+    expect(await readFile(await file.path(), "utf8")).toBe(fileBytes);
   });
 });

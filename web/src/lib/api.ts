@@ -86,6 +86,7 @@ import {
 import type {
   LibraryMembershipCandidatePayload,
   LibraryMembershipWithUserPayload,
+  LibraryEPUBAssetsResponse,
   LibraryPayload,
   UpsertLibraryMembershipRequest,
 } from "@lit-ledger/domain";
@@ -357,6 +358,15 @@ export function getBookSourceCounts(): Promise<
 
 export function getBook(id: number): Promise<ItemResponse<BookDetail>> {
   return fetchApi<ItemResponse<BookDetail>>(`/books/${id}`);
+}
+
+export function getBookEPUBAssets(
+  bookId: number,
+  signal?: AbortSignal,
+): Promise<LibraryEPUBAssetsResponse> {
+  return fetchApi(`/book-epub-assets${buildQueryString({ bookId })}`, {
+    signal,
+  });
 }
 
 export function createBook(

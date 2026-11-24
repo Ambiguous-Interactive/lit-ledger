@@ -183,8 +183,8 @@ S3 storage.
 
 ### Public Interfaces
 
-- Show authorized attachments and offer downloads through the remaining
-  catalog and reader interfaces.
+- Show authorized attachments and offer downloads through mobile and reader
+  interfaces.
 
 ### Acceptance Criteria
 
