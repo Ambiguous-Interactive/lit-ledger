@@ -399,6 +399,11 @@ export interface ReserveUploadSessionRequest {
   sha256: string;
 }
 
+export interface UploadEPUBMetadata {
+  title: string;
+  creator?: string;
+}
+
 export interface UploadSessionPayload {
   id: string;
   libraryId: number;
@@ -406,6 +411,8 @@ export interface UploadSessionPayload {
   sizeBytes: number;
   sha256: string;
   status: "uploading" | "uploaded" | "rejected";
+  epubMetadata?: UploadEPUBMetadata;
+  validationError?: "invalid_epub" | "content_mismatch";
   createdAt: string;
   updatedAt: string;
 }

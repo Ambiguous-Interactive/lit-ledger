@@ -69,9 +69,8 @@ type RouterServices struct {
 	// repair sweep — Stop at shutdown so any in-flight book finishes
 	// without abandoning per-book audit rows).
 	EnrichmentJobs *services.EnrichmentJobService
-	// IdentityCleanup periodically purges ephemeral identity rows (expired
-	// OIDC auth states, terminal sessions/invitations past their retention
-	// window). Always non-nil; main.go owns its Start/Stop lifecycle.
+	// IdentityCleanup periodically purges ephemeral identity rows and manages
+	// local upload cleanup and validation. Main owns its Start/Stop lifecycle.
 	IdentityCleanup *services.IdentityCleanupService
 	// Bus is the in-process pub/sub spine wired into every realtime
 	// service. May be nil for legacy callers that constructed the router

@@ -19,8 +19,10 @@ also repairs a missing or replaced file. Rejected sessions keep a record
 until the bytes have been discarded and their reservation released.
 
 Catalog, format, search, and download queries have no connection to
-staged sessions. `uploaded` reports transfer integrity. The EPUB must
-still pass validation and edition review before publication. Status,
+staged sessions. `uploaded` reports transfer integrity. The status
+includes owner-only title and first creator suggestions after the
+background format check. Malware scanning and edition review are still
+required before publication. Status,
 transfer, and discard require current write access and matching uploader
 identity. Audit events carry the session ID, actor, library, and transition.
 
@@ -48,5 +50,18 @@ files are removed. The startup and hourly sweeps also reclaim reservations
 from contributors who have lost their write grant and retry failed
 discards. Failed file cleanup keeps the reservation charged. The owner's
 data export includes upload status and metadata.
+
+Uploaded rows without suggestions form the durable format-check queue.
+Local validation runs at startup, after a completed transfer, and on a
+one-minute retry. It holds the session's existing file guard, verifies
+the stored byte count and SHA-256, and reads the EPUB identification,
+container XML, and default package metadata with bounded ZIP reads.
+Validation leaves book content compressed. An invalid format rejects the
+session. Missing or changed bytes return the session to `uploading` so
+the uploader can restore the reserved bytes using the same upload ID.
+Temporary processing errors leave the row eligible for a background retry.
+A write grant is required when recording
+the result. The [W3C EPUB 3.3 container specification](https://www.w3.org/TR/epub-33/#sec-ocf)
+defines identification and the package lookup.
 
 S3 requires its own multipart lifecycle.

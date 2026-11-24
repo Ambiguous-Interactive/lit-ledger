@@ -8,21 +8,37 @@ const (
 	UploadUploading UploadStatus = "uploading"
 	// UploadUploaded indicates that the reserved bytes are staged for validation.
 	UploadUploaded UploadStatus = "uploaded"
-	// UploadRejected prevents discarded bytes from advancing.
+	// UploadRejected prevents discarded or invalid bytes from advancing.
 	UploadRejected UploadStatus = "rejected"
+)
+
+// UploadEPUBMetadata holds display suggestions from a staged EPUB package.
+type UploadEPUBMetadata struct {
+	Title   string `json:"title"`
+	Creator string `json:"creator,omitempty"`
+}
+
+// UploadValidationError explains why a staged upload failed validation.
+type UploadValidationError string
+
+const (
+	UploadInvalidEPUB     UploadValidationError = "invalid_epub"
+	UploadContentMismatch UploadValidationError = "content_mismatch"
 )
 
 // UploadSession tracks a private upload before it is attached to a catalog asset.
 type UploadSession struct {
-	ID             string
-	LibraryID      int64
-	UploaderUserID int64
-	FileName       string
-	SizeBytes      int64
-	SHA256         string
-	StorageKey     string
-	Status         UploadStatus
-	CreatedAt      UnixTime
-	UpdatedAt      UnixTime
-	DiscardedAt    *UnixTime
+	ID              string
+	LibraryID       int64
+	UploaderUserID  int64
+	FileName        string
+	SizeBytes       int64
+	SHA256          string
+	StorageKey      string
+	Status          UploadStatus
+	EPUBMetadata    *UploadEPUBMetadata
+	ValidationError UploadValidationError
+	CreatedAt       UnixTime
+	UpdatedAt       UnixTime
+	DiscardedAt     *UnixTime
 }

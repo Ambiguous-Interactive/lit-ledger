@@ -3,6 +3,7 @@ package api_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -17,12 +18,101 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/labstack/echo/v5"
+	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
 	"github.com/wallstop/lit-ledger/internal/services"
 	"github.com/wallstop/lit-ledger/internal/storage"
 )
+
+func TestLocalUploadSessionChecksEPUBAfterServerStart(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := &config.Config{
+		DBPath: filepath.Join(dir, "test.db"), DataDir: dir,
+		Storage: storage.Config{Kind: storage.KindLocal, LocalRoot: filepath.Join(dir, "private-media")},
+	}
+	e, database := setupTestServerWithoutDefaultAuth(t, cfg)
+	library := seedBookAuthzLibrary(t, database, "EPUB validation")
+	uploader := seedBookAuthzPrincipal(t, database, "epub-uploader@example.test")
+	peer := seedBookAuthzPrincipal(t, database, "epub-peer@example.test")
+	seedBookAuthzMembership(t, database, library.ID, uploader.UserID, models.InvitationRoleContributor)
+	seedBookAuthzMembership(t, database, library.ID, peer.UserID, models.InvitationRoleContributor)
+	stage := func(id, content string) string {
+		t.Helper()
+		scope := fmt.Sprintf("?libraryId=%d&uploadId=%s", library.ID, id)
+		session := "/api/upload-sessions" + scope
+		reservation := fmt.Sprintf(`{"fileName":"Upload.epub","sizeBytes":%d,"sha256":"%x"}`, len(content), sha256.Sum256([]byte(content)))
+		headers := bearer(uploader.Token)
+		rec := doRequestWithHeaders(t, e, http.MethodPut, session, reservation, headers)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reserve: HTTP %d, %s", rec.Code, rec.Body.String())
+		}
+		headers["Content-Type"] = "application/octet-stream"
+		rec = doRequestWithHeaders(t, e, http.MethodPut, "/api/upload-session-content"+scope, content, headers)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"uploaded"`) {
+			t.Fatalf("stage: HTTP %d, %s", rec.Code, rec.Body.String())
+		}
+		return session
+	}
+	valid := stage("a09aa09a-81a1-4ba2-82a2-0123456789ab", privateIntakeEPUB(t))
+	invalid := stage("a09aa09a-81a1-4ba2-82a2-0123456789ac", "This is a text file.")
+	const changedID = "a09aa09a-81a1-4ba2-82a2-0123456789ad"
+	content := privateIntakeEPUB(t)
+	changed := stage(changedID, content)
+	changedPath := filepath.Join(cfg.Storage.LocalRoot, "intake", fmt.Sprint(library.ID), fmt.Sprint(uploader.UserID), changedID, "ebook")
+	if err := os.WriteFile(changedPath, []byte(strings.Repeat("x", len(content))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := echo.New()
+	restarted.HTTPErrorHandler = api.ErrorHandler
+	workers := api.RegisterRoutes(restarted, database, cfg, nil, nil, nil, nil)
+	t.Cleanup(workers.StopBackground)
+	if err := workers.IdentityCleanup.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := workers.IdentityCleanup.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	expect := func(url, marker string) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); ; {
+			rec := doRequestWithHeaders(t, restarted, http.MethodGet, url, "", bearer(uploader.Token))
+			if rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), marker) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waiting for %s: HTTP %d, %s", marker, rec.Code, rec.Body.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		rec := doRequestWithHeaders(t, restarted, http.MethodGet, url, "", bearer(peer.Token))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("peer could see private validation: HTTP %d, %s", rec.Code, rec.Body.String())
+		}
+	}
+	expect(valid, `"epubMetadata":{"title":"Test Book","creator":"Test Author"}`)
+	expect(invalid, `"validationError":"invalid_epub"`)
+	expect(changed, `"validationError":"content_mismatch"`)
+
+	e = restarted
+	live := stage("a09aa09a-81a1-4ba2-82a2-0123456789ae", content)
+	expect(live, `"epubMetadata":{"title":"Test Book","creator":"Test Author"}`)
+	stage(changedID, content)
+	expect(changed, `"epubMetadata":{"title":"Test Book","creator":"Test Author"}`)
+	repaired := doRequestWithHeaders(t, restarted, http.MethodGet, changed, "", bearer(uploader.Token))
+	if strings.Contains(repaired.Body.String(), "validationError") {
+		t.Fatalf("repaired session retained prior validation error: %s", repaired.Body.String())
+	}
+}
 
 func TestLocalUploadSessionStagesAndRetriesWithoutPublishing(t *testing.T) {
 	t.Parallel()
@@ -189,8 +279,8 @@ func privateIntakeEPUB(t *testing.T) string {
 		}
 	}
 	add("mimetype", "application/epub+zip", zip.Store)
-	add("META-INF/container.xml", `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`, zip.Deflate)
-	add("book.opf", `<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:162623d8-005d-4de9-a477-08f288b11ebf</dc:identifier><dc:title>Test Book</dc:title><dc:language>en</dc:language><meta property="dcterms:modified">2024-01-01T00:00:00Z</meta></metadata><manifest><item id="content" href="book.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="content"/></spine></package>`, zip.Deflate)
+	add("META-INF/container.xml", `<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:other="urn:example:additional-metadata" version="1.0"><rootfiles><other:rootfile full-path="alternate.opf"/><rootfile full-path="./Test%20Book.opf" media-type="application/oebps-package+xml" other:full-path="alternate.opf"/></rootfiles></container>`, zip.Deflate)
+	add("Test Book.opf", `<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">urn:uuid:162623d8-005d-4de9-a477-08f288b11ebf</dc:identifier><dc:title>Test Book</dc:title><dc:creator>Test Author</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2024-01-01T00:00:00Z</meta></metadata><manifest><item id="content" href="book.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest><spine><itemref idref="content"/></spine></package>`, zip.Deflate)
 	add("book.xhtml", `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en"><head><title>Test Book</title></head><body><nav epub:type="toc"><ol><li><a href="#test">Test</a></li></ol></nav><h1 id="test">Test</h1></body></html>`, zip.Deflate)
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)

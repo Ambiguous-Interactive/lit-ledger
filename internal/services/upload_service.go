@@ -31,16 +31,20 @@ type UploadReservation struct {
 	SHA256    string
 }
 
-// UploadService stores verified bytes privately until a future validation and
-// review workflow elects to publish them.
+// UploadService stores and checks private uploads before catalog review.
 type UploadService struct {
-	sessions *db.UploadSessionRepository
-	store    *storage.LocalProvider
+	sessions       *db.UploadSessionRepository
+	store          *storage.LocalProvider
+	validationWake chan struct{}
 }
 
 // NewUploadService creates the private staging service. A nil store disables it.
 func NewUploadService(sessions *db.UploadSessionRepository, store *storage.LocalProvider) *UploadService {
-	return &UploadService{sessions: sessions, store: store}
+	service := &UploadService{sessions: sessions, store: store}
+	if store != nil {
+		service.validationWake = make(chan struct{}, 1)
+	}
+	return service
 }
 
 // Reserve creates a retryable private upload session without touching storage.
@@ -128,7 +132,17 @@ func (s *UploadService) Stage(ctx context.Context, principal *AuthPrincipal, lib
 	if _, err := s.store.Put(ctx, session.StorageKey, reader, storage.PutOptions{}); err != nil {
 		return nil, fmt.Errorf("staging ebook: %w", err)
 	}
-	return s.sessions.MarkUploaded(ctx, owner, id.String())
+	session, err = s.sessions.MarkUploaded(ctx, owner, id.String())
+	if err == nil {
+		// Release the object before waking the worker so this transfer does
+		// not make its own validation wait for the periodic retry.
+		_ = release()
+		select {
+		case s.validationWake <- struct{}{}:
+		default:
+		}
+	}
+	return session, err
 }
 
 // Discard rejects the session before removing its bytes and frees its reservation

@@ -294,10 +294,8 @@ func run() error {
 		}
 	}
 
-	// Identity cleanup sweeper. Bounds the growth of the ephemeral identity
-	// tables (expired OIDC auth states, terminal sessions/invitations past
-	// their retention window). Stop is deferred BEFORE Start (LIFO graceful
-	// shutdown) and cancels the sweeper goroutine then waits for it to drain.
+	// Shut down identity cleanup and the local upload workers before closing
+	// their storage and database.
 	if identityCleanup := routerSvcs.IdentityCleanup; identityCleanup != nil {
 		defer func() {
 			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

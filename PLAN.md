@@ -142,10 +142,8 @@ S3 storage.
 
 ### Implementation
 
-- [ ] Add a background job system for upload finalization, hash computation,
-      MIME/type validation, a malware scanning hook, metadata extraction,
-      cover extraction/generation, OPDS/feed refresh, and cleanup of failed
-      uploads.
+- [ ] Extend background upload processing with a malware scanning hook,
+      cover extraction/generation, and OPDS/feed refresh.
 - [ ] Implement the S3 provider for AWS. `internal/storage` already defines the
       `Provider` boundary, the optional `MultipartProvider` / `PresignProvider`
       capabilities, the `STORAGE_*` environment contract, and the local

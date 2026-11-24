@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- The private upload status API now reports EPUB title and creator suggestions after a background format check. It also reports when the staged bytes changed or the file could not be recognized as an EPUB.
+
 - Contributors can stage and retry private EPUB uploads through the local upload API. Servers sharing the storage root coordinate each upload session independently. Staged files wait for validation and edition review before they can enter the catalog.
 
 - Add an operator command to restore a moved legacy Calibre cover after verifying the original source UUID. The catalog keeps using that copy when other registered libraries share its relative cover path. Removing the selected source clears the recovered cover.

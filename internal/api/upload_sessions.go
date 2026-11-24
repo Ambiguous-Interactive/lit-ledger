@@ -21,14 +21,16 @@ const MaxStagedUploadBodyBytes = db.MaxStagedUploadBytes + 1
 const stagedUploadReadTimeout = 10 * time.Minute
 
 type uploadSessionResponse struct {
-	ID        string              `json:"id"`
-	LibraryID int64               `json:"libraryId"`
-	FileName  string              `json:"fileName"`
-	SizeBytes int64               `json:"sizeBytes"`
-	SHA256    string              `json:"sha256"`
-	Status    models.UploadStatus `json:"status"`
-	CreatedAt models.UnixTime     `json:"createdAt"`
-	UpdatedAt models.UnixTime     `json:"updatedAt"`
+	ID              string                       `json:"id"`
+	LibraryID       int64                        `json:"libraryId"`
+	FileName        string                       `json:"fileName"`
+	SizeBytes       int64                        `json:"sizeBytes"`
+	SHA256          string                       `json:"sha256"`
+	Status          models.UploadStatus          `json:"status"`
+	CreatedAt       models.UnixTime              `json:"createdAt"`
+	UpdatedAt       models.UnixTime              `json:"updatedAt"`
+	EPUBMetadata    *models.UploadEPUBMetadata   `json:"epubMetadata,omitempty"`
+	ValidationError models.UploadValidationError `json:"validationError,omitempty"`
 }
 
 type uploadReservationRequest struct {
@@ -125,6 +127,7 @@ func uploadSessionPayload(session models.UploadSession) uploadSessionResponse {
 		ID: session.ID, LibraryID: session.LibraryID, FileName: session.FileName,
 		SizeBytes: session.SizeBytes, SHA256: session.SHA256, Status: session.Status,
 		CreatedAt: session.CreatedAt, UpdatedAt: session.UpdatedAt,
+		EPUBMetadata: session.EPUBMetadata, ValidationError: session.ValidationError,
 	}
 }
 

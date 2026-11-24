@@ -3,6 +3,7 @@ package db
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +40,18 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 				SizeBytes: size, SHA256: strings.Repeat("a", 64), StorageKey: fmt.Sprintf("staging/%d", n),
 			}
 		}
+		decoy := request(1000, 17)
+		decoy.StorageKey = "unrelated/staging/1000"
+		if _, err := repo.Reserve(ctx, probe, decoy); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.MarkUploaded(ctx, probe, decoy.ID); err != nil {
+			t.Fatal(err)
+		}
+		baselineKeys, err := repo.ValidationKeys(ctx, "")
+		if err != nil || !slices.Contains(baselineKeys, decoy.StorageKey) {
+			t.Fatalf("unrelated pending check missing: keys=%v, error=%v", baselineKeys, err)
+		}
 		mainUpload := request(1, 16)
 		session, err := repo.Reserve(ctx, owner, mainUpload)
 		if err != nil || session.Status != models.UploadUploading {
@@ -63,14 +76,76 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if _, err := repo.MarkUploaded(ctx, owner, session.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := repo.Reject(ctx, owner, session.ID); err != nil {
-			t.Fatal(err)
+		keys, err := repo.ValidationKeys(ctx, "")
+		if err != nil || len(keys) != len(baselineKeys)+1 || !slices.Contains(keys, mainUpload.StorageKey) {
+			t.Fatalf("pending checks = %v before %v, error=%v", keys, baselineKeys, err)
+		}
+		if _, err := repo.GetPendingValidation(ctx, mainUpload.StorageKey); err != nil {
+			t.Fatalf("getting pending upload: %v", err)
+		}
+		title := models.UploadEPUBMetadata{Title: "An édition 🐈", Creator: "A. Writer"}
+		setRole := func(role string) {
+			t.Helper()
+			if err := memberships.Upsert(ctx, &models.LibraryMembership{LibraryID: libraryID, UserID: owner.UserID, Role: role}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setRole(models.InvitationRoleReader)
+		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, ""); err != nil {
+			t.Fatalf("finishing after revocation: %v", err)
+		}
+		setRole(models.InvitationRoleContributor)
+		before, err := repo.Get(ctx, owner, session.ID)
+		if err != nil || before.EPUBMetadata != nil {
+			t.Fatalf("result committed without a write grant: %+v, %v", before, err)
+		}
+		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, models.UploadEPUBMetadata{}, models.UploadContentMismatch); err != nil {
+			t.Fatalf("reporting a changed staged file: %v", err)
+		}
+		changed, err := repo.Get(ctx, owner, session.ID)
+		if err != nil || changed.Status != models.UploadUploading || changed.ValidationError != models.UploadContentMismatch {
+			t.Fatalf("changed file cannot be retried: %+v, %v", changed, err)
+		}
+		retried, err := repo.MarkUploaded(ctx, owner, session.ID)
+		if err != nil || retried.Status != models.UploadUploaded || retried.ValidationError != "" {
+			t.Fatalf("staging a retry kept a stale error: %+v, %v", retried, err)
+		}
+		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, ""); err != nil {
+			t.Fatalf("finishing validation: %v", err)
+		}
+		events, count, err := NewAuditEventRepository(database).List(ctx, AuditEventListFilter{
+			EventType: "upload.epub_validated", TargetUserID: owner.UserID, LibraryID: libraryID,
+		})
+		if err != nil || count != 1 || len(events) != 1 {
+			t.Fatalf("expected one validation audit scoped to uploader: %+v, count=%d, err=%v", events, count, err)
+		}
+		if event := events[0]; event.TargetID != session.ID || event.TargetType != "upload_session" ||
+			event.ActorUserID != nil || event.ActorSessionID != nil {
+			t.Fatalf("validation audit did not identify the upload and system actor: %+v", event)
+		}
+		replay, err := repo.MarkUploaded(ctx, owner, session.ID)
+		if err != nil || replay.EPUBMetadata == nil || *replay.EPUBMetadata != title {
+			t.Fatalf("replay lost result: %+v, %v", replay, err)
+		}
+		keys, err = repo.ValidationKeys(ctx, "")
+		if err != nil || !slices.Equal(keys, baselineKeys) {
+			t.Fatalf("pending checks after completion = %v, want baseline %v, error=%v", keys, baselineKeys, err)
+		}
+		discarded, err := repo.Reject(ctx, owner, session.ID)
+		if err != nil || discarded.EPUBMetadata != nil {
+			t.Fatalf("discard kept metadata: %+v, %v", discarded, err)
 		}
 		if err := repo.MarkDiscarded(ctx, owner, session.ID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.MarkUploaded(ctx, owner, session.ID); !errors.Is(err, ErrDuplicate) {
 			t.Fatalf("discarded upload returned %v, want conflict", err)
+		}
+		if _, err := repo.Reject(ctx, probe, decoy.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MarkDiscarded(ctx, probe, decoy.ID); err != nil {
+			t.Fatal(err)
 		}
 
 		// A library may reserve 10 concurrent 50 MiB sessions within the 512 MiB budget.
@@ -107,13 +182,33 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 			t.Fatalf("concurrent reservations accepted=%d limited=%d, want 10 and 2", accepted, limited)
 		}
 
+		owned, err := repo.ListOwned(ctx, other.UserID)
+		if err != nil || len(owned) == 0 {
+			t.Fatalf("listing uploads before erasure: %v, error=%v", owned, err)
+		}
+		toErase := owned[0]
+		if _, err := repo.MarkUploaded(ctx, other, toErase.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishValidation(ctx, toErase.StorageKey, title, ""); err != nil {
+			t.Fatal(err)
+		}
 		for _, writer := range writers {
 			erased, err := users.PurgeAndTombstoneAccountGuardingLastActiveAdmin(ctx, writer.UserID, models.Now())
 			if err != nil || !erased.Erased {
 				t.Fatalf("erasing uploader %d = %+v, err=%v", writer.UserID, erased, err)
 			}
 		}
-		keys, err := repo.CleanupKeys(ctx, "")
+		readErased := database.Dialect().RewritePlaceholders(`SELECT epub_title, epub_creator, validation_error
+			FROM upload_sessions WHERE storage_key = ?`)
+		var erasedTitle, erasedCreator, erasedReason string
+		//#nosec G701 -- dialect-rewritten test SQL uses a bound key
+		if err := database.Reader().QueryRowContext(ctx, readErased, toErase.StorageKey).Scan(&erasedTitle, &erasedCreator, &erasedReason); err != nil ||
+			erasedTitle != "" || erasedCreator != "" || erasedReason != "" {
+			t.Fatalf("erasure left private package metadata before file cleanup: title=%q creator=%q reason=%q error=%v",
+				erasedTitle, erasedCreator, erasedReason, err)
+		}
+		keys, err = repo.CleanupKeys(ctx, "")
 		if err != nil || len(keys) != accepted {
 			t.Fatalf("erasure cleanup keys = %d, want %d, error=%v", len(keys), accepted, err)
 		}

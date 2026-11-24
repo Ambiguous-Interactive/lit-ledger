@@ -18,7 +18,7 @@ const (
 	maxLibraryPendingBytes   = 512 * 1024 * 1024
 
 	uploadSessionColumns = `id, library_id, uploader_user_id, file_name, size_bytes, sha256,
-		storage_key, status, created_at, updated_at, discarded_at`
+		storage_key, status, created_at, updated_at, discarded_at, epub_title, epub_creator, validation_error`
 	uploadWriterExists = `EXISTS (
 		SELECT 1 FROM users u
 		WHERE u.id = ? AND u.status = 'active'
@@ -40,6 +40,7 @@ const (
 	uploadOwnerDeleted = `EXISTS (
 		SELECT 1 FROM users u WHERE u.id = upload_sessions.uploader_user_id AND u.status = 'deleted'
 	)`
+	uploadNeedsValidation  = `status = 'uploaded' AND epub_title = '' AND purge_requested_at IS NULL`
 	uploadCleanupBatchSize = 64
 )
 
@@ -139,7 +140,7 @@ func (r *UploadSessionRepository) MarkUploaded(ctx context.Context, owner Upload
 	return r.transition(ctx, owner, id, models.UploadUploaded, "upload.staged", `status = 'uploading'`)
 }
 
-// Reject stops an uploading or uploaded session before removing its bytes.
+// Reject stops an uploading or uploaded session and clears its EPUB suggestions.
 func (r *UploadSessionRepository) Reject(ctx context.Context, owner UploadOwner, id string) (*models.UploadSession, error) {
 	return r.transition(ctx, owner, id, models.UploadRejected, "upload.rejected", `status IN ('uploading', 'uploaded')`)
 }
@@ -159,14 +160,25 @@ func (r *UploadSessionRepository) MarkDiscarded(ctx context.Context, owner Uploa
 // CleanupKeys returns a bounded page of undiscarded sessions. Even an
 // uploaded session can have scratch left by an interrupted replay.
 func (r *UploadSessionRepository) CleanupKeys(ctx context.Context, after string) ([]string, error) {
-	query := r.db.Dialect().RewritePlaceholders(`
+	return r.storageKeyPage(ctx, after, `
 		SELECT storage_key FROM upload_sessions
 		WHERE storage_key > ? AND discarded_at IS NULL
 		ORDER BY storage_key LIMIT ?`)
+}
+
+// ValidationKeys returns a page of private completed transfers awaiting validation.
+func (r *UploadSessionRepository) ValidationKeys(ctx context.Context, after string) ([]string, error) {
+	return r.storageKeyPage(ctx, after, `SELECT storage_key FROM upload_sessions
+		WHERE storage_key > ? AND status = 'uploaded' AND epub_title = '' AND purge_requested_at IS NULL
+		ORDER BY storage_key LIMIT ?`)
+}
+
+func (r *UploadSessionRepository) storageKeyPage(ctx context.Context, after, statement string) ([]string, error) {
+	query := r.db.Dialect().RewritePlaceholders(statement)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound values
 	rows, err := r.db.Reader().QueryContext(ctx, query, after, uploadCleanupBatchSize)
 	if err != nil {
-		return nil, fmt.Errorf("listing staged objects for cleanup: %w", err)
+		return nil, fmt.Errorf("listing staged objects: %w", err)
 	}
 	defer rows.Close()
 
@@ -174,11 +186,54 @@ func (r *UploadSessionRepository) CleanupKeys(ctx context.Context, after string)
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {
-			return nil, fmt.Errorf("reading staged object for cleanup: %w", err)
+			return nil, fmt.Errorf("reading staged object key: %w", err)
 		}
 		keys = append(keys, key)
 	}
 	return keys, rows.Err()
+}
+
+// GetPendingValidation rechecks the upload and its write grant under the object's guard.
+func (r *UploadSessionRepository) GetPendingValidation(ctx context.Context, key string) (*models.UploadSession, error) {
+	query := r.db.Dialect().RewritePlaceholders("SELECT " + uploadSessionColumns + ` FROM upload_sessions
+		WHERE storage_key = ? AND ` + uploadNeedsValidation + ` AND NOT ` + uploadCleanupRequired)
+	//#nosec G701 -- fixed, dialect-rewritten SQL with a bound storage key
+	return scanUploadSession(r.db.Reader().QueryRowContext(ctx, query, key))
+}
+
+// FinishValidation records the private result only while the session remains eligible.
+func (r *UploadSessionRepository) FinishValidation(ctx context.Context, key string, metadata models.UploadEPUBMetadata, validationError models.UploadValidationError) error {
+	_, err := r.withTx(ctx, func(tx *sql.Tx) (*models.UploadSession, error) {
+		status, event := models.UploadUploaded, "upload.epub_validated"
+		switch validationError {
+		case models.UploadInvalidEPUB:
+			status, event = models.UploadRejected, "upload.epub_invalid"
+		case models.UploadContentMismatch:
+			status, event = models.UploadUploading, "upload.content_mismatch"
+		}
+		now := models.Now()
+		query := r.db.Dialect().RewritePlaceholders(`
+			UPDATE upload_sessions SET status = ?, epub_title = ?, epub_creator = ?, validation_error = ?, updated_at = ?
+			WHERE storage_key = ? AND ` + uploadNeedsValidation + ` AND NOT ` + uploadCleanupRequired + `
+			RETURNING library_id, uploader_user_id, id`)
+		var libraryID, uploaderID int64
+		var id string
+		//#nosec G701 -- fixed, dialect-rewritten SQL with bound values
+		err := tx.QueryRowContext(ctx, query, status, metadata.Title, metadata.Creator, validationError, now, key).
+			Scan(&libraryID, &uploaderID, &id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, uploadSessionError(err)
+		}
+		_, err = r.audit.RecordTx(ctx, tx, &models.AuditEvent{
+			OccurredAt: now, LibraryID: &libraryID, TargetType: "upload_session", TargetID: id,
+			EventType: event, Outcome: "success", TargetUserID: &uploaderID,
+		})
+		return nil, err
+	})
+	return err
 }
 
 // ClaimCleanup rechecks eligibility and rejects the session before removal.
@@ -188,6 +243,8 @@ func (r *UploadSessionRepository) ClaimCleanup(ctx context.Context, key string) 
 		UPDATE upload_sessions
 		SET updated_at = CASE WHEN status = 'rejected' THEN updated_at ELSE ? END,
 		    status = 'rejected',
+		    epub_title = '', epub_creator = '',
+		    validation_error = CASE WHEN ` + uploadOwnerDeleted + ` THEN '' ELSE validation_error END,
 		    file_name = CASE WHEN ` + uploadOwnerDeleted + ` THEN '' ELSE file_name END,
 		    sha256 = CASE WHEN ` + uploadOwnerDeleted + ` THEN '' ELSE sha256 END,
 		    purge_requested_at = CASE WHEN ` + uploadOwnerDeleted + `
@@ -271,7 +328,7 @@ func (r *UploadSessionRepository) transition(ctx context.Context, owner UploadOw
 	return r.withTx(ctx, func(tx *sql.Tx) (*models.UploadSession, error) {
 		now := models.Now()
 		query := r.db.Dialect().RewritePlaceholders(`
-			UPDATE upload_sessions SET status = ?, updated_at = ?
+			UPDATE upload_sessions SET status = ?, updated_at = ?, epub_title = '', epub_creator = '', validation_error = ''
 			WHERE ` + from + " AND " + uploadSessionScope + " RETURNING " + uploadSessionColumns)
 		//#nosec G701 -- from is a fixed repository predicate and all record values are bound
 		session, err := scanUploadSession(tx.QueryRowContext(ctx, query, status, now, owner.LibraryID, owner.UserID, id, owner.UserID, owner.LibraryID))
@@ -297,10 +354,15 @@ func (r *UploadSessionRepository) get(ctx context.Context, queryer auditEventQue
 
 func scanUploadSession(row interface{ Scan(...any) error }) (*models.UploadSession, error) {
 	var session models.UploadSession
+	var metadata models.UploadEPUBMetadata
 	if err := row.Scan(&session.ID, &session.LibraryID, &session.UploaderUserID, &session.FileName,
 		&session.SizeBytes, &session.SHA256, &session.StorageKey, &session.Status,
-		&session.CreatedAt, &session.UpdatedAt, &session.DiscardedAt); err != nil {
+		&session.CreatedAt, &session.UpdatedAt, &session.DiscardedAt,
+		&metadata.Title, &metadata.Creator, &session.ValidationError); err != nil {
 		return nil, uploadSessionError(err)
+	}
+	if metadata.Title != "" {
+		session.EPUBMetadata = &metadata
 	}
 	return &session, nil
 }
@@ -314,6 +376,7 @@ func purgeAccountUploadSessions(ctx context.Context, tx *sql.Tx, d dialect.Diale
 	}
 	scrub := d.RewritePlaceholders(`
 		UPDATE upload_sessions SET status = 'rejected', file_name = '', sha256 = '',
+		                           epub_title = '', epub_creator = '', validation_error = '',
 		                           updated_at = ?, purge_requested_at = ?
 		WHERE uploader_user_id = ? AND discarded_at IS NULL`)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound values

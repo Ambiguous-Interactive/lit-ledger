@@ -210,7 +210,7 @@ func closeAndRemoveTemp(root *os.Root, name string, file *os.File) error {
 
 // Get opens the whole object.
 func (p *LocalProvider) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	file, _, err := p.openObject(ctx, key)
+	file, _, err := p.OpenObject(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (p *LocalProvider) ReadRange(ctx context.Context, key string, offset, lengt
 	if offset < 0 {
 		return nil, fmt.Errorf("%w: offset must not be negative", ErrInvalidRange)
 	}
-	file, size, err := p.openObject(ctx, key)
+	file, size, err := p.OpenObject(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -242,12 +242,12 @@ func (p *LocalProvider) ReadRange(ctx context.Context, key string, offset, lengt
 	return sectionReadCloser{Reader: io.LimitReader(file, length), closer: file}, nil
 }
 
-// openObject opens key and reports its size, rejecting anything that is not a
+// OpenObject opens key for reading and reports its size, rejecting anything that is not a
 // regular file. A storage key addresses an object, never a container or a
 // device: without this, Get on a key that happens to be a path prefix would
 // hand the caller a reader whose behaviour is platform-dependent instead of a
 // clean "no such object".
-func (p *LocalProvider) openObject(ctx context.Context, key string) (*os.File, int64, error) {
+func (p *LocalProvider) OpenObject(ctx context.Context, key string) (*os.File, int64, error) {
 	name, err := resolve(key)
 	if err != nil {
 		return nil, 0, err

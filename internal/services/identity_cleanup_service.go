@@ -15,6 +15,9 @@ import (
 // load.
 const defaultIdentityCleanupInterval = time.Hour
 
+// A periodic retry covers interrupted transfers and work queued by another server.
+const uploadValidationRetryInterval = time.Minute
+
 // defaultSessionRetention is how long terminal (revoked or expired) sessions
 // are kept for audit before the sweeper deletes them.
 const defaultSessionRetention = 30 * 24 * time.Hour
@@ -53,8 +56,8 @@ type IdentityCleanupConfig struct {
 
 // IdentityCleanupService periodically purges ephemeral identity rows: expired
 // OIDC auth states, and terminal sessions/invitations past their retention
-// window. Lifecycle mirrors EnrichmentJobService (Start/Stop, single worker
-// goroutine, panic recovery).
+// window. When local staging is enabled, it also manages a separate EPUB
+// validation loop so hashing and parsing cannot hold up scheduled cleanup.
 type IdentityCleanupService struct {
 	oidc                oidcAuthStatePurger
 	sessions            sessionPurger
@@ -111,15 +114,15 @@ func NewIdentityCleanupService(
 	return svc
 }
 
-// WithUploadStaging adds orphaned private upload cleanup to the sweep.
+// WithUploadStaging connects private upload cleanup and validation.
 func (s *IdentityCleanupService) WithUploadStaging(uploads *UploadService) *IdentityCleanupService {
 	s.uploadStaging = uploads
 	return s
 }
 
-// Start launches the sweeper goroutine. It runs an initial sweep immediately,
-// then sweeps on each ticker tick until Stop cancels it. Calling Start twice
-// is a no-op.
+// Start launches the sweeper and, when configured, the upload validation
+// worker. It runs an initial sweep, then repeats until Stop cancels it.
+// Calling Start twice is a no-op.
 func (s *IdentityCleanupService) Start(ctx context.Context) error {
 	s.mu.Lock()
 	if s.started {
@@ -150,6 +153,14 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 
 	s.safeSweep(ctx)
 
+	if s.uploadStaging != nil && s.uploadStaging.validationWake != nil {
+		validationDone := make(chan struct{})
+		go func() {
+			defer close(validationDone)
+			s.runUploadValidation(ctx)
+		}()
+		defer func() { <-validationDone }()
+	}
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {
@@ -159,6 +170,33 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 		case <-ticker.C:
 			s.safeSweep(ctx)
 		}
+	}
+}
+
+func (s *IdentityCleanupService) runUploadValidation(ctx context.Context) {
+	ticker := time.NewTicker(uploadValidationRetryInterval)
+	defer ticker.Stop()
+	s.safeValidateUploads(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.uploadStaging.validationWake:
+			s.safeValidateUploads(ctx)
+		case <-ticker.C:
+			s.safeValidateUploads(ctx)
+		}
+	}
+}
+
+func (s *IdentityCleanupService) safeValidateUploads(ctx context.Context) {
+	defer func() {
+		if recover() != nil {
+			s.logger.Error("upload validation: panic recovered", slog.String("stack", string(debug.Stack())))
+		}
+	}()
+	if err := s.uploadStaging.ValidatePending(ctx); err != nil && ctx.Err() == nil {
+		s.logger.Error("upload validation: pass failed", slog.Any("error", err))
 	}
 }
 
@@ -177,8 +215,8 @@ func (s *IdentityCleanupService) safeSweep(ctx context.Context) {
 	s.sweep(ctx)
 }
 
-// Stop cancels the sweeper and waits, bounded by ctx, for its goroutine to
-// exit. It returns ctx.Err() if ctx is cancelled before the goroutine drains.
+// Stop cancels the workers and waits, bounded by ctx, for them to exit.
+// It returns ctx.Err() if ctx is cancelled before the workers drain.
 // Stop is idempotent and safe to call when the service was never started (so a
 // defer-Stop-before-Start pattern works).
 func (s *IdentityCleanupService) Stop(ctx context.Context) error {

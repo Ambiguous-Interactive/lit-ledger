@@ -561,7 +561,9 @@ paths:
       summary: Read the status of a private upload.
       description: >-
         Only the uploader with current write access to the library can read
-        the status. An uploaded session has staged bytes awaiting validation.
+        the status. EPUB metadata appears when the format check finishes.
+        An invalid EPUB is rejected. If the staged bytes are missing or changed,
+        the status returns to uploading so the uploader can resend the same bytes.
       tags:
         - uploads
       parameters:
@@ -2011,12 +2013,28 @@ components:
         status:
           type: string
           enum: [uploading, uploaded, rejected]
+        epubMetadata:
+          $ref: "#/components/schemas/UploadEPUBMetadata"
+        validationError:
+          type: string
+          description: Owner-only reason why background validation failed.
+          enum: [invalid_epub, content_mismatch]
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+    UploadEPUBMetadata:
+      type: object
+      description: Display suggestions read from the staged EPUB package after a format check.
+      required: [title]
+      properties:
+        title:
+          type: string
+        creator:
+          type: string
+          description: The first usable creator listed by the EPUB package.
     UploadSessionResponse:
       type: object
       required: [data]

@@ -53,8 +53,8 @@ var stableIDOrderTermPattern = regexp.MustCompile(`(?i)^(([[:alpha:]_][[:alnum:]
 var disjunctivePredicatePattern = regexp.MustCompile(`(?i)\bOR\b`)
 
 // The unique storage_key is the cursor and ordering key for the private
-// staging cleanup scan. Match only its single-table query.
-var stableUploadCleanupQueryPattern = regexp.MustCompile(`(?i)^\s*SELECT\s+storage_key\s+FROM\s+upload_sessions\s+WHERE\s+storage_key\s*>\s*\?\s+AND\s+discarded_at\s+IS\s+NULL\s+ORDER\s+BY\s+storage_key\s+LIMIT\s+\?\s*$`)
+// staging scans. Match only the two single-table queries with that ordering.
+var stableUploadCursorQueryPattern = regexp.MustCompile(`(?i)^\s*SELECT\s+storage_key\s+FROM\s+upload_sessions\s+WHERE\s+storage_key\s*>\s*\?\s+AND\s+(?:discarded_at\s+IS\s+NULL|status\s*=\s*'uploaded'\s+AND\s+epub_title\s*=\s*''\s+AND\s+purge_requested_at\s+IS\s+NULL)\s+ORDER\s+BY\s+storage_key\s+LIMIT\s+\?\s*$`)
 
 type stableRelationshipTieBreaker struct {
 	orderTerm       *regexp.Regexp
@@ -477,6 +477,11 @@ func TestSQLLimitOrderTieBreakerRegexSmoke(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "staging validation cursor is unique",
+			sql:  "SELECT storage_key FROM upload_sessions WHERE storage_key > ? AND status = 'uploaded' AND epub_title = '' AND purge_requested_at IS NULL ORDER BY storage_key LIMIT ?",
+			want: true,
+		},
+		{
 			name: "other storage keys need their own uniqueness proof",
 			sql:  "SELECT storage_key FROM t WHERE storage_key > ? AND discarded_at IS NULL ORDER BY storage_key LIMIT ?",
 			want: false,
@@ -501,7 +506,7 @@ func stableLimitOrderByHasTieBreaker(sql string) bool {
 		return false
 	}
 	term := finalOrderTerm(orderClause)
-	if stableIDOrderTermPattern.MatchString(term) || stableUploadCleanupQueryPattern.MatchString(sql) {
+	if stableIDOrderTermPattern.MatchString(term) || stableUploadCursorQueryPattern.MatchString(sql) {
 		return true
 	}
 	whereClause, ok := whereClauseBeforeOrderBy(sql)
