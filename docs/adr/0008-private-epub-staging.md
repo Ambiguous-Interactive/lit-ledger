@@ -74,4 +74,12 @@ session, which makes it eligible for the existing private cleanup. The worker
 records terminal verdicts without daemon diagnostics or detection names.
 [ClamAV streaming protocol](https://docs.clamav.net/manual/Usage/ClamdProtocol.html)
 
+An uploader can save an explicit catalog choice after a clean scan. The
+book must belong to the upload's library. An existing edition must be a
+digital EPUB of that book. A distinct edition choice is recorded on the
+private session for later publication. Deleting a target clears its
+foreign key. An existing-edition choice never becomes a new-edition
+choice through deletion. Discarding the upload or erasing the uploader
+clears the stored choice.
+
 S3 requires its own multipart lifecycle.

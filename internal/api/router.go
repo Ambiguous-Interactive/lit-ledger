@@ -299,6 +299,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/upload-sessions", uploads.Get)
 	e.DELETE("/api/upload-sessions", uploads.Discard)
 	e.PUT("/api/upload-session-content", uploads.Stage)
+	e.PUT("/api/upload-session-review", uploads.ReviewEdition)
 
 	// Book routes
 	e.GET("/api/books", books.List)

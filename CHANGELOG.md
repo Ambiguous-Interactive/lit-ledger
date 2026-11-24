@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Contributors can save an edition choice for a clean staged EPUB. They can select an existing EPUB edition or request a distinct edition for a book in the same library.
+
 - Local servers can scan staged EPUBs through a private ClamAV socket. The uploader sees the scan state, temporary failures retry, and a detection rejects the upload.
 
 - The private upload status API now reports EPUB title and creator suggestions after a background format check. It also reports when the staged bytes changed or the file could not be recognized as an EPUB.

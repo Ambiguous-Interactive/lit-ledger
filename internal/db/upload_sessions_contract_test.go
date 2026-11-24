@@ -188,12 +188,13 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, true); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("clean upload remained eligible for scan: %v", err)
 		}
+		reviewBook := checkUploadEditionReview(t, database, owner, session.ID, setRole)
 		keys, err = repo.ValidationKeys(ctx, "")
 		if err != nil || !slices.Equal(keys, baselineKeys) {
 			t.Fatalf("pending checks after completion = %v, want baseline %v, error=%v", keys, baselineKeys, err)
 		}
 		discarded, err := repo.Reject(ctx, owner, session.ID)
-		if err != nil || discarded.EPUBMetadata != nil || discarded.ScanStatus != "" {
+		if err != nil || discarded.EPUBMetadata != nil || discarded.ScanStatus != "" || discarded.EditionReview != nil {
 			t.Fatalf("discard kept metadata or scan state: %+v, %v", discarded, err)
 		}
 		if err := repo.MarkDiscarded(ctx, owner, session.ID); err != nil {
@@ -244,7 +245,7 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		}
 
 		owned, err := repo.ListOwned(ctx, other.UserID)
-		if err != nil || len(owned) == 0 {
+		if err != nil || len(owned) < 2 {
 			t.Fatalf("listing uploads before erasure: %v, error=%v", owned, err)
 		}
 		toErase := owned[0]
@@ -264,6 +265,22 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if err != nil || infected.Status != models.UploadRejected || infected.ScanStatus != models.UploadScanInfected {
 			t.Fatalf("infected scan result: session=%+v, error=%v", infected, err)
 		}
+		reviewToErase := owned[1]
+		if _, err := repo.MarkUploaded(ctx, other, reviewToErase.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishValidation(ctx, reviewToErase.StorageKey, title, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.StartScan(ctx, reviewToErase.StorageKey, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishScan(ctx, reviewToErase.StorageKey, models.UploadScanClean, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.SaveEditionReview(ctx, other, reviewToErase.ID, models.UploadEditionReview{BookID: reviewBook, NewEdition: true}); err != nil {
+			t.Fatal(err)
+		}
 		for _, writer := range writers {
 			erased, err := users.PurgeAndTombstoneAccountGuardingLastActiveAdmin(ctx, writer.UserID, models.Now())
 			if err != nil || !erased.Erased {
@@ -278,6 +295,13 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 			erasedTitle != "" || erasedCreator != "" || erasedReason != "" || erasedScan != "" {
 			t.Fatalf("erasure left private package metadata or scan state before file cleanup: title=%q creator=%q reason=%q scan=%q error=%v",
 				erasedTitle, erasedCreator, erasedReason, erasedScan, err)
+		}
+		readReview := database.Dialect().RewritePlaceholders(`SELECT COUNT(*) FROM upload_sessions
+			WHERE storage_key = ? AND review_book_id IS NULL AND review_edition_id IS NULL AND review_new_edition = 0`)
+		var scrubbed int
+		//#nosec G701 -- dialect-rewritten test SQL uses a bound key
+		if err := database.Reader().QueryRowContext(ctx, readReview, reviewToErase.StorageKey).Scan(&scrubbed); err != nil || scrubbed != 1 {
+			t.Fatalf("account erasure did not scrub the pending edition choice: count=%d, error=%v", scrubbed, err)
 		}
 		keys, err = repo.CleanupKeys(ctx, "")
 		if err != nil || len(keys) != accepted {
@@ -299,4 +323,90 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 			t.Fatalf("finished cleanup should free the library's staging budget: %v", err)
 		}
 	})
+}
+
+func checkUploadEditionReview(t *testing.T, database *DB, owner UploadOwner, id string, setRole func(string)) int64 {
+	t.Helper()
+	ctx := t.Context()
+	repo := NewUploadSessionRepository(database)
+	bookID := createEditionsContractBook(t, database, "Upload review contract book")
+	editions := NewEditionsRepository(database)
+	editionID, err := editions.Create(ctx, &models.Edition{BookID: bookID, Format: "epub", SourceID: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice := models.UploadEditionReview{BookID: bookID, EditionID: &editionID}
+	for _, invalid := range []models.UploadEditionReview{
+		{BookID: bookID},
+		{BookID: bookID, EditionID: &editionID, NewEdition: true},
+		{BookID: bookID, EditionID: new(int64)},
+		{NewEdition: true},
+	} {
+		if _, err := repo.SaveEditionReview(ctx, owner, id, invalid); !errors.Is(err, ErrInvalidUploadReview) {
+			t.Fatalf("invalid edition choice %+v: error=%v, want %v", invalid, err, ErrInvalidUploadReview)
+		}
+	}
+	setRole(models.InvitationRoleReader)
+	if _, err := repo.SaveEditionReview(ctx, owner, id, choice); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("saving without a write grant: error=%v", err)
+	}
+	setRole(models.InvitationRoleContributor)
+	for range 2 {
+		saved, err := repo.SaveEditionReview(ctx, owner, id, choice)
+		if err != nil || saved.EditionReview == nil || saved.EditionReview.EditionID == nil || *saved.EditionReview.EditionID != editionID {
+			t.Fatalf("saving and replaying an edition choice: session=%+v, error=%v", saved, err)
+		}
+	}
+	events, total, err := NewAuditEventRepository(database).List(ctx, AuditEventListFilter{
+		ActorUserID: owner.UserID, LibraryID: owner.LibraryID, EventType: "upload.edition_reviewed",
+	})
+	if err != nil || total != 1 || len(events) != 1 || events[0].TargetID != id {
+		t.Fatalf("an identical retry should record one audit event: %v, total=%d, error=%v", events, total, err)
+	}
+	checkConcurrentUploadEditionReviews(t, repo, owner, id, choice)
+	if _, err := repo.SaveEditionReview(ctx, owner, id, choice); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := editions.DeleteByBookAndSource(ctx, bookID, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := repo.Get(ctx, owner, id)
+	if err != nil || session.EditionReview != nil {
+		t.Fatalf("deleting a chosen edition should require a new choice: session=%+v, error=%v", session, err)
+	}
+	if _, err := repo.SaveEditionReview(ctx, owner, id, choice); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("replaying a deleted edition choice: error=%v", err)
+	}
+	if _, err := repo.SaveEditionReview(ctx, owner, id, models.UploadEditionReview{BookID: bookID, NewEdition: true}); err != nil {
+		t.Fatal(err)
+	}
+	return bookID
+}
+
+func checkConcurrentUploadEditionReviews(t *testing.T, repo *UploadSessionRepository, owner UploadOwner, id string, existing models.UploadEditionReview) {
+	t.Helper()
+	distinct := models.UploadEditionReview{BookID: existing.BookID, NewEdition: true}
+	for range 16 {
+		if _, err := repo.SaveEditionReview(t.Context(), owner, id, existing); err != nil {
+			t.Fatal(err)
+		}
+		var writers sync.WaitGroup
+		start := make(chan struct{})
+		for _, choice := range []models.UploadEditionReview{existing, distinct} {
+			writers.Go(func() {
+				<-start
+				saved, err := repo.SaveEditionReview(t.Context(), owner, id, choice)
+				if err != nil || saved.EditionReview == nil || saved.EditionReview.BookID != choice.BookID ||
+					saved.EditionReview.NewEdition != choice.NewEdition {
+					t.Errorf("concurrent save for newEdition=%v: session=%+v, error=%v", choice.NewEdition, saved, err)
+					return
+				}
+				if choice.EditionID != nil && (saved.EditionReview.EditionID == nil || *saved.EditionReview.EditionID != *choice.EditionID) {
+					t.Errorf("concurrent retry returned the wrong edition: %+v", saved.EditionReview)
+				}
+			})
+		}
+		close(start)
+		writers.Wait()
+	}
 }

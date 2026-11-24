@@ -18,8 +18,10 @@ const (
 	maxLibraryPendingBytes   = 512 * 1024 * 1024
 
 	uploadSessionColumns = `id, library_id, uploader_user_id, file_name, size_bytes, sha256,
-		storage_key, status, created_at, updated_at, discarded_at, epub_title, epub_creator, validation_error, scan_status`
-	uploadWriterExists = `EXISTS (
+		storage_key, status, created_at, updated_at, discarded_at, epub_title, epub_creator, validation_error, scan_status,
+		review_book_id, review_edition_id, review_new_edition`
+	clearUploadEditionReview = `review_book_id = NULL, review_edition_id = NULL, review_new_edition = 0`
+	uploadWriterExists       = `EXISTS (
 		SELECT 1 FROM users u
 		WHERE u.id = ? AND u.status = 'active'
 		AND (EXISTS (SELECT 1 FROM instance_admins a WHERE a.user_id = u.id)
@@ -246,6 +248,7 @@ func (r *UploadSessionRepository) ClaimCleanup(ctx context.Context, key string) 
 		SET updated_at = CASE WHEN status = 'rejected' THEN updated_at ELSE ? END,
 		    status = 'rejected',
 		    epub_title = '', epub_creator = '',
+		    ` + clearUploadEditionReview + `,
 		    scan_status = CASE WHEN scan_status = 'infected' AND NOT ` + uploadOwnerDeleted + ` THEN scan_status ELSE '' END,
 		    validation_error = CASE WHEN ` + uploadOwnerDeleted + ` THEN '' ELSE validation_error END,
 		    file_name = CASE WHEN ` + uploadOwnerDeleted + ` THEN '' ELSE file_name END,
@@ -331,7 +334,8 @@ func (r *UploadSessionRepository) transition(ctx context.Context, owner UploadOw
 	return r.withTx(ctx, func(tx *sql.Tx) (*models.UploadSession, error) {
 		now := models.Now()
 		query := r.db.Dialect().RewritePlaceholders(`
-			UPDATE upload_sessions SET status = ?, updated_at = ?, epub_title = '', epub_creator = '', validation_error = '', scan_status = ''
+			UPDATE upload_sessions SET status = ?, updated_at = ?, epub_title = '', epub_creator = '', validation_error = '', scan_status = '',
+			    ` + clearUploadEditionReview + `
 			WHERE ` + from + " AND " + uploadSessionScope + " RETURNING " + uploadSessionColumns)
 		//#nosec G701 -- from is a fixed repository predicate and all record values are bound
 		session, err := scanUploadSession(tx.QueryRowContext(ctx, query, status, now, owner.LibraryID, owner.UserID, id, owner.UserID, owner.LibraryID))
@@ -358,14 +362,22 @@ func (r *UploadSessionRepository) get(ctx context.Context, queryer auditEventQue
 func scanUploadSession(row interface{ Scan(...any) error }) (*models.UploadSession, error) {
 	var session models.UploadSession
 	var metadata models.UploadEPUBMetadata
+	var reviewBookID, reviewEditionID sql.NullInt64
+	var reviewNewEdition int64
 	if err := row.Scan(&session.ID, &session.LibraryID, &session.UploaderUserID, &session.FileName,
 		&session.SizeBytes, &session.SHA256, &session.StorageKey, &session.Status,
 		&session.CreatedAt, &session.UpdatedAt, &session.DiscardedAt,
-		&metadata.Title, &metadata.Creator, &session.ValidationError, &session.ScanStatus); err != nil {
+		&metadata.Title, &metadata.Creator, &session.ValidationError, &session.ScanStatus,
+		&reviewBookID, &reviewEditionID, &reviewNewEdition); err != nil {
 		return nil, uploadSessionError(err)
 	}
 	if metadata.Title != "" {
 		session.EPUBMetadata = &metadata
+	}
+	if reviewBookID.Valid && reviewEditionID.Valid != (reviewNewEdition == 1) && uploadReadyForEditionReview(&session) {
+		session.EditionReview = &models.UploadEditionReview{
+			BookID: reviewBookID.Int64, EditionID: toInt64Ptr(reviewEditionID), NewEdition: reviewNewEdition == 1,
+		}
 	}
 	return &session, nil
 }
@@ -380,6 +392,7 @@ func purgeAccountUploadSessions(ctx context.Context, tx *sql.Tx, d dialect.Diale
 	scrub := d.RewritePlaceholders(`
 		UPDATE upload_sessions SET status = 'rejected', file_name = '', sha256 = '',
 		                           epub_title = '', epub_creator = '', validation_error = '', scan_status = '',
+		                           ` + clearUploadEditionReview + `,
 		                           updated_at = ?, purge_requested_at = ?
 		WHERE uploader_user_id = ? AND discarded_at IS NULL`)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound values

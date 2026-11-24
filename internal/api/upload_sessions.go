@@ -32,6 +32,7 @@ type uploadSessionResponse struct {
 	EPUBMetadata    *models.UploadEPUBMetadata   `json:"epubMetadata,omitempty"`
 	ValidationError models.UploadValidationError `json:"validationError,omitempty"`
 	ScanStatus      models.UploadScanStatus      `json:"scanStatus,omitempty"`
+	EditionReview   *models.UploadEditionReview  `json:"editionReview,omitempty"`
 }
 
 type uploadReservationRequest struct {
@@ -63,6 +64,19 @@ func (h uploadSessionHandler) Get(c *echo.Context) error {
 		return handleError(c, err)
 	}
 	session, err := h.service.Get(c.Request().Context(), principal, libraryID, id)
+	return uploadSessionResult(c, session, err)
+}
+
+func (h uploadSessionHandler) ReviewEdition(c *echo.Context) error {
+	principal, libraryID, id, err := uploadRequestScope(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var choice models.UploadEditionReview
+	if err := c.Bind(&choice); err != nil {
+		return uploadHTTPError(c, http.StatusBadRequest, "a valid JSON edition choice is required")
+	}
+	session, err := h.service.ReviewEdition(c.Request().Context(), principal, libraryID, id, choice)
 	return uploadSessionResult(c, session, err)
 }
 
@@ -129,7 +143,7 @@ func uploadSessionPayload(session models.UploadSession) uploadSessionResponse {
 		SizeBytes: session.SizeBytes, SHA256: session.SHA256, Status: session.Status,
 		CreatedAt: session.CreatedAt, UpdatedAt: session.UpdatedAt,
 		EPUBMetadata: session.EPUBMetadata, ValidationError: session.ValidationError,
-		ScanStatus: session.ScanStatus,
+		ScanStatus: session.ScanStatus, EditionReview: session.EditionReview,
 	}
 }
 
@@ -142,6 +156,10 @@ func handleUploadError(c *echo.Context, err error) error {
 		return uploadHTTPError(c, http.StatusConflict, "upload staging is busy. Retry this request.")
 	case errors.Is(err, db.ErrUploadCapacity):
 		return uploadHTTPError(c, http.StatusConflict, "the library's upload staging capacity is full")
+	case errors.Is(err, db.ErrUploadReviewNotReady):
+		return uploadHTTPError(c, http.StatusConflict, db.ErrUploadReviewNotReady.Error())
+	case errors.Is(err, db.ErrInvalidUploadReview):
+		return uploadHTTPError(c, http.StatusBadRequest, db.ErrInvalidUploadReview.Error())
 	case errors.As(err, &networkError) && networkError.Timeout():
 		return uploadHTTPError(c, http.StatusRequestTimeout, "the upload timed out")
 	default:

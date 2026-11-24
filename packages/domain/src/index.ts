@@ -404,6 +404,11 @@ export interface UploadEPUBMetadata {
   creator?: string;
 }
 
+export type UploadEditionReview = { bookId: number } & (
+  | { editionId: number; newEdition?: false }
+  | { editionId?: never; newEdition: true }
+);
+
 export interface UploadSessionPayload {
   id: string;
   libraryId: number;
@@ -414,6 +419,7 @@ export interface UploadSessionPayload {
   epubMetadata?: UploadEPUBMetadata;
   validationError?: "invalid_epub" | "content_mismatch";
   scanStatus?: "scanning" | "clean" | "infected" | "failed";
+  editionReview?: UploadEditionReview;
   createdAt: string;
   updatedAt: string;
 }

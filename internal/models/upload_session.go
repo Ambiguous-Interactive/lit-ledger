@@ -36,6 +36,13 @@ const (
 	UploadScanFailed   UploadScanStatus = "failed"
 )
 
+// UploadEditionReview is the uploader's explicit catalog target for a staged EPUB.
+type UploadEditionReview struct {
+	BookID     int64  `json:"bookId"`
+	EditionID  *int64 `json:"editionId,omitempty"`
+	NewEdition bool   `json:"newEdition,omitempty"`
+}
+
 // UploadSession tracks a private upload before it is attached to a catalog asset.
 type UploadSession struct {
 	ID              string
@@ -49,6 +56,7 @@ type UploadSession struct {
 	EPUBMetadata    *UploadEPUBMetadata
 	ValidationError UploadValidationError
 	ScanStatus      UploadScanStatus
+	EditionReview   *UploadEditionReview
 	CreatedAt       UnixTime
 	UpdatedAt       UnixTime
 	DiscardedAt     *UnixTime

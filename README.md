@@ -95,7 +95,10 @@ The private upload status shows `scanning`, `clean`, `failed`, or `infected`.
 An unavailable scanner leaves the upload queued for retry. A detection rejects
 the upload and the regular private cleanup removes its bytes. Leaving the
 socket unset pauses scanning and preserves existing verdicts. Edition review
-remains required.
+remains required. Compare catalog editions with `GET /api/books/{id}`, then
+save an existing EPUB edition or choose a distinct edition for that book
+through `PUT /api/upload-session-review`. The upload status returns the saved
+choice while the EPUB remains private.
 
 ## Configuration
 

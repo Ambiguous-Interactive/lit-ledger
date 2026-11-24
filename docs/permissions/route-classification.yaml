@@ -173,6 +173,11 @@ classifications:
     classification: library-scoped
     rationale: >-
       Stage bytes for the caller's own private upload after checking the current library write grant.
+  - method: PUT
+    path: /api/upload-session-review
+    classification: library-scoped
+    rationale: >-
+      Save an edition choice for the uploader's clean EPUB, after checking the write grant and catalog target.
   - method: GET
     path: /api/libraries
     classification: library-scoped

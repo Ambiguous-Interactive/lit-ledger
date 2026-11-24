@@ -41,6 +41,7 @@ import type {
   UpdateCollectionRequest,
   UpdateLibraryRequest,
   UpdateProfileRequest,
+  UploadEditionReview,
   UploadSessionResponse,
   UpsertCollectionBookRequest,
   UpsertLibraryMembershipRequest,
@@ -93,6 +94,7 @@ export const apiPaths = [
   "/api/profile/export",
   "/api/system/status",
   "/api/upload-session-content",
+  "/api/upload-session-review",
   "/api/upload-sessions",
 ] as const;
 
@@ -510,6 +512,22 @@ export function stageUploadSessionContent(
     }),
     options,
     undefined,
+    body,
+  );
+}
+
+export function reviewUploadSessionEdition(
+  body: UploadEditionReview,
+  query: { libraryId: number; uploadId: string },
+  options: ApiClientOptions = {},
+): Promise<UploadSessionResponse> {
+  return requestJson<UploadSessionResponse>(
+    "PUT",
+    withQuery("/api/upload-session-review", {
+      libraryId: query.libraryId,
+      uploadId: query.uploadId,
+    }),
+    options,
     body,
   );
 }

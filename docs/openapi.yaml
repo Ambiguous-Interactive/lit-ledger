@@ -689,6 +689,56 @@ paths:
           description: The server could not complete staging. Retry with the same upload ID.
         "503":
           description: Local staging is unavailable.
+  /api/upload-session-review:
+    put:
+      operationId: reviewUploadSessionEdition
+      summary: Save the edition choice for a clean staged EPUB.
+      description: >-
+        The uploader needs current write access to the library. Choose an
+        existing digital EPUB edition of a book in that library, or set
+        newEdition to true to request a distinct EPUB edition for the book.
+        Repeat the same choice after a lost response. The choice stays private
+        and leaves the catalog unchanged.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadEditionReview"
+      responses:
+        "200":
+          description: The private upload session with its saved edition choice.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSessionResponse"
+        "400":
+          description: Invalid query or edition choice.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The upload or an eligible catalog target was not found.
+        "409":
+          description: The upload has yet to pass validation and scanning.
+        "500":
+          description: The server could not save the edition choice.
+        "503":
+          description: Local staging is unavailable.
   /api/libraries:
     get:
       operationId: listLibraries
@@ -2024,12 +2074,38 @@ components:
           type: string
           description: Malware scan state. Failed scans are retried. A detection rejects the upload.
           enum: [scanning, clean, infected, failed]
+        editionReview:
+          $ref: "#/components/schemas/UploadEditionReview"
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+    UploadEditionReview:
+      type: object
+      description: Choose an existing digital EPUB edition or request a distinct EPUB edition.
+      required: [bookId]
+      properties:
+        bookId:
+          type: integer
+          minimum: 1
+        editionId:
+          type: integer
+          minimum: 1
+        newEdition:
+          type: boolean
+      oneOf:
+        - required: [editionId]
+          properties:
+            newEdition:
+              enum: [false]
+        - required: [newEdition]
+          properties:
+            newEdition:
+              enum: [true]
+          not:
+            required: [editionId]
     UploadEPUBMetadata:
       type: object
       description: Display suggestions read from the staged EPUB package after a format check.

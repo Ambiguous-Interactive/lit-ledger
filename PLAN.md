@@ -192,7 +192,7 @@ S3 storage.
 
 ### Public Interfaces
 
-- Complete validation and edition review, list assets for a book/edition,
+- Publish a reviewed clean upload, list assets for a book or edition,
   and download an authorized clean asset.
 
 ### Acceptance Criteria

@@ -93,6 +93,15 @@ func (s *UploadService) Get(ctx context.Context, principal *AuthPrincipal, libra
 	return s.sessions.Get(ctx, owner, id.String())
 }
 
+// ReviewEdition saves an explicit edition choice for the caller's clean staged upload.
+func (s *UploadService) ReviewEdition(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID, choice models.UploadEditionReview) (*models.UploadSession, error) {
+	owner, err := s.owner(principal, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	return s.sessions.SaveEditionReview(ctx, owner, id.String(), choice)
+}
+
 // Stage verifies the full body as it streams to storage. Every valid replay
 // restores the expected bytes, even if stored content changed at the same size.
 func (s *UploadService) Stage(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID, size int64, body io.Reader) (*models.UploadSession, error) {
