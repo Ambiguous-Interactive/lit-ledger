@@ -60,6 +60,7 @@ var allowedRouteClassifications = map[string]struct{}{
 	"public":         {},
 	"authenticated":  {},
 	"library-scoped": {},
+	"opds-scoped":    {},
 	"admin-scoped":   {},
 	"unsafe-admin":   {},
 }
@@ -172,9 +173,12 @@ func TestRouteAuthenticationMiddlewareMatchesClassificationFixture(t *testing.T)
 			requiresBearer := routeRequiresBearerSession(entry.Method, entry.Path, requestPath)
 			requiresAdminScopedSession := routeRequiresAdminScopedSession(entry.Method, entry.Path, requestPath)
 			switch entry.Classification {
-			case "public", "unsafe-admin":
+			case "public", "unsafe-admin", "opds-scoped":
 				if requiresBearer {
 					t.Fatalf("%s route requires bearer session, want public/delegated bypass", entry.Classification)
+				}
+				if entry.Classification == "opds-scoped" && requestPath != "/opds" && !strings.HasPrefix(requestPath, "/opds/") {
+					t.Fatalf("OPDS credential routes must be under /opds")
 				}
 			default:
 				if !requiresBearer {

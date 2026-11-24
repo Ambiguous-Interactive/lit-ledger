@@ -9,7 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { uploadSessionOptions } from "@/lib/api";
+import { sessionAPIOptions } from "@/lib/api";
 
 interface RemoveEPUBCopyDialogProps {
   assetId: string;
@@ -67,7 +67,7 @@ export function RemoveEPUBCopyDialog({
     setPending(true);
     setError(undefined);
     try {
-      await removeBookEPUBAsset({ assetId }, uploadSessionOptions(signal));
+      await removeBookEPUBAsset({ assetId }, sessionAPIOptions(signal));
       if (!signal.aborted) onRemoved();
     } catch (cause) {
       if (signal.aborted) return;

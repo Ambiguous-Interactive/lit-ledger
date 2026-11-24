@@ -269,13 +269,12 @@ scoped protocols.
 
 ### Implementation
 
-- Add OPDS catalog endpoints: root catalog, library catalog, collection
-  catalog, search, recently added, and acquisition/download links for clean
-  authorized assets.
+- Extend the library's OPDS acquisition feed with catalog navigation,
+  collection views, search, and recently added.
 - Add progress-sync APIs: get progress, update progress, reading status,
   last-read timestamp, and device/client metadata.
-- Add scoped integration tokens that are library-scoped, capability-scoped,
-  revocable, and auditable.
+- Extend library- and capability-scoped integration credentials to progress
+  sync, with revocation and audit coverage.
 - Design Readest/KOReader/Crosspoint integrations around OPDS for
   discovery/download, the progress-sync endpoint for reading progress, and
   minimal plugin-specific glue.
@@ -288,8 +287,7 @@ scoped protocols.
 
 ### Acceptance Criteria
 
-- A reader app can browse authorized catalog entries through OPDS. Verify that a
-  [KOReader user can acquire an EPUB and resume it on a second client](https://github.com/Ambiguous-Interactive/lit-ledger/issues/188).
+- A [KOReader user can resume an acquired EPUB on a second client](https://github.com/Ambiguous-Interactive/lit-ledger/issues/188).
 - OPDS never exposes unauthorized or unclean assets.
 - Progress updates are user-owned and device-aware.
 - Revoking an integration token blocks future plugin access.

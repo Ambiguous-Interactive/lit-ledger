@@ -197,6 +197,16 @@ function AccountControl({ onNavigate }: { onNavigate?: () => void }) {
         </div>
         <Button
           variant="ghost"
+          asChild
+          className="mt-2 h-8 w-full justify-start gap-2 px-0 text-xs text-muted-foreground hover:bg-transparent hover:text-foreground"
+        >
+          <NavLink to="/settings/reading-devices" onClick={onNavigate}>
+            <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
+            Reading devices
+          </NavLink>
+        </Button>
+        <Button
+          variant="ghost"
           onClick={() => {
             void handleSignOut();
           }}

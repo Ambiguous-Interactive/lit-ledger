@@ -115,6 +115,9 @@ EPUB in **Available as** and confirm with **Remove EPUB**. The selected copy
 disappears from the library immediately. Its bytes are removed by scheduled
 cleanup. The edition, other copies, and print loans are preserved.
 
+Open **Reading devices** in the account menu to connect KOReader to your
+library's published EPUB catalog. See the [OPDS setup guide](docs/opds.md).
+
 An unavailable scanner leaves the upload queued for retry. A detection rejects
 the upload and the regular private cleanup removes its bytes. Leaving the
 socket unset pauses scanning and preserves existing verdicts. Edition review

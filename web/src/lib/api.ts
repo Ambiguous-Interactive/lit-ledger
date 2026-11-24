@@ -380,7 +380,7 @@ export function getBookEPUBAssets(
   });
 }
 
-export function uploadSessionOptions(signal: AbortSignal): ApiClientOptions {
+export function sessionAPIOptions(signal: AbortSignal): ApiClientOptions {
   return {
     fetch: (url, init) => {
       if (typeof url !== "string" || !url.startsWith(`${BASE_URL}/`)) {

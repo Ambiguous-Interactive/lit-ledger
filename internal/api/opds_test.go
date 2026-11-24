@@ -1,0 +1,283 @@
+package api_test
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/wallstop/lit-ledger/internal/api"
+	"github.com/wallstop/lit-ledger/internal/config"
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/storage"
+)
+
+func TestOPDSScopedEPUBAcquisition(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root := filepath.Join(dir, "media")
+	e, database := setupTestServerWithoutDefaultAuth(t, &config.Config{
+		DBPath: filepath.Join(dir, "test.db"), DataDir: dir,
+		Storage: storage.Config{Kind: storage.KindLocal, LocalRoot: root},
+	})
+	first := seedBookAuthzLibrary(t, database, "First library")
+	second := seedBookAuthzLibrary(t, database, "Second library")
+	third := seedBookAuthzLibrary(t, database, "Inaccessible library")
+	reader := seedBookAuthzPrincipal(t, database, "opds-reader@example.test")
+	peer := seedBookAuthzPrincipal(t, database, "opds-peer@example.test")
+	seedBookAuthzMembership(t, database, first.ID, reader.UserID, models.InvitationRoleReader)
+	seedBookAuthzMembership(t, database, second.ID, reader.UserID, models.InvitationRoleReader)
+	seedBookAuthzMembership(t, database, first.ID, peer.UserID, models.InvitationRoleReader)
+
+	const credentials = "/api/opds-credentials"
+	const catalog = "/opds"
+	check := func(method, path, body string, headers map[string]string, want int) string {
+		t.Helper()
+		rec := doRequestRaw(t, e, method, path, body, "", headers)
+		if rec.Code != want {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, rec.Code, want, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	anonymous := doRequestRaw(t, e, http.MethodGet, catalog, "", "", nil)
+	if anonymous.Code != http.StatusUnauthorized || !strings.HasPrefix(anonymous.Header().Get("WWW-Authenticate"), "Basic ") {
+		t.Fatalf("anonymous catalog returned %d, headers %v", anonymous.Code, anonymous.Header())
+	}
+	readerHeaders := bearer(reader.Token)
+	order := fmt.Sprintf(`{"libraryId":%d,"label":"KOReader"}`, first.ID)
+	check(http.MethodPost, credentials, order, nil, http.StatusUnauthorized)
+	check(http.MethodPost, credentials, fmt.Sprintf(`{"libraryId":%d,"label":"KOReader"}`, third.ID), readerHeaders, http.StatusNotFound)
+	var issued api.ItemResponse[struct {
+		ID       string `json:"id"`
+		Token    string `json:"token"`
+		Username string `json:"username"`
+	}]
+	created := doRequestWithHeaders(t, e, http.MethodPost, credentials, order, readerHeaders)
+	if created.Code != http.StatusCreated || created.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("issuing credential returned %d, headers %v: %s", created.Code, created.Header(), created.Body)
+	}
+	parseJSON(t, created.Body, &issued)
+	if issued.Data.ID == "" || issued.Data.Username != "lit-ledger" || issued.Data.Token == "" {
+		t.Fatal("issuance omitted the credential ID, username, or password")
+	}
+	basic := map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(issued.Data.Username+":"+issued.Data.Token))}
+	check(http.MethodGet, "/api/auth/me", "", bearer(issued.Data.Token), http.StatusUnauthorized)
+	check(http.MethodGet, catalog, "", readerHeaders, http.StatusUnauthorized)
+	listed := check(http.MethodGet, credentials, "", readerHeaders, http.StatusOK)
+	if !strings.Contains(listed, issued.Data.ID) || strings.Contains(listed, issued.Data.Token) || strings.Contains(listed, "tokenHash") {
+		t.Fatal("credential listing omitted its ID or exposed its secret")
+	}
+	if listed := check(http.MethodGet, credentials, "", bearer(peer.Token), http.StatusOK); strings.Contains(listed, issued.Data.ID) {
+		t.Fatal("another reader saw the credential")
+	}
+
+	epub := privateIntakeEPUB(t)
+	otherEPUB := privateIntakeEPUBEdition(t, "c33629ee-8ef2-4434-abab-dd95f4ce6b80", "Alternate chapter")
+	if epub == otherEPUB {
+		t.Fatal("duplicate-title fixtures must contain different EPUB bytes")
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(libraryID, bookID int64, content string, published bool) string {
+		t.Helper()
+		assetID := uuid.NewString()
+		editionID, err := db.NewEditionsRepository(database).Create(t.Context(), &models.Edition{BookID: bookID, Format: "epub", SourceID: "fixture-" + assetID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := "library-asset-" + assetID + ".epub"
+		var publishedAt any
+		if published {
+			publishedAt = models.Now()
+		}
+		_, err = database.Writer().ExecContext(t.Context(), `
+			INSERT INTO storage_assets (id, library_id, edition_id, source_upload_key, storage_key,
+				provider, format, content_type, size_bytes, sha256, original_filename, scan_status, created_at, published_at)
+			VALUES (?, ?, ?, ?, ?, 'local', 'epub', 'application/epub+zip', ?, ?, '', 'clean', ?, ?)`,
+			assetID, libraryID, editionID, "fixture-"+assetID, key, len(content), fmt.Sprintf("%x", sha256.Sum256([]byte(content))), models.Now(), publishedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, key), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return assetID
+	}
+	const title = "A & B <Reader>"
+	const normalizedTitle = "A & B _Reader_"
+	const longPrefix = "100%2F! "
+	longTitle := longPrefix + strings.Repeat("界", 100)
+	work := seedBookAuthzBook(t, database, models.Book{Title: title, Source: "manual", LibraryID: first.ID})
+	normalizedWork := seedBookAuthzBook(t, database, models.Book{Title: normalizedTitle, Source: "manual", LibraryID: first.ID})
+	longWork := seedBookAuthzBook(t, database, models.Book{Title: longTitle, Source: "manual", LibraryID: first.ID})
+	otherWork := seedBookAuthzBook(t, database, models.Book{Title: "Second library EPUB", Source: "manual", LibraryID: second.ID})
+	pendingWork := seedBookAuthzBook(t, database, models.Book{Title: "Pending EPUB", Source: "manual", LibraryID: first.ID})
+	assetID := publish(first.ID, work, epub, true)
+	otherAssetID := publish(first.ID, work, otherEPUB, true)
+	normalizedAssetID := publish(first.ID, normalizedWork, otherEPUB, true)
+	longAssetID := publish(first.ID, longWork, epub, true)
+	foreignID := publish(second.ID, otherWork, epub, true)
+	pendingID := publish(first.ID, pendingWork, epub, false)
+	download := func(id string) string { return catalog + "/epubs/" + id }
+	feed := doRequestRaw(t, e, http.MethodGet, catalog, "", "", basic)
+	if feed.Code != http.StatusOK || !strings.Contains(feed.Header().Get("Content-Type"), "kind=acquisition") ||
+		feed.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("catalog returned %d, headers %v: %s", feed.Code, feed.Header(), feed.Body)
+	}
+	type acquisitionPage struct {
+		XMLName xml.Name `xml:"http://www.w3.org/2005/Atom feed"`
+		Entries []struct {
+			Title string `xml:"title"`
+			Links []struct {
+				Href string `xml:"href,attr"`
+				Rel  string `xml:"rel,attr"`
+				Type string `xml:"type,attr"`
+			} `xml:"link"`
+		} `xml:"entry"`
+	}
+	type expectedCopy struct {
+		id, title, label, stem, asciiStem, bytes string
+	}
+	copies := []expectedCopy{
+		{id: assetID, title: title, label: title + " - " + assetID, stem: title, asciiStem: normalizedTitle, bytes: epub},
+		{id: otherAssetID, title: title, label: title + " - " + otherAssetID, stem: title, asciiStem: normalizedTitle, bytes: otherEPUB},
+		{
+			id: normalizedAssetID, title: normalizedTitle, label: normalizedTitle + " - " + normalizedAssetID,
+			stem: normalizedTitle, asciiStem: normalizedTitle, bytes: otherEPUB,
+		},
+		{
+			id: longAssetID, title: longTitle, label: longAssetID + " - " + longTitle,
+			stem: longPrefix + strings.Repeat("界", 62), asciiStem: "100_2F! " + strings.Repeat("_", 62), bytes: epub,
+		},
+	}
+	slices.SortFunc(copies, func(a, b expectedCopy) int {
+		if order := strings.Compare(a.title, b.title); order != 0 {
+			return order
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	expectEntries := func(body []byte, wanted []expectedCopy) {
+		t.Helper()
+		var page acquisitionPage
+		if err := xml.Unmarshal(body, &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Entries) != len(wanted) {
+			t.Fatalf("unexpected catalog entries: %+v", page.Entries)
+		}
+		for i, copy := range wanted {
+			entry := page.Entries[i]
+			if entry.Title != copy.label || len(entry.Links) != 1 {
+				t.Fatalf("unexpected catalog entry for %s: %+v", copy.id, entry)
+			}
+			link := entry.Links[0]
+			if link.Href != download(copy.id) || link.Rel != "http://opds-spec.org/acquisition" || link.Type != "application/epub+zip" {
+				t.Fatalf("unexpected acquisition link: %+v", link)
+			}
+		}
+	}
+	expectEntries(feed.Body.Bytes(), copies)
+	expectEntries([]byte(check(http.MethodGet, catalog+"?offset=1", "", basic, http.StatusOK)), copies[1:])
+	expectEntries([]byte(check(http.MethodGet, catalog+"?offset=50", "", basic, http.StatusOK)), nil)
+
+	repository := db.NewOPDSRepository(database)
+	hash, err := models.HashOPDSCredential(issued.Data.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := repository.Authenticate(t.Context(), hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectDeniedCatalog := func(reason string, access db.OPDSAccess) {
+		t.Helper()
+		if items, err := repository.ListEPUBs(t.Context(), access, 51, 0); !errors.Is(err, db.ErrNotFound) || len(items) != 0 {
+			t.Errorf("catalog using %s returned %d copies and %v, want not found", reason, len(items), err)
+		}
+	}
+	otherScope := access
+	otherScope.LibraryID = second.ID
+	expectDeniedCatalog("a credential from another library", otherScope)
+	otherOwner := access
+	otherOwner.UserID = peer.UserID
+	expectDeniedCatalog("another reader's credential", otherOwner)
+	expectCatalogChallenge := func() {
+		t.Helper()
+		rec := doRequestRaw(t, e, http.MethodGet, catalog, "", "", basic)
+		if rec.Code != http.StatusUnauthorized || !strings.HasPrefix(rec.Header().Get("WWW-Authenticate"), "Basic ") {
+			t.Fatalf("unauthorized catalog returned %d, headers %v", rec.Code, rec.Header())
+		}
+	}
+
+	expectDownload := func(method string, copy expectedCopy, body string) {
+		t.Helper()
+		rec := doRequestRaw(t, e, method, download(copy.id), "", "", basic)
+		header := rec.Header().Get("Content-Disposition")
+		disposition, fields, err := mime.ParseMediaType(header)
+		plainHeader, _, _ := strings.Cut(header, "; filename*=")
+		_, fallback, fallbackErr := mime.ParseMediaType(plainHeader)
+		filename, ascii := fields["filename"], fallback["filename"]
+		suffix := " - " + copy.id + ".epub"
+		if rec.Code != http.StatusOK || err != nil || fallbackErr != nil || disposition != "attachment" ||
+			filename != copy.stem+suffix || ascii != copy.asciiStem+suffix ||
+			!utf8.ValidString(filename) || len(filename) > 240 || len(ascii) > 240 || rec.Body.String() != body {
+			t.Fatalf("acquisition %s %s returned %d, %d body bytes, headers %v", method, copy.id, rec.Code, rec.Body.Len(), rec.Header())
+		}
+	}
+	for _, copy := range copies {
+		expectDownload(http.MethodHead, copy, "")
+	}
+	downloadAudits := func(want int) []models.AuditEvent {
+		t.Helper()
+		events, total, err := db.NewAuditEventRepository(database).List(t.Context(), db.AuditEventListFilter{
+			EventType: models.AuditEventBookFormatDownloaded,
+		})
+		if err != nil || total != want || len(events) != want {
+			t.Fatalf("download audit count = %d, events = %v, want %d: %v", total, events, want, err)
+		}
+		return events
+	}
+	downloadAudits(0)
+	auditedAssets := make(map[string]bool, len(copies))
+	for _, copy := range copies {
+		expectDownload(http.MethodGet, copy, copy.bytes)
+		auditedAssets[copy.id] = false
+	}
+	for _, event := range downloadAudits(len(copies)) {
+		id := event.Metadata["assetId"]
+		seen, known := auditedAssets[id]
+		if !known || seen || event.ActorUserID == nil || *event.ActorUserID != reader.UserID ||
+			event.LibraryID == nil || *event.LibraryID != first.ID || event.ActorSessionID != nil ||
+			event.Metadata["opdsCredentialId"] != issued.Data.ID {
+			t.Fatalf("incorrectly attributed OPDS download: %+v", event)
+		}
+		auditedAssets[id] = true
+	}
+	check(http.MethodGet, download(foreignID), "", basic, http.StatusNotFound)
+	check(http.MethodGet, download(pendingID), "", basic, http.StatusNotFound)
+	seedBookAuthzMembership(t, database, first.ID, reader.UserID, models.InvitationRoleRevoked)
+	expectDeniedCatalog("a stale library grant", access)
+	expectCatalogChallenge()
+	check(http.MethodHead, download(assetID), "", basic, http.StatusUnauthorized)
+	seedBookAuthzMembership(t, database, first.ID, reader.UserID, models.InvitationRoleReader)
+
+	path := credentials + "?credentialId=" + issued.Data.ID
+	check(http.MethodDelete, path, "", bearer(peer.Token), http.StatusNotFound)
+	check(http.MethodGet, catalog, "", basic, http.StatusOK)
+	check(http.MethodDelete, path, "", readerHeaders, http.StatusNoContent)
+	expectDeniedCatalog("a stale credential", access)
+	expectCatalogChallenge()
+	check(http.MethodGet, download(assetID), "", basic, http.StatusUnauthorized)
+}

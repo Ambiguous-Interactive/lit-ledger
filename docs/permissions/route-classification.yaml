@@ -193,6 +193,34 @@ classifications:
     classification: library-scoped
     rationale: >-
       List published EPUB attachments of a book after checking library read access.
+  - method: GET
+    path: /api/opds-credentials
+    classification: authenticated
+    rationale: List the caller's credential metadata without passwords.
+  - method: POST
+    path: /api/opds-credentials
+    classification: library-scoped
+    rationale: Issue a credential for the caller's current access to one library.
+  - method: DELETE
+    path: /api/opds-credentials
+    classification: authenticated
+    rationale: Allow the credential owner to revoke it.
+  - method: GET
+    path: /opds
+    classification: opds-scoped
+    rationale: List clean published EPUBs within the credential's current library grant.
+  - method: HEAD
+    path: /opds
+    classification: opds-scoped
+    rationale: Require the same library credential for catalog response headers.
+  - method: GET
+    path: /opds/epubs/:id
+    classification: opds-scoped
+    rationale: Serve a clean published EPUB scoped to the reader credential's library.
+  - method: HEAD
+    path: /opds/epubs/:id
+    classification: opds-scoped
+    rationale: Require the same library credential for EPUB response headers.
   - method: DELETE
     path: /api/book-epub-assets
     classification: library-scoped

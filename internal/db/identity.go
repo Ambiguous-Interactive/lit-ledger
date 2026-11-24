@@ -449,6 +449,11 @@ func (r *UserRepository) DeactivateAndRevokeSessionsGuardingLastActiveAdmin(ctx 
 		if err != nil {
 			return DeactivateAccountResult{}, fmt.Errorf("getting rows affected: %w", err)
 		}
+		removeCredentials := r.db.Dialect().RewritePlaceholders("DELETE FROM opds_credentials WHERE user_id = ?")
+		//#nosec G701 -- fixed SQL with a bound user ID
+		if _, err := tx.ExecContext(ctx, removeCredentials, userID); err != nil {
+			return DeactivateAccountResult{}, fmt.Errorf("revoking OPDS credentials during deactivation: %w", err)
+		}
 
 		return result, nil
 	})
@@ -500,6 +505,7 @@ var purgeAccountChildTables = []string{
 	"notification_hidden_state",
 	"personal_recommendations",
 	"library_memberships",
+	"opds_credentials",
 	"external_identities",
 	"sessions",
 	"instance_admins",

@@ -260,6 +260,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		trustProxyHeaders: cfg.TrustProxyHeaders, trustedProxyCIDRs: cfg.TrustedProxyCIDRs,
 	}
 	identityCleanupSvc.WithUploadStaging(uploadSvc)
+	opds := opdsHandler{repo: db.NewOPDSRepository(database), uploads: uploads}
 
 	e.Use(routeAuthenticationMiddleware(identitySvc))
 
@@ -305,6 +306,13 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.PUT("/api/upload-session-review", uploads.ReviewEdition)
 	e.PUT("/api/upload-session-publication", uploads.PublishEPUB)
 	e.POST("/api/upload-session-publication", uploads.PublishConfirmedEPUB)
+	e.GET("/api/opds-credentials", opds.ListCredentials)
+	e.POST("/api/opds-credentials", opds.IssueCredential)
+	e.DELETE("/api/opds-credentials", opds.RevokeCredential)
+	e.GET("/opds", opds.Catalog)
+	e.HEAD("/opds", opds.Catalog)
+	e.GET("/opds/epubs/:id", opds.Download)
+	e.HEAD("/opds/epubs/:id", opds.Download)
 	e.GET("/api/book-epub-assets", uploads.ListPublishedEPUBs)
 	e.DELETE("/api/book-epub-assets", uploads.RemovePublishedEPUB)
 	e.GET("/api/book-epub-asset-download", uploads.DownloadEPUB)

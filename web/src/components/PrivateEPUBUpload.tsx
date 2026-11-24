@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { uploadSessionOptions } from "@/lib/api";
+import { sessionAPIOptions } from "@/lib/api";
 
 const maxFileBytes = 50 * 1024 * 1024;
 const initialUploadSuffix = ".initial";
@@ -284,7 +284,7 @@ export function PrivateEPUBUpload({
       rememberUpload(recoveryKey, true);
       setSavedIds(savedUploads(savedPrefix));
       const query = { libraryId, uploadId: id };
-      const options = uploadSessionOptions(signal);
+      const options = sessionAPIOptions(signal);
       const reserved = await reserveUploadSession(
         reservation,
         query,
@@ -348,7 +348,7 @@ export function PrivateEPUBUpload({
         reviewRefresh !== "catalog" || (await refreshReviewBook(signal));
       const result = await getUploadSession(
         query,
-        uploadSessionOptions(signal),
+        sessionAPIOptions(signal),
       ).catch((cause: unknown) => {
         signal.throwIfAborted();
         if (
@@ -403,7 +403,7 @@ export function PrivateEPUBUpload({
         const result = await publishConfirmedUploadSessionEPUB(
           choice,
           query,
-          uploadSessionOptions(signal),
+          sessionAPIOptions(signal),
         );
         signal.throwIfAborted();
         setReviewRefresh(undefined);
@@ -442,7 +442,7 @@ export function PrivateEPUBUpload({
         const result = await reviewUploadSessionEdition(
           choice,
           query,
-          uploadSessionOptions(signal),
+          sessionAPIOptions(signal),
         );
         signal.throwIfAborted();
         updateSession(result.data);
@@ -478,7 +478,7 @@ export function PrivateEPUBUpload({
     const query = { libraryId, uploadId };
     void run("discard", async (signal) => {
       try {
-        await discardUploadSession(query, uploadSessionOptions(signal));
+        await discardUploadSession(query, sessionAPIOptions(signal));
       } catch (cause) {
         signal.throwIfAborted();
         if (!(cause instanceof ApiError && cause.status === 404)) throw cause;

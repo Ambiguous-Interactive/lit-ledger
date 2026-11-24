@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strconv"
 	"time"
 
@@ -166,18 +167,22 @@ func (h uploadSessionHandler) RemovePublishedEPUB(c *echo.Context) error {
 }
 
 func (h uploadSessionHandler) DownloadEPUB(c *echo.Context) error {
-	resp := c.Response()
-	resp.Header().Set(echo.HeaderCacheControl, epubDownloadCachePolicy)
+	c.Response().Header().Set(echo.HeaderCacheControl, epubDownloadCachePolicy)
 	principal, id, err := publishedEPUBRequest(c)
 	if err != nil {
 		return handleError(c, err)
 	}
-	req := c.Request()
-	file, media, err := h.service.OpenPublishedEPUB(req.Context(), principal, id)
+	file, media, err := h.service.OpenPublishedEPUB(c.Request().Context(), principal, id)
 	if err != nil {
 		return handleUploadError(c, err)
 	}
+	return h.servePublishedEPUB(c, file, media, id, db.OPDSAccess{})
+}
+
+func (h uploadSessionHandler) servePublishedEPUB(c *echo.Context, file *os.File, media db.PublishedEPUBMedia, id uuid.UUID, access db.OPDSAccess) error {
 	defer func() { _ = file.Close() }()
+	req := c.Request()
+	resp := c.Response()
 
 	event := models.AuditEvent{
 		EventType:  models.AuditEventBookFormatDownloaded,
@@ -189,17 +194,30 @@ func (h uploadSessionHandler) DownloadEPUB(c *echo.Context) error {
 			"assetId": id.String(), "format": "epub", "sizeBytes": strconv.FormatInt(media.SizeBytes, 10),
 		},
 	}
+	if access.CredentialID != "" {
+		event.ActorUserID = &access.UserID
+		event.Metadata["opdsCredentialId"] = access.CredentialID
+	}
 	download := &epubDownloadResponse{
 		writer: resp,
 		header: resp.Header().Clone(),
 		audit: func() error {
+			if req.Method == http.MethodHead {
+				return nil
+			}
 			return recordAuditEventWithClientIP(c, h.audit, event, h.trustProxyHeaders, h.trustedProxyCIDRs)
 		},
 	}
-	filename := sanitizeDownloadFilename(media.Title, "epub")
+	var filename, disposition string
+	if access.CredentialID != "" {
+		filename, disposition = opdsEPUBFilename(media.Title, id)
+	} else {
+		filename = sanitizeDownloadFilename(media.Title, "epub")
+		disposition = mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+	}
 	download.Header().Set(echo.HeaderContentType, "application/epub+zip")
 	download.Header().Set("X-Content-Type-Options", "nosniff")
-	download.Header().Set(echo.HeaderContentDisposition, mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	download.Header().Set(echo.HeaderContentDisposition, disposition)
 	download.Header().Set("ETag", strconv.Quote(id.String()))
 	http.ServeContent(download, req, filename, time.Time{}, file)
 	if download.auditErr != nil {

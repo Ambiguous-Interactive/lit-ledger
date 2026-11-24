@@ -23,6 +23,7 @@ import Contacts from "@/pages/Contacts";
 import ContactDetail from "@/pages/ContactDetail";
 import Loans from "@/pages/Loans";
 import Settings from "@/pages/Settings";
+import ReadingDevices from "@/pages/ReadingDevices";
 import Memberships from "@/pages/Memberships";
 import SourcesSettings from "@/pages/settings/Sources";
 import ImportExport from "@/pages/ImportExport";
@@ -366,6 +367,7 @@ function AppRoutes({ isInstanceAdmin }: { isInstanceAdmin: boolean }) {
         <Route path="contacts/:id" element={<ContactDetail />} />
         <Route path="loans" element={<Loans />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="settings/reading-devices" element={<ReadingDevices />} />
         <Route path="settings/memberships" element={<Memberships />} />
         <Route path="settings/sources" element={<SourcesSettings />} />
         <Route path="import-export" element={<ImportExport />} />

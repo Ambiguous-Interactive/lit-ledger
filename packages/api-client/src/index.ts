@@ -14,6 +14,8 @@ import type {
   CreateLibraryRequest,
   DeactivateAccountResponse,
   HealthResponse,
+  IssueOPDSCredentialRequest,
+  IssuedOPDSCredentialResponse,
   LibraryEPUBAssetResponse,
   LibraryEPUBAssetsResponse,
   LibraryResponse,
@@ -26,6 +28,7 @@ import type {
   ListLibraryMembershipsResponse,
   LogoutResponse,
   NativeOidcStartRequest,
+  OPDSCredentialsResponse,
   OidcCallbackRequest,
   OidcCallbackResponse,
   OidcInvitationStartRequest,
@@ -92,6 +95,7 @@ export const apiPaths = [
   "/api/libraries",
   "/api/library-membership-candidates",
   "/api/library-memberships",
+  "/api/opds-credentials",
   "/api/profile",
   "/api/profile/deactivate",
   "/api/profile/delete",
@@ -485,6 +489,43 @@ export function upsertLibraryMembership(
   return requestJson<UpsertLibraryMembershipResponse>(
     "PUT",
     "/api/library-memberships",
+    options,
+    body,
+  );
+}
+
+export function revokeOPDSCredential(
+  query: { credentialId: string },
+  options: ApiClientOptions = {},
+): Promise<void> {
+  return requestJson<void>(
+    "DELETE",
+    withQuery("/api/opds-credentials", { credentialId: query.credentialId }),
+    options,
+  );
+}
+
+export function listOPDSCredentials(
+  query: { limit?: number; offset?: number } = {},
+  options: ApiClientOptions = {},
+): Promise<OPDSCredentialsResponse> {
+  return requestJson<OPDSCredentialsResponse>(
+    "GET",
+    withQuery("/api/opds-credentials", {
+      limit: query.limit,
+      offset: query.offset,
+    }),
+    options,
+  );
+}
+
+export function issueOPDSCredential(
+  body: IssueOPDSCredentialRequest,
+  options: ApiClientOptions = {},
+): Promise<IssuedOPDSCredentialResponse> {
+  return requestJson<IssuedOPDSCredentialResponse>(
+    "POST",
+    "/api/opds-credentials",
     options,
     body,
   );

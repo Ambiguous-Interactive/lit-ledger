@@ -7,6 +7,8 @@ const usePolling = ["1", "true", "yes"].includes((process.env.LIT_LEDGER_VITE_US
 const watcherInterval = Number(process.env.LIT_LEDGER_VITE_POLL_INTERVAL_MS ?? "250");
 const pollingInterval = Number.isFinite(watcherInterval) && watcherInterval > 0 ? watcherInterval : 250;
 
+const backendURL = `http://localhost:${process.env.LIT_LEDGER_API_PORT ?? "8080"}`;
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -27,7 +29,8 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/api": `http://localhost:${process.env.LIT_LEDGER_API_PORT ?? "8080"}`,
+      "/api": backendURL,
+      "/opds": backendURL,
     },
     watch: usePolling
       ? {

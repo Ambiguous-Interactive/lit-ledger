@@ -45,6 +45,10 @@ const (
 	AuditEventBookFormatDownloaded = "book_format_downloaded"
 	// AuditEventEPUBAssetRemoved records removal of a library's EPUB copy.
 	AuditEventEPUBAssetRemoved = "epub_asset_removed"
+	// AuditEventOPDSCredentialIssued records creation of a scoped OPDS credential.
+	AuditEventOPDSCredentialIssued = "opds_credential_issued"
+	// AuditEventOPDSCredentialRevoked records removal of an OPDS credential.
+	AuditEventOPDSCredentialRevoked = "opds_credential_revoked"
 )
 
 const (
@@ -62,6 +66,8 @@ const (
 	AuditTargetBookFormat = "book_format"
 	// AuditTargetEPUBAsset identifies a library-owned EPUB copy.
 	AuditTargetEPUBAsset = "epub_asset"
+	// AuditTargetOPDSCredential identifies an OPDS credential by its public ID.
+	AuditTargetOPDSCredential = "opds_credential"
 )
 
 // AuditEvent is an append-only administrative/security event.

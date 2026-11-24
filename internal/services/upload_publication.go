@@ -118,6 +118,16 @@ func (s *UploadService) OpenPublishedEPUB(ctx context.Context, principal *AuthPr
 		return nil, db.PublishedEPUBMedia{}, ErrUnauthenticated
 	}
 	media, err := s.sessions.GetPublishedEPUBMedia(ctx, id.String(), principal.User.ID)
+	return s.openPublishedEPUBMedia(ctx, media, err)
+}
+
+// OpenOPDSEPUB opens a published copy within the credential's library scope.
+func (s *UploadService) OpenOPDSEPUB(ctx context.Context, access db.OPDSAccess, id uuid.UUID) (*os.File, db.PublishedEPUBMedia, error) {
+	media, err := s.sessions.GetLibraryPublishedEPUBMedia(ctx, id.String(), access.UserID, access.LibraryID)
+	return s.openPublishedEPUBMedia(ctx, media, err)
+}
+
+func (s *UploadService) openPublishedEPUBMedia(ctx context.Context, media db.PublishedEPUBMedia, err error) (*os.File, db.PublishedEPUBMedia, error) {
 	if err != nil {
 		return nil, db.PublishedEPUBMedia{}, err
 	}

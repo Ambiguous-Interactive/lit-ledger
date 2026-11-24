@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/wallstop/lit-ledger/internal/models"
 )
 
@@ -24,6 +25,7 @@ var erasureContractTables = []string{
 	"reading_status",
 	"push_subscriptions",
 	"device_registrations",
+	"opds_credentials",
 	"notification_read_state",
 	"recommendation_dismissals",
 	"user_preferences",
@@ -475,6 +477,10 @@ func seedAllErasureContractTables(t *testing.T, database *DB, userID int64) {
 	libraryID := seedErasureContractLibrary(t, database, userID)
 
 	now := models.Now()
+	credentialHash, err := models.HashOPDSCredential("fixture-credential-" + intToStr(userID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, ins := range []struct {
 		query string
 		args  []any
@@ -489,6 +495,8 @@ func seedAllErasureContractTables(t *testing.T, database *DB, userID int64) {
 			[]any{"https://push.example.test/" + accountErasureContractEmailPrefix + intToStr(userID), "p256dh", "auth", userID, now}},
 		{`INSERT INTO device_registrations (device_token, platform, user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
 			[]any{"device-token-" + intToStr(userID), "ios", userID, now, now}},
+		{`INSERT INTO opds_credentials (id, user_id, library_id, token_hash, label, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			[]any{uuid.NewString(), userID, libraryID, credentialHash, "Fixture reader", now}},
 		{`INSERT INTO notification_read_state (notification_id, user_id, read_at) VALUES (?, ?, ?)`,
 			[]any{notificationID, userID, now}},
 		{`INSERT INTO recommendation_dismissals (recommendation_id, user_id, dismissed_at) VALUES (?, ?, ?)`,

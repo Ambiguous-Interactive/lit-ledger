@@ -83,6 +83,24 @@ type PublishedEPUBMedia struct {
 
 // GetPublishedEPUBMedia finds a clean attachment in the caller's current library scope.
 func (r *UploadSessionRepository) GetPublishedEPUBMedia(ctx context.Context, id string, userID int64) (PublishedEPUBMedia, error) {
+	if err := requirePositiveUserID("EPUB asset visibility", userID); err != nil {
+		return PublishedEPUBMedia{}, err
+	}
+	return r.getPublishedEPUBMedia(ctx, id, userID, 0)
+}
+
+// GetLibraryPublishedEPUBMedia narrows download visibility to one library.
+func (r *UploadSessionRepository) GetLibraryPublishedEPUBMedia(ctx context.Context, id string, userID, libraryID int64) (PublishedEPUBMedia, error) {
+	if err := requirePositiveUserID("EPUB asset visibility", userID); err != nil {
+		return PublishedEPUBMedia{}, err
+	}
+	if libraryID <= 0 {
+		return PublishedEPUBMedia{}, ErrNotFound
+	}
+	return r.getPublishedEPUBMedia(ctx, id, userID, libraryID)
+}
+
+func (r *UploadSessionRepository) getPublishedEPUBMedia(ctx context.Context, id string, userID, libraryID int64) (PublishedEPUBMedia, error) {
 	var media PublishedEPUBMedia
 	if err := requirePositiveUserID("EPUB asset visibility", userID); err != nil {
 		return media, err
@@ -92,9 +110,9 @@ func (r *UploadSessionRepository) GetPublishedEPUBMedia(ctx context.Context, id 
 		FROM storage_assets a
 		JOIN editions e ON e.id = a.edition_id AND e.is_physical = 0 AND e.format = 'epub'
 		JOIN books b ON b.id = e.book_id
-		WHERE a.id = ? AND ` + publishedEPUBAttachment + ` AND ` +
+		WHERE a.id = ? AND (CAST(? AS BIGINT) = 0 OR b.library_id = ?) AND ` + publishedEPUBAttachment + ` AND ` +
 		visibleEPUBBook + bookVisibleToUserCondition("b.library_id") + `)`)
-	args := appendBookVisibleToUserArgs([]any{id, userID, userID}, userID)
+	args := appendBookVisibleToUserArgs([]any{id, libraryID, libraryID, userID, userID}, userID)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound asset and user IDs
 	err := r.db.Reader().QueryRowContext(ctx, query, args...).
 		Scan(&media.StorageKey, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title)

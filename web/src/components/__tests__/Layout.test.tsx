@@ -393,8 +393,14 @@ describe("Layout sidebar active-state", () => {
     await waitForCalibreLink("/");
 
     const sidebar = getDesktopSidebar("/");
-    const links = within(sidebar).queryAllByRole("link");
+    const navigation = within(sidebar).getByRole("navigation", {
+      name: "Primary",
+    });
+    const links = within(navigation).queryAllByRole("link");
     expect(links).toHaveLength(navItems.length);
+    expect(
+      within(sidebar).getByRole("link", { name: "Reading devices" }),
+    ).toHaveAttribute("href", "/settings/reading-devices");
   });
 
   it("closes the mobile menu when search is submitted", async () => {

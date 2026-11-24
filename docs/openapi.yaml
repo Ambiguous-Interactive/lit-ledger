@@ -828,6 +828,70 @@ paths:
           description: The server could not finish publication.
         "503":
           description: Local staging is unavailable.
+  /api/opds-credentials:
+    get:
+      operationId: listOPDSCredentials
+      summary: List the signed-in reader's OPDS credentials.
+      tags: [opds]
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Credential metadata without passwords or hashes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OPDSCredentialsResponse"
+        "401":
+          description: Missing or invalid bearer session.
+    post:
+      operationId: issueOPDSCredential
+      summary: Create an OPDS credential scoped to one accessible library.
+      tags: [opds]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueOPDSCredentialRequest"
+      responses:
+        "201":
+          description: The credential was created. This is the only response that includes its password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssuedOPDSCredentialResponse"
+        "400":
+          description: Invalid library ID or label.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The library does not exist or is outside the reader's scope.
+    delete:
+      operationId: revokeOPDSCredential
+      summary: Revoke one of the signed-in reader's OPDS credentials.
+      tags: [opds]
+      parameters:
+        - name: credentialId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The credential was revoked.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: No owned credential with this ID was found.
   /api/book-epub-assets:
     get:
       operationId: listBookEPUBAssets
@@ -2281,6 +2345,58 @@ components:
         updatedAt:
           type: string
           format: date-time
+    IssueOPDSCredentialRequest:
+      type: object
+      required: [libraryId, label]
+      properties:
+        libraryId:
+          type: integer
+          minimum: 1
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+    OPDSCredential:
+      type: object
+      required: [id, libraryId, label, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        libraryId:
+          type: integer
+        label:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    IssuedOPDSCredential:
+      allOf:
+        - $ref: "#/components/schemas/OPDSCredential"
+        - type: object
+          required: [username, token]
+          properties:
+            username:
+              type: string
+            token:
+              type: string
+              description: The Basic authentication password. Available only at creation.
+    IssuedOPDSCredentialResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/IssuedOPDSCredential"
+    OPDSCredentialsResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/OPDSCredential"
+        meta:
+          $ref: "#/components/schemas/ListMeta"
     LibraryEPUBAsset:
       type: object
       required: [id, libraryId, editionId, format, sizeBytes, publishedAt]

@@ -612,3 +612,29 @@ export interface ProfileExportPayload {
 export type ProfileExportResponse = ItemResponse<ProfileExportPayload>;
 
 export type DeactivateAccountResponse = ItemResponse<StatusPayload>;
+
+export interface IssueOPDSCredentialRequest {
+  libraryId: number;
+  label: string;
+}
+
+export interface OPDSCredential {
+  id: string;
+  libraryId: number;
+  label: string;
+  createdAt: string;
+}
+
+export interface IssuedOPDSCredential extends OPDSCredential {
+  username: string;
+  token: string;
+}
+
+export interface IssuedOPDSCredentialResponse {
+  data: IssuedOPDSCredential;
+}
+
+export interface OPDSCredentialsResponse {
+  data: OPDSCredential[];
+  meta: ListMeta;
+}
