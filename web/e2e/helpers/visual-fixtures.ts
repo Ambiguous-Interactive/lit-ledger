@@ -97,6 +97,13 @@ export async function stubVisualRouteApi(
     );
   });
 
+  await page.route("**/api/auth/status", async (route: Route) => {
+    await routeJSON(
+      route,
+      itemResponse({ bootstrapRequired: false, oidcEnabled: true }),
+    );
+  });
+
   await page.route("**/api/config", async (route: Route) => {
     await routeJSON(
       route,

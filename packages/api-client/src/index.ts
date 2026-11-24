@@ -26,6 +26,7 @@ import type {
   NativeOidcStartRequest,
   OidcCallbackRequest,
   OidcCallbackResponse,
+  OidcInvitationStartRequest,
   OidcStartResponse,
   ProfileExportResponse,
   ProfileResponse,
@@ -66,6 +67,8 @@ export const apiPaths = [
   "/api/audit/events",
   "/api/auth/bootstrap",
   "/api/auth/invitations",
+  "/api/auth/invitations/oidc",
+  "/api/auth/invitations/oidc/start",
   "/api/auth/invitations/redeem",
   "/api/auth/invitations/revoke",
   "/api/auth/logout",
@@ -149,6 +152,30 @@ export function createInvitation(
   return requestJson<CreateInvitationResponse>(
     "POST",
     "/api/auth/invitations",
+    options,
+    body,
+  );
+}
+
+export function createOidcInvitation(
+  body: CreateInvitationRequest,
+  options: ApiClientOptions = {},
+): Promise<CreateInvitationResponse> {
+  return requestJson<CreateInvitationResponse>(
+    "POST",
+    "/api/auth/invitations/oidc",
+    options,
+    body,
+  );
+}
+
+export function startOidcInvitation(
+  body: OidcInvitationStartRequest,
+  options: ApiClientOptions = {},
+): Promise<OidcStartResponse> {
+  return requestJson<OidcStartResponse>(
+    "POST",
+    "/api/auth/invitations/oidc/start",
     options,
     body,
   );

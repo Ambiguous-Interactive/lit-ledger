@@ -9,6 +9,7 @@ import PageShell from "@/components/page-shell";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -27,7 +28,7 @@ import {
   getLibraryMemberships,
   upsertLibraryMembership,
 } from "@/lib/api";
-import { createInvitation } from "@/lib/auth-api";
+import { createInvitation, getAuthStatus } from "@/lib/auth-api";
 import { useAuth } from "@/lib/auth-context";
 
 const editableRoles: LibraryMembershipRole[] = [
@@ -127,6 +128,7 @@ function Memberships() {
   >({});
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<InvitationRole>("reader");
+  const [requireOidc, setRequireOidc] = useState(true);
   const [createdInviteToken, setCreatedInviteToken] =
     useState<CreatedInviteTokenState | null>(null);
   const [existingUserId, setExistingUserId] = useState("");
@@ -141,6 +143,14 @@ function Memberships() {
   });
 
   const libraries = librariesQuery.data?.data ?? [];
+  const authStatus = useQuery({
+    queryKey: ["auth", "status"],
+    queryFn: () => getAuthStatus(),
+    retry: false,
+    staleTime: 0,
+  });
+  const inviteOptionsReady = authStatus.isSuccess && !authStatus.isFetching;
+  const oidcEnabled = authStatus.data?.oidcEnabled === true;
   const manageableLibraries = libraries.filter(
     (library) =>
       auth.isInstanceAdmin ||
@@ -211,6 +221,7 @@ function Memberships() {
       targetEmail: string;
       libraryScope: string;
       role: InvitationRole;
+      requireOidc?: boolean;
     }) => {
       if (!auth.token) {
         throw new Error("You must be signed in to create invitations.");
@@ -519,6 +530,7 @@ function Memberships() {
                 onSubmit={(event) => {
                   event.preventDefault();
                   if (
+                    !inviteOptionsReady ||
                     trimmedInviteEmail === "" ||
                     selectedLibraryScope === null
                   ) {
@@ -528,6 +540,9 @@ function Memberships() {
                     targetEmail: trimmedInviteEmail,
                     libraryScope: selectedLibraryScope,
                     role: inviteRole,
+                    ...(oidcEnabled && requireOidc
+                      ? { requireOidc: true }
+                      : {}),
                   });
                 }}
               >
@@ -567,6 +582,7 @@ function Memberships() {
                   <Button
                     type="submit"
                     disabled={
+                      !inviteOptionsReady ||
                       createInviteMutation.isPending ||
                       trimmedInviteEmail === ""
                     }
@@ -574,7 +590,43 @@ function Memberships() {
                     {createInviteMutation.isPending ? "Creating" : "Create"}
                   </Button>
                 </div>
+                {oidcEnabled && (
+                  <div className="flex items-center gap-2 md:col-span-3">
+                    <Checkbox
+                      id="membership-invite-require-oidc"
+                      checked={requireOidc}
+                      onCheckedChange={(checked) => {
+                        setRequireOidc(checked === true);
+                        setCreatedInviteToken(null);
+                        createInviteMutation.reset();
+                      }}
+                      disabled={createInviteMutation.isPending}
+                    />
+                    <label
+                      htmlFor="membership-invite-require-oidc"
+                      className="text-sm"
+                    >
+                      Require single sign-on with this email address
+                    </label>
+                  </div>
+                )}
               </form>
+              {authStatus.isError && (
+                <Banner
+                  tone="error"
+                  title="Couldn't load invitation sign-in options"
+                  className="mt-3"
+                >
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={authStatus.isFetching}
+                    onClick={() => void authStatus.refetch()}
+                  >
+                    Try again
+                  </Button>
+                </Banner>
+              )}
               {createInviteMutation.isError && (
                 <Banner tone="error" title="Invitation failed" className="mt-3">
                   {createInviteMutation.error instanceof Error

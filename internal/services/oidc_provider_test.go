@@ -30,6 +30,7 @@ func TestHTTPClientOIDCProviderLoopbackFlow(t *testing.T) {
 
 	var issuer string
 	var signedIDToken string
+	var userInfoTokens map[string]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
@@ -38,6 +39,7 @@ func TestHTTPClientOIDCProviderLoopbackFlow(t *testing.T) {
 				"authorization_endpoint": issuer + "/auth",
 				"token_endpoint":         issuer + "/token",
 				"jwks_uri":               issuer + "/jwks",
+				"userinfo_endpoint":      issuer + "/userinfo",
 			})
 		case "/token":
 			if r.Method != http.MethodPost {
@@ -50,9 +52,26 @@ func TestHTTPClientOIDCProviderLoopbackFlow(t *testing.T) {
 			if got := r.Form.Get("code_verifier"); got != "verifier" {
 				t.Fatalf("code_verifier = %q, want verifier", got)
 			}
+			if code := r.Form.Get("code"); userInfoTokens[code] != "" {
+				writeJSON(t, w, map[string]string{
+					"id_token": userInfoTokens[code], "access_token": code, "token_type": "Bearer",
+				})
+				return
+			}
 			writeJSON(t, w, map[string]string{"id_token": signedIDToken})
 		case "/jwks":
 			writeJSON(t, w, oidcJWKS{Keys: []oidcJWK{jwkFromRSA(kid, &signingKey.PublicKey)}})
+		case "/userinfo":
+			subject := "subject-1"
+			switch r.Header.Get("Authorization") {
+			case "Bearer matched":
+			case "Bearer wrong-subject":
+				subject = "different-subject"
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			writeJSON(t, w, map[string]any{"sub": subject, "email": "reader@example.test", "email_verified": true})
 		default:
 			http.NotFound(w, r)
 		}
@@ -69,6 +88,14 @@ func TestHTTPClientOIDCProviderLoopbackFlow(t *testing.T) {
 		"name":  "OIDC User",
 		"exp":   time.Now().Add(time.Hour).Unix(),
 	})
+	claimsWithoutEmail := jwt.MapClaims{
+		"iss": issuer, "aud": "lit-ledger", "sub": "subject-1",
+		"nonce": "nonce-1", "exp": time.Now().Add(time.Hour).Unix(),
+	}
+	signedWithoutEmail := signOIDCTestToken(t, signingKey, kid, claimsWithoutEmail)
+	userInfoTokens = map[string]string{
+		"matched": signedWithoutEmail, "wrong-subject": signedWithoutEmail,
+	}
 
 	provider, err := NewHTTPClientOIDCProvider(HTTPClientOIDCProviderConfig{
 		IssuerURL: issuer,
@@ -100,6 +127,26 @@ func TestHTTPClientOIDCProviderLoopbackFlow(t *testing.T) {
 	}
 	if identity.Issuer != issuer || identity.Subject != "subject-1" || identity.Nonce != "nonce-1" || identity.Email != "User@Example.Test" {
 		t.Fatalf("identity = %+v, want verified token claims", identity)
+	}
+
+	for _, tc := range []struct {
+		code    string
+		wantErr error
+	}{
+		{code: "matched"},
+		{code: "wrong-subject", wantErr: ErrUnauthenticated},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			identity, err := provider.Exchange(context.Background(), OIDCExchangeInput{
+				Code: tc.code, CodeVerifier: "verifier", RedirectURI: "http://127.0.0.1/callback", Invitation: true,
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("invitation exchange = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr == nil && (!identity.EmailVerified || identity.Email != "reader@example.test") {
+				t.Fatal("invitation exchange lost verified UserInfo email")
+			}
+		})
 	}
 }
 

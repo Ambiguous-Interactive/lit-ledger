@@ -87,6 +87,7 @@ type routeAuthKey struct {
 // route is left in an instance-admin-only fallback bucket.
 var libraryAdminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodPost, Path: "/api/auth/invitations"}:              {},
+	{Method: http.MethodPost, Path: "/api/auth/invitations/oidc"}:         {},
 	{Method: http.MethodGet, Path: "/api/source-configs"}:                 {},
 	{Method: http.MethodPost, Path: "/api/source-configs"}:                {},
 	{Method: http.MethodGet, Path: "/api/source-configs/:id"}:             {},
@@ -132,6 +133,7 @@ var adminScopedRoutes = map[routeAuthKey]struct{}{
 	{Method: http.MethodGet, Path: "/api/audit/events"}:                                  {},
 	{Method: http.MethodGet, Path: "/api/auth/invitations"}:                              {},
 	{Method: http.MethodPost, Path: "/api/auth/invitations"}:                             {},
+	{Method: http.MethodPost, Path: "/api/auth/invitations/oidc"}:                        {},
 	{Method: http.MethodPost, Path: "/api/auth/invitations/revoke"}:                      {},
 	{Method: http.MethodGet, Path: "/api/config"}:                                        {},
 	{Method: http.MethodGet, Path: "/api/config/:key"}:                                   {},
@@ -300,6 +302,8 @@ func routeAuthenticationIsPublic(method, routePath, requestPath string) bool {
 	case method == http.MethodPost && routePath == "/api/auth/oidc/callback":
 		return true
 	case method == http.MethodPost && routePath == "/api/auth/invitations/redeem":
+		return true
+	case method == http.MethodPost && routePath == "/api/auth/invitations/oidc/start":
 		return true
 	case method == http.MethodPost && routePath == "/api/webhooks/ebook-ready":
 		return true

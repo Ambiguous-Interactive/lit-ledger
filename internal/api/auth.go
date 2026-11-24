@@ -13,10 +13,14 @@ import (
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/oidcurl"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
 const recoveryTokenHeader = "X-Recovery-Token"
+
+const oidcInvitationCookiePrefix = "lit_ledger_oidc_invite_"
+const oidcCallbackPath = "/api/auth/oidc/callback"
 
 const recoverySessionCooldown = 10 * time.Second
 
@@ -64,6 +68,10 @@ type oidcCallbackRequest struct {
 
 type oidcNativeStartRequest struct {
 	RedirectURI string `json:"redirectUri"`
+}
+
+type oidcInvitationStartRequest struct {
+	InvitationToken string `json:"invitationToken"`
 }
 
 type createInvitationRequest struct {
@@ -141,6 +149,7 @@ type refreshSessionPayload struct {
 type invitationPayload struct {
 	ID               int64            `json:"id"`
 	TargetEmail      string           `json:"targetEmail,omitempty"`
+	RequireOIDC      bool             `json:"requireOidc,omitempty"`
 	Label            string           `json:"label,omitempty"`
 	LibraryScope     string           `json:"libraryScope,omitempty"`
 	Role             string           `json:"role"`
@@ -364,6 +373,63 @@ func (h *AuthHandler) StartOIDCLogin(c *echo.Context) error {
 	})
 }
 
+// StartOIDCInvitation starts browser sign-in for a targeted library invitation.
+func (h *AuthHandler) StartOIDCInvitation(c *echo.Context) error {
+	if h.rejectOIDCRateLimited(c) {
+		return nil
+	}
+	var req oidcInvitationStartRequest
+	if err := c.Bind(&req); err != nil {
+		return handleError(c, &services.ValidationError{Field: "body", Message: "invalid request body"})
+	}
+	result, err := h.svc.StartOIDCInvitation(c.Request().Context(), services.OIDCStartInput{
+		RedirectURI: h.oidcRedirectURL,
+		UserAgent:   c.Request().UserAgent(),
+		IPAddress:   requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
+	}, req.InvitationToken)
+	if err != nil {
+		return handleError(c, err)
+	}
+	//#nosec G124 -- the cookie factory only permits non-Secure cookies for validated loopback HTTP redirects.
+	proof := h.oidcInvitationCookie(result.StateHash)
+	proof.Value = result.HandoffVerifier
+	proof.Expires = result.ExpiresAt.Time
+	http.SetCookie(c.Response(), &proof)
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	return c.JSON(http.StatusOK, ItemResponse[oidcStartPayload]{
+		Data: oidcStartPayload{AuthorizationURL: result.AuthorizationURL},
+	})
+}
+
+func (h *AuthHandler) oidcInvitationCookie(stateHash string) http.Cookie {
+	redirect, err := oidcurl.Setting(h.oidcRedirectURL, true)
+	//#nosec G124 -- HTTPS cookies are Secure and validated loopback HTTP is a supported development origin.
+	return http.Cookie{
+		Name:     oidcInvitationCookiePrefix + strings.TrimPrefix(stateHash, models.IdentityTokenHashPrefix),
+		Path:     oidcCallbackPath,
+		HttpOnly: true,
+		Secure:   err != nil || redirect.Scheme != "http",
+		SameSite: http.SameSiteLaxMode,
+	}
+}
+
+func (h *AuthHandler) takeOIDCInvitationVerifier(c *echo.Context, state string) string {
+	stateHash, err := models.HashOIDCState(strings.TrimSpace(state))
+	if err != nil {
+		return ""
+	}
+	//#nosec G124 -- the expiry cookie uses the same flags as the cookie it clears.
+	expired := h.oidcInvitationCookie(stateHash)
+	proof, err := c.Request().Cookie(expired.Name)
+	if err != nil {
+		return ""
+	}
+	expired.MaxAge = -1
+	expired.Expires = time.Unix(1, 0)
+	http.SetCookie(c.Response(), &expired)
+	return proof.Value
+}
+
 // StartNativeOIDCLogin creates a one-use OIDC flow for an allowlisted native
 // redirect URI and returns a callback-time handoff verifier.
 func (h *AuthHandler) StartNativeOIDCLogin(c *echo.Context) error {
@@ -409,7 +475,7 @@ func (h *AuthHandler) StartNativeOIDCLogin(c *echo.Context) error {
 	return c.JSON(http.StatusOK, ItemResponse[oidcStartPayload]{
 		Data: oidcStartPayload{
 			AuthorizationURL:      result.AuthorizationURL,
-			NativeHandoffVerifier: result.NativeHandoffVerifier,
+			NativeHandoffVerifier: result.HandoffVerifier,
 		},
 	})
 }
@@ -469,12 +535,16 @@ func (h *AuthHandler) CompleteOIDCCallback(c *echo.Context) error {
 			Message: "invalid request body",
 		})
 	}
+	handoffVerifier := req.NativeHandoffVerifier
+	if handoffVerifier == "" {
+		handoffVerifier = h.takeOIDCInvitationVerifier(c, req.State)
+	}
 	result, err := h.svc.CompleteOIDCCallback(c.Request().Context(), services.OIDCCallbackInput{
-		Code:                  req.Code,
-		State:                 req.State,
-		NativeHandoffVerifier: req.NativeHandoffVerifier,
-		UserAgent:             c.Request().UserAgent(),
-		IPAddress:             requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
+		Code:            req.Code,
+		State:           req.State,
+		HandoffVerifier: handoffVerifier,
+		UserAgent:       c.Request().UserAgent(),
+		IPAddress:       requestAuditIPAddress(c.Request(), h.trustProxyHeaders, h.trustedProxyCIDRs),
 	})
 	if err != nil {
 		h.recordAuditEventBestEffort(c, models.AuditEvent{
@@ -570,6 +640,15 @@ func (h *AuthHandler) CreateRecoverySession(c *echo.Context) error {
 
 // CreateInvitation creates a one-time invitation token for an authorized admin.
 func (h *AuthHandler) CreateInvitation(c *echo.Context) error {
+	return h.createInvitation(c, false)
+}
+
+// CreateOIDCInvitation creates a library invitation that requires provider sign-in.
+func (h *AuthHandler) CreateOIDCInvitation(c *echo.Context) error {
+	return h.createInvitation(c, true)
+}
+
+func (h *AuthHandler) createInvitation(c *echo.Context, requireOIDC bool) error {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
 		return handleError(c, err)
@@ -588,6 +667,7 @@ func (h *AuthHandler) CreateInvitation(c *echo.Context) error {
 
 	result, err := h.svc.CreateInvitation(c.Request().Context(), services.CreateInvitationInput{
 		TargetEmail:  req.TargetEmail,
+		RequireOIDC:  requireOIDC,
 		Label:        req.Label,
 		LibraryScope: req.LibraryScope,
 		Role:         req.Role,
@@ -1100,6 +1180,7 @@ func invitationResponsePayload(invitation services.InvitationView) invitationPay
 	return invitationPayload{
 		ID:               invitation.ID,
 		TargetEmail:      invitation.TargetEmail,
+		RequireOIDC:      invitation.RequireOIDC,
 		Label:            invitation.Label,
 		LibraryScope:     invitation.LibraryScope,
 		Role:             invitation.Role,

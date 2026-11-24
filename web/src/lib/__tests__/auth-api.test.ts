@@ -89,6 +89,21 @@ const authStatusPayload: AuthStatusPayload = {
   oidcEnabled: true,
 };
 
+const invitationRequest = {
+  targetEmail: "reader@example.test",
+  libraryScope: "library:12",
+  role: "reader",
+} as const;
+
+const invitationPayload = {
+  id: 91,
+  ...invitationRequest,
+  invitationToken: "invite-token-91",
+  expiresAt: "2026-02-01T00:00:00Z",
+  createdAt: "2026-01-01T00:00:00Z",
+  updatedAt: "2026-01-01T00:00:00Z",
+};
+
 describe("auth-api", () => {
   it("posts bootstrap payload and unwraps data", async () => {
     const seen: SeenRequest[] = [];
@@ -143,45 +158,72 @@ describe("auth-api", () => {
 
   it("posts invitation creation with bearer authorization and unwraps data", async () => {
     const seen: SeenRequest[] = [];
-    const invitationPayload = {
-      id: 91,
-      targetEmail: "reader@example.test",
-      libraryScope: "library:12",
-      role: "reader",
-      invitationToken: "invite-token-91",
-      expiresAt: "2026-02-01T00:00:00Z",
-      createdAt: "2026-01-01T00:00:00Z",
-      updatedAt: "2026-01-01T00:00:00Z",
-    };
     const fetch = jsonFetch({ data: invitationPayload }, seen);
 
     await expect(
-      createInvitation(
-        "admin-session-token",
-        {
-          targetEmail: "reader@example.test",
-          libraryScope: "library:12",
-          role: "reader",
-        },
-        { fetch },
-      ),
+      createInvitation("admin-session-token", invitationRequest, { fetch }),
     ).resolves.toEqual(invitationPayload);
 
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({
       url: "/api/auth/invitations",
       method: "POST",
-      bodyText: JSON.stringify({
-        targetEmail: "reader@example.test",
-        libraryScope: "library:12",
-        role: "reader",
-      }),
+      bodyText: JSON.stringify(invitationRequest),
     });
     expect(seen[0].headers.get("Authorization")).toBe(
       "Bearer admin-session-token",
     );
     expect(seen[0].headers.get("Content-Type")).toBe("application/json");
   });
+
+  it("creates required single sign-on invitations on the dedicated endpoint", async () => {
+    const seen: SeenRequest[] = [];
+    const payload = { ...invitationPayload, requireOidc: true };
+    const fetch = jsonFetch({ data: payload }, seen, 201);
+
+    await expect(
+      createInvitation(
+        "admin-session-token",
+        { ...invitationRequest, requireOidc: true },
+        { fetch },
+      ),
+    ).resolves.toEqual(payload);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      url: "/api/auth/invitations/oidc",
+      method: "POST",
+      bodyText: JSON.stringify(invitationRequest),
+    });
+    expect(seen[0].headers.get("Authorization")).toBe(
+      "Bearer admin-session-token",
+    );
+  });
+
+  it.each([
+    { status: 201, data: invitationPayload },
+    { status: 201, data: { ...invitationPayload, requireOidc: false } },
+    { status: 404, data: undefined },
+  ])(
+    "fails closed when single sign-on creation is unconfirmed ($status)",
+    async ({ status, data }) => {
+      const seen: SeenRequest[] = [];
+      const fetch = jsonFetch({ data }, seen, status);
+
+      await expect(
+        createInvitation(
+          "admin-session-token",
+          { ...invitationRequest, requireOidc: true },
+          { fetch },
+        ),
+      ).rejects.toThrow(
+        /server did not confirm.*upgrade all server instances/i,
+      );
+      expect(seen.map(({ url }) => url)).toEqual([
+        "/api/auth/invitations/oidc",
+      ]);
+    },
+  );
 
   it("adds bearer authorization for getAuthMe without dropping caller headers", async () => {
     const seen: SeenRequest[] = [];

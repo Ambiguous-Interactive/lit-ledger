@@ -6,15 +6,21 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { ApiError } from "@lit-ledger/api-client";
+import { useQuery } from "@tanstack/react-query";
 import type { RedeemInvitationRequest } from "@lit-ledger/domain";
-import { Loader2, Ticket } from "lucide-react";
+import { Loader2, LogIn, Ticket } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { redeemInvitation } from "@/lib/auth-api";
+import {
+  getAuthStatus,
+  redeemInvitation,
+  startOidcInvitation,
+} from "@/lib/auth-api";
 import {
   authDestinationFromState,
   authStateForDestination,
+  persistOidcReturnDestination,
 } from "@/lib/auth-navigation";
 import { useAuth } from "@/lib/auth-context";
 import { AuthShell, ErrorRegion } from "@/pages/auth/LoginPage";
@@ -28,6 +34,8 @@ function redeemErrorMessage(error: unknown): string {
         return "This invitation has already been redeemed.";
       case 401:
         return "We don't recognize that invitation code. Check it and try again.";
+      case 403:
+        return "This invitation requires single sign-on.";
       case 400:
         return "This invitation is tied to a different email address.";
       default:
@@ -50,6 +58,11 @@ export function InviteRedeemPage() {
   const activeCode = useRef<string | null>(null);
   const pendingRedemption = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  const authStatus = useQuery({
+    queryKey: ["auth", "status"],
+    queryFn: () => getAuthStatus(),
+    retry: false,
+  });
 
   useLayoutEffect(() => {
     activeCode.current = code;
@@ -58,12 +71,23 @@ export function InviteRedeemPage() {
     };
   }, [code]);
 
-  async function submitInvitation(request: RedeemInvitationRequest) {
+  async function submitInvitation(
+    request: RedeemInvitationRequest,
+    useOidc: boolean,
+  ) {
     if (pendingRedemption.current) return;
 
     pendingRedemption.current = true;
     setSubmitting(true);
     try {
+      if (useOidc) {
+        const payload = await startOidcInvitation(request.invitationToken);
+        if (activeCode.current === code) {
+          persistOidcReturnDestination(payload.authorizationUrl, destination);
+          window.location.assign(payload.authorizationUrl);
+        }
+        return;
+      }
       const payload = await redeemInvitation(request);
       // The server has consumed the code, so retain the session even if the
       // reader has opened another invitation while the request was pending.
@@ -83,6 +107,12 @@ export function InviteRedeemPage() {
       code={code}
       destination={destination}
       submitting={submitting}
+      oidcEnabled={authStatus.data?.oidcEnabled === true}
+      retrySignInOptions={
+        authStatus.isError && !authStatus.isFetching
+          ? () => void authStatus.refetch()
+          : undefined
+      }
       submitInvitation={submitInvitation}
     />
   );
@@ -92,20 +122,26 @@ function InviteRedeemForm({
   code,
   destination,
   submitting,
+  oidcEnabled,
+  retrySignInOptions,
   submitInvitation,
 }: {
   code: string;
   destination: string;
   submitting: boolean;
-  submitInvitation: (request: RedeemInvitationRequest) => Promise<void>;
+  oidcEnabled: boolean;
+  retrySignInOptions?: () => void;
+  submitInvitation: (
+    request: RedeemInvitationRequest,
+    useOidc: boolean,
+  ) => Promise<void>;
 }) {
   const [invitationToken, setInvitationToken] = useState(code);
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const onSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const submit = async (useOidc: boolean) => {
     setError(null);
     const trimmedToken = invitationToken.trim();
     if (trimmedToken === "") {
@@ -115,13 +151,20 @@ function InviteRedeemForm({
     try {
       const trimmedName = displayName.trim();
       const trimmedEmail = email.trim();
-      await submitInvitation({
-        invitationToken: trimmedToken,
-        ...(trimmedName !== "" ? { displayName: trimmedName } : {}),
-        ...(trimmedEmail !== "" ? { email: trimmedEmail } : {}),
-      });
+      await submitInvitation(
+        {
+          invitationToken: trimmedToken,
+          ...(trimmedName !== "" ? { displayName: trimmedName } : {}),
+          ...(trimmedEmail !== "" ? { email: trimmedEmail } : {}),
+        },
+        useOidc,
+      );
     } catch (caught) {
-      setError(redeemErrorMessage(caught));
+      setError(
+        useOidc && caught instanceof ApiError && caught.status === 403
+          ? "Single sign-on is unavailable for this invitation. Check with the person who sent it."
+          : redeemErrorMessage(caught),
+      );
     }
   };
 
@@ -130,7 +173,13 @@ function InviteRedeemForm({
       title="Redeem invitation"
       description="Enter your invitation code to join this library."
     >
-      <form onSubmit={onSubmit} className="flex flex-col gap-4">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(false);
+        }}
+        className="flex flex-col gap-4"
+      >
         <div className="flex flex-col gap-1.5">
           <label
             htmlFor="invite-token"
@@ -182,7 +231,34 @@ function InviteRedeemForm({
           />
         </div>
         <ErrorRegion error={error} testId="invite-error" />
-        <Button type="submit" disabled={submitting}>
+        {retrySignInOptions && (
+          <>
+            <ErrorRegion error="Couldn't load single sign-on options." />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={retrySignInOptions}
+              disabled={submitting}
+            >
+              Retry sign-in options
+            </Button>
+          </>
+        )}
+        {oidcEnabled && (
+          <Button
+            type="button"
+            onClick={() => void submit(true)}
+            disabled={submitting}
+          >
+            <LogIn aria-hidden="true" />
+            Accept with single sign-on
+          </Button>
+        )}
+        <Button
+          type="submit"
+          disabled={submitting}
+          variant={oidcEnabled ? "outline" : "default"}
+        >
           {submitting ? (
             <Loader2 className="animate-spin" />
           ) : (

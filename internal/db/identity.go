@@ -54,6 +54,11 @@ const (
 		SET redeemed_at = ?, redeemed_by_user_id = ?, updated_at = ?
 		WHERE token_hash = ? AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > ?`
 
+	insertExternalIdentityReturningIDSQL = `
+		INSERT INTO external_identities (user_id, provider, issuer, subject, email_snapshot, last_login_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`
+
 	revokeSessionByIDSQL = `
 		UPDATE sessions
 		SET revoked_at = ?, updated_at = ?
@@ -69,10 +74,12 @@ const (
 		SET email_snapshot = ?, last_login_at = ?, updated_at = ?
 		WHERE id = ?`
 
-	selectInvitationByIDSQL = `
+	selectInvitationSQL = `
 		SELECT id, target_email, label, library_scope, role, token_hash, expires_at,
-			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id, created_at, updated_at
-		FROM invitations WHERE id = ?`
+			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id, created_at, updated_at, require_oidc
+		FROM invitations`
+
+	selectInvitationByIDSQL = selectInvitationSQL + " WHERE id = ?"
 )
 
 // deletedUserDisplayName is the PII-free placeholder written to the NOT NULL
@@ -900,6 +907,25 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	grantInstanceAdmin bool,
 	grantedByUserID *int64,
 ) (*InvitationRedemptionGrant, error) {
+	return r.redeemInvitation(ctx, invitationTokenHash, user, session, grantInstanceAdmin, grantedByUserID, nil)
+}
+
+// RedeemOIDCInvitation records a verified provider identity and grants a
+// library membership in the same transaction that redeems the invitation.
+// An existing identity ID binds redemption to its active user.
+func (r *IdentityBootstrapRepository) RedeemOIDCInvitation(ctx context.Context, invitationTokenHash string, user *models.User, session *models.Session, grantedByUserID *int64, identity models.ExternalIdentity) (*InvitationRedemptionGrant, error) {
+	return r.redeemInvitation(ctx, invitationTokenHash, user, session, false, grantedByUserID, &identity)
+}
+
+func (r *IdentityBootstrapRepository) redeemInvitation(
+	ctx context.Context,
+	invitationTokenHash string,
+	user *models.User,
+	session *models.Session,
+	grantInstanceAdmin bool,
+	grantedByUserID *int64,
+	identity *models.ExternalIdentity,
+) (*InvitationRedemptionGrant, error) {
 	if user == nil {
 		return nil, fmt.Errorf("user is nil")
 	}
@@ -914,11 +940,13 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	}
 
 	now := models.Now()
-	if user.Status == "" {
-		user.Status = models.UserStatusActive
+	if identity == nil || identity.ID == 0 {
+		if user.Status == "" {
+			user.Status = models.UserStatusActive
+		}
+		user.CreatedAt = now
+		user.UpdatedAt = now
 	}
-	user.CreatedAt = now
-	user.UpdatedAt = now
 	session.CreatedAt = now
 	session.UpdatedAt = now
 
@@ -930,17 +958,24 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 
 	var invitationID int64
 	var invitationRole string
-	var invitationLibraryScope sql.NullString
+	var invitationLibraryScope, targetEmail sql.NullString
+	var requireOIDC int
 	invitationGrantQuery := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, role, library_scope
+		SELECT id, role, library_scope, target_email, require_oidc
 		FROM invitations
 		WHERE token_hash = ?`)
 	//#nosec G701 -- invitationGrantQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; token hash is still bound as a parameter
-	if err := tx.QueryRowContext(ctx, invitationGrantQuery, invitationTokenHash).Scan(&invitationID, &invitationRole, &invitationLibraryScope); err != nil {
+	if err := tx.QueryRowContext(ctx, invitationGrantQuery, invitationTokenHash).Scan(&invitationID, &invitationRole, &invitationLibraryScope, &targetEmail, &requireOIDC); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("reading invitation grant scope: %w", err)
+	}
+	if identity == nil && requireOIDC != 0 {
+		return nil, ErrNotFound
+	}
+	if identity != nil && (targetEmail.String == "" || targetEmail.String != identity.EmailSnapshot) {
+		return nil, ErrNotFound
 	}
 
 	var libraryMembership *models.LibraryMembership
@@ -966,20 +1001,9 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 		}
 	}
 
-	insertUser := r.db.Dialect().RewritePlaceholders(insertUserReturningIDSQL)
-	var userID int64
-	//#nosec G701 -- insertUser is repository-owned SQL passed through the fixed dialect placeholder rewriter; user fields are still bound as parameters
-	if err := tx.QueryRowContext(ctx,
-		insertUser,
-		user.DisplayName,
-		nullString(user.Email),
-		nullString(user.AvatarURL),
-		nullString(user.AvatarAssetRef),
-		user.Status,
-		user.CreatedAt,
-		user.UpdatedAt,
-	).Scan(&userID); err != nil {
-		return nil, fmt.Errorf("inserting redeemed invitation user: %w", err)
+	userID, err := r.invitationUserID(ctx, tx, user, identity)
+	if err != nil {
+		return nil, err
 	}
 
 	var admin *models.InstanceAdmin
@@ -997,16 +1021,33 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 		}
 	}
 
+	membershipChanged := false
 	if libraryMembership != nil {
 		libraryMembership.UserID = userID
-		if err := upsertLibraryMembership(ctx, r.db.Dialect(), tx, libraryMembership); err != nil {
+		membershipChanged, err = writeLibraryMembership(ctx, r.db.Dialect(), tx, libraryMembership, identity != nil)
+		if err != nil {
 			return nil, fmt.Errorf("inserting redeemed invitation library membership: %w", err)
 		}
+		if !membershipChanged {
+			libraryMembership, err = getLibraryMembershipForMutation(ctx, r.db.Dialect(), tx, libraryMembership.LibraryID, userID)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
-
-	redeemQuery := r.db.Dialect().RewritePlaceholders(markInvitationRedeemedSQL)
+	redeemSQL := markInvitationRedeemedSQL + " AND require_oidc = 0"
+	redeemArgs := []any{now, userID, now, invitationTokenHash, models.Now()}
+	if identity != nil {
+		// The database checks the identity when the invitation is marked used.
+		if err := r.recordInvitationIdentity(ctx, tx, userID, identity, now); err != nil {
+			return nil, err
+		}
+		redeemSQL = markInvitationRedeemedSQL + " AND target_email = ?"
+		redeemArgs = append(redeemArgs, identity.EmailSnapshot)
+	}
+	redeemQuery := r.db.Dialect().RewritePlaceholders(redeemSQL)
 	//#nosec G701 -- redeemQuery is repository-owned SQL passed through the fixed dialect placeholder rewriter; redemption fields and token hash are still bound as parameters
-	result, err := tx.ExecContext(ctx, redeemQuery, now, userID, now, invitationTokenHash, now)
+	result, err := tx.ExecContext(ctx, redeemQuery, redeemArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("marking invitation redeemed: %w", err)
 	}
@@ -1017,7 +1058,6 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	if affected != 1 {
 		return nil, ErrNotFound
 	}
-
 	insertSession := r.db.Dialect().RewritePlaceholders(insertSessionReturningIDSQL)
 	var sessionID int64
 	//#nosec G701 -- insertSession is repository-owned SQL passed through the fixed dialect placeholder rewriter; session fields are still bound as parameters
@@ -1039,6 +1079,9 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 
 	libraryScope := invitationLibraryScope.String
 	auditMetadata := map[string]string{"role": invitationRole}
+	if identity != nil {
+		auditMetadata["method"] = "oidc"
+	}
 	if strings.TrimSpace(libraryScope) != "" {
 		auditMetadata["libraryScope"] = libraryScope
 	}
@@ -1076,7 +1119,7 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 		}); err != nil {
 			return nil, err
 		}
-	} else if libraryMembership != nil {
+	} else if membershipChanged {
 		if err := recordAuditEventTx(ctx, r.db, tx, models.AuditEvent{
 			OccurredAt:     now,
 			EventType:      models.AuditEventMembershipGranted,
@@ -1102,6 +1145,53 @@ func (r *IdentityBootstrapRepository) RedeemInvitation(
 	session.UserID = userID
 	session.ID = sessionID
 	return &InvitationRedemptionGrant{InstanceAdmin: admin, LibraryMembership: libraryMembership}, nil
+}
+
+func (r *IdentityBootstrapRepository) invitationUserID(ctx context.Context, tx *sql.Tx, user *models.User, identity *models.ExternalIdentity) (int64, error) {
+	if identity != nil && identity.ID > 0 {
+		if err := requireActiveMembershipTargetUser(ctx, r.db.Dialect(), tx, user.ID); err != nil {
+			return 0, err
+		}
+		return user.ID, nil
+	}
+
+	insertUser := r.db.Dialect().RewritePlaceholders(insertUserReturningIDSQL)
+	var userID int64
+	//#nosec G701 -- user fields are bound as parameters
+	err := tx.QueryRowContext(ctx, insertUser, user.DisplayName, nullString(user.Email),
+		nullString(user.AvatarURL), nullString(user.AvatarAssetRef), user.Status,
+		user.CreatedAt, user.UpdatedAt).Scan(&userID)
+	if err != nil {
+		return 0, fmt.Errorf("inserting redeemed invitation user: %w", err)
+	}
+	return userID, nil
+}
+
+func (r *IdentityBootstrapRepository) recordInvitationIdentity(ctx context.Context, tx *sql.Tx, userID int64, identity *models.ExternalIdentity, now models.UnixTime) error {
+	if err := requirePositiveUserID("invitation identity", userID); err != nil {
+		return err
+	}
+	d := r.db.Dialect()
+	if identity.ID > 0 {
+		query := d.RewritePlaceholders(updateExternalIdentityLastLoginSQL + " AND user_id = ? AND provider = ? AND issuer = ? AND subject = ?")
+		//#nosec G701 -- identity fields are bound as parameters
+		result, err := tx.ExecContext(ctx, query, identity.EmailSnapshot, now, now, identity.ID, userID, identity.Provider, identity.Issuer, identity.Subject)
+		if err != nil {
+			return fmt.Errorf("updating invitation identity login: %w", err)
+		}
+		return requireRowsAffected(result, "external identity", identity.ID)
+	}
+	insertIdentity := d.RewritePlaceholders(insertExternalIdentityReturningIDSQL)
+	//#nosec G701 -- provider identity fields are bound as parameters
+	err := tx.QueryRowContext(ctx, insertIdentity, userID, identity.Provider, identity.Issuer,
+		identity.Subject, identity.EmailSnapshot, now, now, now).Scan(&identity.ID)
+	if err != nil {
+		if IsUniqueConstraintErr(err) {
+			return fmt.Errorf("inserting redeemed invitation external identity: %w", ErrDuplicate)
+		}
+		return fmt.Errorf("inserting redeemed invitation external identity: %w", err)
+	}
+	return nil
 }
 
 func isIdentityBootstrapSingletonErr(err error) bool {
@@ -1228,10 +1318,7 @@ func (r *ExternalIdentityRepository) Create(ctx context.Context, identity *model
 	identity.CreatedAt = now
 	identity.UpdatedAt = now
 
-	query := r.db.Dialect().RewritePlaceholders(`
-		INSERT INTO external_identities (user_id, provider, issuer, subject, email_snapshot, last_login_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		RETURNING id`)
+	query := r.db.Dialect().RewritePlaceholders(insertExternalIdentityReturningIDSQL)
 
 	var id int64
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; identity fields are still bound as parameters
@@ -2000,6 +2087,11 @@ func (r *OIDCAuthStateRepository) Create(ctx context.Context, state *models.OIDC
 			return 0, fmt.Errorf("native handoff verifier hash: %w", err)
 		}
 	}
+	if state.InvitationTokenHash != "" {
+		if err := validateInvitationTokenHash(state.InvitationTokenHash); err != nil {
+			return 0, err
+		}
+	}
 	now := r.trustedNow()
 	state.CreatedAt = now
 	state.UpdatedAt = now
@@ -2008,9 +2100,9 @@ func (r *OIDCAuthStateRepository) Create(ctx context.Context, state *models.OIDC
 		INSERT INTO oidc_auth_states (
 			state_hash, nonce_hash, code_verifier, redirect_uri,
 			native_handoff_verifier_hash, expires_at,
-			user_agent, ip_address, created_at, updated_at
+			user_agent, ip_address, created_at, updated_at, invitation_token_hash
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
@@ -2027,6 +2119,7 @@ func (r *OIDCAuthStateRepository) Create(ctx context.Context, state *models.OIDC
 		nullString(state.IPAddress),
 		state.CreatedAt,
 		state.UpdatedAt,
+		nullString(state.InvitationTokenHash),
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting oidc auth state: %w", err)
@@ -2065,7 +2158,7 @@ func (r *OIDCAuthStateRepository) ConsumeWithNativeHandoffVerifierHash(ctx conte
 		  AND (native_handoff_verifier_hash IS NULL OR native_handoff_verifier_hash = ?)
 		RETURNING id, state_hash, nonce_hash, code_verifier, redirect_uri,
 			native_handoff_verifier_hash, expires_at, user_agent, ip_address,
-			created_at, updated_at`)
+			created_at, updated_at, invitation_token_hash`)
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; state hash/verifier and timestamp are still bound as parameters
 	state, err := scanOIDCAuthState(r.db.Writer().QueryRowContext(ctx, query, stateHash, now, nativeHandoffVerifierHash))
 	if err != nil {
@@ -2092,7 +2185,7 @@ func (r *OIDCAuthStateRepository) GetWithNativeHandoffVerifierHash(ctx context.C
 	query := r.db.Dialect().RewritePlaceholders(`
 		SELECT id, state_hash, nonce_hash, code_verifier, redirect_uri,
 			native_handoff_verifier_hash, expires_at, user_agent, ip_address,
-			created_at, updated_at
+			created_at, updated_at, invitation_token_hash
 		FROM oidc_auth_states
 		WHERE state_hash = ? AND expires_at > ?
 		  AND (native_handoff_verifier_hash IS NULL OR native_handoff_verifier_hash = ?)`)
@@ -2134,7 +2227,7 @@ func scanOIDCAuthStateRow(row interface {
 	Scan(dest ...any) error
 }) (*models.OIDCAuthState, error) {
 	var state models.OIDCAuthState
-	var nativeHandoffVerifierHash, userAgent, ipAddress sql.NullString
+	var nativeHandoffVerifierHash, userAgent, ipAddress, invitationTokenHash sql.NullString
 	if err := row.Scan(
 		&state.ID,
 		&state.StateHash,
@@ -2147,10 +2240,12 @@ func scanOIDCAuthStateRow(row interface {
 		&ipAddress,
 		&state.CreatedAt,
 		&state.UpdatedAt,
+		&invitationTokenHash,
 	); err != nil {
 		return nil, err
 	}
 	state.NativeHandoffVerifierHash = nativeHandoffVerifierHash.String
+	state.InvitationTokenHash = invitationTokenHash.String
 	state.UserAgent = userAgent.String
 	state.IPAddress = ipAddress.String
 	return &state, nil
@@ -2208,9 +2303,9 @@ func (r *InvitationRepository) create(ctx context.Context, invitation *models.In
 		INSERT INTO invitations (
 			target_email, label, library_scope, role, token_hash, expires_at,
 			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id,
-			created_at, updated_at
+			created_at, updated_at, require_oidc
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`)
 
 	var id int64
@@ -2234,6 +2329,7 @@ func (r *InvitationRepository) create(ctx context.Context, invitation *models.In
 		nullInt64Ptr(invitation.CreatedByUserID),
 		invitation.CreatedAt,
 		invitation.UpdatedAt,
+		boolToInt(invitation.RequireOIDC),
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("inserting invitation: %w", err)
@@ -2271,10 +2367,7 @@ func (r *InvitationRepository) GetByTokenHash(ctx context.Context, tokenHash str
 	if err := validateInvitationTokenHash(tokenHash); err != nil {
 		return nil, err
 	}
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, target_email, label, library_scope, role, token_hash, expires_at,
-			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id, created_at, updated_at
-		FROM invitations WHERE token_hash = ?`)
+	query := r.db.Dialect().RewritePlaceholders(selectInvitationSQL + " WHERE token_hash = ?")
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; token hash is still bound as a parameter
 	return scanInvitation(r.db.Reader().QueryRowContext(ctx, query, tokenHash))
 }
@@ -2300,12 +2393,7 @@ func (r *InvitationRepository) List(ctx context.Context, limit, offset int) ([]m
 		return nil, 0, fmt.Errorf("counting invitations for list (limit=%d offset=%d): %w", limit, offset, err)
 	}
 
-	query := r.db.Dialect().RewritePlaceholders(`
-		SELECT id, target_email, label, library_scope, role, token_hash, expires_at,
-			redeemed_at, redeemed_by_user_id, revoked_at, created_by_user_id, created_at, updated_at
-		FROM invitations
-		ORDER BY created_at DESC, id DESC
-		LIMIT ? OFFSET ?`)
+	query := r.db.Dialect().RewritePlaceholders(selectInvitationSQL + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; pagination values are still bound as parameters
 	rows, err := r.db.Reader().QueryContext(ctx, query, limit, offset)
 	if err != nil {
@@ -2336,7 +2424,7 @@ func (r *InvitationRepository) MarkRedeemed(ctx context.Context, tokenHash strin
 		return err
 	}
 	redeemedAt := r.trustedNow()
-	query := r.db.Dialect().RewritePlaceholders(markInvitationRedeemedSQL)
+	query := r.db.Dialect().RewritePlaceholders(markInvitationRedeemedSQL + " AND require_oidc = 0")
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; redemption fields and token hash are still bound as parameters
 	result, err := r.db.Writer().ExecContext(ctx, query, redeemedAt, redeemedByUserID, redeemedAt, tokenHash, redeemedAt)
 	if err != nil {
@@ -2472,6 +2560,7 @@ func scanInvitationRow(row interface {
 	var targetEmail, label, libraryScope sql.NullString
 	var redeemedAt, revokedAt sql.NullInt64
 	var redeemedByUserID, createdByUserID sql.NullInt64
+	var requireOIDC int
 	if err := row.Scan(
 		&invitation.ID,
 		&targetEmail,
@@ -2486,6 +2575,7 @@ func scanInvitationRow(row interface {
 		&createdByUserID,
 		&invitation.CreatedAt,
 		&invitation.UpdatedAt,
+		&requireOIDC,
 	); err != nil {
 		return nil, err
 	}
@@ -2496,6 +2586,7 @@ func scanInvitationRow(row interface {
 	invitation.RedeemedByUserID = toInt64Ptr(redeemedByUserID)
 	invitation.RevokedAt = toUnixTimePtr(revokedAt)
 	invitation.CreatedByUserID = toInt64Ptr(createdByUserID)
+	invitation.RequireOIDC = requireOIDC != 0
 	return &invitation, nil
 }
 

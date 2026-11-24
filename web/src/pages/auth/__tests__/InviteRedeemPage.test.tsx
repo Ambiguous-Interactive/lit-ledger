@@ -85,6 +85,46 @@ describe("InviteRedeemPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("offers provider sign-in on an invitation when OIDC is configured", async () => {
+    server.use(
+      http.get("/api/auth/status", () =>
+        HttpResponse.json(
+          item({ bootstrapRequired: false, oidcEnabled: true }),
+        ),
+      ),
+    );
+
+    mountInvite("/invite#token=provider-invite");
+
+    expect(
+      await screen.findByRole("button", { name: "Accept with single sign-on" }),
+    ).toBeEnabled();
+  });
+
+  it("recovers the single sign-on option when the status request is retried", async () => {
+    let attempts = 0;
+    server.use(
+      http.get("/api/auth/status", () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json({ error: { code: 503 } }, { status: 503 });
+        }
+        return HttpResponse.json(
+          item({ bootstrapRequired: false, oidcEnabled: true }),
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    mountInvite("/invite#token=provider-invite");
+
+    await user.click(
+      await screen.findByRole("button", { name: "Retry sign-in options" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Accept with single sign-on" }),
+    ).toBeEnabled();
+  });
+
   it.each([
     ["/invite?token=prefilled-code", "prefilled-code"],
     ["/invite#token=shared%2Bcode", "shared+code"],

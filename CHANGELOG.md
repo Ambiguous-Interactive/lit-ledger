@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Let library admins require single sign-on on email-targeted invitations. A verified recipient can accept the invitation and sign in again with the same provider account.
+
 - Show a copyable invitation link in Memberships. Opening it pre-fills the invitation code on the redemption page.
 
 - Add advisory OpenAI pull request reviews and a weekly evidence-based review of synthetic library journeys.
@@ -326,6 +328,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- Open the catalog for library members after sign-in without routing them through instance administrator setup.
 
 - Keep the current bearer session usable when renewal cannot load the user's roles. OIDC login also avoids creating an undisclosed session when the same lookup fails.
 

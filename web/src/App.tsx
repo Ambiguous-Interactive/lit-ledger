@@ -42,7 +42,7 @@ import LoginPage from "@/pages/auth/LoginPage";
 import OidcCallbackPage from "@/pages/auth/OidcCallbackPage";
 import InviteRedeemPage from "@/pages/auth/InviteRedeemPage";
 import RequireAuth from "@/components/RequireAuth";
-import { AuthProvider } from "@/lib/auth-context";
+import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { getBooks, getConfig } from "@/lib/api";
 import type { AppConfig, Book, ItemResponse, ListResponse } from "@/lib/types";
 import { applyTheme, getDefaultTheme, parseTheme } from "@/lib/themes";
@@ -333,14 +333,24 @@ function SearchRedirect() {
   return <Navigate to={`/library${search}`} replace />;
 }
 
-function AppRoutes() {
+function AppRoutes({ isInstanceAdmin }: { isInstanceAdmin: boolean }) {
   return (
     <Routes>
-      <Route path="/setup" element={<SetupWizard />} />
+      <Route
+        path="/setup"
+        element={
+          isInstanceAdmin ? <SetupWizard /> : <Navigate to="/" replace />
+        }
+      />
       {/* The OnboardGate renders LibrarySeedWizard inline when the URL is
           /onboard and the gate is in `block` state, so this Route entry
           exists primarily for direct-link / refresh symmetry. */}
-      <Route path="/onboard" element={<LibrarySeedWizard />} />
+      <Route
+        path="/onboard"
+        element={
+          isInstanceAdmin ? <LibrarySeedWizard /> : <Navigate to="/" replace />
+        }
+      />
       <Route path="/" element={<Layout />}>
         <Route index element={<Dashboard />} />
         <Route path="library" element={<Library />} />
@@ -403,15 +413,19 @@ function AppRoutes() {
  * `<RequireAuth>` has resolved the session to `authenticated`.
  */
 function AuthenticatedApp() {
+  const { isInstanceAdmin } = useAuth();
+  const routes = <AppRoutes isInstanceAdmin={isInstanceAdmin} />;
   return (
     <>
       <ThemeInitializer />
       <RealtimeBootstrap />
-      <WizardGate>
-        <OnboardGate>
-          <AppRoutes />
-        </OnboardGate>
-      </WizardGate>
+      {isInstanceAdmin ? (
+        <WizardGate>
+          <OnboardGate>{routes}</OnboardGate>
+        </WizardGate>
+      ) : (
+        routes
+      )}
     </>
   );
 }

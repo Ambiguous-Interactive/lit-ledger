@@ -1,12 +1,15 @@
 import {
+  ApiError,
   bootstrapFirstAdmin as generatedBootstrapFirstAdmin,
   completeOidcCallback as generatedCompleteOidcCallback,
   createInvitation as generatedCreateInvitation,
+  createOidcInvitation as generatedCreateOidcInvitation,
   getAuthMe as generatedGetAuthMe,
   getAuthStatus as generatedGetAuthStatus,
   logout as generatedLogout,
   redeemInvitation as generatedRedeemInvitation,
   refreshSession as generatedRefreshSession,
+  startOidcInvitation as generatedStartOidcInvitation,
   startOidcLogin as generatedStartOidcLogin,
   type ApiClientOptions,
 } from "@lit-ledger/api-client";
@@ -56,13 +59,33 @@ export async function redeemInvitation(
 
 export async function createInvitation(
   token: string,
-  payload: CreateInvitationRequest,
+  payload: CreateInvitationRequest & { requireOidc?: boolean },
   options: ApiClientOptions = {},
 ): Promise<CreateInvitationPayload> {
-  const response = await generatedCreateInvitation(
-    payload,
-    withBearerHeaders(token, options),
-  );
+  const { requireOidc, ...body } = payload;
+  const requestOptions = withBearerHeaders(token, options);
+  if (!requireOidc) {
+    const response = await generatedCreateInvitation(body, requestOptions);
+    return response.data;
+  }
+
+  const upgradeMessage =
+    "The server did not confirm single sign-on for this invitation. Upgrade all server instances and try again.";
+  const response = await generatedCreateOidcInvitation(
+    body,
+    requestOptions,
+  ).catch((error: unknown) => {
+    if (
+      error instanceof ApiError &&
+      (error.status === 404 || error.status === 405)
+    ) {
+      throw new Error(upgradeMessage);
+    }
+    throw error;
+  });
+  if (response?.data?.requireOidc !== true) {
+    throw new Error(upgradeMessage);
+  }
   return response.data;
 }
 
@@ -111,6 +134,17 @@ export async function startOidcLogin(
   options: ApiClientOptions = {},
 ): Promise<OidcStartPayload> {
   const response = await generatedStartOidcLogin(options);
+  return response.data;
+}
+
+export async function startOidcInvitation(
+  invitationToken: string,
+  options: ApiClientOptions = {},
+): Promise<OidcStartPayload> {
+  const response = await generatedStartOidcInvitation(
+    { invitationToken },
+    options,
+  );
   return response.data;
 }
 

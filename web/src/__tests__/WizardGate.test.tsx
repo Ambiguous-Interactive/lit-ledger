@@ -14,6 +14,7 @@ import {
   waitFor,
 } from "@/test/test-utils";
 import { server } from "@/test/msw-server";
+import { testPrincipal } from "@/test/msw-handlers";
 import { AppBody } from "@/App";
 import { AuthProvider } from "@/lib/auth-context";
 
@@ -34,6 +35,35 @@ function mount(initialEntries: string[]) {
 }
 
 describe("AppBody wizard gate", () => {
+  it("lets a reader open the library when instance configuration is forbidden", async () => {
+    let setupRequests = 0;
+    server.use(
+      http.get("/api/auth/me", () =>
+        HttpResponse.json({
+          data: {
+            ...testPrincipal,
+            instanceAdmin: false,
+            libraryRoles: { "1": "reader" },
+          },
+        }),
+      ),
+      http.get("/api/config/:key", ({ params }) => {
+        if (
+          params.key === "wizard_completed" ||
+          params.key === "library_seeded"
+        ) {
+          setupRequests += 1;
+        }
+        return HttpResponse.json({ error: { code: 403 } }, { status: 403 });
+      }),
+    );
+
+    mount(["/library"]);
+
+    expect(await screen.findByTestId("library-root")).toBeVisible();
+    expect(setupRequests).toBe(0);
+  });
+
   it("renders loader while wizard_completed query is pending", async () => {
     server.use(
       http.get("/api/config/wizard_completed", async () => {

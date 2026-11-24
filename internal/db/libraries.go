@@ -320,6 +320,11 @@ func (r *LibraryMembershipRepository) UpsertWithAudit(ctx context.Context, membe
 		return fmt.Errorf("begin library membership audit transaction: %w", err)
 	}
 	defer tx.Rollback()
+	// Account erasure locks the user before deleting memberships.
+	activeUserErr := requireActiveMembershipTargetUser(ctx, r.db.Dialect(), tx, membership.UserID)
+	if activeUserErr != nil && !errors.Is(activeUserErr, ErrNotFound) {
+		return activeUserErr
+	}
 	previous, err := getLibraryMembershipForMutation(ctx, r.db.Dialect(), tx, membership.LibraryID, membership.UserID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err
@@ -332,10 +337,10 @@ func (r *LibraryMembershipRepository) UpsertWithAudit(ctx context.Context, membe
 			return ErrNotFound
 		}
 		membership.GrantedByUserID = previous.GrantedByUserID
-	} else if err := requireActiveMembershipTargetUser(ctx, r.db.Dialect(), tx, membership.UserID); err != nil {
-		return err
+	} else if activeUserErr != nil {
+		return activeUserErr
 	}
-	changed, err := upsertLibraryMembershipMutation(ctx, r.db.Dialect(), tx, membership)
+	changed, err := writeLibraryMembership(ctx, r.db.Dialect(), tx, membership, false)
 	if err != nil {
 		return err
 	}
@@ -385,7 +390,9 @@ func requireActiveMembershipTargetUser(ctx context.Context, d dialect.Dialect, q
 	}
 	lockClause := ""
 	if d.Name() == dialect.NamePostgres {
-		lockClause = " FOR UPDATE"
+		// Serialize account status changes without blocking foreign-key checks
+		// on concurrent session inserts.
+		lockClause = " FOR NO KEY UPDATE"
 	}
 	query := d.RewritePlaceholders("SELECT status FROM users WHERE id = ?" + lockClause)
 	var status string
@@ -521,11 +528,11 @@ func (r *LibraryMembershipRepository) ListByUser(ctx context.Context, userID int
 }
 
 func upsertLibraryMembership(ctx context.Context, d dialect.Dialect, execer sqlContextExecutor, membership *models.LibraryMembership) error {
-	_, err := upsertLibraryMembershipMutation(ctx, d, execer, membership)
+	_, err := writeLibraryMembership(ctx, d, execer, membership, false)
 	return err
 }
 
-func upsertLibraryMembershipMutation(ctx context.Context, d dialect.Dialect, execer sqlContextExecutor, membership *models.LibraryMembership) (bool, error) {
+func writeLibraryMembership(ctx context.Context, d dialect.Dialect, execer sqlContextExecutor, membership *models.LibraryMembership, preserveHigherRole bool) (bool, error) {
 	if err := validateLibraryMembershipForUpsert(membership); err != nil {
 		return false, err
 	}
@@ -540,7 +547,7 @@ func upsertLibraryMembershipMutation(ctx context.Context, d dialect.Dialect, exe
 	}
 	updatedAt := now
 
-	query := d.RewritePlaceholders(upsertLibraryMembershipSQL + d.OnConflictDoUpdate(" (library_id, user_id)", `
+	update := `
 			role = excluded.role,
 			granted_by_user_id = CASE
 				WHEN excluded.role = 'revoked' THEN library_memberships.granted_by_user_id
@@ -548,9 +555,16 @@ func upsertLibraryMembershipMutation(ctx context.Context, d dialect.Dialect, exe
 			END,
 			revoked_at = excluded.revoked_at,
 			updated_at = excluded.updated_at
-		WHERE library_memberships.role <> excluded.role
+		WHERE (library_memberships.role <> excluded.role
 			OR (library_memberships.revoked_at IS NULL AND excluded.revoked_at IS NOT NULL)
-			OR (library_memberships.revoked_at IS NOT NULL AND excluded.revoked_at IS NULL)`))
+			OR (library_memberships.revoked_at IS NOT NULL AND excluded.revoked_at IS NULL))`
+	if preserveHigherRole {
+		update += `
+			AND (library_memberships.revoked_at IS NOT NULL
+				OR library_memberships.role IN ('revoked', 'reader')
+				OR excluded.role = 'library_admin')`
+	}
+	query := d.RewritePlaceholders(upsertLibraryMembershipSQL + d.OnConflictDoUpdate(" (library_id, user_id)", update))
 	//#nosec G701 -- query is repository-owned SQL passed through the fixed dialect placeholder rewriter; membership fields are still bound as parameters
 	result, err := execer.ExecContext(ctx,
 		query,

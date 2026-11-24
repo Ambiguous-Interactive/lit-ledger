@@ -191,6 +191,7 @@ type AuditRequestInput struct {
 // CreateInvitationInput carries invitation metadata.
 type CreateInvitationInput struct {
 	TargetEmail  string
+	RequireOIDC  bool
 	Label        string
 	LibraryScope string
 	Role         string
@@ -229,17 +230,19 @@ type OIDCStartInput struct {
 
 // OIDCStartResult is returned after creating an OIDC auth-code flow.
 type OIDCStartResult struct {
-	AuthorizationURL      string
-	NativeHandoffVerifier string
+	AuthorizationURL string
+	HandoffVerifier  string
+	StateHash        string
+	ExpiresAt        models.UnixTime
 }
 
 // OIDCCallbackInput carries the provider authorization-code callback.
 type OIDCCallbackInput struct {
-	Code                  string
-	State                 string
-	NativeHandoffVerifier string
-	UserAgent             string
-	IPAddress             string
+	Code            string
+	State           string
+	HandoffVerifier string
+	UserAgent       string
+	IPAddress       string
 }
 
 // OIDCCallbackResult carries the authenticated principal and one-time raw
@@ -267,16 +270,18 @@ type OIDCExchangeInput struct {
 	Code         string
 	CodeVerifier string
 	RedirectURI  string
+	Invitation   bool
 }
 
 // OIDCProviderIdentity is the stable identity extracted from a verified ID
 // token.
 type OIDCProviderIdentity struct {
-	Issuer      string
-	Subject     string
-	Email       string
-	DisplayName string
-	Nonce       string
+	Issuer        string
+	Subject       string
+	Email         string
+	EmailVerified bool
+	DisplayName   string
+	Nonce         string
 }
 
 // OIDCProvider defines the provider operations IdentityService needs for an
@@ -290,6 +295,7 @@ type OIDCProvider interface {
 type InvitationView struct {
 	ID               int64
 	TargetEmail      string
+	RequireOIDC      bool
 	Label            string
 	LibraryScope     string
 	Role             string
@@ -695,6 +701,29 @@ func (s *IdentityService) RefreshSession(ctx context.Context, principal *AuthPri
 // StartOIDCLogin creates a one-use authorization-code flow and returns the
 // provider authorization URL.
 func (s *IdentityService) StartOIDCLogin(ctx context.Context, input OIDCStartInput) (*OIDCStartResult, error) {
+	return s.startOIDCLogin(ctx, input, "")
+}
+
+// StartOIDCInvitation binds a targeted library invitation to a browser OIDC flow.
+func (s *IdentityService) StartOIDCInvitation(ctx context.Context, input OIDCStartInput, invitationToken string) (*OIDCStartResult, error) {
+	if !s.OIDCEnabled() {
+		return nil, ErrOIDCNotConfigured
+	}
+	tokenHash, err := models.HashInvitationToken(strings.TrimSpace(invitationToken))
+	if err != nil {
+		return nil, ErrUnauthenticated
+	}
+	invitation, err := s.pendingInvitation(ctx, tokenHash)
+	if err != nil {
+		return nil, err
+	}
+	if invitation.TargetEmail == "" || !models.IsRedeemableLibraryRole(invitation.Role) || input.NativeHandoff {
+		return nil, ErrForbidden
+	}
+	return s.startOIDCLogin(ctx, input, tokenHash)
+}
+
+func (s *IdentityService) startOIDCLogin(ctx context.Context, input OIDCStartInput, invitationTokenHash string) (*OIDCStartResult, error) {
 	if s.oidcProvider == nil || s.oidcStateRepo == nil {
 		return nil, ErrOIDCNotConfigured
 	}
@@ -724,15 +753,15 @@ func (s *IdentityService) StartOIDCLogin(ctx context.Context, input OIDCStartInp
 		return nil, fmt.Errorf("generating oidc code verifier: %w", err)
 	}
 	codeChallenge := pkceS256Challenge(codeVerifier)
-	var nativeHandoffVerifier, nativeHandoffVerifierHash string
-	if input.NativeHandoff {
-		nativeHandoffVerifier, err = s.token()
+	var handoffVerifier, handoffVerifierHash string
+	if input.NativeHandoff || invitationTokenHash != "" {
+		handoffVerifier, err = s.token()
 		if err != nil {
-			return nil, fmt.Errorf("generating oidc native handoff verifier: %w", err)
+			return nil, fmt.Errorf("generating oidc handoff verifier: %w", err)
 		}
-		nativeHandoffVerifierHash, err = models.HashOIDCNativeHandoffVerifier(nativeHandoffVerifier)
+		handoffVerifierHash, err = models.HashOIDCNativeHandoffVerifier(handoffVerifier)
 		if err != nil {
-			return nil, fmt.Errorf("hashing oidc native handoff verifier: %w", err)
+			return nil, fmt.Errorf("hashing oidc handoff verifier: %w", err)
 		}
 	}
 
@@ -751,7 +780,8 @@ func (s *IdentityService) StartOIDCLogin(ctx context.Context, input OIDCStartInp
 		NonceHash:                 nonceHash,
 		CodeVerifier:              codeVerifier,
 		RedirectURI:               redirectURI,
-		NativeHandoffVerifierHash: nativeHandoffVerifierHash,
+		NativeHandoffVerifierHash: handoffVerifierHash,
+		InvitationTokenHash:       invitationTokenHash,
 		ExpiresAt:                 models.UnixTime{Time: now.Time.Add(oidcAuthStateTTL)},
 		UserAgent:                 strings.TrimSpace(input.UserAgent),
 		IPAddress:                 strings.TrimSpace(input.IPAddress),
@@ -760,8 +790,10 @@ func (s *IdentityService) StartOIDCLogin(ctx context.Context, input OIDCStartInp
 		return nil, err
 	}
 	return &OIDCStartResult{
-		AuthorizationURL:      authURL,
-		NativeHandoffVerifier: nativeHandoffVerifier,
+		AuthorizationURL: authURL,
+		HandoffVerifier:  handoffVerifier,
+		StateHash:        state.StateHash,
+		ExpiresAt:        state.ExpiresAt,
 	}, nil
 }
 
@@ -783,9 +815,9 @@ func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCa
 	if err != nil {
 		return nil, ErrUnauthenticated
 	}
-	nativeHandoffVerifierHash := ""
-	if nativeHandoffVerifier := strings.TrimSpace(input.NativeHandoffVerifier); nativeHandoffVerifier != "" {
-		nativeHandoffVerifierHash, err = models.HashOIDCNativeHandoffVerifier(nativeHandoffVerifier)
+	handoffVerifierHash := ""
+	if handoffVerifier := strings.TrimSpace(input.HandoffVerifier); handoffVerifier != "" {
+		handoffVerifierHash, err = models.HashOIDCNativeHandoffVerifier(handoffVerifier)
 		if err != nil {
 			return nil, ErrUnauthenticated
 		}
@@ -793,7 +825,7 @@ func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCa
 	// Consume before Exchange: once verifier material is used for a callback
 	// attempt, provider exchange failures must restart the OIDC flow rather
 	// than leaving reusable PKCE state behind.
-	state, err := s.oidcStateRepo.ConsumeWithNativeHandoffVerifierHash(ctx, stateHash, nativeHandoffVerifierHash)
+	state, err := s.oidcStateRepo.ConsumeWithNativeHandoffVerifierHash(ctx, stateHash, handoffVerifierHash)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return nil, ErrUnauthenticated
@@ -805,6 +837,7 @@ func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCa
 		Code:         code,
 		CodeVerifier: state.CodeVerifier,
 		RedirectURI:  state.RedirectURI,
+		Invitation:   state.InvitationTokenHash != "",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("oidc exchange: %w", err)
@@ -827,11 +860,72 @@ func (s *IdentityService) CompleteOIDCCallback(ctx context.Context, input OIDCCa
 		return nil, fmt.Errorf("hashing oidc session token: %w", err)
 	}
 
-	principal, err := s.completeOIDCIdentityLogin(ctx, identity, sessionTokenHash, input.UserAgent, input.IPAddress)
+	var principal *AuthPrincipal
+	if state.InvitationTokenHash == "" {
+		principal, err = s.completeOIDCIdentityLogin(ctx, identity, sessionTokenHash, input.UserAgent, input.IPAddress)
+	} else {
+		principal, err = s.redeemOIDCInvitation(ctx, state.InvitationTokenHash, identity, sessionTokenHash, input.UserAgent, input.IPAddress)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &OIDCCallbackResult{Principal: *principal, SessionToken: rawSessionToken}, nil
+}
+
+func (s *IdentityService) redeemOIDCInvitation(ctx context.Context, tokenHash string, identity OIDCProviderIdentity, sessionTokenHash, userAgent, ipAddress string) (*AuthPrincipal, error) {
+	invitation, err := s.pendingInvitation(ctx, tokenHash)
+	if err != nil {
+		return nil, err
+	}
+	if !identity.EmailVerified || identity.Email == "" || identity.Email != invitation.TargetEmail ||
+		!models.IsRedeemableLibraryRole(invitation.Role) {
+		return nil, ErrUnauthenticated
+	}
+	session := s.invitationSession(sessionTokenHash, userAgent, ipAddress)
+	principal, err := s.redeemOIDCInvitationForIdentity(ctx, invitation, identity, session)
+	if errors.Is(err, db.ErrDuplicate) {
+		// Another invitation linked the same subject while this transaction
+		// was starting. The failed transaction rolled back its grant and use.
+		return s.redeemOIDCInvitationForIdentity(ctx, invitation, identity, session)
+	}
+	return principal, err
+}
+
+func (s *IdentityService) redeemOIDCInvitationForIdentity(ctx context.Context, invitation *models.Invitation, identity OIDCProviderIdentity, session *models.Session) (*AuthPrincipal, error) {
+	link := models.ExternalIdentity{Provider: "oidc", Issuer: identity.Issuer, Subject: identity.Subject, EmailSnapshot: identity.Email}
+	user := &models.User{
+		DisplayName: invitationDisplayName(identity.DisplayName, invitation.Label),
+		Email:       identity.Email,
+		Status:      models.UserStatusActive,
+	}
+	var principal AuthPrincipal
+	existing, err := s.identityRepo.GetByProviderIssuerSubject(ctx, link.Provider, link.Issuer, link.Subject)
+	switch {
+	case err == nil:
+		link.ID = existing.ID
+		user, err = s.activeAuthUserByID(ctx, existing.UserID)
+		if err != nil {
+			return nil, err
+		}
+		loadedPrincipal, err := s.principalForUser(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		principal = *loadedPrincipal
+	case !errors.Is(err, db.ErrNotFound):
+		return nil, err
+	}
+	grant, err := s.bootstrapRepo.RedeemOIDCInvitation(ctx, invitation.TokenHash, user, session, invitation.CreatedByUserID, link)
+	if err != nil {
+		return nil, s.classifyInvitationWrite(ctx, invitation.TokenHash, err)
+	}
+	principal.User = userView(*user)
+	principal.Session = sessionView(*session)
+	if principal.LibraryRoles == nil {
+		principal.LibraryRoles = make(map[int64]string, 1)
+	}
+	principal.LibraryRoles[grant.LibraryMembership.LibraryID] = grant.LibraryMembership.Role
+	return &principal, nil
 }
 
 func (s *IdentityService) completeOIDCIdentityLogin(ctx context.Context, providerIdentity OIDCProviderIdentity, sessionTokenHash, userAgent, ipAddress string) (*AuthPrincipal, error) {
@@ -935,34 +1029,12 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 		return nil, ErrUnauthenticated
 	}
 
-	invitation, err := s.invitationLookupFn(ctx, tokenHash)
+	invitation, err := s.pendingInvitation(ctx, tokenHash)
 	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return nil, ErrUnauthenticated
-		}
 		return nil, err
 	}
-
-	now := s.now()
-	if invitation.RevokedAt != nil {
-		return nil, ErrInvitationGone
-	}
-	if !invitation.ExpiresAt.Time.After(now.Time) {
-		return nil, ErrInvitationGone
-	}
-	if invitation.RedeemedAt != nil {
-		return nil, ErrInvitationAlreadyRedeemed
-	}
-	if !validInvitationRole(invitation.Role) {
-		return nil, ErrInvitationGone
-	}
-
-	displayName := strings.TrimSpace(input.DisplayName)
-	if displayName == "" {
-		displayName = strings.TrimSpace(invitation.Label)
-	}
-	if displayName == "" {
-		displayName = "Invited User"
+	if invitation.RequireOIDC {
+		return nil, ErrForbidden
 	}
 
 	email, err := redeemInvitationEmail(invitation, input.Email)
@@ -980,53 +1052,18 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 	}
 
 	user := &models.User{
-		DisplayName: displayName,
+		DisplayName: invitationDisplayName(input.DisplayName, invitation.Label),
 		Email:       email,
 		Status:      models.UserStatusActive,
 	}
-	session := &models.Session{
-		TokenHash:         sessionTokenHash,
-		ExpiresAt:         models.UnixTime{Time: now.Time.Add(sessionTTL)},
-		AbsoluteExpiresAt: &models.UnixTime{Time: now.Time.Add(sessionMaxLifetime)},
-		UserAgent:         strings.TrimSpace(input.UserAgent),
-		IPAddress:         strings.TrimSpace(input.IPAddress),
-	}
+	session := s.invitationSession(sessionTokenHash, input.UserAgent, input.IPAddress)
 
 	grantInstanceAdmin := invitation.Role == models.InvitationRoleInstanceAdmin
 	grantedBy := invitation.CreatedByUserID
 
 	grant, err := s.bootstrapRepo.RedeemInvitation(ctx, tokenHash, user, session, grantInstanceAdmin, grantedBy)
 	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			// Concurrent redemption (or a state change between pre-fetch
-			// and the guarded UPDATE). Re-fetch so we can distinguish
-			// "another redeemer won" from "invitation was revoked/expired
-			// between the two reads".
-			//
-			// Re-fetch error classification:
-			//   - non-ErrNotFound (transient DB failure, pool exhaustion,
-			//     context cancellation, etc.) → propagate wrapped so the
-			//     caller sees the real failure as a 500 and operators can
-			//     observe the log line. Collapsing this to "already
-			//     redeemed" would tell a user their invitation was
-			//     consumed when really the DB hiccuped.
-			//   - ErrNotFound (the row vanished — not possible under
-			//     current schema, but defended) → ErrInvitationGone.
-			//   - success → RedeemedAt != nil ⇒ ErrInvitationAlreadyRedeemed,
-			//     otherwise ErrInvitationGone (revoked/expired race).
-			fresh, refetchErr := s.invitationLookupFn(ctx, tokenHash)
-			if refetchErr != nil {
-				if errors.Is(refetchErr, db.ErrNotFound) {
-					return nil, ErrInvitationGone
-				}
-				return nil, fmt.Errorf("classify redemption guard failure: %w", refetchErr)
-			}
-			if fresh.RedeemedAt != nil {
-				return nil, ErrInvitationAlreadyRedeemed
-			}
-			return nil, ErrInvitationGone
-		}
-		return nil, err
+		return nil, s.classifyInvitationWrite(ctx, tokenHash, err)
 	}
 	// The new account only has the grant created during redemption. Reading
 	// it again could fail after the invitation has already been consumed.
@@ -1047,6 +1084,64 @@ func (s *IdentityService) RedeemInvitation(ctx context.Context, input RedeemInvi
 	}, nil
 }
 
+func (s *IdentityService) pendingInvitation(ctx context.Context, tokenHash string) (*models.Invitation, error) {
+	invitation, err := s.invitationLookupFn(ctx, tokenHash)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, ErrUnauthenticated
+	}
+	if err != nil {
+		return nil, err
+	}
+	if invitation.RevokedAt != nil || !invitation.ExpiresAt.Time.After(s.now().Time) {
+		return nil, ErrInvitationGone
+	}
+	if invitation.RedeemedAt != nil {
+		return nil, ErrInvitationAlreadyRedeemed
+	}
+	if !validInvitationRole(invitation.Role) {
+		return nil, ErrInvitationGone
+	}
+	return invitation, nil
+}
+
+func (s *IdentityService) classifyInvitationWrite(ctx context.Context, tokenHash string, err error) error {
+	if !errors.Is(err, db.ErrNotFound) {
+		return err
+	}
+	fresh, err := s.invitationLookupFn(ctx, tokenHash)
+	if errors.Is(err, db.ErrNotFound) {
+		return ErrInvitationGone
+	}
+	if err != nil {
+		return fmt.Errorf("classify redemption guard failure: %w", err)
+	}
+	if fresh.RedeemedAt != nil {
+		return ErrInvitationAlreadyRedeemed
+	}
+	return ErrInvitationGone
+}
+
+func (s *IdentityService) invitationSession(tokenHash, userAgent, ipAddress string) *models.Session {
+	now := s.now().Time
+	return &models.Session{
+		TokenHash:         tokenHash,
+		ExpiresAt:         models.UnixTime{Time: now.Add(sessionTTL)},
+		AbsoluteExpiresAt: &models.UnixTime{Time: now.Add(sessionMaxLifetime)},
+		UserAgent:         strings.TrimSpace(userAgent),
+		IPAddress:         strings.TrimSpace(ipAddress),
+	}
+}
+
+func invitationDisplayName(name, label string) string {
+	if name = strings.TrimSpace(name); name != "" {
+		return name
+	}
+	if label = strings.TrimSpace(label); label != "" {
+		return label
+	}
+	return "Invited User"
+}
+
 // CreateInvitation creates an invitation and returns the one-time raw token.
 func (s *IdentityService) CreateInvitation(ctx context.Context, input CreateInvitationInput) (*CreateInvitationResult, error) {
 	targetEmail, err := normalizeOptionalEmail(input.TargetEmail, "targetEmail")
@@ -1061,6 +1156,17 @@ func (s *IdentityService) CreateInvitation(ctx context.Context, input CreateInvi
 	role := strings.TrimSpace(input.Role)
 	if !validInvitationRole(role) {
 		return nil, &ValidationError{Field: "role", Message: "must be a valid invitation role"}
+	}
+	if input.RequireOIDC {
+		if targetEmail == "" {
+			return nil, &ValidationError{Field: "targetEmail", Message: "is required for single sign-on invitations"}
+		}
+		if !models.IsRedeemableLibraryRole(role) {
+			return nil, &ValidationError{Field: "role", Message: "single sign-on invitations require a library role"}
+		}
+		if !s.OIDCEnabled() {
+			return nil, ErrOIDCNotConfigured
+		}
 	}
 	libraryScope := strings.TrimSpace(input.LibraryScope)
 	if role == models.InvitationRoleInstanceAdmin {
@@ -1104,6 +1210,7 @@ func (s *IdentityService) CreateInvitation(ctx context.Context, input CreateInvi
 
 	invitation := &models.Invitation{
 		TargetEmail:     targetEmail,
+		RequireOIDC:     input.RequireOIDC,
 		Label:           label,
 		LibraryScope:    libraryScope,
 		Role:            role,
@@ -1285,6 +1392,7 @@ func invitationView(invitation models.Invitation) InvitationView {
 	return InvitationView{
 		ID:               invitation.ID,
 		TargetEmail:      invitation.TargetEmail,
+		RequireOIDC:      invitation.RequireOIDC,
 		Label:            invitation.Label,
 		LibraryScope:     invitation.LibraryScope,
 		Role:             invitation.Role,

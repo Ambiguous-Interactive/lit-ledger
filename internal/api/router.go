@@ -253,9 +253,11 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.POST("/api/auth/oidc/start", auth.StartNativeOIDCLogin)
 	e.POST("/api/auth/oidc/callback", auth.CompleteOIDCCallback)
 	e.POST("/api/auth/invitations", auth.CreateInvitation)
+	e.POST("/api/auth/invitations/oidc", auth.CreateOIDCInvitation)
 	e.GET("/api/auth/invitations", auth.ListInvitations)
 	e.POST("/api/auth/invitations/revoke", auth.RevokeInvitation)
 	e.POST("/api/auth/invitations/redeem", auth.RedeemInvitation)
+	e.POST("/api/auth/invitations/oidc/start", auth.StartOIDCInvitation)
 
 	// Audit routes
 	e.GET("/api/audit/events", audit.List)

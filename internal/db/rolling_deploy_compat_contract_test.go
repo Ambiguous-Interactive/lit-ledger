@@ -326,6 +326,12 @@ var rollingDeployMigrationAllowList = []rollingDeployMigrationAllowEntry{
 		snippet:    "CREATE TRIGGER audit_events_no_delete",
 		reason:     "Append-only invariant trigger on the audit_events table introduced by the same migration; no existing write shape is tightened.",
 	},
+	{
+		pathSuffix: "internal/db/migrations/048_oidc_invitations.sql",
+		detector:   "create_trigger",
+		snippet:    "CREATE TRIGGER invitations_require_oidc_redemption",
+		reason:     "Only the new opt-in SSO invitations require a verified identity. Existing rows and old-binary inserts default to token-only redemption. The identity repository contract checks the old redemption statement.",
+	},
 }
 
 type rollingDeployMigrationFinding struct {

@@ -20,8 +20,13 @@ import { AuthShell, ErrorRegion } from "@/pages/auth/LoginPage";
 
 function callbackErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 401) {
-      return "This sign-in link is no longer valid. Please start over.";
+    switch (error.status) {
+      case 401:
+        return "Sign-in could not be verified. If you’re accepting an invitation, reopen it and use the account with the invited email address.";
+      case 409:
+        return "This invitation has already been redeemed. Go to sign in.";
+      case 410:
+        return "This invitation has expired or been revoked. Ask for a new one.";
     }
   }
   return "We couldn't complete sign-in. Please try again.";

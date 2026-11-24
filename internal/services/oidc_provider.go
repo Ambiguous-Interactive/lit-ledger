@@ -168,7 +168,7 @@ func (p *HTTPClientOIDCProvider) Exchange(ctx context.Context, input OIDCExchang
 	if strings.TrimSpace(token.IDToken) == "" {
 		return OIDCProviderIdentity{}, fmt.Errorf("oidc token response missing id_token")
 	}
-	return p.verifyIDToken(ctx, discovery, token.IDToken)
+	return p.verifyIDToken(ctx, discovery, token, input.Invitation)
 }
 
 func (p *HTTPClientOIDCProvider) discovery(ctx context.Context) (oidcDiscoveryDocument, error) {
@@ -220,7 +220,7 @@ func (p *HTTPClientOIDCProvider) discovery(ctx context.Context) (oidcDiscoveryDo
 	return doc, nil
 }
 
-func (p *HTTPClientOIDCProvider) verifyIDToken(ctx context.Context, discovery oidcDiscoveryDocument, raw string) (OIDCProviderIdentity, error) {
+func (p *HTTPClientOIDCProvider) verifyIDToken(ctx context.Context, discovery oidcDiscoveryDocument, token oidcTokenResponse, invitation bool) (OIDCProviderIdentity, error) {
 	keys, err := p.fetchJWKS(ctx, discovery.JWKSURI)
 	if err != nil {
 		return OIDCProviderIdentity{}, err
@@ -243,7 +243,7 @@ func (p *HTTPClientOIDCProvider) verifyIDToken(ctx context.Context, discovery oi
 		jwt.WithLeeway(time.Minute),
 		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512"}),
 	)
-	_, err = parser.ParseWithClaims(raw, claims, func(token *jwt.Token) (any, error) {
+	_, err = parser.ParseWithClaims(token.IDToken, claims, func(token *jwt.Token) (any, error) {
 		kid, _ := token.Header["kid"].(string)
 		key, ok := keys[kid]
 		if !ok {
@@ -252,26 +252,89 @@ func (p *HTTPClientOIDCProvider) verifyIDToken(ctx context.Context, discovery oi
 		return key, nil
 	})
 	if err != nil {
-		return OIDCProviderIdentity{}, fmt.Errorf("verifying oidc id_token: %w", err)
+		return OIDCProviderIdentity{}, fmt.Errorf("verifying oidc id_token: %w: %w", ErrUnauthenticated, err)
 	}
 	issClaim, _ := claims["iss"].(string)
 	if oidcurl.NormalizeIssuer(issClaim) != p.issuerURL {
-		return OIDCProviderIdentity{}, fmt.Errorf("oidc id_token issuer mismatch")
+		return OIDCProviderIdentity{}, fmt.Errorf("oidc id_token issuer mismatch: %w", ErrUnauthenticated)
+	}
+	if invitation {
+		audience, err := claims.GetAudience()
+		authorizedParty, hasAuthorizedParty := claims["azp"]
+		if err != nil || len(audience) != 1 || audience[0] != p.clientID ||
+			(hasAuthorizedParty && authorizedParty != p.clientID) {
+			return OIDCProviderIdentity{}, fmt.Errorf("oidc invitation requires the configured client audience: %w", ErrUnauthenticated)
+		}
 	}
 	subject, _ := claims["sub"].(string)
 	nonce, _ := claims["nonce"].(string)
 	email, _ := claims["email"].(string)
+	emailVerification, hasEmailVerification := claims["email_verified"]
+	emailVerified, _ := emailVerification.(bool)
 	name, _ := claims["name"].(string)
 	if name == "" {
 		name, _ = claims["preferred_username"].(string)
 	}
-	return OIDCProviderIdentity{
-		Issuer:      p.issuerURL,
-		Subject:     subject,
-		Email:       email,
-		DisplayName: name,
-		Nonce:       nonce,
-	}, nil
+	identity := OIDCProviderIdentity{
+		Issuer:        p.issuerURL,
+		Subject:       subject,
+		Email:         email,
+		EmailVerified: emailVerified,
+		DisplayName:   name,
+		Nonce:         nonce,
+	}
+	if invitation && (!hasEmailVerification || (emailVerified && email == "")) &&
+		discovery.UserInfoEndpoint != "" && strings.EqualFold(token.TokenType, "bearer") && token.AccessToken != "" {
+		if err := p.loadInvitationUserInfo(ctx, discovery.UserInfoEndpoint, token.AccessToken, &identity); err != nil {
+			return OIDCProviderIdentity{}, err
+		}
+	}
+	return identity, nil
+}
+
+func (p *HTTPClientOIDCProvider) loadInvitationUserInfo(ctx context.Context, endpoint, accessToken string, identity *OIDCProviderIdentity) error {
+	parsed, err := validateOIDCDiscoveryURL(endpoint, "oidc userinfo endpoint")
+	if err != nil {
+		return err
+	}
+	if parsed.Scheme != "https" {
+		issuer, err := url.Parse(p.issuerURL)
+		if err != nil || issuer.Scheme != parsed.Scheme || issuer.Host != parsed.Host {
+			return errors.New("oidc userinfo endpoint must use https or share the loopback issuer origin")
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return fmt.Errorf("creating oidc userinfo request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
+	// Keep the provider access token on the discovered endpoint.
+	client := *p.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetching oidc userinfo: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("oidc userinfo returned status %d", resp.StatusCode)
+	}
+	var claims struct {
+		Subject       string `json:"sub"`
+		Email         string `json:"email"`
+		EmailVerified bool   `json:"email_verified"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&claims); err != nil {
+		return fmt.Errorf("decoding oidc userinfo: %w", err)
+	}
+	if claims.Subject == "" || claims.Subject != identity.Subject ||
+		(identity.Email != "" && !strings.EqualFold(identity.Email, claims.Email)) {
+		return fmt.Errorf("oidc userinfo does not match id_token claims: %w", ErrUnauthenticated)
+	}
+	identity.Email = claims.Email
+	identity.EmailVerified = claims.EmailVerified
+	return nil
 }
 
 func (p *HTTPClientOIDCProvider) fetchJWKS(ctx context.Context, jwksURI string) (map[string]*rsa.PublicKey, error) {
@@ -391,10 +454,13 @@ type oidcDiscoveryDocument struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 	JWKSURI               string `json:"jwks_uri"`
+	UserInfoEndpoint      string `json:"userinfo_endpoint"`
 }
 
 type oidcTokenResponse struct {
-	IDToken string `json:"id_token"`
+	IDToken     string `json:"id_token"`
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
 }
 
 type oidcJWKS struct {

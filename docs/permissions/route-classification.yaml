@@ -112,10 +112,24 @@ classifications:
       invitation; library admins may create only library-role invitations for
       libraries they administer, with handler-level scope enforcement.
   - method: POST
+    path: /api/auth/invitations/oidc
+    classification: admin-scoped
+    admin_scope: library
+    rationale: >-
+      Creates an email-targeted invitation that requires single sign-on.
+      Library admins may create these only for a library they administer.
+  - method: POST
     path: /api/auth/invitations/revoke
     classification: admin-scoped
     admin_scope: instance
     rationale: Revokes pending invitations; only instance admins may revoke.
+  - method: POST
+    path: /api/auth/invitations/oidc/start
+    classification: public
+    rationale: >-
+      Starts a rate-limited browser OIDC flow for a pending targeted library
+      invitation. The configured browser redirect and server-side state bind
+      the callback to the invitation.
   - method: POST
     path: /api/auth/invitations/redeem
     classification: public

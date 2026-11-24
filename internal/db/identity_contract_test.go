@@ -309,13 +309,14 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 	assertExternalIdentityFields(t, gotAdminIdentity, adminIdentity)
 
 	oidcState := &models.OIDCAuthState{
-		StateHash:    mustIdentityContractOIDCStateHash(t, "oidc-state"),
-		NonceHash:    mustIdentityContractOIDCStateHash(t, "oidc-nonce"),
-		CodeVerifier: identityContractPrefix + "oidc-verifier",
-		RedirectURI:  "https://app.example.test/auth/callback",
-		ExpiresAt:    models.FromUnixMilli(4_102_444_800_000),
-		UserAgent:    identityContractPrefix + "oidc-user-agent",
-		IPAddress:    "203.0.113.20",
+		StateHash:           mustIdentityContractOIDCStateHash(t, "oidc-state"),
+		NonceHash:           mustIdentityContractOIDCStateHash(t, "oidc-nonce"),
+		CodeVerifier:        identityContractPrefix + "oidc-verifier",
+		RedirectURI:         "https://app.example.test/auth/callback",
+		InvitationTokenHash: mustIdentityContractInvitationHash(t, "oidc-invitation-state-binding"),
+		ExpiresAt:           models.FromUnixMilli(4_102_444_800_000),
+		UserAgent:           identityContractPrefix + "oidc-user-agent",
+		IPAddress:           "203.0.113.20",
 	}
 	if _, err := oidcStateRepo.Create(ctx, oidcState); err != nil {
 		t.Fatalf("Create(oidc state) returned error: %v", err)
@@ -326,8 +327,9 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 	}
 	// Consume deletes the row on consume, so it returns the verifier/nonce
 	// material without keeping any consumed marker or verifier-bearing row.
-	if consumedState.CodeVerifier != oidcState.CodeVerifier || consumedState.NonceHash != oidcState.NonceHash {
-		t.Fatalf("consumed OIDC state = %+v, want verifier/nonce round-trip", consumedState)
+	if consumedState.CodeVerifier != oidcState.CodeVerifier || consumedState.NonceHash != oidcState.NonceHash ||
+		consumedState.InvitationTokenHash != oidcState.InvitationTokenHash {
+		t.Fatal("consumed OIDC state lost verifier, nonce or invitation binding")
 	}
 	// The row must be gone after consume: a replay returns ErrNotFound and a
 	// direct count confirms zero rows for that state hash.
@@ -670,6 +672,86 @@ func runIdentityRepositoryContract(t *testing.T, database *DB) {
 	}
 
 	runIdentityRedemptionSubCases(t, database, bootstrapRepo, invitationRepo, userRepo, adminRepo, admin.ID)
+	runOIDCInvitationRedemptionContract(t, database, admin.ID)
+}
+
+func runOIDCInvitationRedemptionContract(t *testing.T, database *DB, inviterID int64) {
+	t.Helper()
+	ctx := context.Background()
+	library := &models.Library{Name: "Contract OIDC invitation library", CreatedByUserID: &inviterID}
+	if _, err := NewLibraryRepository(database).Create(ctx, library); err != nil {
+		t.Fatal(err)
+	}
+	invitations := NewInvitationRepository(database)
+	bootstrap := NewIdentityBootstrapRepository(database)
+	identities := NewExternalIdentityRepository(database)
+	const email = identityContractPrefix + "oidc-invite@example.test"
+	identity := models.ExternalIdentity{
+		Provider: "oidc", Issuer: "https://issuer.example.test",
+		Subject: identityContractPrefix + "oidc-invite", EmailSnapshot: email,
+	}
+	createInvitation := func(t *testing.T, role string) *models.Invitation {
+		t.Helper()
+		invitation := &models.Invitation{
+			TargetEmail: email, LibraryScope: canonicalLibraryScope(library.ID), Role: role, RequireOIDC: true,
+			TokenHash: mustIdentityContractInvitationHash(t, "oidc-invitation-"+role),
+			ExpiresAt: models.FromUnixMilli(4_102_444_800_000), CreatedByUserID: &inviterID,
+		}
+		if _, err := invitations.Create(ctx, invitation); err != nil {
+			t.Fatal(err)
+		}
+		return invitation
+	}
+	first := createInvitation(t, models.InvitationRoleContributor)
+	unlinked := &models.User{DisplayName: "Older deployment reader", Email: email}
+	if _, err := NewUserRepository(database).Create(ctx, unlinked); err != nil {
+		t.Fatal(err)
+	}
+	now := models.Now()
+	legacyRedeem := database.Dialect().RewritePlaceholders(markInvitationRedeemedSQL)
+	//#nosec G701 -- legacy SQL is fixed and values are bound as parameters.
+	if _, err := database.Writer().ExecContext(ctx, legacyRedeem, now, unlinked.ID, now, first.TokenHash, now); err == nil {
+		t.Fatal("database allowed older token-only redemption on a single sign-on invitation")
+	}
+
+	user := &models.User{DisplayName: "OIDC contract reader", Email: email}
+	newSession := func(label string) *models.Session {
+		return &models.Session{
+			TokenHash: mustIdentityContractSessionHash(t, label), ExpiresAt: first.ExpiresAt,
+		}
+	}
+	if _, err := bootstrap.RedeemInvitation(ctx, first.TokenHash, user, newSession("legacy-oidc-invite"), false, &inviterID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("token-only redemption of OIDC invitation: %v", err)
+	}
+	if _, err := bootstrap.RedeemOIDCInvitation(ctx, first.TokenHash, user, newSession("first-oidc-invite"), &inviterID, identity); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := identities.GetByProviderIssuerSubject(ctx, identity.Provider, identity.Issuer, identity.Subject)
+	if err != nil || bound.UserID != user.ID {
+		t.Fatalf("invitation identity: %+v, %v", bound, err)
+	}
+
+	second := createInvitation(t, models.InvitationRoleReader)
+	duplicate := &models.User{DisplayName: "Concurrent account attempt", Email: email}
+	failedSession := newSession("duplicate-oidc-invite")
+	if _, err := bootstrap.RedeemOIDCInvitation(ctx, second.TokenHash, duplicate, failedSession, &inviterID, identity); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("linking previously bound subject: %v", err)
+	}
+	pending, err := invitations.GetByID(ctx, second.ID)
+	if err != nil || pending.RedeemedAt != nil || duplicate.ID != 0 {
+		t.Fatalf("duplicate identity changed pending invitation or account: %v, %v", pending, err)
+	}
+	assertSessionNotFound(t, NewSessionRepository(database), failedSession.TokenHash)
+
+	identity.ID = bound.ID
+	linkedSession := newSession("linked-oidc-invite")
+	grant, err := bootstrap.RedeemOIDCInvitation(ctx, second.TokenHash, user, linkedSession, &inviterID, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linkedSession.UserID != user.ID || grant.LibraryMembership.Role != models.InvitationRoleContributor {
+		t.Fatal("linked redemption replaced an existing higher role or account")
+	}
 }
 
 // runIdentityRedemptionSubCases extends the identity repository contract

@@ -210,8 +210,11 @@ paths:
       summary: Complete an OIDC authorization-code callback.
       description: >
         Consumes one-use OIDC state, exchanges the authorization code,
-        verifies the provider ID token, resolves an existing bound stable
-        issuer/subject identity, and returns a fresh bearer session token.
+        verifies the provider ID token and returns a fresh bearer session.
+        Invitation callbacks require the configured client as the sole
+        audience, the browser cookie set by invitation start, and a verified
+        email matching the invitation. They bind or resolve the issuer/subject
+        identity and grant the invited library role.
       tags:
         - auth
       requestBody:
@@ -230,7 +233,11 @@ paths:
         "400":
           description: Invalid callback request.
         "401":
-          description: OIDC state is missing, invalid, expired, replayed, nonce validation failed, identity is unbound, or user is disabled.
+          description: Invalid OIDC state, token, or identity.
+        "409":
+          description: Invitation has already been redeemed.
+        "410":
+          description: Invitation has expired or been revoked.
         "429":
           description: OIDC callback attempts are rate-limited.
         "503":
@@ -293,6 +300,77 @@ paths:
           description: Caller lacks instance-admin or target-library admin permission.
         "500":
           description: Internal server error during invitation creation.
+  /api/auth/invitations/oidc:
+    post:
+      operationId: createOidcInvitation
+      summary: Create a library invitation that requires single sign-on.
+      description: Requires a target email, library scope, and library role.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInvitationRequest"
+      responses:
+        "201":
+          description: Single sign-on invitation created with requireOidc set to true.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateInvitationResponse"
+        "400":
+          description: Invalid target email, library scope, or library role.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: Caller lacks instance-admin or target-library admin permission.
+        "500":
+          description: Internal server error during invitation creation.
+        "503":
+          description: Single sign-on is unavailable.
+  /api/auth/invitations/oidc/start:
+    post:
+      operationId: startOidcInvitation
+      summary: Start single sign-on for a targeted library invitation.
+      description: >
+        Binds the invitation to short-lived, one-use OIDC state. Send the
+        invitation token in the request body. The provider receives the
+        configured browser redirect, nonce, state, and PKCE challenge.
+        The initiating browser receives a short-lived HttpOnly cookie and
+        sends it with the callback request.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OidcInvitationStartRequest"
+      responses:
+        "200":
+          description: OIDC authorization URL created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcStartResponse"
+        "400":
+          description: Invalid request body.
+        "401":
+          description: Invitation token missing or unknown.
+        "403":
+          description: Invitation is ineligible for single sign-on.
+        "409":
+          description: Invitation has already been redeemed.
+        "410":
+          description: Invitation has expired or been revoked.
+        "429":
+          description: OIDC attempts are rate-limited.
+        "503":
+          description: OIDC login is not configured.
+        "500":
+          description: Internal server error during OIDC start.
   /api/auth/invitations/redeem:
     post:
       operationId: redeemInvitation
@@ -323,6 +401,8 @@ paths:
           description: Invalid redemption request body.
         "401":
           description: Invitation token missing or unknown.
+        "403":
+          description: The invitation requires single sign-on.
         "409":
           description: Invitation has already been redeemed.
         "410":
@@ -1401,6 +1481,8 @@ components:
         targetEmail:
           type: string
           format: email
+        requireOidc:
+          type: boolean
         label:
           type: string
         libraryScope:
@@ -1485,6 +1567,8 @@ components:
         targetEmail:
           type: string
           format: email
+        requireOidc:
+          type: boolean
         label:
           type: string
         libraryScope:
@@ -1529,6 +1613,14 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/CreateInvitationPayload"
+    OidcInvitationStartRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - invitationToken
+      properties:
+        invitationToken:
+          type: string
     RedeemInvitationRequest:
       type: object
       additionalProperties: false

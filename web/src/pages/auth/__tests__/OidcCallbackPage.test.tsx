@@ -235,7 +235,7 @@ describe("OidcCallbackPage", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("oidc-callback-error")).toHaveTextContent(
-        /no longer valid/i,
+        /sign-in could not be verified/i,
       );
     });
   });

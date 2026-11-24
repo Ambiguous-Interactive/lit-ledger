@@ -258,6 +258,10 @@ export interface OidcStartPayload {
 
 export type OidcStartResponse = ItemResponse<OidcStartPayload>;
 
+export interface OidcInvitationStartRequest {
+  invitationToken: string;
+}
+
 export interface NativeOidcStartRequest {
   redirectUri: string;
 }
@@ -279,6 +283,7 @@ export type InvitationRole = Exclude<LibraryRole, "revoked">;
 export interface InvitationPayload {
   id: number;
   targetEmail?: string;
+  requireOidc?: boolean;
   label?: string;
   libraryScope?: string;
   role: LibraryRole;

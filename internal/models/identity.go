@@ -231,6 +231,7 @@ type OIDCAuthState struct {
 	CodeVerifier              string   `json:"-"`
 	RedirectURI               string   `json:"redirectUri"`
 	NativeHandoffVerifierHash string   `json:"-"`
+	InvitationTokenHash       string   `json:"-"`
 	ExpiresAt                 UnixTime `json:"expiresAt"`
 	UserAgent                 string   `json:"userAgent,omitempty"`
 	IPAddress                 string   `json:"ipAddress,omitempty"`
@@ -245,6 +246,7 @@ type Invitation struct {
 	Label            string    `json:"label,omitempty"`
 	LibraryScope     string    `json:"libraryScope,omitempty"`
 	Role             string    `json:"role"`
+	RequireOIDC      bool      `json:"requireOidc,omitempty"`
 	TokenHash        string    `json:"-"`
 	ExpiresAt        UnixTime  `json:"expiresAt"`
 	RedeemedAt       *UnixTime `json:"redeemedAt,omitempty"`

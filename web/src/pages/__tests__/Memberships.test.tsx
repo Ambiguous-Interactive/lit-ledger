@@ -252,8 +252,20 @@ describe("Memberships", () => {
   it("creates a library invitation and copies its redemption link", async () => {
     const user = userEvent.setup();
     const invites: unknown[] = [];
+    const initialOptions = deferred<void>();
+    let lookupAttempts = 0;
 
     server.use(
+      http.get("/api/auth/status", async () => {
+        lookupAttempts += 1;
+        if (lookupAttempts === 1) {
+          await initialOptions.promise;
+          return HttpResponse.json({ error: { code: 503 } }, { status: 503 });
+        }
+        return HttpResponse.json({
+          data: { bootstrapRequired: false, oidcEnabled: true },
+        });
+      }),
       http.get("/api/libraries", () =>
         HttpResponse.json({
           data: [
@@ -273,9 +285,10 @@ describe("Memberships", () => {
           meta: { total: 0, limit: 20, offset: 0 },
         }),
       ),
-      http.post("/api/auth/invitations", async ({ request }) => {
+      http.post("/api/auth/invitations/oidc", async ({ request }) => {
         const body = await request.json();
         invites.push(body);
+        const confirmed = invites.length > 1;
         return HttpResponse.json(
           {
             data: {
@@ -283,7 +296,8 @@ describe("Memberships", () => {
               targetEmail: "reader@example.test",
               libraryScope: "library:7",
               role: "contributor",
-              invitationToken: "invite-token-91",
+              invitationToken: confirmed ? "invite-token-91" : "unconfirmed",
+              ...(confirmed ? { requireOidc: true } : {}),
               expiresAt: "2026-02-01T00:00:00Z",
               createdAt: "2026-01-01T00:00:00Z",
               updatedAt: "2026-01-01T00:00:00Z",
@@ -305,9 +319,24 @@ describe("Memberships", () => {
       within(invitePanel).getByRole("combobox", { name: "Role" }),
       "contributor",
     );
-    await user.click(
-      within(invitePanel).getByRole("button", { name: "Create" }),
-    );
+    const submit = within(invitePanel).getByRole("button", { name: "Create" });
+    expect(submit).toBeDisabled();
+    await user.click(submit);
+    initialOptions.resolve();
+    const retry = await within(invitePanel).findByRole("button", {
+      name: "Try again",
+    });
+    expect(submit).toBeDisabled();
+    expect(invites).toEqual([]);
+    await user.click(retry);
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    expect(
+      await within(invitePanel).findByText(/server did not confirm/i),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Invitation token")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Invitation link")).not.toBeInTheDocument();
+    await user.click(submit);
 
     expect(await screen.findByLabelText("Invitation token")).toHaveValue(
       "invite-token-91",
@@ -322,15 +351,12 @@ describe("Memberships", () => {
     );
     expect(await navigator.clipboard.readText()).toBe(link.href);
     expect(await screen.findByText("Invitation link copied.")).toBeVisible();
-    await waitFor(() => {
-      expect(invites).toEqual([
-        {
-          targetEmail: "reader@example.test",
-          libraryScope: "library:7",
-          role: "contributor",
-        },
-      ]);
-    });
+    const inviteRequest = {
+      targetEmail: "reader@example.test",
+      libraryScope: "library:7",
+      role: "contributor",
+    };
+    expect(invites).toEqual([inviteRequest, inviteRequest]);
   });
 
   it("keeps library selection fixed while an invitation request is pending", async () => {
@@ -393,6 +419,11 @@ describe("Memberships", () => {
       within(invitePanel).getByLabelText(/Email/),
       "reader@example.test",
     );
+    const singleSignOn = await within(invitePanel).findByRole("checkbox", {
+      name: /require single sign-on/i,
+    });
+    await user.click(singleSignOn);
+    expect(singleSignOn).not.toBeChecked();
     await user.click(
       within(invitePanel).getByRole("button", { name: "Create" }),
     );
@@ -679,7 +710,7 @@ describe("Memberships", () => {
           meta: { total: 0, limit: 20, offset: 0 },
         }),
       ),
-      http.post("/api/auth/invitations", async ({ request }) => {
+      http.post("/api/auth/invitations/oidc", async ({ request }) => {
         const body = await request.json();
         invites.push(body);
         return HttpResponse.json(
@@ -690,6 +721,7 @@ describe("Memberships", () => {
               libraryScope: "library:7",
               role: "reader",
               invitationToken: "invite-token-92",
+              requireOidc: true,
               expiresAt: "2026-02-01T00:00:00Z",
               createdAt: "2026-01-01T00:00:00Z",
               updatedAt: "2026-01-01T00:00:00Z",
