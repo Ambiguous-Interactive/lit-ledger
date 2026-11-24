@@ -1,6 +1,11 @@
 import { Fragment, useState, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Settings as SettingsIcon,
   Palette,
@@ -126,6 +131,7 @@ import type {
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 const THEME_KEY = "theme";
+const THEME_QUERY_KEY = ["config", THEME_KEY] as const;
 
 // Labels for each color key, in display order
 const colorLabels: { key: keyof ThemeColors; label: string }[] = [
@@ -263,11 +269,14 @@ function Settings() {
   // snapshot, dependency badges, and the reset-to-defaults diff in sync
   // across browser tabs without polling.
   useRealtimeInvalidate(["config", "deps"]);
-  const [themeDraft, setThemeDraft] = useState<ThemeDefinition | null>(null);
-  const [customColorsDraft, setCustomColorsDraft] =
-    useState<ThemeColors | null>(null);
+  const [builtInPreview, setBuiltInPreview] = useState<ThemeDefinition | null>(
+    null,
+  );
+  const [customDraft, setCustomDraft] = useState<{
+    colors: ThemeColors;
+    preview: ThemeColors;
+  } | null>(null);
   const [showCustomize, setShowCustomize] = useState(false);
-  const [customDirty, setCustomDirty] = useState(false);
 
   // -------------------------------------------------------------------------
   // Phase 7: settings search, reset-to-defaults, dependency status.
@@ -445,7 +454,7 @@ function Settings() {
 
   // Load saved theme from backend
   const { data: savedConfig } = useQuery({
-    queryKey: ["config", THEME_KEY],
+    queryKey: THEME_QUERY_KEY,
     queryFn: () => getConfig(THEME_KEY),
     retry: false,
   });
@@ -462,38 +471,55 @@ function Settings() {
     return defaultTheme;
   }, [defaultTheme, savedThemeValue]);
 
-  const activeTheme = themeDraft ?? persistedTheme;
-  const customColors = customColorsDraft ?? activeTheme.colors;
+  const activeTheme = builtInPreview ?? persistedTheme;
+  const customColors = customDraft?.colors ?? activeTheme.colors;
+  const previewColors = customDraft?.preview ?? activeTheme.colors;
 
   useEffect(() => {
-    applyTheme(activeTheme.colors, activeTheme.appearance);
-  }, [activeTheme]);
+    applyTheme(previewColors, activeTheme.appearance);
+  }, [previewColors, activeTheme.appearance]);
 
   // Mutation for saving theme
   const saveMutation = useMutation({
+    mutationKey: THEME_QUERY_KEY,
     mutationFn: (theme: ThemeDefinition) =>
       setConfig(THEME_KEY, JSON.stringify(theme)),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["config", THEME_KEY] });
+    onMutate: () => queryClient.getQueryData(THEME_QUERY_KEY),
+    onSuccess: (saved, submitted, previous) => {
+      // A config read may have arrived while this PUT response was in flight.
+      if (queryClient.getQueryData(THEME_QUERY_KEY) === previous) {
+        queryClient.setQueryData(THEME_QUERY_KEY, saved);
+      }
+      setBuiltInPreview(null);
+      // Each edit replaces the color snapshot, so a save clears only its own draft.
+      setCustomDraft((current) =>
+        current?.colors === submitted.colors ? null : current,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: THEME_QUERY_KEY,
+        exact: true,
+      });
     },
   });
+  const isSavingTheme =
+    useIsMutating({ mutationKey: THEME_QUERY_KEY, exact: true }) > 0;
+  const isCustomSave = saveMutation.variables?.name === "Custom";
 
   // Select a built-in theme
   const selectTheme = (theme: ThemeDefinition) => {
-    setThemeDraft(theme);
-    setCustomColorsDraft(theme.colors);
-    setCustomDirty(false);
+    setBuiltInPreview(theme);
+    setCustomDraft(null);
     saveMutation.mutate(theme);
   };
 
-  // Handle custom color change — always update state for typing, only apply valid hex
   const handleColorChange = (key: keyof ThemeColors, value: string) => {
-    const updated = { ...customColors, [key]: value };
-    setCustomColorsDraft(updated);
-    setCustomDirty(true);
-    if (isValidHex(value)) {
-      applyTheme(updated, activeTheme.appearance);
-    }
+    setCustomDraft((current) => {
+      const preview = current?.preview ?? activeTheme.colors;
+      return {
+        colors: { ...(current?.colors ?? activeTheme.colors), [key]: value },
+        preview: isValidHex(value) ? { ...preview, [key]: value } : preview,
+      };
+    });
   };
 
   // Check if all custom colors are valid hex
@@ -501,12 +527,8 @@ function Settings() {
 
   // Save custom colors
   const saveCustomColors = () => {
-    if (!allColorsValid) return;
-    const theme = buildCustomTheme(activeTheme, customColors);
-    setThemeDraft(theme);
-    setCustomColorsDraft(theme.colors);
-    setCustomDirty(false);
-    saveMutation.mutate(theme);
+    if (!customDraft || !allColorsValid) return;
+    saveMutation.mutate(buildCustomTheme(activeTheme, customDraft.colors));
   };
 
   // Check if a built-in theme matches the active one
@@ -1195,6 +1217,7 @@ function Settings() {
                   type="button"
                   variant="ghost"
                   aria-pressed={active}
+                  disabled={isSavingTheme}
                   onClick={() => selectTheme(theme)}
                   className={`relative flex min-h-24 w-full flex-col items-start justify-start rounded-lg border-2 p-4 text-left transition-all hover:shadow-md ${
                     active
@@ -1234,7 +1257,7 @@ function Settings() {
             })}
           </div>
 
-          {saveMutation.isError && (
+          {saveMutation.isError && !isCustomSave && (
             <Banner
               className="mt-3"
               tone="error"
@@ -1282,9 +1305,7 @@ function Settings() {
                       id={`color-${key}`}
                       type="color"
                       aria-label={`Pick ${label} color`}
-                      value={colorPickerValue(
-                        valid ? color : activeTheme.colors[key],
-                      )}
+                      value={colorPickerValue(previewColors[key])}
                       onChange={(e) => handleColorChange(key, e.target.value)}
                       className="mt-7 w-11 shrink-0 cursor-pointer p-1 forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-offset-2 forced-colors:focus-visible:outline-solid"
                     />
@@ -1308,21 +1329,30 @@ function Settings() {
               })}
             </div>
 
-            <div className="mt-6 flex items-center gap-3">
+            {saveMutation.isError && isCustomSave && (
+              <Banner
+                className="mt-6"
+                tone="error"
+                title="Failed to save theme. Please try again."
+              />
+            )}
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <Button
                 onClick={saveCustomColors}
-                disabled={
-                  !customDirty || !allColorsValid || saveMutation.isPending
-                }
+                disabled={!customDraft || !allColorsValid || isSavingTheme}
               >
                 <Save className="h-4 w-4" />
-                {saveMutation.isPending ? "Saving..." : "Save Custom Theme"}
+                {saveMutation.isPending && isCustomSave
+                  ? "Saving..."
+                  : "Save Custom Theme"}
               </Button>
-              {!customDirty && activeTheme.name === "Custom" && (
-                <span className="text-sm text-muted-foreground">
-                  Custom theme saved.
-                </span>
-              )}
+              {!customDraft &&
+                !isSavingTheme &&
+                activeTheme.name === "Custom" && (
+                  <span role="status" className="text-sm text-muted-foreground">
+                    Custom theme saved.
+                  </span>
+                )}
             </div>
           </CardContent>
         )}

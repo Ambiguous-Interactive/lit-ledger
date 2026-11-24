@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 
 import {
+  act,
   clickWhenEnabled,
   fireEvent,
   renderWithProviders,
@@ -41,6 +42,14 @@ function installConfig(overrides: Record<string, string> = {}) {
       return HttpResponse.json({ data: { key, value: "" } });
     }),
   );
+}
+
+function deferredResponse() {
+  let finish!: () => void;
+  const response = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  return { response, finish };
 }
 
 describe("Settings", () => {
@@ -214,6 +223,251 @@ describe("Settings", () => {
         document.documentElement.style.getPropertyValue("--font-sans"),
       ).toContain("Geist");
     });
+  });
+
+  it("keeps a failed custom theme save retryable and reloads the successful retry", async () => {
+    const warm = builtInThemes.find((theme) => theme.name === "Warm")!;
+    let storedTheme = JSON.stringify(warm);
+    let attempts = 0;
+    let rejectRead = false;
+    let failedReads = 0;
+    const themeResponse = () =>
+      HttpResponse.json({ data: { key: "theme", value: storedTheme } });
+    server.use(
+      http.get("/api/config/theme", () => {
+        if (!rejectRead) return themeResponse();
+        failedReads++;
+        return HttpResponse.json(
+          { error: { message: "Read unavailable" } },
+          { status: 503 },
+        );
+      }),
+      http.put("/api/config/theme", async ({ request }) => {
+        attempts++;
+        if (attempts === 1) {
+          return HttpResponse.json(
+            { error: { message: "Write unavailable" } },
+            { status: 503 },
+          );
+        }
+        const { value } = (await request.json()) as { value: string };
+        storedTheme = value;
+        return themeResponse();
+      }),
+    );
+
+    const user = userEvent.setup();
+    const openColors = async () => {
+      await user.click(
+        await screen.findByRole("button", { name: /customize colors/i }),
+      );
+      return screen.getByRole("textbox", { name: "Primary" });
+    };
+    const view = renderWithProviders(<Settings />);
+    const primary = await openColors();
+    fireEvent.change(primary, { target: { value: "#884422" } });
+    const save = screen.getByRole("button", { name: "Save Custom Theme" });
+    await clickWhenEnabled(user, save);
+
+    const failure = await screen.findByText(
+      "Failed to save theme. Please try again.",
+    );
+    expect(failure.closest('[role="alert"]')).toBeInTheDocument();
+    expect(save.closest("[data-card-root]")).toContainElement(failure);
+    expect(screen.queryByText("Custom theme saved.")).not.toBeInTheDocument();
+    expect(primary).toHaveValue("#884422");
+    expect(
+      document.documentElement.style.getPropertyValue("--color-primary"),
+    ).toBe("#884422");
+    expect(save).toBeEnabled();
+
+    rejectRead = true;
+    await clickWhenEnabled(user, save);
+    expect(await screen.findByText("Custom theme saved.")).toBeInTheDocument();
+    await waitFor(() => expect(failedReads).toBe(1));
+    expect(failure).not.toBeInTheDocument();
+    expect(save).toBeDisabled();
+    expect(attempts).toBe(2);
+
+    rejectRead = false;
+    view.unmount();
+    renderWithProviders(<Settings />);
+    const reloaded = await openColors();
+    await waitFor(() => expect(reloaded).toHaveValue("#884422"));
+    expect(screen.getByText("Custom theme saved.")).toBeInTheDocument();
+  });
+
+  it.each([
+    { reopen: false, scenario: "in the same Settings view" },
+    { reopen: true, scenario: "after reopening Settings" },
+  ])(
+    "keeps edits made while a custom theme save is in flight $scenario",
+    async ({ reopen }) => {
+      const warm = builtInThemes.find((theme) => theme.name === "Warm")!;
+      installConfig({ library_seeded: "true" });
+      let storedTheme = JSON.stringify(warm);
+      const firstSave = deferredResponse();
+      const writes: string[] = [];
+      server.use(
+        http.get("/api/config/theme", () =>
+          HttpResponse.json({ data: { key: "theme", value: storedTheme } }),
+        ),
+        http.put("/api/config/theme", async ({ request }) => {
+          const { value } = (await request.json()) as { value: string };
+          storedTheme = value;
+          writes.push(JSON.parse(value).colors.primary);
+          if (writes.length === 1) {
+            await firstSave.response;
+          }
+          return HttpResponse.json({ data: { key: "theme", value } });
+        }),
+      );
+
+      const user = userEvent.setup();
+      const openColors = async () => {
+        await user.click(
+          await screen.findByRole("button", { name: /customize colors/i }),
+        );
+        return screen.getByRole("textbox", { name: "Primary" });
+      };
+      const saveButton = () =>
+        screen.getByRole("button", { name: "Save Custom Theme" });
+      const openLibrary = async () => {
+        await user.click(screen.getAllByRole("link", { name: "Library" })[0]);
+        await waitFor(() =>
+          expect(screen.queryByTestId("settings-root")).not.toBeInTheDocument(),
+        );
+      };
+
+      renderWithProviders(<AppBody />, { initialEntries: ["/settings"] });
+      let primary = await openColors();
+      let save = saveButton();
+      fireEvent.change(primary, { target: { value: "#884422" } });
+      await clickWhenEnabled(user, save);
+      try {
+        await waitFor(() => expect(writes).toEqual(["#884422"]));
+        if (reopen) {
+          await openLibrary();
+          await user.click(
+            screen.getAllByRole("link", { name: "Settings" })[0],
+          );
+          primary = await openColors();
+          save = saveButton();
+        }
+        fireEvent.change(primary, { target: { value: "#995533" } });
+        expect(save).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Paper" })).toBeDisabled();
+        expect(
+          screen.queryByText("Custom theme saved."),
+        ).not.toBeInTheDocument();
+      } finally {
+        firstSave.finish();
+      }
+
+      await waitFor(() => expect(save).toBeEnabled());
+      expect(screen.getByRole("button", { name: "Paper" })).toBeEnabled();
+      expect(primary).toHaveValue("#995533");
+      expect(
+        document.documentElement.style.getPropertyValue("--color-primary"),
+      ).toBe("#995533");
+      expect(screen.queryByText("Custom theme saved.")).not.toBeInTheDocument();
+      await clickWhenEnabled(user, save);
+      expect(
+        await screen.findByText("Custom theme saved."),
+      ).toBeInTheDocument();
+      expect(writes).toEqual(["#884422", "#995533"]);
+
+      fireEvent.change(primary, { target: { value: "#553399" } });
+      await openLibrary();
+      expect(
+        document.documentElement.style.getPropertyValue("--color-primary"),
+      ).toBe("#995533");
+    },
+  );
+
+  it("refreshes the stored theme when a PUT reply contains an earlier palette", async () => {
+    const warm = builtInThemes.find((theme) => theme.name === "Warm")!;
+    installConfig({ library_seeded: "true" });
+    let storedTheme = JSON.stringify(warm);
+    const writeStarted = deferredResponse();
+    const putReply = deferredResponse();
+    const refreshed = deferredResponse();
+    let postponeRead = false;
+    let refreshes = 0;
+    server.use(
+      http.get("/api/config/theme", async () => {
+        if (postponeRead) {
+          refreshes++;
+          await refreshed.response;
+        }
+        return HttpResponse.json({
+          data: { key: "theme", value: storedTheme },
+        });
+      }),
+      http.put("/api/config/theme", async ({ request }) => {
+        const { value } = (await request.json()) as { value: string };
+        // Another tab writes after this response snapshot is taken.
+        storedTheme = JSON.stringify(
+          buildCustomTheme(warm, { ...warm.colors, primary: "#995533" }),
+        );
+        writeStarted.finish();
+        await putReply.response;
+        return HttpResponse.json({ data: { key: "theme", value } });
+      }),
+    );
+
+    const user = userEvent.setup();
+    const { queryClient } = renderWithProviders(<AppBody />, {
+      initialEntries: ["/settings"],
+    });
+    await user.click(
+      await screen.findByRole("button", { name: /customize colors/i }),
+    );
+    const primary = screen.getByRole("textbox", { name: "Primary" });
+    fireEvent.change(primary, { target: { value: "#884422" } });
+    await clickWhenEnabled(
+      user,
+      screen.getByRole("button", { name: "Save Custom Theme" }),
+    );
+    try {
+      await writeStarted.response;
+      // A config event has already refreshed the cache with the newer palette.
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["config", "theme"] });
+      });
+      postponeRead = true;
+      putReply.finish();
+      expect(
+        await screen.findByText("Custom theme saved."),
+      ).toBeInTheDocument();
+      expect(primary).toHaveValue("#995533");
+      await waitFor(() => expect(refreshes).toBe(1));
+    } finally {
+      putReply.finish();
+      refreshed.finish();
+    }
+  });
+
+  it("restores the default after leaving an unsaved preview with an invalid stored theme", async () => {
+    installConfig({ theme: "{invalid", library_seeded: "true" });
+    const user = userEvent.setup();
+    renderWithProviders(<AppBody />, { initialEntries: ["/settings"] });
+    await user.click(
+      await screen.findByRole("button", { name: /customize colors/i }),
+    );
+    const primary = screen.getByRole("textbox", { name: "Primary" });
+    const defaultPrimary = (primary as HTMLInputElement).value;
+    fireEvent.change(primary, { target: { value: "#884422" } });
+    expect(
+      document.documentElement.style.getPropertyValue("--color-primary"),
+    ).toBe("#884422");
+
+    await user.click(screen.getAllByRole("link", { name: "Library" })[0]);
+    await waitFor(() =>
+      expect(
+        document.documentElement.style.getPropertyValue("--color-primary"),
+      ).toBe(defaultPrimary),
+    );
   });
 
   describe("Calibre master toggle", () => {

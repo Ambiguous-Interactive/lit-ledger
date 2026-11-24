@@ -5,6 +5,7 @@ import {
   Route,
   Navigate,
   useLocation,
+  useMatch,
   useNavigate,
 } from "react-router-dom";
 import {
@@ -82,6 +83,7 @@ function RealtimeBootstrap() {
 }
 
 function ThemeInitializer() {
+  const isSettings = useMatch("/settings") !== null;
   const { data, isError } = useQuery({
     queryKey: ["config", "theme"],
     queryFn: () => getConfig("theme"),
@@ -89,6 +91,8 @@ function ThemeInitializer() {
   });
 
   useEffect(() => {
+    // Settings applies its own preview while the editor is open.
+    if (isSettings) return;
     if (data?.data.value) {
       const theme = parseTheme(data.data.value);
       if (theme) {
@@ -96,11 +100,11 @@ function ThemeInitializer() {
         return;
       }
     }
-    if (isError) {
+    if (data || isError) {
       const fallback = getDefaultTheme();
       applyTheme(fallback.colors, fallback.appearance);
     }
-  }, [data, isError]);
+  }, [data, isError, isSettings]);
 
   return null;
 }

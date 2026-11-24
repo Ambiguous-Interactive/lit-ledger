@@ -93,6 +93,7 @@ The `data_directory_override` key is read by the server at startup via a minimal
 In **Settings**, open **Customize Colors** to preview a palette. Use a color
 picker or enter a three- or six-digit hex value such as `#abc` or `#aabbcc`.
 Select **Save Custom Theme** when the palette is ready.
+If saving fails, the preview stays in place and you can select **Save Custom Theme** again.
 
 ## Focused development checks
 
