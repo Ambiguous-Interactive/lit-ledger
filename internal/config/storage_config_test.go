@@ -31,6 +31,7 @@ func clearStorageEnv(t *testing.T) {
 	for _, key := range []string{
 		"STORAGE_PROVIDER",
 		"STORAGE_LOCAL_ROOT",
+		"STORAGE_CLAMD_SOCKET",
 		"STORAGE_S3_BUCKET",
 		"STORAGE_S3_REGION",
 		"STORAGE_S3_PREFIX",
@@ -75,6 +76,15 @@ func TestLoadStorageEnvironmentContract(t *testing.T) {
 		env    map[string]string
 		verify func(t *testing.T, cfg *Config)
 	}{
+		{
+			name: "private ClamAV socket",
+			env:  map[string]string{"STORAGE_CLAMD_SOCKET": filepath.Join(t.TempDir(), "clamd.sock")},
+			verify: func(t *testing.T, cfg *Config) {
+				if !filepath.IsAbs(cfg.Storage.ClamdSocket) || filepath.Base(cfg.Storage.ClamdSocket) != "clamd.sock" {
+					t.Errorf("Storage.ClamdSocket = %q, want configured absolute socket", cfg.Storage.ClamdSocket)
+				}
+			},
+		},
 		{
 			name: "explicit local root",
 			env:  map[string]string{"STORAGE_LOCAL_ROOT": "/srv/lit-ledger/media"},
@@ -165,6 +175,21 @@ func TestLoadStorageRejectsInvalidConfiguration(t *testing.T) {
 		env      map[string]string
 		contains string
 	}{
+		{
+			name:     "relative ClamAV socket",
+			env:      map[string]string{"STORAGE_CLAMD_SOCKET": "clamd.sock"},
+			contains: "STORAGE_CLAMD_SOCKET",
+		},
+		{
+			name: "ClamAV socket with S3 storage",
+			env: map[string]string{
+				"STORAGE_PROVIDER":     "s3",
+				"STORAGE_CLAMD_SOCKET": filepath.Join(t.TempDir(), "clamd.sock"),
+				"STORAGE_S3_BUCKET":    "media-test",
+				"STORAGE_S3_REGION":    "us-west-1",
+			},
+			contains: "STORAGE_CLAMD_SOCKET",
+		},
 		{
 			name:     "unknown provider",
 			env:      map[string]string{"STORAGE_PROVIDER": "gcs"},

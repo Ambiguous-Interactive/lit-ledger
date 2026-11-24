@@ -37,48 +37,38 @@ func (s *UploadService) ValidatePending(ctx context.Context) error {
 	if s.store == nil {
 		return nil
 	}
-	after := ""
-	var firstErr error
-	for ctx.Err() == nil {
-		keys, err := s.sessions.ValidationKeys(ctx, after)
-		if err != nil || len(keys) == 0 {
-			return errors.Join(firstErr, err)
+	return processUploadQueue(ctx, s.sessions.ValidationKeys, func(ctx context.Context, key string) error {
+		scanReady, err := s.validateUpload(ctx, key)
+		if scanReady {
+			s.wakeScan()
 		}
-		for _, key := range keys {
-			if ctx.Err() != nil {
-				break
-			}
-			if err := s.validateUpload(ctx, key); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-		after = keys[len(keys)-1]
-	}
-	return errors.Join(firstErr, ctx.Err())
+		return err
+	})
 }
 
-func (s *UploadService) validateUpload(ctx context.Context, key string) error {
+func (s *UploadService) validateUpload(ctx context.Context, key string) (bool, error) {
 	release, err := s.lockStage(ctx, key)
 	if errors.Is(err, ErrUploadInProgress) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = release() }()
 
 	session, err := s.sessions.GetPendingValidation(ctx, key)
 	if errors.Is(err, db.ErrNotFound) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	metadata, validationError, err := s.inspectUpload(ctx, session)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.sessions.FinishValidation(ctx, key, metadata, validationError)
+	err = s.sessions.FinishValidation(ctx, key, metadata, validationError)
+	return err == nil && metadata.Title != "", err
 }
 
 func (s *UploadService) inspectUpload(ctx context.Context, session *models.UploadSession) (models.UploadEPUBMetadata, models.UploadValidationError, error) {

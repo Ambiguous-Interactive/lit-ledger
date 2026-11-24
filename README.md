@@ -63,6 +63,7 @@ it stays readable until a successful replacement.
 | ----------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `STORAGE_PROVIDER`                  | `local`            | `local` for filesystem storage, `s3` for an S3 bucket. Case-insensitive.                                   |
 | `STORAGE_LOCAL_ROOT`                | `<DATA_DIR>/media` | Directory the `local` provider stores objects under. Created owner-only if missing.                        |
+| `STORAGE_CLAMD_SOCKET`              | —                  | Absolute path to a private ClamAV Unix socket for background scans of local EPUBs.                        |
 | `STORAGE_S3_BUCKET`                 | —                  | Bucket name. Required when `STORAGE_PROVIDER=s3`.                                                          |
 | `STORAGE_S3_REGION`                 | —                  | Bucket region. Required when `STORAGE_PROVIDER=s3`.                                                        |
 | `STORAGE_S3_PREFIX`                 | —                  | Optional key prefix scoping every object to a bucket sub-path. Surrounding slashes are trimmed.            |
@@ -81,6 +82,20 @@ flags deliberately.
 
 S3 credentials are never read from application config — they come from the AWS
 task role or instance identity.
+
+For EPUB malware scanning, run ClamAV with current signatures and grant Lit
+Ledger permission to connect to its private `LocalSocket`. Set
+`STORAGE_CLAMD_SOCKET` to that socket's absolute path. Keep archive scanning and
+`HeuristicAlerts` enabled, enable `AlertExceedsMax` and
+`AlertEncryptedArchive`, and configure `StreamMaxLength` and `MaxFileSize` to
+accept the 50 MiB staging maximum. Publish the socket only to trusted
+processes. [ClamAV daemon configuration](https://github.com/Cisco-Talos/clamav/blob/main/etc/clamd.conf.sample)
+
+The private upload status shows `scanning`, `clean`, `failed`, or `infected`.
+An unavailable scanner leaves the upload queued for retry. A detection rejects
+the upload and the regular private cleanup removes its bytes. Leaving the
+socket unset pauses scanning and preserves existing verdicts. Edition review
+remains required.
 
 ## Configuration
 

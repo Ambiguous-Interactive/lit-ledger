@@ -26,6 +26,16 @@ const (
 	UploadContentMismatch UploadValidationError = "content_mismatch"
 )
 
+// UploadScanStatus describes the malware scan of the reserved bytes.
+type UploadScanStatus string
+
+const (
+	UploadScanRunning  UploadScanStatus = "scanning"
+	UploadScanClean    UploadScanStatus = "clean"
+	UploadScanInfected UploadScanStatus = "infected"
+	UploadScanFailed   UploadScanStatus = "failed"
+)
+
 // UploadSession tracks a private upload before it is attached to a catalog asset.
 type UploadSession struct {
 	ID              string
@@ -38,6 +48,7 @@ type UploadSession struct {
 	Status          UploadStatus
 	EPUBMetadata    *UploadEPUBMetadata
 	ValidationError UploadValidationError
+	ScanStatus      UploadScanStatus
 	CreatedAt       UnixTime
 	UpdatedAt       UnixTime
 	DiscardedAt     *UnixTime

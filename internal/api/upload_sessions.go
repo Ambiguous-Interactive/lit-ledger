@@ -31,6 +31,7 @@ type uploadSessionResponse struct {
 	UpdatedAt       models.UnixTime              `json:"updatedAt"`
 	EPUBMetadata    *models.UploadEPUBMetadata   `json:"epubMetadata,omitempty"`
 	ValidationError models.UploadValidationError `json:"validationError,omitempty"`
+	ScanStatus      models.UploadScanStatus      `json:"scanStatus,omitempty"`
 }
 
 type uploadReservationRequest struct {
@@ -128,6 +129,7 @@ func uploadSessionPayload(session models.UploadSession) uploadSessionResponse {
 		SizeBytes: session.SizeBytes, SHA256: session.SHA256, Status: session.Status,
 		CreatedAt: session.CreatedAt, UpdatedAt: session.UpdatedAt,
 		EPUBMetadata: session.EPUBMetadata, ValidationError: session.ValidationError,
+		ScanStatus: session.ScanStatus,
 	}
 }
 

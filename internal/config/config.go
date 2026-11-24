@@ -823,6 +823,7 @@ func loadStorageConfig(cfg *Config) error {
 	if cfg.Storage.LocalRoot == "" {
 		cfg.Storage.LocalRoot = filepath.Join(cfg.DataDir, "media")
 	}
+	cfg.Storage.ClamdSocket = strings.TrimSpace(os.Getenv("STORAGE_CLAMD_SOCKET"))
 
 	if v := strings.TrimSpace(os.Getenv("STORAGE_S3_BUCKET")); v != "" {
 		cfg.Storage.Bucket = v

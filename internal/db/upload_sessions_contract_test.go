@@ -127,13 +127,74 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if err != nil || replay.EPUBMetadata == nil || *replay.EPUBMetadata != title {
 			t.Fatalf("replay lost result: %+v, %v", replay, err)
 		}
+		scanKeys, err := repo.ScanKeys(ctx, "", false)
+		if err != nil || !slices.Contains(scanKeys, mainUpload.StorageKey) || slices.Contains(scanKeys, decoy.StorageKey) {
+			t.Fatalf("scan queue must require a checked EPUB: keys=%v, error=%v", scanKeys, err)
+		}
+		for _, retry := range []bool{false, true} {
+			scanning, err := repo.StartScan(ctx, mainUpload.StorageKey, retry)
+			if err != nil || scanning.ScanStatus != models.UploadScanRunning {
+				t.Fatalf("claiming or resuming scan: session=%+v, error=%v", scanning, err)
+			}
+		}
+		if err := repo.FinishScan(ctx, mainUpload.StorageKey, models.UploadScanFailed, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, retry := range []bool{false, true} {
+			scanKeys, err := repo.ScanKeys(ctx, "", retry)
+			if err != nil || slices.Contains(scanKeys, mainUpload.StorageKey) != retry {
+				t.Fatalf("scan queue with retry=%t: keys=%v, error=%v", retry, scanKeys, err)
+			}
+		}
+		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, false); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("fresh wake reclaimed failed scan: %v", err)
+		}
+		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, true); err != nil {
+			t.Fatal(err)
+		}
+		setRole(models.InvitationRoleReader)
+		if err := repo.FinishScan(ctx, mainUpload.StorageKey, models.UploadScanClean, false); err != nil {
+			t.Fatal(err)
+		}
+		setRole(models.InvitationRoleContributor)
+		interrupted, err := repo.Get(ctx, owner, session.ID)
+		if err != nil || interrupted.ScanStatus != models.UploadScanRunning {
+			t.Fatalf("scan finished without a write grant: session=%+v, error=%v", interrupted, err)
+		}
+		if err := repo.FinishScan(ctx, mainUpload.StorageKey, "", true); err != nil {
+			t.Fatal(err)
+		}
+		changedAfterValidation, err := repo.Get(ctx, owner, session.ID)
+		if err != nil || changedAfterValidation.Status != models.UploadUploading || changedAfterValidation.ScanStatus != "" ||
+			changedAfterValidation.ValidationError != models.UploadContentMismatch || changedAfterValidation.EPUBMetadata != nil {
+			t.Fatalf("scan mismatch did not restore the reservation: session=%+v, error=%v", changedAfterValidation, err)
+		}
+		if _, err := repo.MarkUploaded(ctx, owner, session.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishValidation(ctx, mainUpload.StorageKey, title, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishScan(ctx, mainUpload.StorageKey, models.UploadScanClean, false); err != nil {
+			t.Fatal(err)
+		}
+		clean, err := repo.Get(ctx, owner, session.ID)
+		if err != nil || clean.ScanStatus != models.UploadScanClean || clean.EPUBMetadata == nil {
+			t.Fatalf("clean scan result: session=%+v, error=%v", clean, err)
+		}
+		if _, err := repo.StartScan(ctx, mainUpload.StorageKey, true); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("clean upload remained eligible for scan: %v", err)
+		}
 		keys, err = repo.ValidationKeys(ctx, "")
 		if err != nil || !slices.Equal(keys, baselineKeys) {
 			t.Fatalf("pending checks after completion = %v, want baseline %v, error=%v", keys, baselineKeys, err)
 		}
 		discarded, err := repo.Reject(ctx, owner, session.ID)
-		if err != nil || discarded.EPUBMetadata != nil {
-			t.Fatalf("discard kept metadata: %+v, %v", discarded, err)
+		if err != nil || discarded.EPUBMetadata != nil || discarded.ScanStatus != "" {
+			t.Fatalf("discard kept metadata or scan state: %+v, %v", discarded, err)
 		}
 		if err := repo.MarkDiscarded(ctx, owner, session.ID); err != nil {
 			t.Fatal(err)
@@ -193,20 +254,30 @@ func TestUploadSessionRepositoryContract(t *testing.T) {
 		if err := repo.FinishValidation(ctx, toErase.StorageKey, title, ""); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := repo.StartScan(ctx, toErase.StorageKey, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.FinishScan(ctx, toErase.StorageKey, models.UploadScanInfected, false); err != nil {
+			t.Fatal(err)
+		}
+		infected, err := repo.Get(ctx, other, toErase.ID)
+		if err != nil || infected.Status != models.UploadRejected || infected.ScanStatus != models.UploadScanInfected {
+			t.Fatalf("infected scan result: session=%+v, error=%v", infected, err)
+		}
 		for _, writer := range writers {
 			erased, err := users.PurgeAndTombstoneAccountGuardingLastActiveAdmin(ctx, writer.UserID, models.Now())
 			if err != nil || !erased.Erased {
 				t.Fatalf("erasing uploader %d = %+v, err=%v", writer.UserID, erased, err)
 			}
 		}
-		readErased := database.Dialect().RewritePlaceholders(`SELECT epub_title, epub_creator, validation_error
+		readErased := database.Dialect().RewritePlaceholders(`SELECT epub_title, epub_creator, validation_error, scan_status
 			FROM upload_sessions WHERE storage_key = ?`)
-		var erasedTitle, erasedCreator, erasedReason string
+		var erasedTitle, erasedCreator, erasedReason, erasedScan string
 		//#nosec G701 -- dialect-rewritten test SQL uses a bound key
-		if err := database.Reader().QueryRowContext(ctx, readErased, toErase.StorageKey).Scan(&erasedTitle, &erasedCreator, &erasedReason); err != nil ||
-			erasedTitle != "" || erasedCreator != "" || erasedReason != "" {
-			t.Fatalf("erasure left private package metadata before file cleanup: title=%q creator=%q reason=%q error=%v",
-				erasedTitle, erasedCreator, erasedReason, err)
+		if err := database.Reader().QueryRowContext(ctx, readErased, toErase.StorageKey).Scan(&erasedTitle, &erasedCreator, &erasedReason, &erasedScan); err != nil ||
+			erasedTitle != "" || erasedCreator != "" || erasedReason != "" || erasedScan != "" {
+			t.Fatalf("erasure left private package metadata or scan state before file cleanup: title=%q creator=%q reason=%q scan=%q error=%v",
+				erasedTitle, erasedCreator, erasedReason, erasedScan, err)
 		}
 		keys, err = repo.CleanupKeys(ctx, "")
 		if err != nil || len(keys) != accepted {

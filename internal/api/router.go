@@ -254,7 +254,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		}
 	}
 	uploadSessionRepo := db.NewUploadSessionRepository(database)
-	uploadSvc := services.NewUploadService(uploadSessionRepo, uploadStorage)
+	uploadSvc := services.NewUploadService(uploadSessionRepo, uploadStorage).WithClamAV(cfg.Storage.ClamdSocket)
 	uploads := uploadSessionHandler{service: uploadSvc}
 	identityCleanupSvc.WithUploadStaging(uploadSvc)
 

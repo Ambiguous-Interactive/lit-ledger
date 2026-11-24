@@ -18,7 +18,7 @@ const (
 	maxLibraryPendingBytes   = 512 * 1024 * 1024
 
 	uploadSessionColumns = `id, library_id, uploader_user_id, file_name, size_bytes, sha256,
-		storage_key, status, created_at, updated_at, discarded_at, epub_title, epub_creator, validation_error`
+		storage_key, status, created_at, updated_at, discarded_at, epub_title, epub_creator, validation_error, scan_status`
 	uploadWriterExists = `EXISTS (
 		SELECT 1 FROM users u
 		WHERE u.id = ? AND u.status = 'active'
@@ -173,10 +173,12 @@ func (r *UploadSessionRepository) ValidationKeys(ctx context.Context, after stri
 		ORDER BY storage_key LIMIT ?`)
 }
 
-func (r *UploadSessionRepository) storageKeyPage(ctx context.Context, after, statement string) ([]string, error) {
+func (r *UploadSessionRepository) storageKeyPage(ctx context.Context, after, statement string, filters ...any) ([]string, error) {
 	query := r.db.Dialect().RewritePlaceholders(statement)
+	args := append([]any{after}, filters...)
+	args = append(args, uploadCleanupBatchSize)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound values
-	rows, err := r.db.Reader().QueryContext(ctx, query, after, uploadCleanupBatchSize)
+	rows, err := r.db.Reader().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing staged objects: %w", err)
 	}
@@ -244,6 +246,7 @@ func (r *UploadSessionRepository) ClaimCleanup(ctx context.Context, key string) 
 		SET updated_at = CASE WHEN status = 'rejected' THEN updated_at ELSE ? END,
 		    status = 'rejected',
 		    epub_title = '', epub_creator = '',
+		    scan_status = CASE WHEN scan_status = 'infected' AND NOT ` + uploadOwnerDeleted + ` THEN scan_status ELSE '' END,
 		    validation_error = CASE WHEN ` + uploadOwnerDeleted + ` THEN '' ELSE validation_error END,
 		    file_name = CASE WHEN ` + uploadOwnerDeleted + ` THEN '' ELSE file_name END,
 		    sha256 = CASE WHEN ` + uploadOwnerDeleted + ` THEN '' ELSE sha256 END,
@@ -328,7 +331,7 @@ func (r *UploadSessionRepository) transition(ctx context.Context, owner UploadOw
 	return r.withTx(ctx, func(tx *sql.Tx) (*models.UploadSession, error) {
 		now := models.Now()
 		query := r.db.Dialect().RewritePlaceholders(`
-			UPDATE upload_sessions SET status = ?, updated_at = ?, epub_title = '', epub_creator = '', validation_error = ''
+			UPDATE upload_sessions SET status = ?, updated_at = ?, epub_title = '', epub_creator = '', validation_error = '', scan_status = ''
 			WHERE ` + from + " AND " + uploadSessionScope + " RETURNING " + uploadSessionColumns)
 		//#nosec G701 -- from is a fixed repository predicate and all record values are bound
 		session, err := scanUploadSession(tx.QueryRowContext(ctx, query, status, now, owner.LibraryID, owner.UserID, id, owner.UserID, owner.LibraryID))
@@ -358,7 +361,7 @@ func scanUploadSession(row interface{ Scan(...any) error }) (*models.UploadSessi
 	if err := row.Scan(&session.ID, &session.LibraryID, &session.UploaderUserID, &session.FileName,
 		&session.SizeBytes, &session.SHA256, &session.StorageKey, &session.Status,
 		&session.CreatedAt, &session.UpdatedAt, &session.DiscardedAt,
-		&metadata.Title, &metadata.Creator, &session.ValidationError); err != nil {
+		&metadata.Title, &metadata.Creator, &session.ValidationError, &session.ScanStatus); err != nil {
 		return nil, uploadSessionError(err)
 	}
 	if metadata.Title != "" {
@@ -376,7 +379,7 @@ func purgeAccountUploadSessions(ctx context.Context, tx *sql.Tx, d dialect.Diale
 	}
 	scrub := d.RewritePlaceholders(`
 		UPDATE upload_sessions SET status = 'rejected', file_name = '', sha256 = '',
-		                           epub_title = '', epub_creator = '', validation_error = '',
+		                           epub_title = '', epub_creator = '', validation_error = '', scan_status = '',
 		                           updated_at = ?, purge_requested_at = ?
 		WHERE uploader_user_id = ? AND discarded_at IS NULL`)
 	//#nosec G701 -- fixed, dialect-rewritten SQL with bound values

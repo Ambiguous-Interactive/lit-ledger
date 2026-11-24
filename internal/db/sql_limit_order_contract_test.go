@@ -53,8 +53,13 @@ var stableIDOrderTermPattern = regexp.MustCompile(`(?i)^(([[:alpha:]_][[:alnum:]
 var disjunctivePredicatePattern = regexp.MustCompile(`(?i)\bOR\b`)
 
 // The unique storage_key is the cursor and ordering key for the private
-// staging scans. Match only the two single-table queries with that ordering.
-var stableUploadCursorQueryPattern = regexp.MustCompile(`(?i)^\s*SELECT\s+storage_key\s+FROM\s+upload_sessions\s+WHERE\s+storage_key\s*>\s*\?\s+AND\s+(?:discarded_at\s+IS\s+NULL|status\s*=\s*'uploaded'\s+AND\s+epub_title\s*=\s*''\s+AND\s+purge_requested_at\s+IS\s+NULL)\s+ORDER\s+BY\s+storage_key\s+LIMIT\s+\?\s*$`)
+// staging scans. Match only the single-table queries with that ordering.
+var stableUploadCursorQueryPattern = regexp.MustCompile(
+	`(?i)^\s*SELECT\s+storage_key\s+FROM\s+upload_sessions\s+WHERE\s+storage_key\s*>\s*\?\s+AND\s+(?:` +
+		`discarded_at\s+IS\s+NULL|` +
+		`status\s*=\s*'uploaded'\s+AND\s+epub_title\s*=\s*''\s+AND\s+purge_requested_at\s+IS\s+NULL|` +
+		`status\s*=\s*'uploaded'\s+AND\s+epub_title\s*<>\s*''\s+AND\s+purge_requested_at\s+IS\s+NULL\s+AND\s+scan_status\s+IN\s*\('',\s*'scanning',\s*'failed'\)\s+AND\s+\(\?\s+OR\s+scan_status\s*=\s*''\)` +
+		`)\s+ORDER\s+BY\s+storage_key\s+LIMIT\s+\?\s*$`)
 
 type stableRelationshipTieBreaker struct {
 	orderTerm       *regexp.Regexp
@@ -479,6 +484,11 @@ func TestSQLLimitOrderTieBreakerRegexSmoke(t *testing.T) {
 		{
 			name: "staging validation cursor is unique",
 			sql:  "SELECT storage_key FROM upload_sessions WHERE storage_key > ? AND status = 'uploaded' AND epub_title = '' AND purge_requested_at IS NULL ORDER BY storage_key LIMIT ?",
+			want: true,
+		},
+		{
+			name: "staging scan cursor is unique",
+			sql:  "SELECT storage_key FROM upload_sessions WHERE storage_key > ? AND status = 'uploaded' AND epub_title <> '' AND purge_requested_at IS NULL AND scan_status IN ('', 'scanning', 'failed') AND (? OR scan_status = '') ORDER BY storage_key LIMIT ?",
 			want: true,
 		},
 		{

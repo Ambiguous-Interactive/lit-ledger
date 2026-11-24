@@ -36,6 +36,8 @@ type UploadService struct {
 	sessions       *db.UploadSessionRepository
 	store          *storage.LocalProvider
 	validationWake chan struct{}
+	clamdSocket    string
+	scanWake       chan struct{}
 }
 
 // NewUploadService creates the private staging service. A nil store disables it.
@@ -137,9 +139,13 @@ func (s *UploadService) Stage(ctx context.Context, principal *AuthPrincipal, lib
 		// Release the object before waking the worker so this transfer does
 		// not make its own validation wait for the periodic retry.
 		_ = release()
-		select {
-		case s.validationWake <- struct{}{}:
-		default:
+		if session.EPUBMetadata == nil {
+			select {
+			case s.validationWake <- struct{}{}:
+			default:
+			}
+		} else if session.ScanStatus == "" {
+			s.wakeScan()
 		}
 	}
 	return session, err
@@ -249,6 +255,29 @@ func (s *UploadService) owner(principal *AuthPrincipal, libraryID int64) (db.Upl
 		return db.UploadOwner{}, ErrUploadUnavailable
 	}
 	return db.UploadOwner{LibraryID: libraryID, UserID: principal.User.ID, SessionID: principal.Session.ID}, nil
+}
+
+// processUploadQueue walks a durable queue in storage-key order. Item failures
+// leave work queued for the next pass and let the current pass continue.
+func processUploadQueue(ctx context.Context, keysAfter func(context.Context, string) ([]string, error), process func(context.Context, string) error) error {
+	after := ""
+	var firstErr error
+	for ctx.Err() == nil {
+		keys, err := keysAfter(ctx, after)
+		if err != nil || len(keys) == 0 {
+			return errors.Join(firstErr, err)
+		}
+		for _, key := range keys {
+			if ctx.Err() != nil {
+				break
+			}
+			if err := process(ctx, key); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		after = keys[len(keys)-1]
+	}
+	return errors.Join(firstErr, ctx.Err())
 }
 
 // A checksum or length error is reported before Put sees EOF, so the local

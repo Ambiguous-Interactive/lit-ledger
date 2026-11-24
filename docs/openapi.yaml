@@ -564,6 +564,7 @@ paths:
         the status. EPUB metadata appears when the format check finishes.
         An invalid EPUB is rejected. If the staged bytes are missing or changed,
         the status returns to uploading so the uploader can resend the same bytes.
+        When a malware scanner is configured, scanStatus shows its progress and verdict.
       tags:
         - uploads
       parameters:
@@ -2019,6 +2020,10 @@ components:
           type: string
           description: Owner-only reason why background validation failed.
           enum: [invalid_epub, content_mismatch]
+        scanStatus:
+          type: string
+          description: Malware scan state. Failed scans are retried. A detection rejects the upload.
+          enum: [scanning, clean, infected, failed]
         createdAt:
           type: string
           format: date-time

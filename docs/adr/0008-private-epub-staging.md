@@ -64,4 +64,14 @@ A write grant is required when recording
 the result. The [W3C EPUB 3.3 container specification](https://www.w3.org/TR/epub-33/#sec-ocf)
 defines identification and the package lookup.
 
+An opt-in malware worker scans format-checked bytes through a private local
+ClamAV socket. It streams the same bytes it verifies against the reserved
+digest, holds the session guard, and rechecks write access when recording the
+verdict. New uploads wake the worker for first scans. Interrupted or failed
+scans run again on startup or on the next minute tick.
+Only a complete clean reply records a clean result. A detection rejects the
+session, which makes it eligible for the existing private cleanup. The worker
+records terminal verdicts without daemon diagnostics or detection names.
+[ClamAV streaming protocol](https://docs.clamav.net/manual/Usage/ClamdProtocol.html)
+
 S3 requires its own multipart lifecycle.

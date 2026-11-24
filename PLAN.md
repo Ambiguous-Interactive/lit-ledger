@@ -142,8 +142,8 @@ S3 storage.
 
 ### Implementation
 
-- [ ] Extend background upload processing with a malware scanning hook,
-      cover extraction/generation, and OPDS/feed refresh.
+- [ ] Extend background upload processing with cover extraction/generation and
+      OPDS/feed refresh.
 - [ ] Implement the S3 provider for AWS. `internal/storage` already defines the
       `Provider` boundary, the optional `MultipartProvider` / `PresignProvider`
       capabilities, the `STORAGE_*` environment contract, and the local
@@ -158,8 +158,8 @@ S3 storage.
     failed-session scratch keys.
   - credentials from AWS task roles/instance identity, never persisted access
     keys in app config.
-- [ ] Extend private staged uploads with `scanning`, `clean`, `infected`,
-      `failed`, and `quarantined` processing states.
+- [ ] Add a `quarantined` state and retention policy for staged objects that
+      require review before removal.
 - [ ] Add `storage_assets` or equivalent, tracking storage provider, storage key,
       hash, size, MIME/sniffed type, original filename, uploader user ID, library
       ID, scan status, and created/updated timestamps.

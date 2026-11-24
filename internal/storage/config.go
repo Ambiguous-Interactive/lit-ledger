@@ -3,6 +3,7 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -37,6 +38,9 @@ type Config struct {
 
 	// LocalRoot is the directory KindLocal stores objects under.
 	LocalRoot string
+
+	// ClamdSocket enables malware scanning through a private Unix-domain socket.
+	ClamdSocket string
 
 	// Bucket is the KindS3 bucket name.
 	Bucket string
@@ -76,6 +80,9 @@ type Config struct {
 // replacement. Refusing at configuration time turns that data-loss bug into a
 // boot failure the operator sees immediately.
 func (c Config) Validate() error {
+	if c.ClamdSocket != "" && (c.Kind != KindLocal || !filepath.IsAbs(c.ClamdSocket) || strings.ContainsRune(c.ClamdSocket, 0)) {
+		return errors.New("storage: STORAGE_CLAMD_SOCKET requires local storage and an absolute Unix socket path")
+	}
 	switch c.Kind {
 	case KindLocal:
 		return c.validateLocal()

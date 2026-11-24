@@ -1,0 +1,217 @@
+//go:build unix
+
+package api_test
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/labstack/echo/v5"
+	"github.com/wallstop/lit-ledger/internal/api"
+	"github.com/wallstop/lit-ledger/internal/config"
+	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/testutil"
+)
+
+func TestLocalUploadSessionScansWithClamAV(t *testing.T) {
+	const timeout = 5 * time.Second
+
+	socket := testutil.TempUnixSocketPath(t, "clamd.sock")
+	listener := testutil.MustListenUnixSocket(t, socket).(*net.UnixListener)
+	t.Cleanup(func() { _ = listener.Close() })
+	dir := t.TempDir()
+	t.Setenv("DATA_DIR", dir)
+	t.Setenv("DB_PATH", filepath.Join(dir, "test.db"))
+	t.Setenv("STORAGE_PROVIDER", "local")
+	t.Setenv("STORAGE_LOCAL_ROOT", filepath.Join(dir, "media"))
+	t.Setenv("STORAGE_PRODUCTION", "false")
+	t.Setenv("STORAGE_CLAMD_SOCKET", socket)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, database := setupTestServerWithoutDefaultAuth(t, cfg)
+	library := seedBookAuthzLibrary(t, database, "Scan intake")
+	uploader := seedBookAuthzPrincipal(t, database, "scan-uploader@example.test")
+	reader := seedBookAuthzPrincipal(t, database, "scan-reader@example.test")
+	seedBookAuthzMembership(t, database, library.ID, uploader.UserID, models.InvitationRoleContributor)
+	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleReader)
+
+	startServer := func() (*echo.Echo, func() error) {
+		t.Helper()
+		e := echo.New()
+		e.HTTPErrorHandler = api.ErrorHandler
+		workers := api.RegisterRoutes(e, database, cfg, nil, nil, nil, nil)
+		t.Cleanup(workers.StopBackground)
+		if err := workers.IdentityCleanup.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		stop := func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			return workers.IdentityCleanup.Stop(ctx)
+		}
+		t.Cleanup(func() {
+			if err := stop(); err != nil {
+				t.Error(err)
+			}
+		})
+		return e, stop
+	}
+	e, stop := startServer()
+
+	content := privateIntakeEPUB(t)
+	stage := func(id string, status int, message string) string {
+		t.Helper()
+		query := fmt.Sprintf("?libraryId=%d&uploadId=%s", library.ID, id)
+		session := "/api/upload-sessions" + query
+		reservation := fmt.Sprintf(`{"fileName":"Upload.epub","sizeBytes":%d,"sha256":"%x"}`, len(content), sha256.Sum256([]byte(content)))
+		headers := bearer(uploader.Token)
+		if rec := doRequestWithHeaders(t, e, http.MethodPut, session, reservation, headers); rec.Code != http.StatusOK {
+			t.Fatalf("reserving EPUB returned %d: %s", rec.Code, rec.Body)
+		}
+		headers["Content-Type"] = "application/octet-stream"
+		deadline := time.Now().Add(timeout)
+		for {
+			rec := doRequestWithHeaders(t, e, http.MethodPut, "/api/upload-session-content"+query, content, headers)
+			body := rec.Body.String()
+			if rec.Code == http.StatusConflict && strings.Contains(body, `"message":"upload staging is busy. Retry this request."`) && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			if rec.Code != status || (message != "" && !strings.Contains(body, `"message":"`+message+`"`)) {
+				t.Fatalf("staging EPUB returned %d: %s, want %d and message %q", rec.Code, body, status, message)
+			}
+			break
+		}
+		return session
+	}
+
+	receive := func() net.Conn {
+		t.Helper()
+		if err := listener.SetDeadline(time.Now().Add(timeout)); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatalf("ClamAV did not receive a staged EPUB: %v", err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			t.Fatal(err)
+		}
+		input := bufio.NewReader(conn)
+		if command, err := input.ReadString(0); err != nil || command != "zINSTREAM\x00" {
+			t.Fatalf("ClamAV command = %q, error=%v", command, err)
+		}
+		var received strings.Builder
+		for {
+			var size uint32
+			if err := binary.Read(input, binary.BigEndian, &size); err != nil {
+				t.Fatal(err)
+			}
+			if size == 0 {
+				break
+			}
+			if int64(size) > int64(len(content)-received.Len()) {
+				t.Fatalf("scanner received excess bytes: %d", size)
+			}
+			if _, err := io.CopyN(&received, input, int64(size)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if received.String() != content {
+			t.Fatal("ClamAV received a different file")
+		}
+		return conn
+	}
+	reply := func(conn net.Conn, verdict string) {
+		t.Helper()
+		if _, err := io.WriteString(conn, verdict+"\x00"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(url, status, scanStatus string) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for {
+			rec := doRequestWithHeaders(t, e, http.MethodGet, url, "", bearer(uploader.Token))
+			body := rec.Body.String()
+			if rec.Code == http.StatusOK && strings.Contains(body, `"status":"`+status+`"`) &&
+				strings.Contains(body, `"scanStatus":"`+scanStatus+`"`) {
+				if strings.Contains(body, socket) || strings.Contains(body, "TestThreat") || strings.Contains(body, "scanner busy") {
+					t.Fatalf("private scanner details leaked: %s", body)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waiting for %s/%s: HTTP %d, %s", status, scanStatus, rec.Code, body)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	const retryID = "79d0b601-f027-4db6-a1b2-169aa43fc9e2"
+	session := stage(retryID, http.StatusOK, "")
+	conn := receive()
+	expect(session, "uploaded", "scanning")
+	reply(conn, "stream: scanner busy ERROR")
+	expect(session, "uploaded", "failed")
+	stage(retryID, http.StatusOK, "")
+	if rec := doRequestWithHeaders(t, e, http.MethodGet, session, "", bearer(reader.Token)); rec.Code != http.StatusNotFound {
+		t.Fatalf("reader accessed private scan status: %d, %s", rec.Code, rec.Body)
+	}
+
+	const infectedID = "8ec0befb-53d0-45b1-ab6d-99f189c8715a"
+	infected := stage(infectedID, http.StatusOK, "")
+	conn = receive()
+	expect(infected, "uploaded", "scanning")
+	expect(session, "uploaded", "failed")
+	reply(conn, "stream: TestThreat FOUND")
+	expect(infected, "rejected", "infected")
+	stage(infectedID, http.StatusConflict, "resource already exists")
+	infectedPath := filepath.Join(cfg.Storage.LocalRoot, "intake", fmt.Sprint(library.ID), fmt.Sprint(uploader.UserID), infectedID, "ebook")
+	if _, err := os.Stat(infectedPath); err != nil {
+		t.Fatalf("checking infected bytes before startup cleanup: %v", err)
+	}
+
+	const restartID = "fdbc4bd1-0ca5-488a-88ac-3d31bd668fb8"
+	interrupted := stage(restartID, http.StatusOK, "")
+	conn = receive()
+	expect(interrupted, "uploaded", "scanning")
+	if err := stop(); err != nil {
+		t.Fatalf("worker did not stop while awaiting ClamAV verdict: %v", err)
+	}
+	expect(interrupted, "uploaded", "scanning")
+	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("stopping worker did not close the scanner connection: %v", err)
+	}
+
+	e, _ = startServer()
+	conn = receive()
+	expect(session, "uploaded", "scanning")
+	reply(conn, "stream: OK")
+	expect(session, "uploaded", "clean")
+	reply(receive(), "stream: OK")
+	expect(interrupted, "uploaded", "clean")
+	if _, err := os.Stat(infectedPath); !os.IsNotExist(err) {
+		t.Fatalf("startup cleanup left infected bytes in place: %v", err)
+	}
+	expect(infected, "rejected", "infected")
+}

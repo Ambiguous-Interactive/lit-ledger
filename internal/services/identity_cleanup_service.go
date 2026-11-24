@@ -16,7 +16,7 @@ import (
 const defaultIdentityCleanupInterval = time.Hour
 
 // A periodic retry covers interrupted transfers and work queued by another server.
-const uploadValidationRetryInterval = time.Minute
+const uploadRetryInterval = time.Minute
 
 // defaultSessionRetention is how long terminal (revoked or expired) sessions
 // are kept for audit before the sweeper deletes them.
@@ -56,8 +56,8 @@ type IdentityCleanupConfig struct {
 
 // IdentityCleanupService periodically purges ephemeral identity rows: expired
 // OIDC auth states, and terminal sessions/invitations past their retention
-// window. When local staging is enabled, it also manages a separate EPUB
-// validation loop so hashing and parsing cannot hold up scheduled cleanup.
+// window. It manages private EPUB validation and scanning in separate workers
+// so processing an upload cannot hold up scheduled cleanup.
 type IdentityCleanupService struct {
 	oidc                oidcAuthStatePurger
 	sessions            sessionPurger
@@ -120,8 +120,8 @@ func (s *IdentityCleanupService) WithUploadStaging(uploads *UploadService) *Iden
 	return s
 }
 
-// Start launches the sweeper and, when configured, the upload validation
-// worker. It runs an initial sweep, then repeats until Stop cancels it.
+// Start launches the sweeper and configured upload workers. It runs an
+// initial sweep, then repeats until Stop cancels it.
 // Calling Start twice is a no-op.
 func (s *IdentityCleanupService) Start(ctx context.Context) error {
 	s.mu.Lock()
@@ -153,13 +153,19 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 
 	s.safeSweep(ctx)
 
-	if s.uploadStaging != nil && s.uploadStaging.validationWake != nil {
-		validationDone := make(chan struct{})
-		go func() {
-			defer close(validationDone)
-			s.runUploadValidation(ctx)
-		}()
-		defer func() { <-validationDone }()
+	var uploads sync.WaitGroup
+	defer uploads.Wait()
+	if staging := s.uploadStaging; staging != nil {
+		if staging.validationWake != nil {
+			uploads.Go(func() {
+				s.runUploadWork(ctx, staging.validationWake, "upload validation", func(ctx context.Context, _ bool) error {
+					return staging.ValidatePending(ctx)
+				})
+			})
+		}
+		if staging.scanWake != nil {
+			uploads.Go(func() { s.runUploadWork(ctx, staging.scanWake, "upload scan", staging.scanPending) })
+		}
 	}
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
@@ -173,30 +179,30 @@ func (s *IdentityCleanupService) run(ctx context.Context) {
 	}
 }
 
-func (s *IdentityCleanupService) runUploadValidation(ctx context.Context) {
-	ticker := time.NewTicker(uploadValidationRetryInterval)
+func (s *IdentityCleanupService) runUploadWork(ctx context.Context, wake <-chan struct{}, activity string, work func(context.Context, bool) error) {
+	ticker := time.NewTicker(uploadRetryInterval)
 	defer ticker.Stop()
-	s.safeValidateUploads(ctx)
+	s.safeUploadWork(ctx, activity, work, true)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.uploadStaging.validationWake:
-			s.safeValidateUploads(ctx)
+		case <-wake:
+			s.safeUploadWork(ctx, activity, work, false)
 		case <-ticker.C:
-			s.safeValidateUploads(ctx)
+			s.safeUploadWork(ctx, activity, work, true)
 		}
 	}
 }
 
-func (s *IdentityCleanupService) safeValidateUploads(ctx context.Context) {
+func (s *IdentityCleanupService) safeUploadWork(ctx context.Context, activity string, work func(context.Context, bool) error, retry bool) {
 	defer func() {
 		if recover() != nil {
-			s.logger.Error("upload validation: panic recovered", slog.String("stack", string(debug.Stack())))
+			s.logger.Error("upload worker panic recovered", slog.String("worker", activity), slog.String("stack", string(debug.Stack())))
 		}
 	}()
-	if err := s.uploadStaging.ValidatePending(ctx); err != nil && ctx.Err() == nil {
-		s.logger.Error("upload validation: pass failed", slog.Any("error", err))
+	if err := work(ctx, retry); err != nil && ctx.Err() == nil {
+		s.logger.Error("upload worker pass failed", slog.String("worker", activity), slog.Any("error", err))
 	}
 }
 

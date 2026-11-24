@@ -1,0 +1,76 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/wallstop/lit-ledger/internal/models"
+)
+
+const uploadNeedsScan = `status = 'uploaded' AND epub_title <> '' AND purge_requested_at IS NULL`
+
+// ScanKeys returns a page of format-checked uploads awaiting a scan. Scheduled
+// passes can also include failed and interrupted scans.
+func (r *UploadSessionRepository) ScanKeys(ctx context.Context, after string, retry bool) ([]string, error) {
+	return r.storageKeyPage(ctx, after, `SELECT storage_key FROM upload_sessions
+		WHERE storage_key > ? AND status = 'uploaded' AND epub_title <> '' AND purge_requested_at IS NULL
+		AND scan_status IN ('', 'scanning', 'failed') AND (? OR scan_status = '')
+		ORDER BY storage_key LIMIT ?`, retry)
+}
+
+// StartScan claims an eligible upload. The caller holds the object guard for
+// the entire scan, so a persisted scanning row here means an interrupted scan.
+func (r *UploadSessionRepository) StartScan(ctx context.Context, key string, retry bool) (*models.UploadSession, error) {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE upload_sessions SET scan_status = 'scanning', updated_at = ?
+		WHERE storage_key = ? AND ` + uploadNeedsScan + ` AND scan_status IN ('', 'scanning', 'failed')
+		AND (? OR scan_status = '') AND NOT ` + uploadCleanupRequired + ` RETURNING ` + uploadSessionColumns)
+	//#nosec G701 -- fixed, dialect-rewritten SQL with bound values
+	return scanUploadSession(r.db.Writer().QueryRowContext(ctx, query, models.Now(), key, retry))
+}
+
+// FinishScan stores a verdict while the upload still has its write grant.
+// Content mismatches restore the original reservation for a same-ID transfer.
+func (r *UploadSessionRepository) FinishScan(ctx context.Context, key string, verdict models.UploadScanStatus, mismatch bool) error {
+	status, validationError, event := models.UploadUploaded, models.UploadValidationError(""), ""
+	switch {
+	case mismatch:
+		status, verdict, validationError, event = models.UploadUploading, "", models.UploadContentMismatch, "upload.content_mismatch"
+	case verdict == models.UploadScanClean:
+		event = "upload.scan_clean"
+	case verdict == models.UploadScanInfected:
+		status, event = models.UploadRejected, "upload.scan_infected"
+	case verdict != models.UploadScanFailed:
+		return errors.New("invalid upload scan verdict")
+	}
+	keepMetadata := status == models.UploadUploaded
+	_, err := r.withTx(ctx, func(tx *sql.Tx) (*models.UploadSession, error) {
+		now := models.Now()
+		query := r.db.Dialect().RewritePlaceholders(`
+			UPDATE upload_sessions SET status = ?, scan_status = ?, validation_error = ?, updated_at = ?,
+				epub_title = CASE WHEN ? THEN epub_title ELSE '' END,
+				epub_creator = CASE WHEN ? THEN epub_creator ELSE '' END
+			WHERE storage_key = ? AND ` + uploadNeedsScan + ` AND scan_status = 'scanning'
+			AND NOT ` + uploadCleanupRequired + ` RETURNING library_id, uploader_user_id, id`)
+		var libraryID, uploaderID int64
+		var id string
+		//#nosec G701 -- fixed, dialect-rewritten SQL with bound values
+		err := tx.QueryRowContext(ctx, query, status, verdict, validationError, now, keepMetadata, keepMetadata, key).
+			Scan(&libraryID, &uploaderID, &id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, uploadSessionError(err)
+		}
+		if event != "" {
+			_, err = r.audit.RecordTx(ctx, tx, &models.AuditEvent{
+				OccurredAt: now, LibraryID: &libraryID, TargetType: "upload_session", TargetID: id,
+				EventType: event, Outcome: "success", TargetUserID: &uploaderID,
+			})
+		}
+		return nil, err
+	})
+	return err
+}
