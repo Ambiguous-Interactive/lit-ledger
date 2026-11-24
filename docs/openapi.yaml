@@ -855,6 +855,32 @@ paths:
           description: The book was not found or is outside the caller's scope.
         "500":
           description: The server could not list attachments.
+    delete:
+      operationId: removeBookEPUBAsset
+      summary: Remove one published EPUB copy from its library.
+      description: >-
+        An administrator of the owning library or the instance can remove a
+        published copy. The catalog stops serving the copy immediately, and
+        storage cleanup removes its bytes. The book and edition are preserved.
+      tags: [uploads]
+      parameters:
+        - name: assetId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The copy was removed from the catalog.
+        "400":
+          description: Invalid attachment ID.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The attachment was not found or is outside the caller's administrative scope.
+        "500":
+          description: The server could not remove the attachment.
   /api/book-epub-asset-download:
     get:
       operationId: downloadBookEPUBAsset

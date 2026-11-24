@@ -193,6 +193,11 @@ classifications:
     classification: library-scoped
     rationale: >-
       List published EPUB attachments of a book after checking library read access.
+  - method: DELETE
+    path: /api/book-epub-assets
+    classification: library-scoped
+    rationale: >-
+      Detach a published EPUB only for a current administrator of its owning library or the instance.
   - method: GET
     path: /api/book-epub-asset-download
     classification: library-scoped

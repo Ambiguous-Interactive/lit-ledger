@@ -110,6 +110,11 @@ If the result is uncertain, use **Check status** before confirming again.
 If the server needs replacement bytes, select the original EPUB and
 retry the upload with the same upload ID.
 
+Library and instance administrators can select **Remove** beside an uploaded
+EPUB in **Available as** and confirm with **Remove EPUB**. The selected copy
+disappears from the library immediately. Its bytes are removed by scheduled
+cleanup. The edition, other copies, and print loans are preserved.
+
 An unavailable scanner leaves the upload queued for retry. A detection rejects
 the upload and the regular private cleanup removes its bytes. Leaving the
 socket unset pauses scanning and preserves existing verdicts. Edition review

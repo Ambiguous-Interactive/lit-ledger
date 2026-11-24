@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -98,6 +99,46 @@ func (r *UploadSessionRepository) GetPublishedEPUBMedia(ctx context.Context, id 
 	err := r.db.Reader().QueryRowContext(ctx, query, args...).
 		Scan(&media.StorageKey, &media.SizeBytes, &media.BookID, &media.LibraryID, &media.Title)
 	return media, uploadSessionError(err)
+}
+
+// RemovePublishedEPUB detaches one published copy and leaves its bytes for
+// cleanup after the durable catalog and audit changes commit.
+func (r *UploadSessionRepository) RemovePublishedEPUB(ctx context.Context, id string, userID, sessionID int64) error {
+	if err := requirePositiveUserID("EPUB asset removal", userID); err != nil {
+		return err
+	}
+	_, err := withDurablePublicationTx(ctx, r.db, "remove published EPUB", func(tx *sql.Tx) (int64, error) {
+		query := r.db.Dialect().RewritePlaceholders(`
+			UPDATE storage_assets SET edition_id = NULL
+			WHERE id = ? AND published_at IS NOT NULL
+			  AND EXISTS (
+			      SELECT 1 FROM editions e JOIN books b ON b.id = e.book_id
+			      WHERE e.id = storage_assets.edition_id AND b.library_id = storage_assets.library_id
+			  )
+			  AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = 'active')
+			  AND (EXISTS (SELECT 1 FROM instance_admins WHERE user_id = ?) OR EXISTS (
+			      SELECT 1 FROM library_memberships m
+			      WHERE m.library_id = storage_assets.library_id AND m.user_id = ?
+			        AND m.role = 'library_admin' AND m.revoked_at IS NULL
+			  ))
+			RETURNING library_id`)
+		var libraryID int64
+		//#nosec G701 -- fixed, dialect-rewritten SQL with bound asset and user IDs
+		if err := tx.QueryRowContext(ctx, query, id, userID, userID, userID).Scan(&libraryID); err != nil {
+			return 0, uploadSessionError(err)
+		}
+		var actorSessionID *int64
+		if sessionID > 0 {
+			actorSessionID = &sessionID
+		}
+		_, err := r.audit.RecordTx(ctx, tx, &models.AuditEvent{
+			OccurredAt: models.Now(), EventType: models.AuditEventEPUBAssetRemoved, Outcome: models.AuditOutcomeSuccess,
+			ActorUserID: &userID, ActorSessionID: actorSessionID, LibraryID: &libraryID,
+			TargetType: models.AuditTargetEPUBAsset, TargetID: id,
+		})
+		return libraryID, err
+	})
+	return err
 }
 
 // CleanupEPUBAssetIDs pages abandoned copies and deleted catalog attachments.

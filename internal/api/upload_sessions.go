@@ -140,17 +140,37 @@ func (h uploadSessionHandler) ListPublishedEPUBs(c *echo.Context) error {
 	})
 }
 
-func (h uploadSessionHandler) DownloadEPUB(c *echo.Context) error {
-	resp := c.Response()
-	resp.Header().Set(echo.HeaderCacheControl, epubDownloadCachePolicy)
+func publishedEPUBRequest(c *echo.Context) (*services.AuthPrincipal, uuid.UUID, error) {
 	principal, err := requireAuthenticatedPrincipal(c)
 	if err != nil {
-		return handleError(c, err)
+		return nil, uuid.Nil, err
 	}
 	rawID := c.QueryParam("assetId")
 	id, err := uuid.Parse(rawID)
 	if err != nil || id == uuid.Nil || len(rawID) != 36 {
-		return handleError(c, &services.ValidationError{Field: "assetId", Message: "must be a UUID"})
+		return nil, uuid.Nil, &services.ValidationError{Field: "assetId", Message: "must be a UUID"}
+	}
+	return principal, id, nil
+}
+
+func (h uploadSessionHandler) RemovePublishedEPUB(c *echo.Context) error {
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+	principal, id, err := publishedEPUBRequest(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	if err := h.service.RemovePublishedEPUB(c.Request().Context(), principal, id); err != nil {
+		return handleError(c, err)
+	}
+	return c.NoContent(http.StatusNoContent)
+}
+
+func (h uploadSessionHandler) DownloadEPUB(c *echo.Context) error {
+	resp := c.Response()
+	resp.Header().Set(echo.HeaderCacheControl, epubDownloadCachePolicy)
+	principal, id, err := publishedEPUBRequest(c)
+	if err != nil {
+		return handleError(c, err)
 	}
 	req := c.Request()
 	file, media, err := h.service.OpenPublishedEPUB(req.Context(), principal, id)

@@ -49,6 +49,11 @@ func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipa
 	if err != nil {
 		return nil, err
 	}
+	s.publishEPUBCatalogChange(ctx)
+	return asset, nil
+}
+
+func (s *UploadService) publishEPUBCatalogChange(ctx context.Context) {
 	if s.bus != nil {
 		// The shared topic can refresh catalog views without exposing book or
 		// attachment identifiers to subscribers from other libraries.
@@ -58,7 +63,6 @@ func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipa
 			eventbus.WithInvalidate([]string{"books"}),
 		))
 	}
-	return asset, nil
 }
 
 func (s *UploadService) copyEPUBForPublication(ctx context.Context, prepared db.EPUBPublication) error {
@@ -93,6 +97,18 @@ func (s *UploadService) ListPublishedEPUBs(ctx context.Context, principal *AuthP
 		return nil, ErrUnauthenticated
 	}
 	return s.sessions.ListPublishedEPUBs(ctx, bookID, principal.User.ID)
+}
+
+// RemovePublishedEPUB removes a copy from the catalog for all library readers.
+func (s *UploadService) RemovePublishedEPUB(ctx context.Context, principal *AuthPrincipal, id uuid.UUID) error {
+	if principal == nil {
+		return ErrUnauthenticated
+	}
+	if err := s.sessions.RemovePublishedEPUB(ctx, id.String(), principal.User.ID, principal.Session.ID); err != nil {
+		return err
+	}
+	s.publishEPUBCatalogChange(ctx)
+	return nil
 }
 
 // OpenPublishedEPUB opens a clean library asset after checking current reader access.

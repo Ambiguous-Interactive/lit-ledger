@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
   useParams,
   Link,
@@ -72,6 +72,7 @@ import {
 import { CalibreBookHistoryDialog } from "@/components/CalibreBookHistoryDialog";
 import { DownloadFormatButton } from "@/components/DownloadFormatButton";
 import { PrivateEPUBUpload } from "@/components/PrivateEPUBUpload";
+import { RemoveEPUBCopyDialog } from "@/components/RemoveEPUBCopyDialog";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 const legacyEditionFormats = new Set([
@@ -196,6 +197,29 @@ function BookDetail() {
   // events refresh the per-book loan history through its loans-prefixed key.
   useRealtimeInvalidate(["books", "loans"]);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [epubRemoval, setEPUBRemoval] = useState<{
+    bookId: number;
+    scopeId: number;
+    assetId: string;
+    label: string;
+    trigger: HTMLButtonElement;
+  }>();
+  const [epubRemovalResult, setEPUBRemovalResult] = useState<{
+    bookId: number;
+    scopeId: number;
+    outcome: "removed" | "unconfirmed";
+  }>();
+  const [removalRouteId, setRemovalRouteId] = useState(id);
+  if (removalRouteId !== id) {
+    setRemovalRouteId(id);
+    setEPUBRemoval(undefined);
+    setEPUBRemovalResult(undefined);
+  }
+  const availableAsTitle = useRef<HTMLDivElement>(null);
+  const removalStatus = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    removalStatus.current?.focus();
+  }, [epubRemovalResult]);
   const [publicationAcknowledgment, setPublicationAcknowledgment] = useState<{
     bookId: number;
     scopeId: number;
@@ -229,14 +253,15 @@ function BookDetail() {
     bookQuery.data?.data?.editions?.some(isEPUBEdition) ?? false;
   const canLoadPublishedEPUBs =
     hasEPUBEdition && readerId !== undefined && !!authorizationScope;
+  const epubQueryKey = [
+    "books",
+    bookId,
+    "epub-assets",
+    readerId,
+    authorizationScope?.id,
+  ] as const;
   const publishedEPUBsQuery = useQuery({
-    queryKey: [
-      "books",
-      bookId,
-      "epub-assets",
-      readerId,
-      authorizationScope?.id,
-    ],
+    queryKey: epubQueryKey,
     queryFn: ({ signal }) => {
       if (!authorizationScope) throw new Error("No validated reader session");
       return getBookEPUBAssets(
@@ -361,6 +386,28 @@ function BookDetail() {
       </div>
     ) : undefined;
   const bookLibraryRole = principal?.libraryRoles[String(book.libraryId)];
+  const canRemoveEPUB =
+    !!authorizationScope &&
+    !authorizationScope.signal.aborted &&
+    !!(principal?.instanceAdmin || bookLibraryRole === "library_admin");
+  const selectedEPUB =
+    canRemoveEPUB &&
+    epubRemoval?.bookId === bookId &&
+    epubRemoval.scopeId === authorizationScope?.id
+      ? epubRemoval
+      : undefined;
+  const showEPUBRemovalStatus =
+    epubRemovalResult?.bookId === bookId &&
+    epubRemovalResult.scopeId === authorizationScope?.id &&
+    !authorizationScope.signal.aborted;
+  const refreshEPUBCopies = () =>
+    queryClient.invalidateQueries({ queryKey: epubQueryKey, exact: true });
+  const reportEPUBRemoval = (outcome: "removed" | "unconfirmed") => {
+    if (!authorizationScope || authorizationScope.signal.aborted) return;
+    setEPUBRemoval(undefined);
+    setEPUBRemovalResult({ bookId, scopeId: authorizationScope.id, outcome });
+    void refreshEPUBCopies();
+  };
   const canStageEPUB =
     Number.isSafeInteger(book.libraryId) &&
     book.libraryId > 0 &&
@@ -385,6 +432,13 @@ function BookDetail() {
       const copies = epubCopiesByEdition.get(asset.editionId);
       if (copies) copies.push(asset);
       else epubCopiesByEdition.set(asset.editionId, [asset]);
+    }
+  }
+  const epubCopyNumbers = new Map<string, number>();
+  for (const edition of book.editions ?? []) {
+    if (!isEPUBEdition(edition)) continue;
+    for (const asset of epubCopiesByEdition.get(edition.id) ?? []) {
+      epubCopyNumbers.set(asset.id, epubCopyNumbers.size + 1);
     }
   }
 
@@ -662,9 +716,62 @@ function BookDetail() {
       {book.editions && book.editions.length > 0 && (
         <Card data-testid="available-as-strip">
           <CardHeader>
-            <CardTitle>Available as</CardTitle>
+            <CardTitle ref={availableAsTitle} tabIndex={-1}>
+              Available as
+            </CardTitle>
           </CardHeader>
           <CardContent>
+            {showEPUBRemovalStatus && (
+              <p
+                ref={removalStatus}
+                tabIndex={-1}
+                role="status"
+                className="mb-2 text-sm"
+              >
+                {epubRemovalResult.outcome === "removed"
+                  ? "EPUB copy removed."
+                  : "Removal outcome is unconfirmed. Check the EPUB list."}
+              </p>
+            )}
+            {selectedEPUB && authorizationScope && (
+              <RemoveEPUBCopyDialog
+                assetId={selectedEPUB.assetId}
+                label={selectedEPUB.label}
+                authorizationSignal={authorizationScope.signal}
+                onCancel={() => {
+                  setEPUBRemoval(undefined);
+                  if (selectedEPUB.trigger.isConnected)
+                    selectedEPUB.trigger.focus();
+                  else availableAsTitle.current?.focus();
+                }}
+                onStoppedWaiting={() => reportEPUBRemoval("unconfirmed")}
+                onRemoved={() => {
+                  void queryClient.cancelQueries({
+                    queryKey: epubQueryKey,
+                    exact: true,
+                  });
+                  queryClient.setQueryData(
+                    epubQueryKey,
+                    (current: typeof publishedEPUBsQuery.data) => {
+                      if (!current) return current;
+                      const data = current.data.filter(
+                        (asset) => asset.id !== selectedEPUB.assetId,
+                      );
+                      return {
+                        data,
+                        meta: {
+                          total: data.length,
+                          limit: data.length,
+                          offset: 0,
+                        },
+                      };
+                    },
+                  );
+                  reportEPUBRemoval("removed");
+                }}
+                onUnavailable={() => void refreshEPUBCopies()}
+              />
+            )}
             <ul
               role="list"
               aria-label="Available editions"
@@ -722,31 +829,57 @@ function BookDetail() {
                         aria-label="Uploaded EPUB copies"
                         className="mt-2 space-y-2"
                       >
-                        {epubCopies.map((asset, index) => {
+                        {epubCopies.map((asset) => {
                           const copyNumber =
-                            epubCopies.length > 1 ? index + 1 : undefined;
+                            epubCopyNumbers.size > 1
+                              ? epubCopyNumbers.get(asset.id)
+                              : undefined;
+                          const copySuffix = copyNumber
+                            ? ` copy ${copyNumber}`
+                            : "";
+                          const label = `Uploaded EPUB${copySuffix}`;
                           return (
                             <li
                               key={`${authorizationScope.id}:${asset.id}`}
                               className="flex flex-wrap items-center justify-between gap-2"
                             >
                               <div className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
-                                <span>
-                                  {copyNumber
-                                    ? `Uploaded EPUB copy ${copyNumber}`
-                                    : "Uploaded EPUB"}
-                                </span>
+                                <span>{label}</span>
                                 <span>{formatBytes(asset.sizeBytes)}</span>
                                 <time dateTime={asset.publishedAt}>
                                   {formatDate(asset.publishedAt)}
                                 </time>
                               </div>
-                              <DownloadFormatButton
-                                assetId={asset.id}
-                                authorizationSignal={authorizationScope.signal}
-                                bookTitle={book.title}
-                                copyNumber={copyNumber}
-                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                <DownloadFormatButton
+                                  assetId={asset.id}
+                                  authorizationSignal={
+                                    authorizationScope.signal
+                                  }
+                                  bookTitle={book.title}
+                                  copyNumber={copyNumber}
+                                />
+                                {canRemoveEPUB && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label={`Remove uploaded EPUB${copySuffix}`}
+                                    onClick={(event) => {
+                                      setEPUBRemovalResult(undefined);
+                                      setEPUBRemoval({
+                                        bookId,
+                                        scopeId: authorizationScope.id,
+                                        assetId: asset.id,
+                                        label,
+                                        trigger: event.currentTarget,
+                                      });
+                                    }}
+                                  >
+                                    Remove
+                                  </Button>
+                                )}
+                              </div>
                             </li>
                           );
                         })}

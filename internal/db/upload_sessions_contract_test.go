@@ -368,6 +368,18 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 		t.Fatalf("reserving private publication: %+v, %v", first, err)
 	}
 	memberships := NewLibraryMembershipRepository(database)
+	removerID, err := NewUserRepository(database).Create(ctx, &models.User{DisplayName: "EPUB REMOVAL LIBRARIAN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := memberships.Upsert(ctx, &models.LibraryMembership{
+		LibraryID: owner.LibraryID, UserID: removerID, Role: models.InvitationRoleLibraryAdmin,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RemovePublishedEPUB(ctx, id, removerID, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removing an unpublished copy returned %v, want not found", err)
+	}
 	membership := &models.LibraryMembership{LibraryID: owner.LibraryID, UserID: owner.UserID, Role: models.InvitationRoleReader}
 	if err := memberships.Upsert(ctx, membership); err != nil {
 		t.Fatal(err)
@@ -442,6 +454,9 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.GetCleanupEPUBAsset(ctx, id); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("published attachment became eligible for cleanup: %v", err)
 	}
+	if err := repo.RemovePublishedEPUB(ctx, id, owner.UserID, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removing a copy as a contributor returned %v, want not found", err)
+	}
 	// Simulate erasure by a version that had no asset attribution cleanup.
 	tombstone := database.Dialect().RewritePlaceholders("UPDATE users SET status = 'deleted' WHERE id = ?")
 	//#nosec G701 -- dialect-rewritten test statement binds the fixture account
@@ -461,6 +476,15 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if err != nil || uploaderID != 0 || filename != "" || intakeKey != "" || editionID != existing {
 		t.Fatalf("erasure reconciliation did not preserve an anonymous library asset: owner=%d file=%q intake=%q edition=%d error=%v",
 			uploaderID, filename, intakeKey, editionID, err)
+	}
+	if err := repo.RemovePublishedEPUB(ctx, id, removerID, 0); err != nil {
+		t.Fatalf("removing an attached copy: %v", err)
+	}
+	if _, err := repo.GetPublishedEPUBMedia(ctx, id, removerID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removed attachment is still downloadable: %v", err)
+	}
+	if copy, err := repo.GetCleanupEPUBAsset(ctx, id); err != nil || copy.EditionID != 0 || copy.LibraryID != owner.LibraryID {
+		t.Fatalf("removed attachment did not queue an isolated copy for cleanup: %+v, %v", copy, err)
 	}
 }
 

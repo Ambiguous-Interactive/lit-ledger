@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Library administrators can remove one uploaded EPUB copy from Book Detail. The editions, other copies, and print loans remain available.
+
 - Contributors can publish a reviewed EPUB from Book Detail. Publication requires the saved choice to match the edition shown in the browser, and the download appears with that edition.
 
 - Contributors can compare a clean staged EPUB with the catalog book in Book Detail and save an existing or distinct EPUB edition choice before publishing.

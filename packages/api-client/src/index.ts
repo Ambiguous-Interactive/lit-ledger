@@ -296,6 +296,17 @@ export function downloadBookEPUBAsset(
   );
 }
 
+export function removeBookEPUBAsset(
+  query: { assetId: string },
+  options: ApiClientOptions = {},
+): Promise<void> {
+  return requestJson<void>(
+    "DELETE",
+    withQuery("/api/book-epub-assets", { assetId: query.assetId }),
+    options,
+  );
+}
+
 export function listBookEPUBAssets(
   query: { bookId: number },
   options: ApiClientOptions = {},

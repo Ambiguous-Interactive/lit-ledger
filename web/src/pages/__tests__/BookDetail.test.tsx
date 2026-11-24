@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import { http, HttpResponse } from "msw/http";
 import {
   act,
@@ -491,9 +492,165 @@ describe("BookDetail", () => {
       expect(
         within(edition).queryByRole("button", { name: /download/i }),
       ).toBeNull();
+      expect(
+        within(edition).queryByRole("button", {
+          name: /remove uploaded epub/i,
+        }),
+      ).toBeNull();
     } finally {
       save.mockRestore();
     }
+  });
+
+  it("refreshes published EPUBs after removal returns 404 and keeps the dialog feedback", async () => {
+    let listRequests = 0;
+    let removedElsewhere = false;
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({ libraryId: 2, editions: localEPUBEditions }),
+        ),
+      ),
+      http.get("/api/book-epub-assets", () => {
+        listRequests++;
+        return attachmentsResponse(removedElsewhere ? [] : [uploadedEPUB]);
+      }),
+      http.delete("/api/book-epub-assets", () => {
+        removedElsewhere = true;
+        return new HttpResponse(null, { status: 404 });
+      }),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    const remove = await screen.findByRole("button", {
+      name: "Remove uploaded EPUB",
+    });
+    await userEvent.click(remove);
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove uploaded EPUB?",
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Remove EPUB" }),
+    );
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "This EPUB copy is no longer available for removal.",
+    );
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+    expect(listRequests).toBeGreaterThanOrEqual(2);
+    expect(
+      screen.queryByRole("button", { name: "Download uploaded EPUB" }),
+    ).toBeNull();
+    await userEvent.click(cancel);
+    expect(screen.getByText("Available as", { exact: true })).toHaveFocus();
+  });
+
+  it("stops waiting on Escape and refreshes the list without confirming removal", async () => {
+    const deletion = deferredResponse();
+    let deletionSignal: AbortSignal | undefined;
+    let copyAvailable = true;
+    let listRequests = 0;
+    server.use(
+      http.get("/api/books/:id", () =>
+        HttpResponse.json(
+          bookResponse({ libraryId: 2, editions: localEPUBEditions }),
+        ),
+      ),
+      http.get("/api/book-epub-assets", () => {
+        listRequests++;
+        return attachmentsResponse(copyAvailable ? [uploadedEPUB] : []);
+      }),
+      http.delete("/api/book-epub-assets", ({ request }) => {
+        expect(new URL(request.url).searchParams.get("assetId")).toBe(
+          uploadedEPUB.id,
+        );
+        deletionSignal = request.signal;
+        return deletion.promise;
+      }),
+    );
+    renderWithProviders(<BookDetail />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove uploaded EPUB" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove uploaded EPUB?",
+    });
+    try {
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Remove EPUB" }),
+      );
+      await waitFor(() => expect(deletionSignal).toBeDefined());
+      copyAvailable = false;
+      await userEvent.keyboard("{Escape}");
+      expect(dialog).not.toBeInTheDocument();
+      expect(deletionSignal?.aborted).toBe(true);
+      expect(
+        screen.getByText(
+          "Removal outcome is unconfirmed. Check the EPUB list.",
+        ),
+      ).toHaveFocus();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "Download uploaded EPUB" }),
+        ).toBeNull(),
+      );
+      expect(listRequests).toBeGreaterThanOrEqual(2);
+      expect(screen.queryByText("EPUB copy removed.")).toBeNull();
+    } finally {
+      deletion.resolve(new HttpResponse(null, { status: 204 }));
+    }
+  });
+
+  it("closes the removal dialog when navigating between books and returning", async () => {
+    server.use(
+      http.get("/api/books/:id", ({ params }) =>
+        HttpResponse.json(
+          params.id === "1"
+            ? bookResponse({ libraryId: 2, editions: localEPUBEditions })
+            : bookResponse({ id: 2, title: "Another Book", libraryId: 2 }),
+        ),
+      ),
+      http.get("/api/book-epub-assets", () =>
+        attachmentsResponse([uploadedEPUB]),
+      ),
+    );
+    function BookNavigation() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button onClick={() => void navigate("/books/2")}>
+            Another book
+          </button>
+          <button onClick={() => void navigate(-1)}>Previous book</button>
+          <BookDetail />
+        </>
+      );
+    }
+    renderWithProviders(<BookNavigation />, {
+      initialEntries: ["/books/1"],
+      routePath: "/books/:id",
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Remove uploaded EPUB" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Remove uploaded EPUB?" }),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Another book" }));
+    await screen.findByRole("heading", { name: "Another Book" });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Previous book" }),
+    );
+    await screen.findByRole("button", { name: "Remove uploaded EPUB" });
+    expect(
+      screen.queryByRole("dialog", { name: "Remove uploaded EPUB?" }),
+    ).toBeNull();
   });
 
   it("hides a previous reader's attachments and aborts their download during an account switch", async () => {

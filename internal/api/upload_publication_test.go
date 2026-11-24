@@ -48,7 +48,21 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	seedBookAuthzMembership(t, database, otherLibrary.ID, outsider.UserID, models.InvitationRoleReader)
 	bookID := seedBookAuthzBook(t, database, models.Book{Title: "Publishing / Café\u202e", Source: "manual", LibraryID: library.ID})
 	editions := db.NewEditionsRepository(database)
-	if _, err := editions.Create(t.Context(), &models.Edition{BookID: bookID, Format: "paperback", IsPhysical: true, SourceID: "manual"}); err != nil {
+	printEditionID, err := editions.Create(t.Context(), &models.Edition{BookID: bookID, Format: "paperback", IsPhysical: true, SourceID: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var printInstanceID int64
+	if err := database.Writer().QueryRowContext(t.Context(), "INSERT INTO book_instances (edition_id, is_active) VALUES (?, 1) RETURNING id", printEditionID).Scan(&printInstanceID); err != nil {
+		t.Fatal(err)
+	}
+	contactID, err := db.NewContactRepository(database).Create(t.Context(), &models.Contact{Name: "Print borrower"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loans := db.NewLoanRepository(database)
+	loanID, err := loans.Create(t.Context(), &models.Loan{BookInstanceID: printInstanceID, ContactID: contactID, Type: "lend"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	existingEditionID, err := editions.Create(t.Context(), &models.Edition{BookID: bookID, Format: "epub", SourceID: "fixture.epub"})
@@ -76,10 +90,10 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	if got := request(http.MethodGet, list, "", reader.Token, http.StatusOK); !strings.Contains(got, `"data":[]`) {
 		t.Fatalf("the book should have no uploaded EPUBs yet: %s", got)
 	}
-	stageReady := func(id string, userID int64, token string) (string, string) {
+	stageReady := func(libraryID int64, id string, userID int64, token string) (string, string) {
 		t.Helper()
-		owner := db.UploadOwner{LibraryID: library.ID, UserID: userID}
-		scope := fmt.Sprintf("?libraryId=%d&uploadId=%s", library.ID, id)
+		owner := db.UploadOwner{LibraryID: libraryID, UserID: userID}
+		scope := fmt.Sprintf("?libraryId=%d&uploadId=%s", libraryID, id)
 		reserve := fmt.Sprintf(`{"fileName":"Test.epub","sizeBytes":%d,"sha256":"%x"}`, len(content), sha256.Sum256([]byte(content)))
 		request(http.MethodPut, "/api/upload-sessions"+scope, reserve, token, http.StatusOK)
 		request(http.MethodPut, "/api/upload-session-publication"+scope, "", token, http.StatusConflict)
@@ -104,7 +118,7 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 		return scope, staged.StorageKey
 	}
 	const uploadID = "b9f8ac83-ade4-4138-a641-dfe84b89ea8c"
-	scope, stageKey := stageReady(uploadID, uploader.UserID, uploader.Token)
+	scope, stageKey := stageReady(library.ID, uploadID, uploader.UserID, uploader.Token)
 	publish := "/api/upload-session-publication" + scope
 	distinctChoice := fmt.Sprintf(`{"bookId":%d,"newEdition":true}`, bookID)
 	existingChoice := fmt.Sprintf(`{"bookId":%d,"editionId":%d}`, bookID, existingEditionID)
@@ -284,7 +298,7 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	request(http.MethodGet, download, "", reader.Token, http.StatusNotFound)
 	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleReader)
 
-	secondScope, secondStageKey := stageReady("b9f8ac83-ade4-4138-a641-dfe84b89ea8d", legacyUploader.UserID, legacyUploader.Token)
+	secondScope, secondStageKey := stageReady(library.ID, "b9f8ac83-ade4-4138-a641-dfe84b89ea8d", legacyUploader.UserID, legacyUploader.Token)
 	secondPublish := "/api/upload-session-publication" + secondScope
 	request(http.MethodPut, "/api/upload-session-review"+secondScope,
 		fmt.Sprintf(`{"bookId":%d,"editionId":%d}`, bookID, existingEditionID), legacyUploader.Token, http.StatusOK)
@@ -378,6 +392,67 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	request(http.MethodGet, "/api/book-epub-asset-download?assetId="+deletedEditionAsset.ID, "", reader.Token, http.StatusNotFound)
 	if removed, err := cleaner.Cleanup(t.Context()); err != nil || removed != 1 {
 		t.Fatalf("cleaning orphaned attachment: count=%d, error=%v", removed, err)
+	}
+
+	librarian := seedBookAuthzPrincipal(t, database, "publish-librarian@example.test")
+	seedBookAuthzMembership(t, database, library.ID, librarian.UserID, models.InvitationRoleLibraryAdmin)
+	seedBookAuthzMembership(t, database, otherLibrary.ID, outsider.UserID, models.InvitationRoleLibraryAdmin)
+	otherBookID := seedBookAuthzBook(t, database, models.Book{Title: "Other library copy", Source: "manual", LibraryID: otherLibrary.ID})
+	otherScope, _ := stageReady(otherLibrary.ID, uploadID, outsider.UserID, outsider.Token)
+	otherChoice := fmt.Sprintf(`{"bookId":%d,"newEdition":true}`, otherBookID)
+	request(http.MethodPut, "/api/upload-session-review"+otherScope, otherChoice, outsider.Token, http.StatusOK)
+	var otherCopy api.ItemResponse[models.LibraryEPUBAsset]
+	parseJSON(t, bytes.NewBufferString(request(http.MethodPost, "/api/upload-session-publication"+otherScope, otherChoice, outsider.Token, http.StatusOK)), &otherCopy)
+	otherDownload := "/api/book-epub-asset-download?assetId=" + otherCopy.Data.ID
+	request(http.MethodGet, otherDownload, "", reader.Token, http.StatusNotFound)
+
+	remove := "/api/book-epub-assets?assetId=" + candidateID
+	request(http.MethodDelete, remove, "", outsider.Token, http.StatusNotFound)
+	request(http.MethodDelete, remove, "", reader.Token, http.StatusNotFound)
+	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleContributor)
+	request(http.MethodDelete, remove, "", reader.Token, http.StatusNotFound)
+	seedBookAuthzMembership(t, database, library.ID, reader.UserID, models.InvitationRoleReader)
+	downloadResult := doRequestRaw(t, e, http.MethodGet, download, "", "", bearer(reader.Token))
+	if downloadResult.Code != http.StatusOK || downloadResult.Body.String() != content {
+		t.Fatal("an unauthorized removal affected the attachment")
+	}
+	request(http.MethodDelete, remove, "", librarian.Token, http.StatusNoContent)
+	request(http.MethodDelete, remove, "", librarian.Token, http.StatusNotFound)
+	request(http.MethodDelete, remove, "", "", http.StatusUnauthorized)
+	request(http.MethodDelete, "/api/book-epub-assets?assetId=invalid", "", librarian.Token, http.StatusBadRequest)
+	request(http.MethodDelete, "/api/book-epub-assets?assetId="+otherCopy.Data.ID, "", librarian.Token, http.StatusNotFound)
+	request(http.MethodGet, download, "", reader.Token, http.StatusNotFound)
+	parseJSON(t, bytes.NewBufferString(request(http.MethodGet, list, "", reader.Token, http.StatusOK)), &results)
+	if len(results.Data) != 0 {
+		t.Fatalf("removed attachment remains visible: %+v", results.Data)
+	}
+	if rows, err := editions.ListByBookID(t.Context(), bookID); err != nil || len(rows) != 2 {
+		t.Fatalf("removing a copy changed the catalog editions: %v, %v", rows, err)
+	}
+	if loan, err := loans.GetByID(t.Context(), loanID); err != nil || loan.BookInstanceID != printInstanceID ||
+		loan.ContactID != contactID || loan.ActualReturnDate != nil {
+		t.Fatalf("removing a copy changed the active print loan: %+v, %v", loan, err)
+	}
+	var removals int
+	if err := database.Reader().QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM audit_events
+		WHERE event_type = ? AND library_id = ? AND actor_user_id = ? AND target_id = ?
+	`, models.AuditEventEPUBAssetRemoved, library.ID, librarian.UserID, candidateID).Scan(&removals); err != nil || removals != 1 {
+		t.Fatalf("recording the removal once: count=%d, error=%v", removals, err)
+	}
+	copyPath := filepath.Join(root, "library-asset-"+candidateID+".epub")
+	if _, err := os.Stat(copyPath); err != nil {
+		t.Fatalf("removed attachment was not left for cleanup: %v", err)
+	}
+	if _, err := cleaner.Cleanup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(copyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed attachment was not cleaned up: %v", err)
+	}
+	otherResult := doRequestRaw(t, e, http.MethodGet, otherDownload, "", "", bearer(outsider.Token))
+	if otherResult.Code != http.StatusOK || otherResult.Body.String() != content {
+		t.Fatal("removing the first library's copy changed the second library's bytes")
 	}
 }
 

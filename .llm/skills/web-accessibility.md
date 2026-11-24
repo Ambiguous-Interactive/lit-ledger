@@ -110,12 +110,12 @@ Rules:
 - Every interactive element MUST be focusable and operable via keyboard
 - Use `tabindex="0"` only on custom interactive widgets
 - Never use `tabindex` > 0 (breaks natural tab order)
-- Trap focus inside modals, skipping hidden and disabled controls.
-  Test Tab and Shift+Tab from a programmatically focused status message.
+- Trap focus inside modals and skip hidden or disabled controls. If an async action
+  disables the focused control, focus its status message and test Tab and Shift+Tab.
 - Use `<dialog>` with `showModal()` for automatic focus trapping
 - Mark background content as `inert` when custom modals/drawers are open
   (`<dialog>` with `showModal()` handles `inert` automatically)
-- Return focus to the trigger element when a modal closes
+- On close, focus the trigger or a surviving status message if the trigger was removed.
 - Non-modal popovers/menus must not call `preventDefault()` or force trigger
   focus from outside pointer dismissal; let the clicked target receive the
   first interaction. Restore focus for Escape, Tab, and explicit close actions.

@@ -43,6 +43,8 @@ const (
 	AuditEventMembershipRevoked = "membership_revoked"
 	// AuditEventBookFormatDownloaded records an authorized book format download.
 	AuditEventBookFormatDownloaded = "book_format_downloaded"
+	// AuditEventEPUBAssetRemoved records removal of a library's EPUB copy.
+	AuditEventEPUBAssetRemoved = "epub_asset_removed"
 )
 
 const (
@@ -58,6 +60,8 @@ const (
 	AuditTargetLibraryMembership = "library_membership"
 	// AuditTargetBookFormat identifies a downloadable book format target.
 	AuditTargetBookFormat = "book_format"
+	// AuditTargetEPUBAsset identifies a library-owned EPUB copy.
+	AuditTargetEPUBAsset = "epub_asset"
 )
 
 // AuditEvent is an append-only administrative/security event.
