@@ -97,9 +97,12 @@ Standing constraints that apply to every phase are **not** repeated here:
 The [family-library workflow tracker](https://github.com/Ambiguous-Interactive/lit-ledger/issues/183)
 orders delivery across curation, invitations, intake, and reader access.
 
-- [ ] Measure false merges, missed matches, and review volume on a held-out
-      sample before tuning automatic metadata matching thresholds.
-      [Matching evaluation](https://github.com/Ambiguous-Interactive/lit-ledger/issues/194)
+- [ ] Verify picker grouping for equivalent ISBN-10 and ISBN-13 identifiers.
+      [Edition identity follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/214)
+- [ ] Align server and browser candidate keys for long combining sequences.
+      [Unicode parity follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/213)
+- [ ] Evaluate explicit edition-conflict review on real provider records.
+      [Bulk matching follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/215)
 
 ### Auth and identity (Phase 4)
 
