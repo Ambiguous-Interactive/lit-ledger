@@ -78,6 +78,7 @@ function configValue(key: string, theme: ThemeDefinition): string {
 export async function stubVisualRouteApi(
   page: Page,
   theme: ThemeDefinition,
+  access?: Parameters<typeof seedAuthenticatedSession>[1],
 ): Promise<VisualApiStubs> {
   const unexpectedApiRequests: string[] = [];
 
@@ -579,7 +580,7 @@ export async function stubVisualRouteApi(
     );
   });
 
-  await seedAuthenticatedSession(page);
+  await seedAuthenticatedSession(page, access);
 
   return { unexpectedApiRequests };
 }

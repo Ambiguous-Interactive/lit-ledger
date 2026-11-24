@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Contributors can compare a clean staged EPUB with the catalog book in Book Detail and save an existing or distinct EPUB edition choice before publishing.
+
 - Contributors can stage a private EPUB through Book Detail, retry an interrupted upload, and check or discard the staged copy on local-storage servers.
 
 - Book Detail shows published EPUB copies beside their editions and lets authorized readers download each copy. Canceled downloads reset their controls. Print editions and loan history stay visible alongside them.

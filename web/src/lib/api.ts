@@ -361,8 +361,14 @@ export function getBookSourceCounts(): Promise<
   >("/books/source-counts");
 }
 
-export function getBook(id: number): Promise<ItemResponse<BookDetail>> {
-  return fetchApi<ItemResponse<BookDetail>>(`/books/${id}`);
+export function getBook(
+  id: number,
+  signal?: AbortSignal,
+): Promise<ItemResponse<BookDetail>> {
+  return fetchApi<ItemResponse<BookDetail>>(
+    `/books/${id}`,
+    signal && { signal },
+  );
 }
 
 export function getBookEPUBAssets(

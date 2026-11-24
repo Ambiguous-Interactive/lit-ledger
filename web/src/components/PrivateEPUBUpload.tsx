@@ -4,13 +4,19 @@ import {
   discardUploadSession,
   getUploadSession,
   reserveUploadSession,
+  reviewUploadSessionEdition,
   stageUploadSessionContent,
 } from "@lit-ledger/api-client";
 import type {
   ReserveUploadSessionRequest,
+  UploadEditionReview,
   UploadSessionPayload,
 } from "@lit-ledger/domain";
 import { Upload } from "lucide-react";
+import {
+  EPUBEditionReview,
+  type EPUBReviewBook,
+} from "@/components/EPUBEditionReview";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -58,18 +64,20 @@ function rememberUpload(key: string, keep: boolean) {
   }
 }
 
-type Operation = "upload" | "status" | "discard";
+type Operation = "upload" | "status" | "discard" | "review";
 
 const failureMessage: Record<Operation, string> = {
   upload: "Couldn't stage the EPUB. Retry to send the same file.",
   status: "Couldn't check the status. Try again.",
   discard: "Couldn't discard the upload. Try again.",
+  review: "Couldn't save the edition choice. Try again.",
 };
 
 const pendingMessage: Record<Operation, string> = {
   upload: "Staging EPUB…",
   status: "Checking upload status…",
   discard: "Discarding upload…",
+  review: "Saving edition choice…",
 };
 
 const unavailableMessage = "Local EPUB staging is unavailable on this server.";
@@ -155,7 +163,7 @@ function uploadStatus(session: UploadSessionPayload) {
     return "The server is waiting for the file.";
   if (session.scanStatus === "clean")
     return session.editionReview
-      ? "Edition selected. Ready to publish."
+      ? "Edition choice saved privately."
       : "Malware scan passed. Awaiting edition review.";
   if (session.scanStatus === "scanning") return "Malware scan in progress.";
   if (session.scanStatus === "failed")
@@ -166,13 +174,17 @@ function uploadStatus(session: UploadSessionPayload) {
 }
 
 export function PrivateEPUBUpload({
+  book,
   libraryId,
   userId,
   authorizationSignal,
+  onRefreshBook,
 }: {
+  book: EPUBReviewBook;
   libraryId: number;
   userId: number;
   authorizationSignal: AbortSignal;
+  onRefreshBook: (signal: AbortSignal) => Promise<boolean>;
 }) {
   const inputId = useId();
   const selectionId = useId();
@@ -184,6 +196,7 @@ export function PrivateEPUBUpload({
   const [session, setSession] = useState<UploadSessionPayload>();
   const [pending, setPending] = useState<Operation>();
   const [error, setError] = useState<string>();
+  const [reviewRefresh, setReviewRefresh] = useState<"catalog" | "status">();
   const activeRequest = useRef<AbortController | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
@@ -308,9 +321,18 @@ export function PrivateEPUBUpload({
     }
   }
 
+  async function refreshReviewBook(signal: AbortSignal) {
+    const refreshed = await onRefreshBook(signal);
+    signal.throwIfAborted();
+    if (refreshed) setReviewRefresh("status");
+    return refreshed;
+  }
+
   function checkStatus(id: string, restoring = false) {
     const query = { libraryId, uploadId: id };
     void run("status", async (signal) => {
+      const catalogReady =
+        reviewRefresh !== "catalog" || (await refreshReviewBook(signal));
       const result = await getUploadSession(
         query,
         uploadSessionOptions(signal),
@@ -331,6 +353,16 @@ export function PrivateEPUBUpload({
       if (!result) return;
       if (restoring) setUploadId(id);
       updateSession(result.data);
+      if (catalogReady) {
+        setReviewRefresh(undefined);
+      } else if (
+        result.data.status === "uploaded" &&
+        result.data.scanStatus === "clean"
+      ) {
+        setError(
+          "Couldn't refresh the editions. Try checking the status again.",
+        );
+      }
     });
   }
 
@@ -339,6 +371,45 @@ export function PrivateEPUBUpload({
     setFile(undefined);
     setSession(undefined);
     setError(undefined);
+    setReviewRefresh((current) =>
+      current === "catalog" ? current : undefined,
+    );
+  }
+
+  const statusAllowsReview =
+    session?.status === "uploaded" && session.scanStatus === "clean";
+  const canReview = !reviewRefresh && statusAllowsReview;
+
+  function saveEditionChoice(choice: UploadEditionReview) {
+    if (!canReview) return;
+    const query = { libraryId, uploadId: session.id };
+    void run("review", async (signal) => {
+      try {
+        const result = await reviewUploadSessionEdition(
+          choice,
+          query,
+          uploadSessionOptions(signal),
+        );
+        signal.throwIfAborted();
+        updateSession(result.data);
+      } catch (cause) {
+        signal.throwIfAborted();
+        if (cause instanceof ApiError && cause.status === 404) {
+          setReviewRefresh("catalog");
+          setError(
+            "Couldn't find the upload or edition. Check the upload status and choose an available edition.",
+          );
+          await refreshReviewBook(signal);
+        } else if (cause instanceof ApiError && cause.status === 409) {
+          setReviewRefresh("status");
+          setError(
+            "Check the upload status before retrying the edition choice.",
+          );
+        } else {
+          throw cause;
+        }
+      }
+    });
   }
 
   function selectUpload(id: string) {
@@ -375,7 +446,8 @@ export function PrivateEPUBUpload({
     } else if (supportsUpload && !authorizationSignal.aborted) {
       const saved = savedUploads(savedPrefix);
       setSavedIds(saved);
-      if (!uploadId && !file && saved[0]) checkStatus(saved[0], true);
+      if (uploadId && canReview) checkStatus(uploadId);
+      else if (!uploadId && !file && saved[0]) checkStatus(saved[0], true);
     }
     setOpen(nextOpen);
   }
@@ -460,23 +532,40 @@ export function PrivateEPUBUpload({
                   </p>
                 )}
                 {session?.epubMetadata && (
-                  <p className="break-words">
-                    {session.epubMetadata.title}
-                    {session.epubMetadata.creator &&
-                      ` · ${session.epubMetadata.creator}`}
-                  </p>
+                  <div>
+                    <p className="text-muted-foreground">Staged EPUB</p>
+                    <p className="break-words">
+                      {session.epubMetadata.title}
+                      {session.epubMetadata.creator &&
+                        ` · ${session.epubMetadata.creator}`}
+                    </p>
+                  </div>
                 )}
               </div>
             )}
             <p ref={status} role="status" tabIndex={-1} className="text-sm">
               {pending
-                ? pendingMessage[pending]
-                : session && uploadStatus(session)}
+                ? reviewRefresh === "catalog" &&
+                  (pending === "review" || pending === "status")
+                  ? "Refreshing catalog editions…"
+                  : pendingMessage[pending]
+                : session &&
+                  (!reviewRefresh || !statusAllowsReview) &&
+                  uploadStatus(session)}
             </p>
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error}
               </p>
+            )}
+            {canReview && (
+              <EPUBEditionReview
+                key={`${session.id}:${session.editionReview?.bookId}:${session.editionReview?.editionId}:${session.editionReview?.newEdition}`}
+                book={book}
+                saved={session.editionReview}
+                pending={!!pending}
+                onSave={saveEditionChoice}
+              />
             )}
             <DialogFooter className="gap-2 sm:space-x-0">
               {pending === "upload" && (

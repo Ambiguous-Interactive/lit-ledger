@@ -214,8 +214,9 @@ function BookDetail() {
     }
   };
 
+  const bookQueryKey = ["books", bookId] as const;
   const bookQuery = useQuery({
-    queryKey: ["books", bookId],
+    queryKey: bookQueryKey,
     queryFn: () => getBook(bookId),
     enabled: !isNaN(bookId),
   });
@@ -314,6 +315,28 @@ function BookDetail() {
     );
   }
 
+  const refreshBookForReview = async (signal: AbortSignal) => {
+    const previous = queryClient.getQueryState(bookQueryKey);
+    if (previous?.fetchStatus !== "idle") return false;
+    try {
+      // A transient failure here should stay in the upload dialog.
+      const refreshed = await getBook(book.id, signal);
+      signal.throwIfAborted();
+      if (
+        refreshed?.data?.id !== book.id ||
+        refreshed.data.libraryId !== book.libraryId ||
+        queryClient.getQueryState(bookQueryKey) !== previous
+      ) {
+        return false;
+      }
+      queryClient.setQueryData(bookQueryKey, refreshed);
+      return true;
+    } catch {
+      signal.throwIfAborted();
+      return false;
+    }
+  };
+
   const headerDescription =
     book.subtitle || book.source || book.mediaType ? (
       <div className="flex flex-wrap items-center gap-2">
@@ -333,6 +356,14 @@ function BookDetail() {
     relationshipsQuery.isLoading ||
     relationshipsQuery.isError ||
     !!relationshipsQuery.data;
+  const authorsById = new Map(
+    authorsQuery.data?.data.map((author) => [author.id, author.name]),
+  );
+  const linkedAuthors = relationshipsQuery.data?.authors ?? [];
+  const catalogAuthors = linkedAuthors.flatMap(({ authorId }) => {
+    const name = authorsById.get(authorId);
+    return name ? [name] : [];
+  });
   const epubCopiesByEdition = new Map<number, LibraryEPUBAsset[]>();
   if (canLoadPublishedEPUBs && publishedEPUBsQuery.isSuccess) {
     for (const asset of publishedEPUBsQuery.data.data) {
@@ -355,9 +386,19 @@ function BookDetail() {
           {canStageEPUB && principal && authorizationScope && (
             <PrivateEPUBUpload
               key={`${authorizationScope.id}:${book.libraryId}:${book.id}`}
+              book={{
+                id: book.id,
+                title: book.title,
+                authors: catalogAuthors,
+                authorsIncomplete:
+                  !relationshipsQuery.isSuccess ||
+                  catalogAuthors.length !== linkedAuthors.length,
+                editions: (book.editions ?? []).filter(isEPUBEdition),
+              }}
               libraryId={book.libraryId}
               userId={principal.user.id}
               authorizationSignal={authorizationScope.signal}
+              onRefreshBook={refreshBookForReview}
             />
           )}
           {book.source === "calibre" && (
@@ -472,13 +513,11 @@ function BookDetail() {
                       className="flex flex-wrap gap-2"
                     >
                       {relationshipsQuery.data.authors.map((ba) => {
-                        const author = (authorsQuery.data?.data ?? []).find(
-                          (a) => a.id === ba.authorId,
-                        );
                         return (
                           <li key={ba.authorId}>
                             <Badge variant="secondary">
-                              {author?.name ?? `Author #${ba.authorId}`}
+                              {authorsById.get(ba.authorId) ??
+                                `Author #${ba.authorId}`}
                             </Badge>
                           </li>
                         );

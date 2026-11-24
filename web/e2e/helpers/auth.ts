@@ -1,4 +1,5 @@
 import type { Page, Route } from "@playwright/test";
+import type { AuthPrincipalPayload } from "@lit-ledger/domain";
 
 const SESSION_STORAGE_KEY = "lit-ledger.session";
 const TEST_SESSION_TOKEN = "e2e-session-token";
@@ -26,7 +27,11 @@ const TEST_PRINCIPAL = {
   },
 } as const;
 
-export async function seedAuthenticatedSession(page: Page): Promise<void> {
+export async function seedAuthenticatedSession(
+  page: Page,
+  access?: Pick<AuthPrincipalPayload, "instanceAdmin" | "libraryRoles">,
+): Promise<void> {
+  const principal = { ...TEST_PRINCIPAL, ...access };
   await page.addInitScript(
     ({ key, token }) => {
       window.localStorage.setItem(
@@ -85,7 +90,7 @@ export async function seedAuthenticatedSession(page: Page): Promise<void> {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ data: TEST_PRINCIPAL }),
+      body: JSON.stringify({ data: principal }),
     });
   });
 
@@ -94,7 +99,7 @@ export async function seedAuthenticatedSession(page: Page): Promise<void> {
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        data: { ...TEST_PRINCIPAL, sessionToken: TEST_SESSION_TOKEN },
+        data: { ...principal, sessionToken: TEST_SESSION_TOKEN },
       }),
     });
   });

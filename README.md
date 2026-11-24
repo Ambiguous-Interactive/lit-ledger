@@ -99,8 +99,13 @@ select **Retry upload** to reuse the same reservation. Use **Check status**
 to see the result of the format check and malware scan, or **Discard upload**
 to release the staged file. With browser storage enabled, reopen
 **Upload EPUB** on any book in the same library to recover the upload in
-that browser. Select the original file if a retry is needed. Use the
-displayed upload ID to continue edition review through the API.
+that browser. Select the original file if a retry is needed.
+
+When the scan passes, compare the staged EPUB with the catalog book in
+**Review edition**. Choose an existing EPUB edition or select
+**Create a distinct EPUB edition**, then select **Save edition choice**.
+The choice remains private. Use the displayed upload ID to publish the
+reviewed EPUB through the API.
 
 An unavailable scanner leaves the upload queued for retry. A detection rejects
 the upload and the regular private cleanup removes its bytes. Leaving the
