@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   createRecoverySession,
   listInvitations,
+  stageUploadSessionContent,
 } from "../packages/api-client/dist/index.js";
 
 const responseBody = {
@@ -86,3 +87,30 @@ await listInvitations(
   },
 );
 assert.equal(capturedURL, "/api/auth/invitations?limit=25&offset=50");
+
+const epub = new Uint8Array([1, 2, 3]);
+const uploadId = "a09aa09a-81a1-4ba2-82a2-0123456789ab";
+const staged = { data: { id: uploadId, status: "uploaded" } };
+const stagedResponse = await stageUploadSessionContent(
+  epub,
+  { libraryId: 2, uploadId },
+  {
+    headers: {
+      authorization: "Bearer session",
+      "content-type": "application/json",
+    },
+    fetch: async (url, init) => {
+      assert.equal(
+        url,
+        `/api/upload-session-content?libraryId=2&uploadId=${uploadId}`,
+      );
+      assert.equal(init?.method, "PUT");
+      assert.equal(init?.body, epub);
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("authorization"), "Bearer session");
+      assert.equal(headers.get("content-type"), "application/octet-stream");
+      return Response.json(staged);
+    },
+  },
+);
+assert.deepEqual(stagedResponse, staged);

@@ -31,11 +31,12 @@ type UpdateProfileInput struct {
 
 // ProfileExport is a full export of a user's profile and owned content.
 type ProfileExport struct {
-	ExportedAt    models.UnixTime
-	Profile       ProfileView
-	Ratings       []models.UserRating
-	Reviews       []models.UserReview
-	ReadingStatus []models.ReadingStatus
+	ExportedAt     models.UnixTime
+	Profile        ProfileView
+	Ratings        []models.UserRating
+	Reviews        []models.UserReview
+	ReadingStatus  []models.ReadingStatus
+	UploadSessions []models.UploadSession
 }
 
 // ProfileService owns per-user profile reads/updates, data export, and account
@@ -46,6 +47,7 @@ type ProfileService struct {
 	ratingRepo        *db.UserRatingRepository
 	reviewRepo        *db.UserReviewRepository
 	readingStatusRepo *db.ReadingStatusRepository
+	uploadSessionRepo *db.UploadSessionRepository
 	now               func() models.UnixTime
 }
 
@@ -65,6 +67,12 @@ func NewProfileService(
 		readingStatusRepo: readingStatusRepo,
 		now:               models.Now,
 	}
+}
+
+// WithUploadSessions includes private upload metadata in the owner's export.
+func (s *ProfileService) WithUploadSessions(repo *db.UploadSessionRepository) *ProfileService {
+	s.uploadSessionRepo = repo
+	return s
 }
 
 // GetProfile returns the profile and resolved preferences for userID. A user
@@ -156,7 +164,7 @@ func (s *ProfileService) UpdateProfile(ctx context.Context, userID int64, input 
 }
 
 // ExportData returns a full export of the user's profile and owned content
-// (ratings, reviews, reading status). Empty collections are returned as empty
+// (ratings, reviews, reading status, and upload history). Empty collections are returned as empty
 // (non-nil) slices. Returns db.ErrNotFound when the user does not exist.
 func (s *ProfileService) ExportData(ctx context.Context, userID int64) (*ProfileExport, error) {
 	profile, err := s.GetProfile(ctx, userID)
@@ -176,6 +184,13 @@ func (s *ProfileService) ExportData(ctx context.Context, userID int64) (*Profile
 	if err != nil {
 		return nil, err
 	}
+	var uploads []models.UploadSession
+	if s.uploadSessionRepo != nil {
+		uploads, err = s.uploadSessionRepo.ListOwned(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	if ratings == nil {
 		ratings = []models.UserRating{}
@@ -186,13 +201,17 @@ func (s *ProfileService) ExportData(ctx context.Context, userID int64) (*Profile
 	if readingStatus == nil {
 		readingStatus = []models.ReadingStatus{}
 	}
+	if uploads == nil {
+		uploads = []models.UploadSession{}
+	}
 
 	return &ProfileExport{
-		ExportedAt:    s.now(),
-		Profile:       *profile,
-		Ratings:       ratings,
-		Reviews:       reviews,
-		ReadingStatus: readingStatus,
+		ExportedAt:     s.now(),
+		Profile:        *profile,
+		Ratings:        ratings,
+		Reviews:        reviews,
+		ReadingStatus:  readingStatus,
+		UploadSessions: uploads,
 	}, nil
 }
 

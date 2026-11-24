@@ -153,6 +153,26 @@ classifications:
   # ---------------------------------------------------------------
   # Shared libraries and memberships
   # ---------------------------------------------------------------
+  - method: PUT
+    path: /api/upload-sessions
+    classification: library-scoped
+    rationale: >-
+      Reserve a private upload scoped to its library and uploader.
+  - method: GET
+    path: /api/upload-sessions
+    classification: library-scoped
+    rationale: >-
+      Read private upload status after checking the uploader and their active library write grant.
+  - method: DELETE
+    path: /api/upload-sessions
+    classification: library-scoped
+    rationale: >-
+      Discard the caller's own private upload after checking the current library write grant.
+  - method: PUT
+    path: /api/upload-session-content
+    classification: library-scoped
+    rationale: >-
+      Stage bytes for the caller's own private upload after checking the current library write grant.
   - method: GET
     path: /api/libraries
     classification: library-scoped

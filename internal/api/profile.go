@@ -52,11 +52,12 @@ type updateProfileRequest struct {
 // profileExportPayload is a full export of a user's profile and owned content.
 // Ratings/Reviews/ReadingStatus are always non-nil arrays in the wire payload.
 type profileExportPayload struct {
-	ExportedAt    models.UnixTime        `json:"exportedAt"`
-	Profile       profilePayload         `json:"profile"`
-	Ratings       []models.UserRating    `json:"ratings"`
-	Reviews       []models.UserReview    `json:"reviews"`
-	ReadingStatus []models.ReadingStatus `json:"readingStatus"`
+	ExportedAt     models.UnixTime         `json:"exportedAt"`
+	Profile        profilePayload          `json:"profile"`
+	Ratings        []models.UserRating     `json:"ratings"`
+	Reviews        []models.UserReview     `json:"reviews"`
+	ReadingStatus  []models.ReadingStatus  `json:"readingStatus"`
+	UploadSessions []uploadSessionResponse `json:"uploadSessions"`
 }
 
 // ProfileHandler handles per-user profile reads/updates, data export, and
@@ -152,14 +153,20 @@ func (h *ProfileHandler) Export(c *echo.Context) error {
 	if readingStatus == nil {
 		readingStatus = []models.ReadingStatus{}
 	}
+	uploads := make([]uploadSessionResponse, 0, len(export.UploadSessions))
+	for _, upload := range export.UploadSessions {
+		uploads = append(uploads, uploadSessionPayload(upload))
+	}
 
+	c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
 	return c.JSON(http.StatusOK, ItemResponse[profileExportPayload]{
 		Data: profileExportPayload{
-			ExportedAt:    export.ExportedAt,
-			Profile:       profilePayloadFromView(export.Profile),
-			Ratings:       ratings,
-			Reviews:       reviews,
-			ReadingStatus: readingStatus,
+			ExportedAt:     export.ExportedAt,
+			Profile:        profilePayloadFromView(export.Profile),
+			Ratings:        ratings,
+			Reviews:        reviews,
+			ReadingStatus:  readingStatus,
+			UploadSessions: uploads,
 		},
 	})
 }

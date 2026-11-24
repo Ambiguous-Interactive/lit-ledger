@@ -31,6 +31,7 @@ import (
 	connectorprod "github.com/wallstop/lit-ledger/internal/sources/connector/production"
 	sourceslt "github.com/wallstop/lit-ledger/internal/sources/librarything"
 	ltapi "github.com/wallstop/lit-ledger/internal/sources/librarything/api"
+	"github.com/wallstop/lit-ledger/internal/storage"
 )
 
 // RouterServices is the bundle of process-scoped services constructed
@@ -94,6 +95,8 @@ type RouterServices struct {
 	// goroutine). Populated by RegisterRoutes (both return paths set it);
 	// StopBackground nil-checks it as defense-in-depth.
 	MetadataProvider *metadata.OpenLibraryProvider
+
+	uploadStorage *storage.LocalProvider
 }
 
 // StopBackground releases the router's process-scoped background resources
@@ -113,6 +116,9 @@ func (s *RouterServices) StopBackground() {
 	}
 	if s.MetadataProvider != nil {
 		s.MetadataProvider.Close()
+	}
+	if s.uploadStorage != nil {
+		_ = s.uploadStorage.Close()
 	}
 }
 
@@ -239,6 +245,19 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	audit := NewAuditHandler(auditRepo)
 	libraries := NewLibraryHandler(libraryRepo, libraryMembershipRepo, userRepo).WithAudit(cfg.TrustProxyHeaders, cfg.TrustedProxyCIDRs)
 	collections := NewCollectionHandler(db.NewCollectionRepository(database), libraryRepo)
+	var uploadStorage *storage.LocalProvider
+	if cfg.Storage.Kind == storage.KindLocal && cfg.Storage.Validate() == nil {
+		local, err := storage.NewLocalProvider(cfg.Storage.LocalRoot)
+		if err != nil {
+			routerLogger.Error("failed to configure upload staging", slog.Any("error", err))
+		} else {
+			uploadStorage = local
+		}
+	}
+	uploadSessionRepo := db.NewUploadSessionRepository(database)
+	uploadSvc := services.NewUploadService(uploadSessionRepo, uploadStorage)
+	uploads := uploadSessionHandler{service: uploadSvc}
+	identityCleanupSvc.WithUploadStaging(uploadSvc)
 
 	e.Use(routeAuthenticationMiddleware(identitySvc))
 
@@ -277,6 +296,10 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/collection-books", collections.ListBooks)
 	e.PUT("/api/collection-books", collections.AddBook)
 	e.DELETE("/api/collection-books", collections.RemoveBook)
+	e.PUT("/api/upload-sessions", uploads.Reserve)
+	e.GET("/api/upload-sessions", uploads.Get)
+	e.DELETE("/api/upload-sessions", uploads.Discard)
+	e.PUT("/api/upload-session-content", uploads.Stage)
 
 	// Book routes
 	e.GET("/api/books", books.List)
@@ -924,7 +947,8 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	// atomically inside userRepo, so no session or instance-admin repo
 	// dependency is needed here.
 	preferenceRepo := db.NewUserPreferenceRepository(database)
-	profileSvc := services.NewProfileService(userRepo, preferenceRepo, ratingRepo, reviewRepo, statusRepo)
+	profileSvc := services.NewProfileService(userRepo, preferenceRepo, ratingRepo, reviewRepo, statusRepo).
+		WithUploadSessions(uploadSessionRepo)
 	profile := NewProfileHandler(profileSvc)
 	e.GET("/api/profile", profile.Get)
 	e.PUT("/api/profile", profile.Update)
@@ -999,6 +1023,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 			Providers:        providers,
 			MetadataCache:    metadataCache,
 			MetadataProvider: olProvider,
+			uploadStorage:    uploadStorage,
 		}
 	}
 	sourcesV2Handler.SetReloader(sourceSched)
@@ -1013,5 +1038,6 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 		Providers:        providers,
 		MetadataCache:    metadataCache,
 		MetadataProvider: olProvider,
+		uploadStorage:    uploadStorage,
 	}
 }

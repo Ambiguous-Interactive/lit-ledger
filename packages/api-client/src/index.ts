@@ -34,12 +34,14 @@ import type {
   RedeemInvitationRequest,
   RedeemInvitationResponse,
   RefreshSessionResponse,
+  ReserveUploadSessionRequest,
   RevokeInvitationRequest,
   RevokeInvitationResponse,
   SystemStatusResponse,
   UpdateCollectionRequest,
   UpdateLibraryRequest,
   UpdateProfileRequest,
+  UploadSessionResponse,
   UpsertCollectionBookRequest,
   UpsertLibraryMembershipRequest,
   UpsertLibraryMembershipResponse,
@@ -90,6 +92,8 @@ export const apiPaths = [
   "/api/profile/delete",
   "/api/profile/export",
   "/api/system/status",
+  "/api/upload-session-content",
+  "/api/upload-sessions",
 ] as const;
 
 export type ApiPath = (typeof apiPaths)[number];
@@ -493,11 +497,73 @@ export function getSystemStatus(
   );
 }
 
+export function stageUploadSessionContent(
+  body: BodyInit,
+  query: { libraryId: number; uploadId: string },
+  options: ApiClientOptions = {},
+): Promise<UploadSessionResponse> {
+  return requestJson<UploadSessionResponse>(
+    "PUT",
+    withQuery("/api/upload-session-content", {
+      libraryId: query.libraryId,
+      uploadId: query.uploadId,
+    }),
+    options,
+    undefined,
+    body,
+  );
+}
+
+export function discardUploadSession(
+  query: { libraryId: number; uploadId: string },
+  options: ApiClientOptions = {},
+): Promise<void> {
+  return requestJson<void>(
+    "DELETE",
+    withQuery("/api/upload-sessions", {
+      libraryId: query.libraryId,
+      uploadId: query.uploadId,
+    }),
+    options,
+  );
+}
+
+export function getUploadSession(
+  query: { libraryId: number; uploadId: string },
+  options: ApiClientOptions = {},
+): Promise<UploadSessionResponse> {
+  return requestJson<UploadSessionResponse>(
+    "GET",
+    withQuery("/api/upload-sessions", {
+      libraryId: query.libraryId,
+      uploadId: query.uploadId,
+    }),
+    options,
+  );
+}
+
+export function reserveUploadSession(
+  body: ReserveUploadSessionRequest,
+  query: { libraryId: number; uploadId: string },
+  options: ApiClientOptions = {},
+): Promise<UploadSessionResponse> {
+  return requestJson<UploadSessionResponse>(
+    "PUT",
+    withQuery("/api/upload-sessions", {
+      libraryId: query.libraryId,
+      uploadId: query.uploadId,
+    }),
+    options,
+    body,
+  );
+}
+
 async function requestJson<T>(
   method: string,
   path: string,
   options: ApiClientOptions,
   requestBody?: unknown,
+  binaryBody?: BodyInit,
 ): Promise<T> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (!fetchImpl) {
@@ -506,7 +572,13 @@ async function requestJson<T>(
 
   const init: RequestInit = { method };
   const headers = headersToPlainObject(options.headers);
-  if (requestBody !== undefined) {
+  if (binaryBody !== undefined) {
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === "content-type") delete headers[key];
+    }
+    headers["Content-Type"] = "application/octet-stream";
+    init.body = binaryBody;
+  } else if (requestBody !== undefined) {
     if (!hasHeader(headers, "Content-Type")) {
       headers["Content-Type"] = "application/json";
     }

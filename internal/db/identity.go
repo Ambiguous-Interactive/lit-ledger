@@ -603,6 +603,12 @@ func (r *UserRepository) PurgeAndTombstoneAccountGuardingLastActiveAdmin(ctx con
 			return PurgeAccountResult{LastActiveAdminBlocked: true}, nil
 		}
 
+		// Erase upload metadata while retaining keys for any private staged
+		// bytes that still need removal by the storage cleanup worker.
+		if err := purgeAccountUploadSessions(ctx, tx, r.db.Dialect(), userID, now); err != nil {
+			return PurgeAccountResult{}, err
+		}
+
 		// Erase every per-user child table. The users row survives, so no
 		// CASCADE fires; each DELETE must run explicitly.
 		for _, table := range purgeAccountChildTables {

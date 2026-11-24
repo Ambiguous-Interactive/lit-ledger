@@ -59,6 +59,7 @@ type IdentityCleanupService struct {
 	oidc                oidcAuthStatePurger
 	sessions            sessionPurger
 	invitations         invitationPurger
+	uploadStaging       *UploadService
 	interval            time.Duration
 	sessionRetention    time.Duration
 	invitationRetention time.Duration
@@ -108,6 +109,12 @@ func NewIdentityCleanupService(
 	}
 	applyOptions(svc, opts)
 	return svc
+}
+
+// WithUploadStaging adds orphaned private upload cleanup to the sweep.
+func (s *IdentityCleanupService) WithUploadStaging(uploads *UploadService) *IdentityCleanupService {
+	s.uploadStaging = uploads
+	return s
 }
 
 // Start launches the sweeper goroutine. It runs an initial sweep immediately,
@@ -216,6 +223,9 @@ func (s *IdentityCleanupService) sweep(ctx context.Context) {
 	s.purge(ctx, "invitations", func(ctx context.Context) (int64, error) {
 		return s.invitations.DeleteTerminalBefore(ctx, invitationCutoff)
 	})
+	if s.uploadStaging != nil {
+		s.purge(ctx, "upload_sessions", s.uploadStaging.Cleanup)
+	}
 }
 
 // purge runs one table's delete with panic recovery (rule 11) and structured

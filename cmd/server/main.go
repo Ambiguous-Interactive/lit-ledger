@@ -495,9 +495,16 @@ func isAllowedLocalDevOrigin(origin string) bool {
 }
 
 func applyBodyLimitMiddleware(e *echo.Echo) {
-	// Keep skippers mutually exclusive so each request gets exactly one limit:
-	// import uploads use the higher multipart-aware limit, everything else uses
-	// the default API limit.
+	isStagedUpload := func(c *echo.Context) bool {
+		return c.Request().Method == http.MethodPut && c.Request().URL.Path == "/api/upload-session-content"
+	}
+	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
+		LimitBytes: api.MaxStagedUploadBodyBytes,
+		Skipper: func(c *echo.Context) bool {
+			return !isStagedUpload(c)
+		},
+	}))
+	// Keep the route-specific limits mutually exclusive.
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
 		LimitBytes: api.ImportUploadBodyLimitBytes,
 		Skipper: func(c *echo.Context) bool {
@@ -508,7 +515,7 @@ func applyBodyLimitMiddleware(e *echo.Echo) {
 	e.Use(middleware.BodyLimitWithConfig(middleware.BodyLimitConfig{
 		LimitBytes: defaultBodyLimitBytes,
 		Skipper: func(c *echo.Context) bool {
-			return isImportUploadPath(c.Request().URL.Path)
+			return isImportUploadPath(c.Request().URL.Path) || isStagedUpload(c)
 		},
 	}))
 }

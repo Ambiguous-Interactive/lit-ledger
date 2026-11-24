@@ -1,0 +1,267 @@
+package services
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"strings"
+	"unicode"
+
+	"github.com/google/uuid"
+	"github.com/wallstop/lit-ledger/internal/db"
+	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/storage"
+)
+
+var (
+	// ErrUploadUnavailable reports that private staging is disabled on this server.
+	ErrUploadUnavailable = errors.New("upload staging is unavailable")
+	// ErrUploadInProgress reports that a transfer or discard already owns the session.
+	ErrUploadInProgress = errors.New("an upload operation is in progress")
+)
+
+// UploadReservation describes the file the contributor intends to stage.
+type UploadReservation struct {
+	FileName  string
+	SizeBytes int64
+	SHA256    string
+}
+
+// UploadService stores verified bytes privately until a future validation and
+// review workflow elects to publish them.
+type UploadService struct {
+	sessions *db.UploadSessionRepository
+	store    *storage.LocalProvider
+}
+
+// NewUploadService creates the private staging service. A nil store disables it.
+func NewUploadService(sessions *db.UploadSessionRepository, store *storage.LocalProvider) *UploadService {
+	return &UploadService{sessions: sessions, store: store}
+}
+
+// Reserve creates a retryable private upload session without touching storage.
+func (s *UploadService) Reserve(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID, req UploadReservation) (*models.UploadSession, error) {
+	if principal == nil {
+		return nil, ErrUnauthenticated
+	}
+	role, _ := principal.LibraryRole(libraryID)
+	if !principal.InstanceAdmin && role != models.InvitationRoleContributor && role != models.InvitationRoleLibraryAdmin {
+		return nil, ErrForbidden
+	}
+	owner, err := s.owner(principal, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	filename := strings.TrimSpace(req.FileName)
+	if len(filename) <= len(".epub") || len(filename) > 255 ||
+		!strings.HasSuffix(strings.ToLower(filename), ".epub") ||
+		strings.ContainsAny(filename, `/\`) || strings.ContainsFunc(req.FileName, unicode.IsControl) {
+		return nil, &ValidationError{Field: "fileName", Message: "must be an EPUB file name up to 255 bytes"}
+	}
+	if req.SizeBytes < 1 || req.SizeBytes > db.MaxStagedUploadBytes {
+		return nil, &ValidationError{Field: "sizeBytes", Message: "must be between 1 byte and 50 MiB"}
+	}
+	if len(req.SHA256) != sha256.Size*2 {
+		return nil, &ValidationError{Field: "sha256", Message: "must be a 64-digit hexadecimal SHA-256 digest"}
+	}
+	digest, err := hex.DecodeString(req.SHA256)
+	if err != nil {
+		return nil, &ValidationError{Field: "sha256", Message: "must be a 64-digit hexadecimal SHA-256 digest"}
+	}
+	return s.sessions.Reserve(ctx, owner, models.UploadSession{
+		ID: id.String(), FileName: filename, SizeBytes: req.SizeBytes, SHA256: hex.EncodeToString(digest),
+		StorageKey: fmt.Sprintf("intake/%d/%d/%s/ebook", owner.LibraryID, owner.UserID, id),
+	})
+}
+
+// Get returns staging status for the uploader.
+func (s *UploadService) Get(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID) (*models.UploadSession, error) {
+	owner, err := s.owner(principal, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	return s.sessions.Get(ctx, owner, id.String())
+}
+
+// Stage verifies the full body as it streams to storage. Every valid replay
+// restores the expected bytes, even if stored content changed at the same size.
+func (s *UploadService) Stage(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID, size int64, body io.Reader) (*models.UploadSession, error) {
+	owner, err := s.owner(principal, libraryID)
+	if err != nil {
+		return nil, err
+	}
+	session, err := s.sessions.Get(ctx, owner, id.String())
+	if err != nil {
+		return nil, err
+	}
+	release, err := s.lockStage(ctx, session.StorageKey)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = release() }()
+
+	// Re-read after registering the operation so a just-completed discard
+	// cannot leave this transfer acting on its earlier status.
+	session, err = s.sessions.Get(ctx, owner, id.String())
+	if err != nil {
+		return nil, err
+	}
+	if session.Status == models.UploadRejected {
+		return nil, db.ErrDuplicate
+	}
+	if size >= 0 && size != session.SizeBytes {
+		return nil, uploadSizeMismatch()
+	}
+	reader := &verifiedUploadBody{
+		source: io.LimitedReader{R: body, N: session.SizeBytes + 1},
+		digest: sha256.New(), expected: session.SHA256,
+	}
+	if err := s.store.ClearUploadScratch(ctx, session.StorageKey); err != nil {
+		return nil, fmt.Errorf("clearing abandoned transfer scratch: %w", err)
+	}
+	// Put renames its temporary file only after the reader verifies the body.
+	// A failed replay leaves any previous staged object intact.
+	if _, err := s.store.Put(ctx, session.StorageKey, reader, storage.PutOptions{}); err != nil {
+		return nil, fmt.Errorf("staging ebook: %w", err)
+	}
+	return s.sessions.MarkUploaded(ctx, owner, id.String())
+}
+
+// Discard rejects the session before removing its bytes and frees its reservation
+// only after storage confirms deletion. Repeating a failed discard is safe.
+func (s *UploadService) Discard(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID) error {
+	owner, err := s.owner(principal, libraryID)
+	if err != nil {
+		return err
+	}
+	session, err := s.sessions.Get(ctx, owner, id.String())
+	if err != nil {
+		return err
+	}
+	release, err := s.lockStage(ctx, session.StorageKey)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = release() }()
+
+	session, err = s.sessions.Reject(ctx, owner, id.String())
+	if err != nil {
+		return err
+	}
+	if session.DiscardedAt != nil {
+		return nil
+	}
+	if err := s.store.RemoveUploadStage(ctx, session.StorageKey); err != nil {
+		return fmt.Errorf("discarding staged ebook: %w", err)
+	}
+	return s.sessions.MarkDiscarded(ctx, owner, id.String())
+}
+
+// Cleanup clears abandoned scratch and removes rejected objects and objects
+// whose uploader can no longer write to their library. Failed removals remain
+// charged and can be retried.
+func (s *UploadService) Cleanup(ctx context.Context) (_ int64, err error) {
+	if s.store == nil {
+		return 0, nil
+	}
+	defer func() { err = errors.Join(err, s.store.CleanupUploadLocks(ctx)) }()
+	var count int64
+	var failures []error
+	after := ""
+	for {
+		keys, err := s.sessions.CleanupKeys(ctx, after)
+		if err != nil || len(keys) == 0 {
+			return count, errors.Join(append(failures, err)...)
+		}
+		for _, key := range keys {
+			if err := ctx.Err(); err != nil {
+				return count, errors.Join(append(failures, err)...)
+			}
+			cleaned, err := s.cleanupStage(ctx, key)
+			if cleaned {
+				count++
+			}
+			if err != nil {
+				failures = append(failures, err)
+			}
+		}
+		after = keys[len(keys)-1]
+	}
+}
+
+func (s *UploadService) cleanupStage(ctx context.Context, key string) (bool, error) {
+	release, err := s.lockStage(ctx, key)
+	if errors.Is(err, ErrUploadInProgress) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = release() }()
+
+	claimed, err := s.sessions.ClaimCleanup(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if !claimed {
+		return false, s.store.ClearUploadScratch(ctx, key)
+	}
+	if err := s.store.RemoveUploadStage(ctx, key); err != nil {
+		return false, err
+	}
+	if err := s.sessions.FinishCleanup(ctx, key); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *UploadService) lockStage(ctx context.Context, key string) (func() error, error) {
+	release, err := s.store.TryLockUploadStage(ctx, key)
+	if errors.Is(err, storage.ErrUploadStageBusy) {
+		return nil, ErrUploadInProgress
+	}
+	return release, err
+}
+
+func (s *UploadService) owner(principal *AuthPrincipal, libraryID int64) (db.UploadOwner, error) {
+	if principal == nil {
+		return db.UploadOwner{}, ErrUnauthenticated
+	}
+	if s.store == nil {
+		return db.UploadOwner{}, ErrUploadUnavailable
+	}
+	return db.UploadOwner{LibraryID: libraryID, UserID: principal.User.ID, SessionID: principal.Session.ID}, nil
+}
+
+// A checksum or length error is reported before Put sees EOF, so the local
+// provider cannot commit the temporary file on a partial or corrupt transfer.
+type verifiedUploadBody struct {
+	source   io.LimitedReader
+	digest   hash.Hash
+	expected string
+}
+
+func (r *verifiedUploadBody) Read(p []byte) (int, error) {
+	n, err := r.source.Read(p)
+	_, _ = r.digest.Write(p[:n])
+	switch {
+	case r.source.N == 0, errors.Is(err, io.ErrUnexpectedEOF):
+		return n, uploadSizeMismatch()
+	case err != io.EOF:
+		return n, err
+	case r.source.N != 1:
+		return n, uploadSizeMismatch()
+	case hex.EncodeToString(r.digest.Sum(nil)) != r.expected:
+		return n, &ValidationError{Field: "sha256", Message: "uploaded bytes did not match the reserved digest"}
+	default:
+		return n, io.EOF
+	}
+}
+
+func uploadSizeMismatch() error {
+	return &ValidationError{Field: "sizeBytes", Message: "uploaded bytes did not match the reserved size"}
+}

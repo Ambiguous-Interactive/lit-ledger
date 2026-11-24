@@ -109,8 +109,8 @@ orders delivery across curation, invitations, intake, and reader access.
 
 - [ ] Add SQLite and Postgres migrations for upload, asset, and variant
       resources as Phase 7 and Phase 8 schemas are introduced.
-- [ ] Extend audit trails to the Phase 7 upload/asset scan lifecycle when those
-      public mutation surfaces land.
+- [ ] Extend upload staging audit trails to asset scan and publication when
+      those mutation surfaces land.
 
 ### Design system migration (Phases 6.5 and 6.6)
 
@@ -160,8 +160,8 @@ S3 storage.
     failed-session scratch keys.
   - credentials from AWS task roles/instance identity, never persisted access
     keys in app config.
-- [ ] Add upload sessions with states `uploading`, `uploaded`, `scanning`, `clean`,
-      `infected`, `failed`, `quarantined`, and `rejected`.
+- [ ] Extend private staged uploads with `scanning`, `clean`, `infected`,
+      `failed`, and `quarantined` processing states.
 - [ ] Add `storage_assets` or equivalent, tracking storage provider, storage key,
       hash, size, MIME/sniffed type, original filename, uploader user ID, library
       ID, scan status, and created/updated timestamps.
@@ -182,7 +182,7 @@ S3 storage.
 - [ ] Add download handling with membership authorization, a clean-state check,
       range support, content-disposition sanitization, and no raw local
       path/storage key leakage.
-- [ ] Add quotas and upload size limits per server/library role.
+- [ ] Extend local staging caps to configurable server and library role quotas.
 - [ ] Decide how the browser authenticates a media request; this blocks range
       support above. Bearer-only auth means `<img src>`, `<a href>`, and
       `window.open` cannot reach an authenticated route, so covers and
@@ -194,8 +194,8 @@ S3 storage.
 
 ### Public Interfaces
 
-- Create upload session, get upload session, complete upload, abort upload,
-  list assets for a book/edition, and download an authorized clean asset.
+- Complete validation and edition review, list assets for a book/edition,
+  and download an authorized clean asset.
 
 ### Acceptance Criteria
 

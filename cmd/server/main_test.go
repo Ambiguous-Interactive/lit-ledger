@@ -19,6 +19,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
+	"github.com/wallstop/lit-ledger/internal/api"
 	"github.com/wallstop/lit-ledger/internal/config"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/services"
@@ -491,6 +492,42 @@ func TestApplyBodyLimitMiddleware_RejectsLargeNonImportBodies(t *testing.T) {
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusRequestEntityTooLarge)
+	}
+}
+
+func TestApplyBodyLimitMiddleware_UsesDedicatedStagingLimit(t *testing.T) {
+	t.Parallel()
+	e := echo.New()
+	applyBodyLimitMiddleware(e)
+	const route = "/api/upload-session-content"
+	readBody := func(c *echo.Context) error {
+		if _, err := io.Copy(io.Discard, c.Request().Body); err != nil {
+			return err
+		}
+		return c.NoContent(http.StatusOK)
+	}
+	e.PUT(route, readBody)
+	e.POST(route, readBody)
+	payload := bytes.Repeat([]byte("a"), 2*1024*1024)
+	for _, tc := range []struct {
+		name   string
+		method string
+		length int64
+		want   int
+	}{
+		{"large staged PUT", http.MethodPut, int64(len(payload)), http.StatusOK},
+		{"above staging limit", http.MethodPut, api.MaxStagedUploadBodyBytes + 1, http.StatusRequestEntityTooLarge},
+		{"other method retains normal limit", http.MethodPost, int64(len(payload)), http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, route, bytes.NewReader(payload))
+			req.ContentLength = tc.length
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+		})
 	}
 }
 

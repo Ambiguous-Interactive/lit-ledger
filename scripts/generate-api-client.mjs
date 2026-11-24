@@ -24,6 +24,7 @@ const httpMethods = new Set([
 ]);
 
 export const VOID_RESPONSE_TYPE = "void";
+const BINARY_REQUEST_TYPE = "BodyInit";
 const SUPPORTED_QUERY_PARAMETER_DESCRIPTION =
   "integer and string query parameters";
 
@@ -75,7 +76,16 @@ const operationRequestType = (path, method, operation) => {
   if (!operation?.requestBody) {
     return undefined;
   }
-  const schema = operation.requestBody?.content?.["application/json"]?.schema;
+  const content = operation.requestBody.content;
+  const binary = content?.["application/octet-stream"]?.schema;
+  if (
+    binary?.type === "string" &&
+    binary.format === "binary" &&
+    Object.keys(content).length === 1
+  ) {
+    return BINARY_REQUEST_TYPE;
+  }
+  const schema = content?.["application/json"]?.schema;
   const ref = schema?.$ref;
   if (typeof ref !== "string" || !ref.startsWith("#/components/schemas/")) {
     throw new Error(
@@ -296,7 +306,9 @@ const renderClient = (rows) => {
       ),
     ),
   ]
-    .filter((name) => name !== VOID_RESPONSE_TYPE)
+    .filter(
+      (name) => name !== VOID_RESPONSE_TYPE && name !== BINARY_REQUEST_TYPE,
+    )
     .sort();
   const imports = importedTypes.map((name) => `  ${name},`).join("\n");
   const paths = [...new Set(rows.map((row) => row.path))]
@@ -354,7 +366,7 @@ const renderClient = (rows) => {
     .map((row) =>
       row.requestType
         ? `export function ${row.functionName}(${functionArgs(row)}): Promise<${row.responseType}> {
-  return requestJson<${row.responseType}>("${row.method}", ${requestPath(row)}, ${requestOptions(row)}, body);
+  return requestJson<${row.responseType}>("${row.method}", ${requestPath(row)}, ${requestOptions(row)}, ${row.requestType === BINARY_REQUEST_TYPE ? "undefined, body" : "body"});
 }`
         : `export function ${row.functionName}(${functionArgs(row)}): Promise<${row.responseType}> {
   return requestJson<${row.responseType}>("${row.method}", ${requestPath(row)}, ${requestOptions(row)});
@@ -400,6 +412,7 @@ async function requestJson<T>(
   path: string,
   options: ApiClientOptions,
   requestBody?: unknown,
+  binaryBody?: BodyInit,
 ): Promise<T> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (!fetchImpl) {
@@ -408,7 +421,13 @@ async function requestJson<T>(
 
   const init: RequestInit = { method };
   const headers = headersToPlainObject(options.headers);
-  if (requestBody !== undefined) {
+  if (binaryBody !== undefined) {
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === "content-type") delete headers[key];
+    }
+    headers["Content-Type"] = "application/octet-stream";
+    init.body = binaryBody;
+  } else if (requestBody !== undefined) {
     if (!hasHeader(headers, "Content-Type")) {
       headers["Content-Type"] = "application/json";
     }

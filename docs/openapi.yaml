@@ -505,6 +505,187 @@ paths:
           description: Caller is not an instance admin.
         "500":
           description: Internal server error while listing audit events.
+  /api/upload-sessions:
+    put:
+      operationId: reserveUploadSession
+      summary: Reserve a private EPUB upload.
+      description: >-
+        Requires write access to the target library. Generate an upload UUID
+        on the client and repeat the same reservation after a lost response.
+        An existing reservation must use the same name, length, and SHA-256.
+        Staged files are private and await validation and edition review.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReserveUploadSessionRequest"
+      responses:
+        "200":
+          description: The reserved upload session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSessionResponse"
+        "400":
+          description: Invalid query or reservation.
+        "401":
+          description: Missing or invalid bearer session.
+        "403":
+          description: The caller cannot contribute to the library.
+        "404":
+          description: The session or scoped resource was not found.
+        "409":
+          description: The reservation conflicts or the library staging capacity is full.
+        "500":
+          description: The server could not persist the reservation.
+        "503":
+          description: Local staging is unavailable.
+    get:
+      operationId: getUploadSession
+      summary: Read the status of a private upload.
+      description: >-
+        Only the uploader with current write access to the library can read
+        the status. An uploaded session has staged bytes awaiting validation.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Current upload session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSessionResponse"
+        "400":
+          description: Invalid query or reservation.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The session or scoped resource was not found.
+        "500":
+          description: The server could not read the session.
+        "503":
+          description: Local staging is unavailable.
+    delete:
+      operationId: discardUploadSession
+      summary: Discard a private upload.
+      description: >-
+        The uploader can discard a reservation or staged file while they
+        can write to the library. Repeat after a failed or lost response.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The upload is discarded.
+        "400":
+          description: Invalid query or reservation.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The session or scoped resource was not found.
+        "409":
+          description: An upload operation is already in progress.
+        "500":
+          description: The server could not complete the discard. Retry with the same upload ID.
+        "503":
+          description: Local staging is unavailable.
+  /api/upload-session-content:
+    put:
+      operationId: stageUploadSessionContent
+      summary: Stage the full EPUB for a private upload.
+      description: >-
+        Send raw bytes matching the length and SHA-256 fixed at reservation.
+        Retry the full request with the same upload UUID after an interruption.
+        The server allows up to ten minutes for the transfer.
+        This operation stores bytes privately for later validation and review.
+      tags:
+        - uploads
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: The staged upload session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadSessionResponse"
+        "400":
+          description: Invalid query or reservation.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The session or scoped resource was not found.
+        "408":
+          description: The transfer exceeded its read deadline.
+        "409":
+          description: The session has been discarded or an operation is in progress.
+        "413":
+          description: The request is larger than the upload limit.
+        "415":
+          description: The content type is not application/octet-stream.
+        "500":
+          description: The server could not complete staging. Retry with the same upload ID.
+        "503":
+          description: Local staging is unavailable.
   /api/libraries:
     get:
       operationId: listLibraries
@@ -1041,9 +1222,9 @@ paths:
       operationId: exportProfile
       summary: Export the authenticated caller's profile and owned content.
       description: >
-        Returns the caller's profile, preferences, ratings, reviews, and
-        reading status. Collections are always present as arrays (empty when
-        the caller owns no rows).
+        Returns the caller's profile, preferences, ratings, reviews, reading
+        status, and private upload session metadata. Collections are always
+        present as arrays. Files and internal storage keys are never returned.
       tags:
         - profile
       responses:
@@ -1788,6 +1969,60 @@ components:
             $ref: "#/components/schemas/AuditEventPayload"
         meta:
           $ref: "#/components/schemas/ListMeta"
+    ReserveUploadSessionRequest:
+      type: object
+      required: [fileName, sizeBytes, sha256]
+      properties:
+        fileName:
+          type: string
+          description: Original EPUB base name, up to 255 UTF-8 bytes.
+        sizeBytes:
+          type: integer
+          minimum: 1
+          maximum: 52428800
+        sha256:
+          type: string
+          pattern: "^[0-9A-Fa-f]{64}$"
+    UploadSessionPayload:
+      type: object
+      required:
+        [
+          id,
+          libraryId,
+          fileName,
+          sizeBytes,
+          sha256,
+          status,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        libraryId:
+          type: integer
+        fileName:
+          type: string
+        sizeBytes:
+          type: integer
+        sha256:
+          type: string
+        status:
+          type: string
+          enum: [uploading, uploaded, rejected]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    UploadSessionResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/UploadSessionPayload"
     LibraryPayload:
       type: object
       additionalProperties: false
@@ -2416,6 +2651,7 @@ components:
         - ratings
         - reviews
         - readingStatus
+        - uploadSessions
       properties:
         exportedAt:
           type: string
@@ -2434,6 +2670,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ReadingStatusExport"
+        uploadSessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/UploadSessionPayload"
     ProfileExportResponse:
       type: object
       additionalProperties: false

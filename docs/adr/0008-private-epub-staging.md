@@ -1,0 +1,52 @@
+# ADR 0008 — Private local EPUB staging
+
+## Decision
+
+Scope a staging session to the uploader and the destination library. The
+uploader generates a UUID and uses it for both reservation and transfer.
+Repeating a reservation with the same file name, size, and SHA-256 returns
+its current state. An interrupted transfer can be resent from the start.
+This follows the retry semantics of PUT.
+[HTTP Semantics §9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2)
+
+The reservation commits to an immutable byte count and digest. The
+server verifies both while streaming bytes through the local provider.
+That provider places a complete file at its final private key by atomic
+rename. A database error after the rename leaves the session
+`uploading`. A retry writes the same verified bytes to the same key
+and completes the database transition. Replaying a completed transfer
+also repairs a missing or replaced file. Rejected sessions keep a record
+until the bytes have been discarded and their reservation released.
+
+Catalog, format, search, and download queries have no connection to
+staged sessions. `uploaded` reports transfer integrity. The EPUB must
+still pass validation and edition review before publication. Status,
+transfer, and discard require current write access and matching uploader
+identity. Audit events carry the session ID, actor, library, and transition.
+
+A single staging file is limited to 50 MiB. A library can reserve up to
+32 pending sessions and 512 MiB. Reservation checks happen inside a short
+database transaction. PostgreSQL takes a row lock on the target library.
+SQLite starts the write transaction immediately. File transfer runs
+outside the transaction. Content operations for the same session are
+serialized across processes that share the local root. Linux and macOS
+use advisory file locks, and Windows uses exclusive byte-range locks.
+Each session has its own lock outside the staging directory. A brief
+registry lock serializes opening and removing those files and is released
+before any transfer. Releasing a session lock removes its file. The
+startup and hourly sweeps also remove unused locks that survived a
+process interruption. A transfer has a ten-minute read deadline.
+[PostgreSQL locking clauses](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE)
+· [Advisory file locks](https://man7.org/linux/man-pages/man2/flock.2.html)
+· [Windows file locks](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)
+
+The local server keeps the staging root across restarts. A transfer has
+its own private directory so retry and discard can remove scratch files
+from an interrupted process. A successful account erasure scrubs upload
+metadata in the account transaction and retains a cleanup record until the
+files are removed. The startup and hourly sweeps also reclaim reservations
+from contributors who have lost their write grant and retry failed
+discards. Failed file cleanup keeps the reservation charged. The owner's
+data export includes upload status and metadata.
+
+S3 requires its own multipart lifecycle.

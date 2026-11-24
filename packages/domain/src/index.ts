@@ -393,6 +393,25 @@ export interface ListLibrariesResponse {
 
 export type LibraryResponse = ItemResponse<LibraryPayload>;
 
+export interface ReserveUploadSessionRequest {
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface UploadSessionPayload {
+  id: string;
+  libraryId: number;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  status: "uploading" | "uploaded" | "rejected";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type UploadSessionResponse = ItemResponse<UploadSessionPayload>;
+
 export interface CreateLibraryRequest {
   name: string;
   description?: string;
@@ -556,6 +575,7 @@ export interface ProfileExportPayload {
   ratings: UserRatingExport[];
   reviews: UserReviewExport[];
   readingStatus: ReadingStatusExport[];
+  uploadSessions: UploadSessionPayload[];
 }
 
 export type ProfileExportResponse = ItemResponse<ProfileExportPayload>;
