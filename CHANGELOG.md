@@ -333,6 +333,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Fixed
 
+- Keep failed Ebook Sync attempts from leaving an unlinked catalog book that would be duplicated on retry.
+
 - Keep the setup wizard on the theme step when saving fails. Show the submitted theme and its error if the user goes Back and reopens the step during the save.
 
 - Keep custom theme edits in Settings when a save fails. Show retry beside the color controls and preserve newer edits while an earlier palette is saving.

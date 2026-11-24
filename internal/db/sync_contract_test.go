@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -39,7 +40,66 @@ func TestSyncRepositoryContract(t *testing.T) {
 			cleanSyncContractTables(t, database)
 		})
 		runSyncRepositoryContract(t, database)
+		t.Run("ingest transitions", func(t *testing.T) {
+			runSyncIngestTransitionsContract(t, database)
+		})
 	})
+}
+
+func runSyncIngestTransitionsContract(t *testing.T, database *DB) {
+	t.Helper()
+
+	ctx := context.Background()
+	repo := NewSyncRepository(database)
+	books := NewBookRepository(database)
+	library := &models.Library{Name: syncContractLibraryNamePrefix + "Ingest"}
+	if _, err := NewLibraryRepository(database).Create(ctx, library); err != nil {
+		t.Fatal(err)
+	}
+	createProcessingEvent := func(suffix string) int64 {
+		t.Helper()
+		id, err := repo.CreateEvent(ctx, &models.EbookSyncEvent{
+			Source:   "webhook",
+			FileName: syncContractEventFileNamePrefix + suffix,
+			Format:   "epub",
+			Status:   "processing",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	completionID := createProcessingEvent("completing.epub")
+	otherLibraryBook := createSyncContractBook(t, database, library.ID, "Other Library")
+	book := createSyncContractBook(t, database, models.DefaultLibraryID, "Completed Ingest")
+	now := models.Now()
+	complete := func(bookID int64) error {
+		return books.WithTxWriter(ctx, func(tx *sql.Tx) error {
+			return repo.CompleteBookIngestInTx(ctx, tx, completionID, bookID, now)
+		})
+	}
+	if err := complete(otherLibraryBook); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("completing with a book in another library: %v, want ErrNotFound", err)
+	}
+	if err := complete(book); err != nil {
+		t.Fatalf("completing with a book in the same library: %v", err)
+	}
+	if err := repo.FailBookIngest(ctx, completionID, "late failure", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("marking completed ingestion failed: %v, want ErrNotFound", err)
+	}
+	completeEvent, err := repo.GetEvent(ctx, completionID)
+	if err != nil || completeEvent.Status != "completed" || completeEvent.BookID == nil || *completeEvent.BookID != book || completeEvent.CompletedAt == nil {
+		t.Fatalf("completed event = %+v, err = %v, want the linked same-library book", completeEvent, err)
+	}
+
+	failureID := createProcessingEvent("failure.epub")
+	if err := repo.FailBookIngest(ctx, failureID, "import failed", now); err != nil {
+		t.Fatalf("recording failed ingestion: %v", err)
+	}
+	failedEvent, err := repo.GetEvent(ctx, failureID)
+	if err != nil || failedEvent.Status != "failed" || failedEvent.BookID != nil || failedEvent.CompletedAt == nil || failedEvent.ErrorMessage != "import failed" {
+		t.Fatalf("failed event = %+v, err = %v, want a finished failure without a book", failedEvent, err)
+	}
 }
 
 // cleanSyncContractTables removes every contract-tagged row this slice

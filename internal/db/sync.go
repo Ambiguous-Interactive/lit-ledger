@@ -403,6 +403,35 @@ func (r *SyncRepository) UpdateEvent(ctx context.Context, evt *models.EbookSyncE
 	return nil
 }
 
+// CompleteBookIngestInTx links a new book to a processing event inside the book's transaction.
+func (r *SyncRepository) CompleteBookIngestInTx(ctx context.Context, tx *sql.Tx, eventID, bookID int64, completedAt models.UnixTime) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE ebook_sync_events
+		SET status = 'completed', book_id = ?, completed_at = ?, error_message = NULL
+		WHERE id = ? AND status = 'processing' AND book_id IS NULL
+			AND EXISTS (SELECT 1 FROM books WHERE id = ? AND library_id = ebook_sync_events.library_id)`)
+	//#nosec G701 -- query is repository-owned and all values are bound as parameters
+	result, err := tx.ExecContext(ctx, query, bookID, completedAt, eventID, bookID)
+	if err != nil {
+		return fmt.Errorf("completing ebook sync event: %w", err)
+	}
+	return requireRowsAffected(result, "processing ebook sync event", eventID)
+}
+
+// FailBookIngest records a failed attempt without overwriting a completed import.
+func (r *SyncRepository) FailBookIngest(ctx context.Context, eventID int64, message string, completedAt models.UnixTime) error {
+	query := r.db.Dialect().RewritePlaceholders(`
+		UPDATE ebook_sync_events
+		SET status = 'failed', error_message = ?, completed_at = ?
+		WHERE id = ? AND status = 'processing' AND book_id IS NULL`)
+	//#nosec G701 -- query is repository-owned and all values are bound as parameters
+	result, err := r.db.Writer().ExecContext(ctx, query, message, completedAt, eventID)
+	if err != nil {
+		return fmt.Errorf("recording ebook sync failure: %w", err)
+	}
+	return requireRowsAffected(result, "processing ebook sync event", eventID)
+}
+
 // GetEvent retrieves a single sync event by ID.
 func (r *SyncRepository) GetEvent(ctx context.Context, id int64) (*models.EbookSyncEvent, error) {
 	query := r.db.Dialect().RewritePlaceholders(`

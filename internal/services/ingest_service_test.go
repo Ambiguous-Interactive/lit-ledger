@@ -7,13 +7,19 @@ import (
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/services/eventbus"
 )
 
-func TestIngestService_CreatedBookSharesSyncEventLibrary(t *testing.T) {
+func TestIngestLibraryScopeServiceDBContract(t *testing.T) {
 	t.Parallel()
 
+	runServiceDBContract(t, "ingest_library_scope", testIngestLibraryScope)
+}
+
+func testIngestLibraryScope(t *testing.T, database *db.DB) {
+	t.Helper()
+
 	ctx := context.Background()
-	database := newTestDB(t)
 	syncRepo := db.NewSyncRepository(database)
 	bookRepo := db.NewBookRepository(database)
 	authorRepo := db.NewAuthorRepository(database)
@@ -132,6 +138,121 @@ func TestIngestService_ConfigBackedIngestMissingConfigFailsClosed(t *testing.T) 
 	}
 	if got := countIngestRows(t, database, "books"); got != beforeBooks {
 		t.Fatalf("books count after missing-config ingests = %d, want unchanged %d", got, beforeBooks)
+	}
+}
+
+func TestIngestService_RetryAfterCompletionFailureCreatesOneBook(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestDB(t)
+	syncRepo := db.NewSyncRepository(database)
+	bookRepo := db.NewBookRepository(database)
+	authorRepo := db.NewAuthorRepository(database)
+	bus := eventbus.New()
+	t.Cleanup(bus.Close)
+	_, bookEvents, unsubscribe := bus.Subscribe([]string{eventbus.TopicBooks}, 8)
+	defer unsubscribe()
+	svc := NewIngestService(syncRepo, bookRepo, authorRepo, WithBus(bus))
+	beforeBooks := countIngestRows(t, database, "books")
+
+	writer := database.Writer()
+	if _, err := writer.ExecContext(ctx, `CREATE TRIGGER fail_ingest_completion
+		BEFORE UPDATE OF status ON ebook_sync_events WHEN NEW.status = 'completed'
+		BEGIN SELECT RAISE(ABORT, 'injected ingest completion failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	const file = "/library/inbox/Retry.epub"
+	evt, err := svc.ProcessWebhook(ctx, 0, "Retry", "Author", "epub", file)
+	if err == nil || evt == nil {
+		t.Fatalf("interrupted import = %+v, err = %v, want an event and an error", evt, err)
+	}
+	if got := countIngestRows(t, database, "books"); got != beforeBooks {
+		t.Fatalf("interrupted import left %d books, want %d", got, beforeBooks)
+	}
+	select {
+	case event := <-bookEvents:
+		t.Fatalf("interrupted import published a catalog event: %+v", event)
+	default:
+	}
+	failed, err := syncRepo.GetEvent(ctx, evt.ID)
+	if err != nil || failed.Status != "failed" || failed.BookID != nil || failed.ErrorMessage == "" {
+		t.Fatalf("stored interrupted import = %+v, err = %v, want failed without a linked book and with a diagnostic", failed, err)
+	}
+	if _, err := writer.ExecContext(ctx, `DROP TRIGGER fail_ingest_completion`); err != nil {
+		t.Fatal(err)
+	}
+
+	retried, err := svc.ProcessWebhook(ctx, 0, "Retry", "Author", "epub", file)
+	if err != nil || retried.Status != "completed" || retried.BookID == nil {
+		t.Fatalf("retried import = %+v, err = %v, want a linked book", retried, err)
+	}
+	if got := countIngestRows(t, database, "books"); got != beforeBooks+1 {
+		t.Fatalf("retry left %d books, want %d", got, beforeBooks+1)
+	}
+	assertIngestEventBookLibraryMatch(t, database, retried.ID, models.DefaultLibraryID)
+	authors, err := bookRepo.GetBookAuthors(ctx, *retried.BookID)
+	if err != nil || len(authors) != 1 {
+		t.Fatalf("retried book authors = %+v, err = %v, want one author link", authors, err)
+	}
+	author, err := authorRepo.GetByID(ctx, authors[0].AuthorID)
+	if err != nil || author.Name != "Author" {
+		t.Fatalf("retried book author = %+v, err = %v, want the submitted author", author, err)
+	}
+}
+
+func TestIngestService_CanceledImportRecordsFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestDB(t)
+	syncRepo := db.NewSyncRepository(database)
+	svc := NewIngestService(syncRepo, db.NewBookRepository(database), db.NewAuthorRepository(database))
+	evt := &models.EbookSyncEvent{
+		Source:   "folder_watch",
+		FileName: "Interrupted.epub",
+		Format:   "epub",
+		Status:   "processing",
+	}
+	if _, err := syncRepo.CreateEvent(ctx, evt); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if result, err := svc.ingestBook(canceled, evt, "Interrupted", ""); !errors.Is(err, context.Canceled) || result.Status != "failed" {
+		t.Fatalf("canceled import = %+v, err = %v, want failed and context canceled", result, err)
+	}
+	failed, err := syncRepo.GetEvent(ctx, evt.ID)
+	if err != nil || failed.Status != "failed" || failed.BookID != nil || failed.CompletedAt == nil {
+		t.Fatalf("stored canceled import = %+v, err = %v, want a finished failure without a book", failed, err)
+	}
+}
+
+func TestIngestService_ReconcilesOnlyMatchingCompletedBook(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	database := newTestDB(t)
+	syncRepo := db.NewSyncRepository(database)
+	bookRepo := db.NewBookRepository(database)
+	svc := NewIngestService(syncRepo, bookRepo, db.NewAuthorRepository(database))
+	evt, err := svc.ProcessWebhook(ctx, 0, "Committed", "", "epub", "/inbox/Committed.epub")
+	if err != nil || evt.BookID == nil {
+		t.Fatalf("committed import = %+v, err = %v", evt, err)
+	}
+
+	// The transaction committed, but the service did not receive confirmation.
+	ingestErr := errors.New("commit response unavailable")
+	pending := &models.EbookSyncEvent{ID: evt.ID, Status: "processing"}
+	if err := svc.resolveIngestFailure(ctx, pending, *evt.BookID, ingestErr); err != nil {
+		t.Fatalf("reconciling the matching completion: %v", err)
+	}
+	if err := svc.resolveIngestFailure(ctx, pending, *evt.BookID+1, ingestErr); !errors.Is(err, ingestErr) || errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("reconciling a different book = %v, want the original error class", err)
+	}
+	stored, err := syncRepo.GetEvent(ctx, evt.ID)
+	if err != nil || stored.Status != "completed" || stored.BookID == nil || *stored.BookID != *evt.BookID {
+		t.Fatalf("stored import = %+v, err = %v, want the original completed import", stored, err)
 	}
 }
 

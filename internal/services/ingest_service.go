@@ -2,11 +2,14 @@ package services
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
@@ -210,18 +213,22 @@ func (s *IngestService) ingestBook(ctx context.Context, evt *models.EbookSyncEve
 		Source:    "ebook_sync",
 	}
 
-	bookID, err := s.bookRepo.Create(ctx, book)
-	if err != nil {
-		evt.Status = "failed"
-		evt.ErrorMessage = fmt.Sprintf("creating book: %v", err)
-		updateErr := s.syncRepo.UpdateEvent(ctx, evt)
-		if updateErr != nil {
-			return evt, fmt.Errorf("creating book: %w (also failed to update event: %v)", err, updateErr)
+	var bookID int64
+	var completedAt models.UnixTime
+	err := s.bookRepo.WithTxWriter(ctx, func(tx *sql.Tx) error {
+		id, err := s.bookRepo.CreateInTx(ctx, tx, book)
+		if err != nil {
+			return fmt.Errorf("creating book: %w", err)
 		}
-		s.publishSyncEventStatus(ctx, evt)
-		return evt, fmt.Errorf("creating book: %w", err)
+		bookID = id
+		completedAt = models.Now()
+		return s.syncRepo.CompleteBookIngestInTx(ctx, tx, evt.ID, bookID, completedAt)
+	})
+	if err != nil {
+		if err := s.resolveIngestFailure(ctx, evt, bookID, err); err != nil {
+			return evt, err
+		}
 	}
-	s.publishBookCreated(ctx, bookID)
 
 	if author != "" {
 		authorModel := &models.Author{Name: author}
@@ -238,14 +245,38 @@ func (s *IngestService) ingestBook(ctx context.Context, evt *models.EbookSyncEve
 
 	evt.BookID = &bookID
 	evt.Status = "completed"
-	now := models.Now()
-	evt.CompletedAt = &now
-
-	err = s.syncRepo.UpdateEvent(ctx, evt)
-	if err != nil {
-		return evt, fmt.Errorf("updating sync event: %w", err)
-	}
+	evt.CompletedAt = &completedAt
+	s.publishBookCreated(ctx, bookID)
 	s.publishSyncEventStatus(ctx, evt)
 
 	return evt, nil
+}
+
+func (s *IngestService) resolveIngestFailure(ctx context.Context, evt *models.EbookSyncEvent, bookID int64, ingestErr error) error {
+	const message = "Could not finish importing this ebook."
+	// Give the failure write a chance to finish after a caller disconnects.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	failedAt := models.Now()
+	updateErr := s.syncRepo.FailBookIngest(cleanupCtx, evt.ID, message, failedAt)
+	if updateErr == nil {
+		evt.Status = "failed"
+		evt.ErrorMessage = message
+		evt.CompletedAt = &failedAt
+		s.publishSyncEventStatus(cleanupCtx, evt)
+		return ingestErr
+	}
+
+	// A lost commit response can leave the book and its completion already visible.
+	if bookID > 0 && errors.Is(updateErr, db.ErrNotFound) {
+		stored, err := s.syncRepo.GetEvent(cleanupCtx, evt.ID)
+		if err != nil {
+			return fmt.Errorf("%w (checking ebook sync completion: %v)", ingestErr, err)
+		}
+		if stored.Status == "completed" && stored.BookID != nil && *stored.BookID == bookID {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w (also failed to record ebook sync failure: %v)", ingestErr, updateErr)
 }
