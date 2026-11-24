@@ -20,11 +20,13 @@ export function EPUBEditionReview({
   saved,
   pending,
   onSave,
+  onPublish,
 }: {
   book: EPUBReviewBook;
   saved?: UploadEditionReview;
   pending: boolean;
   onSave: (choice: UploadEditionReview) => void;
+  onPublish: (choice: UploadEditionReview) => void;
 }) {
   const inputId = useId();
   const { byId: sources } = useSources();
@@ -99,9 +101,16 @@ export function EPUBEditionReview({
             </option>
           </Select>
         </div>
-        <Button type="submit" disabled={!canSave}>
-          Save edition choice
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={!canSave}>
+            Save edition choice
+          </Button>
+          {choice && savedHere && value === savedValue && (
+            <Button type="button" onClick={() => onPublish(savedHere)}>
+              Publish EPUB
+            </Button>
+          )}
+        </div>
       </fieldset>
     </form>
   );

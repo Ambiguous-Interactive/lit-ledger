@@ -196,6 +196,11 @@ function BookDetail() {
   // events refresh the per-book loan history through its loans-prefixed key.
   useRealtimeInvalidate(["books", "loans"]);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [publicationAcknowledgment, setPublicationAcknowledgment] = useState<{
+    bookId: number;
+    scopeId: number;
+    catalogVersion: number | undefined;
+  }>();
   // `?history=open` is produced by the Phase 3 redirect from the retired
   // `/calibre/books/:bookId/history` route so old bookmarks still surface
   // the history view in-page. The dialog's open state is kept in local
@@ -296,8 +301,18 @@ function BookDetail() {
   }
 
   if (bookQuery.isError) {
+    const showPublicationAcknowledgment =
+      authorizationScope &&
+      !authorizationScope.signal.aborted &&
+      publicationAcknowledgment?.scopeId === authorizationScope.id &&
+      publicationAcknowledgment.bookId === bookId &&
+      publicationAcknowledgment.catalogVersion ===
+        queryClient.getQueryState(bookQueryKey)?.dataUpdateCount;
     return (
       <BookDetailFallbackShell title="Book unavailable">
+        {showPublicationAcknowledgment && (
+          <p role="status">EPUB published. Retry to see the updated catalog.</p>
+        )}
         <DataErrorState
           message="Couldn't load book details."
           onRetry={() => bookQuery.refetch()}
@@ -399,6 +414,15 @@ function BookDetail() {
               userId={principal.user.id}
               authorizationSignal={authorizationScope.signal}
               onRefreshBook={refreshBookForReview}
+              onPublished={() => {
+                setPublicationAcknowledgment({
+                  bookId,
+                  scopeId: authorizationScope.id,
+                  catalogVersion:
+                    queryClient.getQueryState(bookQueryKey)?.dataUpdateCount,
+                });
+                void queryClient.invalidateQueries({ queryKey: ["books"] });
+              }}
             />
           )}
           {book.source === "calibre" && (

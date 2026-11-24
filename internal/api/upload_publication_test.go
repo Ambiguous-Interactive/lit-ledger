@@ -106,8 +106,16 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	const uploadID = "b9f8ac83-ade4-4138-a641-dfe84b89ea8c"
 	scope, stageKey := stageReady(uploadID, uploader.UserID, uploader.Token)
 	publish := "/api/upload-session-publication" + scope
+	distinctChoice := fmt.Sprintf(`{"bookId":%d,"newEdition":true}`, bookID)
+	existingChoice := fmt.Sprintf(`{"bookId":%d,"editionId":%d}`, bookID, existingEditionID)
 	request(http.MethodPut, publish, "", uploader.Token, http.StatusConflict)
-	request(http.MethodPut, "/api/upload-session-review"+scope, fmt.Sprintf(`{"bookId":%d,"newEdition":true}`, bookID), uploader.Token, http.StatusOK)
+	request(http.MethodPut, "/api/upload-session-review"+scope, distinctChoice, uploader.Token, http.StatusOK)
+	request(http.MethodPost, publish, "", uploader.Token, http.StatusBadRequest)
+	request(http.MethodPost, publish, distinctChoice, reader.Token, http.StatusNotFound)
+	request(http.MethodPost, publish, distinctChoice, "", http.StatusUnauthorized)
+	if got := request(http.MethodPost, publish, existingChoice, uploader.Token, http.StatusConflict); !strings.Contains(got, "edition choice changed") {
+		t.Fatalf("a stale confirmation should require a fresh edition choice: %s", got)
+	}
 	request(http.MethodPut, publish, "", reader.Token, http.StatusNotFound)
 	request(http.MethodPut, publish, "", "", http.StatusUnauthorized)
 	if got := request(http.MethodGet, list, "", reader.Token, http.StatusOK); !strings.Contains(got, `"data":[]`) {
@@ -115,7 +123,7 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	}
 	const candidateID = "b9f8ac83-ade4-4138-a641-dfe84b89ea9c"
 	owner := db.UploadOwner{LibraryID: library.ID, UserID: uploader.UserID}
-	candidate, err := repo.PrepareEPUBPublication(t.Context(), owner, uploadID, candidateID)
+	candidate, err := repo.PrepareEPUBPublication(t.Context(), owner, uploadID, candidateID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +142,7 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 		}
 	}
 	assertNoBooksEvent()
-	first := request(http.MethodPut, publish, "", uploader.Token, http.StatusOK)
+	first := request(http.MethodPost, publish, distinctChoice, uploader.Token, http.StatusOK)
 	var published api.ItemResponse[models.LibraryEPUBAsset]
 	parseJSON(t, bytes.NewBufferString(first), &published)
 	if published.Data.ID != candidateID {
@@ -235,6 +243,9 @@ func TestLocalReviewedEPUBPublication(t *testing.T) {
 	}
 	if got := request(http.MethodPut, publish, "", uploader.Token, http.StatusOK); got != first {
 		t.Fatalf("publication retry created a different attachment: %s vs %s", first, got)
+	}
+	if got := request(http.MethodPost, publish, existingChoice, uploader.Token, http.StatusConflict); !strings.Contains(got, "already published") {
+		t.Fatalf("a confirmation after publication should report completion without confirming a target: %s", got)
 	}
 	assertNoBooksEvent()
 	if got := request(http.MethodGet, "/api/upload-sessions"+scope, "", uploader.Token, http.StatusOK); !strings.Contains(got, `"status":"published"`) {

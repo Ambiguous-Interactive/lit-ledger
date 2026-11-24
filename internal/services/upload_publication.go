@@ -20,7 +20,7 @@ var ErrPublicationBytesChanged = errors.New("staged bytes changed or are missing
 
 // PublishEPUB copies the reviewed bytes to a library-owned object and attaches
 // them to the selected edition only after the private copy is verified.
-func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID) (*models.LibraryEPUBAsset, error) {
+func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipal, libraryID int64, id uuid.UUID, expected *models.UploadEditionReview) (*models.LibraryEPUBAsset, error) {
 	owner, err := s.owner(principal, libraryID)
 	if err != nil {
 		return nil, err
@@ -35,7 +35,7 @@ func (s *UploadService) PublishEPUB(ctx context.Context, principal *AuthPrincipa
 	}
 	defer func() { _ = release() }()
 
-	prepared, err := s.sessions.PrepareEPUBPublication(ctx, owner, id.String(), uuid.NewString())
+	prepared, err := s.sessions.PrepareEPUBPublication(ctx, owner, id.String(), uuid.NewString(), expected)
 	if err != nil {
 		return nil, err
 	}

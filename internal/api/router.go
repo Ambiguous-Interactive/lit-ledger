@@ -304,6 +304,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.PUT("/api/upload-session-content", uploads.Stage)
 	e.PUT("/api/upload-session-review", uploads.ReviewEdition)
 	e.PUT("/api/upload-session-publication", uploads.PublishEPUB)
+	e.POST("/api/upload-session-publication", uploads.PublishConfirmedEPUB)
 	e.GET("/api/book-epub-assets", uploads.ListPublishedEPUBs)
 	e.GET("/api/book-epub-asset-download", uploads.DownloadEPUB)
 

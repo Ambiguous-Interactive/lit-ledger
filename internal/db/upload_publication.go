@@ -13,6 +13,12 @@ import (
 // ErrUploadNotPublishable means an upload needs a clean scan and a valid choice.
 var ErrUploadNotPublishable = errors.New("upload must pass scanning and have a current edition choice before publication")
 
+// ErrEPUBReviewChanged means the saved choice differs from the confirmed target.
+var ErrEPUBReviewChanged = errors.New("the saved edition choice changed. Check the upload status and confirm the edition again")
+
+// ErrEPUBAlreadyPublished means a conditional request found a completed publication.
+var ErrEPUBAlreadyPublished = errors.New("this upload was already published. Check the upload status")
+
 // EPUBPublication pairs a staging receipt with its independent library asset.
 type EPUBPublication struct {
 	Upload *models.UploadSession
@@ -24,11 +30,19 @@ const epubAssetColumns = `id, COALESCE(library_id, 0), COALESCE(edition_id, 0), 
 
 // PrepareEPUBPublication records the asset before the caller copies any bytes.
 // The caller holds the stage guard through the copy and finalization.
-func (r *UploadSessionRepository) PrepareEPUBPublication(ctx context.Context, owner UploadOwner, id, assetID string) (EPUBPublication, error) {
+func (r *UploadSessionRepository) PrepareEPUBPublication(ctx context.Context, owner UploadOwner, id, assetID string, expected *models.UploadEditionReview) (EPUBPublication, error) {
 	return withDurablePublicationTx(ctx, r.db, "prepare EPUB publication", func(tx *sql.Tx) (EPUBPublication, error) {
 		session, err := r.get(ctx, tx, owner, id)
 		if err != nil {
 			return EPUBPublication{}, err
+		}
+		if expected != nil {
+			if session.Status == models.UploadPublished {
+				return EPUBPublication{}, ErrEPUBAlreadyPublished
+			}
+			if !sameEPUBPublicationTarget(session.EditionReview, expected) {
+				return EPUBPublication{}, ErrEPUBReviewChanged
+			}
 		}
 		existing, lookupErr := r.epubAssetForIntake(ctx, tx, session.StorageKey)
 		if session.Status == models.UploadPublished {

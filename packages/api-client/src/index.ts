@@ -543,6 +543,22 @@ export function stageUploadSessionContent(
   );
 }
 
+export function publishConfirmedUploadSessionEPUB(
+  body: UploadEditionReview,
+  query: { libraryId: number; uploadId: string },
+  options: ApiClientOptions = {},
+): Promise<LibraryEPUBAssetResponse> {
+  return requestJson<LibraryEPUBAssetResponse>(
+    "POST",
+    withQuery("/api/upload-session-publication", {
+      libraryId: query.libraryId,
+      uploadId: query.uploadId,
+    }),
+    options,
+    body,
+  );
+}
+
 export function publishUploadSessionEPUB(
   query: { libraryId: number; uploadId: string },
   options: ApiClientOptions = {},

@@ -183,6 +183,11 @@ classifications:
     classification: library-scoped
     rationale: >-
       Publish the uploader's verified EPUB after rechecking the library write grant and edition review.
+  - method: POST
+    path: /api/upload-session-publication
+    classification: library-scoped
+    rationale: >-
+      Publish the uploader's verified EPUB only when the current library write grant and confirmed edition still match.
   - method: GET
     path: /api/book-epub-assets
     classification: library-scoped

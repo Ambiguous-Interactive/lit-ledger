@@ -781,6 +781,53 @@ paths:
           description: The server could not finish publication. Repeat with the same upload ID.
         "503":
           description: Local staging is unavailable.
+    post:
+      operationId: publishConfirmedUploadSessionEPUB
+      summary: Publish a reviewed local EPUB to the confirmed edition.
+      description: >-
+        Confirm the saved edition choice as displayed to the uploader.
+        The server compares the confirmation with the current review before
+        copying bytes and checks the review again when committing publication.
+        After a lost response, read the upload status to check for completion.
+      tags: [uploads]
+      parameters:
+        - name: libraryId
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+        - name: uploadId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadEditionReview"
+      responses:
+        "200":
+          description: The published attachment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEPUBAssetResponse"
+        "400":
+          description: Invalid upload scope or edition confirmation.
+        "401":
+          description: Missing or invalid bearer session.
+        "404":
+          description: The owned upload was not found.
+        "409":
+          description: The upload was already published or needs a current review, matching confirmation, replacement bytes, or an in-progress operation to finish.
+        "500":
+          description: The server could not finish publication.
+        "503":
+          description: Local staging is unavailable.
   /api/book-epub-assets:
     get:
       operationId: listBookEPUBAssets

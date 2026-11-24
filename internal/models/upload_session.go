@@ -45,6 +45,12 @@ type UploadEditionReview struct {
 	NewEdition bool   `json:"newEdition,omitempty"`
 }
 
+// Valid reports whether exactly one catalog edition choice was provided.
+func (r UploadEditionReview) Valid() bool {
+	return r.BookID > 0 && r.NewEdition != (r.EditionID != nil) &&
+		(r.EditionID == nil || *r.EditionID > 0)
+}
+
 // UploadSession tracks a private upload before it is attached to a catalog asset.
 type UploadSession struct {
 	ID              string

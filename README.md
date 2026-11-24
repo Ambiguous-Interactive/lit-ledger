@@ -104,8 +104,11 @@ that browser. Select the original file if a retry is needed.
 When the scan passes, compare the staged EPUB with the catalog book in
 **Review edition**. Choose an existing EPUB edition or select
 **Create a distinct EPUB edition**, then select **Save edition choice**.
-The choice remains private. Use the displayed upload ID to publish the
-reviewed EPUB through the API.
+The choice remains private until you select **Publish EPUB**. After
+publication, the download appears under its edition in **Available as**.
+If the result is uncertain, use **Check status** before confirming again.
+If the server needs replacement bytes, select the original EPUB and
+retry the upload with the same upload ID.
 
 An unavailable scanner leaves the upload queued for retry. A detection rejects
 the upload and the regular private cleanup removes its bytes. Leaving the
@@ -113,8 +116,10 @@ socket unset pauses scanning and preserves existing verdicts. Edition review
 remains required. Compare catalog editions with `GET /api/books/{id}`, then
 save an existing EPUB edition or choose a distinct edition for that book
 through `PUT /api/upload-session-review`. The upload status returns the saved
-choice while the EPUB remains private. Publish the verified EPUB with
-`PUT /api/upload-session-publication`. Library readers can see published
+choice while the EPUB remains private. Send the displayed choice to
+`POST /api/upload-session-publication` to publish only that confirmed target.
+Existing clients can use `PUT /api/upload-session-publication` to publish
+the current saved choice. Library readers can see published
 attachments with `GET /api/book-epub-assets?bookId={id}`.
 In the web app, open the book and look under **Available as**. Each
 published EPUB appears below its edition with a download button.

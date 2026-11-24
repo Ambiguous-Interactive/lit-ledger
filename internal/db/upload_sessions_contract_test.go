@@ -354,11 +354,16 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if err := repo.FinishScan(ctx, upload.StorageKey, models.UploadScanClean, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.SaveEditionReview(ctx, owner, upload.ID, models.UploadEditionReview{BookID: bookID, NewEdition: true}); err != nil {
+	distinctTarget := models.UploadEditionReview{BookID: bookID, NewEdition: true}
+	existingTarget := models.UploadEditionReview{BookID: bookID, EditionID: &existing}
+	if _, err := repo.SaveEditionReview(ctx, owner, upload.ID, distinctTarget); err != nil {
 		t.Fatal(err)
 	}
 	id := "9e88f68c-9db9-402c-9838-ca50326e52f0"
-	first, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id)
+	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, &existingTarget); !errors.Is(err, ErrEPUBReviewChanged) {
+		t.Fatalf("preparing a different confirmation returned %v, want review changed", err)
+	}
+	first, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, &distinctTarget)
 	if err != nil || first.Asset.ID != id || first.Asset.PublishedAt != nil {
 		t.Fatalf("reserving private publication: %+v, %v", first, err)
 	}
@@ -367,7 +372,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if err := memberships.Upsert(ctx, membership); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id); !errors.Is(err, ErrNotFound) {
+	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("preparing after lost write access returned %v, want not found", err)
 	}
 	if _, err := repo.FinishEPUBPublication(ctx, owner, first); !errors.Is(err, ErrNotFound) {
@@ -383,13 +388,13 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if err := memberships.Upsert(ctx, membership); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.SaveEditionReview(ctx, owner, upload.ID, models.UploadEditionReview{BookID: bookID, EditionID: &existing}); err != nil {
+	if _, err := repo.SaveEditionReview(ctx, owner, upload.ID, existingTarget); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.FinishEPUBPublication(ctx, owner, first); !errors.Is(err, ErrUploadNotPublishable) {
 		t.Fatalf("publishing a changed target returned %v", err)
 	}
-	retry, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "946b8f3a-1570-4777-9789-5b9418e70ee8")
+	retry, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "946b8f3a-1570-4777-9789-5b9418e70ee8", &existingTarget)
 	if err != nil || retry.Asset.ID != id {
 		t.Fatalf("retry did not reuse the reserved object: %+v, %v", retry, err)
 	}
@@ -411,7 +416,7 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 	if _, err := repo.FinishEPUBPublication(ctx, owner, retry); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("publishing a reclaimed copy returned %v, want not found", err)
 	}
-	retry, err = repo.PrepareEPUBPublication(ctx, owner, upload.ID, id)
+	retry, err = repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,9 +429,12 @@ func checkUploadPublication(t *testing.T, database *DB, owner UploadOwner, uploa
 		media.LibraryID != owner.LibraryID || media.SizeBytes != upload.SizeBytes {
 		t.Fatalf("published media had incorrect download scope or storage metadata: %+v, %v", media, err)
 	}
-	completed, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "f31baa33-4c14-4225-acbd-720a6ab0062e")
+	completed, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, "f31baa33-4c14-4225-acbd-720a6ab0062e", nil)
 	if err != nil || completed.Asset.ID != id || completed.Upload.Status != models.UploadPublished {
 		t.Fatalf("a completed retry changed the result: %+v, %v", completed, err)
+	}
+	if _, err := repo.PrepareEPUBPublication(ctx, owner, upload.ID, id, &existingTarget); !errors.Is(err, ErrEPUBAlreadyPublished) {
+		t.Fatalf("a confirmation after completion returned %v, want already published", err)
 	}
 	if finished, err := repo.FinishEPUBPublication(ctx, owner, retry); err != nil || finished.ID != id || finished.EditionID != existing {
 		t.Fatalf("replaying the final transaction changed the attachment: %+v, %v", finished, err)

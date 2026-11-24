@@ -3,6 +3,7 @@ import {
   ApiError,
   discardUploadSession,
   getUploadSession,
+  publishConfirmedUploadSessionEPUB,
   reserveUploadSession,
   reviewUploadSessionEdition,
   stageUploadSessionContent,
@@ -64,13 +65,15 @@ function rememberUpload(key: string, keep: boolean) {
   }
 }
 
-type Operation = "upload" | "status" | "discard" | "review";
+type Operation = "upload" | "status" | "discard" | "review" | "publish";
 
 const failureMessage: Record<Operation, string> = {
   upload: "Couldn't stage the EPUB. Retry to send the same file.",
   status: "Couldn't check the status. Try again.",
   discard: "Couldn't discard the upload. Try again.",
   review: "Couldn't save the edition choice. Try again.",
+  publish:
+    "Couldn't confirm publication. Check the upload status before trying again.",
 };
 
 const pendingMessage: Record<Operation, string> = {
@@ -78,10 +81,13 @@ const pendingMessage: Record<Operation, string> = {
   status: "Checking upload status…",
   discard: "Discarding upload…",
   review: "Saving edition choice…",
+  publish: "Publishing EPUB…",
 };
 
 const unavailableMessage = "Local EPUB staging is unavailable on this server.";
 const backendUnavailable = "503: local upload staging is unavailable";
+const missingPublicationBytes =
+  "409: staged bytes changed or are missing. Resend the reserved EPUB with the same upload ID";
 
 function backendErrorMessage(cause: unknown) {
   if (!(cause instanceof ApiError)) return;
@@ -179,12 +185,14 @@ export function PrivateEPUBUpload({
   userId,
   authorizationSignal,
   onRefreshBook,
+  onPublished,
 }: {
   book: EPUBReviewBook;
   libraryId: number;
   userId: number;
   authorizationSignal: AbortSignal;
   onRefreshBook: (signal: AbortSignal) => Promise<boolean>;
+  onPublished: () => void;
 }) {
   const inputId = useId();
   const selectionId = useId();
@@ -197,6 +205,7 @@ export function PrivateEPUBUpload({
   const [pending, setPending] = useState<Operation>();
   const [error, setError] = useState<string>();
   const [reviewRefresh, setReviewRefresh] = useState<"catalog" | "status">();
+  const [needsOriginalFile, setNeedsOriginalFile] = useState(false);
   const activeRequest = useRef<AbortController | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
@@ -303,6 +312,7 @@ export function PrivateEPUBUpload({
       setSession(reserved.data);
       const result = await stageUploadSessionContent(file, query, options);
       signal.throwIfAborted();
+      setNeedsOriginalFile(false);
       updateSession(result.data);
     });
   }
@@ -318,6 +328,9 @@ export function PrivateEPUBUpload({
     setSession(next);
     if (next.status === "published") {
       clearSavedUpload(next.id);
+      if (session?.status !== "published" || session.id !== next.id) {
+        onPublished();
+      }
     }
   }
 
@@ -371,6 +384,7 @@ export function PrivateEPUBUpload({
     setFile(undefined);
     setSession(undefined);
     setError(undefined);
+    setNeedsOriginalFile(false);
     setReviewRefresh((current) =>
       current === "catalog" ? current : undefined,
     );
@@ -378,7 +392,47 @@ export function PrivateEPUBUpload({
 
   const statusAllowsReview =
     session?.status === "uploaded" && session.scanStatus === "clean";
-  const canReview = !reviewRefresh && statusAllowsReview;
+  const canReview = !reviewRefresh && !needsOriginalFile && statusAllowsReview;
+
+  function publishEdition(choice: UploadEditionReview) {
+    if (!canReview || choice.bookId !== book.id) return;
+    const query = { libraryId, uploadId: session.id };
+    void run("publish", async (signal) => {
+      setReviewRefresh("status");
+      try {
+        const result = await publishConfirmedUploadSessionEPUB(
+          choice,
+          query,
+          uploadSessionOptions(signal),
+        );
+        signal.throwIfAborted();
+        setReviewRefresh(undefined);
+        updateSession({
+          ...session,
+          status: "published",
+          publishedAt: result.data.publishedAt,
+          editionReview: undefined,
+        });
+      } catch (cause) {
+        signal.throwIfAborted();
+        const message = backendErrorMessage(cause);
+        if (message === missingPublicationBytes) {
+          setNeedsOriginalFile(true);
+          setReviewRefresh(undefined);
+          setError(
+            "Select the original EPUB and retry the upload before publishing.",
+          );
+        } else if (cause instanceof ApiError && cause.status === 405) {
+          setError("Update the server to publish from Book Detail.");
+        } else {
+          if (cause instanceof ApiError && cause.status === 409) {
+            setReviewRefresh("catalog");
+          }
+          throw cause;
+        }
+      }
+    });
+  }
 
   function saveEditionChoice(choice: UploadEditionReview) {
     if (!canReview) return;
@@ -446,13 +500,16 @@ export function PrivateEPUBUpload({
     } else if (supportsUpload && !authorizationSignal.aborted) {
       const saved = savedUploads(savedPrefix);
       setSavedIds(saved);
-      if (uploadId && canReview) checkStatus(uploadId);
+      if (uploadId && (canReview || reviewRefresh)) checkStatus(uploadId);
       else if (!uploadId && !file && saved[0]) checkStatus(saved[0], true);
     }
     setOpen(nextOpen);
   }
 
-  const canSendFile = !session || session.status === "uploading";
+  const canSendFile =
+    !session ||
+    session.status === "uploading" ||
+    (session.status === "uploaded" && needsOriginalFile);
   const fileName = file?.name ?? session?.fileName;
   const hasUploadChoices =
     savedIds.length > 0 &&
@@ -550,7 +607,8 @@ export function PrivateEPUBUpload({
                   ? "Refreshing catalog editions…"
                   : pendingMessage[pending]
                 : session &&
-                  (!reviewRefresh || !statusAllowsReview) &&
+                  ((!reviewRefresh && !needsOriginalFile) ||
+                    !statusAllowsReview) &&
                   uploadStatus(session)}
             </p>
             {error && (
@@ -565,6 +623,7 @@ export function PrivateEPUBUpload({
                 saved={session.editionReview}
                 pending={!!pending}
                 onSave={saveEditionChoice}
+                onPublish={publishEdition}
               />
             )}
             <DialogFooter className="gap-2 sm:space-x-0">

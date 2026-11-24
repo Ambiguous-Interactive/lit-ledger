@@ -28,8 +28,7 @@ const uploadReviewTargetExists = `EXISTS (
 // SaveEditionReview records the owner's choice without changing the catalog.
 // The write checks library scope, upload readiness, and target eligibility together.
 func (r *UploadSessionRepository) SaveEditionReview(ctx context.Context, owner UploadOwner, id string, choice models.UploadEditionReview) (*models.UploadSession, error) {
-	if choice.BookID < 1 || choice.NewEdition == (choice.EditionID != nil) ||
-		(choice.EditionID != nil && *choice.EditionID < 1) {
+	if !choice.Valid() {
 		return nil, ErrInvalidUploadReview
 	}
 	newEdition := int64(0)

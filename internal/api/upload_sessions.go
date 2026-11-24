@@ -89,11 +89,27 @@ func (h uploadSessionHandler) ReviewEdition(c *echo.Context) error {
 }
 
 func (h uploadSessionHandler) PublishEPUB(c *echo.Context) error {
+	return h.publishEPUB(c, false)
+}
+
+func (h uploadSessionHandler) PublishConfirmedEPUB(c *echo.Context) error {
+	return h.publishEPUB(c, true)
+}
+
+func (h uploadSessionHandler) publishEPUB(c *echo.Context, requireConfirmation bool) error {
 	principal, libraryID, id, err := uploadRequestScope(c)
 	if err != nil {
 		return handleError(c, err)
 	}
-	asset, err := h.service.PublishEPUB(c.Request().Context(), principal, libraryID, id)
+	var expected *models.UploadEditionReview
+	if requireConfirmation {
+		var choice models.UploadEditionReview
+		if err := c.Bind(&choice); err != nil || !choice.Valid() {
+			return uploadHTTPError(c, http.StatusBadRequest, "a valid edition confirmation is required")
+		}
+		expected = &choice
+	}
+	asset, err := h.service.PublishEPUB(c.Request().Context(), principal, libraryID, id, expected)
 	if err != nil {
 		return handleUploadError(c, err)
 	}
@@ -294,6 +310,10 @@ func handleUploadError(c *echo.Context, err error) error {
 		return uploadHTTPError(c, http.StatusConflict, db.ErrUploadReviewNotReady.Error())
 	case errors.Is(err, db.ErrUploadNotPublishable):
 		return uploadHTTPError(c, http.StatusConflict, db.ErrUploadNotPublishable.Error())
+	case errors.Is(err, db.ErrEPUBReviewChanged):
+		return uploadHTTPError(c, http.StatusConflict, db.ErrEPUBReviewChanged.Error())
+	case errors.Is(err, db.ErrEPUBAlreadyPublished):
+		return uploadHTTPError(c, http.StatusConflict, db.ErrEPUBAlreadyPublished.Error())
 	case errors.Is(err, services.ErrPublicationBytesChanged):
 		return uploadHTTPError(c, http.StatusConflict, services.ErrPublicationBytesChanged.Error())
 	case errors.Is(err, db.ErrInvalidUploadReview):
