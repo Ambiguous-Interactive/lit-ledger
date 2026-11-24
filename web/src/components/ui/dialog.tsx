@@ -84,8 +84,7 @@ function DialogTrigger({
   if (asChild && React.isValidElement(children)) {
     const child = children as React.ReactElement<Record<string, unknown>>;
     const childOnClick = child.props.onClick as
-      | ((e: React.MouseEvent<HTMLButtonElement>) => void)
-      | undefined;
+      ((e: React.MouseEvent<HTMLButtonElement>) => void) | undefined;
     return React.cloneElement(child, {
       onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
         childOnClick?.(e);
@@ -170,24 +169,30 @@ function DialogContent({
 
       // Focus trap: keep Tab cycling within the dialog
       if (e.key === "Tab" && contentRef.current) {
-        const focusable = contentRef.current.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])',
+        const focusable = Array.from(
+          contentRef.current.querySelectorAll<HTMLElement>(
+            'a[href], button, textarea, input:not([type="hidden"]), select, [tabindex]',
+          ),
+        ).filter(
+          (element) =>
+            element.tabIndex >= 0 &&
+            !element.matches(":disabled") &&
+            element.getClientRects().length > 0 &&
+            getComputedStyle(element).visibility === "visible",
         );
         if (focusable.length === 0) return;
 
+        const active = document.activeElement;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-
-        if (e.shiftKey) {
-          if (document.activeElement === first) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else {
-          if (document.activeElement === last) {
-            e.preventDefault();
-            first.focus();
-          }
+        const boundary = e.shiftKey ? first : last;
+        // Async dialogs can focus a status message while their controls are disabled.
+        const focusedNonTabbable =
+          contentRef.current.contains(active) &&
+          !focusable.some((element) => element === active);
+        if (active === boundary || focusedNonTabbable) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
         }
       }
     };
@@ -352,8 +357,7 @@ function DialogClose({
   if (asChild && React.isValidElement(children)) {
     const child = children as React.ReactElement<Record<string, unknown>>;
     const childOnClick = child.props.onClick as
-      | ((e: React.MouseEvent<HTMLButtonElement>) => void)
-      | undefined;
+      ((e: React.MouseEvent<HTMLButtonElement>) => void) | undefined;
     return React.cloneElement(child, {
       onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
         childOnClick?.(e);

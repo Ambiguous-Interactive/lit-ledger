@@ -80,6 +80,7 @@ import type {
   EnrichmentFilter,
 } from "./types";
 import {
+  type ApiClientOptions,
   getHealth as getContractHealth,
   getSystemStatus as getContractSystemStatus,
 } from "@lit-ledger/api-client";
@@ -180,7 +181,11 @@ async function fetchApiInternal(
 ): Promise<Response> {
   const url = `${BASE_URL}${endpoint}`;
   const headers = headersToPlainObject(options?.headers);
-  if (options?.body && !(options.body instanceof FormData)) {
+  if (
+    options?.body &&
+    !(options.body instanceof FormData) &&
+    !hasHeader(headers, "Content-Type")
+  ) {
     setHeader(headers, "Content-Type", "application/json");
   }
 
@@ -367,6 +372,22 @@ export function getBookEPUBAssets(
   return fetchApi(`/book-epub-assets${buildQueryString({ bookId })}`, {
     signal,
   });
+}
+
+export function uploadSessionOptions(signal: AbortSignal): ApiClientOptions {
+  return {
+    fetch: (url, init) => {
+      if (typeof url !== "string" || !url.startsWith(`${BASE_URL}/`)) {
+        throw new Error("Expected a same-origin API route");
+      }
+      signal.throwIfAborted();
+      return fetchApiInternal(
+        url.slice(BASE_URL.length),
+        { ...init, signal },
+        false,
+      );
+    },
+  };
 }
 
 export function createBook(

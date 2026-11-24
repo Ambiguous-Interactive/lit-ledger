@@ -50,6 +50,48 @@ test("Settings color picker shows keyboard focus in forced colors", async ({
   await expect(hex).toHaveCSS("outline-width", "2px");
 });
 
+test("mobile directory picker tabs to a visible control", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await stubVisualRouteApi(page, visualThemes[0].definition);
+  await page.route("**/api/fs/roots", (route) =>
+    route.fulfill({
+      json: { data: [{ label: "Test root", path: "/parent" }] },
+    }),
+  );
+  await page.route("**/api/fs/browse?*", (route) =>
+    route.fulfill({
+      json: { data: { path: "/parent/child", parent: "/parent", entries: [] } },
+    }),
+  );
+  await page.route("**/api/fs/stat?*", (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          name: "child",
+          path: "/parent/child",
+          isDir: true,
+          writable: true,
+          readable: true,
+        },
+      },
+    }),
+  );
+  await page.goto("/settings");
+  const card = page
+    .locator("[data-card-root]")
+    .filter({ has: page.getByTestId("data-dir-current") });
+  await card.getByTestId("path-input-browse-btn").click();
+  const dialog = page.getByRole("dialog", { name: "Choose data directory" });
+  const root = dialog.getByTestId("fs-root-0");
+  await expect(root).toHaveCount(1);
+  await expect(root).toBeHidden();
+  const goUp = dialog.getByRole("button", { name: "Go up one directory" });
+  await expect(goUp).toBeEnabled();
+  await expect(dialog).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(goUp).toBeFocused();
+});
+
 test.describe("axe a11y regression", () => {
   for (const p of PAGES) {
     for (const width of weekly && p.url !== "/" ? [1280, 390] : [1280]) {

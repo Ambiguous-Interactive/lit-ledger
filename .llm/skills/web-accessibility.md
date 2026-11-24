@@ -110,7 +110,8 @@ Rules:
 - Every interactive element MUST be focusable and operable via keyboard
 - Use `tabindex="0"` only on custom interactive widgets
 - Never use `tabindex` > 0 (breaks natural tab order)
-- Trap focus inside modals — tab must cycle within the dialog
+- Trap focus inside modals, skipping hidden and disabled controls.
+  Test Tab and Shift+Tab from a programmatically focused status message.
 - Use `<dialog>` with `showModal()` for automatic focus trapping
 - Mark background content as `inert` when custom modals/drawers are open
   (`<dialog>` with `showModal()` handles `inert` automatically)

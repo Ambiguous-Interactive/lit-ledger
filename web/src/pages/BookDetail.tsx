@@ -71,6 +71,7 @@ import {
 } from "@/components/ui/dialog";
 import { CalibreBookHistoryDialog } from "@/components/CalibreBookHistoryDialog";
 import { DownloadFormatButton } from "@/components/DownloadFormatButton";
+import { PrivateEPUBUpload } from "@/components/PrivateEPUBUpload";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
 
 const legacyEditionFormats = new Set([
@@ -321,6 +322,13 @@ function BookDetail() {
         {book.mediaType && <MediaTypeBadge mediaType={book.mediaType} />}
       </div>
     ) : undefined;
+  const bookLibraryRole = principal?.libraryRoles[String(book.libraryId)];
+  const canStageEPUB =
+    Number.isSafeInteger(book.libraryId) &&
+    book.libraryId > 0 &&
+    (principal?.instanceAdmin ||
+      bookLibraryRole === "library_admin" ||
+      bookLibraryRole === "contributor");
   const showRelationshipsCard =
     relationshipsQuery.isLoading ||
     relationshipsQuery.isError ||
@@ -344,6 +352,14 @@ function BookDetail() {
       actions={
         <>
           <BookDetailBackAction />
+          {canStageEPUB && principal && authorizationScope && (
+            <PrivateEPUBUpload
+              key={`${authorizationScope.id}:${book.libraryId}:${book.id}`}
+              libraryId={book.libraryId}
+              userId={principal.user.id}
+              authorizationSignal={authorizationScope.signal}
+            />
+          )}
           {book.source === "calibre" && (
             <Button
               variant="outline"

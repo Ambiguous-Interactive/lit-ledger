@@ -13,6 +13,7 @@ import {
 import { server } from "@/test/msw-server";
 import { testPrincipal } from "@/test/msw-handlers";
 import { refreshAuthTokenOnce, subscribe } from "@/lib/auth-token";
+import { useAuth } from "@/lib/auth-context";
 import { SESSION_STORAGE_KEY, writeStoredSession } from "@/lib/session-storage";
 import {
   captureCoverRequests,
@@ -172,6 +173,41 @@ function deferredResponse() {
 }
 
 describe("BookDetail", () => {
+  it.each([
+    { roles: { "2": "contributor" }, available: true },
+    { roles: { "2": "library_admin" }, available: true },
+    { roles: { "2": "reader", "3": "contributor" }, available: false },
+  ])(
+    "offers EPUB staging only with a write grant for the book's library ($roles)",
+    async ({ roles, available }) => {
+      server.use(
+        http.get("/api/auth/me", () =>
+          HttpResponse.json({
+            data: {
+              ...testPrincipal,
+              instanceAdmin: false,
+              libraryRoles: roles,
+            },
+          }),
+        ),
+        http.get("/api/books/:id", () =>
+          HttpResponse.json(bookResponse({ libraryId: 2 })),
+        ),
+      );
+      function ValidatedBookDetail() {
+        return useAuth().principal ? <BookDetail /> : null;
+      }
+      renderWithProviders(<ValidatedBookDetail />, {
+        initialEntries: ["/books/1"],
+        routePath: "/books/:id",
+      });
+      await screen.findByRole("heading", { name: "Sample Book" });
+      const upload = screen.queryByRole("button", { name: "Upload EPUB" });
+      if (available) expect(upload).toBeInTheDocument();
+      else expect(upload).not.toBeInTheDocument();
+    },
+  );
+
   it("renders without crashing at /books/:id", () => {
     const { container } = renderWithProviders(<BookDetail />, {
       initialEntries: ["/books/1"],

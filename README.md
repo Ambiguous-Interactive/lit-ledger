@@ -92,6 +92,16 @@ accept the 50 MiB staging maximum. Publish the socket only to trusted
 processes. [ClamAV daemon configuration](https://github.com/Cisco-Talos/clamav/blob/main/etc/clamd.conf.sample)
 
 The private upload status shows `scanning`, `clean`, `failed`, or `infected`.
+On a local-storage server, open a book and select **Upload EPUB** to stage
+a file privately in that book's library. Use HTTPS or localhost so the
+browser can calculate the file's SHA-256 checksum. If the transfer stops,
+select **Retry upload** to reuse the same reservation. Use **Check status**
+to see the result of the format check and malware scan, or **Discard upload**
+to release the staged file. With browser storage enabled, reopen
+**Upload EPUB** on any book in the same library to recover the upload in
+that browser. Select the original file if a retry is needed. Use the
+displayed upload ID to continue edition review through the API.
+
 An unavailable scanner leaves the upload queued for retry. A detection rejects
 the upload and the regular private cleanup removes its bytes. Leaving the
 socket unset pauses scanning and preserves existing verdicts. Edition review

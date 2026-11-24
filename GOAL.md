@@ -4,6 +4,9 @@ Land verified improvements to Lit Ledger from the [remaining work in PLAN.md](./
 
 ## Choose the session's work
 
+- Each working session has a hard upper bound of three hours (3h), including
+  CI and review waits. Stop by that deadline and record any outstanding work
+  and verification so a later session can resume it.
 - Bring the working branch up to date with `origin/main`. Check CI on main. If it is red, identify the cause, fix it, and verify recovery.
 - Resume unfinished work, including draft PRs. Review dependency updates against the current manifests and `CI Success` before incorporating them.
 - Prioritize issues by their impact on readers, librarians, and operators. Give data loss, access failures, and broken library workflows priority. Use the next milestone in the plan to select work when no higher-impact issue needs attention.

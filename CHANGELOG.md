@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Contributors can stage a private EPUB through Book Detail, retry an interrupted upload, and check or discard the staged copy on local-storage servers.
+
 - Book Detail shows published EPUB copies beside their editions and lets authorized readers download each copy. Canceled downloads reset their controls. Print editions and loan history stay visible alongside them.
 
 - Library readers can download clean, published local EPUB attachments with a bearer session. The download API supports byte ranges for resuming transfers.
@@ -346,6 +348,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- Dialogs keep keyboard focus inside when their form controls are disabled during a request.
 
 - Match canonically equivalent title spellings across metadata providers even when they contain long runs of accent marks.
 
