@@ -10,6 +10,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Readers that require absolute OpenSearch templates can search published EPUBs when the server operator sets `OPDS_PUBLIC_ORIGIN`. IPv4 origins use four decimal octets so readers agree on the catalog address.
+
 - Readers can search their library's published EPUB catalog by title in KOReader.
 
 - Readers can browse and download clean published EPUBs in KOReader with a library-specific OPDS credential they create and revoke in Reading devices. The catalog checks current library access when it loads.

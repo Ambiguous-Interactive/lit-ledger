@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
@@ -26,11 +27,36 @@ import (
 
 func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, publicOrigin, requestOrigin string
+		headers                           map[string]string
+	}{
+		{name: "default"},
+		{name: "direct", publicOrigin: "http://books.local:8080", requestOrigin: "http://books.local:8080"},
+		{
+			name: "TLS proxy", publicOrigin: "https://books.example.test:8443", requestOrigin: "http://backend.local:8080",
+			headers: map[string]string{
+				"Forwarded":         "host=elsewhere.example.test;proto=http",
+				"X-Forwarded-Host":  "elsewhere.example.test",
+				"X-Forwarded-Proto": "http",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testOPDSScopedEPUBAcquisition(t, tc.publicOrigin, tc.requestOrigin, tc.headers)
+		})
+	}
+}
+
+func testOPDSScopedEPUBAcquisition(t *testing.T, publicOrigin, requestOrigin string, forwardedHeaders map[string]string) {
+	t.Helper()
 	dir := t.TempDir()
 	root := filepath.Join(dir, "media")
 	e, database := setupTestServerWithoutDefaultAuth(t, &config.Config{
 		DBPath: filepath.Join(dir, "test.db"), DataDir: dir,
-		Storage: storage.Config{Kind: storage.KindLocal, LocalRoot: root},
+		Storage:          storage.Config{Kind: storage.KindLocal, LocalRoot: root},
+		OPDSPublicOrigin: publicOrigin, TrustProxyHeaders: true,
 	})
 	first := seedBookAuthzLibrary(t, database, "First library")
 	second := seedBookAuthzLibrary(t, database, "Second library")
@@ -61,9 +87,10 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 	check(http.MethodPost, credentials, order, nil, http.StatusUnauthorized)
 	check(http.MethodPost, credentials, fmt.Sprintf(`{"libraryId":%d,"label":"KOReader"}`, third.ID), readerHeaders, http.StatusNotFound)
 	var issued api.ItemResponse[struct {
-		ID       string `json:"id"`
-		Token    string `json:"token"`
-		Username string `json:"username"`
+		ID         string `json:"id"`
+		Token      string `json:"token"`
+		Username   string `json:"username"`
+		CatalogURL string `json:"catalogUrl"`
 	}]
 	created := doRequestWithHeaders(t, e, http.MethodPost, credentials, order, readerHeaders)
 	if created.Code != http.StatusCreated || created.Header().Get("Cache-Control") != "no-store" {
@@ -72,6 +99,13 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 	parseJSON(t, created.Body, &issued)
 	if issued.Data.ID == "" || issued.Data.Username != "lit-ledger" || issued.Data.Token == "" {
 		t.Fatal("issuance omitted the credential ID, username, or password")
+	}
+	expectedCatalogURL := ""
+	if publicOrigin != "" {
+		expectedCatalogURL = publicOrigin + catalog
+	}
+	if issued.Data.CatalogURL != expectedCatalogURL {
+		t.Fatalf("issued catalog URL = %q, want %q", issued.Data.CatalogURL, expectedCatalogURL)
 	}
 	basic := map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(issued.Data.Username+":"+issued.Data.Token))}
 	check(http.MethodGet, "/api/auth/me", "", bearer(issued.Data.Token), http.StatusUnauthorized)
@@ -283,8 +317,10 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 		}) {
 			t.Fatalf("missing OpenSearch discovery link: %+v", page.Links)
 		}
-		description := doRequestRaw(t, e, http.MethodGet, searchDescription, "", "", basic)
-		head := doRequestRaw(t, e, http.MethodHead, searchDescription, "", "", basic)
+		descriptionHeaders := map[string]string{"Authorization": basic["Authorization"]}
+		maps.Copy(descriptionHeaders, forwardedHeaders)
+		description := doRequestRaw(t, e, http.MethodGet, requestOrigin+searchDescription, "", "", descriptionHeaders)
+		head := doRequestRaw(t, e, http.MethodHead, requestOrigin+searchDescription, "", "", descriptionHeaders)
 		if description.Code != http.StatusOK || description.Header().Get("Content-Type") != descriptionType ||
 			description.Header().Get("Cache-Control") != "private, no-store" ||
 			head.Code != http.StatusOK || head.Body.Len() != 0 ||
@@ -301,11 +337,17 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 		if err := xml.Unmarshal(description.Body.Bytes(), &descriptor); err != nil {
 			t.Fatal(err)
 		}
-		if descriptor.URL.Template != catalog+"?q={searchTerms}" || descriptor.URL.Type != feed.Header().Get("Content-Type") {
-			t.Fatalf("unexpected OpenSearch template: %+v", descriptor.URL)
-		}
 		search := func(query string) string {
-			return strings.ReplaceAll(descriptor.URL.Template, "{searchTerms}", url.QueryEscape(query))
+			return strings.Replace(descriptor.URL.Template, "{searchTerms}", url.QueryEscape(query), 1)
+		}
+		if publicOrigin != "" {
+			expanded, err := url.ParseRequestURI(search("test"))
+			if err != nil || !expanded.IsAbs() || expanded.Host == "" {
+				t.Fatalf("strict OpenSearch parser rejected template %q", descriptor.URL.Template)
+			}
+		}
+		if descriptor.URL.Template != publicOrigin+catalog+"?q={searchTerms}" || descriptor.URL.Type != feed.Header().Get("Content-Type") {
+			t.Fatalf("unexpected OpenSearch template: %+v", descriptor.URL)
 		}
 		for _, tc := range []struct {
 			query string
@@ -349,7 +391,18 @@ func TestOPDSScopedEPUBAcquisition(t *testing.T) {
 		}
 		firstEntries := page.Entries
 		page = acquisitionPage{}
-		if err := xml.Unmarshal([]byte(check(http.MethodGet, next, "", basic, http.StatusOK)), &page); err != nil {
+		firstPageURL, err := url.Parse(firstPage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nextPageURL, err := firstPageURL.Parse(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nextPageURL.Scheme != firstPageURL.Scheme || nextPageURL.Host != firstPageURL.Host {
+			t.Fatalf("next page changed origin: %s", nextPageURL)
+		}
+		if err := xml.Unmarshal([]byte(check(http.MethodGet, nextPageURL.String(), "", basic, http.StatusOK)), &page); err != nil {
 			t.Fatal(err)
 		}
 		if len(page.Entries) != 1 || !strings.HasPrefix(page.Entries[0].Title, title+" - ") {

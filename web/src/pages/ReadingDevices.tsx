@@ -219,7 +219,10 @@ function ReadingDeviceManager({
               </p>
               <FormField id="opds-url" label="Catalog URL">
                 <Input
-                  value={new URL("/opds", window.location.origin).href}
+                  value={
+                    issued.catalogUrl ??
+                    new URL("/opds", window.location.origin).href
+                  }
                   readOnly
                 />
               </FormField>

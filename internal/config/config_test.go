@@ -325,6 +325,55 @@ func TestLoadInvalidDBReaders(t *testing.T) {
 	}
 }
 
+func TestLoadOPDSPublicOrigin(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	for _, tc := range []struct {
+		name, input, want string
+		invalid           bool
+	}{
+		{name: "unset"},
+		{name: "direct", input: "http://books.local:8080", want: "http://books.local:8080"},
+		{name: "TLS proxy", input: " https://books.example.test:8443/ ", want: "https://books.example.test:8443"},
+		{name: "IPv4", input: "http://127.0.0.1:8080", want: "http://127.0.0.1:8080"},
+		{name: "IPv6", input: "http://[::1]:8080/", want: "http://[::1]:8080"},
+		{name: "IPv4-mapped IPv6", input: "http://[::ffff:127.0.0.1]", want: "http://[::ffff:127.0.0.1]"},
+		{name: "relative", input: "//books.example.test", invalid: true},
+		{name: "unsupported scheme", input: "ftp://books.example.test", invalid: true},
+		{name: "no hostname", input: "https://:443", invalid: true},
+		{name: "empty DNS label", input: "https://books..example.test", invalid: true},
+		{name: "malformed DNS label", input: "https://-books.example.test", invalid: true},
+		{name: "invalid IPv4", input: "https://999.999.999.999", invalid: true},
+		{name: "short IPv4", input: "http://127.1", invalid: true},
+		{name: "single number IPv4", input: "http://2130706433", invalid: true},
+		{name: "octal IPv4", input: "http://0177.0.0.1", invalid: true},
+		{name: "hexadecimal IPv4", input: "http://0X7F000001", invalid: true},
+		{name: "numeric DNS suffix", input: "https://books.09", invalid: true},
+		{name: "empty port", input: "https://books.example.test:", invalid: true},
+		{name: "invalid port", input: "https://books.example.test:65536", invalid: true},
+		{name: "credentials", input: "https://user:password@books.example.test", invalid: true},
+		{name: "path", input: "https://books.example.test/opds", invalid: true},
+		{name: "encoded path", input: "https://books.example.test/%2f", invalid: true},
+		{name: "query", input: "https://books.example.test?q=", invalid: true},
+		{name: "empty query", input: "https://books.example.test?", invalid: true},
+		{name: "fragment", input: "https://books.example.test/#", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OPDS_PUBLIC_ORIGIN", tc.input)
+			cfg, err := Load()
+			if tc.invalid {
+				assertErrorContainsFragments(t, err, "Load()", "OPDS_PUBLIC_ORIGIN")
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.OPDSPublicOrigin != tc.want {
+				t.Fatalf("OPDSPublicOrigin = %q, want %q", cfg.OPDSPublicOrigin, tc.want)
+			}
+		})
+	}
+}
+
 func TestLoadTrustProxyHeadersParsing(t *testing.T) {
 	tests := []struct {
 		name    string

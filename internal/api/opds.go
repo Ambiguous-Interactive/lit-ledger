@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/xml"
 	"errors"
@@ -33,14 +34,16 @@ const (
 )
 
 type opdsHandler struct {
-	repo    *db.OPDSRepository
-	uploads uploadSessionHandler
+	repo             *db.OPDSRepository
+	uploads          uploadSessionHandler
+	publicCatalogURL string
 }
 
 type issuedOPDSCredential struct {
 	models.OPDSCredential
-	Username string `json:"username"`
-	Token    string `json:"token"`
+	Username   string `json:"username"`
+	Token      string `json:"token"`
+	CatalogURL string `json:"catalogUrl,omitempty"`
 }
 
 func (h opdsHandler) IssueCredential(c *echo.Context) error {
@@ -76,6 +79,7 @@ func (h opdsHandler) IssueCredential(c *echo.Context) error {
 		OPDSCredential: item,
 		Username:       opdsUsername,
 		Token:          password,
+		CatalogURL:     h.publicCatalogURL,
 	}})
 }
 
@@ -167,20 +171,36 @@ type opdsFeed struct {
 	Entries []opdsEntry `xml:"entry"`
 }
 
-// KOReader resolves the template against the connected catalog origin. This
-// keeps Basic credentials on that origin even behind a TLS-terminating proxy.
-const opdsSearchDescription = xml.Header + `<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
-  <ShortName>Lit Ledger</ShortName>
-  <Description>Find published EPUBs by title in your library.</Description>
-  <Url type="` + opdsFeedMediaType + `" template="` + opdsCatalogPath + `?q={searchTerms}"/>
-</OpenSearchDescription>`
+type opdsSearchDescription struct {
+	XMLName     xml.Name      `xml:"http://a9.com/-/spec/opensearch/1.1/ OpenSearchDescription"`
+	ShortName   string        `xml:"ShortName"`
+	Description string        `xml:"Description"`
+	URL         opdsSearchURL `xml:"Url"`
+}
+
+type opdsSearchURL struct {
+	Type     string `xml:"type,attr"`
+	Template string `xml:"template,attr"`
+}
 
 // SearchDescription advertises title search to an authenticated reading device.
 func (h opdsHandler) SearchDescription(c *echo.Context) error {
 	if _, err := h.authenticate(c); err != nil {
 		return handleOPDSAuthError(c, err)
 	}
-	return opdsXMLResponse(c, opdsSearchMediaType, []byte(opdsSearchDescription))
+	// Only the configured origin may supply an absolute destination for Basic credentials.
+	document, err := xml.Marshal(opdsSearchDescription{
+		ShortName:   "Lit Ledger",
+		Description: "Find published EPUBs by title in your library.",
+		URL: opdsSearchURL{
+			Type:     opdsFeedMediaType,
+			Template: cmp.Or(h.publicCatalogURL, opdsCatalogPath) + "?q={searchTerms}",
+		},
+	})
+	if err != nil {
+		return handleError(c, err)
+	}
+	return opdsXMLResponse(c, opdsSearchMediaType, append([]byte(xml.Header), document...))
 }
 
 func opdsPageURL(offset int, titleQuery string) string {

@@ -75,7 +75,7 @@ broadly until their prerequisites are stable.
 | 6.5 / 6.6. Design system re-baseline        | In progress — see below                       |
 | 7. Background jobs, storage, uploads, media | In progress                                   |
 | 8. Variants, editions, assets, and holdings | Not started                                   |
-| 9. OPDS, progress sync, and plugin APIs     | Not started                                   |
+| 9. OPDS, progress sync, and plugin APIs     | In progress                                   |
 | 10. Right-sized AWS production skeleton     | Not started                                   |
 | 11. Mobile app v1                           | Not started                                   |
 | 12. Public release and app-store readiness  | Not started                                   |
@@ -271,8 +271,6 @@ scoped protocols.
 
 - Extend the library's OPDS acquisition feed with catalog navigation,
   collection views, and recently added.
-- Support clients requiring an absolute search template once the public
-  catalog origin can be established safely. [#232](https://github.com/Ambiguous-Interactive/lit-ledger/issues/232)
 - Add progress-sync APIs: get progress, update progress, reading status,
   last-read timestamp, and device/client metadata.
 - Extend library- and capability-scoped integration credentials to progress

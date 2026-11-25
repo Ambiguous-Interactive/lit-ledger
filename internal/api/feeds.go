@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/xml"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	"github.com/labstack/echo/v5"
 	"github.com/wallstop/lit-ledger/internal/db"
 	"github.com/wallstop/lit-ledger/internal/models"
+	"github.com/wallstop/lit-ledger/internal/netutil"
 	"github.com/wallstop/lit-ledger/internal/services"
 )
 
@@ -213,52 +213,13 @@ func isValidForwardedHost(host string) bool {
 		return false
 	}
 
-	hostname := parsed.Hostname()
-	if hostname == "" {
-		return false
-	}
-	if !isValidForwardedHostname(hostname) {
+	if !netutil.ValidHostname(parsed.Hostname()) {
 		return false
 	}
 
 	if port := parsed.Port(); port != "" {
 		portNum, err := strconv.Atoi(port)
 		if err != nil || portNum < 1 || portNum > 65535 {
-			return false
-		}
-	}
-
-	return true
-}
-
-func isValidForwardedHostname(hostname string) bool {
-	if ip := net.ParseIP(hostname); ip != nil {
-		return true
-	}
-
-	if strings.HasSuffix(hostname, ".") {
-		return false
-	}
-	if len(hostname) > 253 {
-		return false
-	}
-
-	labels := strings.Split(hostname, ".")
-	for _, label := range labels {
-		if len(label) == 0 || len(label) > 63 {
-			return false
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-
-		for _, ch := range label {
-			isUpper := ch >= 'A' && ch <= 'Z'
-			isLower := ch >= 'a' && ch <= 'z'
-			isDigit := ch >= '0' && ch <= '9'
-			if isUpper || isLower || isDigit || ch == '-' {
-				continue
-			}
 			return false
 		}
 	}

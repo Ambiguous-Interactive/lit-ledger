@@ -2381,6 +2381,10 @@ components:
             token:
               type: string
               description: The Basic authentication password. Available only at creation.
+            catalogUrl:
+              type: string
+              format: uri
+              description: The absolute catalog URL when the operator configures a public OPDS origin.
     IssuedOPDSCredentialResponse:
       type: object
       required: [data]

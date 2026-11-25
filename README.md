@@ -117,7 +117,8 @@ cleanup. The edition, other copies, and print loans are preserved.
 
 Open **Reading devices** in the account menu to connect KOReader to your
 library's published EPUB catalog. You can search for published EPUBs by title
-from the catalog menu in KOReader. See the [OPDS setup guide](docs/opds.md).
+from the catalog menu in KOReader. Set `OPDS_PUBLIC_ORIGIN` to support search
+in readers that require an absolute template. See the [OPDS setup guide](docs/opds.md).
 
 An unavailable scanner leaves the upload queued for retry. A detection rejects
 the upload and the regular private cleanup removes its bytes. Leaving the

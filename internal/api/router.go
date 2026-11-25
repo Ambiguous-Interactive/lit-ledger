@@ -266,6 +266,9 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	}
 	identityCleanupSvc.WithUploadStaging(uploadSvc)
 	opds := opdsHandler{repo: db.NewOPDSRepository(database), uploads: uploads}
+	if cfg.OPDSPublicOrigin != "" {
+		opds.publicCatalogURL = cfg.OPDSPublicOrigin + opdsCatalogPath
+	}
 
 	e.Use(routeAuthenticationMiddleware(identitySvc))
 

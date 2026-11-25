@@ -74,6 +74,7 @@ services:
     environment:
       DB_PATH: /app/data/lit-ledger.db
       DATA_DIR: /app/data
+      OPDS_PUBLIC_ORIGIN: "${OPDS_PUBLIC_ORIGIN:-}"
       SUPERVISOR_SOCKET_PATH: /run/lit-ledger/supervisor.sock
       # OLLAMA_URL is a deprecated fallback retained for one release. New
       # auto-mode LLM calls resolve the supervisor-reported endpoint; this

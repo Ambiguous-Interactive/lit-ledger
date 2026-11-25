@@ -8,10 +8,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/wallstop/lit-ledger/internal/netutil"
 	"github.com/wallstop/lit-ledger/internal/oidcurl"
 	"github.com/wallstop/lit-ledger/internal/pathutil"
 	"github.com/wallstop/lit-ledger/internal/storage"
@@ -27,6 +29,8 @@ var createTempWritableProbe = func(dir, pattern string) (writableProbe, error) {
 }
 
 var removeWritableProbeFile = os.Remove
+
+var numericHostSuffix = regexp.MustCompile(`(?i)^(?:[0-9]+|0x[0-9a-f]*)$`)
 
 const ownerOnlyDirPerm = 0o700
 
@@ -58,6 +62,9 @@ type Config struct {
 	OllamaURL              string
 	OllamaModel            string
 	OllamaEmbedModel       string
+
+	// OPDSPublicOrigin is the optional canonical origin for absolute OPDS search templates.
+	OPDSPublicOrigin string
 
 	// SNS fields for mobile push notifications (optional, disabled by default).
 	SNSEnabled            bool
@@ -199,6 +206,12 @@ func Load() (*Config, error) {
 	if err := validateOIDCConfig(cfg); err != nil {
 		return nil, err
 	}
+
+	opdsOrigin, err := loadOPDSPublicOrigin(os.Getenv("OPDS_PUBLIC_ORIGIN"))
+	if err != nil {
+		return nil, err
+	}
+	cfg.OPDSPublicOrigin = opdsOrigin
 
 	if v := os.Getenv("OLLAMA_URL"); v != "" {
 		u, err := url.Parse(v)
@@ -370,6 +383,41 @@ func validateOIDCConfig(cfg *Config) error {
 		return fmt.Errorf("OIDC_SCOPES must include openid")
 	}
 	return nil
+}
+
+func loadOPDSPublicOrigin(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	invalid := errors.New("OPDS_PUBLIC_ORIGIN must be an HTTP or HTTPS origin with a valid host and optional port, without credentials, a path, a query, or a fragment")
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		!validOPDSPublicHostname(u.Hostname()) || strings.HasSuffix(u.Host, ":") || u.User != nil ||
+		(u.EscapedPath() != "" && u.EscapedPath() != "/") || u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") {
+		return "", invalid
+	}
+	if port := u.Port(); port != "" {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 1 || number > 65535 {
+			return "", invalid
+		}
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String(), nil
+}
+
+func validOPDSPublicHostname(host string) bool {
+	if !netutil.ValidHostname(host) {
+		return false
+	}
+	// Browser URL parsers treat a numeric final label as IPv4. Only accept
+	// such a host if it is already a standard IP literal.
+	lastLabel := host[strings.LastIndexByte(host, '.')+1:]
+	if !numericHostSuffix.MatchString(lastLabel) {
+		return true
+	}
+	_, err := netip.ParseAddr(host)
+	return err == nil
 }
 
 // validateOIDCSettingURL delegates parsing and rule enforcement to the

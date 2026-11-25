@@ -36,9 +36,26 @@ default configurations. A nonempty query can contain up to 1,024 bytes after
 trimming. An empty query returns the full catalog. Pagination links carry the
 active query. A malformed query returns 400.
 
-The search template is relative to the catalog origin so KOReader keeps the
-catalog's public HTTPS address behind a reverse proxy. Clients that
-require an absolute OpenSearch 1.1 template may skip search discovery.
+## Absolute search URLs
+
+For readers that require an absolute OpenSearch template, set
+`OPDS_PUBLIC_ORIGIN` in the server environment to the scheme, hostname, and
+port used by reading devices. Use the ASCII spelling for an internationalized
+hostname and four decimal octets for an IPv4 address. For example, set
+`OPDS_PUBLIC_ORIGIN=https://books.example.com:8443` if devices connect to
+`https://books.example.com:8443/opds`. Use the public HTTPS origin when a
+reverse proxy terminates TLS. With the bundled Docker Compose setup, set
+the variable in the Compose environment and recreate the Lit Ledger container.
+
+Reading devices displays the configured catalog URL when you create a
+credential. Use that same URL when adding the catalog to each reader.
+The configured origin supplies the destination for authenticated search
+requests regardless of incoming host or proxy headers. Leave the variable
+unset to keep relative templates for KOReader, including deployments reached
+at multiple addresses. Clients that require an absolute template may skip
+search discovery with that default.
+
+## Credential API
 
 A web bearer session can issue, list, and revoke its owner's credentials
 through the [JSON API](openapi.yaml). The creation response reveals the password

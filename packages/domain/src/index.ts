@@ -628,6 +628,7 @@ export interface OPDSCredential {
 export interface IssuedOPDSCredential extends OPDSCredential {
   username: string;
   token: string;
+  catalogUrl?: string;
 }
 
 export interface IssuedOPDSCredentialResponse {
