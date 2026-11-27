@@ -10,6 +10,10 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
 
 ### Added
 
+- Readers can download books with a reading status for StoryGraph from Import / Export. The file includes their reviews. Ratings transfer for books marked read.
+
+- Bulk metadata enrichment lists conflicting editions under Skipped in the job audit. Librarians can review the matches on the book before applying catalog fields. The audit includes conflicts on fully populated books. Verified ISBN matches stay eligible when a comic issue number is written with or without a number sign or intervening space.
+
 - Readers that require absolute OpenSearch templates can search published EPUBs when the server operator sets `OPDS_PUBLIC_ORIGIN`. IPv4 origins use four decimal octets so readers agree on the catalog address.
 
 - Readers can search their library's published EPUB catalog by title in KOReader.
@@ -360,6 +364,8 @@ The format is based on Keep a Changelog and this project adheres to Semantic Ver
   (GO-2026-6061, xDS RBAC and HTTP/2 transport server vulnerabilities).
 
 ### Fixed
+
+- Bulk metadata enrichment asks for manual review when verified sources return unrelated titles for one ISBN, or when a matching ISBN points to a substantially different title and publication year from the catalog.
 
 - Dialogs keep keyboard focus inside when their form controls are disabled during a request.
 

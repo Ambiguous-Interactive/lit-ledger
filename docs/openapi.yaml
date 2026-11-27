@@ -1551,6 +1551,28 @@ paths:
           description: Missing or invalid bearer session.
         "500":
           description: Internal server error while building the export.
+  /api/profile/export/storygraph:
+    get:
+      operationId: exportStoryGraphReadingHistory
+      summary: Download the caller's reading history for StoryGraph.
+      description: >
+        Exports reading statuses and the caller's reviews for books in
+        currently accessible libraries. Ratings transfer for books marked
+        read. The CSV follows StoryGraph's Goodreads import template and is
+        served as an attachment with Cache-Control no-store.
+      tags: [profile]
+      responses:
+        "200":
+          description: CSV reading history for the caller.
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        "401":
+          description: Missing or invalid bearer session.
+        "500":
+          description: Internal server error while building the export.
   /api/profile/deactivate:
     post:
       operationId: deactivateAccount

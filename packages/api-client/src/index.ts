@@ -100,6 +100,7 @@ export const apiPaths = [
   "/api/profile/deactivate",
   "/api/profile/delete",
   "/api/profile/export",
+  "/api/profile/export/storygraph",
   "/api/system/status",
   "/api/upload-session-content",
   "/api/upload-session-publication",
@@ -566,6 +567,12 @@ export function exportProfile(
     "/api/profile/export",
     options,
   );
+}
+
+export function exportStoryGraphReadingHistory(
+  options: ApiClientOptions = {},
+): Promise<Response> {
+  return requestResponse("GET", "/api/profile/export/storygraph", options);
 }
 
 export function getSystemStatus(

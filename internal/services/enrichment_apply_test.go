@@ -273,7 +273,7 @@ func TestApplyMergedToBook_NoOpWhenAllFieldsWouldNotChange(t *testing.T) {
 			Description:     "Provider Desc",
 			PageCount:       999,
 			Language:        "fr",
-			PublicationDate: "2030",
+			PublicationDate: "2024-03-01",
 			CoverURL:        "https://provider.example/x.jpg",
 		},
 	}
@@ -585,7 +585,7 @@ func TestApplyMergedToBook_NoOpStillBumpsCoverGen(t *testing.T) {
 			Description:     "Provider Desc",
 			PageCount:       999,
 			Language:        "fr",
-			PublicationDate: "2030",
+			PublicationDate: "2024-03-01",
 			CoverURL:        "https://provider.example/x.jpg",
 		},
 	}

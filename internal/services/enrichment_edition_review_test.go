@@ -1,0 +1,271 @@
+package services
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/wallstop/lit-ledger/internal/metadata"
+)
+
+func TestBulkEnrichmentEditionReview(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		title      string
+		year       string
+		floor      float64
+		strategy   string
+		noChanges  bool
+		winner     metadata.Candidate
+		competing  metadata.Candidate
+		wantReview bool
+	}{
+		{
+			name:       "title symbol changes the work",
+			title:      "C++: The Complete Reference",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "C#: The Complete Reference"}},
+			wantReview: true,
+		},
+		{
+			name:       "verified contributors disagree on meaningful title symbol",
+			title:      "C++",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "C++", ISBN13: "9780262046305"}, Reason: metadata.ReasonISBN},
+			competing:  metadata.Candidate{Metadata: metadata.BookMetadata{Title: "C#", ISBN13: "9780262046305"}, Reason: metadata.ReasonISBN, Confidence: 1},
+			wantReview: true,
+		},
+		{
+			name:       "verified contributors return unrelated titles for one ISBN",
+			title:      "Pride and Prejudice",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+			competing:  metadata.Candidate{Metadata: metadata.BookMetadata{Title: "The Matrix", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+			wantReview: true,
+		},
+		{
+			name:      "verified contributors use an extended subtitle for the same work",
+			title:     "Frankenstein",
+			winner:    metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Frankenstein", ISBN13: "9780141439471"}, Reason: metadata.ReasonISBN},
+			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Frankenstein, or, The modern Prometheus: Penguin Classics", ISBN13: "9780141439471"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:   "verified issue number formatting differs from catalog",
+			title:  "Batman #1",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman 1", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:   "verified issue marker is attached to the title",
+			title:  "Batman#1 Annual",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman 1 Annual", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:   "attached issue marker has whitespace before the issue number",
+			title:  "Batman# 1 Annual",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman 1 Annual", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:       "a sequel shares the verified title prefix",
+			title:      "Dune",
+			year:       "1965",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Dune Messiah", PublicationDate: "1969", ISBN13: "9780441172696"}, Reason: metadata.ReasonISBN},
+			wantReview: true,
+		},
+		{
+			name:       "conflicting editions still require review when no fields would change",
+			title:      "Dune",
+			year:       "1965",
+			noChanges:  true,
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Dune", PublicationDate: "2005"}},
+			wantReview: true,
+		},
+		{
+			name:       "attached language version retains its symbol",
+			title:      "C#8 in a Nutshell",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "C 8 in a Nutshell", ISBN13: "9781492051138"}, Reason: metadata.ReasonISBN},
+			wantReview: true,
+		},
+		{
+			name:   "language versions may place whitespace after the symbol",
+			title:  "C#8 in a Nutshell",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "C# 8 in a Nutshell", ISBN13: "9781492051138"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:      "delimited subtitle follows a comma within the work title",
+			title:     "Washington, D.C.",
+			winner:    metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Washington, D.C.: A Guide", ISBN13: "9780141439471"}, Reason: metadata.ReasonISBN},
+			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Washington, D.C.", ISBN13: "9780141439471"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:   "verified issue number has whitespace after marker",
+			title:  "Batman # 1",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman 1", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:      "verified contributors format issue numbers differently",
+			title:     "Batman 1",
+			winner:    metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman 1", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman #1", ISBN13: "9780141439518"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:       "issue number formatting does not hide competing editions",
+			title:      "Batman 1",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman 1", ISBN13: "9780141439518"}},
+			competing:  metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Batman #1", ISBN13: "9781904633013"}},
+			wantReview: true,
+		},
+		{
+			name:       "leading symbol changes the work",
+			title:      "# Logic Workbook",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Logic Workbook"}},
+			wantReview: true,
+		},
+		{
+			name:   "embedded symbol does not conflate tokens",
+			title:  "A+B",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "AB"}},
+		},
+		{
+			name:       "catalog year conflicts with unverified candidate",
+			title:      "Introduction to Algorithms",
+			year:       "2009",
+			strategy:   MergeStrategyConfidentOverwrite,
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Introduction to Algorithms", PublicationDate: "2022", ISBN13: "9780262046305"}},
+			wantReview: true,
+		},
+		{
+			name:   "candidate and catalog agree on year",
+			title:  "Introduction to Algorithms",
+			year:   "2022",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Introduction to Algorithms", PublicationDate: "2022-04-05", ISBN13: "9780262046305"}},
+		},
+		{
+			name:   "catalog year range does not contradict candidate year",
+			title:  "Introduction to Algorithms",
+			year:   "1999-2000",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Introduction to Algorithms", PublicationDate: "2000"}},
+		},
+		{
+			name:   "verified edition can correct year",
+			title:  "Introduction to Algorithms",
+			year:   "2009",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Introduction to Algorithms", PublicationDate: "2022", ISBN13: "9780262046305"}, Reason: metadata.ReasonISBN},
+		},
+		{
+			name:  "reused ISBN points to another work",
+			title: "The direct fluoroscopically guided approach to renal, thoracic, and skeletal lesions",
+			year:  "1972",
+			winner: metadata.Candidate{
+				Metadata: metadata.BookMetadata{
+					Title: "Angiocardiographic quantitation of ventricular volume, shape, and mass", PublicationDate: "1974", ISBN10: "0815199120",
+				},
+				Reason: metadata.ReasonISBN,
+			},
+			wantReview: true,
+		},
+		{
+			name:       "competing edition claims",
+			title:      "Introduction to Algorithms",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Introduction to Algorithms", ISBN13: "9780262046305"}},
+			competing:  metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Introduction to Algorithms", ISBN13: "9780262033848"}},
+			wantReview: true,
+			floor:      0.92,
+		},
+		{
+			name:       "competing years with no catalog date",
+			title:      "Pride and Prejudice",
+			winner:     metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", ISBN13: "9780141439518", PublicationDate: "2002-12-31"}},
+			competing:  metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", PublicationDate: "1917"}, Confidence: 0.8},
+			wantReview: true,
+		},
+		{
+			name:      "author words keep their order without a comma",
+			title:     "Pride and Prejudice",
+			winner:    metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", Authors: []string{"Jane Austen"}, PublicationDate: "2002"}},
+			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", Authors: []string{"Austen Jane"}, PublicationDate: "1917"}},
+		},
+		{
+			name:      "two inverted authors keep their order",
+			title:     "Pride and Prejudice",
+			winner:    metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", Authors: []string{"Austen, Jane"}, PublicationDate: "2002"}},
+			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", Authors: []string{"Jane, Austen"}, PublicationDate: "1917"}},
+		},
+		{
+			name:      "equivalent edition claims",
+			title:     "Introduction to Algorithms",
+			winner:    metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Introduction to Algorithms", ISBN13: "9780262046305", PublicationDate: "2022"}},
+			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Introduction to Algorithms", ISBN10: "026204630X", PublicationDate: "2021"}},
+		},
+		{
+			name:      "work summary date is not an edition claim",
+			title:     "Pride and Prejudice",
+			winner:    metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", ISBN13: "9780141439518", PublicationDate: "2002-12-31"}},
+			competing: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice", ISBN13: "9781904633013", PublicationDate: "1813", OpenLibraryID: "/works/OL14921850W"}},
+		},
+		{
+			name:   "ISBN-less work can still enrich",
+			title:  "Pride and Prejudice",
+			winner: metadata.Candidate{Metadata: metadata.BookMetadata{Title: "Pride and Prejudice"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, database := newTestEnrichmentSvc(t)
+			id := seedBlankBook(t, database, tc.title)
+			if tc.year != "" {
+				if _, err := database.Writer().ExecContext(t.Context(), "UPDATE books SET publication_date = ? WHERE id = ?", tc.year, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			winner := tc.winner
+			winner.Confidence = 1
+			if !tc.noChanges {
+				winner.Metadata.Description = "A provider description"
+			}
+			if len(winner.Metadata.Authors) == 0 {
+				winner.Metadata.Authors = []string{"Fixture author"}
+			}
+			result := &metadata.EnrichmentResult{
+				Merged:              winner.Metadata,
+				TopConfidence:       winner.Confidence,
+				Sources:             []metadata.SourceResult{{Source: "google", Candidates: []metadata.Candidate{winner}}},
+				ContributingByField: map[string]float64{"publicationDate": winner.Confidence},
+			}
+			if tc.competing.Metadata.Title != "" {
+				competing := tc.competing
+				if competing.Confidence == 0 {
+					competing.Confidence = 0.9
+				}
+				if len(competing.Metadata.Authors) == 0 {
+					competing.Metadata.Authors = winner.Metadata.Authors
+				}
+				result.Sources = append(result.Sources, metadata.SourceResult{Source: "loc", Candidates: []metadata.Candidate{competing}})
+			}
+			before, err := svc.bookRepo.GetByID(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			floor := tc.floor
+			if floor == 0 {
+				floor = metadata.DefaultBulkConfidenceFloor
+			}
+			strategy := tc.strategy
+			if strategy == "" {
+				strategy = MergeStrategyBlankWins
+			}
+			changed, err := svc.ApplyMergedToBook(t.Context(), id, result, BulkApplyPolicy{Floor: floor, Strategy: strategy})
+			after, readErr := svc.bookRepo.GetByID(t.Context(), id)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if tc.wantReview {
+				if changed || !errors.Is(err, ErrConflictingEdition) || !reflect.DeepEqual(before, after) {
+					t.Fatalf("want review with no catalog changes, changed = %v, error = %v, description = %q", changed, err, after.Description)
+				}
+			} else if !changed || err != nil || after.Description != winner.Metadata.Description {
+				t.Fatalf("want applied description, changed = %v, error = %v, description = %q", changed, err, after.Description)
+			}
+			if after.CoverGeneration != before.CoverGeneration && tc.wantReview {
+				t.Fatalf("review advanced the cover generation")
+			}
+		})
+	}
+}

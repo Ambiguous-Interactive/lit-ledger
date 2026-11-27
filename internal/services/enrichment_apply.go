@@ -22,6 +22,9 @@ var ErrBelowConfidenceFloor = errors.New("enrichment: top candidate confidence b
 // ErrUnverifiedISBN identifies an ISBN lookup whose candidates require manual review.
 var ErrUnverifiedISBN = errors.New("enrichment: no provider verified the requested ISBN")
 
+// ErrConflictingEdition identifies a bulk result that requires edition review.
+var ErrConflictingEdition = errors.New("conflicting edition evidence requires review on the book")
+
 // LowConfidenceSkipReasonPrefix is the literal prefix the bulk job
 // worker uses when recording a per-book skip caused by
 // [ErrBelowConfidenceFloor]. Tests assert on this prefix; production
@@ -53,8 +56,8 @@ const LowConfidenceSkipReasonPrefix = "low-confidence:"
 // Returns changed=true when the book row was actually mutated, false
 // (no error) when no merged result exists OR every field is a no-op.
 // Returns (false, ErrBelowConfidenceFloor) when the policy floor
-// rejects the apply, or (false, ErrUnverifiedISBN) if the ISBN needs
-// manual review.
+// rejects the apply, or a review sentinel if the ISBN is unverified or
+// the candidates present conflicting edition evidence.
 func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64, result *metadata.EnrichmentResult, policy BulkApplyPolicy) (bool, error) {
 	if result == nil {
 		return false, nil
@@ -68,6 +71,9 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 	book, err := s.bookRepo.GetByID(ctx, bookID)
 	if err != nil {
 		return false, fmt.Errorf("apply merged to book %d: fetch: %w", bookID, err)
+	}
+	if metadata.BulkEditionNeedsReview(result, book.Title, book.PublicationDate) {
+		return false, ErrConflictingEdition
 	}
 	coverPath, coverURL := book.CoverImagePath, book.CoverImageURL
 
@@ -158,7 +164,7 @@ func (s *EnrichmentService) ApplyMergedToBook(ctx context.Context, bookID int64,
 		changed = true
 	}
 
-	// Cover generation is bumped UNCONDITIONALLY — even on no-op
+	// Cover generation is bumped for accepted results, even on no-op
 	// merges where every field would be a wash. The bump is the
 	// cache-bust signal the frontend cover URL bakes into
 	// `?v=${updatedAt}.${gen}`. Without it a no-op apply leaves the

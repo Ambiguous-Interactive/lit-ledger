@@ -39,6 +39,18 @@ Fix production defects in production code and test defects in tests. Rewrite or 
   authorization and a recorded rationale tied to the addressed head.
 - Merge an in-scope PR once review feedback is resolved and the current revision passes the [pre-merge gates](./.llm/skills/mandatory-gates.md#tier-3-full-verify--pre-merge), including an explicit successful `CI Success`. If the head changes, verify the new revision before merging. Use the protected squash merge under standing authorization. Confirm the merge in GitHub and inspect CI on the resulting main commit.
 
+### Visual evidence
+
+Every PR with visual changes must show before and after captures inline in the
+PR description. Attach them with the GitHub editor or `gh pr edit --attach`
+(GitHub CLI 2.99.0 or newer), or embed images hosted in the same repository.
+For repository-hosted captures,
+keep the files on a separate evidence branch and use commit-pinned Markdown
+image links that render for reviewers with repository access.
+Use comparable states, viewports, and themes so the change is easy to
+compare. Use PNG files for stills and animated WebP or GIF files at 45 frames
+per second or higher for animations.
+
 ## Record the outcome
 
 Record the outcome, the command or reading scenario, and the observed before-and-after results in `progress/session-NNN-brief-description.md`. Open detailed issues for follow-up work. Remove completed or obsolete items from `PLAN.md` so it contains only remaining work. See the [planning document guidelines](./.llm/skills/lean-planning-docs.md).

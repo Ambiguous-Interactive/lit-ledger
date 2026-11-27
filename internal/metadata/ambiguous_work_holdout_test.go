@@ -1,0 +1,127 @@
+package metadata
+
+import "testing"
+
+// These fixtures replay identity fields from catalog records cited in the
+// matching evaluation. Labels describe the intended policy, including cases
+// where the current catalog record lacks the evidence needed to detect a collision.
+func TestBulkEditionReviewAmbiguousWorkHoldout(t *testing.T) {
+	t.Parallel()
+	const lalli = "The direct fluoroscopically guided approach to renal, thoracic, and skeletal lesions"
+	jaffe := BookMetadata{
+		Title:  "Angiocardiographic quantitation of ventricular volume, shape, and mass",
+		ISBN10: "0815199120", PublicationDate: "1974", PageCount: 55, OpenLibraryID: "/books/OL4282460M",
+	}
+	nightfall := BookMetadata{
+		Title: "Nightfall", Authors: []string{"Isaac Asimov", "Robert Silverberg"}, ISBN10: "0330314688",
+		PublicationDate: "1991", PageCount: 352, CoverURL: "https://books.google.com/books?id=A6F8AAAACAAJ",
+	}
+	kindred := BookMetadata{
+		Title: "Kindred", Authors: []string{"Octavia Butler"}, ISBN13: "9780807083697",
+		PublicationDate: "2004-02-01", PageCount: 288, CoverURL: "https://books.google.com/books?id=3LNKEAAAQBAJ",
+	}
+	frankenstein := BookMetadata{
+		Title: "Frankenstein", Authors: []string{"Mary Shelley"}, ISBN13: "9780141439471",
+		PublicationDate: "2003-01-01", PageCount: 273, CoverURL: "https://books.google.com/books?id=GXHQPl1NTk0C",
+	}
+	cases := []struct {
+		name, title, author, isbn, date       string
+		wrongWork, previousReview, wantReview bool
+		candidate                             matchingEvaluationProvider
+	}{
+		{
+			name: "reused ISBN", title: lalli, author: "Anthony F. Lalli", isbn: "0815199120", date: "1972",
+			wrongWork: true, wantReview: true, candidate: matchingEvaluationProvider{"openlibrary", jaffe},
+		},
+		{
+			name: "reused ISBN with missing catalog date", title: lalli, author: "Anthony F. Lalli", isbn: "0815199120",
+			wrongWork: true, candidate: matchingEvaluationProvider{"openlibrary", jaffe},
+		},
+		{
+			name: "same title with original date", title: "Nightfall", author: "Isaac Asimov", date: "1941",
+			wrongWork: true, previousReview: true, wantReview: true, candidate: matchingEvaluationProvider{"google", nightfall},
+		},
+		{
+			name: "same title with missing date", title: "Nightfall", author: "Isaac Asimov",
+			wrongWork: true, candidate: matchingEvaluationProvider{"google", nightfall},
+		},
+		{
+			name: "verified edition with adjacent catalog year", title: "Kindred", author: "Octavia Butler",
+			isbn: kindred.ISBN13, date: "2003", candidate: matchingEvaluationProvider{"google", kindred},
+		},
+		{
+			name: "known edition with no catalog ISBN", title: "Kindred", author: "Octavia Butler", date: "2004",
+			candidate: matchingEvaluationProvider{"google", kindred},
+		},
+		{
+			name: "known edition with no catalog ISBN or date", title: "Kindred", author: "Octavia Butler",
+			candidate: matchingEvaluationProvider{"google", kindred},
+		},
+		{
+			name: "verified edition with extended catalog title", title: "Frankenstein, or, The modern Prometheus",
+			author: "Mary Shelley", isbn: frankenstein.ISBN13, date: "2003", candidate: matchingEvaluationProvider{"google", frankenstein},
+		},
+	}
+	type outcomes struct {
+		automatic, wrongWork, wrongEdition, deferredISBNLess, deferredVerifiedISBN int
+	}
+	policies := [5]struct {
+		name      string
+		got, want outcomes
+	}{
+		{name: "previous edition review", want: outcomes{7, 3, 3, 0, 0}},
+		{name: "require verified ISBN and exact title", want: outcomes{1, 0, 0, 2, 1}},
+		{name: "allow work fields without an ISBN", want: outcomes{4, 1, 0, 0, 1}},
+		{name: "review corroborated title conflicts", want: outcomes{6, 2, 2, 0, 0}},
+		{name: "also review sparse records", want: outcomes{4, 1, 1, 1, 0}},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			result, err := NewEnricher(row.candidate).Enrich(t.Context(), row.isbn, row.title, row.author)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.NeedsISBNReview || result.TopConfidence < DefaultBulkConfidenceFloor {
+				t.Fatalf("expected candidate to pass ISBN and confidence checks: %+v", result)
+			}
+			productionReview := BulkEditionNeedsReview(result, row.title, row.date)
+			if productionReview != row.wantReview {
+				t.Fatalf("bulk review = %t, want %t", productionReview, row.wantReview)
+			}
+			hasISBN := row.isbn != ""
+			exactVerifiedTitle := hasISBN && editionReviewTitleKey(row.title) == editionReviewTitleKey(result.Merged.Title)
+			sparse := !hasISBN && publicationYear(row.date) == 0
+			// Replay the earlier policies against the review decisions observed before the safeguard.
+			decisions := [...]struct{ review, editionFields bool }{
+				{row.previousReview, true},
+				{row.previousReview || !exactVerifiedTitle, true},
+				{row.previousReview || hasISBN && !exactVerifiedTitle, exactVerifiedTitle},
+				{productionReview, true},
+				{productionReview || sparse, true},
+			}
+			for i, decision := range decisions {
+				got := &policies[i].got
+				if !decision.review {
+					got.automatic++
+				}
+				switch {
+				case !decision.review && row.wrongWork:
+					got.wrongWork++
+					if decision.editionFields {
+						got.wrongEdition++
+					}
+				case decision.review && !row.wrongWork && hasISBN:
+					got.deferredVerifiedISBN++
+				case decision.review && !row.wrongWork:
+					got.deferredISBNLess++
+				}
+			}
+		})
+	}
+	for _, policy := range policies {
+		t.Logf("%s: %+v", policy.name, policy.got)
+		if policy.got != policy.want {
+			t.Errorf("%s produced %+v, want %+v", policy.name, policy.got, policy.want)
+		}
+	}
+}

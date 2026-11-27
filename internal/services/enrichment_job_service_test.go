@@ -1,8 +1,10 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -905,22 +907,66 @@ func TestEnrichmentJobService_LowConfidenceMarksSkipped(t *testing.T) {
 	}
 }
 
-func TestEnrichmentJobService_UnverifiedISBNMarksSkipped(t *testing.T) {
+func TestEnrichmentJobService_EditionReviewMarksSkipped(t *testing.T) {
 	t.Parallel()
-	enricher := &fakeBookEnricher{fn: func(int64) error { return ErrUnverifiedISBN }}
-	svc, repo := newTestEnrichmentService(t, []int64{1}, enricher)
-	jobID, policy, err := svc.Enqueue(t.Context(), EnqueueRequest{})
-	if err != nil {
-		t.Fatal(err)
+	for _, reason := range []error{ErrUnverifiedISBN, ErrConflictingEdition} {
+		t.Run(reason.Error(), func(t *testing.T) {
+			t.Parallel()
+			enricher := &fakeBookEnricher{fn: func(int64) error { return reason }}
+			svc, repo := newTestEnrichmentService(t, []int64{1}, enricher)
+			jobID, policy, err := svc.Enqueue(t.Context(), EnqueueRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.processOne(t.Context(), jobID, 1, policy)
+			books, _, err := repo.ListJobBooks(t.Context(), jobID, 100, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(books) != 1 || books[0].Status != models.EnrichmentJobBookStatusSkipped ||
+				books[0].Error == nil || *books[0].Error != reason.Error() {
+				t.Errorf("expected one review skip for %v, got %+v", reason, books)
+			}
+		})
 	}
-	svc.processOne(t.Context(), jobID, 1, policy)
-	books, _, err := repo.ListJobBooks(t.Context(), jobID, 100, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(books) != 1 || books[0].Status != models.EnrichmentJobBookStatusSkipped ||
-		books[0].Error == nil || *books[0].Error != ErrUnverifiedISBN.Error() {
-		t.Errorf("expected one unverified ISBN skip, got %+v", books)
+}
+
+type enrichmentAuditLogHandler struct {
+	slog.Handler
+	checkContext func(context.Context)
+}
+
+func (h enrichmentAuditLogHandler) Handle(ctx context.Context, record slog.Record) error {
+	h.checkContext(ctx)
+	return h.Handler.Handle(ctx, record)
+}
+
+func TestEnrichmentJobService_LogsBookAuditWriteFailure(t *testing.T) {
+	t.Parallel()
+	enricher := &fakeBookEnricher{fn: func(int64) error { return ErrConflictingEdition }}
+	svc, _ := newTestEnrichmentService(t, []int64{1}, enricher)
+	var logs bytes.Buffer
+	svc.logger = slog.New(enrichmentAuditLogHandler{
+		Handler: slog.NewTextHandler(&logs, nil),
+		checkContext: func(ctx context.Context) {
+			if ref, ok := ActivityFromContext(ctx); !ok || ref.Kind != enrichmentSubResource || ref.ID != "123" {
+				t.Errorf("audit failure log has activity %+v, present = %t", ref, ok)
+			}
+			if err := ctx.Err(); err != nil {
+				t.Errorf("audit failure log inherited worker cancellation: %v", err)
+			}
+		},
+	})
+
+	// The fake repository injects ErrNotFound for an unknown job.
+	ctx, cancel := context.WithCancel(WithActivity(t.Context(), enrichmentSubResource, "123"))
+	cancel()
+	svc.processOne(ctx, 123, 1, BulkApplyPolicy{})
+
+	for _, diagnostic := range []string{"mark book processed", "jobID=123", "bookID=1", "status=skipped", db.ErrNotFound.Error()} {
+		if !strings.Contains(logs.String(), diagnostic) {
+			t.Errorf("audit failure log %q is missing %q", logs.String(), diagnostic)
+		}
 	}
 }
 

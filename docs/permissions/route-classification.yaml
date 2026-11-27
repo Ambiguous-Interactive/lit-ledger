@@ -369,6 +369,13 @@ classifications:
       Exports the authenticated caller's own profile, preferences, ratings,
       reviews, and reading status. Principal-scoped to the caller's user id;
       a caller can only export their own data. No library scoping.
+  - method: GET
+    path: /api/profile/export/storygraph
+    classification: library-scoped
+    rationale: >-
+      Download the caller's own reading statuses, ratings, and reviews as
+      CSV. Catalog fields and activities are exported only for books in
+      libraries the caller can currently access.
   - method: POST
     path: /api/profile/deactivate
     classification: authenticated

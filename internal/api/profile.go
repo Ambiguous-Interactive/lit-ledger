@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"net/http"
 
 	"github.com/labstack/echo/v5"
@@ -169,6 +170,22 @@ func (h *ProfileHandler) Export(c *echo.Context) error {
 			UploadSessions: uploads,
 		},
 	})
+}
+
+// ExportStoryGraph downloads the caller's visible reading history as CSV.
+func (h *ProfileHandler) ExportStoryGraph(c *echo.Context) error {
+	principal, err := requireAuthenticatedPrincipal(c)
+	if err != nil {
+		return handleError(c, err)
+	}
+	var body bytes.Buffer
+	if err := h.svc.ExportStoryGraph(c.Request().Context(), &body, principal.User.ID); err != nil {
+		return handleError(c, err)
+	}
+	header := c.Response().Header()
+	header.Set(echo.HeaderCacheControl, "no-store")
+	header.Set("Content-Disposition", `attachment; filename="lit-ledger-storygraph.csv"`)
+	return c.Blob(http.StatusOK, "text/csv; charset=utf-8", body.Bytes())
 }
 
 // Deactivate disables the caller's account and revokes every active session.

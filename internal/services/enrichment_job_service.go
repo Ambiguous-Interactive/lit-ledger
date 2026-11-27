@@ -921,19 +921,16 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 			defer func() { <-sem }()
 			defer func() {
 				if r := recover(); r != nil {
-					s.logger.Error("enrichment job service: per-book panic recovered",
+					s.logger.ErrorContext(ctx, "enrichment job service: per-book panic recovered",
 						"jobID", jobID,
 						"bookID", id,
 						"panic", r,
 						"stack", string(debug.Stack()))
-					// Use Background for the audit write — the
-					// worker ctx may have been cancelled by Stop,
-					// but the panic record MUST land so operators
-					// see "what failed" rather than a permanently
-					// pending row.
-					auditCtx, auditCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					// Keep the activity tag and give the audit write time
+					// to record the panic after worker cancellation.
+					auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 					defer auditCancel()
-					_ = s.repo.MarkBookProcessed(auditCtx, jobID, id,
+					s.recordBookOutcome(auditCtx, jobID, id,
 						models.EnrichmentJobBookStatusFailed,
 						fmt.Sprintf("panic: %v", r))
 				}
@@ -947,16 +944,14 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 
 // processOne runs a single per-book enrichment call and records the
 // outcome. The provider call uses the worker `ctx` so cancellation
-// short-circuits long fetches; the audit-write uses a Background-derived
-// ctx so the row outcome lands even when Stop has cancelled the worker
-// mid-call (without this guard, a graceful shutdown would leave the
-// per-book audit row stuck at `pending`).
+// short-circuits long fetches. The audit write preserves activity context
+// and gets its own timeout so it can finish after worker cancellation.
 //
 // policy carries the per-job bulk-apply knobs. When the inner
 // enricher returns ErrBelowConfidenceFloor, the audit row is recorded
 // as Skipped with a reason prefixed by LowConfidenceSkipReasonPrefix
 // so operators can filter the per-book table by confidence skips.
-// An unverified ISBN lookup is also skipped for manual review.
+// Unverified ISBNs and conflicting editions are skipped for manual review.
 //
 // After the audit row lands, processOne reads the parent job's running
 // counters from the repo and emits a TopicJobs ActionProgress event
@@ -965,29 +960,20 @@ func (s *EnrichmentJobService) runJob(ctx context.Context, jobID int64, bookIDs 
 // counters reflect this call's outcome.
 func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int64, policy BulkApplyPolicy) {
 	_, enrichErr := s.enrichmentSvc.EnrichAndApplyBook(ctx, bookID, policy)
-	auditCtx, auditCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	auditCtx, auditCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer auditCancel()
+	status := models.EnrichmentJobBookStatusSucceeded
+	var reason string
 	switch {
-	case errors.Is(enrichErr, ErrUnverifiedISBN):
-		_ = s.repo.MarkBookProcessed(auditCtx, jobID, bookID,
-			models.EnrichmentJobBookStatusSkipped, ErrUnverifiedISBN.Error())
+	case errors.Is(enrichErr, ErrUnverifiedISBN), errors.Is(enrichErr, ErrConflictingEdition):
+		status, reason = models.EnrichmentJobBookStatusSkipped, enrichErr.Error()
 	case errors.Is(enrichErr, ErrBelowConfidenceFloor):
-		// Below-floor is intentional, not an error: record Skipped with
-		// a structured reason so the per-book audit table tells
-		// operators "the worker reached this book and chose not to
-		// apply" — distinct from "the worker crashed" or "the provider
-		// 500'd".
-		reason := fmt.Sprintf("%s floor %.2f", LowConfidenceSkipReasonPrefix, policy.Floor)
-		_ = s.repo.MarkBookProcessed(auditCtx, jobID, bookID,
-			models.EnrichmentJobBookStatusSkipped, reason)
+		status = models.EnrichmentJobBookStatusSkipped
+		reason = fmt.Sprintf("%s floor %.2f", LowConfidenceSkipReasonPrefix, policy.Floor)
 	case enrichErr != nil:
-		_ = s.repo.MarkBookProcessed(auditCtx, jobID, bookID,
-			models.EnrichmentJobBookStatusFailed,
-			enrichErr.Error())
-	default:
-		_ = s.repo.MarkBookProcessed(auditCtx, jobID, bookID,
-			models.EnrichmentJobBookStatusSucceeded, "")
+		status, reason = models.EnrichmentJobBookStatusFailed, enrichErr.Error()
 	}
+	s.recordBookOutcome(auditCtx, jobID, bookID, status, reason)
 
 	// Best-effort progress publish. The audit context is timeout-bounded
 	// and the GetJob read is cheap enough to share it.
@@ -997,6 +983,13 @@ func (s *EnrichmentJobService) processOne(ctx context.Context, jobID, bookID int
 				jr.SucceededBooks, jr.FailedBooks,
 				jr.ProcessedBooks, jr.TotalBooks)
 		}
+	}
+}
+
+func (s *EnrichmentJobService) recordBookOutcome(ctx context.Context, jobID, bookID int64, status models.EnrichmentJobBookStatus, reason string) {
+	if err := s.repo.MarkBookProcessed(ctx, jobID, bookID, status, reason); err != nil {
+		s.logger.ErrorContext(ctx, "enrichment job service: mark book processed",
+			"jobID", jobID, "bookID", bookID, "status", status, "error", err)
 	}
 }
 

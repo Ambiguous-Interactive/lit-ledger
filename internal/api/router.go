@@ -979,6 +979,7 @@ func RegisterRoutes(e *echo.Echo, database *db.DB, cfg *config.Config, scheduler
 	e.GET("/api/profile", profile.Get)
 	e.PUT("/api/profile", profile.Update)
 	e.GET("/api/profile/export", profile.Export)
+	e.GET("/api/profile/export/storygraph", profile.ExportStoryGraph)
 	e.POST("/api/profile/deactivate", profile.Deactivate)
 	e.POST("/api/profile/delete", profile.Delete)
 

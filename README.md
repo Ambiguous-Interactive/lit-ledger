@@ -9,11 +9,20 @@ Library Management Software!
 - **Ebook Sync**: check the import history after a folder or webhook import. The catalog book and its completed history entry are saved together. Resubmit the ebook after an attempt is recorded as failed.
 - **Private EPUB staging**: contributors on a local-storage server can reserve, transfer, check, and discard an EPUB with the [upload API](./docs/openapi.yaml). Use the same upload ID to resend an interrupted transfer or recover missing or changed staged bytes. The status endpoint shows title and creator suggestions after a background format check or a reason the check failed. Staged files remain private pending malware scanning and edition review.
 - **Calibre Library Backup**: integrated into `/settings#backups` alongside manual database backups, with verification, retention, and bandwidth controls. The legacy `/backup/calibre` URL and `mega-backup` API prefix keep working for one release as redirects.
-- **Metadata enrichment**: open a book and choose Enrich to review provider matches. Equivalent ISBN-10 and ISBN-13 results share one card with both providers. Use the field picker to choose a provider’s value for each field. ISBN-less matches treat canonically equivalent accent spellings alike when the author and edition details agree. Use Other matches to compare the remaining candidates. Bulk enrichment fills missing edition details from candidates with matching ISBN evidence. Review the matches manually if no provider verifies the book’s ISBN.
+- **Metadata enrichment**: open a book and choose Enrich to review provider matches. Equivalent ISBN-10 and ISBN-13 results share one card with both providers. Use the field picker to choose a provider’s value for each field. ISBN-less matches treat canonically equivalent accent spellings alike when the author and edition details agree. Use Other matches to compare the remaining candidates. When bulk enrichment reports a conflicting edition or an unverified ISBN under Skipped, open the book and review the matches before applying catalog fields. Edition conflicts are listed even when the metadata would leave the book unchanged. A matching ISBN can still require review when the title and publication year both conflict.
 - **In-app filesystem picker**: every path input across the wizard, settings, sync, and backup flows uses the allowlisted server-side file browser, so users never hand-type paths.
 - **Library invitations**: open Lit Ledger at an address the recipient can reach. For single sign-on, use the origin configured in `OIDC_REDIRECT_URL`. In Memberships, select a library and create an invitation, then share the single-use link from **Copy invitation link**. When single sign-on is configured, invitations created in Memberships require it by default. The recipient opens the link, chooses **Accept with single sign-on**, and completes sign-in in the same browser. Their provider must return the invited email and its verification status with the `email` scope. For token-based invitations, choose **Redeem invitation**. If clipboard access is unavailable, select and copy the link from the field.
 
 For a legacy book whose cover moved before Lit Ledger began tracking the source, see [recover a moved Calibre cover](docs/recover-calibre-cover.md).
+
+To transfer your reading history, open **Import / Export** and select
+**Download StoryGraph CSV**. Add a reading status to each book you want to
+include. The file contains your reviews from libraries you can currently
+access, and ratings for books marked read. Review the file and check imported
+editions and review settings after uploading it through StoryGraph's
+**Import Goodreads** page. Repeating the import can create duplicate entries.
+[StoryGraph import instructions](https://thestorygraph.freshdesk.com/support/solutions/articles/79000146300-bulk-import-template) ·
+[StoryGraph guidance on duplicate books](https://thestorygraph.freshdesk.com/support/solutions/articles/79000141985-duplicate-books-in-lists)
 
 If session renewal fails because the server cannot load your roles, retry once the service recovers. Your current session remains usable until it expires or is revoked.
 

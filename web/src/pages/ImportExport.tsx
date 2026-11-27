@@ -42,6 +42,7 @@ import {
   exportCsvUrl,
 } from "@/lib/api";
 import { downloadMediaFile } from "@/lib/authed-media";
+import { useAuth } from "@/lib/auth-context";
 import { formatDate } from "@/lib/format";
 import type { ImportHistory } from "@/lib/types";
 import { useRealtimeInvalidate } from "@/hooks/useRealtimeInvalidate";
@@ -554,11 +555,19 @@ function ImportOutcome({ outcome }: { outcome: ImportCardResult }) {
 // ---- Export Section ----
 
 function ExportSection() {
+  const { authorizationScope } = useAuth();
   // Exports need a bearer session, so a browser-issued `<a href download>`
   // navigation always 401s — fetch the bytes and save them from a blob.
   const exportMutation = useMutation({
-    mutationFn: ({ path, filename }: { path: string; filename: string }) =>
-      downloadMediaFile(path, filename),
+    mutationFn: ({
+      path,
+      filename,
+      signal,
+    }: {
+      path: string;
+      filename: string;
+      signal?: AbortSignal;
+    }) => downloadMediaFile(path, filename, signal),
   });
 
   return (
@@ -572,7 +581,7 @@ function ExportSection() {
           {exportMutation.error.message ?? "Unknown error"}
         </Banner>
       )}
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <Card>
           <CardHeader>
             <div className="flex items-center gap-2">
@@ -598,6 +607,44 @@ function ExportSection() {
               <Download className="mr-2 h-4 w-4" />
               Download JSON
             </Button>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <div className="flex items-center gap-2">
+              <BookOpen className="h-5 w-5 text-primary" aria-hidden="true" />
+              <CardTitle>StoryGraph</CardTitle>
+            </div>
+            <CardDescription>
+              Transfer books with a reading status and your reviews. Ratings
+              transfer for books marked read. Upload under Import Goodreads in
+              StoryGraph.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button
+              className="w-full"
+              disabled={exportMutation.isPending || !authorizationScope}
+              onClick={() => {
+                if (!authorizationScope) return;
+                exportMutation.mutate({
+                  path: "/api/profile/export/storygraph",
+                  filename: "lit-ledger-storygraph.csv",
+                  signal: authorizationScope.signal,
+                });
+              }}
+            >
+              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              Download StoryGraph CSV
+            </Button>
+            {exportMutation.isPending &&
+              exportMutation.variables.path ===
+                "/api/profile/export/storygraph" && (
+                <p role="status" className="mt-2 text-sm text-muted-foreground">
+                  Preparing reading history…
+                </p>
+              )}
           </CardContent>
         </Card>
 

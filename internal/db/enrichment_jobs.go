@@ -227,9 +227,8 @@ func (r *EnrichmentJobsRepository) MarkRunning(ctx context.Context, jobID int64)
 // 'failed', or 'skipped'; 'pending' is rejected (a processed book has by
 // definition left the pending state).
 //
-// errStr is recorded verbatim on the child row when status='failed'; it
-// is ignored for the other statuses. Operators see this string in the
-// per-book history view in the UI.
+// Failed and skipped rows can include errStr in the per-book history.
+// Succeeded rows leave the error column empty.
 func (r *EnrichmentJobsRepository) MarkBookProcessed(
 	ctx context.Context,
 	jobID, bookID int64,
@@ -276,12 +275,8 @@ func (r *EnrichmentJobsRepository) MarkBookProcessed(
 	}
 	if affected == 0 {
 		// Either the (job, book) pair does not exist or the row already
-		// left pending state. Treat as a no-op; the worker's at-least-once
-		// processing semantics tolerate this. Short-circuit WITHOUT
-		// committing the empty tx — committing here can fail (e.g. the
-		// connection went away) and the caller already discards the
-		// return, so the failure would silently disappear. The deferred
-		// tx.Rollback handles cleanup.
+		// left pending state. The deferred rollback closes the empty
+		// transaction without a commit, preserving idempotent processing.
 		return nil
 	}
 

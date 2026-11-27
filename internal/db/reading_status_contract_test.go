@@ -72,6 +72,9 @@ func TestReadingStatusRepositoryContract(t *testing.T) {
 			cleanReadingStatusContractTables(t, database)
 		})
 		runReadingStatusRepositoryContract(t, database)
+		t.Run("export", func(t *testing.T) {
+			runReadingHistoryExportContract(t, database)
+		})
 	})
 }
 

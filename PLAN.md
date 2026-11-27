@@ -97,9 +97,6 @@ Standing constraints that apply to every phase are **not** repeated here:
 The [family-library workflow tracker](https://github.com/Ambiguous-Interactive/lit-ledger/issues/183)
 orders delivery across curation, invitations, intake, and reader access.
 
-- [ ] Evaluate explicit edition-conflict review on real provider records.
-      [Bulk matching follow-up](https://github.com/Ambiguous-Interactive/lit-ledger/issues/215)
-
 ### Auth and identity (Phase 4)
 
 - [ ] Decide a CSRF/session strategy only if cookie sessions are ever adopted;
@@ -271,8 +268,9 @@ scoped protocols.
 
 - Extend the library's OPDS acquisition feed with catalog navigation,
   collection views, and recently added.
-- Add progress-sync APIs: get progress, update progress, reading status,
-  last-read timestamp, and device/client metadata.
+- Add progress-sync APIs for asset-version locators, work-level reading
+  status, last-read time, and device metadata. The KOReader integration
+  needs to preserve update identity across offline retries.
 - Extend library- and capability-scoped integration credentials to progress
   sync, with revocation and audit coverage.
 - Design Readest/KOReader/Crosspoint integrations around OPDS for

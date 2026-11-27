@@ -1,11 +1,56 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { http, HttpResponse } from "msw/http";
 
-import { renderWithProviders, screen, userEvent } from "@/test/test-utils";
+import {
+  renderWithProviders,
+  screen,
+  TEST_SESSION_TOKEN,
+  userEvent,
+  waitFor,
+} from "@/test/test-utils";
 import { server } from "@/test/msw-server";
 import ImportExport from "@/pages/ImportExport";
 
 describe("ImportExport", () => {
+  it("downloads private reading history from Lit Ledger for StoryGraph", async () => {
+    const filenames: string[] = [];
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) {
+        filenames.push(this.download);
+      });
+    server.use(
+      http.get("/api/profile/export/storygraph", ({ request }) => {
+        expect(request.headers.get("Authorization")).toBe(
+          `Bearer ${TEST_SESSION_TOKEN}`,
+        );
+        return new HttpResponse(
+          "Title,Author\r\nPride and Prejudice,Jane Austen\r\n",
+          {
+            headers: {
+              "Content-Type": "text/csv",
+              "Content-Disposition":
+                'attachment; filename="lit-ledger-storygraph.csv"',
+            },
+          },
+        );
+      }),
+    );
+    try {
+      renderWithProviders(<ImportExport />);
+      const download = await screen.findByRole("button", {
+        name: "Download StoryGraph CSV",
+      });
+      await waitFor(() => expect(download).toBeEnabled());
+      await userEvent.click(download);
+      await waitFor(() =>
+        expect(filenames).toEqual(["lit-ledger-storygraph.csv"]),
+      );
+    } finally {
+      click.mockRestore();
+    }
+  });
+
   it("renders without crashing", async () => {
     const { container } = renderWithProviders(<ImportExport />);
     expect(container.firstChild).toBeTruthy();

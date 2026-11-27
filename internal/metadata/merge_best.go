@@ -126,6 +126,16 @@ func equivalentISBNs(isbn10, isbn13 string) bool {
 	return len(isbn10) == 10 && len(isbn13) == 13 && strings.HasPrefix(isbn13, "978") && isbn10[:9] == isbn13[3:12]
 }
 
+// CanonicalISBN13 returns a validated ISBN as thirteen digits.
+func CanonicalISBN13(raw string) string {
+	isbn10, isbn13 := normalizeISBN(raw)
+	if isbn10 != "" {
+		body := "978" + isbn10[:9]
+		return body + string(isbn13CheckDigit(body))
+	}
+	return isbn13
+}
+
 func metadataISBNs(md BookMetadata) (isbn10, isbn13 string) {
 	isbn10, _ = normalizeISBN(md.ISBN10)
 	_, isbn13 = normalizeISBN(md.ISBN13)
@@ -223,8 +233,7 @@ func dedupKeyForBookMetadata(md BookMetadata) string {
 		case isbn13 != "":
 			return "isbn13:" + isbn13
 		case isbn10 != "":
-			body := "978" + isbn10[:9]
-			return "isbn13:" + body + string(isbn13CheckDigit(body))
+			return "isbn13:" + CanonicalISBN13(isbn10)
 		}
 	}
 	if len(md.Authors) == 0 {

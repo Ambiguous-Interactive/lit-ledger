@@ -127,3 +127,95 @@ ISBN strata count records with an ISBN claim, including unverified claims.
   a mark reorders across a stream-safe boundary and that a different
   mark still distinguishes the titles.
   [Implementation #213](https://github.com/Ambiguous-Interactive/lit-ledger/issues/213)
+
+## Edition review on real records
+
+Run the seven labeled provider-record scenarios through the production scorer,
+merger, and review rule with the same 0.85 floor.
+
+```bash
+go test ./internal/metadata -run '^TestBulkEditionReviewProviderHoldout$' -count=1 -v
+```
+
+The fixture transcribes matching fields from Google Books, Open Library,
+and the Library of Congress. Each case controls which recorded candidates
+appear in the list. The rates describe the selected holdout cases.
+
+| At the 0.85 floor                      | Current | With edition review |
+| -------------------------------------- | ------: | ------------------: |
+| Sent to manual review out of all cases |     0/7 |                 5/7 |
+| Wrong work among accepted cases        |     1/7 |                 0/2 |
+| Wrong edition among accepted cases     |     4/7 |                 0/2 |
+| Correct ISBN-less matches deferred     |     0/2 |                 1/2 |
+| Correct verified-ISBN matches deferred |     0/1 |                 0/1 |
+
+Review catches a C# suggestion for C++, a 2002 reprint for a 1917
+catalog record, and two results for the same title and author with
+different ISBNs. It also catches the two different publication years
+when the providers return both books and the catalog date is blank.
+The job marks the book Skipped and provides a review reason. Open the book
+and choose Enrich to fetch the matches for manual review. A provider that
+verifies the catalog ISBN can disambiguate an edition when years disagree.
+Catalog entries without an ISBN can go to review for an adjacent-year
+difference even when the books are the same edition.
+[C++ in Open Library](https://openlibrary.org/books/OL489331M) ·
+[C# in Google Books](https://books.google.com/books?id=WKhVAAAAMAAJ) ·
+[1917 Pride and Prejudice](https://www.loc.gov/item/18001222/) ·
+[2002 Penguin record](https://books.google.com/books?id=obMP1xBBhh8C) ·
+[2003 Collector's Library record](https://books.google.com/books?id=mYmMtKx_nwUC) ·
+[Penguin record in Open Library](https://openlibrary.org/books/OL37076991M)
+
+## Reused ISBNs and indistinguishable editions
+
+Open Library returned the 1974 Jaffe edition in a live lookup of ISBN
+`0815199120`, also listed on the 1972 Lalli edition. The production enricher
+marked the lookup verified at confidence 1.00. Title, date, and page count
+distinguish these two editions. The Library of Congress found 22 titles
+with this ISBN in its catalog analysis.
+[Lalli edition](https://openlibrary.org/books/OL5448407M) ·
+[Jaffe edition](https://openlibrary.org/books/OL4282460M) ·
+[Library of Congress analysis](https://www.loc.gov/ead/flbra/full_report/flbraReport_2014.pdf)
+
+An eight-case holdout uses published catalog records and supplies a fixed
+provider response for each scenario. Catalog dates are withheld in three
+cases to simulate incomplete records. The separate synthetic evaluation
+still exercises records with deliberately identical work evidence.
+
+| Policy                                                                 | Auto-applies | Wrong works accepted | Wrong edition fields eligible | Correct ISBN-less matches deferred | Correct verified ISBNs deferred |
+| ---------------------------------------------------------------------- | -----------: | -------------------: | ----------------------------: | ---------------------------------: | ------------------------------: |
+| Previous edition review                                                |            7 |                    3 |                             3 |                                  0 |                               0 |
+| Require a verified ISBN with an exact normalized title                 |            1 |                    0 |                             0 |                                  2 |                               1 |
+| Same requirement for edition fields, allow work fields without an ISBN |            4 |                    1 |                             0 |                                  0 |                               1 |
+| Review when both title and year conflict                               |            6 |                    2 |                             2 |                                  0 |                               0 |
+| Also review books with neither an ISBN nor a publication year          |            4 |                    1 |                             1 |                                  1 |                               0 |
+
+Bulk applies now send a verified ISBN to review when the catalog and provider
+titles differ and their years are at least two apart. Verified providers that
+return substantially different titles for the same ISBN also trigger review
+when years are unavailable. Non-prefix titles are compared on normalized
+tokens with a similarity cutoff of 0.2. A longer title can extend a shared
+base with a subtitle delimited by a colon or comma. A bare extension such as
+_Dune Messiah_ can be a separate work. The
+Lalli and Jaffe titles measured 0.056. The rule preserves the verified
+_Frankenstein_ edition with a longer catalog title and the verified
+_Kindred_ edition with adjacent years. It leaves two collisions eligible
+when the catalog date is missing. The short fiction and novel _Nightfall_
+share a title and first author, so work-only application still selects the
+wrong work with sparse data. A blanket sparse-record rule would defer a
+correct _Kindred_ match as well. The eight cases do not establish catalog-wide
+review rates or a general rule for sparse records.
+[Nightfall short fiction publication](https://www.penguinrandomhouse.ca/books/203444/foundation-foundation-and-empire-second-foundation-by-isaac-asimov-introduction-by-michael-dirda/9780307593962/excerpt) ·
+[Nightfall novel](https://books.google.com/books?id=A6F8AAAACAAJ) ·
+[Kindred at Beacon Press](https://www.beacon.org/Kindred-P489.aspx) ·
+[Kindred in Open Library](https://openlibrary.org/books/OL3691635M) ·
+[Frankenstein in Arcadia University's catalog](https://koha.arcadia.edu/cgi-bin/koha/opac-detail.pl?biblionumber=342002) ·
+[Frankenstein in Open Library](https://openlibrary.org/books/OL3701481M/Frankenstein) ·
+[#237](https://github.com/Ambiguous-Interactive/lit-ledger/issues/237)
+
+The test prints and checks the five rows above. It replays the recorded
+decisions of the previous policy for the first three rows and runs the
+current production rule for the last two.
+
+```bash
+go test ./internal/metadata -run '^TestBulkEditionReviewAmbiguousWorkHoldout$' -count=1 -v
+```

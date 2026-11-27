@@ -96,6 +96,8 @@ See [comprehensive-testing](./skills/comprehensive-testing.md) and
 
 ## Review Workflow
 
+For every PR with visual changes, show the [before and after captures](../GOAL.md#visual-evidence) inline in the PR description.
+
 Significant changes go through multi-stage review:
 
 1. **Multi-specialist** ([review-code-changes](./skills/review-code-changes.md)): correctness, security, testing, performance, maintainability, API contracts
